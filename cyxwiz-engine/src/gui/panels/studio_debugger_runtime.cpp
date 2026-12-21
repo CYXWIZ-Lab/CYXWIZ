@@ -334,11 +334,13 @@ void StudioDebuggerPanel::RenderEvidenceInspector() {
         Field("Capture", layer_capture_run_id_);
         Field("Snapshot", layer_capture_label_);
         const auto it = watch_sets_.find(layer_capture_run_id_);
-        if (it != watch_sets_.end()) {
+        if (it != watch_sets_.end() && it->second.capture == layer_capture_id_ && layer_capture_) {
             Field("Pinned", std::to_string(it->second.pins.size()));
             Field("Last scan", it->second.result);
         }
-        ImGui::TextWrapped("Scans read recorded outputs in call order. Use Breakpoints to pause a new local run.");
+        ImGui::TextWrapped("Each rule applies to one captured output. The first enabled match follows capture order. "
+                           "Missing calls stay unknown. Use Breakpoints to pause a new local run.");
+        ImGui::TextWrapped("A saved evaluation slot does not identify the training batch.");
         return;
     }
     ImGui::TextColored(DebuggerBright(), view == 8 ? "Batch request" : "Event details");
@@ -408,19 +410,12 @@ void StudioDebuggerPanel::RenderWatches() {
         w.offset = 0;
         w.result.clear();
         w.capture = layer_capture_id_;
-        w.backward = false;
+        w.match.clear();
     }
-    bool changed = ImGui::Checkbox("Incoming gradient", &w.backward);
-    SameLineIfFits(205.f);
-    ImGui::SetNextItemWidth(std::min(205.f, ImGui::GetContentRegionAvail().x));
-    changed |= ImGui::Combo("##criterion", &w.condition,
-                            w.backward ? "Gradient arrives\0Maximum exceeds\0NaN or infinity\0"
-                                       : "Call completes\0Maximum exceeds\0NaN or infinity\0");
-    if (w.condition == 1) {
-        SameLineIfFits(130.f);
-        changed |= ui::NumberField("##threshold", &w.threshold,
-                                   {-1.e30, 1.e30, 0., "%.6g", 112.f, "Stop above this maximum"});
-    }
+    bool changed = false;
+    ImGui::TextDisabled("Recorded outputs    Read only");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Incoming gradients require a live backward watch. Each output has its own condition.");
     struct Row {
         size_t layer, tensor;
         std::string key, name;
@@ -445,7 +440,7 @@ void StudioDebuggerPanel::RenderWatches() {
         for (const auto& row : rows) {
             ImGui::PushID(row.key.c_str());
             if (ImGui::Selectable(row.name.c_str(), w.pins.contains(row.key))) {
-                w.pins[row.key] = true;
+                w.pins[row.key].enabled = true;
                 w.selected = row.key;
                 w.offset = 0;
                 changed = true;
@@ -457,21 +452,42 @@ void StudioDebuggerPanel::RenderWatches() {
     SameLineIfFits(96.f);
     if (ui::SecondaryButton("Pin all", !rows.empty(), "Pin all available outputs from this capture")) {
         for (const auto& row : rows)
-            w.pins.try_emplace(row.key, true);
+            w.pins.try_emplace(row.key);
         w.selected = rows.front().key;
         w.offset = 0;
         changed = true;
     }
-    if (w.backward)
-        ImGui::TextWrapped(
-            "Incoming gradients are unavailable in saved outputs. Arm a backward breakpoint for a live call.");
+    SameLineIfFits(118.f);
+    if (ui::SecondaryButton("Reset rules", !w.pins.empty(), "Pin a recorded output first")) {
+        for (auto& [key, rule] : w.pins) rule = {};
+        changed = true;
+    }
+    if (!w.pins.empty()) {
+        ImGui::TextColored(DebuggerMuted(), "Forward capture order");
+        bool first = true;
+        for (const auto& row : rows) {
+            if (!w.pins.contains(row.key)) continue;
+            ImGui::PushID(row.key.c_str());
+            const auto& call = layers[row.layer];
+            const auto label = call.node_name + " #" + std::to_string(call.node_id);
+            if (!first) SameLineIfFits(ui::ButtonWidth(label.c_str(), ui::ButtonSize::Small));
+            first = false;
+            if (ui::GhostButton(label.c_str(), true, nullptr, w.selected == row.key)) {
+                w.selected = row.key;
+                w.offset = w.match == row.key ? w.match_offset : 0;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Call %zu    %s", call.invocation + 1, row.name.c_str());
+            ImGui::PopID();
+        }
+    }
+    size_t missing = 0;
     size_t enabled = 0;
     for (const auto& row : rows) {
         auto it = w.pins.find(row.key);
         if (it == w.pins.end())
             continue;
         ImGui::PushID(row.key.c_str());
-        changed |= ImGui::Checkbox("##enable", &it->second);
+        changed |= ImGui::Checkbox("##enable", &it->second.enabled);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Include this output in the scan");
         ImGui::SameLine();
@@ -481,15 +497,18 @@ void StudioDebuggerPanel::RenderWatches() {
             w.pins.erase(it);
             changed = true;
         } else {
-            if (it->second)
-                ++enabled;
+            if (it->second.enabled) ++enabled;
             SameLineIfFits(140.f);
-            if (ImGui::Selectable(row.name.c_str(), w.selected == row.key)) {
+            const float width = ImGui::GetContentRegionAvail().x;
+            const bool wide = width > 575.f;
+            if (ImGui::Selectable(row.name.c_str(), w.selected == row.key, 0, {wide ? width - 335.f : width, 0})) {
                 w.selected = row.key;
                 w.offset = 0;
             }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", row.name.c_str());
+            if (wide) ImGui::SameLine();
+            changed |= studio_page::RuleEditor(it->second, false);
         }
         ImGui::PopID();
     }
@@ -504,41 +523,76 @@ void StudioDebuggerPanel::RenderWatches() {
         if (ui::SecondaryButton("Remove")) {
             it = w.pins.erase(it);
             changed = true;
-        } else
+        } else {
+            if (it->second.enabled) ++missing;
             ++it;
+        }
         ImGui::PopID();
     }
-    if (changed)
+    if (changed) {
+        w.match.clear();
         w.result.clear();
-    if (ui::PrimaryButton("Scan enabled", enabled > 0 && !w.backward, "Enable at least one recorded output")) {
-        w.result = "No match in " + std::to_string(enabled) + " observed outputs";
+    }
+    if (w.selected.empty() && !w.pins.empty())
+        ImGui::TextDisabled("Select a pinned output or pin another output to inspect it.");
+    if (missing) ImGui::TextWrapped("%zu enabled output%s unavailable in this snapshot.", missing, missing == 1 ? "" : "s");
+    if (ui::PrimaryButton("Scan enabled", enabled > 0, "Enable at least one recorded output")) {
+        w.match.clear();
+        w.result = "No match in " + std::to_string(enabled) + (enabled == 1 ? " observed output" : " observed outputs");
         try {
             for (const auto& row : rows) {
                 const auto it = w.pins.find(row.key);
-                if (it == w.pins.end() || !it->second)
+                if (it == w.pins.end() || !it->second.enabled)
                     continue;
                 const auto& t = layers[row.layer].tensors[row.tensor].tensor;
-                if (const auto offset = tensor_watch::Match(t, w.condition, w.threshold)) {
-                    w.selected = row.key;
-                    w.offset = *offset;
+                if (const auto offset = tensor_watch::Match(t, it->second.condition, it->second.threshold)) {
+                    w.selected = w.match = row.key;
+                    w.offset = w.match_offset = *offset;
+                    w.breach = it->second.Breach();
                     w.result =
-                        "First match    " + row.name + "    " + studio_page::Coordinates(t.Shape(), w.offset);
+                        (w.breach ? "First observed breach    " : "First matching call    ") + row.name + "    " + studio_page::Coordinates(t.Shape(), w.offset);
                     break;
                 }
             }
         } catch (const std::exception&) {
             w.result = "Scan incomplete. Unable to read a recorded output.";
         }
+        if (missing) w.result += "    " + std::to_string(missing) + " unavailable";
     }
-    if (!w.result.empty())
+    if (!w.match.empty()) {
+        SameLineIfFits(135.f);
+        if (ui::SecondaryButton("Go to match")) {
+            w.selected = w.match;
+            w.offset = w.match_offset;
+        }
+    }
+    if (!w.result.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, w.match.empty() ? DebuggerText() :
+                              w.breach ? DebuggerDanger() : DebuggerInfo());
         ImGui::TextWrapped("%s", w.result.c_str());
+        ImGui::PopStyleColor();
+    }
     const auto row = std::find_if(rows.begin(), rows.end(), [&](const Row& r) { return r.key == w.selected; });
-    if (row != rows.end() && !w.backward && w.pins.contains(w.selected)) {
+    if (row != rows.end() && w.pins.contains(w.selected)) {
+        if (selected_layer_ != row->layer || replay_.missing) {
+            replay_.playing = false;
+            PickLayer(row->layer);
+        }
         const auto& layer = layers[row->layer];
         const auto& output = layer.tensors[row->tensor];
         const auto& t = output.tensor;
         ImGui::Separator();
-        ImGui::TextWrapped("%s", row->name.c_str());
+        const auto origin = layer.HasModule() ? "Module " + std::to_string(layer.module_index) : "Graph operation";
+        ImGui::TextWrapped("%s    %s    Call %zu", row->name.c_str(), origin.c_str(), layer.invocation + 1);
+        if (t.Shape().size() >= 2 && t.NumElements()) {
+            const auto& axes = t.Shape();
+            const auto batch = axes.size() == 4 ? axes.back() : axes.front();
+            if (batch) {
+                const auto slot = axes.size() == 4 ? size_t(w.offset) % batch : size_t(w.offset) / (t.NumElements() / batch);
+                ImGui::TextDisabled("Evaluation slot %zu of %zu", slot + 1, batch);
+            }
+        }
+        if (tensor_watch::Pin(layer, output) < 0) ImGui::TextDisabled("Captured pin unavailable");
         if (t.NumElements() && t.NumElements() <= INT_MAX) {
             Field("Shape", layer_view::ShapeText(t.Shape()));
             studio_page::Navigate(w.offset, int(t.NumElements()));
@@ -562,10 +616,11 @@ void StudioDebuggerPanel::RenderWatches() {
             }
             const size_t slot = w.offset - base;
             if (slot < watch_page_.size()) {
-                studio_page::Grid(watch_page_.data(), int(watch_page_.size()), base, w.offset, t.Shape());
+                studio_page::Grid(watch_page_.data(), int(watch_page_.size()), base, w.offset, t.Shape(),
+                                  w.selected == w.match ? w.match_offset : -1, w.breach, true);
                 const auto value = w.offset - base;
                 if (prior && value < int(watch_before_.size()))
-                    ImGui::TextWrapped("Previous    %.9g      Change    %+.9g", watch_before_[value],
+                    ImGui::TextWrapped("Comparison    %.9g      Change    %+.9g", watch_before_[value],
                                        watch_page_[value] - watch_before_[value]);
                 else if (!compare_label_.empty())
                     ImGui::TextWrapped("No compatible value available in this comparison.");

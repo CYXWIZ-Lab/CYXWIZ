@@ -4,6 +4,7 @@
 #include "studio_debugger_panel.h"
 #include "../../core/studio_optimizer_presentation.h"
 #include "../../core/studio_capture_device.h"
+#include "../../core/tensor_watch.h"
 #include "studio_debugger_colors.h"
 #include "studio_debugger_widgets.h"
 #include "../ui_buttons.h"
@@ -597,7 +598,7 @@ void StudioDebuggerPanel::RenderDebuggerOutline() {
     if (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 7) {
         ImGui::TextColored(DebuggerBright(), ICON_FA_LIST "  Captured calls");
         const auto view = live_ ? live_->Read() : StudioLiveDebug::View{};
-        if (view.calls.empty()) ImGui::TextWrapped("Choose a marker and start training to inspect a call.");
+        if (view.calls.empty()) ImGui::TextWrapped("Add a watch and start training to inspect a call.");
         for (int i = 0; i < static_cast<int>(view.calls.size()); ++i) {
             ImGui::PushID(i);
             const auto& c = *view.calls[i];
@@ -625,6 +626,19 @@ void StudioDebuggerPanel::RenderDebuggerOutline() {
                 if (ImGui::Selectable(label.c_str(), !replay_.missing && i == selected_layer_)) {
                     replay_.playing = false;
                     PickLayer(i);
+                    if (active_section_ == StudioDebuggerSection::Runtime &&
+                        section_view_[static_cast<int>(active_section_)] == 9) {
+                        auto& w = watch_sets_[layer_capture_run_id_];
+                        w.selected.clear();
+                        for (const auto& tensor : layer.tensors) {
+                            if (tensor.role != CapturedTensorRole::Output) continue;
+                            const auto key = tensor_watch::Key(layer, tensor);
+                            if (!w.pins.contains(key)) continue;
+                            w.selected = key;
+                            if (key == w.match) break;
+                        }
+                        w.offset = w.selected == w.match ? w.match_offset : 0;
+                    }
                     compact_pane_ = CompactPane::Workspace;
                     if (active_section_ == StudioDebuggerSection::Overview) {
                         SelectSection(StudioDebuggerSection::Model);
@@ -1009,8 +1023,26 @@ void StudioDebuggerPanel::RenderInspectorPane() {
     if (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 7) {
         ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Breakpoint inspector");
         const auto view = live_ ? live_->Read() : StudioLiveDebug::View{};
+        const auto& marker = live_ ? live_->Marker() : marker_;
+        if (!marker.watches.empty()) {
+            if (!marker_.watches.empty() && !MarkerMatchesCanvas())
+                ImGui::TextWrapped("Watches disarmed for the edited graph.");
+            ImGui::TextWrapped("Watch graph revision %llu", static_cast<unsigned long long>(marker.graph.revision));
+            for (const auto& w : marker.watches) {
+                const auto* node = marker.graph.Find(w.node);
+                const char* rule = !w.rule.enabled ? "Muted" : w.rule.condition == 2 ? "NaN or infinity" :
+                                   w.rule.condition == 1 ? "Maximum exceeds" : w.backward ? "Gradient arrives" : "Call completes";
+                ImGui::TextWrapped("%s #%d    %s", node ? node->name.c_str() : "Unknown", w.node,
+                                   w.backward ? "Incoming gradient" : "Output");
+                if (w.rule.enabled && w.rule.condition == 1)
+                    ImGui::TextDisabled("%s %.8g", rule, w.rule.threshold);
+                else ImGui::TextDisabled("%s", rule);
+            }
+            ImGui::Spacing();
+        }
         if (view.calls.empty()) {
-            ImGui::TextWrapped("Step next follows the selected pass in execution order. Previous recorded inspects history without rewinding training.");
+            ImGui::TextWrapped("Each watch has its own condition. Match outputs after forward or incoming gradients before backward. "
+                               "Step next follows the paused pass. Previous recorded reviews history without rewinding training.");
             ImGui::TextWrapped("Continue releases this marker for the rest of the run.");
             return;
         }
@@ -1018,27 +1050,37 @@ void StudioDebuggerPanel::RenderInspectorPane() {
         if (index < 0 || index >= static_cast<int>(view.calls.size())) return;
         const auto& call = *view.calls[index];
         ImGui::TextWrapped("%s", view.run.c_str());
-        if (view.paused) ImGui::TextColored(DebuggerWarning(), "Worker stopped at #%d", view.calls.back()->node);
-        ImGui::TextWrapped("%s #%d   |   Module %zu", call.name.c_str(), call.node, call.module);
-        ImGui::TextWrapped("Epoch %d   |   %s %d", call.epoch, view.message.find("Evaluation") == 0 ? "Update" : "Batch", call.batch);
+        if (view.paused) ImGui::TextColored(view.calls.back()->match >= 0 && view.calls.back()->rule.Breach() ?
+            DebuggerDanger() : DebuggerInfo(), "Worker paused at #%d", view.calls.back()->node);
+        ImGui::TextWrapped("%s #%d    Module %zu", call.name.c_str(), call.node, call.module);
+        ImGui::TextWrapped("Epoch %d    %s %d", call.epoch, view.message.find("Evaluation") == 0 ? "Update" : "Batch", call.batch);
+        int reference = -1;
+        for (const auto& edge : marker.graph.edges) {
+            if (edge[0] != call.node) continue;
+            if (reference >= 0 && reference != edge[1]) { reference = -1; break; }
+            reference = edge[1];
+        }
+        if (reference >= 0) ImGui::TextWrapped("Graph link    Output pin %d (reference only)", reference);
         const auto describe = [&](const LiveValues& v, bool output) {
             std::string shape;
             for (auto d : v.shape) shape += (shape.empty() ? "" : " x ") + std::to_string(d);
             ImGui::Separator();
             ImGui::TextWrapped("%s   %s", call.backward ? "Incoming dL/dY" : output ? "Output" : "First input", shape.c_str());
             const auto offset = static_cast<size_t>(live_offsets_[{index, output}]);
-            if (offset < v.data.size()) ImGui::TextWrapped("Offset %zu   |   %.9g", offset, v.data[offset]);
+            if (offset < v.data.size()) ImGui::TextWrapped("Offset %zu    %.9g", offset, v.data[offset]);
+            else if (output && call.match >= 0 && !call.match_page.empty() && offset / 64 == size_t(call.match) / 64)
+                ImGui::TextWrapped("Offset %zu    %.9g", offset, call.match_page[offset % 64]);
             else if (view.paused && size_t(index+1) == view.calls.size()) {
                 const auto page = live_->ReadPage(output);
                 if (page && page->sequence == view.sequence && offset >= page->start && offset-page->start < page->data.size())
-                    ImGui::TextWrapped("Offset %zu   |   %.9g", offset, page->data[offset-page->start]);
+                    ImGui::TextWrapped("Offset %zu    %.9g", offset, page->data[offset-page->start]);
             }
-            ImGui::TextWrapped("%zu values retained in history", v.data.size());
+            ImGui::TextWrapped("%zu preview values retained", v.data.size() + (output ? call.match_page.size() : 0));
         };
         if (!call.backward) describe(call.input, false);
         describe(call.output, true);
         ImGui::Separator();
-        ImGui::TextWrapped("Green is positive, amber is negative. Brighter cells have larger magnitudes. White marks the selection.");
+        ImGui::TextWrapped("Green cells are positive and blue cells are negative. Red marks a breach or a nonfinite value. The outline marks the selection.");
         return;
     }
     if (ViewingCaptureHistory()) {

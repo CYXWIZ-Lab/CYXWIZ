@@ -1,6 +1,7 @@
 #include "studio_live_debug.h"
 #include "debug_host_read.h"
 #include "model_builder.h"
+#include "tensor_watch.h"
 #include <algorithm>
 #include <spdlog/spdlog.h>
 
@@ -18,36 +19,55 @@ LiveValues Preview(const Tensor& t) {
     }
     return result;
 }
-bool Matches(const Tensor& output, const LiveMarker& marker) {
-    if (!marker.condition) return true;
-    const af::array flat = output.GetRowMajorFlatArray();
-    const auto value = marker.condition == 1 ? af::max(flat, 0) : af::max((af::isNaN(flat) || af::isInf(flat)).as(f32), 0);
-    float result = 0;
-    ReadDebugValues(value, &result, "StudioLiveDebug", "breakpoint condition");
-    return marker.condition == 1 ? result > marker.threshold : result != 0;
+std::vector<float> ReadPageValues(const Tensor& tensor, size_t start) {
+    const auto size = tensor.NumElements();
+    if (start >= size) throw std::out_of_range("Outside this tensor");
+    std::vector<float> page(std::min<size_t>(64, size - start));
+    const af::array flat = tensor.GetRowMajorFlatArray();
+    ReadDebugValues(flat(af::seq(double(start), double(start + page.size() - 1))),
+                    page.data(), "StudioLiveDebug", "paused tensor page");
+    return page;
 }
 } // namespace
 
 void StudioLiveDebug::Bind(const std::string& id, const std::vector<BuiltModuleProvenance>& modules) {
     std::lock_guard lock(mutex_);
     view_.run = id;
+    bindings_.resize(modules.size());
+    size_t missing = 0;
     for (const auto& p : modules) {
         if (!p.module_index || *p.module_index >= modules.size()) continue;
         const auto index = *p.module_index;
         if (modules_.size() <= index) modules_.resize(index+1, {-1, {}});
         modules_[index] = {p.node_id, p.node_name};
-        if ((p.node_id == marker_.node && p.compiled_layer_index == marker_.layer) ||
-            std::any_of(marker_.watches.begin(), marker_.watches.end(), [&](const auto& key) {
-                return key.first == p.node_id && key.second == p.compiled_layer_index;
-            })) targets_.push_back(index);
     }
-    if (armed_ && targets_.empty()) {
+    for (const auto& w : marker_.watches) {
+        if (!w.rule.enabled) continue;
+        bool bound = false;
+        for (const auto& p : modules) {
+            if (p.node_id != w.node || p.compiled_layer_index != w.layer ||
+                !p.module_index || *p.module_index >= bindings_.size()) continue;
+            bindings_[*p.module_index].rule[w.backward] = w.rule;
+            directions_[w.backward] = true;
+            bound = true;
+        }
+        if (!bound) ++missing;
+    }
+    if (missing) view_.coverage = std::to_string(missing) + " enabled watches have no observable module.";
+    if (!directions_[0] && !directions_[1]) {
         armed_ = false;
-        view_.message = "No observable module for this marker. Training continues.";
+        if (missing) view_.message = "No observable module. Training continues.";
     }
 }
 
-std::shared_ptr<const LiveCall> StudioLiveDebug::Copy(size_t index, const Tensor* in, const Tensor& out,
+void StudioLiveDebug::BeginBatch(int completed_updates, size_t samples, bool spatial) {
+    ++generation_;
+    samples_ = samples;
+    spatial_ = spatial;
+    updates_ = completed_updates;
+}
+
+std::shared_ptr<LiveCall> StudioLiveDebug::Copy(size_t index, const Tensor* in, const Tensor& out,
                                                       int epoch, int batch) {
     auto call = std::make_shared<LiveCall>();
     call->module = index;
@@ -56,42 +76,88 @@ std::shared_ptr<const LiveCall> StudioLiveDebug::Copy(size_t index, const Tensor
     call->epoch = epoch;
     call->batch = batch;
     call->backward = !in;
-    call->invocation = invocation_;
+    call->invocation = bindings_[index].calls[!in];
+    call->order = order_;
+    call->updates = updates_;
     if (in) call->input = Preview(*in);
     call->output = Preview(out);
     return call;
 }
 
 void StudioLiveDebug::Observe(size_t index, const Tensor& input, const Tensor& output, int epoch, int batch) {
-    if (!marker_.backward) StopAt(index, &input, output, epoch, batch);
+    if (Watching(false)) StopAt(index, &input, output, epoch, batch);
 }
 
 void StudioLiveDebug::ObserveBackward(size_t index, const Tensor& gradient, int epoch, int batch) {
-    if (marker_.backward) StopAt(index, nullptr, gradient, epoch, batch);
+    if (Watching(true)) StopAt(index, nullptr, gradient, epoch, batch);
 }
 
 void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& output, int epoch, int batch) {
     if (!armed_ || index >= modules_.size()) return;
-    ++invocation_;
+    const bool backward = !input;
+    auto& binding = bindings_[index];
+    const auto invocation = ++binding.calls[backward];
+    ++order_;
+    const auto& rule = binding.rule[backward];
     bool stepping;
     {
         std::lock_guard lock(mutex_);
         stepping = step_;
     }
-    if (!stepping && std::find(targets_.begin(), targets_.end(), index) == targets_.end()) return;
+    if (!stepping && !rule) return;
     visited_ = true;
-    if (!stepping && !Matches(output, marker_)) return;
-    const auto call = Copy(index, input, output, epoch, batch);
+    const Identity key{index, backward, invocation};
+    std::optional<int> offset;
+    if (!stepping) {
+        offset = tensor_watch::Match(output, rule->condition, rule->threshold);
+        if (!offset) {
+            // Bound history independently of model depth and recurrent call count.
+            // Only the same slot of the immediately preceding batch is comparable.
+            if (history_.size() < 64 || history_.contains(key))
+                history_.insert_or_assign(key, Prior{epoch, batch, int(output.GetDataType()), generation_, Preview(output)});
+            return;
+        }
+    }
+    auto call = Copy(index, input, output, epoch, batch);
+    if (offset) {
+        call->match = *offset;
+        call->rule = *rule;
+        const size_t j = *offset;
+        if (j < call->output.data.size()) call->value = call->output.data[j];
+        else {
+            call->match_page = ReadPageValues(output, j / 64 * 64);
+            call->value = call->match_page[j % 64];
+        }
+        const auto& shape = call->output.shape;
+        if (samples_ && !shape.empty()) {
+            if (spatial_ && shape.size() == 4) {
+                if (shape.back() == samples_) call->sample = j % samples_;
+            } else if (shape.front() == samples_)
+                call->sample = j / (output.NumElements() / samples_);
+        }
+        const auto it = history_.find(key);
+        if (it != history_.end()) {
+            const auto& old = it->second;
+            if (old.generation + 1 == generation_ && old.type == int(output.GetDataType()) &&
+                old.values.shape == shape && j < old.values.data.size()) {
+                call->prior = old.values.data[j];
+                call->prior_epoch = old.epoch;
+                call->prior_batch = old.batch;
+            }
+        }
+    }
     std::unique_lock lock(mutex_);
     if (!armed_) return;
     if (!stepping) view_.calls.clear();
-    if (view_.calls.size() == 32) view_.calls.erase(view_.calls.begin());
+    // Keep the first matched coordinate reachable when stepping through a long pass.
+    if (view_.calls.size() == 32)
+        view_.calls.erase(view_.calls.begin() + (view_.calls.front()->match >= 0 ? 1 : 0));
     view_.calls.push_back(call);
     ++view_.sequence;
     view_.paused = true;
     view_.message = input ? "Paused after forward" : "Paused before backward";
-    spdlog::info("Studio Debugger: {} {} node {} module {} epoch {} batch {} call {}",
-                 view_.run, view_.message, call->node, index, epoch, batch, invocation_);
+    spdlog::info("Studio Debugger: {} {} node {} module {} epoch {} batch {} call {} order {} match {} value {}",
+                 view_.run, view_.message, call->node, index, epoch, batch, invocation, order_, call->match, call->value);
     // Only the training thread can access the tensors. A release invalidates both
     // queued reads and any response in flight, even if the same layer runs again.
     while (view_.paused) {
@@ -101,13 +167,7 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
         const Tensor& tensor = page->output ? output : *input;
         lock.unlock();
         try {
-            const auto size = tensor.NumElements();
-            if (page->start >= size) throw std::out_of_range("Outside this tensor");
-            const auto length = std::min<size_t>(64, size - page->start);
-            page->data.resize(length);
-            const af::array flat = tensor.GetRowMajorFlatArray();
-            ReadDebugValues(flat(af::seq(double(page->start), double(page->start + length - 1))),
-                            page->data.data(), "StudioLiveDebug", "paused tensor page");
+            page->data = ReadPageValues(tensor, page->start);
         } catch (const std::exception& e) {
             page->data.clear();
             page->error = e.what();
@@ -119,7 +179,7 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
 
 void StudioLiveDebug::RequestPage(int sequence, bool output, size_t offset) {
     std::lock_guard lock(mutex_);
-    if (!view_.paused || view_.sequence != sequence || (!output && marker_.backward)) return;
+    if (!view_.paused || view_.sequence != sequence || (!output && view_.calls.back()->backward)) return;
     const size_t start = offset / 64 * 64;
     if (pages_[output] && pages_[output]->start == start) return;
     pending_[output] = std::make_shared<Page>(Page{sequence, output, start, {}, {}});
@@ -131,13 +191,17 @@ std::shared_ptr<const StudioLiveDebug::Page> StudioLiveDebug::ReadPage(bool outp
     return pages_[output];
 }
 
-void StudioLiveDebug::EndPass() {
-    invocation_ = 0;
+void StudioLiveDebug::EndPass(bool backward) {
+    order_ = 0;
+    for (auto& binding : bindings_) binding.calls[backward] = 0;
     std::lock_guard lock(mutex_);
     if (!armed_) return;
+    // A skipped forward branch must not cancel the incoming gradient hook.
+    if (!backward && directions_[1] && !step_) return;
     if (step_ || !visited_) {
         armed_ = false;
-        view_.message = step_ ? (marker_.backward ? "Backward pass complete" : "Forward pass complete") : "This path bypassed the marked layer. Training continues.";
+        view_.message = step_ ? (backward ? "Backward pass complete" : "Forward pass complete")
+                              : "This path bypassed all watched layers. Training continues.";
         step_ = false;
     }
     visited_ = false;
@@ -174,7 +238,13 @@ bool StudioLiveDebug::TakeRequest() {
     return true;
 }
 void StudioLiveDebug::Sample(size_t index, const Tensor& in, const Tensor& out, int epoch, int step) {
-    if (index < modules_.size() && sample_.size() < 32) sample_.push_back(Copy(index, &in, out, epoch, step));
+    if (index < modules_.size() && sample_.size() < 32) {
+        auto call = Copy(index, &in, out, epoch, step);
+        call->order = 0;
+        call->invocation = 1 + std::count_if(sample_.begin(), sample_.end(),
+                                            [index](const auto& item) { return item->module == index; });
+        sample_.push_back(std::move(call));
+    }
 }
 void StudioLiveDebug::FinishSample(const std::string& error) {
     std::lock_guard lock(mutex_);
@@ -187,6 +257,6 @@ void StudioLiveDebug::Finish() {
     Release(false);
     Boundary(false, false);
     std::lock_guard lock(mutex_);
-    if (view_.message.empty() && marker_.node >= 0) view_.message = "Training ended without a hit";
+    if (view_.message.empty() && (directions_[0] || directions_[1])) view_.message = "Training ended without a hit";
 }
 } // namespace cyxwiz

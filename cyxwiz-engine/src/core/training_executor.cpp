@@ -3687,7 +3687,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     if (model) model->SetLayerBackwardObserver(std::move(prior));
                 }
             } reverse;
-            if (studio_live_ && studio_live_->Armed() && studio_live_->Marker().backward && !preference_reference_) {
+            if (studio_live_ && studio_live_->Armed() && !preference_reference_)
+                studio_live_->BeginBatch(OptimizerSteps(), step.size, UsesSpatialSequentialInput(config_));
+            if (studio_live_ && studio_live_->Watching(true) && !preference_reference_) {
                 reverse.model = model_.get();
                 reverse.prior = model_->ExchangeBackwardObserver({});
                 model_->SetLayerBackwardObserver([&](size_t i, const Tensor& gradient) {
@@ -3709,7 +3711,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     for (auto& [name, gradient] : pair_step->gradients) gradient = gradient * weight;
                 predictions = last_predictions_ = pair_step->chosen_logits;
                 pair_margins.Add(pair_step->margins);
-            } else if (!reverse.model && studio_live_ && studio_live_->Armed()) {
+            } else if (studio_live_ && studio_live_->Watching(false)) {
                 // The observer lives only for this training forward. Restore it before
                 // backward, validation or a scheduled evaluation capture can start.
                 struct Restore {
@@ -3776,7 +3778,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             // window or resume cursor. Keep normal training's original order.
             if (reverse.model) {
                 backward();
-                studio_live_->EndPass();
+                studio_live_->EndPass(true);
                 if (ShouldStop()) {
                     --batch_num;
                     sample_count -= step.size;

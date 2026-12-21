@@ -1084,6 +1084,55 @@ public:
     std::vector<float> losses;
 };
 
+void TestFirstWatchFailure() {
+    using namespace cyxwiz;
+    for (const bool backward : {false, true}) {
+        LiveMarker marker;
+        marker.watches = {{10, 0, false, {2}}, {10, 0, true, {2}}};
+        StudioLiveDebug live(marker);
+        live.Bind("watch-fixture", {{0, 0, 10, "Observed"}});
+        std::vector<float> values(1024, 0.125f);
+        const Tensor clean({4, 256}, values.data());
+        const int offset = backward ? 711 : 64;
+        values[offset] = backward ? std::numeric_limits<float>::infinity()
+                                  : std::numeric_limits<float>::quiet_NaN();
+        const Tensor bad({4, 256}, values.data());
+        bool passed = false;
+        std::atomic<bool> done{false};
+        std::thread controls([&] {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (!done && std::chrono::steady_clock::now() < limit) {
+                const auto view = live.Read();
+                if (view.paused) {
+                    const auto& c = *view.calls.back();
+                    passed = c.backward == backward && c.match == offset && c.invocation == 2 &&
+                             c.rule.Breach() && c.batch == 2 && c.updates == 1 &&
+                             c.sample == size_t(offset / 256) && !std::isfinite(c.value) &&
+                             (backward ? (!c.prior && c.match_page.size() == 64 && std::isinf(c.match_page[7]))
+                                       : (c.prior == .125f && c.prior_batch == 1));
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            live.Release(false);
+        });
+        try {
+            for (int batch = 1; batch <= 2; ++batch) {
+                live.BeginBatch(batch - 1, 4, false);
+                live.Observe(0, clean, clean, 1, batch);
+                live.Observe(0, clean, !backward && batch == 2 ? bad : clean, 1, batch);
+                live.EndPass();
+                live.ObserveBackward(0, clean, 1, batch);
+                live.ObserveBackward(0, backward && batch == 2 ? bad : clean, 1, batch);
+                live.EndPass(true);
+            }
+        } catch (...) { done = true; controls.join(); throw; }
+        done = true;
+        controls.join();
+        Check(passed, "mixed watch preserves invocation, first failure, exact offset and bounded prior");
+    }
+}
+
 void TestBackwardBreakpoint(const std::filesystem::path& work_dir) {
     for (const bool stop : {false,true}) {
         auto config = MakeConfig(work_dir / "reverse-debug");
@@ -1096,11 +1145,8 @@ void TestBackwardBreakpoint(const std::filesystem::path& work_dir) {
         relu.node_id = 20;
         config.layers.insert(config.layers.begin(), {first, relu});
         cyxwiz::LiveMarker marker;
-        marker.backward = true;
-        marker.node = 30;
-        marker.layer = 2;
-        marker.condition = 1;
-        marker.threshold = -1.f;
+        marker.watches = {{10, 0, false, {2}}, {20, 1, false, {0, 1.f, false}},
+                          {30, 2, false, {1, 1.e20f}}, {30, 2, true, {1, -1.f}}};
         auto live = std::make_shared<cyxwiz::StudioLiveDebug>(marker);
         cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(ThreeRowFactory()));
         executor.SetStudioDebug({},live);
@@ -1117,7 +1163,7 @@ void TestBackwardBreakpoint(const std::filesystem::path& work_dir) {
                     live->Release(true);
                 } else if (view.paused && view.sequence == 2) {
                     const auto& call = *view.calls.back();
-                    next_hit = view.calls.size() == 2 && call.node == 20 && call.invocation == 2 &&
+                    next_hit = view.calls.size() == 2 && call.node == 20 && call.invocation == 1 && call.order == 2 &&
                                call.output.data.size() == 512 && call.batch == 1;
                     if (!asked) {
                         live->RequestPage(1,true,512);
@@ -5915,6 +5961,13 @@ int main(int argc, char** argv) {
     if (!cyxwiz::test::BeginOracleTest("test_training_executor_arrow_parquet")) return 1;
     cyxwiz::test::InstallQualifiedRouteSnapshot();
 
+    if (argc == 2 && std::string(argv[1]) == "--tensor-watches") {
+        TestTensorWatchScan();
+        TestFirstWatchFailure();
+        TestBackwardBreakpoint(work_dir);
+        std::cout << "Independent tensor watches and training stops passed\n";
+        return 0;
+    }
     if (argc >= 2 &&
         std::string(argv[1]) == "--gradient-accumulation-parity-only") {
         const auto fixture = LoadTrainingCoreFixture(
@@ -5957,6 +6010,7 @@ int main(int argc, char** argv) {
 #endif
 
     TestTensorWatchScan();
+    TestFirstWatchFailure();
     TestTrainingTracePersistenceCoalescing();
 
     TestRunPreflightEnforcesRouteQualification();

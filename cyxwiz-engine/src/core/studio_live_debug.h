@@ -2,6 +2,8 @@
 
 #include "studio_recording.h"
 #include <atomic>
+#include <map>
+#include <tuple>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -10,6 +12,29 @@
 namespace cyxwiz {
 class Tensor;
 struct BuiltModuleProvenance;
+
+struct WatchRule {
+    int condition = 2; // 0 = every call, 1 = signed maximum, 2 = nonfinite
+    float threshold = 1;
+    bool enabled = true;
+    bool Breach() const { return condition != 0; }
+};
+struct LiveWatch {
+    int node;
+    size_t layer;
+    bool backward = false;
+    WatchRule rule;
+};
+struct LiveMarker {
+    StudioRecording graph;
+    std::vector<LiveWatch> watches;
+    bool Observes(bool backward) const {
+        for (const auto& w : watches)
+            if (w.rule.enabled && w.backward == backward) return true;
+        return false;
+    }
+    int Anchor() const { return watches.empty() ? -1 : watches.front().node; }
+};
 
 struct LiveValues {
     std::vector<size_t> shape;
@@ -22,26 +47,25 @@ struct LiveCall {
     int epoch = 0, batch = 0;
     LiveValues input, output;
     bool backward = false;
-    size_t invocation = 0;
-};
-struct LiveMarker {
-    StudioRecording graph;
-    int node = -1;
-    size_t layer = 0;
-    int condition = 0;
-    float threshold = 1;
-    bool backward = false;
-    // Extra targets share the same graph, direction and stop criterion.
-    std::vector<std::pair<int, size_t>> watches;
+    size_t invocation = 0, order = 0;
+    int updates = 0;
+    int match = -1;
+    WatchRule rule;
+    float value = 0;
+    std::optional<float> prior;
+    int prior_epoch = 0, prior_batch = 0;
+    std::optional<size_t> sample;
+    // Keep the matched page for history even when outside the normal preview.
+    std::vector<float> match_page;
 };
 
 // One owner per training run. Only the training worker touches device tensors.
 // The render thread receives immutable, bounded host previews.
 class StudioLiveDebug {
 public:
-    explicit StudioLiveDebug(LiveMarker marker) : marker_(std::move(marker)), armed_(marker_.node >= 0) {}
+    explicit StudioLiveDebug(LiveMarker marker) : marker_(std::move(marker)), armed_(marker_.Observes(false) || marker_.Observes(true)) {}
     struct View {
-        std::string run, message;
+        std::string run, message, coverage;
         bool paused = false, boundary = false, can_capture = false, capturing = false;
         int sequence = 0;
         std::vector<std::shared_ptr<const LiveCall>> calls;
@@ -49,9 +73,11 @@ public:
     View Read() const { std::lock_guard lock(mutex_); return view_; }
     void Bind(const std::string& id, const std::vector<BuiltModuleProvenance>& modules);
     bool Armed() const { return armed_.load(); }
+    bool Watching(bool backward) const { return Armed() && directions_[backward]; }
+    void BeginBatch(int completed_updates, size_t samples, bool spatial);
     void Observe(size_t index, const Tensor& input, const Tensor& output, int epoch, int batch);
     void ObserveBackward(size_t index, const Tensor& gradient, int epoch, int batch);
-    void EndPass();
+    void EndPass(bool backward = false);
     struct Page {
         int sequence;
         bool output;
@@ -70,9 +96,23 @@ public:
     void Finish();
     const LiveMarker& Marker() const { return marker_; }
 private:
-    std::shared_ptr<const LiveCall> Copy(size_t index, const Tensor* in, const Tensor& out, int epoch, int batch);
+    std::shared_ptr<LiveCall> Copy(size_t index, const Tensor* in, const Tensor& out, int epoch, int batch);
     void StopAt(size_t index, const Tensor* input, const Tensor& output, int epoch, int batch);
-    size_t invocation_ = 0;
+    struct Prior {
+        int epoch, batch, type;
+        size_t generation;
+        LiveValues values;
+    };
+    using Identity = std::tuple<size_t, bool, size_t>;
+    std::map<Identity, Prior> history_;
+    size_t order_ = 0, generation_ = 0, samples_ = 0;
+    int updates_ = 0;
+    bool spatial_ = false, directions_[2] = {};
+    struct Binding {
+        std::optional<WatchRule> rule[2];
+        size_t calls[2] = {};
+    };
+    std::vector<Binding> bindings_;
     std::shared_ptr<Page> pending_[2];
     std::shared_ptr<const Page> pages_[2];
     LiveMarker marker_;
@@ -80,7 +120,6 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable wake_;
     View view_;
-    std::vector<size_t> targets_;
     std::vector<std::pair<int,std::string>> modules_;
     bool step_ = false, visited_ = false, request_ = false;
     std::vector<std::shared_ptr<const LiveCall>> sample_;

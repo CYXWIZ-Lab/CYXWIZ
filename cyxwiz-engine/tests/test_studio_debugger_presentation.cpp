@@ -457,15 +457,33 @@ static void TestHistoricalGraph() {
     edit.nodes.push_back(graph.nodes.front());
     Check(!MatchStudioGraph(saved, edit, 8).allowed, "duplicate ID");
 
-    LiveMarker marker{graph, 8, 1};
+    LiveMarker marker{graph, {{8, 1, false, {0}}}};
+    auto mixed = marker;
+    mixed.watches.push_back({8, 1, true, {1, 0.25f}});
+    mixed.watches.front().rule.enabled = false;
+    Check(!mixed.Observes(false) && mixed.Observes(true), "mute is local to one pass");
+    Check(mixed.watches.back().rule.Breach() && !marker.watches.front().rule.Breach(),
+          "a call pause and a numerical breach have distinct presentation");
     StudioLiveDebug missing(marker);
     missing.Bind("unmapped", {});
     Check(!missing.Armed(), "unmapped marker cannot block");
     auto multiple = marker;
-    multiple.watches.emplace_back(13, 3);
+    multiple.watches.push_back({13, 3, false, {2}});
     StudioLiveDebug extra(multiple);
     extra.Bind("additional", {{3, 0, 13, "Additional"}});
-    Check(extra.Armed(), "an additional watch binds by node and compiled layer");
+    Check(extra.Armed() && !extra.Read().coverage.empty(),
+          "a missing binding reports incomplete coverage without disabling the bound watch");
+    mixed.watches.front().rule.enabled = true;
+    StudioLiveDebug skipped(mixed);
+    skipped.Bind("skipped", {{1, 0, 8, "Pool"}});
+    skipped.BeginBatch(0, 1, false);
+    skipped.EndPass();
+    Check(skipped.Watching(true), "skipped forward call leaves the backward watch active");
+    skipped.EndPass(true);
+    const auto absent = skipped.Read();
+    Check(!skipped.Armed() && !absent.paused && absent.calls.empty() &&
+              absent.message.find("bypassed") != std::string::npos,
+          "no call in either direction reports a bypass without fabricating a tensor or blocking");
     StudioLiveDebug stale(multiple);
     stale.Bind("different", {{3, 0, 14, "Other"}});
     Check(!stale.Armed(), "compiled index alone cannot bind a different node");

@@ -390,11 +390,10 @@ private:
     void RenderRecordedGraph(bool replay);
     LiveMarker marker_;
     struct WatchSet {
-        std::map<std::string, bool> pins;
-        std::string selected, result;
-        int condition = 2, offset = 0;
-        float threshold = 1;
-        bool backward = false;
+        std::map<std::string, WatchRule> pins;
+        std::string selected, result, match;
+        int offset = 0, match_offset = 0;
+        bool breach = false;
         uint64_t capture = 0;
     };
     std::map<std::string, WatchSet> watch_sets_;
