@@ -291,12 +291,11 @@ void NodeEditor::ResetGraphContents() {
     pending_context_reset_ = true;
     pending_context_keep_view_ = false;
 
-    // Clear any pending positions
+    // Positions, frames and editing handles belong to this graph too.
     pending_positions_.clear();
-
-    // CyxWiz Studio: Clear groups and annotations
-    groups_.clear();
-    next_group_id_ = 1;
+    pending_positions_frames_ = 0;
+    cached_node_positions_.clear();
+    RestoreFramesAndGroups(GraphSnapshot{});
     annotations_.clear();
     next_annotation_id_ = 1;
     // Note state names notes of the graph that is gone (ids restart at 1).

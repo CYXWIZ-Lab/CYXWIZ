@@ -2601,10 +2601,9 @@ bool MainWindow::OpenGraphInNodeEditor(const std::string& path) {
         return false;
     }
 
-    if (!node_editor_->LoadGraph(path)) {
-        spdlog::error("Failed to open graph file: {}", path);
-        return false;
-    }
+    // LoadGraph reports the reason itself. A busy editor can decline the
+    // switch before opening the file, which is not a file error.
+    if (!node_editor_->LoadGraph(path)) return false;
 
     node_editor_->Show();
     // The graph just opened is what the user looks at next, even when another

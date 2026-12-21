@@ -5,7 +5,7 @@
 #include "../../core/guided_sql.h"
 #include "../../core/node_metadata_registry.h"
 #include "../../core/sql_step_presentation.h"
-#include "../../core/sql_transform.h"
+#include "../../core/sql_preview_worker.h"
 #include "../../data/arrow_data_table.h"
 #include "../icons.h"
 #include "../node_editor.h"
@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <atomic>
 #include <set>
-#include <thread>
 
 namespace cyxwiz {
 
@@ -98,18 +97,10 @@ std::string ResultKey(const studio::GraphNode& node) {
 struct PrepareView::PartCounts {
     std::string key;
     std::string query;  // the query counted
-    std::thread worker;
     std::atomic<bool> done{false};
-    SqlTransform transform;
     std::vector<std::pair<std::string, int64_t>> counts;  // in the query's order
     std::map<std::string, int64_t> by_part;               // the same, by part name (guided cards)
     std::string error;
-    ~PartCounts() {
-        if (worker.joinable()) {
-            transform.Interrupt();
-            worker.join();
-        }
-    }
 };
 
 PrepareView::PrepareView() {
@@ -145,6 +136,7 @@ void PrepareView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::
         message_.clear();
         grid_key_.clear();
         grid_.SetTable(nullptr);
+        if (count_worker_) count_worker_->Cancel();
         parts_.reset();
         guided_.Load({});
     }
@@ -199,6 +191,16 @@ void PrepareView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::
                 break;
             }
         if (selected_ < 0 && !steps_.empty()) selected_ = steps_.front().id;
+    }
+    // The step can disappear while Prepare is hidden or displaying an empty graph.
+    if (parts_) {
+        const auto* selected = NodeById(selected_);
+        if (!selected || !selected->ran || !selected->error.empty() || parts_->key != ResultKey(*selected)) {
+            if (count_worker_) count_worker_->Cancel();
+            parts_.reset();
+            grid_key_.clear();
+            grid_.SetTable(nullptr);
+        }
     }
 }
 
@@ -390,7 +392,7 @@ void PrepareView::StartPartCounts(const studio::GraphNode& node) {
     if (!step) return;
     const std::string query = Param(*step, "query");
     const auto outline = sqlstep::OutlineSqlQuery(query);
-    const std::string counts_sql = sqlstep::PartCountsQuery(query, outline);
+    std::string counts_sql = sqlstep::PartCountsQuery(query, outline);
     auto job = std::make_shared<PartCounts>();
     job->key = ResultKey(node);
     job->query = query;
@@ -418,14 +420,15 @@ void PrepareView::StartPartCounts(const studio::GraphNode& node) {
     }
     std::vector<std::string> order;
     for (const auto& part : outline.parts) order.push_back(part.name);
-    PartCounts* raw = job.get();
-    job->worker = std::thread([raw, counts_sql, inputs = std::move(inputs), order = std::move(order)] {
+    if (!count_worker_) count_worker_ = std::make_unique<SqlPreviewWorker>();
+    count_worker_->Submit([job, counts_sql = std::move(counts_sql), inputs = std::move(inputs),
+                          order = std::move(order)](SqlTransform& transform) noexcept {
         try {
-            const SqlTransformResult r = raw->transform.Run(counts_sql, inputs);
+            const SqlTransformResult r = transform.Run(counts_sql, inputs);
             if (!r.ok || !r.table) {
-                raw->error = r.cancelled ? std::string() : r.error;
+                job->error = r.cancelled ? std::string() : r.error;
             } else {
-                auto& by_part = raw->by_part;
+                auto& by_part = job->by_part;
                 const auto parts = r.table->GetColumnByName("part");
                 const auto rows = r.table->GetColumnByName("row_count");
                 for (int64_t i = 0; parts && rows && i < r.table->num_rows(); ++i) {
@@ -436,12 +439,14 @@ void PrepareView::StartPartCounts(const studio::GraphNode& node) {
                     by_part[name] = std::stoll((*n)->ToString());
                 }
                 for (const auto& name : order)
-                    if (const auto it = by_part.find(name); it != by_part.end()) raw->counts.emplace_back(name, it->second);
+                    if (const auto it = by_part.find(name); it != by_part.end()) job->counts.emplace_back(name, it->second);
             }
         } catch (const std::exception& e) {
-            raw->error = e.what();
+            job->error = e.what();
+        } catch (...) {
+            job->error = "Unknown error while counting query parts";
         }
-        raw->done = true;
+        job->done = true;
     });
 }
 
@@ -824,6 +829,7 @@ void PrepareView::RenderResult(const studio::GraphNode& node) {
         grid_.SetTable(nullptr);
         if (auto table = DataRegistry::Instance().ReadTablePreview(node.output_dataset, kGridRows))
             grid_.SetTable(DataTableFromArrow(*table, node.name, kGridRows));
+        if (count_worker_) count_worker_->Cancel();
         if (node.type == ::gui::NodeType::SQLQuery) StartPartCounts(node);
         else parts_.reset();
     }

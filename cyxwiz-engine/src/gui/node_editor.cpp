@@ -3139,25 +3139,7 @@ void NodeEditor::HandleInteractions() {
         DeleteNote(selected_annotation_id_);  // a selected note (Delete did nothing)
     }
     if (num_selected_nodes > 0 && canvas_has_keys && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-        SaveUndoState();  // Save state before deleting nodes
-
-        std::vector<int> selected_nodes(num_selected_nodes);
-        ImNodes::GetSelectedNodes(selected_nodes.data());
-
-        spdlog::info("Deleting {} selected nodes", num_selected_nodes);
-        for (int node_id : selected_nodes) {
-            DeleteNode(node_id);
-        }
-
-        // Clear selection after deletion to prevent stale node IDs
-        ImNodes::ClearNodeSelection();
-        ImNodes::ClearLinkSelection();
-        selected_node_id_ = -1;
-
-        // Also clear properties panel
-        if (properties_panel_) {
-            properties_panel_->ClearSelection();
-        }
+        DeleteSelected();
     }
 }
 

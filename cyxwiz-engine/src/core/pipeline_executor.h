@@ -367,8 +367,7 @@ private:
     // can interrupt each DuckDB.
     std::mutex active_sql_mutex_;
     std::set<SqlTransform*> active_sql_;
-    void StartSql(SqlTransform& transform);
-    void EndSql(SqlTransform& transform);
+    struct ActiveSql;
 
     // The error of the node this thread runs: a node's task writes its own
     // (TOFIX157 A2) and the scheduler publishes the failing one as last_error_;

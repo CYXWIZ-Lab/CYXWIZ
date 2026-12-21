@@ -5616,16 +5616,21 @@ struct TaskErrorScope {
 
 std::string& PipelineExecutor::Error() { return task_error ? *task_error : last_error_; }
 
-void PipelineExecutor::StartSql(SqlTransform& transform) {
-    std::lock_guard<std::mutex> lock(active_sql_mutex_);
-    active_sql_.insert(&transform);
-    if (cancel_requested_) transform.Interrupt();
-}
+// Keep the cancellation registry valid even if input setup or Run throws.
+struct PipelineExecutor::ActiveSql {
+    PipelineExecutor& owner;
+    SqlTransform transform;
 
-void PipelineExecutor::EndSql(SqlTransform& transform) {
-    std::lock_guard<std::mutex> lock(active_sql_mutex_);
-    active_sql_.erase(&transform);
-}
+    explicit ActiveSql(PipelineExecutor& executor) : owner(executor) {
+        std::lock_guard<std::mutex> lock(owner.active_sql_mutex_);
+        if (owner.cancel_requested_) transform.Interrupt();
+        owner.active_sql_.insert(&transform);
+    }
+    ~ActiveSql() {
+        std::lock_guard<std::mutex> lock(owner.active_sql_mutex_);
+        owner.active_sql_.erase(&transform);
+    }
+};
 
 void PipelineExecutor::ReportError(const std::string& error) {
     Error() = error;
@@ -5972,13 +5977,11 @@ std::shared_ptr<arrow::Table> PipelineExecutor::FetchStepSql(const std::vector<S
     uint64_t input_bytes = 0;
     bool any_on_disk = false;
     if (!PrepareStepSqlInputs(inputs, sql, files, input_bytes, any_on_disk)) return nullptr;
-    SqlTransform transform;
-    transform.AllowAnyTypes();
-    StartSql(transform);
-    const auto result = transform.Run(sql, files);
-    EndSql(transform);
+    ActiveSql active(*this);
+    active.transform.AllowAnyTypes();
+    const auto result = active.transform.Run(sql, files);
     if (!result.ok) {
-        ReportError(error_prefix + result.error);
+        if (!result.cancelled) ReportError(error_prefix + result.error);
         return nullptr;
     }
     return result.table;
@@ -5996,15 +5999,13 @@ bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInp
     const std::string result_path = NewStepResultPath(output_name);
     std::error_code error;
 
-    SqlTransform transform;
-    if (!exact_types) transform.AllowAnyTypes();
-    if (to_file) transform.WriteResultTo(result_path);
-    StartSql(transform);
-    const auto result = transform.Run(sql, files);
-    EndSql(transform);
+    ActiveSql active(*this);
+    if (!exact_types) active.transform.AllowAnyTypes();
+    if (to_file) active.transform.WriteResultTo(result_path);
+    const auto result = active.transform.Run(sql, files);
     if (!result.ok) {
         if (to_file) std::filesystem::remove(result_path, error);
-        ReportError(error_prefix + result.error);
+        if (!result.cancelled) ReportError(error_prefix + result.error);
         return false;
     }
     if (!to_file) {
@@ -7918,6 +7919,14 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
 
             spdlog::info("[Pipeline] Completed node: {} ({}/{})",
                        node->name, nodes_executed, total_nodes_to_execute);
+        } else if (node && cancel_requested_ && result.error.empty()) {
+            // An interrupted step has no result. The cancelled task clears
+            // its pending badge. Preserve any genuine error reported above.
+            {
+                std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+                node_started_seconds_.erase(node_id);
+            }
+            NotifyNodeExecution(*node, PipelineNodeExecutionEvent::Pending);
         } else if (node) {
             // The run stops at the first failure; it is the run's error.
             const std::string error = result.error.empty()
@@ -7933,7 +7942,8 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
     }
 
     if (cancel_requested_) {
-        ReportError("Pipeline execution cancelled by user");
+        last_error_ = "Pipeline execution cancelled by user";
+        spdlog::info("[Pipeline] {}", last_error_);
         return false;
     }
     if (failed) return false;

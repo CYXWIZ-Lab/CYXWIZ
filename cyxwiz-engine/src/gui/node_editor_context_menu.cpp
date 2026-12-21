@@ -88,7 +88,10 @@ void NodeEditor::ShowSingleNodeContextMenu() {
 
     // Delete
     if (ImGui::MenuItem(ICON_FA_TRASH " Delete", "Delete")) {
-        DeleteNode(right_clicked_node_id_);
+        if (CanReplaceGraph("delete a node")) {
+            SaveUndoState();
+            DeleteNode(right_clicked_node_id_);
+        }
         ImGui::CloseCurrentPopup();
     }
 

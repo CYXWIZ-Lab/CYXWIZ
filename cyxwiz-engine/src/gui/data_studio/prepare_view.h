@@ -31,6 +31,8 @@ class NodeEditor;
 
 namespace cyxwiz {
 
+class SqlPreviewWorker;
+
 class PrepareView {
 public:
     PrepareView();
@@ -102,8 +104,9 @@ private:
     TransformStepView transform_;    // a scale, power or log step (TOFIX129 D2)
     ImageRecipeView image_recipe_;   // an image graph's steps (TOFIX178 1.6)
     TableGrid grid_;
-    std::string grid_key_;           // dataset + finish time shown
+    std::string grid_key_;           // node, dataset and completion shown
     std::shared_ptr<PartCounts> parts_;
+    std::unique_ptr<SqlPreviewWorker> count_worker_;
 };
 
 }  // namespace cyxwiz

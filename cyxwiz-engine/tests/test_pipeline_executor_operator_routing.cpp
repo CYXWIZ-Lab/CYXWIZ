@@ -19,6 +19,7 @@
 #include "core/guided_sql.h"
 #include "core/sql_plan.h"
 #include "core/sql_transform.h"
+#include "core/sql_preview_worker.h"
 #include "core/filter_condition.h"
 #include "core/dataset_profiler.h"
 #include "core/plot/node_result_plan.h"
@@ -31,7 +32,9 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <future>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -1256,6 +1259,46 @@ void CheckSqlPartQueries() {
         "SELECT id, word FROM b ORDER BY id DESC;\n";
     const auto outline = cyxwiz::sqlstep::OutlineSqlQuery(sql);
     Check(outline.structured && outline.parts.size() == 3, "three parts");
+    // A stop before the worker starts must skip setup, binding and execution.
+    for (const auto mode : {cyxwiz::SqlRunMode::Check, cyxwiz::SqlRunMode::Run,
+                            cyxwiz::SqlRunMode::Explain, cyxwiz::SqlRunMode::Profile}) {
+        cyxwiz::SqlTransform stopped;
+        stopped.Interrupt();
+        const auto r = stopped.Run(sql, {{"input", input}}, mode);
+        Check(!r.ok && r.cancelled && !r.table && r.plan.empty(), "stop before SQL input registration");
+    }
+    {
+        // Hold the first job until the caller has cancelled and replaced it.
+        // The timeout bounds a regression to joining on the submitting thread.
+        using namespace std::chrono_literals;
+        std::promise<void> started, release;
+        auto gate = release.get_future();
+        std::promise<bool> cancelled, latest;
+        std::atomic<int> stale_runs{0};
+        cyxwiz::SqlPreviewWorker worker;
+        worker.Submit([&](cyxwiz::SqlTransform& active) noexcept {
+            started.set_value();
+            const bool released = gate.wait_for(5s) == std::future_status::ready;
+            cancelled.set_value(released && active.Run(sql, {{"input", input}}).cancelled);
+        });
+        Check(started.get_future().wait_for(5s) == std::future_status::ready, "preview worker started");
+        const auto start = std::chrono::steady_clock::now();
+        worker.Submit([&](cyxwiz::SqlTransform&) noexcept { ++stale_runs; });
+        worker.Cancel();
+        worker.Submit([&](cyxwiz::SqlTransform&) noexcept { ++stale_runs; });
+        worker.Submit([&](cyxwiz::SqlTransform& active) noexcept {
+            const auto r = active.Run(cyxwiz::sqlstep::PartCountsQuery(sql, outline), {{"input", input}});
+            latest.set_value(r.ok && r.table && r.table->num_rows() == 3);
+        });
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        release.set_value();
+        Check(cancelled.get_future().get(), "replacing a preview does not wait for its worker");
+        auto result = latest.get_future();
+        Check(result.wait_for(10s) == std::future_status::ready && result.get() && stale_runs == 0,
+              "only the latest queued SQL count runs on a fresh connection");
+        std::cout << "SQL preview cancel and replace while worker held: "
+                  << std::chrono::duration<double, std::micro>(elapsed).count() << " us\n";
+    }
     cyxwiz::SqlTransform transform;
     const auto through_a = transform.Run(cyxwiz::sqlstep::QueryThroughPart(sql, outline, 0), {{"input", input}});
     Check(through_a.ok && through_a.table->num_rows() == 3, "run to part a: " + through_a.error);
@@ -2339,6 +2382,10 @@ void CheckSqlStep() {
     // Cancellation reaches DuckDB: a long query stops soon after RequestCancel.
     {
         cyxwiz::PipelineExecutor executor;
+        std::atomic<bool> saw_error{false};
+        executor.SetNodeExecutionCallback([&](int id, cyxwiz::PipelineNodeExecutionEvent event, const std::string&) {
+            if (id == 2 && event == cyxwiz::PipelineNodeExecutionEvent::Error) saw_error = true;
+        });
         std::thread canceller([&executor] {
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             executor.RequestCancel();
@@ -2348,7 +2395,9 @@ void CheckSqlStep() {
             "SELECT count(*) AS n FROM range(20000000000) AS r(x), document", "document", true)));
         const auto elapsed = std::chrono::steady_clock::now() - start;
         canceller.join();
-        Check(!ran, "a cancelled SQL step does not report success");
+        Check(!ran && executor.IsCancelled(), "a cancelled SQL step does not report success");
+        Check(!saw_error && !executor.GetNodeRunFacts().count(2),
+              "a cancelled SQL step does not publish a failure badge or a result");
         Check(elapsed < std::chrono::seconds(20), "cancellation stops the query promptly");
     }
 

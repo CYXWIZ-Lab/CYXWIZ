@@ -203,7 +203,7 @@ void NodeEditor::RunEditCommand(EditCommand command) {
 }
 
 void NodeEditor::DeleteSelected() {
-    // Delete selected nodes without copying to clipboard
+    if (!CanReplaceGraph("delete selected nodes")) return;
     const int num_selected = ImNodes::NumSelectedNodes();
     if (num_selected == 0) {
         spdlog::debug("No nodes selected to delete");
@@ -351,6 +351,7 @@ std::vector<int> NodeEditor::NodesInsideFrame(const CanvasFrame& frame) const {
 }
 
 void NodeEditor::CopyFrame(int frame_id) {
+    clipboard_.valid = false;  // A missing frame must not reuse the previous cut.
     const auto frame = std::find_if(frames_.begin(), frames_.end(),
                                     [frame_id](const CanvasFrame& f) { return f.id == frame_id; });
     if (frame == frames_.end()) return;
@@ -361,6 +362,7 @@ void NodeEditor::CopyFrame(int frame_id) {
 }
 
 void NodeEditor::CutFrame(int frame_id) {
+    if (!CanReplaceGraph("cut a frame")) return;
     CopyFrame(frame_id);
     if (!clipboard_.valid || !clipboard_.frame) return;
     SaveUndoState();
@@ -370,27 +372,14 @@ void NodeEditor::CutFrame(int frame_id) {
 }
 
 void NodeEditor::CutSelection() {
+    if (!CanReplaceGraph("cut selected nodes")) return;
     CopySelection();
+    if (!clipboard_.valid || clipboard_.nodes.empty()) return;
 
-    if (!clipboard_.valid) {
-        return;
-    }
-
-    // Delete the selected nodes
-    const int num_selected = ImNodes::NumSelectedNodes();
-    if (num_selected > 0) {
-        SaveUndoState();
-
-        std::vector<int> selected_ids(num_selected);
-        ImNodes::GetSelectedNodes(selected_ids.data());
-
-        for (int node_id : selected_ids) {
-            DeleteNode(node_id);
-        }
-
-        ClearSelection();
-        spdlog::info("Cut {} nodes", num_selected);
-    }
+    SaveUndoState();
+    for (const auto& node : clipboard_.nodes) DeleteNode(node.id);
+    ClearSelection();
+    spdlog::info("Cut {} nodes", clipboard_.nodes.size());
 }
 
 void NodeEditor::PasteClipboard() {

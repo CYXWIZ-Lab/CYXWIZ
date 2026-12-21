@@ -49,6 +49,11 @@ saved step even if it has the same name and number. Guided undo and redo
 apply to the current step. Two steps that use the same SQL each show their
 own row counts.
 
+While a data pipeline runs, wait for it to finish or stop it before
+opening another graph, cutting nodes or deleting them. Once the run ends,
+you can switch graphs while Prepare counts rows per part. Prepare drops
+the old counts and shows only those for the current result.
+
 | Button | What it does |
 | --- | --- |
 | **Save to step** | Writes the query into the node without running it, also inside a collapsed recipe; Ctrl+Z on the canvas undoes it. *not saved* shows while the editor differs from the step. |
