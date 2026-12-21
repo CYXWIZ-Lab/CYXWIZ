@@ -128,6 +128,9 @@ void NodeEditor::ReleaseRunData(const std::set<int>& node_ids) {
     for (const int id : node_ids) {
         node_run_facts_.erase(id);
         run_settings_hash_.erase(id);
+        node_execution_states_.erase(id);
+        node_execution_errors_.erase(id);
+        if (currently_executing_node_id_ == id) currently_executing_node_id_ = -1;
     }
     pending_run_release_.insert(node_ids.begin(), node_ids.end());
     ApplyPendingRunRelease();
@@ -259,8 +262,14 @@ void NodeEditor::ResetGraphContents() {
     // And everything the runs registered: the next graph's node ids start at
     // 1 again, so an old run's copy would read as the new node's.
     ReleaseAllRunData();  // their run facts too: the next graph's ids start at 1
-    node_run_facts_.clear();
-    run_settings_hash_.clear();
+    // A completed task can remain in the task manager after its graph is
+    // gone. Its tracker and canvas badges belong only to that graph.
+    pipeline_task_id_ = 0;
+    pipeline_execution_tracker_.reset();
+    pipeline_execution_active_ = false;
+    pipeline_facts_final_ = true;
+    recipe_step_ids_.clear();
+    ClearExecutionStates();
     cyxwiz::ForgetLatestFittedStates();  // the fitted values those runs saved, too
     subgraphs_.clear();
     nodes_.clear();

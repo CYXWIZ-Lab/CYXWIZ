@@ -428,6 +428,7 @@ void DataStudioPanel::RefreshView() {
                 n.error = f->second.error;
                 n.output_dataset = f->second.output_dataset;
                 n.finished_at = f->second.finished_at;
+                n.completion_id = f->second.completion_id;
                 n.written_path = f->second.written_path;
                 n.fitted_state = f->second.fitted_state;
                 const auto& editor_nodes = node_editor_->GetNodes();

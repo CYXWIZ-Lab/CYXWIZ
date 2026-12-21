@@ -1521,6 +1521,13 @@ void CheckNodeRunFacts() {
     Check(failed.count(93103) && failed.at(93103).error.find("'long words' failed") != std::string::npos,
           "the failing check records its error: " + (failed.count(93103) ? failed.at(93103).error : std::string("none")));
     Check(failed.count(93102) && failed.at(93102).rows == 3, "nodes before the failure keep their facts");
+    Check(sql.completion_id > 0 && check.completion_id > sql.completion_id &&
+              failed.at(93103).completion_id > check.completion_id, "new results advance across executors");
+    failing.ReleaseNodes({93102});
+    const auto partial = failing.GetNodeRunFacts();
+    Check(!partial.count(93102) && partial.count(93103), "releasing a node drops only its facts");
+    failing.ReleaseAll();
+    Check(failing.GetNodeRunFacts().empty(), "a graph reset drops failed node facts too");
     fs::remove_all(dir);
     std::cout << "Node run facts passed\n";
 }
@@ -1617,10 +1624,13 @@ void CheckLazyEvaluation() {
         return executed;
     };
     Check(run("5") == std::set<int>{94101, 94102, 94103}, "the first run executes every node");
+    const auto first_sql = executor.GetNodeRunFacts().at(94102).completion_id;
     Check(run("5") == std::set<int>{94103}, "an unchanged rerun executes only the export (it writes a file)");
+    Check(executor.GetNodeRunFacts().at(94102).completion_id == first_sql, "a cache hit preserves the result stamp");
     Check(executor.GetNodeRunFacts().at(94102).rows == 2, "the reused SQL step keeps its facts");
     Check(run("4") == std::set<int>{94102, 94103}, "a changed parameter reruns that step and below");
     Check(executor.GetNodeRunFacts().at(94102).rows == 3, "the rerun step has its new rows");
+    Check(executor.GetNodeRunFacts().at(94102).completion_id > first_sql, "a recomputed result advances the stamp");
     { std::ofstream file(csv, std::ios::app); file << "4,delta\n"; }
     Check(run("4") == std::set<int>{94101, 94102, 94103}, "an edited source file reruns everything");
     Check(executor.GetNodeRunFacts().at(94102).rows == 4, "the rerun reads the edited file");
@@ -2698,6 +2708,18 @@ void CheckPreparationRecipe() {
         try { (void)cyxwiz::LowerPreparationRecipes(document); } catch (const std::exception& e) { error = e.what(); }
         Check(error.find(needle) != std::string::npos, what + " (got: " + error + ")");
     };
+    json duplicate = doc;
+    duplicate["subgraphs"][0]["links"].push_back(link(12, 2, 3));
+    Rejects(duplicate, "multiple connections", "two links cannot satisfy one input");
+    json missing = doc;
+    missing["subgraphs"][0]["inputs"][0]["node_id"] = 999;
+    Rejects(missing, "missing step", "input binding names an existing step");
+    json loop = doc;
+    loop["subgraphs"][0]["nodes"][0]["type"] = T(NodeType::JoinTables);
+    auto back = link(12, 3, 2);
+    back["to_pin_index"] = 1;
+    loop["subgraphs"][0]["links"].push_back(back);
+    Rejects(loop, "cycle", "a cyclic path into the recipe output is rejected");
     json visual = recipe_wrapper;
     visual["parameters"] = json::object();
     Rejects(Document(visual, json::array({filter, select}), json::array({link(11, 2, 3)}), in_bind, out_bind),

@@ -88,7 +88,7 @@ std::vector<::gui::GuidedEditor::Input> StepInputs(const ::gui::NodeEditor& edit
 }
 
 std::string ResultKey(const studio::GraphNode& node) {
-    return std::to_string(node.id) + ":" + node.output_dataset + "@" + node.finished_at;
+    return std::to_string(node.id) + ":" + node.output_dataset + "@" + node.ResultStamp();
 }
 
 }  // namespace

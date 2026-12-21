@@ -52,6 +52,7 @@
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <cctype>
@@ -3012,6 +3013,13 @@ void PipelineExecutor::ReleaseNodes(const std::set<int>& node_ids, const std::se
             kept_nodes_.erase(id);
         }
     }
+    {
+        std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+        for (int id : node_ids) {
+            node_run_facts_.erase(id);
+            node_started_seconds_.erase(id);
+        }
+    }
     for (const int id : node_ids) {
         run_cache_.erase(id);
         last_node_results_.erase(id);
@@ -3050,6 +3058,12 @@ void PipelineExecutor::ReleaseAll(const std::set<std::string>& keep) {
     }
     for (const auto& [id, cache] : run_cache_) ids.insert(id);
     ReleaseNodes(ids, keep);
+    // Failed nodes and exports can have facts without an owned dataset.
+    {
+        std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+        node_run_facts_.clear();
+        node_started_seconds_.clear();
+    }
     std::vector<std::string> admitted;
     {
         std::lock_guard<std::mutex> lock(step_files_mutex_);
@@ -3320,6 +3334,10 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
     std::ostringstream clock;
     clock << std::put_time(&local, "%H:%M:%S");
     facts.finished_at = clock.str();
+    // Several completions can share a second, including across executors.
+    // Record only a fresh result. A reused cache entry retains its identity.
+    static std::atomic<uint64_t> next_completion{1};
+    facts.completion_id = next_completion.fetch_add(1, std::memory_order_relaxed);
     node_run_facts_[node.id] = std::move(facts);
 }
 

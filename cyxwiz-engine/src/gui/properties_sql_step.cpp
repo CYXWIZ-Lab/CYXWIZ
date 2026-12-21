@@ -309,7 +309,7 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
         std::string columns_key;
         for (const auto& input : view.context.inputs) {
             const auto* input_facts = FactsFor(node_editor_, input.id);
-            if (input_facts) columns_key += input_facts->output_dataset + "@" + input_facts->finished_at + ";";
+            if (input_facts) columns_key += input_facts->output_dataset + "@" + input_facts->ResultStamp() + ";";
         }
         if (columns_key != view.input_columns_key) {
             view.input_columns_key = columns_key;
@@ -499,7 +499,7 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
             if (ui::LinkButton("Open in Table Viewer", static_cast<bool>(open_table_))) {
                 open_table_(facts->output_dataset, node.name);
             }
-            const std::string key = facts->output_dataset + "@" + facts->finished_at;
+            const std::string key = facts->output_dataset + "@" + facts->ResultStamp();
             if (key != view.preview_key) {
                 view.preview_key = key;
                 const auto rows = cyxwiz::DataRegistry::Instance().ReadTablePreview(facts->output_dataset, kPreviewRows);

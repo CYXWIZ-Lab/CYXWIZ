@@ -5041,12 +5041,12 @@ bool NodeEditor::BuildDataPipelineJson(nlohmann::json& pipeline_json,
             if (recipe_steps) (*recipe_steps)[recipe_id.get<int>()].push_back(std::stoi(step_id));
             if (const MLNode* recipe = FindNodeById(recipe_id.get<int>())) recipe_of_step[std::stoi(step_id)] = recipe->name;
         }
-        for (const auto& node : lowered.at("nodes")) {
+        for (auto& node : lowered.at("nodes")) {
             nlohmann::json node_json;
             node_json["id"] = node.at("id");
             node_json["type"] = GetNodeTypeName(static_cast<NodeType>(node.at("type").get<int>()));
-            node_json["name"] = node.at("name");
-            node_json["parameters"] = node.at("parameters");
+            node_json["name"] = std::move(node.at("name"));
+            node_json["parameters"] = std::move(node.at("parameters"));
             if (const auto it = recipe_of_step.find(node.at("id").get<int>()); it != recipe_of_step.end()) node_json["recipe"] = it->second;
             pipeline_json["nodes"].push_back(std::move(node_json));
         }
@@ -5267,7 +5267,9 @@ std::string NodeEditor::GetNodeTypeName(NodeType type) const {
 
 void NodeEditor::SyncPipelineExecutionVisualization() {
     ApplyPendingRunRelease();  // releases asked for during a run
-    if (pipeline_task_id_ == 0 || !pipeline_execution_tracker_) {
+    // Consume the final snapshot once. Replaying it every frame can also
+    // restore badges for nodes that have since been removed and replaced.
+    if (pipeline_facts_final_ || pipeline_task_id_ == 0 || !pipeline_execution_tracker_) {
         pipeline_execution_active_ = false;
         return;
     }
@@ -5288,7 +5290,7 @@ void NodeEditor::SyncPipelineExecutionVisualization() {
     // A node this run meant to run but never reached (a step before it
     // failed) is still pending at the end: its earlier facts go, so it
     // reads "not run" instead of an old "pass".
-    if (pipeline_executor_ && !pipeline_facts_final_) {
+    if (pipeline_executor_) {
         for (auto& [id, facts] : pipeline_executor_->GetNodeRunFacts()) node_run_facts_[id] = std::move(facts);
         pipeline_facts_final_ = !pipeline_execution_active_;
         if (pipeline_facts_final_) {

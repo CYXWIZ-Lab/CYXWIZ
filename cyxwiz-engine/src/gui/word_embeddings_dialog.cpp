@@ -406,7 +406,7 @@ void WordEmbeddingsDialog::PollRun() {
     const auto& facts = node_editor_->GetNodeRunFacts();
     const auto it = facts.find(node_->id);
     if (it == facts.end() || (it->second.finished_at.empty() && it->second.error.empty())) return;
-    const std::string stamp = it->second.finished_at + '\n' + it->second.error;
+    const std::string stamp = it->second.ResultStamp() + '\n' + it->second.error;
     if (stamp == run_finished_at_ || node_editor_->IsDataPipelineRunning()) return;
     run_finished_at_ = stamp;
     run_error_ = it->second.error;
