@@ -151,23 +151,10 @@ void NodeEditor::RunEditCommand(EditCommand command) {
 
 void NodeEditor::DeleteSelected() {
     if (!CanReplaceGraph("delete selected nodes")) return;
-    const int num_selected = ImNodes::NumSelectedNodes();
-    if (num_selected == 0) {
-        spdlog::debug("No nodes selected to delete");
-        return;
-    }
-
-    SaveUndoState();
-
-    std::vector<int> selected_ids(num_selected);
-    ImNodes::GetSelectedNodes(selected_ids.data());
-
-    for (int node_id : selected_ids) {
-        DeleteNode(node_id);
-    }
-
+    detail::ReadCanvasSelection(selected_node_ids_);
+    if (selected_node_ids_.empty()) return;
+    DeleteNodes({selected_node_ids_.begin(), selected_node_ids_.end()}, true);
     ClearSelection();
-    spdlog::info("Deleted {} selected nodes", num_selected);
 }
 
 ImVec2 NodeEditor::FindEmptyPosition(ImVec2 size) {
@@ -256,15 +243,7 @@ bool NodeEditor::CopyNodes(const std::vector<int>& selected_ids) {
 }
 
 std::vector<int> NodeEditor::NodesInsideFrame(const CanvasFrame& frame) const {
-    std::vector<int> inside;
-    for (const auto& node : nodes_) {
-        const auto pos = cached_node_positions_.find(node.id);
-        if (pos == cached_node_positions_.end()) continue;
-        if (pos->second.x >= frame.position.x && pos->second.x <= frame.position.x + frame.size.x &&
-            pos->second.y >= frame.position.y && pos->second.y <= frame.position.y + frame.size.y)
-            inside.push_back(node.id);
-    }
-    return inside;
+    return detail::NodesInFrame(frame, nodes_, cached_node_positions_, pending_positions_);
 }
 
 void NodeEditor::CopyFrame(int frame_id) {
@@ -283,7 +262,9 @@ void NodeEditor::CutFrame(int frame_id) {
     CopyFrame(frame_id);
     if (!clipboard_.valid || !clipboard_.frame) return;
     SaveUndoState();
-    for (const auto& node : clipboard_.nodes) DeleteNode(node.id);
+    std::set<int> ids;
+    for (const auto& node : clipboard_.nodes) ids.insert(node.id);
+    if (!ids.empty()) DeleteNodes(ids, false);
     DeleteFrame(frame_id);
     ClearSelection();
 }
@@ -293,8 +274,9 @@ void NodeEditor::CutSelection() {
     CopySelection();
     if (!clipboard_.valid || clipboard_.nodes.empty()) return;
 
-    SaveUndoState();
-    for (const auto& node : clipboard_.nodes) DeleteNode(node.id);
+    std::set<int> ids;
+    for (const auto& node : clipboard_.nodes) ids.insert(node.id);
+    DeleteNodes(ids, true);
     ClearSelection();
     spdlog::info("Cut {} nodes", clipboard_.nodes.size());
 }
@@ -360,9 +342,10 @@ void NodeEditor::PasteClipboard() {
 
 // Copies the selection beside itself through the clipboard, then puts back
 // what the user had copied: Duplicate is not Copy.
-void NodeEditor::DuplicateSelection() {
+void NodeEditor::DuplicateSelection(int context_node) {
     auto kept = std::move(clipboard_);
-    CopySelection();
+    if (context_node >= 0) CopyNodes({context_node});
+    else CopySelection();
     if (clipboard_.valid) PasteClipboard();
     clipboard_ = std::move(kept);
 }

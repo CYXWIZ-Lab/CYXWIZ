@@ -24,9 +24,9 @@ parts at a glance. None of these change what the graph computes.
   description.
 - A **note** is free text on the canvas.
 
-Groups and notes are saved with the graph. **Frames are not saved**: they
-are gone when you close and reopen the graph, and **Clear the canvas**
-does not remove them. Use groups or notes for anything you want to keep.
+Groups and notes are saved with the graph. Frames disappear when you
+reopen the graph or use **Clear the canvas**. Press **Ctrl+Z** immediately
+after clearing to restore the frames along with the graph.
 
 ## Make a group
 
@@ -96,8 +96,9 @@ for the frame.
 A node inside a frame keeps its own clicks: click it to select it,
 right-click it for its own menu.
 
-Adding, editing, cutting and deleting a frame are each one **Ctrl+Z** step.
-Moving or resizing a frame is not an undo step yet.
+Adding, moving, resizing, editing, cutting and deleting a frame each take
+one **Ctrl+Z** step. Copy and Cut use the latest node positions, including
+nodes you have just pasted.
 
 ## Add a note
 

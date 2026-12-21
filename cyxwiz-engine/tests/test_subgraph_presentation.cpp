@@ -105,6 +105,22 @@ int main() {
         Check(Frame(f,false,1.0f,5).select==-1,"a selected frame renders and asks nothing without a click");
         Check(Frame(f,false,0.5f).collapse==-1,"zoomed frame renders");
         Check(Frame(f,false,1.5f).collapse==-1,"larger frame renders");
+        ImNodes::ClearNodeSelection();
+        ImNodes::SelectNode(4);
+        ImNodes::SelectNode(1);
+        std::vector<int> selection;
+        ReadCanvasSelection(selection);
+        Check(selection == std::vector<int>{4, 1}, "read the current ImNodes selection in order");
+        const auto* storage = selection.data();
+        ImNodes::ClearNodeSelection();
+        ImNodes::SelectNode(2);
+        ImNodes::SelectNode(3);
+        ReadCanvasSelection(selection);
+        Check(selection.data() == storage && selection == std::vector<int>{2, 3},
+              "same-size replacement reuses storage and refreshes all IDs");
+        ImNodes::ClearNodeSelection();
+        ReadCanvasSelection(selection);
+        Check(selection.empty(), "an empty selection clears the previous IDs");
         // No native window. Route a real ImGui Delete event with explicit focus.
         io.AddKeyEvent(ImGuiKey_Delete, true);
         ImGui::NewFrame();

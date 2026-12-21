@@ -917,38 +917,11 @@ void NodeEditor::Render() {
         // Show node add search (top-right search box for quick node creation)
         ShowNodeAddSearch();
 
-        // Update properties panel with selected node
-        const int num_selected = ImNodes::NumSelectedNodes();
-
-        // Sync selected_node_ids_ with ImNodes' selection state
-        if (num_selected > 0) {
-            std::vector<int> imnodes_selection(num_selected);
-            ImNodes::GetSelectedNodes(imnodes_selection.data());
-
-            // Only update if selection changed
-            bool selection_changed = (selected_node_ids_.size() != static_cast<size_t>(num_selected));
-            if (!selection_changed) {
-                for (int i = 0; i < num_selected; ++i) {
-                    if (std::find(selected_node_ids_.begin(), selected_node_ids_.end(),
-                                  imnodes_selection[i]) == selected_node_ids_.end()) {
-                        selection_changed = true;
-                        break;
-                    }
-                }
-            }
-
-            if (selection_changed) {
-                selected_node_ids_ = std::move(imnodes_selection);
-            }
-        } else {
-            selected_node_ids_.clear();
-        }
-
+        detail::ReadCanvasSelection(selected_node_ids_);
+        const int num_selected = static_cast<int>(selected_node_ids_.size());
         if (properties_panel_) {
             if (num_selected == 1 && !nodes_.empty()) {
-                int selected_nodes[1];
-                ImNodes::GetSelectedNodes(selected_nodes);
-                int new_selected_id = selected_nodes[0];
+                const int new_selected_id = selected_node_ids_.front();
 
                 // Validate the node ID - skip if invalid (stale data after ClearGraph)
                 if (new_selected_id <= 0) {

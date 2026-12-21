@@ -48,6 +48,51 @@ struct Fixture {
     json Save() { json doc; WriteEditorGraphContent(doc, nodes, links, {group}, {{2,{123,456}}}); return doc; }
 };
 
+void CheckGraphRemoval() {
+    Fixture f;
+    f.nodes.front().parameters["dataset_name"] = "shared";
+    f.group.internal_nodes.front().type = NodeType::DataInput;
+    f.group.internal_nodes.front().parameters["dataset_name"] = "shared";
+    std::vector<SubgraphData> subgraphs{f.group};
+    Check(PlanGraphRemoval({1}, f.nodes, subgraphs).datasets.empty(), "collapsed input keeps a shared name");
+    auto wrapper = PlanGraphRemoval({5}, f.nodes, subgraphs);
+    Check(wrapper.ids == std::set<int>{2, 3, 5} && wrapper.datasets.empty(),
+          "collapsed removal includes hidden IDs and protects a visible owner");
+    auto all = PlanGraphRemoval({1, 5, 99}, f.nodes, subgraphs);
+    Check(all.ids == std::set<int>{1, 2, 3, 5} && all.datasets == std::set<std::string>{"shared"},
+          "release the final input name once and ignore stale IDs");
+
+    subgraphs.front().expanded = true;
+    f.nodes.push_back(f.group.internal_nodes.front());
+    f.nodes.back().parameters["dataset_name"] = "live";
+    f.nodes.push_back(f.second);
+    f.links.push_back(f.internal);
+    f.links.push_back({4, 1, 11, 4, 41});
+    const auto member = PlanGraphRemoval({2, 99}, f.nodes, subgraphs);
+    Check(member.skipped_members && member.ids.empty(), "protected or stale selection makes no edit");
+    const auto mixed = PlanGraphRemoval({1, 2}, f.nodes, subgraphs);
+    Check(mixed.skipped_members && mixed.ids == std::set<int>{1} && mixed.datasets.contains("shared"),
+          "expanded member snapshot cannot keep an old name alive");
+    auto expanded = PlanGraphRemoval({2, 5}, f.nodes, subgraphs);
+    Check(!expanded.skipped_members && expanded.ids == wrapper.ids &&
+              expanded.datasets == std::set<std::string>{"live"}, "expanded removal uses live members once");
+    std::vector<NodeGroup> groups(1);
+    groups.front().node_ids = {2, 1, 3, 4};
+    std::map<int, ImVec2> cached{{1, {4, 4}}, {5, {2, 2}}}, pending{{2, {8, 8}}, {4, {1, 1}}};
+    EraseGraphNodes(expanded.ids, f.nodes, f.links, subgraphs, groups, cached, pending);
+    Check(f.nodes.size() == 2 && f.nodes[0].id == 1 && f.nodes[1].id == 4 && subgraphs.empty(),
+          "one compaction keeps survivors in order");
+    Check(f.links.size() == 1 && f.links.front().id == 4, "only unrelated links survive");
+    Check(groups.front().node_ids == std::vector<int>{1, 4} && cached.size() == 1 && cached.contains(1) &&
+              pending.size() == 1 && pending.contains(4), "remove group and position references");
+    CanvasFrame frame{};
+    frame.position = {0, 0};
+    frame.size = {10, 10};
+    pending[1] = {20, 20};
+    Check(NodesInFrame(frame, f.nodes, cached, pending) == std::vector<int>{4},
+          "frame cut uses pending positions for both moved and undrawn nodes");
+}
+
 void CheckGraphEdits() {
     Fixture f;
     ClipboardData clip;
@@ -149,6 +194,7 @@ int main(int argc, char** argv) {
         if (argc == 3 && std::string(argv[1]) == "--read") {
             std::ifstream file(argv[2]); json doc; file >> doc; ReadFresh(doc);
         } else {
+            CheckGraphRemoval();
             CheckGraphEdits();
             CheckRecipeFingerprint();
             Fixture f;

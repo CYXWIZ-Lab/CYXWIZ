@@ -2998,20 +2998,22 @@ void PipelineExecutor::ReleaseNodes(const std::set<int>& node_ids, const std::se
     std::set<std::string> release;
     {
         std::lock_guard<std::mutex> lock(owned_mutex_);
-        // Names another kept node still uses (a pass-through result is the
-        // input's table) stay, and so do the outputs the user named.
-        std::set<std::string> kept;
-        for (const auto& [id, names] : owned_names_)
-            if (!node_ids.count(id) || kept_nodes_.count(id)) kept.insert(names.begin(), names.end());
-        for (const int id : node_ids) {
-            const auto it = owned_names_.find(id);
-            if (it == owned_names_.end()) continue;
-            if (!kept_nodes_.count(id))
-                for (const auto& name : it->second)
-                    if (!kept.count(name) && !keep.count(name)) release.insert(name);
+        // Move only the retiring outputs into the candidate set. A pass-through
+        // result can also belong to a live node or a user-named output.
+        for (int id : node_ids) {
+            auto it = owned_names_.find(id);
+            if (it == owned_names_.end() || kept_nodes_.count(id)) continue;
+            release.merge(it->second);
             owned_names_.erase(it);
-            kept_nodes_.erase(id);
         }
+        for (const auto& [id, names] : owned_names_) {
+            if (release.empty()) break;
+            for (const auto& name : names) release.erase(name);
+        }
+        for (int id : node_ids) {
+            if (kept_nodes_.erase(id)) owned_names_.erase(id);
+        }
+        if (!keep.empty()) std::erase_if(release, [&](const auto& name) { return keep.contains(name); });
     }
     {
         std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
@@ -3027,7 +3029,7 @@ void PipelineExecutor::ReleaseNodes(const std::set<int>& node_ids, const std::se
     }
     for (auto it = last_node_pin_results_.begin(); it != last_node_pin_results_.end();)
         it = node_ids.count(it->first.first) ? last_node_pin_results_.erase(it) : std::next(it);
-    {
+    if (!release.empty()) {
         // The in-memory copy of a released input goes with it.
         static const std::string kAdmitted = "_in_memory";
         std::lock_guard<std::mutex> lock(step_files_mutex_);
@@ -3058,6 +3060,11 @@ void PipelineExecutor::ReleaseAll(const std::set<std::string>& keep) {
     }
     for (const auto& [id, cache] : run_cache_) ids.insert(id);
     ReleaseNodes(ids, keep);
+    // Ownership may have been handed to a different executor. Forget the
+    // local snapshot even for uncached outputs that no longer have an owner here.
+    last_node_results_.clear();
+    last_node_pin_results_.clear();
+    last_model_artifacts_.clear();
     // Failed nodes and exports can have facts without an owned dataset.
     {
         std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
@@ -3118,8 +3125,8 @@ void PipelineExecutor::AdoptOwnership(PipelineExecutor& from) {
     }
     {
         std::lock_guard<std::mutex> lock(owned_mutex_);
-        for (auto& [id, names] : owned) owned_names_[id].insert(names.begin(), names.end());
-        kept_nodes_.insert(kept.begin(), kept.end());
+        for (auto& [id, names] : owned) owned_names_[id].merge(names);
+        kept_nodes_.merge(kept);
     }
     std::lock_guard<std::mutex> lock(step_files_mutex_);
     for (auto& name : admitted)
@@ -7762,9 +7769,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
     if (total_nodes_to_execute == 0) {
         spdlog::info("[Pipeline] All nodes up-to-date, using cached results");
         UpdateProgress(1.0f, "All nodes up-to-date");
-        last_node_results_ = ctx.node_results;
-        last_node_pin_results_ = ctx.node_pin_results;
-        last_model_artifacts_ = ctx.model_artifacts;
+        last_node_results_ = std::move(ctx.node_results);
+        last_node_pin_results_ = std::move(ctx.node_pin_results);
+        last_model_artifacts_ = std::move(ctx.model_artifacts);
         return true;
     }
 
@@ -7778,6 +7785,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
     // here, on this thread. After a failure or Cancel nothing new starts, and
     // the nodes running finish and report their own outcome.
     constexpr size_t kMaxRunningNodes = 4;
+    const auto copy_entry = [](const auto& source, auto& target, const auto& key) {
+        if (const auto it = source.find(key); it != source.end()) target.insert_or_assign(key, it->second);
+    };
     std::map<int, std::future<NodeExecutionResult>> running;
     bool failed = false;
 
@@ -7788,11 +7798,24 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 if (running.count(node_id)) continue;
                 auto* node = FindNodeById(nodes, node_id);
                 if (!node) continue;
+                // Workers own their input snapshot. Only direct links can supply
+                // a table, extra output pin or fitted artifact to this step.
                 ExecutionContext task_ctx;
-                task_ctx.node_results = ctx.node_results;
-                task_ctx.node_pin_results = ctx.node_pin_results;
-                task_ctx.model_artifacts = ctx.model_artifacts;
-                task_ctx.node_outcomes = ctx.node_outcomes;  // the checks above it (lineage)
+                for (const auto& link : node->input_links) {
+                    copy_entry(ctx.node_results, task_ctx.node_results, link.node_id);
+                    copy_entry(ctx.model_artifacts, task_ctx.model_artifacts, link.node_id);
+                    if (link.source_pin_index && *link.source_pin_index > 0)
+                        copy_entry(ctx.node_pin_results, task_ctx.node_pin_results,
+                                   std::pair{link.node_id, *link.source_pin_index});
+                    // PartitionedSource also reads the supplied Validation and
+                    // Test inputs when this link reads the training source.
+                    if (split_policy_ && link.node_id == split_policy_->training_input) {
+                        copy_entry(ctx.node_results, task_ctx.node_results, split_policy_->validation_input);
+                        copy_entry(ctx.node_results, task_ctx.node_results, split_policy_->test_input);
+                    }
+                }
+                // Export lineage records checks from indirect ancestors too.
+                task_ctx.node_outcomes = ctx.node_outcomes;
                 running.emplace(node_id, std::async(std::launch::async,
                     [this, node, task_ctx = std::move(task_ctx)]() mutable {
                         NodeExecutionResult result;
@@ -7830,16 +7853,13 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
         auto* node = FindNodeById(nodes, node_id);
 
         if (result.success && node) {
-            for (const auto& [result_node_id, dataset_name] : result.ctx.node_results) {
-                ctx.node_results[result_node_id] = dataset_name;
-            }
-            for (const auto& [result_pin, dataset_name] : result.ctx.node_pin_results) {
-                ctx.node_pin_results[result_pin] = dataset_name;
-            }
-            for (const auto& [result_node_id, artifact_path] :
-                 result.ctx.model_artifacts) {
-                ctx.model_artifacts[result_node_id] = artifact_path;
-            }
+            // Publish this node's outputs only. Its input snapshot belongs
+            // to earlier completions and must not be copied back over them.
+            copy_entry(result.ctx.node_results, ctx.node_results, node_id);
+            copy_entry(result.ctx.model_artifacts, ctx.model_artifacts, node_id);
+            copy_entry(result.ctx.node_outcomes, ctx.node_outcomes, node_id);
+            for (const auto& [pin, name] : result.ctx.node_pin_results)
+                if (pin.first == node_id) ctx.node_pin_results[pin] = name;
             if (result.ctx.deployment_ready) {
                 ctx.deployment_ready = true;
                 ctx.deployment_dataset = result.ctx.deployment_dataset;
@@ -7849,10 +7869,6 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
             }
             if (!result.ctx.deployment_dataset.empty()) {
                 ctx.deployment_dataset = result.ctx.deployment_dataset;
-            }
-
-            for (const auto& [result_node_id, outcome] : result.ctx.node_outcomes) {
-                ctx.node_outcomes[result_node_id] = outcome;
             }
 
             completed.insert(node_id);
@@ -7953,9 +7969,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
         return false;
     }
 
-    last_node_results_ = ctx.node_results;
-    last_node_pin_results_ = ctx.node_pin_results;
-    last_model_artifacts_ = ctx.model_artifacts;
+    last_node_results_ = std::move(ctx.node_results);
+    last_node_pin_results_ = std::move(ctx.node_pin_results);
+    last_model_artifacts_ = std::move(ctx.model_artifacts);
 
     // Transfer deployment status from context to executor state
     if (ctx.deployment_ready) {

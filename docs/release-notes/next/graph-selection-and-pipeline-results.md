@@ -1,0 +1,5 @@
+kind: fixed
+area: graph-editor
+page: user-guide/graph-editor/canvas.md
+
+Large selections take less work to display, cut and delete. Right-clicking a node and choosing Duplicate copies that node even if other nodes are selected. Removing a Data Input keeps a shared dataset available to the remaining inputs. Pipeline workers copy fewer unrelated results when a step runs.

@@ -1061,7 +1061,8 @@ private:
     // For NodeType::PluginCustom, `name` is the extension type id: the node can
     // be added while its extension is registered.
     bool CanAddNodeToGraph(NodeType type, const std::string& name = {}) const;
-    void DeleteNode(int node_id);
+    // Compound edits (cut frame, move or replace step) already saved their own undo entry.
+    void DeleteNodes(const std::set<int>& selected, bool save_undo);
     void ClearGraph();
 
     // Link management
@@ -1169,7 +1170,7 @@ private:
     void CopyFrame(int frame_id);
     void CutFrame(int frame_id);
     std::vector<int> NodesInsideFrame(const CanvasFrame& frame) const;
-    void DuplicateSelection();
+    void DuplicateSelection(int context_node = -1);
 
     // The free spot nearest the middle of the view for something of `size`
     // (grid units); the default is a node's box with its labels and pins.
