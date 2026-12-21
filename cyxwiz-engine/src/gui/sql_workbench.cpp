@@ -118,6 +118,7 @@ struct SqlWorkbenchDialog::Run {
     std::string label;
     std::string draft;  // the editor text the run was started from
     std::weak_ptr<cyxwiz::SqlTransform> transform;
+    std::stop_source stop;
     std::atomic<bool> done{false};
     cyxwiz::SqlTransformResult result;
     cyxwiz::DatasetProfile profile;                   // of the result, computed on the worker
@@ -348,7 +349,11 @@ void SqlWorkbenchDialog::StartRun(RunKind kind, size_t part_index, bool on_sampl
             // The time shown is the query's; profiling the result comes after.
             raw->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             transform.reset();  // Release DuckDB's input copies before profiling.
-            if (profile && raw->result.ok && raw->result.table) raw->profile = cyxwiz::ProfileArrow(raw->result.table);
+            if (profile && raw->result.ok && raw->result.table) {
+                cyxwiz::ProfileOptions options;
+                options.stop = raw->stop.get_token();
+                raw->profile = cyxwiz::ProfileArrow(raw->result.table, options);
+            }
             if (raw->result.ok && (mode == cyxwiz::SqlRunMode::Explain || mode == cyxwiz::SqlRunMode::Profile)) {
                 raw->plan = cyxwiz::sqlplan::ParsePlanJson(raw->result.plan);
                 cyxwiz::sqlplan::ExplainPlan(raw->plan, query, sqlstep::OutlineSqlQuery(query));
@@ -361,6 +366,10 @@ void SqlWorkbenchDialog::StartRun(RunKind kind, size_t part_index, bool on_sampl
             raw->result.error = "Unknown error running SQL";
         }
         transform.reset();
+        if (raw->stop.stop_requested()) {
+            raw->result = {};
+            raw->result.cancelled = true;
+        }
         raw->done = true;
     });
     run_ = std::move(run);
@@ -371,6 +380,7 @@ void SqlWorkbenchDialog::StartRun(RunKind kind, size_t part_index, bool on_sampl
 
 void SqlWorkbenchDialog::StopRun() {
     if (run_) {
+        run_->stop.request_stop();
         if (auto transform = run_->transform.lock()) transform->Interrupt();
     }
 }

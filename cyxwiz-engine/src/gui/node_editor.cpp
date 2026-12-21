@@ -5,6 +5,7 @@
 #include "../core/graph_topology_utils.h"
 #include "../core/pipeline_type_names.h"
 #include "node_editor.h"
+#include "graph_edit_state.h"
 #include "node_editor_task_nodes.h"
 #include "appearance_settings.h"
 #include "../core/freeze_actions.h"
@@ -666,16 +667,17 @@ void NodeEditor::Render() {
             node_under_press_ = is_node_hovered && !is_pin_hovered ? hovered_node_id : -1;
         }
 
-        // Moving nodes is one undo step per drag: the graph as the press found
-        // it goes on the undo stack when, on release, a node is elsewhere (and
-        // the graph is still the same one: a load during the press is not undone).
+        // Keep the pre-drag layout. A click without a move needs no copy of the graph.
         const bool press_on_canvas =
             ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&  // a node's drag button
             ImGui::IsMouseHoveringRect(canvas_origin_, ImVec2(canvas_origin_.x + canvas_size_.x,
                                                               canvas_origin_.y + canvas_size_.y));
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && press_on_canvas) {
-            press_snapshot_ = CaptureSnapshot();
+            auto& press = press_snapshot_.emplace();
+            press.positions = cached_node_positions_;
+            for (const auto& [id, pos] : pending_positions_) press.positions[id] = pos;
+            press.frames = frames_;
             press_snapshot_generation_ = graph_generation_;
         }
         if (press_snapshot_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) FinishCanvasPress();
@@ -1047,19 +1049,27 @@ void NodeEditor::Render() {
 
 void NodeEditor::FinishCanvasPress() {
     if (!press_snapshot_) return;
-    bool moved = false;
-    for (const auto& [id, pos] : cached_node_positions_) {
-        const auto before = press_snapshot_->positions.find(id);
-        if (before != press_snapshot_->positions.end() &&
-            (std::abs(before->second.x - pos.x) > 0.5f || std::abs(before->second.y - pos.y) > 0.5f)) {
-            moved = true;
-            break;
-        }
-    }
-    if (moved && press_snapshot_generation_ == graph_generation_) {
+    if (press_snapshot_generation_ == graph_generation_ &&
+        detail::CanvasLayoutMoved(*press_snapshot_, cached_node_positions_, frames_)) {
+        CaptureGraphContents(*press_snapshot_);
         PushUndoSnapshot(std::move(*press_snapshot_));
     }
     press_snapshot_.reset();
+}
+
+void NodeEditor::FinishNotePress() {
+    const int id = std::exchange(dragging_annotation_id_, -1);
+    if (id < 0) return;
+    for (size_t i = 0; i < annotations_.size(); ++i) {
+        const auto& note = annotations_[i];
+        if (note.id != id) continue;
+        if (note.position.x != note_press_position_.x || note.position.y != note_press_position_.y) {
+            auto snapshot = CaptureSnapshot();
+            snapshot.annotations[i].position = note_press_position_;
+            PushUndoSnapshot(std::move(snapshot));
+        }
+        break;
+    }
 }
 
 void NodeEditor::EndPressCanvasMissed() {
@@ -1069,17 +1079,7 @@ void NodeEditor::EndPressCanvasMissed() {
     dragging_knime_node_id_ = -1;
     dragging_frame_id_ = -1;
     resizing_frame_id_ = -1;
-    if (dragging_annotation_id_ >= 0) {
-        for (const auto& annotation : annotations_) {
-            if (annotation.id != dragging_annotation_id_) continue;
-            if (note_press_snapshot_ && (annotation.position.x != note_press_position_.x ||
-                                         annotation.position.y != note_press_position_.y))
-                PushUndoSnapshot(std::move(*note_press_snapshot_));
-            break;
-        }
-        dragging_annotation_id_ = -1;
-        note_press_snapshot_.reset();
-    }
+    FinishNotePress();
     // Where the nodes were when the canvas was last drawn is where the
     // press left them: a move before it hid is one undo step.
     FinishCanvasPress();
@@ -3132,14 +3132,9 @@ void NodeEditor::HandleInteractions() {
 
     // Only when the canvas has the keyboard: Delete in another panel's text
     // field (or a field on a node) edits that text, not the graph.
-    const bool canvas_has_keys = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-                                 !ImGui::GetIO().WantTextInput;
-    if (num_selected_nodes == 0 && selected_annotation_id_ >= 0 && canvas_has_keys &&
-        ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-        DeleteNote(selected_annotation_id_);  // a selected note (Delete did nothing)
-    }
-    if (num_selected_nodes > 0 && canvas_has_keys && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-        DeleteSelected();
+    if (detail::CanvasDeletePressed()) {
+        if (num_selected_nodes > 0) DeleteSelected();
+        else if (selected_annotation_id_ >= 0) DeleteNote(selected_annotation_id_);
     }
 }
 
@@ -3634,7 +3629,6 @@ void NodeEditor::RenderAnnotations() {
             selected_annotation_id_ = annotation.id;
             if (mouse_in_title && !mouse_on_min_btn) {
                 dragging_annotation_id_ = annotation.id;
-                note_press_snapshot_ = CaptureSnapshot();
                 note_press_position_ = annotation.position;
                 annotation_drag_offset_ = ImVec2(mouse_pos.x - screen_pos.x, mouse_pos.y - screen_pos.y);
             }
@@ -3652,11 +3646,7 @@ void NodeEditor::RenderAnnotations() {
         }
 
         if (dragging_annotation_id_ == annotation.id && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-            dragging_annotation_id_ = -1;
-            if (note_press_snapshot_ && (annotation.position.x != note_press_position_.x ||
-                                         annotation.position.y != note_press_position_.y))
-                PushUndoSnapshot(std::move(*note_press_snapshot_));
-            note_press_snapshot_.reset();
+            FinishNotePress();
         }
 
         // Colors

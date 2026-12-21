@@ -1,4 +1,5 @@
 #include "node_editor.h"
+#include "graph_edit_state.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "subgraph_presentation.h"
 #include "properties.h"
@@ -14,28 +15,33 @@ namespace gui {
 
 GraphSnapshot NodeEditor::CaptureSnapshot() const {
     GraphSnapshot snapshot;
-    snapshot.nodes = nodes_;
-    snapshot.subgraphs = subgraphs_;
     snapshot.positions = cached_node_positions_;
     for (const auto& [id, pos] : pending_positions_) snapshot.positions[id] = pos;
+    snapshot.frames = frames_;
+    CaptureGraphContents(snapshot);
+    return snapshot;
+}
+
+void NodeEditor::CaptureGraphContents(GraphSnapshot& snapshot) const {
+    snapshot.nodes = nodes_;
+    snapshot.subgraphs = subgraphs_;
     snapshot.links = links_;
     snapshot.next_node_id = next_node_id_;
     snapshot.next_pin_id = next_pin_id_;
     snapshot.next_link_id = next_link_id_;
     snapshot.annotations = annotations_;
     snapshot.next_annotation_id = next_annotation_id_;
-    snapshot.frames = frames_;
     snapshot.next_frame_id = next_frame_id_;
     snapshot.groups = groups_;
     snapshot.next_group_id = next_group_id_;
-    return snapshot;
 }
 
-void NodeEditor::RestoreFramesAndGroups(const GraphSnapshot& snapshot) {
-    frames_ = snapshot.frames;
-    next_frame_id_ = snapshot.next_frame_id;
-    groups_ = snapshot.groups;
-    next_group_id_ = snapshot.next_group_id;
+void NodeEditor::SwapFramesAndGroups(GraphSnapshot& snapshot) {
+    using std::swap;
+    swap(frames_, snapshot.frames);
+    swap(next_frame_id_, snapshot.next_frame_id);
+    swap(groups_, snapshot.groups);
+    swap(next_group_id_, snapshot.next_group_id);
     selected_frame_id_ = -1;
     dragging_frame_id_ = -1;
     resizing_frame_id_ = -1;
@@ -60,105 +66,46 @@ void NodeEditor::PushUndoSnapshot(GraphSnapshot snapshot) {
 }
 
 void NodeEditor::Undo() {
-    if (!CanReplaceGraph("undo graph edits")) return;
-    if (!CanUndo()) {
-        spdlog::debug("Nothing to undo");
-        return;
-    }
-
-    // Save current state to redo stack
-    redo_stack_.push_back(CaptureSnapshot());
-
-    // Restore previous state from undo stack
-    GraphSnapshot previous = undo_stack_.back();
-    undo_stack_.pop_back();
-
-    if (properties_panel_) properties_panel_->ClearNodeReferences();
-    std::vector<MLNode> before = nodes_;
-    for (const auto& data : subgraphs_)
-        if (!data.expanded) before.insert(before.end(), data.internal_nodes.begin(), data.internal_nodes.end());
-    nodes_ = previous.nodes;
-    subgraphs_ = previous.subgraphs;
-    cached_node_positions_ = previous.positions;
-    pending_positions_ = previous.positions;
-    pending_positions_frames_ = 3;
-    pending_context_reset_ = true;
-    pending_context_keep_view_ = true;
-    selected_node_ids_.clear();
-    ClearValidationState();
-    links_ = previous.links;
-    next_node_id_ = previous.next_node_id;
-    next_pin_id_ = previous.next_pin_id;
-    next_link_id_ = previous.next_link_id;
-    annotations_ = previous.annotations;
-    next_annotation_id_ = previous.next_annotation_id;
-    RestoreFramesAndGroups(previous);
-    selected_annotation_id_ = -1;
-    dragging_annotation_id_ = -1;
-    editing_annotation_ = false;
-
-    // Rebuild pin lookup after restoring state
-    RebuildPinLookup();
-    SyncDataAfterSwap(before);
-
-    // Clear selection
-    ImNodes::ClearNodeSelection();
-    ImNodes::ClearLinkSelection();
-    selected_node_id_ = -1;
-
-    spdlog::info("Undo performed (undo stack: {}, redo stack: {})",
-                 undo_stack_.size(), redo_stack_.size());
+    if (CanReplaceGraph("undo graph edits") && CanUndo()) ExchangeHistory(undo_stack_, redo_stack_);
 }
 
 void NodeEditor::Redo() {
-    if (!CanReplaceGraph("redo graph edits")) return;
-    if (!CanRedo()) {
-        spdlog::debug("Nothing to redo");
-        return;
-    }
+    if (CanReplaceGraph("redo graph edits") && CanRedo()) ExchangeHistory(redo_stack_, undo_stack_);
+}
 
-    // Save current state to undo stack
-    undo_stack_.push_back(CaptureSnapshot());
-
-    // Restore next state from redo stack
-    GraphSnapshot next = redo_stack_.back();
-    redo_stack_.pop_back();
-
+void NodeEditor::ExchangeHistory(std::vector<GraphSnapshot>& from, std::vector<GraphSnapshot>& to) {
+    // Exchange ownership with the history entry. Its outgoing nodes also
+    // supply the old dataset names, including steps in collapsed subgraphs.
     if (properties_panel_) properties_panel_->ClearNodeReferences();
-    std::vector<MLNode> before = nodes_;
-    for (const auto& data : subgraphs_)
-        if (!data.expanded) before.insert(before.end(), data.internal_nodes.begin(), data.internal_nodes.end());
-    nodes_ = next.nodes;
-    subgraphs_ = next.subgraphs;
-    cached_node_positions_ = next.positions;
-    pending_positions_ = next.positions;
+    press_snapshot_.reset();
+    auto& state = from.back();
+    for (const auto& [id, pos] : pending_positions_) cached_node_positions_[id] = pos;
+    using std::swap;
+    swap(nodes_, state.nodes);
+    swap(subgraphs_, state.subgraphs);
+    swap(links_, state.links);
+    swap(cached_node_positions_, state.positions);
+    swap(next_node_id_, state.next_node_id);
+    swap(next_pin_id_, state.next_pin_id);
+    swap(next_link_id_, state.next_link_id);
+    swap(annotations_, state.annotations);
+    swap(next_annotation_id_, state.next_annotation_id);
+    SwapFramesAndGroups(state);
+    to.push_back(std::move(state));
+    from.pop_back();
+
+    pending_positions_ = cached_node_positions_;
     pending_positions_frames_ = 3;
     pending_context_reset_ = true;
     pending_context_keep_view_ = true;
-    selected_node_ids_.clear();
-    ClearValidationState();
-    links_ = next.links;
-    next_node_id_ = next.next_node_id;
-    next_pin_id_ = next.next_pin_id;
-    next_link_id_ = next.next_link_id;
-    annotations_ = next.annotations;
-    next_annotation_id_ = next.next_annotation_id;
-    RestoreFramesAndGroups(next);
-    selected_annotation_id_ = -1;
-    dragging_annotation_id_ = -1;
+    selected_annotation_id_ = dragging_annotation_id_ = -1;
     editing_annotation_ = false;
-
-    // Rebuild pin lookup after restoring state
+    ClearValidationState();
     RebuildPinLookup();
-    SyncDataAfterSwap(before);
-
-    // Clear selection
-    ImNodes::ClearNodeSelection();
-    ImNodes::ClearLinkSelection();
-    selected_node_id_ = -1;
-
-    spdlog::info("Redo performed (undo stack: {}, redo stack: {})",
-                 undo_stack_.size(), redo_stack_.size());
+    SyncDataAfterSwap(to.back().nodes, to.back().subgraphs);
+    ClearSelection();
+    spdlog::info("{} performed (undo stack: {}, redo stack: {})",
+                 &from == &undo_stack_ ? "Undo" : "Redo", undo_stack_.size(), redo_stack_.size());
 }
 
 // ===== Clipboard Support =====
@@ -298,41 +245,11 @@ void NodeEditor::CopySelection() {
 }
 
 bool NodeEditor::CopyNodes(const std::vector<int>& selected_ids) {
-    clipboard_.valid = false;
-    for (int id : selected_ids) {
-        if (IsSubgraphNode(id) || IsSubgraphMember(id)) {
-            spdlog::warn("Subgraph copy/cut/duplicate is not supported yet; save and load the complete graph instead.");
-            return false;
-        }
+    if (!detail::CopyGraphSelection(clipboard_, selected_ids, nodes_, links_, subgraphs_,
+                                    cached_node_positions_, pending_positions_)) {
+        spdlog::warn("Cannot copy a stale selection or parts of a subgraph. Select ordinary nodes or save the complete graph.");
+        return false;
     }
-
-    // Build set for quick lookup
-    std::set<int> selected_set(selected_ids.begin(), selected_ids.end());
-
-    // Copy the nodes and where they sit
-    clipboard_.nodes.clear();
-    clipboard_.links.clear();
-    clipboard_.positions.clear();
-    clipboard_.frame.reset();
-
-    for (int node_id : selected_ids) {
-        auto it = std::find_if(nodes_.begin(), nodes_.end(),
-            [node_id](const MLNode& node) { return node.id == node_id; });
-        if (it != nodes_.end()) {
-            clipboard_.nodes.push_back(*it);
-            const auto pos = cached_node_positions_.find(node_id);
-            if (pos != cached_node_positions_.end()) clipboard_.positions[node_id] = pos->second;
-        }
-    }
-
-    // Copy internal links (links between selected nodes only)
-    for (const auto& link : links_) {
-        if (selected_set.count(link.from_node) && selected_set.count(link.to_node)) {
-            clipboard_.links.push_back(link);
-        }
-    }
-
-    clipboard_.valid = true;
     spdlog::info("Copied {} nodes and {} internal links to clipboard",
                  clipboard_.nodes.size(), clipboard_.links.size());
     return true;
@@ -444,21 +361,16 @@ void NodeEditor::PasteClipboard() {
 // Copies the selection beside itself through the clipboard, then puts back
 // what the user had copied: Duplicate is not Copy.
 void NodeEditor::DuplicateSelection() {
-    const auto kept = clipboard_;
+    auto kept = std::move(clipboard_);
     CopySelection();
     if (clipboard_.valid) PasteClipboard();
-    clipboard_ = kept;
+    clipboard_ = std::move(kept);
 }
 
 // ===== Keyboard Shortcuts =====
 
 void NodeEditor::HandleKeyboardShortcuts() {
-    // Only process shortcuts when node editor window is focused
-    if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
-        return;
-    }
-    // A text field on a node has the keys: Ctrl+A, M, F ... are its typing.
-    if (ImGui::GetIO().WantTextInput) return;
+    if (!detail::CanvasHasKeyboard()) return;
 
     const bool ctrl = ImGui::GetIO().KeyCtrl;
     const bool shift = ImGui::GetIO().KeyShift;

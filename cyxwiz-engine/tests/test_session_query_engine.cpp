@@ -176,6 +176,30 @@ int main() {
         Check(r.ok && r.table && r.table->num_rows() == 3 && IntAt(r.table, 1, 0) == 3, "group by: " + r.error);
         Check(r.inputs.size() == 1 && r.inputs[0] == "Spotify tracks" && r.rows_in_inputs == 6, "the tables the SQL reads, with their rows");
         Check(engine.AttachArrow("Spotify tracks", 1, t, &error), "same version: no work");
+        {
+            std::stop_source stop;
+            stop.request_stop();
+            Check(!engine.AttachArrow("Spotify tracks", 2, t, &error, stop.get_token()) &&
+                      error == "Cancelled." && engine.IsAttached("Spotify tracks", 1),
+                  "a stopped attachment preserves the previous version");
+            error.clear();
+            std::stop_source active;
+            arrow::Int64Builder values;
+            constexpr int64_t rows = 128 * 1024 + 3;
+            Check(values.Reserve(rows).ok(), "reserve two groups");
+            for (int64_t i = 0; i < rows; ++i) values.UnsafeAppend(i);
+            std::shared_ptr<arrow::Array> data;
+            Check(values.Finish(&data).ok(), "build two groups");
+            auto two = arrow::Table::Make(arrow::schema({arrow::field("x", arrow::int64())}), {data});
+            Check(engine.AttachArrow("multi", 1, two, &error, active.get_token()), "attach two groups: " + error);
+            QueryRequest count;
+            count.sql = "SELECT count(*), min(x), max(x) FROM multi";
+            auto seen = engine.Run(count);
+            Check(seen.ok && seen.table && seen.table->num_rows() == 1 && seen.table->num_columns() == 3 &&
+                      IntAt(seen.table, 0, 0) == rows && IntAt(seen.table, 1, 0) == 0 &&
+                      IntAt(seen.table, 2, 0) == rows - 1, "last partial row group preserved");
+            engine.Detach("multi");
+        }
 
         // Parameters are bound, never pasted into the text.
         q.sql = "SELECT count(*) AS n FROM \"Spotify tracks\" WHERE album_type = ? AND popularity >= ?";

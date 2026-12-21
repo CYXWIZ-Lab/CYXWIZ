@@ -73,7 +73,7 @@ after your groups. In the ResNet example
 1. In the **Nodes** panel, under **Studio Tools**, drag **Frame** onto the
    canvas.
 2. Drag the frame's title bar to move it, and its bottom-right corner to
-   resize it.
+   resize it. Press Ctrl+Z to undo the move or resize.
 3. Optional: double-click the title bar. The **Edit Frame** dialog has
    **Title:** and **Description:** with **Save** and **Cancel**.
 

@@ -82,12 +82,13 @@ static void UnregisterNodeDatasetIfOwned(const MLNode& node) {
     reg.UnregisterTextDataset(it->second);
 }
 
-void NodeEditor::SyncDataAfterSwap(const std::vector<MLNode>& before) {
+void NodeEditor::SyncDataAfterSwap(const std::vector<MLNode>& before, const std::vector<SubgraphData>& collapsed) {
     // Every node now on the canvas or inside a collapsed subgraph.
-    std::vector<const MLNode*> after;
-    for (const auto& node : nodes_) after.push_back(&node);
-    for (const auto& data : subgraphs_)
-        if (!data.expanded) for (const auto& node : data.internal_nodes) after.push_back(&node);
+    std::vector<MLNode*> after;
+    after.reserve(nodes_.size());
+    for (auto& node : nodes_) after.push_back(&node);
+    for (auto& data : subgraphs_)
+        if (!data.expanded) for (auto& node : data.internal_nodes) after.push_back(&node);
     const auto dataset_of = [](const MLNode& node) -> std::string {
         if (node.type != NodeType::DataInput) return "";
         const auto it = node.parameters.find("dataset_name");
@@ -102,16 +103,20 @@ void NodeEditor::SyncDataAfterSwap(const std::vector<MLNode>& before) {
     // Gone: a node no longer in the graph, or a Data Input whose undo went
     // back to another file. Its data and its run results go.
     std::set<int> released;
-    for (const auto& node : before) {
+    const auto release_old = [&](const MLNode& node) {
         const auto it = now.find(node.id);
         const std::string was = dataset_of(node);
         if (it == now.end() || it->second != was) released.insert(node.id);
         if (!was.empty() && !named.count(was)) UnregisterNodeDatasetIfOwned(node);
-    }
+    };
+    for (const auto& node : before) release_old(node);
+    for (const auto& data : collapsed)
+        if (!data.expanded) for (const auto& node : data.internal_nodes) release_old(node);
     ReleaseRunData(released);
     // Back: a Data Input whose data is not held reads Not loaded (its Apply
     // reloads it), not the "loaded" its snapshot remembered.
-    for (auto& node : nodes_) {
+    for (auto* restored : after) {
+        auto& node = *restored;
         const std::string name = dataset_of(node);
         if (name.empty() || cyxwiz::loaders::GetByRegisteredDataset(name)) continue;
         if (node.parameters["data_loaded"] != "false") {
@@ -295,14 +300,15 @@ void NodeEditor::ResetGraphContents() {
     pending_positions_.clear();
     pending_positions_frames_ = 0;
     cached_node_positions_.clear();
-    RestoreFramesAndGroups(GraphSnapshot{});
+    GraphSnapshot empty{};
+    SwapFramesAndGroups(empty);
     annotations_.clear();
     next_annotation_id_ = 1;
     // Note state names notes of the graph that is gone (ids restart at 1).
     selected_annotation_id_ = -1;
     dragging_annotation_id_ = -1;
     editing_annotation_ = false;
-    note_press_snapshot_.reset();
+    press_snapshot_.reset();
     note_menu_id_ = -1;
 
     // Clear pin lookup
@@ -535,7 +541,7 @@ void NodeEditor::ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const 
     for (const auto& node : next) kept.insert(node.id);
     for (auto& group : groups_) std::erase_if(group.node_ids, [&](int id) { return !kept.count(id); });
 
-    const std::vector<MLNode> before = nodes_;
+    const auto before = std::move(nodes_);
     nodes_ = std::move(next);
     links_ = std::move(next_links);
     RebuildPinLookup();

@@ -1,4 +1,5 @@
 #include "gui/subgraph_presentation.h"
+#include "gui/graph_edit_state.h"
 #include <imgui.h>
 #include <imnodes.h>
 #include <iostream>
@@ -104,6 +105,23 @@ int main() {
         Check(Frame(f,false,1.0f,5).select==-1,"a selected frame renders and asks nothing without a click");
         Check(Frame(f,false,0.5f).collapse==-1,"zoomed frame renders");
         Check(Frame(f,false,1.5f).collapse==-1,"larger frame renders");
+        // No native window. Route a real ImGui Delete event with explicit focus.
+        io.AddKeyEvent(ImGuiKey_Delete, true);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowFocus();
+        ImGui::Begin("Canvas");
+        Check(CanvasDeletePressed(), "focused canvas receives Delete");
+        io.WantTextInput = true;
+        Check(!CanvasDeletePressed(), "typing keeps Delete away from graph edits");
+        io.WantTextInput = false;
+        ImGui::End();
+        ImGui::SetNextWindowFocus();
+        ImGui::Begin("Other");
+        ImGui::End();
+        ImGui::Begin("Canvas");
+        Check(!CanvasDeletePressed(), "another panel keeps Delete away from the canvas");
+        ImGui::End();
+        ImGui::Render();
         ImNodes::DestroyContext(); ImGui::DestroyContext();
         std::cout<<"PASS: "<<checks<<" subgraph presentation checks\n";
     } catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }

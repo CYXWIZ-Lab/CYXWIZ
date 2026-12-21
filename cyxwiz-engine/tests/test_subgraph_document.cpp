@@ -1,4 +1,5 @@
 #include "gui/subgraph_document.h"
+#include "gui/graph_edit_state.h"
 #include "core/graph_fingerprint.h"
 #include "core/preparation_recipe.h"
 #include <fstream>
@@ -46,6 +47,33 @@ struct Fixture {
     std::vector<NodeLink> links{{1, 1, 11, 5, 51}, {3, 5, 52, 4, 41}};
     json Save() { json doc; WriteEditorGraphContent(doc, nodes, links, {group}, {{2,{123,456}}}); return doc; }
 };
+
+void CheckGraphEdits() {
+    Fixture f;
+    ClipboardData clip;
+    const std::vector<MLNode> nodes{f.source, f.first, f.second, f.sink};
+    const std::vector<NodeLink> links{f.internal, {1, 1, 11, 2, 21}};
+    Check(CopyGraphSelection(clip, {3, 2}, nodes, links, {}, {{2, {1, 2}}, {3, {5, 6}}}, {{2, {7, 8}}}),
+          "ordinary selection copies");
+    Check(clip.valid && clip.nodes.size() == 2 && clip.nodes.front().id == 3 && clip.nodes.back().id == 2,
+          "clipboard preserves selection order");
+    Check(clip.links.size() == 1 && clip.links.front().from_node == 2 && clip.links.front().to_node == 3,
+          "only internal links copied");
+    Check(clip.positions.at(2).x == 7 && clip.positions.at(3).x == 5, "pending position wins before first draw");
+    Check(!CopyGraphSelection(clip, {1, 99}, nodes, links, {}, {}, {}) && !clip.valid, "stale copy cannot be pasted");
+    Check(!CopyGraphSelection(clip, {2, 2}, nodes, links, {}, {}, {}), "duplicate IDs refused");
+    Check(!CopyGraphSelection(clip, {5}, f.nodes, f.links, {}, {}, {}), "wrapper refused");
+    Check(!CopyGraphSelection(clip, {2}, nodes, links, {f.group}, {}, {}), "subgraph member refused");
+    Check(CopyGraphSelection(clip, {}, nodes, links, {}, {}, {}) && clip.nodes.empty(), "empty frame may be copied");
+    GraphSnapshot press{};
+    press.positions = {{1, {15, 22}}, {3, {4, 5}}};
+    Check(!CanvasLayoutMoved(press, {{1, {15.1f, 22}}, {2, {9, 10}}}, {}), "jitter and new IDs are not moves");
+    Check(CanvasLayoutMoved(press, {{3, {4, 6}}}, {}), "move survives missing earlier ID");
+    press.frames.emplace_back();
+    auto frames = press.frames;
+    frames.front().size.x += 20;
+    Check(CanvasLayoutMoved(press, press.positions, frames), "frame-only resize is undoable");
+}
 
 // Exercise the persistence boundary with the real Engine node factory and fresh IDs.
 void ReadFresh(const json& doc) {
@@ -121,6 +149,7 @@ int main(int argc, char** argv) {
         if (argc == 3 && std::string(argv[1]) == "--read") {
             std::ifstream file(argv[2]); json doc; file >> doc; ReadFresh(doc);
         } else {
+            CheckGraphEdits();
             CheckRecipeFingerprint();
             Fixture f;
             const json original = f.Save();
