@@ -66,6 +66,8 @@ what is particular to its data. Take lesson 2 first.
 2. [Watch tensors and pause training](studio-debugger-watches.md)
    (15 minutes). Scan recorded outputs, step through live calls and check
    runtime events and optimizer checkpoints.
+3. [Find the first numerical difference between training runs](studio-debugger-differences.md)
+   (10 minutes). Check alignment and inspect the first saved output outside tolerance.
 
 ## More lessons
 

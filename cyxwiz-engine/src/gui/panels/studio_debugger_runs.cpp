@@ -56,6 +56,7 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
     recorded_node_ = -1;
     center_recording_ = true;
     optimizer_.reset();
+    differences_.reset();
     // Model > Layers reads this run from now on (a snapshot opened from
     // Compare before Layers is shown is kept).
     layer_capture_.reset();
@@ -463,6 +464,12 @@ void StudioDebuggerPanel::RenderRunHistory() {
 }
 
 void StudioDebuggerPanel::RenderSnapshotTable() {
+    static const char* const views[] = {"Snapshots", "Numerical differences"};
+    SubViewSelector("##training_compare", views, 2, &snapshot_view_);
+    if (snapshot_view_ == 1) {
+        RenderNumericalDifferences();
+        return;
+    }
     const auto table = ts::SnapshotTableFor(shown_training_run_, shown_training_record_, shown_training_captures_);
     ImGui::BeginChild("StudioDebuggerSnapshots", ImVec2(0.0f, 0.0f), false);
     CardHeading(table.heading.c_str());

@@ -38,6 +38,7 @@ class LiveGraphCompile;
 namespace studio_hover { struct Evidence; }
 struct StudioRestart;
 struct StudioOptimizerView;
+struct StudioDifferenceView;
 class DebugModelSession;
 struct ItemsRun;
 namespace occlusion {
@@ -276,6 +277,9 @@ private:
     void RenderRunComparison();
     // Overview > Compare for a shown training run: its snapshot table.
     void RenderSnapshotTable();
+    void RenderNumericalDifferences();
+    std::shared_ptr<StudioDifferenceView> differences_;
+    int snapshot_view_ = 0;
     // Shows a training run's snapshots in place of the debug run's capture.
     void ShowTrainingRun(const std::string& run_id);
     // The shown run's sample facts: the training run's when one is shown.

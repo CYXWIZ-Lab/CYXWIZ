@@ -99,7 +99,7 @@ In narrow panels, use the list and inspector buttons to switch panes.
 
 | Section | Views | What you read there |
 | --- | --- | --- |
-| **Overview** | **Summary**, **Runs**, **Compare** | The outcome, the sample and the device; the saved runs; one run against another. See [Training runs and their snapshots](layer-capture.md#training-runs-and-their-snapshots). |
+| **Overview** | **Summary**, **Runs**, **Compare** | Review outcomes and saved runs. For training, inspect [snapshots](layer-capture.md#training-runs-and-their-snapshots) or [compare recorded outputs](../../tutorials/studio-debugger-differences.md) across two runs. |
 | **Data** | One view | The first prepared batch when a Smoke Run stored one. |
 | **Model** | **Layers**, **Construction**, **Shape comparison**, **Graph path**, **Recorded tensor** | Inspect [layer values](inspect-layers.md) or follow a saved graph. **Recorded tensor** opens values from a training capture. Construction and shape comparison use the local trace. |
 | **Training** | **Loss & metrics**, **Gradients**, **Local debug** | Pick an epoch on a saved training curve and inspect its captured parameter gradients. Choose **Local debug** for the single sample’s gradient health and loss calculation. |

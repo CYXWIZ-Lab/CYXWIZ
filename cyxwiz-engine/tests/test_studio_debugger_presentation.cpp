@@ -5,6 +5,10 @@
 
 #include "../src/core/studio_debugger_presentation.h"
 #include "../src/core/studio_recording.h"
+#include "../src/core/training_difference.h"
+#include "../src/core/layer_capture_store.h"
+#include "../src/core/debug_run_paths.h"
+#include <chrono>
 #include "../src/core/studio_optimizer_presentation.h"
 #include "../src/gui/panels/studio_evaluation_notice.h"
 #include "../src/core/studio_live_debug.h"
@@ -538,6 +542,78 @@ static void TestEvaluationDetails() {
 }
 
 int main() {
+    namespace diff = cyxwiz::training_difference;
+    diff::Request q;
+    q.absolute = 0.25;
+    q.relative = 0.125;
+    Check(!diff::Measure(2, 2.5, q).outside && diff::Measure(2, 2.501, q).outside, "strict tolerance boundary");
+    Check(diff::Measure(0, 0, q).relative == 0 && std::isinf(diff::Measure(0, 1, q).relative), "zero reference");
+    Check(diff::Measure(1, 1.4, q).outside && !diff::Measure(1.4, 1, q).outside, "swap changes reference");
+    Check(diff::Measure(NAN, NAN, q).outside && diff::Measure(INFINITY, INFINITY, q).outside, "nonfinite observations");
+    Check(diff::Coordinate({8, 8, 8}, 267) == "[4, 1, 3]", "row-major coordinate");
+    diff::Report report;
+    report.rows.resize(3);
+    report.rows[0].hits = {0, 32};
+    report.rows[1].gap = "Missing";
+    report.rows[2].hits = {337};
+    Check(report.Next({0, 31}, false).offset == 32 && report.Next({0, 32}, false).row == 2 &&
+          report.Next({2, 337}, true).offset == 32 && report.Next({0, 0}, true).row == -1 &&
+          report.Next({2, 337}, false).row == -1, "navigate across gaps without wrapping");
+    {
+        namespace fs = std::filesystem;
+        const auto path = fs::temp_directory_path() /
+            ("studio-compare-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        if (!fs::create_directory(path)) return EXIT_FAILURE;
+        ScopedDebugRunRootOverrideForTesting store(path);
+        q = {"reference", "candidate", path};
+        StudioRecording graph;
+        graph.project = StudioProjectKey(path);
+        graph.revision = 42;
+        graph.nodes = {{7, 1, "Shared"}};
+        auto save = [&](const std::string& id, float input, bool omit) {
+            TrainingRunRecord run;
+            run.run_id = id;
+            run.studio_graph = graph.Encode();
+            run.epochs = {{1}, {2}};
+            run.label_values = {1};
+            run.label_shape = {1};
+            Check(SaveTrainingRunRecord(run), "save numerical difference run");
+            for (int epoch : {1, 2}) {
+                std::vector<CapturedLayer> layers;
+                for (size_t call : {0, 1, 2}) {
+                    if (omit && call == 1 && epoch == 1) continue;
+                    auto& layer = layers.emplace_back();
+                    layer.node_id = 7;
+                    layer.node_name = "Shared";
+                    layer.invocation = call;
+                    auto x = Tensor::Ones({1, 2}), y = Tensor::Zeros({1, 2});
+                    x.MutableData<float>()[0] = input;
+                    if (id == q.b && epoch == 2 && call == 2) y.MutableData<float>()[1] = .25f;
+                    layer.tensors.push_back({CapturedTensorRole::Input, "input", x});
+                    layer.tensors.push_back({CapturedTensorRole::Output, "output", y});
+                }
+                Check(SaveLayerCapture(LayerCapture({}, std::move(layers), 0, 0), id, EpochCaptureLabel(epoch)),
+                      "save repeated layer calls");
+            }
+        };
+        save(q.a, 1, false);
+        save(q.b, 1, true);
+        auto result = diff::Compare(q);
+        Check(result.uncertain && !result.blocked && result.values == 10 && result.gaps == 1 &&
+              result.hits == 1 && result.first.row == 5 && result.first.offset == 1,
+              "missing repeated call stays a gap before first difference");
+        q.epoch = 2;
+        q.absolute = .25;
+        result = diff::Compare(q);
+        Check(result.values == 6 && !result.gaps && !result.hits, "epoch filter and exact threshold");
+        save(q.b, 2, false);
+        Check(diff::Compare(q).blocked, "mismatched first input blocks comparison");
+        ++graph.revision;
+        save(q.b, 1, false);
+        Check(diff::Compare(q).blocked, "edited graph blocks comparison");
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
     TestEvaluationDetails();
     const auto notice = EvaluationSummary("Conv2DLayer::Forward failed\nCUDA_ERROR_INVALID_CONTEXT(201)\n#0 file.cpp");
     Check(notice.find("CUDA") != std::string::npos && notice.find("file.cpp") == std::string::npos &&

@@ -9,6 +9,7 @@ since: 1.0.8
 owner: training
 last_reviewed: 2026-12-21
 related:
+  - studio-debugger-differences.md
   - studio-debugger-watches.md
   - ../user-guide/training/studio-debugger.md
   - ../user-guide/training/layer-capture.md
@@ -69,7 +70,7 @@ on the same sample.
 
 1. On the unchanged graph, start **Train** with **F5**. Wait for completion.
 2. In **Saved runs**, select the training recording. **Overview > Runs**
-   lists your runs. **Overview > Compare** shows the training snapshots.
+   lists your runs. **Overview > Compare > Snapshots** shows the training snapshots.
 3. In **Training > Loss & metrics**, select the last epoch on the curve.
    A point with metrics alone cannot supply tensor values.
 4. In **Model > Layers**, select **Cyx Attention** and **Item** 1.
@@ -119,6 +120,10 @@ A similarly named node on the current canvas can represent a different
 computation.
 
 ## Clean up and continue
+
+To check a second recording, [find the first numerical difference between
+two training runs](studio-debugger-differences.md). Keep layer capture enabled
+and use the same project, graph, device and seeds for both runs.
 
 Keep the project copy and recording for [Watch tensors and pause training](studio-debugger-watches.md).
 To finish here, restore your [layer capture settings](../user-guide/training/layer-capture.md)

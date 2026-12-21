@@ -349,6 +349,7 @@ set(ENGINE_SOURCES
     src/core/layer_embedding.cpp
     src/core/unit_weights.cpp
     src/core/training_snapshots_presentation.cpp
+    src/core/training_difference.cpp
     src/core/debug_sample_source.cpp
     src/core/debug_numerics.cpp
     src/core/debug_batch_inspector.cpp
@@ -802,6 +803,7 @@ set(ENGINE_SOURCES
     src/gui/panels/studio_debugger_layers.cpp
     src/gui/panels/studio_debugger_where_it_looks.cpp
     src/gui/panels/studio_debugger_runs.cpp
+    src/gui/panels/studio_debugger_difference.cpp
     src/gui/panels/studio_debugger_top_images.cpp
     src/gui/panels/studio_debugger_contributions.cpp
     src/gui/panels/studio_debugger_items_run.cpp
