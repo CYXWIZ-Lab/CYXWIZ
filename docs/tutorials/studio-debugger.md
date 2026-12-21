@@ -10,6 +10,7 @@ owner: training
 last_reviewed: 2026-12-21
 related:
   - studio-debugger-differences.md
+  - studio-debugger-backward.md
   - studio-debugger-watches.md
   - ../user-guide/training/studio-debugger.md
   - ../user-guide/training/layer-capture.md
@@ -125,6 +126,10 @@ To check a second recording, [find the first numerical difference between
 two training runs](studio-debugger-differences.md). Save **Activations** and
 **Gradients** to compare both forward outputs and parameter gradients.
 Use the same project, graph, device and seeds for both runs.
+
+To see how two loss heads contribute to one gradient,
+[follow a backward pass through a branching classifier](studio-debugger-backward.md).
+Enable **Record backward history** before you train.
 
 Keep the project copy and recording for [Watch tensors and pause training](studio-debugger-watches.md).
 To finish here, restore your [layer capture settings](../user-guide/training/layer-capture.md)

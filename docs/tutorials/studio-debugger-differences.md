@@ -112,8 +112,8 @@ tolerance contributes. A nonfinite observation always counts as a failure.
 5. If differences exist, choose **First difference**. The debugger reads
    epochs in order, then module indices, parameter names and flat offsets.
    **Next difference** can move to another parameter or epoch.
-6. Open **Incoming & outgoing** to check which signals are available.
-   Return to **Parameter gradients** to resume inspection.
+6. To follow the gradients of individual pins during training, start a
+   [backward history recording](studio-debugger-backward.md).
 
 ![Transformer Encoder query gradient at offset 17 with 102 of 102 tensors paired across three epochs](images/studio-debugger-gradients-1.0.8.jpg)
 
@@ -127,9 +127,10 @@ tensors. Layers without parameters, such as Flatten, appear under
 Layer capture runs a separate evaluation pass after each scheduled epoch.
 The saved gradients describe that fixed batch. The optimizer can use other
 examples or accumulate several batches. These snapshots cannot establish
-the actual order of backward calls or the cause of a change. Use a live
-backward watch for an incoming activation gradient. Gradients leaving
-each input pin are unavailable in these recordings.
+the actual order of backward calls or the cause of a change. A live
+backward watch pauses on the incoming gradient. **Backward history**
+records pin values from the actual first training batch of each eligible
+epoch when enabled before training.
 
 Only a matching resume epoch supplies an update number. The view
 limits inspection to eight million paired values and 128 MiB per capture

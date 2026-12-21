@@ -275,6 +275,7 @@ Tensor StepLossGradient(Loss& loss, const Tensor& predictions, const TrainingSte
 void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions, const TrainingStepInput& step,
                   float weight) {
     Tensor grad = StepLossGradient(loss, predictions, step, weight);
+    if (model.History()) model.History()->LossReturn(0, grad);
     if (!step.batch->HasSparseFeatures()) {
         model.Backward(grad);
         return;
@@ -437,8 +438,10 @@ void RunObjective::Backward(IExecutableModel& model, const std::vector<Tensor>& 
     }
     std::vector<Tensor> gradients;
     gradients.reserve(Count());
-    for (size_t i = 0; i < Count(); ++i)
+    for (size_t i = 0; i < Count(); ++i) {
         gradients.push_back(StepLossGradient(LossAt(i), predictions[i], step.ForLoss(i), compiled_[i].weight));
+        if (model.History()) model.History()->LossReturn(i, gradients.back());
+    }
     model.BackwardHeads(gradients);
 }
 

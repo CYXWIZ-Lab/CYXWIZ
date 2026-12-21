@@ -63,7 +63,11 @@ struct LiveCall {
 // The render thread receives immutable, bounded host previews.
 class StudioLiveDebug {
 public:
-    explicit StudioLiveDebug(LiveMarker marker) : marker_(std::move(marker)), armed_(marker_.Observes(false) || marker_.Observes(true)) {}
+    // UI session preference. Freeze the choice for each run at launch.
+    inline static bool record_next_runs = false;
+    const bool record_history;
+    explicit StudioLiveDebug(LiveMarker marker, bool record = false)
+        : record_history(record), marker_(std::move(marker)), armed_(marker_.Observes(false) || marker_.Observes(true)) {}
     struct View {
         std::string run, message, coverage;
         bool paused = false, boundary = false, can_capture = false, capturing = false;

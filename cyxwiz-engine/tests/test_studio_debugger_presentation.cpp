@@ -6,6 +6,7 @@
 #include "../src/core/studio_debugger_presentation.h"
 #include "../src/core/studio_recording.h"
 #include "../src/core/training_difference.h"
+#include "../src/core/backward_history.h"
 #include "../src/core/layer_capture_store.h"
 #include "../src/core/debug_run_paths.h"
 #include <chrono>
@@ -607,6 +608,42 @@ int main() {
         };
         save(q.a, 1, false);
         save(q.b, 1, true);
+        {
+            namespace bh = cyxwiz::backward_history;
+            auto pins = q;
+            pins.kind = diff::Kind::History;
+            Check(diff::Compare(pins).blocked, "older runs never invent backward order");
+            bh::Pass a;
+            a.run = q.a;
+            a.batch = a.epoch = 1;
+            a.rows = {9, 4};
+            a.weights = {1};
+            bh::Event e;
+            e.node = 7;
+            e.shape = {2, 80};
+            e.count = 160;
+            e.values.assign(128, .5f);
+            a.events.push_back(e);
+            e.input = true;
+            a.events.push_back(e);
+            bh::Save(a);
+            Check(diff::Compare(pins).observed_only, "B without history permits A inspection only");
+            auto b = a;
+            b.run = q.b;
+            std::swap(b.events[0], b.events[1]);
+            b.events[0].values[9] = .75f;
+            bh::Save(b);
+            auto paired = diff::Compare(pins);
+            Check(paired.reordered && !paired.blocked && paired.partial == 2 && paired.hits == 1 &&
+                  paired.first.row == 1 && paired.first.offset == 9 && paired.rows[1].other_order == 1,
+                  "order differs but identity and partial coverage survive");
+            b.events.pop_back();
+            bh::Save(b);
+            Check(diff::Compare(pins).gaps == 1, "unmatched pin is a gap");
+            std::swap(b.rows[0], b.rows[1]);
+            bh::Save(b);
+            Check(diff::Compare(pins).blocked, "ordered training batch identity is required");
+        }
         auto result = diff::Compare(q);
         Check(result.uncertain && !result.blocked && result.values == 10 && result.gaps == 1 &&
               result.hits == 1 && result.first.row == 5 && result.first.offset == 1,

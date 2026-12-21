@@ -1,4 +1,8 @@
 #include "../src/core/graph_executable_model.h"
+#include "../src/core/backward_history.h"
+#include "../src/core/studio_recording.h"
+#include "../src/core/debug_run_paths.h"
+#include <chrono>
 #include "../src/core/layer_capture.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/training_pass.h"
@@ -383,6 +387,68 @@ void CheckSplitCapture() {
     CheckTensorNear(limited.Forward(graph, input), input, "budget has no effect on execution");
     Check(limited.BytesHeld() == 0 && limited.SkippedTensors() == 6 &&
           !limited.Layers().front().ports.back().unavailable.empty(), "budget omissions are explained per pin");
+
+    namespace bh = cyxwiz::backward_history;
+    const auto root = std::filesystem::temp_directory_path() /
+        ("pin-order-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    cyxwiz::ScopedDebugRunRootOverrideForTesting store(root);
+    auto config = LinearConfig();
+    auto built = cyxwiz::BuildSequentialFromConfig(config);
+    Check(built.loss != nullptr, "history loss");
+    cyxwiz::RunObjective objective(config, *built.loss, nullptr);
+    cyxwiz::StudioRecording frozen;
+    frozen.nodes = {{6, int(gui::NodeType::Split), "Partition"}, {2, int(gui::NodeType::Concatenate), "Merge"}};
+    const std::vector<cyxwiz::BuiltModuleProvenance> modules;
+    bh::Pass sample;
+    sample.run = "split";
+    sample.batch = sample.epoch = 1;
+    {
+        bh::Recorder recorder(graph, modules, objective, frozen, sample);
+        graph.Forward(input);
+        CheckTensorNear(graph.Backward(input), input, "history preserves backward values");
+        recorder.Finish();
+    }
+    Check(!graph.History(), "restore prior recording state");
+    const auto saved = bh::Load(sample.run, 1);
+    Check(saved && saved->events.size() >= 6, "record both graph operations");
+    const auto& events = saved->events;
+    Check(events[0].node == 2 && !events[0].input && events[1].source == 6 &&
+          events[1].output == 612 && events[2].output == 611, "real return order and edge identity");
+    Check(events[3].node == 6 && events[3].pin == 612 && events[4].pin == 611 &&
+          events[5].input && events[5].values == std::vector<float>({3,5,7}), "split rejoins true pin gradients");
+    Check(bh::MapIndex(*saved, 4, 5, 0) == 1 && bh::MapIndex(*saved, 5, 4, 2) == 1 &&
+          bh::MapIndex(*saved, 0, 2, 1) == 0 && !bh::MapIndex(*saved, 0, 1, 1), "slice navigation both ways");
+    const std::vector<cyxwiz::BuiltModuleProvenance> wrapped = {
+        {0, 0, 77, "wrapped", gui::NodeType::ReLU}, {0, 1, 77, "wrapped", gui::NodeType::ReLU}};
+    sample.run = "wrapped";
+    {
+        bh::Recorder recorder(graph, wrapped, objective, frozen, sample);
+        const auto tensor = cyxwiz::Tensor::Ones({32,16});
+        for (size_t module = 2; module-- > 0;) {
+            recorder.Sequential(module, false, tensor);
+            recorder.Sequential(module, true, tensor);
+        }
+        recorder.Finish();
+    }
+    const auto layer = bh::Load(sample.run, 1);
+    Check(layer && layer->events.size() == 2 && !layer->events[0].input && layer->events[1].input &&
+          bh::MapIndex(*layer, 0, 1, 127) == 127 && bh::MapIndex(*layer, 1, 0, 127) == 127,
+          "wrapped layer exposes only its two canvas boundaries and retains the selected element");
+    cyxwiz::BuiltModuleProvenance embedding{0, 0, 78, "Embedding 10k x N", gui::NodeType::Embedding};
+    embedding.configured_parameters = {{"num_embeddings", "3072"}, {"embedding_dim", "24"}};
+    const std::vector<cyxwiz::BuiltModuleProvenance> text_modules{embedding};
+    sample.run = "embedding";
+    {
+        bh::Recorder recorder(graph, text_modules, objective, frozen, sample);
+        recorder.Sequential(0, false, cyxwiz::Tensor::Ones({2,4,24}));
+        recorder.Sequential(0, true, cyxwiz::Tensor::Ones({2,4}));
+        recorder.Finish();
+    }
+    const auto text = bh::Load(sample.run, 1);
+    Check(text && text->events.size() == 2 && text->events[0].name == "Embedding 3072 x 24" &&
+          text->events[1].name == text->events[0].name && text->events[1].values.empty() &&
+          text->events[1].note == "No derivative", "embedding dimensions and integer token boundary");
+    std::filesystem::remove_all(root);
 }
 
 void CheckRepeatedPinOrder() {

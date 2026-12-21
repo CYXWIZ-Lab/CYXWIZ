@@ -1,12 +1,14 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
+namespace cyxwiz::backward_history { struct Pass; }
 namespace cyxwiz::training_difference {
 
-enum class Kind { Outputs, Gradients };
+enum class Kind { Outputs, Gradients, History };
 
 struct Request {
     std::string a, b;
@@ -35,6 +37,8 @@ struct Row {
     std::vector<double> a, b;
     std::vector<uint32_t> hits;
     size_t module = 0;
+    int other_order = 0;
+    bool partial = false;
 };
 // Consecutive named gradients belonging to one module in one epoch.
 struct ModuleGroup {
@@ -55,6 +59,9 @@ struct Report {
     Position first;
     std::vector<ModuleGroup> modules;
     size_t gradient_tensors = 0, paired_gradients = 0;
+    std::shared_ptr<backward_history::Pass> history;
+    size_t partial = 0;
+    bool reordered = false, observed_only = false;
     Position Next(Position from, bool backwards) const;
 };
 Report Compare(const Request& request);

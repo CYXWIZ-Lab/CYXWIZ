@@ -1,5 +1,7 @@
 #include "studio_debugger_panel.h"
 #include "../../core/training_difference.h"
+#include "../../core/backward_history.h"
+#include "../../core/studio_live_debug.h"
 #include "../../core/project_manager.h"
 #include "studio_debugger_widgets.h"
 #include "../separate_windows.h"
@@ -24,7 +26,8 @@ struct StudioDifferenceView {
         std::string tensor;
         std::vector<size_t> shape;
         bool alignment = false;
-    } cursors[2];
+    } cursors[3];
+    bool History() const { return applied.kind == td::Kind::History; }
     bool Gradients() const { return applied.kind == td::Kind::Gradients; }
     char absolute[48] = "1e-6", relative[48] = "1e-5";
     std::string applied_absolute = absolute, applied_relative = relative;
@@ -34,6 +37,7 @@ struct StudioDifferenceView {
     td::Position selected;
     size_t page = 0, window = 0;
     bool reveal = false;
+    float pin_order_width = 0.f;
     void Select(td::Position p) {
         selected = p;
         page = p.offset / 64;
@@ -56,7 +60,7 @@ bool Parse(const char* text, double& value) {
 }
 void CompareRuns(const std::shared_ptr<View>& view) {
     if (view->report && view->selected.row >= 0) {
-        auto& c = view->cursors[view->Gradients() ? 1 : 0];
+        auto& c = view->cursors[static_cast<int>(view->applied.kind)];
         const auto& r = view->report->rows[view->selected.row];
         c = {view->applied, view->selected, view->window, r.module, r.call, r.epoch, r.node, r.pin,
              r.output, r.shape, view->alignment};
@@ -78,7 +82,7 @@ void CompareRuns(const std::shared_ptr<View>& view) {
             v->loading = false;
             if (!ok) { v->error = why.empty() ? "Could not read the saved snapshots." : why; return; }
             v->report = report;
-            const auto& c = v->cursors[v->Gradients() ? 1 : 0];
+            const auto& c = v->cursors[static_cast<int>(v->applied.kind)];
             const auto& old = c.request;
             const auto& now = v->applied;
             if (c.position.row >= 0 && c.position.row < int(report->rows.size()) &&
@@ -124,7 +128,7 @@ void Inspector(const View& v, const td::Row& r) {
     ImGui::TextColored(error.outside ? DebuggerWarning() : DebuggerSuccess(), "%s",
         !finite ? "Nonfinite value" : error.outside ? "Outside tolerance" : "Within tolerance");
     ImGui::TextWrapped("Offset %zu   %s", i, td::Coordinate(r.shape, i).c_str());
-    if (!v.Gradients() && !r.shape.empty()) {
+    if (!v.Gradients() && !v.History() && !r.shape.empty()) {
         size_t slot = r.shape.size() == 4 ? i % r.shape.back() : i / (r.a.size() / r.shape.front());
         ImGui::TextDisabled("Evaluation slot %zu", slot);
         ImGui::SetItemTooltip("Zero-based batch position. Rank-four image captures store the batch last.");
@@ -136,7 +140,8 @@ void Inspector(const View& v, const td::Row& r) {
     Fact("Relative", finite ? Number(error.relative) : "Undefined", DebuggerPalette().text);
     Fact("Allowed", finite ? Number(error.allowed) : "Undefined", DebuggerPalette().text);
     ImGui::SetItemTooltip("Absolute tolerance + relative tolerance multiplied by the magnitude of A.");
-    if (r.epoch == v.report->update_epoch) ImGui::TextDisabled("Resume update %d", v.report->update);
+    if (v.History()) ImGui::TextDisabled("Before update %d", v.report->history->update + 1);
+    else if (r.epoch == v.report->update_epoch) ImGui::TextDisabled("Resume update %d", v.report->update);
     else ImGui::TextDisabled("Epoch only. Update unknown.");
     if (v.Gradients()) ImGui::TextWrapped("Parameter   %s", r.output.c_str());
     else ImGui::TextWrapped("%s   %s", r.output.c_str(), r.pin < 0 ? "Pin unknown" : ("Pin " + to_string(r.pin)).c_str());
@@ -151,6 +156,9 @@ void TensorDialog(View& v, const td::Row& r) {
     if (!ImGui::BeginPopupModal("Recorded tensor", &open)) return;
     if (v.Gradients()) ImGui::TextWrapped("Epoch %d   %s   %s   %s", r.epoch, Title(r).c_str(), r.output.c_str(), Shape(r).c_str());
     else ImGui::TextWrapped("Epoch %d   %s   Call %zu   %s", r.epoch, Title(r).c_str(), r.call, Shape(r).c_str());
+    if (v.History() && r.partial)
+        ImGui::TextWrapped("%s    Retained %zu of %zu values", r.output.c_str(), r.a.size(),
+                           v.report->history->events[v.selected.row].count);
     const size_t previous_page = v.page;
     if (ui::SecondaryButton("Previous page", v.page > 0)) --v.page;
     SameLineIfFits(115);
@@ -314,7 +322,7 @@ void Details(View& v, const td::Row& r) {
             ImGui::TextWrapped("Epoch %d    %s    %s", r.epoch, ParameterMeaning(r.output), Shape(r).c_str());
             if (r.gap.empty()) ImGui::TextDisabled("%zu of %zu outside tolerance", r.hits.size(), r.a.size());
         } else ImGui::TextWrapped("Epoch %d    %s", r.epoch, r.name.c_str());
-    } else {
+    } else if (!v.History()) {
         ImGui::TextWrapped("%s   Call %zu", Title(r).c_str(), r.call);
         ImGui::TextWrapped("Epoch %d    %s    %s", r.epoch, r.output.c_str(), Shape(r).c_str());
     }
@@ -325,7 +333,7 @@ void Details(View& v, const td::Row& r) {
     if (&r != &v.report->rows[v.selected.row]) return;
     if (!r.gap.empty()) { ImGui::TextWrapped("%s. No values compared.", r.gap.c_str()); return; }
     Plot(v, r);
-    if (r.hits.empty()) { ImGui::TextDisabled("No differences in this tensor."); return; }
+    if (r.hits.empty()) { ImGui::TextDisabled("%s", r.partial ? "Retained values match." : "No differences in this tensor."); return; }
     bool narrow = ImGui::GetContentRegionAvail().x < 440;
     if (!v.Gradients()) ImGui::TextDisabled("%zu outside tolerance", r.hits.size());
     if (ImGui::BeginTable("##hits", narrow ? 2 : 5, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg,
@@ -352,6 +360,188 @@ void Details(View& v, const td::Row& r) {
         ImGui::EndTable();
     }
 }
+void HistoryBody(View& v) {
+    auto& report = *v.report;
+    if (!report.history) {
+        for (const auto& c : report.checks) if (c.status == td::Status::Block)
+            ImGui::TextWrapped("%s    %s", c.label.c_str(), c.detail.c_str());
+        return;
+    }
+    const auto& pass = *report.history;
+    const int count = static_cast<int>(pass.events.size());
+    if (!count || v.selected.row < 0) { ImGui::TextWrapped("No pin observations in this pass."); return; }
+    ImGui::TextWrapped("Epoch %d    Batch %d    %d updates completed    Accumulation %d of %d",
+        pass.epoch, pass.batch, pass.update, pass.accumulation + 1, pass.window);
+    if (report.observed_only) {
+        if (!v.applied.b.empty()) ImGui::TextWrapped("B has no history for this epoch. Inspecting A only.");
+    } else {
+        if (report.reordered) ImGui::TextColored(DebuggerWarning(), "Order differs. Paired by pin and call.");
+        if (report.hits) {
+            const auto& first = report.rows[report.first.row];
+            if (ui::PrimaryButton("First difference")) v.Select(report.first);
+            SameLineIfFits(260);
+            ImGui::TextWrapped("First observed in A    #%d    %s    %s [%zu]", report.first.row + 1,
+                first.name.c_str(), first.output.c_str(), report.first.offset);
+        } else ImGui::TextWrapped("%s", !report.values ? "No paired values" :
+            report.partial || report.gaps || report.uncertain ? "No difference in retained values" : "All recorded values match within tolerance");
+    }
+    if (pass.truncated || report.uncertain)
+        ImGui::TextWrapped("Evidence incomplete. Check alignment and capture limits.");
+    if (ImGui::TreeNode("Run alignment and capture")) {
+        ImGui::TextWrapped("Ordered rows    %zu    Observations    %d", pass.rows.size(), count);
+        for (size_t i = 0; i < pass.weights.size(); ++i)
+            ImGui::Text("Loss %zu    weight %.7g", i + 1, pass.weights[i]);
+        for (const auto& c : report.checks) {
+            ImGui::Separator();
+            if (report.observed_only) ImGui::TextDisabled("%s", c.label.c_str());
+            else {
+                const bool matched = c.status == td::Status::Match;
+                ImGui::TextColored(matched ? DebuggerSuccess() : DebuggerWarning(),
+                                   "%s    %s", matched ? "Match" : "Unknown", c.label.c_str());
+            }
+            ImGui::TextWrapped("%s", c.detail.c_str());
+        }
+        ImGui::TreePop();
+    }
+    const auto jump = [&](int target) {
+        if (target < 0 || target >= count) return;
+        const auto j = backward_history::MapIndex(pass, v.selected.row, target, v.selected.offset);
+        v.Select({target, j && *j < report.rows[target].a.size() ? *j : 0});
+    };
+    if (report.gaps || report.partial) {
+        std::vector<int> gaps;
+        for (int i = 0; i < count; ++i)
+            if (!report.rows[i].gap.empty() || report.rows[i].partial) gaps.push_back(i);
+        auto it = std::lower_bound(gaps.begin(), gaps.end(), v.selected.row);
+        int rank = it != gaps.end() && *it == v.selected.row ? int(it - gaps.begin()) + 1 : 0;
+        const int previous = it == gaps.begin() ? gaps.back() : *std::prev(it);
+        if (rank) ++it;
+        const int next = it == gaps.end() ? gaps.front() : *it;
+        ImGui::TextColored(DebuggerWarning(), "%zu missing    %zu partial", report.gaps, report.partial);
+        SameLineIfFits(264);
+        if (ui::SecondaryButton("Previous gap", previous != v.selected.row)) jump(previous);
+        SameLineIfFits(62);
+        ImGui::TextDisabled("%s / %zu", rank ? to_string(rank).c_str() : "-", gaps.size());
+        SameLineIfFits(100);
+        if (ui::SecondaryButton("Next gap", next != v.selected.row)) jump(next);
+    }
+    ImGui::Separator();
+    const bool wide = ImGui::GetContentRegionAvail().x >= 960;
+    if (wide) {
+        if (!ImGui::BeginTable("##history", 3, ImGuiTableFlags_BordersInnerV)) return;
+        ImGui::TableSetupColumn("Order", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        ImGui::TableSetupColumn("Flow", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        ImGui::TableSetupColumn("Values", ImGuiTableColumnFlags_WidthStretch, 1.15f);
+        ImGui::TableNextColumn();
+    }
+    CardHeading("Backward order");
+    ImGui::SetItemTooltip("Order of host observations during training, not GPU kernel completion times.");
+    if (ui::SecondaryButton("Previous event", v.selected.row > 0)) jump(v.selected.row - 1);
+    SameLineIfFits(118);
+    if (ui::SecondaryButton("Next event", v.selected.row + 1 < count)) jump(v.selected.row + 1);
+    if (ImGui::BeginChild("##pin_order", {0, wide ? 344.f : 145.f}, ImGuiChildFlags_Borders)) {
+        // Re-center after a dock change, but let users scroll freely between resizes.
+        const float width = ImGui::GetWindowWidth();
+        if (ImGui::IsWindowAppearing() || width != v.pin_order_width) v.reveal = true;
+        v.pin_order_width = width;
+        for (int i = 0; i < count; ++i) {
+            const auto& r = report.rows[i];
+            const auto& e = pass.events[i];
+            ImGui::PushID(i);
+            const std::string number = "#" + to_string(i+1) + (report.reordered && r.other_order ? "/" + to_string(r.other_order) : "");
+            auto label = number + "   " + r.output + "   " + r.name;
+            if (ImGui::Selectable(label.c_str(), v.selected.row == i)) jump(i);
+            ImGui::SetItemTooltip("%s\nA #%d   B %s\nPin %d   Call %zu\n%s", r.name.c_str(), i+1,
+                r.other_order ? to_string(r.other_order).c_str() : "unavailable", r.pin, r.call, e.note.c_str());
+            if (v.reveal && i == v.selected.row) { ImGui::SetScrollHereY(.45f); v.reveal = false; }
+            if (!r.gap.empty()) ImGui::TextColored(DebuggerWarning(), "Missing");
+            else {
+                if (!r.hits.empty()) ImGui::TextColored(DebuggerDanger(), "%zu different", r.hits.size());
+                if (r.partial) {
+                    if (!r.hits.empty()) SameLineIfFits(88);
+                    ImGui::TextColored(DebuggerWarning(), "Partial");
+                }
+                if (!e.note.empty()) ImGui::TextWrapped("%s", e.note.c_str());
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+    if (wide) ImGui::TableNextColumn();
+    const int current = v.selected.row;
+    const auto& chosen = pass.events[current];
+    const auto& row = report.rows[current];
+    CardHeading("Gradient flow");
+    ImGui::TextWrapped("%s    Call %d    A #%d", Title(row).c_str(), chosen.call, current+1);
+    ImGui::TextWrapped("OUT receives dL/dY. IN returns dL/dX.");
+    const auto link = [&](int i, const std::string& description) {
+        const auto& item = report.rows[i];
+        const auto j = backward_history::MapIndex(pass, current, i, v.selected.offset);
+        const bool valid = j && *j < item.a.size();
+        ImGui::PushID(i);
+        std::string text = "#" + to_string(i+1) + "   " + description + "   " + item.output;
+        if (ImGui::Selectable(text.c_str(), current == i)) jump(i);
+        ImGui::SetItemTooltip("%s\n%s\n%s", text.c_str(), Shape(item).c_str(),
+            valid ? "Follow this element" : "Open separately. No corresponding retained element.");
+        if (valid) ImGui::TextColored(DebuggerPalette().builtin, "A [%zu]    %.9g", *j, item.a[*j]);
+        else if (!pass.events[i].note.empty()) ImGui::TextWrapped("%s", pass.events[i].note.c_str());
+        ImGui::PopID();
+    };
+    for (int i = 0; i < count; ++i) {
+        const auto& e = pass.events[i];
+        if (e.node != chosen.node || e.module != chosen.module || e.call != chosen.call) continue;
+        if (!e.input) {
+            std::vector<int> parts;
+            for (int j = 0; j < i; ++j) {
+                const auto& part = pass.events[j];
+                if (part.input && e.node >= 0 && e.pin >= 0 && part.source == e.node && part.output == e.pin &&
+                    !part.Structural()) parts.push_back(j);
+            }
+            if (parts.size() > 1) ImGui::TextWrapped("Contributions before sum");
+            for (int j : parts) link(j, report.rows[j].name);
+            link(i, parts.size() > 1 ? "Sum" : "Arrives");
+        } else {
+            link(i, e.op == "Loss" ? "Loss gradient" : "Returns");
+            ImGui::PushID(i);
+            if (e.source >= 0 && !e.Structural()) for (int j = i+1; j < count; ++j) {
+                const auto& dest = pass.events[j];
+                if (!dest.input && dest.node == e.source && dest.pin == e.output) {
+                    link(j, "To " + dest.name);
+                    break;
+                }
+            }
+            ImGui::PopID();
+        }
+    }
+    if (wide) ImGui::TableNextColumn();
+    CardHeading("Tensor values");
+    if (v.selected.row == current) {
+        ImGui::TextWrapped("%s    %s    %s", row.name.c_str(), row.output.c_str(), Shape(row).c_str());
+        if (row.partial) ImGui::TextColored(DebuggerWarning(), "Retained %zu of %zu", row.a.size(), chosen.count);
+        if (!row.gap.empty()) ImGui::TextWrapped("%s", row.gap.c_str());
+        if (!chosen.note.empty()) ImGui::TextWrapped("%s", chosen.note.c_str());
+        if (!row.a.empty()) {
+            int offset = int(v.selected.offset);
+            ImGui::SetNextItemWidth(125);
+            if (ImGui::InputInt("Flat index", &offset)) v.Select({current, size_t(std::clamp(offset,0,int(row.a.size())-1))});
+            ImGui::SetItemTooltip("Zero-based position in the retained row-major values. Linked split and concatenate pins follow the same element.");
+            if (!row.b.empty() && row.gap.empty()) {
+                if (ui::SecondaryButton("Inspect tensor")) ImGui::OpenPopup("Recorded tensor");
+                TensorDialog(v, row);
+                Inspector(v, row);
+                Details(v, row);
+            } else {
+                const size_t j = v.selected.offset;
+                ImGui::TextWrapped("A [%zu]    %.9g", j, row.a[j]);
+                ImGui::PlotLines("##retained", chosen.values.data(), int(chosen.values.size()), 0, nullptr,
+                                 FLT_MAX, FLT_MAX, {ImGui::GetContentRegionAvail().x, 96});
+                ImGui::TextWrapped("A only. No comparison for this pin.");
+            }
+        }
+    }
+    if (wide) ImGui::EndTable();
+}
+
 void Body(View& v) {
     auto& report = *v.report;
     const bool gradients = v.Gradients();
@@ -486,29 +676,26 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
     }
     auto& v = *differences_;
     auto& q = v.draft;
-    static const char* const modes[] = {"Forward outputs", "Parameter gradients", "Incoming & outgoing"};
+    static const char* const modes[] = {"Forward outputs", "Parameter gradients", "Backward history"};
     ImGui::BeginDisabled(v.loading);
     SubViewSelector("##comparison_kind", modes, 3, &v.mode);
     ImGui::EndDisabled();
-    if (v.mode == 2) {
-        CardHeading("Activation gradients were not saved");
-        ImGui::TextWrapped("Incoming gradient (dL/dY)   Use a live backward watch to inspect the signal arriving at a layer.");
-        ImGui::TextWrapped("Outgoing gradient (dL/dX)   Each input needs its own recording before contributions from branches are added.");
-        ImGui::TextWrapped("Saved parameter gradients cannot recover these signals. Comparing them would require the same update, batch, call and pin.");
-        if (v.report && v.Gradients()) {
-            for (const auto& r : v.report->rows) if (r.gap.starts_with("Parameter gradients unavailable")) {
-                ImGui::TextWrapped("Epoch %d   %s", r.epoch, r.gap.c_str());
-                break;
-            }
-        }
-        ImGui::EndChild();
-        return;
+    const bool history = v.mode == 2;
+    if (history != (q.kind == td::Kind::History)) {
+        q.epoch = 0;
+        if (history) q.b.clear();
     }
-    q.kind = v.mode == 1 ? td::Kind::Gradients : td::Kind::Outputs;
-    if (q.kind == td::Kind::Gradients)
+    q.kind = history ? td::Kind::History : v.mode == 1 ? td::Kind::Gradients : td::Kind::Outputs;
+    if (history) {
+        ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
+        ImGui::SetItemTooltip("Applies to future training runs in this session. Capturing device values can slow a batch. Excludes sparse CSR and preference training.");
+        ImGui::TextWrapped("First training batch of epochs 1-8. Up to 512 pin observations and 128 values per pin. Select A to inspect, or add B to compare.");
+        if (q.a.empty() && !training_run_rows_.empty()) q.a = training_run_rows_.front().run_id;
+    } else if (q.kind == td::Kind::Gradients)
         ImGui::TextWrapped("Backward pass on the fixed evaluation batch. Compare how sensitive the loss was to each parameter.");
     else ImGui::TextWrapped("Forward calls in A order. Only recorded epochs are compared.");
     if (ImGui::TreeNode("How to read this")) {
+        if (history) ImGui::TextWrapped("OUT receives dL/dY. IN sends dL/dX toward its producer before branch contributions are summed. Observation numbers show host call order, not device timing. Multiple slots can belong to one call.");
         ImGui::TextWrapped("A is the reference. An error above Absolute + Relative x |A| is flagged. Equality passes. Nonfinite values always fail.");
         ImGui::TextWrapped("Offsets and coordinates start at zero. Missing measurements can hide earlier changes.");
         if (q.kind == td::Kind::Gradients) {
@@ -517,14 +704,16 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
         }
         ImGui::TreePop();
     }
-    if (q.b.empty()) for (auto& r : training_run_rows_) if (r.run_id != q.a) { q.b = r.run_id; break; }
+    if (!history && q.b.empty()) for (auto& r : training_run_rows_) if (r.run_id != q.a) { q.b = r.run_id; break; }
     ImGui::BeginDisabled(v.loading);
     const float width = ImGui::GetContentRegionAvail().x;
     auto run = [&](const char* label, std::string& id, const std::string& other) {
         ImGui::TextUnformatted(label + 2);
         SameLineIfFits(185);
         ImGui::SetNextItemWidth(std::min(265.f, ImGui::GetContentRegionAvail().x));
-        if (ImGui::BeginCombo(label, id.empty() ? "Select run" : id.c_str(), ImGuiComboFlags_None)) {
+        const bool optional = history && &id == &q.b;
+        if (ImGui::BeginCombo(label, id.empty() ? (optional ? "Inspect A only" : "Select run") : id.c_str(), ImGuiComboFlags_None)) {
+            if (optional && ImGui::Selectable("Inspect A only", id.empty())) id.clear();
             for (const auto& item : training_run_rows_) {
                 if (item.run_id == other) continue;
                 const auto name = item.run_id + "   " + item.when;
@@ -543,10 +732,11 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
     bool samePair = q.a == v.applied.a && q.b == v.applied.b;
     if (v.report && samePair && !v.report->epochs.empty()) {
         ImGui::SetNextItemWidth(140);
-        if (ImGui::BeginCombo("##range", q.epoch ? ("Epoch " + to_string(q.epoch)).c_str() : "All epochs")) {
-            if (ImGui::Selectable("All epochs", !q.epoch)) q.epoch = 0;
+        const int current = q.epoch ? q.epoch : history ? v.report->epochs.front() : 0;
+        if (ImGui::BeginCombo("##range", current ? ("Epoch " + to_string(current)).c_str() : "All epochs")) {
+            if (!history && ImGui::Selectable("All epochs", !q.epoch)) q.epoch = 0;
             for (int e : v.report->epochs)
-                if (ImGui::Selectable(("Epoch " + to_string(e)).c_str(), q.epoch == e)) q.epoch = e;
+                if (ImGui::Selectable(("Epoch " + to_string(e)).c_str(), current == e)) q.epoch = e;
             ImGui::EndCombo();
         }
         SameLineIfFits(200);
@@ -566,7 +756,8 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
     bool valid = Parse(v.absolute, q.absolute) && Parse(v.relative, q.relative);
     const bool edited = !valid || v.applied.absolute != q.absolute || v.applied.relative != q.relative;
     SameLineIfFits(105);
-    if (ui::PrimaryButton("Compare", valid && !q.b.empty() && q.a != q.b)) CompareRuns(differences_);
+    if (ui::PrimaryButton(history && q.b.empty() ? "Inspect" : "Compare",
+                          valid && !q.a.empty() && (history || !q.b.empty()) && q.a != q.b)) CompareRuns(differences_);
     if (edited) {
         SameLineIfFits(130);
         if (ui::SecondaryButton("Discard edits")) {
@@ -582,9 +773,13 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
     if (v.loading) ImGui::TextDisabled("Checking alignment and reading saved tensors...");
     else if (!valid) ImGui::TextWrapped("Enter finite, nonnegative tolerances.");
     else if (!v.error.empty()) ImGui::TextWrapped("%s", v.error.c_str());
-    else if (q.b.empty()) ImGui::TextWrapped("Save a second training run with layer captures, then refresh Runs.");
+    else if (history && q.a.empty()) ImGui::TextWrapped("Record training, then refresh Runs to choose A.");
+    else if (!history && q.b.empty()) ImGui::TextWrapped("Save a second training run with layer captures, then refresh Runs.");
     else if (q.a == q.b) ImGui::TextWrapped("Choose two different recordings.");
-    else if (edited || !samePair || !v.report || q.kind != v.applied.kind) ImGui::TextWrapped("Choose Compare to apply this selection.");
+    else if (edited || !samePair || !v.report || q.kind != v.applied.kind)
+        ImGui::TextWrapped("%s", history && q.b.empty() ? "Choose Inspect to load this training pass." :
+                                                         "Choose Compare to apply this selection.");
+    else if (history) HistoryBody(v);
     else Body(v);
     ImGui::EndChild();
 }

@@ -1,4 +1,5 @@
 #include "training_difference.h"
+#include "backward_history.h"
 #include "checkpoint_payload_io.h"
 #include "layer_capture_store.h"
 #include "studio_recording.h"
@@ -332,6 +333,131 @@ void Scan(Report& out, const Request& q, int epoch, const LayerCapture& a, const
     extra(right.size());
 }
 
+namespace bh = backward_history;
+// The runtime description also carries a per-session generation and validation
+// metadata. Compare only the effective route and any recorded physical identity.
+struct RecordedDevice {
+    std::string label, physical;
+    explicit RecordedDevice(const std::string& text) {
+        auto field = [&](const std::string& name) -> std::string {
+            auto pos = text.find(name + "=");
+            if (pos == std::string::npos) return {};
+            pos += name.size() + 1;
+            const bool quoted = pos < text.size() && text[pos] == '\'';
+            if (quoted) ++pos;
+            return text.substr(pos, text.find(quoted ? '\'' : ' ', pos) - pos);
+        };
+        auto backend = field("effective_backend");
+        auto id = field("effective_device");
+        physical = field("physical_identity");
+        if (backend.empty() || id.empty()) {
+            if (text.find('=') == std::string::npos) label = text;
+            return;
+        }
+        label = backend + "  " + id;
+        if (auto name = field("device_name"); !name.empty()) label += "    " + name;
+        if (field("selection_fallback") == "true") label += "    fallback from " + field("requested_backend");
+    }
+    std::string Display() const { return label.empty() ? "Device unavailable" : label; }
+};
+
+auto PinKey(const bh::Event& e) {
+    return std::tuple{e.node, e.module, e.call, e.input, e.pin, e.slot, e.source, e.output};
+}
+
+Report CompareHistory(const Request& q, const TrainingRunRecord& a, const TrainingRunRecord* b) {
+    Report out;
+    out.epochs = bh::Epochs(q.a);
+    if (out.epochs.empty()) {
+        AddCheck(out, "Run A", Status::Block, "No backward history. Enable recording before starting a new training run.");
+        return out;
+    }
+    const int epoch = q.epoch ? q.epoch : out.epochs.front();
+    auto left = bh::Load(q.a, epoch);
+    if (!left) {
+        AddCheck(out, "Epoch", Status::Block, "Select an epoch recorded in A.");
+        return out;
+    }
+    auto right = b ? bh::Load(q.b, epoch) : std::nullopt;
+    auto& x = *left;
+    if (b && right) {
+        auto& y = *right;
+        const auto ga = StudioRecording::Decode(a.studio_graph), gb = StudioRecording::Decode(b->studio_graph);
+        const bool same = !ga.nodes.empty() && ga.revision && ga.revision == gb.revision &&
+            MatchStudioGraph(ga, gb, ga.nodes.front().id).allowed;
+        AddCheck(out, "Graph and project", Test(same), same ? "Same recorded wiring and revision." :
+                 "Different or missing project, graph revision or pin wiring.");
+        const bool step = x.update == y.update && x.batch == y.batch && x.accumulation == y.accumulation &&
+            x.window == y.window && !x.weights.empty() && x.weights == y.weights;
+        AddCheck(out, "Step and objective", Test(step), step ? "Update, accumulation window and loss weights match." :
+                 "Update, accumulation window or objective weights differ.");
+        const bool rows = !x.rows.empty() && x.rows == y.rows && x.dataset == y.dataset && x.partition == y.partition;
+        AddCheck(out, "Ordered batch", Test(rows), rows ? to_string(x.rows.size()) + " row IDs in the same order." :
+                 "Ordered row IDs, dataset or partition differ or row IDs are absent.");
+        if (rows && (x.dataset.empty() || x.partition.empty()))
+            AddCheck(out, "Source", Status::Unknown, "Dataset or partition fingerprint unavailable. Row IDs alone do not prove identical inputs.");
+        const RecordedDevice first(x.device), second(y.device);
+        const bool route = !first.label.empty() && first.label == second.label && first.physical == second.physical;
+        AddCheck(out, "Execution route", route ? Status::Match : Status::Unknown,
+                 route ? first.Display() : "A   " + first.Display() + "\nB   " + second.Display());
+        if (out.blocked) return out;
+    } else {
+        if (b) AddCheck(out, "Run B", Status::Unknown, "No pin history at this epoch. Showing A only.");
+        out.checks.push_back({"Execution route", RecordedDevice(x.device).Display(), Status::Unknown});
+    }
+
+    out.observed_only = !right;
+    std::map<decltype(PinKey(bh::Event{})), size_t> index;
+    if (right) for (size_t j = 0; j < right->events.size(); ++j) {
+        if (!index.emplace(PinKey(right->events[j]), j).second) {
+            AddCheck(out, "Calls", Status::Block, "Ambiguous B pin identity.");
+            return out;
+        }
+    }
+    if (x.truncated || (right && right->truncated))
+        AddCheck(out, "Observation limit", Status::Unknown, "Only a prefix of the backward pass is available.");
+    for (const auto& e : x.events) {
+        auto& r = out.rows.emplace_back();
+        r.name = e.name;
+        r.node = e.node;
+        r.call = e.call;
+        r.epoch = epoch;
+        r.pin = e.pin;
+        r.output = (e.input ? "IN " : "OUT ") + to_string(e.slot);
+        r.shape = e.shape;
+        r.a.assign(e.values.begin(), e.values.end());
+        auto it = index.find(PinKey(e));
+        if (it != index.end()) {
+            r.other_order = static_cast<int>(it->second + 1);
+            out.reordered |= size_t(r.other_order) != out.rows.size();
+            const auto& other = right->events[it->second];
+            if (other.shape != e.shape || other.dtype != e.dtype || other.axis != e.axis ||
+                other.note != e.note || other.count != e.count)
+                r.gap = "Shape, dtype, axis or gradient status differs";
+            else r.b.assign(other.values.begin(), other.values.end());
+            index.erase(it);
+        } else if (right) r.gap = "No matching B call or pin";
+        if (e.Structural() && r.gap.empty()) continue;
+        if (r.gap.empty() && (r.a.empty() || (right && r.b.empty()))) r.gap = "Pin values unavailable";
+        if (!r.gap.empty()) { ++out.gaps; continue; }
+        const auto n = right ? std::min(r.a.size(), r.b.size()) : r.a.size();
+        r.partial = n < e.count;
+        if (r.partial) ++out.partial;
+        if (!right) continue;
+        r.a.resize(n);
+        r.b.resize(n);
+        out.values += n;
+        for (size_t j = 0; j < n; ++j) if (Measure(r.a[j], r.b[j], q).outside) {
+            if (!out.hits++) out.first = {int(out.rows.size()) - 1, j};
+            r.hits.push_back(static_cast<uint32_t>(j));
+        }
+    }
+    if (!index.empty()) AddCheck(out, "Additional observations in B", Status::Unknown,
+                                to_string(index.size()) + " observations in B have no A counterpart.");
+    out.history = std::make_shared<bh::Pass>(std::move(x));
+    return out;
+}
+
 Status Input(const LayerCapture& a, const LayerCapture& b) {
     if (a.Layers().empty() || b.Layers().empty()) return Status::Unknown;
     const auto& left = a.Layers().front();
@@ -354,12 +480,14 @@ Status Input(const LayerCapture& a, const LayerCapture& b) {
 
 Report Compare(const Request& q) {
     Report out;
-    auto a = LoadTrainingRunRecord(q.a), b = LoadTrainingRunRecord(q.b);
-    if (!a || !b || q.a == q.b || a->run_id != q.a || b->run_id != q.b ||
+    auto a = LoadTrainingRunRecord(q.a), b = q.b.empty() ? std::nullopt : LoadTrainingRunRecord(q.b);
+    const bool single = q.kind == Kind::History && q.b.empty();
+    if (!a || (!single && (!b || b->run_id != q.b)) || q.a == q.b || a->run_id != q.a ||
         !std::isfinite(q.absolute) || !std::isfinite(q.relative) || q.absolute < 0 || q.relative < 0 || q.epoch < 0) {
         AddCheck(out, "Selection", Status::Block, "Select two distinct saved training runs and valid nonnegative tolerances.");
         return out;
     }
+    if (q.kind == Kind::History) return CompareHistory(q, *a, b ? &*b : nullptr);
     Align(out, *a, *b, q);
     std::map<int, LayerCaptureInfo> left, right;
     std::set<int> epochs;

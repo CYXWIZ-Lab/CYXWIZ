@@ -882,6 +882,12 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
         }
 
         const auto& incoming = node_edges_[pos - 1].incoming;
+        auto returned = [&](size_t slot, const Tensor* value, int axis = -1, const char* note = "") {
+            const auto& edge = incoming[slot];
+            if (history_) history_->Graph(node.node_id, edge.to_pin_id, static_cast<int>(slot), true,
+                                          edge.from_node_id, edge.from_pin_id, value, axis, note);
+            if (value) AccumulatePinGrad(pin_grads, edge.from_node_id, edge.from_pin_id, *value);
+        };
         if (node.type == gui::NodeType::Split && IsGraphOpNode(node.node_id)) {
             // Concatenate the branch gradients back, in output order; an
             // unused branch gives zeros.
@@ -913,9 +919,12 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                 }
                 pieces.push_back(Tensor::Zeros(forward->Shape(), forward->GetDataType()));
             }
-            AccumulatePinGrad(pin_grads, incoming.front().from_node_id,
-                              incoming.front().from_pin_id,
-                              Tensor::Cat(pieces, SplitAxis(node, *input_tensor)));
+            const int axis = SplitAxis(node, *input_tensor);
+            if (history_) for (size_t i = 0; i < pieces.size(); ++i)
+                history_->Graph(node.node_id, node.output_pin_ids[i], static_cast<int>(i), false, -1, -1,
+                                &pieces[i], axis, pin_grad[i] ? "" : "Unused output, zero fill");
+            const auto joined = Tensor::Cat(pieces, axis);
+            returned(0, &joined, axis);
             continue;
         }
 
@@ -926,6 +935,9 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
             grad = grad + next->second;
         }
 
+        const int join_axis = history_ && node.type == gui::NodeType::Concatenate
+            ? (GraphOpConcatDim(node) < 0 ? static_cast<int>(grad.Shape().size()) : 0) + GraphOpConcatDim(node) : -1;
+        if (history_) history_->Graph(node.node_id, first->first.second, 0, false, -1, -1, &grad, join_axis);
         size_t module_index = 0;
         if (IsLayerNode(node.node_id, &module_index)) {
             Module* module = model_->GetModule(module_index);
@@ -949,8 +961,9 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                 for (size_t i = 0; i < incoming.size(); ++i) {
                     // No gradient for an unwired pin, nor where the layer
                     // gives none (a Length Regulator's durations).
-                    if (UnwiredOptionalInput(incoming[i]) || NoGradient(input_grads[i])) continue;
-                    AccumulatePinGrad(pin_grads, incoming[i].from_node_id, incoming[i].from_pin_id, input_grads[i]);
+                    if (UnwiredOptionalInput(incoming[i])) returned(i, nullptr, -1, "Unwired");
+                    else if (NoGradient(input_grads[i])) returned(i, nullptr, -1, "No derivative");
+                    else returned(i, &input_grads[i]);
                 }
                 continue;
             }
@@ -961,8 +974,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
             const auto layer_start = std::chrono::steady_clock::now();
             Tensor input_grad = module->Backward(grad);
             TraceLayer("ModelBackward", module_index, *module, layer_start);
-            AccumulatePinGrad(pin_grads, incoming.front().from_node_id,
-                              incoming.front().from_pin_id, input_grad);
+            returned(0, &input_grad);
         } else if (IsGraphOpNode(node.node_id)) {
             std::vector<const Tensor*> inputs;
             inputs.reserve(incoming.size());
@@ -987,12 +999,11 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                 input_grads = RunMergeBackward(node.type, inputs, grad);
             }
             for (size_t i = 0; i < incoming.size(); ++i) {
-                AccumulatePinGrad(pin_grads, incoming[i].from_node_id,
-                                  incoming[i].from_pin_id, input_grads[i]);
+                returned(i, &input_grads[i], join_axis);
             }
         } else if (incoming.size() == 1) {
             // A data step passed the batch on unchanged: so does its gradient.
-            AccumulatePinGrad(pin_grads, incoming.front().from_node_id, incoming.front().from_pin_id, grad);
+            returned(0, &grad);
         }
     }
 

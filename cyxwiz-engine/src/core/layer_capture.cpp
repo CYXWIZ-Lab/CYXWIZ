@@ -2,7 +2,7 @@
 
 #include "executable_model.h"
 #include "graph_executable_model.h"
-#include "model_builder.h"
+#include "captured_node_name.h"
 #include "training_pass.h"
 
 #include <cyxwiz/loss.h>
@@ -41,7 +41,7 @@ LayerCapture::LayerCapture(LayerCaptureOptions options, const std::vector<BuiltM
     : options_(options) {
     for (const auto& p : provenance)
         if (p.module_index)
-            names_.push_back({*p.module_index, p.node_id, p.node_name.empty() ? p.module_name : p.node_name});
+            names_.push_back({*p.module_index, p.node_id, CapturedNodeName(p)});
 }
 
 LayerCapture::LayerCapture(LayerCaptureOptions options, std::vector<CapturedLayer> layers, size_t skipped_tensors,

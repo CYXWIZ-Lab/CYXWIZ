@@ -1,5 +1,6 @@
 #include "training_executor.h"
 #include "studio_live_debug.h"
+#include "backward_history.h"
 #include "user_folders.h"
 #include "training_report_window.h"
 #include "metric_accumulator.h"
@@ -1257,6 +1258,7 @@ void TrainingExecutor::Train(
     // Layer snapshots on items by number (6.1c): from the batchers built
     // here, before any metric sampler wraps them.
     snapshot_run_record_ = {};
+    snapshot_run_record_.run_id = training_run_id;
     if (layer_snapshot_schedule_ && layer_snapshot_schedule_->source_count > 0) {
         auto& schedule = *layer_snapshot_schedule_;
         std::string off;
@@ -3679,6 +3681,26 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             const auto forward_start = std::chrono::steady_clock::now();
             Tensor predictions;
             // Install before forward so a fused dense chain cannot hide a backward call.
+            StudioRecording history_graph;
+            std::optional<backward_history::Recorder> history;
+            if (studio_live_ && studio_live_->record_history && batch_num == 1 &&
+                epoch >= 1 && epoch <= backward_history::kEpochs && !preference_reference_ &&
+                step.batch && !step.batch->HasSparseFeatures() && !studio_graph_.empty() &&
+                (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save)) {
+                history_graph = StudioRecording::Decode(studio_graph_);
+                backward_history::Pass record;
+                record.run = snapshot_run_record_.run_id;
+                record.epoch = epoch;
+                record.batch = batch_num;
+                record.update = OptimizerSteps();
+                record.accumulation = gradient_accumulated_batches_;
+                record.window = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
+                record.dataset = resume_identity_.dataset_fingerprint;
+                record.partition = resume_identity_.partition_fingerprint;
+                record.device = GetLiveMetrics().randomness.execution_device;
+                if (step.batch->row_ids.size() <= 65536) record.rows = step.batch->row_ids;
+                history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
+            }
             // Preserve existing instrumentation through the entire observed step.
             struct ReverseScope {
                 IExecutableModel* model = nullptr;
@@ -3806,6 +3828,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - metrics_start).count();
 
             if (!reverse.model) backward();
+            if (history && !ShouldStop()) history->Finish();
         } catch (...) {
             RethrowNamingBatch("Batch " + std::to_string(batch_num) + " of epoch " + std::to_string(epoch), *step.batch);
         }

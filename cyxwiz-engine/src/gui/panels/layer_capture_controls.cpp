@@ -21,7 +21,7 @@ bool RenderLayerCaptureControls(core::StudioDebuggerConfig& settings) {
 
     ImGui::PushTextWrapPos(0.0f);
     if (settings.capture_when == LayerCaptureWhen::Off) {
-        ImGui::TextDisabled("Nothing is captured; Local Debug and training run exactly as without it.");
+        ImGui::TextDisabled("Local Debug and training skip evaluation snapshots.");
     } else {
         if (settings.capture_when == LayerCaptureWhen::Training) {
             ImGui::AlignTextToFramePadding();

@@ -68,6 +68,8 @@ what is particular to its data. Take lesson 2 first.
    runtime events and optimizer checkpoints.
 3. [Find the first numerical difference between training runs](studio-debugger-differences.md)
    (10 minutes). Check alignment and inspect saved outputs and parameter gradients.
+4. [Trace a gradient through two branches](studio-debugger-backward.md)
+   (10 minutes). Follow the recorded execution order and inspect a branch sum.
 
 ## More lessons
 

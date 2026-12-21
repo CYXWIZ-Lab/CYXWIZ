@@ -34,7 +34,7 @@ std::shared_ptr<StudioLiveDebug> StudioDebuggerPanel::PrepareLiveDebug(const Stu
         next = marker_;
     live_sequence_ = live_index_ = 0;
     live_offsets_.clear();
-    live_ = std::make_shared<StudioLiveDebug>(std::move(next));
+    live_ = std::make_shared<StudioLiveDebug>(std::move(next), StudioLiveDebug::record_next_runs);
     return live_;
 }
 
