@@ -841,6 +841,10 @@ Node types for ML model building.
 **Appended speech aligner**
 
 - `MonotonicAlignment`: each token's frames along the most likely monotonic path (Glow-TTS / VITS MAS)
+
+**Appended classic time-to-event model**
+
+- `CoxModel`: penalised Cox proportional hazards fit (Newton-Raphson): risk, coefficients, Model
 - `Unknown`: Special sentinel value.
 
 ## PinType
