@@ -292,8 +292,10 @@ void NodeEditor::PasteClipboard() {
     // Clear selection before pasting
     ImNodes::ClearNodeSelection();
 
-    // The copied layout's top-left (the frame's, when one was copied) lands
-    // at the paste offset; everything keeps its place relative to it.
+    // A fixed diagonal offset can land a single duplicate on another node.
+    // For a whole layout, retain the relative positions and staggered origin.
+    const bool single = clipboard_.nodes.size() == 1 && !clipboard_.frame;
+    const ImVec2 destination = single ? FindEmptyPosition() : paste_offset_;
     ImVec2 origin(std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
     for (const auto& [id, pos] : clipboard_.positions) {
         origin.x = std::min(origin.x, pos.x);
@@ -307,8 +309,8 @@ void NodeEditor::PasteClipboard() {
     if (clipboard_.frame) {
         CanvasFrame frame = *clipboard_.frame;
         frame.id = next_frame_id_++;
-        frame.position = ImVec2(paste_offset_.x + frame.position.x - origin.x,
-                                paste_offset_.y + frame.position.y - origin.y);
+        frame.position = ImVec2(destination.x + frame.position.x - origin.x,
+                                destination.y + frame.position.y - origin.y);
         frames_.push_back(frame);
     }
 
@@ -318,29 +320,28 @@ void NodeEditor::PasteClipboard() {
         const int old_id = clipboard_.nodes[i].id;
         const auto copied_at = clipboard_.positions.find(old_id);
         const float step = static_cast<float>(nodes_.size() + i) * 10.0f;
-        positions[old_id] = copied_at != clipboard_.positions.end()
-            ? ImVec2(paste_offset_.x + copied_at->second.x - origin.x, paste_offset_.y + copied_at->second.y - origin.y)
-            : ImVec2(paste_offset_.x + step, paste_offset_.y + step);
+        if (single) positions[old_id] = destination;
+        else if (copied_at != clipboard_.positions.end())
+            positions[old_id] = ImVec2(destination.x + copied_at->second.x - origin.x,
+                                       destination.y + copied_at->second.y - origin.y);
+        else positions[old_id] = ImVec2(destination.x + step, destination.y + step);
     }
     for (const auto& [old_id, new_id] : AddWithFreshIds(clipboard_.nodes, clipboard_.links, positions)) {
         ImNodes::SetNodeGridSpacePos(new_id, positions[old_id]);
         ImNodes::SelectNode(new_id);
     }
 
-    // Increase paste offset for next paste
-    paste_offset_.x += 50.0f;
-    paste_offset_.y += 50.0f;
-
-    // Reset paste offset if it gets too large
-    if (paste_offset_.x > 300.0f) {
-        paste_offset_ = ImVec2(50.0f, 50.0f);
+    if (!single) {
+        paste_offset_.x += 50.0f;
+        paste_offset_.y += 50.0f;
+        if (paste_offset_.x > 300.0f) paste_offset_ = ImVec2(50.0f, 50.0f);
     }
 
     spdlog::info("Pasted {} nodes and {} links",
                  clipboard_.nodes.size(), clipboard_.links.size());
 }
 
-// Copies the selection beside itself through the clipboard, then puts back
+// Copies the selection through the clipboard, then puts back
 // what the user had copied: Duplicate is not Copy.
 void NodeEditor::DuplicateSelection(int context_node) {
     auto kept = std::move(clipboard_);

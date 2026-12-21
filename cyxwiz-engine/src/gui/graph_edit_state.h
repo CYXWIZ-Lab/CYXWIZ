@@ -3,6 +3,7 @@
 #include "node_editor.h"
 
 #include <imnodes.h>
+#include <algorithm>
 #include <cmath>
 #include <unordered_map>
 #include <utility>
@@ -86,6 +87,12 @@ inline void EraseGraphNodes(const std::set<int>& ids, std::vector<MLNode>& nodes
         cached.erase(id);
         pending.erase(id);
     }
+}
+
+// Resize from the size at mouse-down. The pointer may start anywhere
+// inside the corner handle, several pixels short of the frame's edge.
+inline ImVec2 ResizedFrame(ImVec2 initial, ImVec2 drag, float zoom) {
+    return {std::max(100.0f, initial.x + drag.x / zoom), std::max(80.0f, initial.y + drag.y / zoom)};
 }
 
 inline bool CanvasHasKeyboard() {

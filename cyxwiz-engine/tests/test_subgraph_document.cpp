@@ -114,6 +114,15 @@ void CheckGraphEdits() {
     press.positions = {{1, {15, 22}}, {3, {4, 5}}};
     Check(!CanvasLayoutMoved(press, {{1, {15.1f, 22}}, {2, {9, 10}}}, {}), "jitter and new IDs are not moves");
     Check(CanvasLayoutMoved(press, {{3, {4, 6}}}, {}), "move survives missing earlier ID");
+    const ImVec2 initial(300, 200);
+    const auto press_only = ResizedFrame(initial, {0, 0}, 1.0f);
+    Check(press_only.x == 300 && press_only.y == 200, "grabbing inside the handle preserves the undo size");
+    const auto resized = ResizedFrame(initial, {164, 74}, 1.0f);
+    Check(resized.x == 464 && resized.y == 274, "resize follows drag without losing the grab offset");
+    const auto zoomed = ResizedFrame(initial, {82, 37}, 0.5f);
+    Check(zoomed.x == resized.x && zoomed.y == resized.y, "resize uses canvas units");
+    const auto clamped = ResizedFrame(initial, {-500, -500}, 1.5f);
+    Check(clamped.x == 100 && clamped.y == 80, "resize retains the minimum frame size");
     press.frames.emplace_back();
     auto frames = press.frames;
     frames.front().size.x += 20;

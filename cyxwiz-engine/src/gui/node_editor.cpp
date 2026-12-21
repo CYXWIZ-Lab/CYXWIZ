@@ -4063,6 +4063,8 @@ void NodeEditor::RenderFrames() {
         // Start resizing (resize handle)
         if (resize_clicked && resizing_frame_id_ == -1 && dragging_frame_id_ == -1) {
             resizing_frame_id_ = frame.id;
+            // Header moves and corner resizes are mutually exclusive.
+            frame_drag_offset_ = frame.size;
         }
 
         // Double-click header to edit
@@ -4140,16 +4142,10 @@ void NodeEditor::RenderFrames() {
     // Handle resizing (bottom-right corner only)
     if (resizing_frame_id_ != -1) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            ImVec2 mouse_pos = ImGui::GetMousePos();
+            const ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f);
             for (auto& frame : frames_) {
                 if (frame.id == resizing_frame_id_) {
-                    ImVec2 screen_min = ImVec2(
-                        origin.x + frame.position.x * zoom_ + panning.x,
-                        origin.y + frame.position.y * zoom_ + panning.y);
-                    float new_w = (mouse_pos.x - screen_min.x) / zoom_;
-                    float new_h = (mouse_pos.y - screen_min.y) / zoom_;
-                    frame.size.x = std::max(100.0f, new_w);
-                    frame.size.y = std::max(80.0f, new_h);
+                    frame.size = detail::ResizedFrame(frame_drag_offset_, drag, zoom_);
                     break;
                 }
             }

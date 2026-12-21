@@ -95,8 +95,9 @@ its run state (Executing..., Completed, Error or Pending...).
   link; see [Connect nodes](connect-nodes.md#remove-a-link).
 - **Ctrl+D** duplicates the selection. To duplicate just one node, right-click
   it and choose **Duplicate**. **Ctrl+C**, **Ctrl+X** and **Ctrl+V** copy, cut
-  and paste the selection. The copies land near the top-left of the graph
-  area. Press **F** to bring them into view.
+  and paste the selection. The editor looks for free space near the centre
+  of the view for a single node. Multiple nodes keep their relative positions.
+  Press **F** to bring the selection into view.
 - Deleting or cutting a selection takes one undo step. A Data Input that
   shares a loaded dataset with another input keeps access when you delete
   the other input.
