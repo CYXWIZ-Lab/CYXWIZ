@@ -15,19 +15,34 @@
 
 #include "graph_model.h"
 
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+// The graph types live in ::gui; ::gui is spelled out so a cyxwiz::gui
+// declared by an including header does not hide them.
 namespace cyxwiz {
 
-// After a run made `dataset` from the steps feeding the graph's Data Split
-// (TrainingInputFeeder). Nothing is kept when the graph has no such step or
-// `dataset` is not a loaded table.
-void KeepTrainingInputTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
-                            const std::string& dataset);
+// What a run of the steps feeding the graph's Data Split (TrainingInputFeeder)
+// starts from: the settings of that step and every node before it, and the
+// table each Data Input before it holds. Taken when the run is asked for, so
+// a Data Input applied again while the run goes is not taken for the one it
+// read. settings 0 when the graph has no such step.
+struct TrainingInputRunStart {
+    uint64_t settings = 0;
+    std::vector<std::pair<std::string, std::weak_ptr<const void>>> sources;
+};
+TrainingInputRunStart TrainingInputRunStartOf(const std::vector<::gui::MLNode>& nodes,
+                                              const std::vector<::gui::NodeLink>& links);
+
+// After a run that started from `start` made `dataset`. Nothing is kept when
+// the graph had no such step or `dataset` is not a loaded table.
+void KeepTrainingInputTable(const TrainingInputRunStart& start, const std::string& dataset);
 
 // The table kept for this graph's steps when it is still current; "" when
 // none is.
-std::string HeldTrainingInputTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+std::string HeldTrainingInputTable(const std::vector<::gui::MLNode>& nodes, const std::vector<::gui::NodeLink>& links);
 
 }  // namespace cyxwiz

@@ -792,6 +792,9 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
          on_missing_values = std::move(on_missing_values)](cyxwiz::LambdaTask& task) mutable {
             CYXWIZ_PROFILE_ZONE("CyxWiz Prepare Graph Training");
             task.ReportProgress(0.01f, "Checking the data for missing values...");
+            // What the training table is made from as this start begins
+            // (held_training_input.h).
+            const cyxwiz::TrainingInputRunStart run_start = cyxwiz::TrainingInputRunStartOf(nodes, links);
 
             // The canvas run's table (TOFIX178 S0-d), while it is loaded: the
             // data steps already ran on it, nothing is prepared again. Without
@@ -944,7 +947,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 effective_dataset_name = prepared_dataset;
                 // The training table, while it is current, for Compile's look
                 // at its columns (held_training_input.h).
-                cyxwiz::KeepTrainingInputTable(nodes, links, prepared_dataset);
+                cyxwiz::KeepTrainingInputTable(run_start, prepared_dataset);
                 // The label on the data the steps before the Data Split made
                 // (TOFIX178 S0-e): the column the graph names, or the one a
                 // step declares it wrote the label to. Missing from the

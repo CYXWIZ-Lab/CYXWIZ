@@ -85,6 +85,10 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
         if (const gui::MLNode* n = FindNode(nodes, id); n && IsSource(*n)) source = n;
 
     const PreparedDataKey key = ComputePreparedDataKey(nodes, links, node, registry, roots.project);
+    // What the training table is made from, as the run starts (for Compile's
+    // look at its columns, held_training_input.h).
+    const TrainingInputRunStart run_start =
+        node == TrainingInputFeeder(nodes, links) ? TrainingInputRunStartOf(nodes, links) : TrainingInputRunStart{};
     // A Data Input, or a path the pipeline run cannot make (images): its data
     // unchanged, as training reads it.
     if (IsSource(*target) || !key.table_path) {
@@ -103,9 +107,7 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
             out.ok = true;
             out.from_disk = true;
             out.dataset = *loaded;
-            // The training table, while it is current, for Compile's look at
-            // its columns (held_training_input.h).
-            if (node == TrainingInputFeeder(nodes, links)) KeepTrainingInputTable(nodes, links, out.dataset);
+            KeepTrainingInputTable(run_start, out.dataset);
             return out;
         }
         spdlog::warn("The prepared data on disk could not be used ({}); running the steps", error);
@@ -156,7 +158,7 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
     }
     out.ok = true;
     out.dataset = result->second;
-    if (node == TrainingInputFeeder(nodes, links)) KeepTrainingInputTable(nodes, links, out.dataset);
+    KeepTrainingInputTable(run_start, out.dataset);
 
     if (key.cacheable) {
         std::string error;

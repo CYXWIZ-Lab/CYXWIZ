@@ -504,7 +504,7 @@ int main() {
 
         (*tables)["filter_result"] = RowsTable(true);
         PinnedGraph ran = TableGraph(false, {}, "y", true, true);
-        cyxwiz::KeepTrainingInputTable(ran.nodes, ran.links, "filter_result");
+        cyxwiz::KeepTrainingInputTable(cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links), "filter_result");
         Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links) == "filter_result",
               "the table the run made is held for the graph");
         const std::string per_ran = per_of(TableGraph(false, {}, "y", true, true));
@@ -526,12 +526,24 @@ int main() {
                   !AnyHas(each_column_notes(ran), "whole numbers from 0 to 255"),
               "a Data Input reloaded since the run makes its table stale: not read");
 
-        cyxwiz::KeepTrainingInputTable(ran.nodes, ran.links, "filter_result");
+        cyxwiz::KeepTrainingInputTable(cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links), "filter_result");
         (*tables)["filter_result"] = RowsTable(true);
         Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links).empty(),
               "a result replaced since the run is not the table it made");
         tables->erase("filter_result");
         Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links).empty(), "a released result is not read");
+
+        // A Data Input applied again while the run went: the run read the
+        // table it held when the run was asked for, so its result is stale.
+        const auto run_start = cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links);
+        (*tables)["normalize_default_rows"] = RowsTable(true, true);
+        (*tables)["filter_result"] = RowsTable(true);
+        cyxwiz::KeepTrainingInputTable(run_start, "filter_result");
+        Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links).empty(),
+              "a Data Input applied again during the run leaves its result stale");
+        cyxwiz::KeepTrainingInputTable(cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links), "filter_result");
+        Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links) == "filter_result",
+              "a run asked for after the Data Input was applied is current");
         cyxwiz::SetGraphDatasetCatalog(catalog);
     }
 
