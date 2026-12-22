@@ -415,6 +415,24 @@ int main() {
             bool once = held_out_count.size() == pool.size();
             for (const auto& [id, count] : held_out_count) once = once && count == 1 && !test_ids.count(id);
             Check(once, "every row used is held out exactly once, no test row ever");
+
+            // A learning curve runs the steps per fold too, and trains each
+            // share on that many of the fold's training rows.
+            cyxwiz::CrossValidationSettings curve = settings;
+            curve.train_shares = {0.5, 1.0};
+            std::vector<cyxwiz::CrossValidationFoldData> curve_runs;
+            cyxwiz::CrossValidationCallbacks curve_callbacks;
+            curve_callbacks.on_fold_data = [&curve_runs](const cyxwiz::CrossValidationFoldData& data) { curve_runs.push_back(data); };
+            const auto c = cyxwiz::RunCrossValidation(launched.config, launched.prepared, launched.label, 2, 16, curve,
+                                                      curve_callbacks, &cv_graph);
+            bool shares = c.ok && curve_runs.size() == 8;
+            for (const auto& data : curve_runs) {
+                const int64_t want = data.share < 1.0 ? std::llround(0.5 * 153.0) : 153;
+                shares = shares && data.trained_rows == want && data.train && data.train->num_rows() == want &&
+                         data.scored_rows == 51;
+            }
+            Check(shares, "a learning curve trains each share on that many of the fold's training rows and scores the whole fold" +
+                              (c.error.empty() ? "" : ": " + c.error));
         }
         Check(Listing(work / "project") == cache_before, "the folds wrote nothing in the project (prepared-data cache, artifacts)");
     }
