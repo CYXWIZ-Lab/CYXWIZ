@@ -12,6 +12,7 @@
 
 namespace cyxwiz {
 
+class AsyncTask;
 class PipelineExecutor;
 enum class PipelineNodeExecutionEvent : uint8_t;
 
@@ -44,6 +45,8 @@ struct PipelineExecutionSubmission {
     uint64_t task_id = 0;
     std::shared_ptr<PipelineExecutor> executor;
     std::shared_ptr<PipelineExecutionTracker> tracker;
+    // Keep the result observable even after the 100-entry task history rolls over.
+    std::shared_ptr<AsyncTask> task;
 };
 
 // Submit one pipeline snapshot to the shared background task system. The

@@ -2,6 +2,7 @@
 #include "core/async_task_manager.h"
 #include "core/engine_config.h"
 #include "core/training_manager.h"
+#include "core/training_trace_collector.h"
 #include "gui/icons.h"
 #include "gui/ui_buttons.h"
 #include "gui/ui_tokens.h"
@@ -99,12 +100,15 @@ task_list::Input TaskProgressPanel::ReadTasks() {
     in.finished_total = tasks.finished_total;
 
     if (steady_now - trace_read_at_ > std::chrono::milliseconds(500)) {
-        trace_ = TrainingTraceCollector::LatestTrace();
+        auto trace = TrainingTraceCollector::LatestTrace();
+        last_run_.reset();
+        if (trace.available)
+            last_run_ = task_list::RunFacts{std::move(trace.status), std::move(trace.effective_backend),
+                                            std::move(trace.effective_device_name), std::move(trace.latest_timestamp), false};
         trace_read_at_ = steady_now;
     }
-    if (trace_.available)
-        in.last_run = task_list::RunFacts{trace_.status, trace_.effective_backend, trace_.effective_device_name,
-                                          trace_.latest_timestamp, TrainingManager::Instance().IsTrainingActive()};
+    in.last_run = last_run_;
+    if (in.last_run) in.last_run->training_now = TrainingManager::Instance().IsTrainingActive();
     return in;
 }
 

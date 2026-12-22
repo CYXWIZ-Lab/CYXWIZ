@@ -1038,13 +1038,9 @@ std::string StudioDebuggerPanel::BuildAssistantDebuggerContextJson() const {
 }
 
 std::string StudioDebuggerPanel::BuildAssistantTrainingContextJson() const {
-    TrainingTraceSummary trace = session_.training_trace;
-    if (!trace.available) {
-        const auto latest = TrainingTraceCollector::LatestTrace();
-        if (latest.available) {
-            trace = latest;
-        }
-    }
+    std::optional<TrainingTraceSummary> latest;
+    if (!session_.training_trace.available) latest = TrainingTraceCollector::LatestTrace();
+    const auto& trace = latest && latest->available ? *latest : session_.training_trace;
 
     nlohmann::json context;
     context["schema"] = "cyxwiz.assistant.training_context.v1";
