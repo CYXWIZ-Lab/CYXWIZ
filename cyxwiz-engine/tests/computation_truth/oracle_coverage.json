@@ -2085,9 +2085,16 @@
      "cases": [
       "batching/batch_size"
      ]
+    },
+    {
+     "test": "test_paired_speech_source",
+     "fixture": "speech_durations_numpy.json",
+     "cases": [
+      "cases"
+     ]
     }
    ],
-   "checks": "level 3 batch level: on Python's pipe file of 12 recordings (4 speakers, a durations column with rows 1 frame short, 2 over and 1 over with a last character of 0) every batch of Train epochs 1-2 (the order from the epoch's seed), Validation and Test vs Python, field by field: rows, last, text ids padded with 0 and their lengths, speaker ids (-1 for a speaker without Train rows), the durations fitted to each row's frames padded with 0, each row's own frames and the Mel (torchaudio's) scaled per bin by the Train rows' real frames' statistics (float64), 0 after them; batches of 4 and with drop-last (the short Train batch left out, the batch count one less); a run resumed at each epoch and inside epoch 2 serves the straight run's rows and every field's values (test_oracle_data replay); unit: every field against what its rows give on their own (test_speech_batcher)",
+   "checks": "level 3 batch level: on Python's pipe file of 12 recordings (4 speakers, a durations column with rows 1 frame short, 2 over and 1 over with a last character of 0) every batch of Train epochs 1-2 (the order from the epoch's seed), Validation and Test vs Python, field by field: rows, last, text ids padded with 0 and their lengths, speaker ids (-1 for a speaker without Train rows), the durations fitted to each row's frames padded with 0, each row's own frames and the Mel (torchaudio's) scaled per bin by the Train rows' real frames' statistics (float64), 0 after them; batches of 4 and with drop-last (the short Train batch left out, the batch count one less); a run resumed at each epoch and inside epoch 2 serves the straight run's rows and every field's values (test_oracle_data replay); unit: every field against what its rows give on their own (test_speech_batcher); durations counted in frames of another hop or rate, seconds or milliseconds become Mel frames as NumPy's rounded running sums give them (174 cells of 1 to 180 characters, equal)",
    "gap": "the durations in Align mode (no durations field) and Normalize Same are checked against the Engine only (test_speech_batcher)"
   },
   "SquaredReLUActivation": {

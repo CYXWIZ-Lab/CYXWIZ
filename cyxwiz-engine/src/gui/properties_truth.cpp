@@ -3399,6 +3399,13 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
             TruthStatus::Unsupported);
     else
         add("Durations", "audio_durations", "from the column '" + durations_column + "'", {});
+    if (settings.durations == cyxwiz::AudioDurationsMode::Column) {
+        const bool mel = settings.durations_count.unit == cyxwiz::AudioDurationsUnit::MelFrames;
+        add("Counted in", "audio_durations_unit",
+            mel ? "this Mel's frames" : cyxwiz::AudioDurationsCountText(settings.durations_count),
+            mel ? "The column's numbers are read as they are."
+                : "The Engine converts the column's numbers to the Mel node's frames.");
+    }
     add("Lower case", "audio_lowercase", settings.lowercase ? "true" : "false", "Texts are read in lower case.");
 }
 
