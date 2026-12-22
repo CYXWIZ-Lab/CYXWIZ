@@ -42,6 +42,23 @@ struct CYXWIZ_API AudioFileFacts {
 };
 
 /**
+ * How a WAV file holds its samples
+ */
+enum class WavFormat {
+    Pcm16,                            // 16-bit integers: about 96 dB of range, read by everything
+    Float32                           // The samples as they are
+};
+
+/**
+ * What AudioProcessing::WriteAudioFile did
+ */
+struct CYXWIZ_API AudioWriteResult {
+    bool valid = false;               // The whole file is written
+    int64_t clipped = 0;              // Pcm16: samples beyond full scale (outside [-1, 1]), written at full scale
+    std::string error_message;        // Why there is no new file
+};
+
+/**
  * Spectrogram configuration (torch.stft's conventions)
  */
 struct CYXWIZ_API SpectrogramConfig {
@@ -125,6 +142,26 @@ public:
      * @return AudioData with samples
      */
     static AudioData LoadAudio(const std::filesystem::path& filepath, int target_sr = 16000);
+
+    // ==================== Writing ====================
+
+    /**
+     * Write one channel of samples as a WAV file. The file is written beside
+     * `filepath` and then takes its place, so a failure leaves no half file
+     * and keeps the file that was there. ReadAudio gives the samples back:
+     * Float32 exactly, Pcm16 within half a step of 1 / 32768 (one step at
+     * +1, whose nearest value is 32767 / 32768).
+     * @param filepath The file, in a folder that exists (a path, so any
+     *        Unicode name); replaced if it exists
+     * @param samples The sound, full scale at -1 and 1
+     * @param sample_rate Hz
+     * @param format 16-bit integers or 32-bit float
+     * @return invalid, with the reason: no samples, a sample that is not a
+     *         finite number, a rate below 1 Hz, more than a WAV file holds
+     *         (4 GB), or a file that cannot be written
+     */
+    static AudioWriteResult WriteAudioFile(const std::filesystem::path& filepath, const std::vector<float>& samples,
+                                           int sample_rate, WavFormat format = WavFormat::Pcm16);
 
     // ==================== Feature Extraction ====================
 
