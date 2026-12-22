@@ -299,9 +299,13 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
             std::shared_ptr<arrow::Table> fold_table = table;
             std::vector<int8_t> marks;
             std::vector<int64_t> training, held_out;
+            // The fold's step files leave with the fold (after its table is
+            // unregistered), not only with the run.
+            RemoveAfter fold_step_files;
             RegisteredUntilEnd made_here;
             if (steps.run) {
                 StepRunOverride run_override{steps.policy, scratch / ("steps_" + std::to_string(run_number))};
+                fold_step_files.path = run_override.scratch;
                 run_override.policy.fold->fold = k;
                 const PreparedStepResult prepared =
                     PrepareStepResult(graph->nodes, graph->links, steps.feeder, DataRegistry::Instance(), graph->roots,
