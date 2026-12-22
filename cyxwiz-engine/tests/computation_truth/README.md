@@ -260,6 +260,13 @@ tolerance; the scaled Mel in feature units (x = z * std + mean), within
 of Python's; the padding after each row's frames exactly 0. Twice: batches
 of 4 (Train ends in a batch of 2), and with drop-last on Train (that batch
 left out, the batch count one less, the batch before it the last).
+
+Durations counted in another unit (`TestDurationsCount`): the Mel frames
+`SpeechDurationsToMelFrames` makes of 174 cells of 1 to 180 characters (frames
+of other hops and sample rates, seconds with 2, 3 and 6 decimals, milliseconds)
+for three Mel settings, equal to NumPy's rounded running sums
+(`reference/generate_speech_durations_fixtures.py`,
+`fixtures/speech_durations_numpy.json`).
 `test_oracle_data` replays the same batcher (a run resumed at each epoch and
 inside epoch 2 serves the straight run's rows and every field's values).
 

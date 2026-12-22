@@ -422,6 +422,12 @@
    "generator": "reference/generate_spatial_layer_fixtures.py",
    "generator_sha256": "e9896ab784b1c7c8f02acf7c8f6af8d3f0f1fe05b93894295ac4cbb9494f296f"
   },
+  "speech_durations_numpy.json": {
+   "fixture_sha256": "13b65813ef8c318eb5f7bbbcbcb6b200a00082944f82a0eb975aca6a217c8f67",
+   "generator": "reference/generate_speech_durations_fixtures.py",
+   "generator_sha256": "36a9f2ffb6ae12ecf687cb30f5a132d19034f8874b491b04663afaf167f93b9e",
+   "note": "NumPy only; test_paired_speech_source (durations counted in other frames, seconds or milliseconds)"
+  },
   "statistical_tests_scipy.json": {
    "fixture_sha256": "870f66d4b1082730e81b9c99d39470acd16ff00f4dcb122ddd4b174d7a99c682",
    "generator": "reference/generate_statistical_tests_fixtures.py",

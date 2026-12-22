@@ -136,6 +136,7 @@ private:
     bool aligned_ = false;
     bool align_checked_ = false;
     bool durations_from_column_ = false;
+    AudioDurationsCount durations_count_;  // what the column's numbers count
     std::optional<RoleTransform> transform_;
 
     std::optional<CharacterVocabulary> vocabulary_;

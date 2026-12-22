@@ -1293,7 +1293,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "read. Train fits the character vocabulary and speaker map on the Train rows and keeps them with the "
         "model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
         "Durations in Align mode come from a Monotonic Alignment node in the graph, which finds them while "
-        "training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Properties "
+        "training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Durations "
+        "From a column may count this Mel's frames, other frames, seconds or milliseconds. Properties "
         "has a Parts row naming "
         "the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches "
         "and removes their links, each link named.",

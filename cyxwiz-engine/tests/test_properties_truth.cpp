@@ -682,6 +682,17 @@ int main() {
                   speaker && speaker->effective_value == "found by its name, or none" && durations &&
                   durations->effective_value == "from the column 'frames'",
               "paired speech: the category, the picked text column, a speaker found by name, the durations' column");
+        const auto* counted = FindProperty(unloaded, "audio_durations_unit");
+        auto counted_input = input;
+        counted_input.parameters["audio_durations_unit"] = "frames";
+        counted_input.parameters["audio_durations_hop"] = "256";
+        counted_input.parameters["audio_durations_rate"] = "22050";
+        const auto other = gui::properties_truth::ResolveNodeTruth(counted_input, gui::properties_truth::NodeTruthContext{});
+        const auto* converted = FindProperty(other, "audio_durations_unit");
+        Check(counted && counted->effective_value == "this Mel's frames" && converted &&
+                  converted->effective_value == "256-sample frames at 22050 Hz" &&
+                  converted->message.find("converts") != std::string::npos,
+              "paired speech: what the durations are counted in, and that the Engine converts them");
         Check(!FindProperty(unloaded, "paired_speech_training") && durations &&
                   !HasStatus(*durations, gui::properties_truth::TruthStatus::Unsupported) &&
                   durations->message.find("aligner") == std::string::npos,
@@ -713,6 +724,7 @@ int main() {
         const auto align = gui::properties_truth::ResolveNodeTruth(
             align_input, gui::properties_truth::NodeTruthContext{&canvas, &text_only});
         const auto* aligned = FindProperty(align, "audio_durations");
+        Check(!FindProperty(align, "audio_durations_unit"), "paired speech, Align: no durations column is counted in anything");
         Check(aligned && aligned->effective_value == "align in the Engine" &&
                   !HasStatus(*aligned, gui::properties_truth::TruthStatus::Unsupported) &&
                   aligned->message == "Align: a Monotonic Alignment node in the graph finds each character's frames "

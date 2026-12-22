@@ -114,6 +114,8 @@ struct SetShape {
     bool speakers = true;
     bool durations = true;
     std::map<size_t, int> off;  // row -> frames its durations are off by (default: row 1 one short, row 2 two over)
+    cyxwiz::AudioDurationsCount count;  // what the column's numbers count
+    int per_frame = 1;                  // of them in a Mel frame
 };
 
 // Twelve tones at 8 kHz of 0.25 to 0.8 s with their texts, four speakers
@@ -132,7 +134,9 @@ Entry WriteSet(const fs::path& folder, const SetShape& shape) {
         if (shape.durations) {
             const auto found = shape.off.find(r);
             const int off = found != shape.off.end() ? found->second : r == 1 ? -1 : r == 2 ? 2 : 0;
-            out << '|' << cyxwiz::SpeechDurationsText(Durations(r, off));
+            std::vector<int32_t> cell = Durations(r, off);
+            for (int32_t& d : cell) d *= shape.per_frame;
+            out << '|' << cyxwiz::SpeechDurationsText(cell);
         }
         out << "\n";
     }
@@ -145,6 +149,7 @@ Entry WriteSet(const fs::path& folder, const SetShape& shape) {
     entry.target_sr = kRate;
     entry.clip_mode = cyxwiz::AudioClipMode::Whole;
     entry.durations_mode = shape.durations ? cyxwiz::AudioDurationsMode::Column : cyxwiz::AudioDurationsMode::Align;
+    entry.durations_count = shape.count;
     if (shape.speakers) entry.group_col = "speaker";
     cyxwiz::LoadAudioManifest(entry);
     return entry;
@@ -236,7 +241,10 @@ std::string Fault(const cyxwiz::Batch& b, cyxwiz::SpeechBatcher& batcher, const 
             return "durations are not Int32 [rows, longest text] with the text's lengths";
         const auto got = Read<int32_t>(durations->values);
         for (size_t i = 0; i < n; ++i) {
-            const auto want = cyxwiz::FitSpeechDurations(manifest.rows[rows[i]].durations, own_frames[i]);
+            const auto want = cyxwiz::FitSpeechDurations(
+                cyxwiz::SpeechDurationsToMelFrames(manifest.rows[rows[i]].durations, entry.durations_count, Mel().spec.HopLength(),
+                                                   entry.target_sr),
+                own_frames[i]);
             int64_t sum = 0;
             for (size_t t = 0; t < width; ++t) {
                 const int32_t w = t < want->size() ? (*want)[t] : 0;
@@ -555,6 +563,35 @@ void TestColumns(const fs::path& root) {
                            std::to_string(Frames(4))) &&
               Has(why, "line 9 ('wavs/r7.wav')"),
           "durations 3 frames off refuse the run, naming the rows by line: " + why);
+
+    // The same durations counted otherwise (a Mel frame is 64 samples at
+    // 8000 Hz, 8 ms): every batch carries the same frames (TOFIX251 251.16b).
+    const auto batches = [](const Entry& set) {
+        cyxwiz::SpeechBatcher batcher(set, Mel(), 4, kSplit, true, 7);
+        batcher.PrepareData();
+        (void)batcher.PrepareFittedSteps({}, true);
+        std::vector<std::vector<int32_t>> read;
+        for (const auto phase : {cyxwiz::BatcherPhase::Train, cyxwiz::BatcherPhase::Val, cyxwiz::BatcherPhase::Test}) {
+            batcher.SetPhase(phase);
+            batcher.Reset();
+            while (!batcher.IsEpochComplete())
+                read.push_back(Read<int32_t>(batcher.GetNextBatch().FindField(cyxwiz::kSpeechDurationsField)->values));
+        }
+        return read;
+    };
+    const auto as_mel = batches(WriteSet(root / "in_mel", {}));
+    SetShape ms, frames;
+    ms.count.unit = cyxwiz::AudioDurationsUnit::Milliseconds;
+    ms.per_frame = 8;
+    frames.count = {cyxwiz::AudioDurationsUnit::Frames, 32, 8000};
+    frames.per_frame = 2;
+    const Entry in_ms = WriteSet(root / "in_ms", ms);
+    Check(as_mel.size() >= 3 && batches(in_ms) == as_mel, "milliseconds: the same durations in every batch as Mel frames");
+    Check(batches(WriteSet(root / "in_frames", frames)) == as_mel, "frames of another hop: the same durations in every batch");
+    Entry misread = in_ms;
+    misread.durations_count = {};
+    Check(Has(ThrownBy([&] { (void)batches(misread); }), "12 recordings have durations more than 2 frames"),
+          "milliseconds read as Mel frames refuse the run");
 }
 
 void TestRefusals(const fs::path& root) {

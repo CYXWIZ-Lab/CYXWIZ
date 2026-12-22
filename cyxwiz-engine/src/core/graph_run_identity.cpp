@@ -45,12 +45,14 @@ bool IsBoundaryContract(const gui::MLNode& node, const std::string& key) {
 
 // A Data Input setting at the value its absence means: a graph saved before
 // the setting existed, or before its Data Input was applied, is the same graph
-// (the audio clip mode, TOFIX251 251.7; no group column, 251.11; the rest of
+// (the audio clip mode, TOFIX251 251.7; no group column, 251.11; durations
+// in Mel frames, 251.16b; the rest of
 // the settings Apply writes are TOFIX251 F24). The CSV reader's settings are
 // here only where the dialog's default is the reader's.
 bool IsAbsentDefault(const std::string& key, const std::string& value) {
     static const std::map<std::string, std::set<std::string>> kDefaults = {
         {"audio_clip_mode", {"head"}},  {"audio_group_col", {""}},  {"audio_layout", {"0"}},
+        {"audio_durations_unit", {"mel_frames"}}, {"audio_durations_hop", {""}}, {"audio_durations_rate", {""}},
         {"audio_labels_csv", {""}},     {"audio_filename_col", {""}}, {"audio_label_col", {""}},
         {"selected_columns", {"", "[]"}}, {"force_disk_backed", {"false"}}, {"folder_path", {""}},
         {"archive_member", {""}},       {"json_path", {""}},          {"label_column", {""}},

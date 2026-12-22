@@ -814,6 +814,14 @@ PairedSpeechSettings ReadPairedSpeechSettings(const Parameters& params) {
     s.group_column = ParamOr(params, "audio_group_col", "");
     s.durations_column = ParamOr(params, "audio_durations_col", "");
     ReadAudioDurationsMode(ParamOr(params, "audio_durations", "align"), s.durations);
+    ReadAudioDurationsUnit(ParamOr(params, "audio_durations_unit", "mel_frames"), s.durations_count.unit);
+    const auto whole = [&params](const char* key, int& value) {  // one that is not a number keeps the default
+        const std::string text = ParamOr(params, key, "");
+        const bool digits = !text.empty() && text.size() <= 7 && text.find_first_not_of("0123456789") == std::string::npos;
+        if (digits && std::stoi(text) > 0) value = std::stoi(text);
+    };
+    whole("audio_durations_hop", s.durations_count.hop);
+    whole("audio_durations_rate", s.durations_count.rate);
     s.lowercase = ParamOr(params, "audio_lowercase", "true") != "false";
     const std::string delimiter = ParamOr(params, "delimiter", "");
     s.delimiter = delimiter == "\\t" ? '\t' : delimiter.empty() ? '\0' : delimiter[0];
@@ -831,6 +839,10 @@ void WritePairedSpeechSettings(const PairedSpeechSettings& s, Parameters& params
     params["audio_group_col"] = s.group_column;
     params["audio_durations"] = AudioDurationsModeWord(s.durations);
     params["audio_durations_col"] = s.durations_column;
+    const bool frames = s.durations_count.unit == AudioDurationsUnit::Frames;
+    params["audio_durations_unit"] = AudioDurationsUnitWord(s.durations_count.unit);
+    params["audio_durations_hop"] = frames ? std::to_string(s.durations_count.hop) : std::string();
+    params["audio_durations_rate"] = frames ? std::to_string(s.durations_count.rate) : std::string();
     params["audio_lowercase"] = s.lowercase ? "true" : "false";
     params["delimiter"] = s.delimiter == '\0' ? std::string() : std::string(1, s.delimiter);
     params["has_header"] = s.has_header ? "true" : "false";
@@ -841,7 +853,8 @@ void WritePairedSpeechSettings(const PairedSpeechSettings& s, Parameters& params
 
 const std::vector<std::string>& PairedSpeechOnlyKeys() {
     static const std::vector<std::string> keys = {"audio_text_col", "audio_speaker_col", "audio_durations",
-                                                  "audio_durations_col", "audio_lowercase"};
+                                                  "audio_durations_col", "audio_durations_unit", "audio_durations_hop",
+                                                  "audio_durations_rate", "audio_lowercase"};
     return keys;
 }
 
@@ -968,9 +981,29 @@ std::string PairedDurationsText(const PairedSpeechSettings& settings) {
         return "Align: a Monotonic Alignment node in the graph finds each character's frames while training; "
                "nothing is read from the file, and the Data Loader's durations pin gives nothing in this mode.";
     const std::string column = settings.durations_column.empty() ? "durations" : settings.durations_column;
+    const std::string within = std::to_string(kSpeechDurationsTolerance) + ".";
+    const std::string converted = " The Engine converts them to this Mel's frames; a row must add up to its recording, "
+                                  "within " + within;
+    switch (settings.durations_count.unit) {
+        case AudioDurationsUnit::Frames:
+            return "Column " + Quoted(column) + ": one whole number per character, counted at another hop or sample "
+                   "rate." + converted;
+        case AudioDurationsUnit::Seconds:
+            return "Column " + Quoted(column) + ": one number per character, such as 0.081. Use 3 decimals or more: with "
+                   "2, long recordings add up too far off." + converted;
+        case AudioDurationsUnit::Milliseconds:
+            return "Column " + Quoted(column) + ": one number per character, such as 81." + converted;
+        case AudioDurationsUnit::MelFrames: break;
+    }
     return "Column " + Quoted(column) + ": one whole number of Mel frames per character, separated by spaces; a row's "
-           "numbers must add up to its recording's Mel frames, within " + std::to_string(kSpeechDurationsTolerance) +
-           ".";
+           "numbers must add up to its recording's Mel frames, within " + within;
+}
+
+std::string FrameLengthText(int hop, int rate) {
+    if (hop < 1 || rate < 1) return "-";
+    char text[48];
+    std::snprintf(text, sizeof(text), "%.2f ms", 1000.0 * hop / rate);
+    return text;
 }
 
 PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings, const std::vector<std::string>* loaders) {
@@ -1145,6 +1178,7 @@ PairedLoadedSet PairedSettingsOf(const DataRegistry::AudioDatasetEntry& entry) {
     s.group_column = entry.group_col;
     s.durations_column = entry.durations_col;
     s.durations = entry.durations_mode;
+    s.durations_count = entry.durations_count;
     s.lowercase = entry.lowercase;
     s.delimiter = entry.delimiter;
     s.has_header = entry.has_header;
@@ -1158,7 +1192,9 @@ std::string PairedReadAgainText(const PairedLoadedSet& loaded, const PairedLoade
     const bool same_file =
         PathFromText(loaded.file).lexically_normal() == PathFromText(now.file).lexically_normal();
     const bool same_durations =
-        a.durations == b.durations && (a.durations != AudioDurationsMode::Column || a.durations_column == b.durations_column);
+        a.durations == b.durations && (a.durations != AudioDurationsMode::Column ||
+                                         (a.durations_column == b.durations_column &&
+                                          a.durations_count == b.durations_count));
     const bool same = same_file && loaded.sample_rate == now.sample_rate && a.audio_column == b.audio_column &&
                       a.text_column == b.text_column && a.speaker_column == b.speaker_column &&
                       a.group_column == b.group_column && same_durations && a.lowercase == b.lowercase &&
@@ -1194,7 +1230,7 @@ PairedChecks MakePairedChecks(const AudioManifest& manifest, const PairedSpeechS
     add("Rows that cannot be read", P::Unreadable);
     if (!settings.speaker_column.empty() || count.count(P::NoSpeaker)) add("No speaker", P::NoSpeaker);
     if (!settings.group_column.empty()) add("No group", P::NoGroup);
-    if (settings.durations == AudioDurationsMode::Column) add("Durations", P::Durations);
+    if (settings.durations == AudioDurationsMode::Column) add("Durations that cannot be read", P::Durations);
     else checks.rows.push_back({"Durations", "aligned in the Engine; none read", "", Tone::Plain});
     if (count.count(P::ListedAgain)) add("Listed again", P::ListedAgain);
     checks.note = "A row that fails a check is left out, and the run says how many. Audit names the first five with "
@@ -1339,6 +1375,67 @@ MelTargets PairedMelTargets(FeatureAfterInput found, const AudioPreprocessingCon
     return mel;
 }
 
+PairedDurationsView MakePairedDurationsView(const AudioManifest& manifest, const PairedSpeechSettings& settings,
+                                            FeatureAfterInput found, const AudioPreprocessingConfig& feature,
+                                            int sample_rate, size_t count) {
+    PairedDurationsView view;
+    if (settings.durations != AudioDurationsMode::Column) return view;
+    const std::string label = "Durations add up to the recording";
+    if (found == FeatureAfterInput::None || found == FeatureAfterInput::Invalid || !feature.has_feature_node ||
+        sample_rate <= 0) {
+        view.checks.push_back({label, "known with a Mel Spectrogram after this input", "", Tone::Plain});
+        return view;
+    }
+    // Each recording's frames as the prepared set has them.
+    const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(feature, sample_rate);
+    const std::vector<size_t> rows = manifest.UsableRows();
+    std::vector<int64_t> frames;
+    frames.reserve(rows.size());
+    for (const size_t row : rows)
+        frames.push_back(audio::FrameCount(
+            spec, std::max(RecordingSamples(manifest.rows[row], sample_rate), MinimumClipSamples(spec))));
+    const AudioDurationsCount& counted = settings.durations_count;
+    const SpeechDurationsCheck check = CheckSpeechDurations(manifest, rows, frames, counted, spec, sample_rate);
+    const auto off_text = [&manifest](const SpeechDurationsCheck::Off& off) {
+        return "Line " + std::to_string(manifest.rows[off.row].line) + " adds up to " +
+               Count(static_cast<size_t>(off.sum), "frame", "frames") + " for a recording of " + std::to_string(off.frames);
+    };
+    const size_t off = check.off.size();
+    view.checks.push_back({label, std::to_string(check.checked - off) + " of " + std::to_string(check.checked),
+                           off > 0 ? off_text(check.off.front()) : std::string(), off > 0 ? Tone::Error : Tone::Ok});
+    view.checks.push_back({"Of those, moved by 1 or 2 frames to fit", std::to_string(check.moved), "", Tone::Plain});
+    view.checks.push_back({"Characters left with 0 frames", std::to_string(check.emptied), "", Tone::Plain});
+    if (off > 0) {
+        view.refused = Count(off, "recording is", "recordings are") + " more than " +
+                       std::to_string(kSpeechDurationsTolerance) + " frames off, so training will not start. " +
+                       off_text(check.off.front()) + ".";
+        view.suggested = SuggestSpeechDurationsCount(manifest, rows, frames, spec, sample_rate);
+        if (view.suggested) {
+            const std::string hop = std::to_string(view.suggested->hop), rate = std::to_string(view.suggested->rate);
+            view.hint = "Every row adds up at " + hop + " samples and " + rate + " Hz (" +
+                        FrameLengthText(view.suggested->hop, view.suggested->rate) + " a frame).";
+            view.use_hint = "Use " + hop + " at " + rate;
+        }
+    }
+
+    view.rows.columns = {"text", "in the file", "Mel frames", "sum / recording"};
+    for (size_t i = 0; i < rows.size() && view.rows.rows.size() < count; ++i) {
+        const AudioManifestRow& row = manifest.rows[rows[i]];
+        const std::vector<int32_t> converted =
+            SpeechDurationsToMelFrames(row.durations, counted, spec.HopLength(), sample_rate);
+        const int64_t sum = std::accumulate(converted.begin(), converted.end(), int64_t{0});
+        const auto fitted = FitSpeechDurations(converted, frames[i]);
+        const int64_t moved = std::llabs(frames[i] - sum);
+        const std::string of = " / " + std::to_string(frames[i]);
+        view.rows.rows.push_back(
+            {row.text, SpeechDurationsText(row.durations), fitted ? SpeechDurationsText(*fitted) : std::string("-"),
+             fitted ? std::to_string(frames[i]) + of +
+                          (moved > 0 ? " (moved " + std::to_string(moved) + ")" : std::string())
+                    : std::to_string(sum) + of + ", off"});
+    }
+    return view;
+}
+
 FirstRows PairedFirstRows(const PairedSpeechHead& head, const PairedSpeechSettings& settings, const AudioManifest* manifest,
                           size_t count) {
     FirstRows view;
@@ -1398,8 +1495,12 @@ const char* PairedHover(PairedField field) {
             return "Rows with the same value stay in one part of the split; pick the speaker column to test on voices "
                    "never heard in training.";
         case PairedField::Durations:
-            return "How many Mel frames each character lasts: found by alignment, or read from a column of whole "
-                   "numbers, one per character.";
+            return "How long each character lasts: found by alignment, or read from a column of numbers, one per "
+                   "character.";
+        case PairedField::CountedIn:
+            return "What the column's numbers count: frames of the Mel node after this input, frames made at another hop "
+                   "or sample rate, seconds or milliseconds. The Engine makes them this Mel's frames; the file is not "
+                   "changed.";
         case PairedField::Tokenizer:
             return "Each character of the text is one token.";
         case PairedField::LowerCase:

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-22
 related:
   - ../user-guide/graph-editor/node-properties.md
   - node-dialogs.md
@@ -104,7 +104,8 @@ classes than the label's is marked **Conflicting** (training refuses it);
 more trains, and the row notes that an output no row has is never chosen.
 The count is read once per loaded table, not on every look.
 
-A paired speech Data Input lists its columns, durations and **Lower case**
+A paired speech Data Input lists its columns, durations (with **Counted in**
+when they come from a column) and **Lower case**
 (the Durations row in Align mode is marked unsupported only while the
 **durations** pin of its Data Loader is wired), and under **What it does**
 a **Parts** row that names the Data Loader its parts leave by, or says how

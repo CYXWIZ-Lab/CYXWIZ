@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -123,6 +124,7 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
 struct PairedSpeechSettings {
     std::string audio_column, text_column, speaker_column, group_column, durations_column;
     AudioDurationsMode durations = AudioDurationsMode::Align;
+    AudioDurationsCount durations_count;  // what the column's numbers count
     bool lowercase = true;
     char delimiter = '\0';
     bool has_header = true;
@@ -134,6 +136,8 @@ using Parameters = std::map<std::string, std::string>;
 bool IsPairedSpeech(const Parameters& params);
 // The node's keys: audio_filename_col, audio_text_col, audio_speaker_col,
 // audio_group_col, audio_durations ("align" or "column"), audio_durations_col,
+// audio_durations_unit ("mel_frames", "frames", "seconds", "milliseconds"),
+// audio_durations_hop and audio_durations_rate ("" unless "frames"),
 // audio_lowercase, delimiter ("": the file's own), has_header, quote_char
 // ("": none). A key that is not there keeps the default; Write then Read
 // gives the same settings.
@@ -147,6 +151,8 @@ inline constexpr const char* kPairedDelimiterLabels[] = {"From the file", "Comma
 int PairedDelimiterIndex(char delimiter);
 char PairedDelimiterAt(int index);
 inline constexpr const char* kPairedDurationsLabels[] = {"Align in the Engine", "From a column"};
+inline constexpr const char* kPairedCountedInLabels[] = {"This Mel's frames", "Other frames", "Seconds",
+                                                         "Milliseconds"};  // AudioDurationsUnit's order
 
 enum class Tone { Plain, Ok, Warning, Error };
 
@@ -183,6 +189,8 @@ PairedSpeechSettings WithLjSpeechSettings(PairedSpeechSettings settings, size_t 
 // Durations: what the chosen way means. Align says a Monotonic Alignment node
 // in the graph finds them while training, so the durations pin gives nothing.
 std::string PairedDurationsText(const PairedSpeechSettings& settings);
+// "11.61 ms": how long one frame of `hop` samples at `rate` lasts.
+std::string FrameLengthText(int hop, int rate);
 
 // After Apply: "Checked: 398 of 400 rows usable", the checks with their
 // counts (and the first row each one left out), and the note under them.
@@ -257,6 +265,26 @@ struct FirstRows {
     std::vector<std::string> columns;
     std::vector<std::vector<std::string>> rows;
 };
+// The loaded set's durations column against the Mel frames the feature node
+// after the input gives each recording, as the run will read it (the batcher's
+// own conversion, TOFIX251 251.16b): the rows of the checks, why training
+// would refuse the set, a hop and rate at which every row adds up when there
+// is a common one, and the first `count` rows (the file's numbers, the frames
+// they become, the sum). Empty in Align mode; without a feature node its one
+// check says what is missing.
+struct PairedDurationsView {
+    std::vector<CheckRow> checks;
+    std::string refused;
+    std::string hint;
+    std::string use_hint;  // the button that takes it: "Use 256 at 22050"
+    std::optional<AudioDurationsCount> suggested;
+    FirstRows rows;
+};
+// Beside that button once it is taken: the loaded rows are still the old ones.
+inline constexpr const char* kPairedHintTaken = "Chosen: select Apply to read the rows again.";
+PairedDurationsView MakePairedDurationsView(const AudioManifest& manifest, const PairedSpeechSettings& settings,
+                                            FeatureAfterInput found, const AudioPreprocessingConfig& feature,
+                                            int sample_rate, size_t count);
 FirstRows PairedFirstRows(const PairedSpeechHead& head, const PairedSpeechSettings& settings, const AudioManifest* manifest,
                           size_t count);
 
@@ -321,7 +349,7 @@ Row PairedPartsRow(const ::gui::MLNode& data_input, const std::vector<::gui::MLN
 
 // One docs sentence for the hover of each field.
 enum class PairedField {
-    Use, Delimiter, Header, Quote, Audio, Text, Speaker, Group, Durations, Tokenizer, LowerCase, Vocabulary,
+    Use, Delimiter, Header, Quote, Audio, Text, Speaker, Group, Durations, CountedIn, Tokenizer, LowerCase, Vocabulary,
     MelTargets, Checks, Speakers, OutputPins, Parts, FirstRows
 };
 const char* PairedHover(PairedField field);

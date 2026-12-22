@@ -435,6 +435,7 @@ public:
         std::string speaker_col;
         std::string durations_col;           // read in mode Column
         AudioDurationsMode durations_mode = AudioDurationsMode::Align;
+        AudioDurationsCount durations_count;  // what the column's numbers count (mode Column)
         bool lowercase = true;               // the transcripts' case is lowered at the fit
         char delimiter = '\0';               // '\0': the header line's most common of , ; tab |
         bool has_header = true;              // false: columns are "column 1", "column 2", ...
