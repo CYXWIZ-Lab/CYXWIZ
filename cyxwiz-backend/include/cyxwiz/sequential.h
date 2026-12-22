@@ -2191,7 +2191,8 @@ public:
 
     /**
      * @brief Get the parameters of the layers that are not frozen (what the
-     *        optimizer steps; state such as running statistics is included)
+     *        optimizer steps). Running statistics (Module::GetStateNames) are
+     *        not among them.
      * @return Map of "layer_idx.param_name" -> tensor
      */
     std::map<std::string, Tensor> GetTrainableParameters();

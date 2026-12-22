@@ -155,6 +155,60 @@
           0.7893659472465515
         ]
       }
+    },
+    {
+      "name": "batch_norm",
+      "parameters_after": {
+        "layer0.weight": [
+          -0.5880315899848938,
+          1.0273551940917969
+        ],
+        "layer0.bias": [
+          -1.2293457984924316e-07
+        ],
+        "layer1.gamma": [
+          0.5159693956375122
+        ],
+        "layer1.beta": [
+          0.536505937576294
+        ],
+        "layer1.running_mean": [
+          0.020748065784573555
+        ],
+        "layer1.running_var": [
+          0.5468180179595947
+        ]
+      },
+      "batch_norm": true
+    },
+    {
+      "name": "batch_norm_l2",
+      "node": "L2Regularization",
+      "parameters": {
+        "lambda": "0.05"
+      },
+      "parameters_after": {
+        "layer0.weight": [
+          -0.5597485303878784,
+          0.9967691898345947
+        ],
+        "layer0.bias": [
+          -2.655912823001927e-08
+        ],
+        "layer1.gamma": [
+          0.5010407567024231
+        ],
+        "layer1.beta": [
+          0.5284239053726196
+        ],
+        "layer1.running_mean": [
+          0.022237055003643036
+        ],
+        "layer1.running_var": [
+          0.5467786192893982
+        ]
+      },
+      "batch_norm": true
     }
   ]
 }

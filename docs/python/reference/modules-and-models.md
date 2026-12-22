@@ -222,7 +222,7 @@ Sequential model container for building neural networks
 | `get_gradients(self: Sequential) -> dict[str, Tensor]` | Get all parameter gradients |
 | `get_name(self: Sequential) -> str` | Get model name |
 | `get_parameters(self: Sequential) -> dict[str, Tensor]` | Get every parameter of the model, frozen layers included |
-| `get_trainable_parameters(self: Sequential) -> dict[str, Tensor]` | Get the parameters of the layers that are not frozen |
+| `get_trainable_parameters(self: Sequential) -> dict[str, Tensor]` | Get the parameters of the layers that are not frozen, without running statistics |
 | `is_layer_trainable(self: Sequential, layer_idx: int) -> bool` | Check if a layer is trainable |
 | `load(self: Sequential, path: str) -> bool` | Load model weights from file |
 | `save(self: Sequential, path: str) -> bool` | Save model to file |

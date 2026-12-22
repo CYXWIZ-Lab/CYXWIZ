@@ -298,6 +298,9 @@ std::map<std::string, Tensor> SequentialModel::GetTrainableParameters() {
     for (size_t i = 0; i < modules_.size(); ++i) {
         if (!modules_[i]->HasParameters() || !modules_[i]->IsTrainable()) continue;
         auto params = modules_[i]->GetParameters();
+        // A statistic is no parameter: a penalty or a step would move what
+        // only the forward pass may.
+        for (const auto& name : modules_[i]->GetStateNames()) params.erase(name);
         for (auto& [key, tensor] : params) {
             trainable["layer" + std::to_string(i) + "." + key] = tensor;
         }

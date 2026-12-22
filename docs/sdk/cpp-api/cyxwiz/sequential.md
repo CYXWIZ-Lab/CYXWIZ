@@ -2662,7 +2662,7 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
 
   Returns: Map of "layer_idx.param_name" -> tensor
 
-- `std::map<std::string, Tensor> GetTrainableParameters()`: Get the parameters of the layers that are not frozen (what the optimizer steps; state such as running statistics is included)
+- `std::map<std::string, Tensor> GetTrainableParameters()`: Get the parameters of the layers that are not frozen (what the optimizer steps). Running statistics (Module::GetStateNames) are not among them.
 
   Returns: Map of "layer_idx.param_name" -> tensor
 

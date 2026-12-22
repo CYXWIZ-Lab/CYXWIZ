@@ -2662,7 +2662,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("get_parameters", &cyxwiz::SequentialModel::GetParameters,
              "Get every parameter of the model, frozen layers included")
         .def("get_trainable_parameters", &cyxwiz::SequentialModel::GetTrainableParameters,
-             "Get the parameters of the layers that are not frozen")
+             "Get the parameters of the layers that are not frozen, without running statistics")
         .def("get_frozen_parameter_names", &cyxwiz::SequentialModel::GetFrozenParameterNames,
              "Names of the parameters that belong to frozen layers")
         .def("set_parameters", &cyxwiz::SequentialModel::SetParameters,
