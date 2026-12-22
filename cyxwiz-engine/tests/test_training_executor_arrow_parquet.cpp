@@ -15,10 +15,14 @@
 #include "../src/core/test_predictions_metrics.h"
 #include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/studio_live_debug.h"
 #include "../src/core/training_pass.h"
 #include "../src/core/training_recipe.h"
 #include "../src/core/training_failure.h"
 #include "../src/core/training_trace_collector.h"
+#include "../src/core/tensor_watch.h"
+#include "../src/core/studio_capture_device.h"
+#include "../src/core/layer_tensor_reader.h"
 #include "../src/core/atomic_json_file.h"
 #include "../src/core/execution_device_context.h"
 #include "../src/core/execution_device_preferences.h"
@@ -921,6 +925,49 @@ std::shared_ptr<arrow::Table> MakeRunTestTable() {
     return arrow::Table::Make(schema, {FinishFloatArray(x0), FinishFloatArray(x1), FinishFloatArray(label)}, 20);
 }
 
+void TestTensorWatchScan() {
+    std::vector<float> data(1024, -5.f);
+    data[711] = data[799] = 5.f;
+    const cyxwiz::Tensor output({4,256},data.data());
+    using cyxwiz::tensor_watch::Match;
+    // A fresh UI thread may default to a different device. Simulate a CPU
+    // reader of a CUDA capture, then verify that leaving the view restores it.
+    const auto process = cyxwiz::Device::GetProcessDevice();
+    if (process) {
+        const cyxwiz::Device selected(process->type, process->device_id);
+        const cyxwiz::Device cpu(cyxwiz::DeviceType::CPU, 0);
+        Check(selected.IsActive(), "capture starts on the requested test device");
+        (void)output.GetRowMajorFlatArray();
+        Check(cpu.ActivateExact(false).success, "CPU reader active");
+        {
+            const cyxwiz::StudioCaptureDevice reader;
+            Check(reader.Ready() && selected.IsActive(), "capture reader uses the process device");
+            const auto page = cyxwiz::layer_view::ReadPage(output, 704, false, 0);
+            Check(page.at(7) == 5.f && Match(output, 1, 4) == 711, "watch and page on capture backend");
+        }
+        Check(cpu.IsActive(), "capture reader restores the caller's backend");
+        Check(selected.ActivateExact(false).success, "resume the selected test backend");
+        std::cout << "Tensor watch scan, captured page and reader device restoration passed\n";
+    }
+    Check(Match(output,0,0)==0 && Match(output,1,4)==711 &&
+          !Match(output,1,5) && !Match(output,2,0), "strict maximum, first tie and finite watch");
+    data[672] = std::numeric_limits<float>::infinity();
+    data[994] = std::numeric_limits<float>::quiet_NaN();
+    const cyxwiz::Tensor bad({4,256},data.data());
+    Check(Match(bad,2,0)==672, "first nonfinite past the preview window");
+    cyxwiz::CapturedLayer a;
+    a.tensors.push_back({cyxwiz::CapturedTensorRole::Output,"out",output});
+    a.ports.push_back({true,3,"out",{}});
+    const cyxwiz::LayerCapture before({},std::vector<cyxwiz::CapturedLayer>{a},0,0);
+    using cyxwiz::tensor_watch::Comparison;
+    Check(Comparison(before,a,a.tensors.front())!=nullptr,"same recorded output");
+    ++a.invocation;
+    Check(!Comparison(before,a,a.tensors.front()),"different invocation");
+    --a.invocation;
+    ++a.ports[0].pin_id;
+    Check(!Comparison(before,a,a.tensors.front()),"different output pin");
+}
+
 void TestRunTestIsTheSharedEvaluation(const std::filesystem::path& work_dir) {
     const auto dataset = std::make_shared<cyxwiz::ArrowDataset>(MakeRunTestTable(), "run_test_shared_evaluation");
     for (const int prefetch : {0, 2}) {
@@ -941,6 +988,16 @@ void TestRunTestIsTheSharedEvaluation(const std::filesystem::path& work_dir) {
             cyxwiz::TrainingMetrics trained;
             trainer.Train(2, batch_size, nullptr, nullptr,
                           [&](const cyxwiz::TrainingMetrics& m) { trained = m; });
+            const auto summary = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
+            Check(!summary.loader_events.empty(),name + ": sampled requests survive other trace events");
+            uint64_t previous = 0;
+            for (const auto& request : summary.loader_events) {
+                Check(request.run_id == summary.run_id && request.sequence > previous &&
+                      request.loader && request.loader->capacity == prefetch &&
+                      request.loader->prefetch == prefetch && request.loader->helpers >= 0,
+                      name + ": same-run request includes actual conversion and queue activity");
+                previous = request.sequence;
+            }
             Check(trained.has_test_metrics && trained.test_sample_count == 10,
                   name + ": the run tested its 10 held-out rows");
             std::shared_ptr<cyxwiz::IExecutableModel> model(trainer.ReleaseModel());
@@ -1026,6 +1083,117 @@ public:
     void OnBatchEnd(cyxwiz::plugin::TrainingContext& context) override { losses.push_back(context.train_loss); }
     std::vector<float> losses;
 };
+
+void TestFirstWatchFailure() {
+    using namespace cyxwiz;
+    for (const bool backward : {false, true}) {
+        LiveMarker marker;
+        marker.watches = {{10, 0, false, {2}}, {10, 0, true, {2}}};
+        StudioLiveDebug live(marker);
+        live.Bind("watch-fixture", {{0, 0, 10, "Observed"}});
+        std::vector<float> values(1024, 0.125f);
+        const Tensor clean({4, 256}, values.data());
+        const int offset = backward ? 711 : 64;
+        values[offset] = backward ? std::numeric_limits<float>::infinity()
+                                  : std::numeric_limits<float>::quiet_NaN();
+        const Tensor bad({4, 256}, values.data());
+        bool passed = false;
+        std::atomic<bool> done{false};
+        std::thread controls([&] {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (!done && std::chrono::steady_clock::now() < limit) {
+                const auto view = live.Read();
+                if (view.paused) {
+                    const auto& c = *view.calls.back();
+                    passed = c.backward == backward && c.match == offset && c.invocation == 2 &&
+                             c.rule.Breach() && c.batch == 2 && c.updates == 1 &&
+                             c.sample == size_t(offset / 256) && !std::isfinite(c.value) &&
+                             (backward ? (!c.prior && c.match_page.size() == 64 && std::isinf(c.match_page[7]))
+                                       : (c.prior == .125f && c.prior_batch == 1));
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            live.Release(false);
+        });
+        try {
+            for (int batch = 1; batch <= 2; ++batch) {
+                live.BeginBatch(batch - 1, 4, false);
+                live.Observe(0, clean, clean, 1, batch);
+                live.Observe(0, clean, !backward && batch == 2 ? bad : clean, 1, batch);
+                live.EndPass();
+                live.ObserveBackward(0, clean, 1, batch);
+                live.ObserveBackward(0, backward && batch == 2 ? bad : clean, 1, batch);
+                live.EndPass(true);
+            }
+        } catch (...) { done = true; controls.join(); throw; }
+        done = true;
+        controls.join();
+        Check(passed, "mixed watch preserves invocation, first failure, exact offset and bounded prior");
+    }
+}
+
+void TestBackwardBreakpoint(const std::filesystem::path& work_dir) {
+    for (const bool stop : {false,true}) {
+        auto config = MakeConfig(work_dir / "reverse-debug");
+        config.layers.front().node_id = 30;
+        auto first = config.layers.front();
+        first.units = 256;
+        first.node_id = 10;
+        cyxwiz::CompiledLayer relu;
+        relu.type = gui::NodeType::ReLU;
+        relu.node_id = 20;
+        config.layers.insert(config.layers.begin(), {first, relu});
+        cyxwiz::LiveMarker marker;
+        marker.watches = {{10, 0, false, {2}}, {20, 1, false, {0, 1.f, false}},
+                          {30, 2, false, {1, 1.e20f}}, {30, 2, true, {1, -1.f}}};
+        auto live = std::make_shared<cyxwiz::StudioLiveDebug>(marker);
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(ThreeRowFactory()));
+        executor.SetStudioDebug({},live);
+        std::atomic<bool> done{false};
+        bool first_hit = false, next_hit = false, page_ok = false;
+        std::thread controls([&] {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            bool asked = false;
+            while (!done && std::chrono::steady_clock::now() < limit) {
+                const auto view = live->Read();
+                if (view.paused && view.sequence == 1) {
+                    const auto& call = *view.calls.back();
+                    first_hit = call.backward && call.node == 30 && call.input.data.empty() && call.output.data.size() == 6;
+                    live->Release(true);
+                } else if (view.paused && view.sequence == 2) {
+                    const auto& call = *view.calls.back();
+                    next_hit = view.calls.size() == 2 && call.node == 20 && call.invocation == 1 && call.order == 2 &&
+                               call.output.data.size() == 512 && call.batch == 1;
+                    if (!asked) {
+                        live->RequestPage(1,true,512);
+                        live->RequestPage(2,false,512);
+                        live->RequestPage(2,true,767);
+                        asked = true;
+                    }
+                    if (const auto page = live->ReadPage(true)) {
+                        page_ok = page->start == 704 && page->sequence == 2 && page->data.size() == 64 &&
+                                  !live->ReadPage(false);
+                        if (stop) executor.Stop();
+                        else live->Release(false);
+                        return;
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            live->Release(false);
+        });
+        try { executor.Train(1, 3, nullptr, nullptr, nullptr); }
+        catch (...) { done = true; controls.join(); throw; }
+        done = true;
+        controls.join();
+        Check(first_hit && next_hit, "conditional backward hit and step follow worker order");
+        Check(page_ok && !live->ReadPage(true), "paused gradients page beyond preview and invalidate on release");
+        const auto metrics = executor.GetMetrics();
+        Check(metrics.optimizer_step_count == (stop ? 0 : 4) && metrics.current_batch == (stop ? 0 : 4),
+              "stop discards the provisional batch and continue completes one pass");
+    }
+}
 
 void TestPluginBatchEndHasTheBatchLoss(const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "plugin-batch-loss");
@@ -5222,9 +5390,11 @@ void TestStrictPlacementPreflightRejectsKnownNativeCpuStage(
     strict_config.backend_placements.clear();
 
     cyxwiz::BackendPlacementEntry cpu_stage;
-    cpu_stage.node_id = strict_config.layers.front().node_id;
-    cpu_stage.node_name = strict_config.layers.front().name;
-    cpu_stage.node_type = "Dense";
+    // An independent native CPU stage cannot be rebound to an accelerated
+    // Dense provider when the test runs on a CUDA-capable machine.
+    cpu_stage.node_id = strict_config.layers.front().node_id + 1;
+    cpu_stage.node_name = "CPU transform";
+    cpu_stage.node_type = "NativeCpuTransform";
     cpu_stage.expected_backend = "CPU";
     cpu_stage.fallback_backend = "CPU";
     cpu_stage.status = cyxwiz::BackendPlacementStatus::Cpu;
@@ -5270,7 +5440,7 @@ void TestStrictPlacementPreflightRejectsKnownNativeCpuStage(
     bool saw_preflight_terminal = false;
     for (const auto& warning : trace.warnings) {
         if (warning.find("placement_preflight_failed") != std::string::npos &&
-            warning.find("Dense") != std::string::npos) {
+            warning.find("NativeCpuTransform") != std::string::npos) {
             saw_preflight_warning = true;
         }
     }
@@ -5688,6 +5858,19 @@ void TestTrainingTracePersistenceCoalescing() {
               materialization_event.at("process_resident_growth_bytes") == 256,
           "persisted materialization evidence should retain node, estimate, and actual growth");
 
+    cyxwiz::LoaderSample sample;
+    sample.helpers = 3;
+    sample.ready = 1;
+    sample.capacity = 2;
+    sample.wait_ms = 0;
+    sample.producer_ms = 0.25f;
+    for (int i = 0; i < 70; ++i)
+        collector.RecordStage(cyxwiz::TrainingTraceStage::GetNextBatch, 1, 1, 1, 0, 0, 0.1f, "ok", "", &sample);
+    const auto retained = collector.Snapshot();
+    Check(retained.loader_events.size() == 64 && retained.recent_events.size() == 20 &&
+          retained.loader_events.back().sequence == retained.recent_events.back().sequence &&
+          retained.loader_events.front().sequence + 63 == retained.loader_events.back().sequence,
+          "identical requests have stable identities in both rolling windows");
     Check(collector.ContinueRun("trace-coalescing-contract-runtime"),
           "an active preparation trace should accept the runtime run ID");
     const auto continued_trace = collector.Snapshot();
@@ -5702,6 +5885,12 @@ void TestTrainingTracePersistenceCoalescing() {
               continued_persisted.at("materialization_events").size() == 1,
           "run-ID handoff should persist the preserved materialization evidence");
 
+    const auto& latest_request = continued_persisted.at("loader_events").back();
+    Check(latest_request.at("run_id") == continued_trace.run_id &&
+          latest_request.at("sequence") == retained.loader_events.back().sequence &&
+          latest_request.at("loader").at("helpers") == 3 && latest_request.at("loader").at("ready") == 1 &&
+          latest_request.at("loader").at("producer_ms") == 0.25f,
+          "persisted requests retain exact identity and same-batch measurements");
     std::atomic<bool> stop_reader = false;
     std::atomic<bool> reader_saw_invalid_trace = false;
     std::thread reader([&] {
@@ -5772,6 +5961,13 @@ int main(int argc, char** argv) {
     if (!cyxwiz::test::BeginOracleTest("test_training_executor_arrow_parquet")) return 1;
     cyxwiz::test::InstallQualifiedRouteSnapshot();
 
+    if (argc == 2 && std::string(argv[1]) == "--tensor-watches") {
+        TestTensorWatchScan();
+        TestFirstWatchFailure();
+        TestBackwardBreakpoint(work_dir);
+        std::cout << "Independent tensor watches and training stops passed\n";
+        return 0;
+    }
     if (argc >= 2 &&
         std::string(argv[1]) == "--gradient-accumulation-parity-only") {
         const auto fixture = LoadTrainingCoreFixture(
@@ -5813,6 +6009,8 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    TestTensorWatchScan();
+    TestFirstWatchFailure();
     TestTrainingTracePersistenceCoalescing();
 
     TestRunPreflightEnforcesRouteQualification();
@@ -5851,6 +6049,7 @@ int main(int argc, char** argv) {
     TestSharedStepIsTheTrainingStep(work_dir);
     TestRunTestIsTheSharedEvaluation(work_dir);
     TestEveryBatchDrawsFromItsSeed(work_dir);
+    TestBackwardBreakpoint(work_dir);
     TestPluginBatchEndHasTheBatchLoss(work_dir);
     TestBalancedClassWeightsOnEveryPath(work_dir);
     TestMissingValuesRefusalKeepsColumns(work_dir);

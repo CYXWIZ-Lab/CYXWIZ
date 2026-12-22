@@ -635,6 +635,7 @@ struct TrainingConfiguration {
     int epochs = 10;
     bool shuffle = true;                // the batch order each epoch; never the split
     bool drop_last = false;
+    int loader_workers_requested = -1;
     int num_workers = 0;                // forwarded to supported batchers
     int prefetch_factor = 0;            // bounded async batch queue depth; 0 disables prefetch
     int log_interval = 10;              // batch metric/log cadence; 0 samples first/final only
@@ -1093,14 +1094,20 @@ std::string DatasetNameFromNode(const gui::MLNode& node);
 // training reads them (the label, a time-to-event loss's event column, the
 // partition column and the columns its roles keep out left out;
 // SampleTableColumns, normalize_from_training.h); with no label named, every
-// numeric column but those. nullptr when it is not a table in memory (its
-// file_category another kind of data), names a label the table lacks, or the
-// steps before the Data Split make the training table. Compile takes it for the training Data
-// Input; the new Normalize default reads it (TableColumnsOfOneKind).
+// numeric column but those; a table on disk (Parquet) through
+// SampleParquetColumns. nullptr when it is not a loaded table (its
+// file_category another kind of data), or names a label the table lacks.
+// When the steps before the Data Split make the training table, the table a
+// run of them made while it is still current (HeldTrainingInputTable,
+// held_training_input.h); nullptr when none is held. With read_files false
+// (the GUI thread) a table on disk gives only a profile or a sample kept
+// before, no file is read. Compile takes it for the training Data Input,
+// reading a file only when asked to (GraphCompiler::ReadTableFiles); the new
+// Normalize default reads it (TableColumnsOfOneKind) with read_files false.
 struct TableColumnSample;
 std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<gui::MLNode>& nodes,
                                                              const std::vector<gui::NodeLink>& links,
-                                                             const gui::MLNode& data_input);
+                                                             const gui::MLNode& data_input, bool read_files);
 
 // A Data Input's data kind from its file_category (Unknown without one).
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
@@ -1124,6 +1131,15 @@ class GraphCompiler {
 public:
     GraphCompiler() = default;
     enum class Purpose { Training, ModelImport };
+
+    // Whether Compile may read a table kept on disk (Parquet) for the note on
+    // its columns' spreads (TableColumnSampleOf). Off by default: a compile on
+    // the GUI thread (Compile, Train, the Debugger) uses only a profile or a
+    // sample kept before. The canvas's background compile turns it on.
+    GraphCompiler& ReadTableFiles(bool read) {
+        read_table_files_ = read;
+        return *this;
+    }
 
     /**
      * Compile the node graph into a training configuration
@@ -1332,6 +1348,8 @@ private:
         const std::vector<gui::NodeLink>& links,
         TrainingConfiguration& config
     ) const;
+
+    bool read_table_files_ = false;
 };
 
 } // namespace cyxwiz

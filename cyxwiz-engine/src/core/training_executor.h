@@ -32,6 +32,7 @@
 
 namespace cyxwiz {
 
+class StudioLiveDebug;
 class TrainingGenerationPreview;
 struct GenerationPreviewPoint;
 
@@ -451,6 +452,10 @@ public:
     // Who the run is (its graph and data files) without resume checkpoints
     // (TOFIX242 2.6h: an Engine run whose Data Loader keeps none): its best
     // checkpoints record it, and a resume compares it. Set before Train.
+    void SetStudioDebug(std::string graph, std::shared_ptr<StudioLiveDebug> live) {
+        studio_graph_ = std::move(graph);
+        studio_live_ = std::move(live);
+    }
     void SetRunIdentity(RunIdentity identity) { resume_identity_ = std::move(identity); }
     // Resume checkpoints are on for this run (EnableResumeCheckpoints), so
     // StopWithCheckpoint keeps one.
@@ -483,6 +488,7 @@ public:
         int every_epochs = 5;
         Tensor features;
         Tensor labels;
+        std::shared_ptr<const Batch> named_sample;
         size_t source_index = 0;
         size_t source_count = 0;
         bool save = true;
@@ -655,6 +661,8 @@ private:
     std::vector<LayerSnapshot> layer_snapshots_;
     // Every epoch's metrics while snapshots are on, saved with each snapshot.
     TrainingRunRecord snapshot_run_record_;
+    std::string studio_graph_;
+    std::shared_ptr<StudioLiveDebug> studio_live_;
     void TakeLayerSnapshot(int epoch, const std::string& run_id);
     // Generation previews (TOFIX159): bound for the duration of Train.
     std::unique_ptr<TrainingGenerationPreview> generation_preview_;

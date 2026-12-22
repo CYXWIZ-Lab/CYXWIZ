@@ -46,6 +46,10 @@ const gui::MLNode* FindFirstReachableNodeOfType(
     const std::unordered_set<int>& reachable_node_ids,
     gui::NodeType type);
 
+// The node wired into the Data Split's Training Dataset input (the Data
+// Loader's input without a Split) from its main result (output 0); -1 if none.
+int TrainingInputFeeder(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
 // Data Input nodes Train loads before it compiles (a reopened project keeps
 // the settings, not the loaded data): they name a file or folder, feed a
 // Data Loader, and `is_loaded` says their dataset_name is not loaded (an

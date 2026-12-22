@@ -95,14 +95,21 @@ bool SaveLayerCapture(const LayerCapture& capture, const std::string& run_id, co
         for (const auto& layer : capture.Layers()) {
             nlohmann::json tensors = nlohmann::json::array();
             for (const auto& t : layer.tensors) {
-                const std::string file = FileName(layer.module_index, t.role, t.name);
+                const std::string file = std::to_string(layers.size()) + "_" + std::to_string(tensors.size()) +
+                                         "_" + FileName(layer.module_index, t.role, t.name);
                 std::string written;
                 if (!WriteTensorFile(dir / file, t.tensor, ArrayFireHostSyncCategory::DebugSampleDump,
                                      "SaveLayerCapture", &written))
                     return Fail(error, written, false);
                 tensors.push_back({{"role", CapturedTensorRoleName(t.role)}, {"name", t.name}, {"file", file}});
             }
+            nlohmann::json ports = nlohmann::json::array();
+            for (const auto& port : layer.ports)
+                ports.push_back({{"output", port.output}, {"pin", port.pin_id}, {"tensor", port.tensor_name},
+                                 {"unavailable", port.unavailable}});
             layers.push_back({{"module_index", layer.module_index},
+                              {"invocation", layer.invocation},
+                              {"ports", std::move(ports)},
                               {"node_id", layer.node_id},
                               {"node_name", layer.node_name},
                               {"tensors", std::move(tensors)}});
@@ -159,6 +166,12 @@ std::shared_ptr<LayerCapture> LoadLayerCapture(const std::string& run_id, const 
             CapturedLayer layer;
             layer.module_index = l.at("module_index").get<size_t>();
             layer.node_id = l.value("node_id", -1);
+            layer.invocation = l.value("invocation", size_t{0});
+            if (l.contains("ports")) {
+                for (const auto& port : l.at("ports"))
+                    layer.ports.push_back({port.at("output").get<bool>(), port.at("pin").get<int>(),
+                                           port.at("tensor").get<std::string>(), port.value("unavailable", std::string{})});
+            }
             layer.node_name = l.value("node_name", std::string{});
             for (const auto& t : l.at("tensors")) {
                 const auto role = RoleFromName(t.at("role").get<std::string>());
@@ -217,12 +230,14 @@ std::vector<LayerCaptureInfo> ListLayerCaptureInfo(const std::string& run_id) {
     return infos;
 }
 
-std::vector<std::string> ListRunsWithLayerCaptures() {
+std::vector<std::string> ListRunsWithLayerCaptures(bool include_metrics) {
     std::vector<std::pair<fs::file_time_type, std::string>> runs;
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(GetDebugRunStoreRoot(), ec)) {
         const std::string run_id = entry.path().filename().string();
-        if (!entry.is_directory(ec) || !SafeFolderName(run_id) || ListLayerCaptures(run_id).empty()) continue;
+        if (!entry.is_directory(ec) || !SafeFolderName(run_id) ||
+            (!(include_metrics && fs::is_regular_file(entry.path() / "layers" / kTrainingFile, ec)) &&
+             ListLayerCaptures(run_id).empty())) continue;
         const auto stamp = fs::last_write_time(entry.path() / "layers", ec);
         runs.emplace_back(ec ? fs::file_time_type{} : stamp, run_id);
     }
@@ -246,6 +261,10 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
         }
         const nlohmann::json json = {{"schema", kTrainingSchema},
                                      {"graph_name", record.graph_name},
+                                     {"studio_graph", record.studio_graph},
+                                     {"checkpoint_id", record.checkpoint_id},
+                                     {"module_nodes", record.module_nodes},
+                                     {"checkpoint_folder", record.checkpoint_folder},
                                      {"total_epochs", record.total_epochs},
                                      {"regression", record.regression},
                                      {"epochs", std::move(epochs)},
@@ -279,6 +298,10 @@ std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id
         if (json.value("schema", std::string{}) != kTrainingSchema) return std::nullopt;
         TrainingRunRecord record;
         record.run_id = run_id;
+        record.studio_graph = json.value("studio_graph", "");
+        record.checkpoint_id = json.value("checkpoint_id", "");
+        record.module_nodes = json.value("module_nodes", std::vector<int>{});
+        record.checkpoint_folder = json.value("checkpoint_folder", "");
         record.graph_name = json.value("graph_name", std::string{});
         record.total_epochs = json.value("total_epochs", 0);
         record.regression = json.value("regression", false);

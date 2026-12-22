@@ -157,6 +157,9 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/model_memory_estimate.cpp
     ${_cyxwiz_engine_src}/core/layer_capture.cpp
     ${_cyxwiz_engine_src}/core/layer_capture_store.cpp
+    ${_cyxwiz_engine_src}/core/studio_recording.cpp
+    ${_cyxwiz_engine_src}/core/studio_live_debug.cpp
+    ${_cyxwiz_engine_src}/core/backward_history.cpp
     ${_cyxwiz_engine_src}/core/guarded_extension_module.cpp
     ${_cyxwiz_engine_src}/core/stacked_metric_loss.cpp
     ${_cyxwiz_engine_src}/core/cox_loss.cpp
@@ -214,6 +217,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/loss_prediction_form.cpp
     ${_cyxwiz_engine_src}/core/code_export.cpp
     ${_cyxwiz_engine_src}/core/graph_topology_utils.cpp
+    ${_cyxwiz_engine_src}/core/held_training_input.cpp
     ${_cyxwiz_engine_src}/core/new_node_graph_defaults.cpp
     ${_cyxwiz_engine_src}/core/node_metadata_registry.cpp
     ${_cyxwiz_engine_src}/core/extension_node_metadata.cpp

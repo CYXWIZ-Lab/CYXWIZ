@@ -1,7 +1,9 @@
 #include "layer_capture.h"
 
 #include "executable_model.h"
-#include "model_builder.h"
+#include "graph_executable_model.h"
+#include "captured_node_name.h"
+#include "training_pass.h"
 
 #include <cyxwiz/loss.h>
 
@@ -39,7 +41,7 @@ LayerCapture::LayerCapture(LayerCaptureOptions options, const std::vector<BuiltM
     : options_(options) {
     for (const auto& p : provenance)
         if (p.module_index)
-            names_.push_back({*p.module_index, p.node_id, p.node_name.empty() ? p.module_name : p.node_name});
+            names_.push_back({*p.module_index, p.node_id, CapturedNodeName(p)});
 }
 
 LayerCapture::LayerCapture(LayerCaptureOptions options, std::vector<CapturedLayer> layers, size_t skipped_tensors,
@@ -49,11 +51,15 @@ LayerCapture::LayerCapture(LayerCaptureOptions options, std::vector<CapturedLaye
         for (const auto& t : layer.tensors) bytes_held_ += t.tensor.NumBytes();
 }
 
-CapturedLayer& LayerCapture::LayerFor(size_t module_index) {
-    for (auto& layer : layers_)
-        if (layer.module_index == module_index) return layer;
+CapturedLayer& LayerCapture::LayerFor(size_t module_index, bool new_call, int node_id) {
     CapturedLayer layer;
     layer.module_index = module_index;
+    layer.node_id = node_id;
+    for (auto& prior : layers_) {
+        if (prior.module_index != module_index || (!prior.HasModule() && prior.node_id != node_id)) continue;
+        if (!new_call) return prior;
+        ++layer.invocation;
+    }
     for (const auto& n : names_) {
         if (n.module_index == module_index) {
             layer.node_id = n.node_id;
@@ -78,9 +84,67 @@ void LayerCapture::Hold(CapturedLayer& layer, CapturedTensorRole role, std::stri
 
 void LayerCapture::RecordForward(size_t module_index, const Tensor& input, const Tensor& output) {
     if (!options_.activations) return;
-    CapturedLayer& layer = LayerFor(module_index);
-    Hold(layer, CapturedTensorRole::Input, "input", options_.images_batch_first ? ImagesBatchLast(input) : input);
-    Hold(layer, CapturedTensorRole::Output, "output", options_.images_batch_first ? ImagesBatchLast(output) : output);
+    CapturedLayer& layer = LayerFor(module_index, true);
+    RecordPort(layer, false, -1, 0, &input);
+    RecordPort(layer, true, -1, 0, &output);
+}
+
+void LayerCapture::RecordPort(CapturedLayer& layer, bool output, int pin, size_t slot, const Tensor* tensor) {
+    const auto role = output ? CapturedTensorRole::Output : CapturedTensorRole::Input;
+    std::string key = CapturedTensorRoleName(role);
+    if (slot) key += " " + std::to_string(slot + 1);
+    CapturedPort port{output, pin, key, {}};
+    if (!tensor) {
+        port.unavailable = "Optional input not connected";
+    } else {
+        const auto count = layer.tensors.size();
+        Hold(layer, role, key, options_.images_batch_first ? ImagesBatchLast(*tensor) : *tensor);
+        if (count == layer.tensors.size()) port.unavailable = "Capture budget reached";
+    }
+    layer.ports.push_back(std::move(port));
+}
+
+Tensor LayerCapture::Forward(IExecutableModel& model, const Tensor& input) {
+    return ObserveForward(model, [&] { return model.Forward(input); });
+}
+
+Tensor LayerCapture::ObserveForward(IExecutableModel& model, const std::function<Tensor()>& forward) {
+    if (!options_.activations) return forward();
+    if (auto* graph = dynamic_cast<GraphExecutableModel*>(&model)) {
+        GraphExecutableModel::CaptureObserver observer =
+            [&](const CompiledGraphNode& node, std::optional<size_t> module,
+                const std::vector<CompiledGraphEdge>& edges, int output_pin,
+                const Tensor* outputs, size_t count) {
+                auto& call = LayerFor(module.value_or(CapturedLayer::kGraphOperation), true, node.node_id);
+                if (call.node_name.empty()) call.node_name = node.name.empty() ? "Graph operation" : node.name;
+                for (size_t i = 0; i < edges.size(); ++i) {
+                    const auto& edge = edges[i];
+                    const Tensor* value = edge.from_node_id < 0 ? nullptr :
+                        graph->FindCachedTensor(edge.from_node_id, edge.from_pin_id);
+                    RecordPort(call, false, edge.to_pin_id, i, value);
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    const int pin = output_pin < 0 && i < node.output_pin_ids.size() ? node.output_pin_ids[i] : output_pin;
+                    RecordPort(call, true, pin, i, &outputs[i]);
+                }
+            };
+        struct Restore {
+            GraphExecutableModel& graph;
+            const GraphExecutableModel::CaptureObserver* prior;
+            ~Restore() { graph.ExchangeCaptureObserver(prior); }
+        } restore{*graph, graph->ExchangeCaptureObserver(&observer)};
+        return forward();
+    }
+    struct Restore {
+        IExecutableModel& model;
+        IExecutableModel::LayerForwardObserver prior;
+        ~Restore() { model.SetLayerForwardObserver(std::move(prior)); }
+    } restore{model, model.ExchangeForwardObserver(nullptr)};
+    model.SetLayerForwardObserver([&](size_t i, const Tensor& in, const Tensor& out, float ms) {
+        if (restore.prior) restore.prior(i, in, out, ms);
+        RecordForward(i, in, out);
+    });
+    return forward();
 }
 
 void LayerCapture::RecordModuleTensors(IExecutableModel& model) {
@@ -106,30 +170,49 @@ void LayerCapture::RecordModuleTensors(IExecutableModel& model) {
     }
 }
 
-std::shared_ptr<LayerCapture> CaptureStep(IExecutableModel& model, Loss& loss, const Tensor& input,
-                                          const Tensor& labels, LayerCaptureOptions options,
-                                          const std::vector<BuiltModuleProvenance>& provenance) {
+template <typename Evaluate>
+static std::shared_ptr<LayerCapture> EvaluateCapture(IExecutableModel& model, LayerCaptureOptions options,
+                                                    const std::vector<BuiltModuleProvenance>& provenance,
+                                                    Evaluate evaluate) {
     auto capture = std::make_shared<LayerCapture>(options, provenance);
     struct Restore {
         IExecutableModel& model;
         ~Restore() {
-            model.SetLayerForwardObserver(nullptr);
             model.SetTraining(true);
         }
     } restore{model};
     model.SetTraining(false);
-    model.SetLayerForwardObserver([&](size_t i, const Tensor& in, const Tensor& out, float) {
-        capture->RecordForward(i, in, out);
-    });
-    const Tensor prediction = model.Forward(input);
-    model.SetLayerForwardObserver(nullptr);
-    if (options.gradients) {
-        loss.Forward(prediction, labels);  // a loss may keep what its backward reads
-        const Tensor gradient = loss.Backward(prediction, labels);
-        model.Backward(options.loss_weight == 1.0f ? gradient : gradient * options.loss_weight);
-    }
+    evaluate(*capture);
     capture->RecordModuleTensors(model);
     return capture;
+}
+
+std::shared_ptr<LayerCapture> CaptureStep(IExecutableModel& model, Loss& loss, const Tensor& input,
+                                          const Tensor& labels, LayerCaptureOptions options,
+                                          const std::vector<BuiltModuleProvenance>& provenance) {
+    return EvaluateCapture(model, options, provenance, [&](LayerCapture& capture) {
+        const Tensor prediction = capture.Forward(model, input);
+        if (options.gradients) {
+            loss.Forward(prediction, labels);
+            const Tensor gradient = loss.Backward(prediction, labels);
+            model.Backward(options.loss_weight == 1.0f ? gradient : gradient * options.loss_weight);
+        }
+    });
+}
+
+std::shared_ptr<LayerCapture> CaptureStep(IExecutableModel& model, Loss& loss, const TrainingConfiguration& config,
+                                          const TrainingStepInput& step, LayerCaptureOptions options,
+                                          const std::vector<BuiltModuleProvenance>& provenance) {
+    return EvaluateCapture(model, options, provenance, [&](LayerCapture& capture) {
+        const Tensor prediction = capture.ObserveForward(model, [&] { return ForwardStep(model, config, step); });
+        if (options.gradients) {
+            Tensor storage;
+            auto resolved = step;
+            TrainingPassBatches::ResolveSampleTarget(model, config, resolved, storage);
+            StepLossForward(loss, prediction, resolved);
+            BackwardStep(model, loss, prediction, resolved, options.loss_weight);
+        }
+    });
 }
 
 } // namespace cyxwiz

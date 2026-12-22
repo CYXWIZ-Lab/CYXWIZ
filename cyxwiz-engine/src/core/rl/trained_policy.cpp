@@ -257,7 +257,7 @@ bool OptimizerStates(const std::map<std::string, std::vector<uint8_t>>& files,
             const auto file = files.find(t.at("file").get<std::string>());
             std::vector<uint8_t> data;
             std::vector<int64_t> shape;
-            TensorDType dtype;
+            TensorDType dtype{};
             if (file == files.end() || !format.DeserializeTensorWithHeader(file->second, data, shape, dtype)) {
                 error = "The " + key + " optimizer's state is incomplete.";
                 return false;

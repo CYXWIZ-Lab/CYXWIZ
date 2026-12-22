@@ -37,6 +37,7 @@
 #include "sequence_pool_layers.h"
 #include "sequence_conv_section.h"
 #include "arrow_dataset.h"
+#include "held_training_input.h"
 #include "parquet_backed_dataset.h"
 #include "label_column_resolver.h"
 #include "time_to_event_target.h"
@@ -5882,6 +5883,7 @@ TrainingConfiguration GraphCompiler::Compile(
             if (loader_node->parameters.count("num_workers"))
                 config.num_workers = std::stoi(loader_node->parameters.at("num_workers"));
             const int requested_workers = config.num_workers;
+            config.loader_workers_requested = requested_workers;
             config.num_workers = ClampNumWorkersToPlatform(config.num_workers);
             if (config.num_workers != requested_workers) {
                 spdlog::warn("GraphCompiler: clamping DataLoader num_workers from {} to {} based on platform",
@@ -7892,18 +7894,20 @@ TrainingConfiguration GraphCompiler::Compile(
     }
 
     // A table's columns before training (owner 2026-12-19, TOFIX270 gap 20
-    // B): a bounded sample of a training table in memory (TableColumnSampleOf,
-    // kept per dataset), taken whether or not the graph has a Normalize yet,
-    // so the first new Normalize finds it too; with Normalize from the
-    // training rows, the run start's note on the columns' spreads, or on
-    // columns of one kind with Each column. Nothing when the steps before the
-    // Split make the training table or it is not in memory: the run start
-    // still says it. Said beside the graph's other issues: it is about the
+    // B): a bounded sample of a loaded training table, in memory or on disk
+    // (TableColumnSampleOf, kept per dataset), taken whether or not the graph
+    // has a Normalize yet, so the first new Normalize finds it too; with
+    // Normalize from the training rows, the run start's note on the columns'
+    // spreads, or on columns of one kind with Each column. When the steps
+    // before the Split make the training table, the table a run of them made
+    // while it is still current. Nothing when no such table is held or it is
+    // not loaded: the run start still says it. A table on disk is read only
+    // when ReadTableFiles is on (the canvas's background compile); otherwise
+    // only its profile or a sample kept before counts. Said beside the graph's other issues: it is about the
     // table's columns, so a graph still being built (a reconstruction graph
     // with no label, say) gets it too.
-    if (dataset_node && config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series &&
-        !config.training_data_needs_pipeline_run) {
-        const auto sample = TableColumnSampleOf(nodes, links, *dataset_node);
+    if (dataset_node && config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series) {
+        const auto sample = TableColumnSampleOf(nodes, links, *dataset_node, read_table_files_);
         if (sample && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
             const std::string note =
                 NormalizeColumnsNote(sample->columns, sample->names, config.preprocessing.norm_per_column);
@@ -8152,23 +8156,29 @@ bool TextTokenizerOnTrainingPath(const std::vector<gui::MLNode>& nodes, const st
 
 std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<gui::MLNode>& nodes,
                                                              const std::vector<gui::NodeLink>& links,
-                                                             const gui::MLNode& data_input) {
+                                                             const gui::MLNode& data_input, bool read_files) {
     // A Data Input with no or an unknown file_category reads as a table, as
     // Compile's domain does.
     const DatasetModality modality = DatasetModalityFromNode(data_input);
     if (modality != DatasetModality::Tabular && modality != DatasetModality::Unknown) return nullptr;
     const std::unordered_set<int> reachable = CollectReachableNodeIds(data_input.id, links);
+    // The table training reads: the Data Input's, or when steps before the
+    // Split make it, the one a run of those steps made while it is still
+    // current (HeldTrainingInputTable); none held, nothing to look at.
+    std::string name = DatasetNameFromNode(data_input);
     if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
         bool needs_pipeline_run = false;
         FindDatasetSourceConnectedToSplitInput(nodes, links, *split, "Training Dataset", nullptr, nullptr,
                                                &needs_pipeline_run);
-        if (needs_pipeline_run) return nullptr;
+        if (needs_pipeline_run) name = HeldTrainingInputTable(nodes, links);
+        if (name.empty()) return nullptr;
     }
-    const std::string name = DatasetNameFromNode(data_input);
+    // A table in memory, or on disk (Parquet).
     const auto dataset = GraphArrowDataset(name);
     const auto table = dataset ? dataset->GetArrowTable() : nullptr;
-    if (!table) return nullptr;
-    const auto schema = table->schema();
+    const auto file = table ? nullptr : GraphParquetDataset(name);
+    const auto schema = table ? table->schema() : file ? file->GetSchema() : nullptr;
+    if (!schema) return nullptr;
     // The targets, as the batchers read them (TrainingTargetColumns): the
     // label, and a time-to-event loss's event column. No label named ("(none)",
     // a reconstruction run): every numeric column is a feature, as training
@@ -8192,8 +8202,9 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
     for (const auto& kept_out :
          RoleKeptOutColumns(data_input, label_index >= 0 ? schema->field(label_index)->name() : std::string(), nullptr))
         excluded.push_back(kept_out.first);
-    return SampleTableColumns(name, table,
-                              NumericBatchFeatureColumnNames(schema, targets, kSplitPartitionColumn, excluded));
+    const auto features = NumericBatchFeatureColumnNames(schema, targets, kSplitPartitionColumn, excluded);
+    return table ? SampleTableColumns(name, table, features)
+                 : SampleParquetColumns(name, file, features, read_files);
 }
 
 const gui::MLNode* FindTrainingDataInput(

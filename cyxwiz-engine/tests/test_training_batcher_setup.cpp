@@ -2569,6 +2569,10 @@ int main(int argc, char** argv) {
         "label",
         /*batch_size=*/2);
     auto high_worker_batch = high_worker_batchers.train->GetNextBatch();
+    Check(high_worker_batch.loader.allowed == cyxwiz::GetDefaultNumWorkers() &&
+          high_worker_batch.loader.helpers == (cyxwiz::GetDefaultNumWorkers() > 1 ? 2 : 0) &&
+          high_worker_batch.loader.conversion_ms >= 0 && high_worker_batch.loader.capacity == 0,
+          "Arrow reports actual helpers and no producer for a direct request");
     Check(high_worker_batch.IsValid(),
           "oversized worker config should still produce a valid batch");
 
@@ -2650,6 +2654,10 @@ int main(int argc, char** argv) {
     Check(parquet_prefetch_batchers.num_train_samples == 3,
           "Parquet prefetch train split should preserve sample count");
     auto parquet_prefetch_first = parquet_prefetch_batchers.train->GetNextBatch();
+    const auto& queue = parquet_prefetch_first.loader;
+    Check(queue.parquet && queue.capacity > 0 && queue.ready >= 0 && queue.ready <= queue.capacity &&
+          queue.wait_ms >= 0 && (queue.ready == 0 || queue.wait_ms == 0) && queue.producer_ms >= 0 &&
+          queue.conversion_ms >= 0, "Parquet carries producer and consumer measurements on the same batch");
     CheckFeatureAndLabelShapes(parquet_prefetch_first, 2, 2, 0,
                                "prefetch Parquet first");
     auto parquet_prefetch_second = parquet_prefetch_batchers.train->GetNextBatch();

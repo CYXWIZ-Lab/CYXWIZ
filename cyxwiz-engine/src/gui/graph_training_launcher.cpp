@@ -8,6 +8,7 @@
 #include "../core/arrow_dataset.h"
 #include "../core/async_task_manager.h"
 #include "../core/data_registry.h"
+#include "../core/held_training_input.h"
 #include "../core/label_column_resolver.h"
 #include "../core/missing_values.h"
 #include "../core/parquet_backed_dataset.h"
@@ -599,7 +600,7 @@ GraphMaterializationPreflightResult PreflightGraphMaterialization(
 
 GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     const std::vector<MLNode>& nodes,
-    const std::vector<NodeLink>& /*links*/,
+    const std::vector<NodeLink>& links,
     cyxwiz::TrainingConfiguration config,
     cyxwiz::DataRegistry& registry,
     std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,
@@ -742,6 +743,9 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     result.batch_size = batch_size;
 
     auto steps = detail::CaptureTrainingSteps(nodes, label_column, config.target.primary_column);
+    // What the training table is made from as this start begins
+    // (held_training_input.h), taken with the steps' snapshot.
+    auto run_start = cyxwiz::TrainingInputRunStartOf(nodes, links);
     auto materialization_cache_config =
         DefaultMaterializationCacheConfig(project_root);
     // Taken for this run; given back when the check below refuses it.
@@ -774,6 +778,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     auto launch_task = std::make_shared<cyxwiz::LambdaTask>(
         kGraphTrainingPreparationTaskName,
         [steps = std::move(steps),
+         run_start = std::move(run_start),
          config = std::move(config),
          &registry,
          dataset_name = std::move(dataset_name),
@@ -944,6 +949,10 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                         panel.SetMaterializationComplete(prepared_dataset, 0, prepared_origin);
                     });
                 effective_dataset_name = prepared_dataset;
+                // The training table this start loaded from the prepared data
+                // cache, while it is current, for Compile's look at its columns
+                // (held_training_input.h); the canvas run kept its own.
+                if (prepared_dataset != canvas_dataset) cyxwiz::KeepTrainingInputTable(run_start, prepared_dataset);
                 // The label on the data the steps before the Data Split made
                 // (TOFIX178 S0-e): the column the graph names, or the one a
                 // step declares it wrote the label to. Missing from the

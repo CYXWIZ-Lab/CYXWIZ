@@ -9,6 +9,7 @@
 #include "../core/extension_node_registry.h"
 #include "../core/extension_node_presentation.h"
 #include "separate_windows.h"
+#include "studio_geometry.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include <imgui.h>
@@ -322,7 +323,7 @@ void NodeEditor::UpdateNodeAddSearchResults() {
 }
 
 // Render the node add search UI (top-right of canvas)
-void NodeEditor::ShowNodeAddSearch() {
+void NodeEditor::ShowNodeAddSearch(float canvas_footer_height) {
     const cyxwiz::ui::Tokens& t = cyxwiz::ui::CurrentTokens();
     // Initialize searchable nodes on first call
     if (!searchable_nodes_initialized_) {
@@ -330,32 +331,26 @@ void NodeEditor::ShowNodeAddSearch() {
         UpdateNodeAddSearchResults();
     }
 
-    // Get the content region bounds (the actual canvas area inside the window)
-    ImVec2 content_min = ImGui::GetWindowContentRegionMin();
-    ImVec2 content_max = ImGui::GetWindowContentRegionMax();
-    ImVec2 window_pos = ImGui::GetWindowPos();
+    const float search_height = std::max(28.0f, ImGui::GetTextLineHeight() + 12.0f);
+    const studio::Rect canvas{canvas_origin_.x, canvas_origin_.y, canvas_origin_.x + canvas_size_.x,
+                              canvas_origin_.y + canvas_size_.y - canvas_footer_height};
+    const auto box = studio::SearchBox(canvas, {minimap_screen_min_.x, minimap_screen_min_.y,
+                                               minimap_screen_max_.x, minimap_screen_max_.y}, search_height);
+    const float search_width = box.right - box.left;
+    if (search_width <= 0.0f) return;
+    const ImVec2 search_pos(box.left, box.top);
 
-    // Calculate canvas bounds in screen coordinates
-    ImVec2 canvas_pos(window_pos.x + content_min.x, window_pos.y + content_min.y);
-    ImVec2 canvas_size(content_max.x - content_min.x, content_max.y - content_min.y);
-
-    // Position search box in top-right corner of the canvas content area
-    // Add offset to position below the toolbar rows (approx 70px for two rows of buttons)
-    float search_height = 28.0f;
-    float margin = 10.0f;
-    float toolbar_offset = 70.0f;  // Offset to position below the toolbars
-    // The box is a window of its own: in a narrow Studio a fixed 250 px drew
-    // it over the panel beside. It fits the canvas, or is left out.
-    float search_width = std::min(250.0f, canvas_size.x - 2.0f * margin);
-    if (search_width < 140.0f) return;
-
-    ImVec2 search_pos(canvas_pos.x + canvas_size.x - search_width - margin, canvas_pos.y + toolbar_offset + margin);
-
-    // An overlay on the canvas, drawn over ImNodes and with the Studio window
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 5.0f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_input);  // a search field: the input tone
+    // ImGui can batch a child background into the parent, underneath ImNodes
+    // and the minimap. Paint with the search content so text stays legible.
+    const auto paint_background = [](const ImVec4& color) {
+        const ImVec2 pos = ImGui::GetWindowPos();
+        const ImVec2 size = ImGui::GetWindowSize();
+        ImGui::GetWindowDrawList()->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y),
+                                                  ImGui::GetColorU32(color), 5.0f);
+    };
 
     ImGuiWindowFlags search_window_flags =
+        ImGuiWindowFlags_NoBackground |
         ImGuiWindowFlags_NoTitleBar |
         ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove |
@@ -370,6 +365,7 @@ void NodeEditor::ShowNodeAddSearch() {
 
     if (::gui::BeginCanvasOverlay("##NodeSearchBox", search_pos.x, search_pos.y, search_width, search_height,
                                   search_window_flags)) {
+        paint_background(t.bg_input);
         // Push style for search input
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8, 6));
@@ -393,7 +389,7 @@ void NodeEditor::ShowNodeAddSearch() {
 
     bool text_changed = ImGui::InputTextWithHint(
         "##node_add_search",
-        "Search nodes...",
+        ImGui::CalcTextSize("Search nodes...").x <= search_width - 52.0f ? "Search nodes..." : "Search",
         node_add_search_.search_buffer,
         sizeof(node_add_search_.search_buffer),
         ImGuiInputTextFlags_EnterReturnsTrue
@@ -480,8 +476,6 @@ void NodeEditor::ShowNodeAddSearch() {
         ImGui::PopStyleVar(2);
     }
     ::gui::EndCanvasOverlay();
-    ImGui::PopStyleColor(1);
-    ImGui::PopStyleVar(1);
 
     // Render dropdown results - only show when user has typed something
     std::string query(node_add_search_.search_buffer);
@@ -490,19 +484,15 @@ void NodeEditor::ShowNodeAddSearch() {
     const bool cant_run_footer = node_add_search_.cant_run_matches > 0;
     if (node_add_search_.show_results && has_search_text && (!filtered_nodes_.empty() || cant_run_footer)) {
         ImVec2 dropdown_pos(search_pos.x, search_pos.y + search_height + 2);
-        float dropdown_width = search_width;
-        float item_height = 40.0f;
-        const float footer_height = cant_run_footer ? ImGui::GetFrameHeightWithSpacing() + 4.0f : 0.0f;
-        float dropdown_height = std::min(item_height * filtered_nodes_.size() + 8 + footer_height, 400.0f);
-        node_add_search_.dropdown_height = dropdown_height;
+        const float dropdown_width = search_width;
+        const float max_height = std::min(400.0f, std::max(ImGui::GetFrameHeight(), canvas.bottom - dropdown_pos.y));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(dropdown_width, max_height));
 
         // The result list: an overlay on the canvas under the box
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4, 4));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 5.0f);
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, cyxwiz::ui::WithAlpha(t.bg_panel, 0.96f));
-        ImGui::PushStyleColor(ImGuiCol_Border, t.border);
 
         ImGuiWindowFlags dropdown_flags =
+            ImGuiWindowFlags_NoBackground |
             ImGuiWindowFlags_NoTitleBar |
             ImGuiWindowFlags_NoResize |
             ImGuiWindowFlags_NoMove |
@@ -513,13 +503,31 @@ void NodeEditor::ShowNodeAddSearch() {
             ImGuiWindowFlags_NoNav;
 
         if (::gui::BeginCanvasOverlay("##NodeSearchDropdown", dropdown_pos.x, dropdown_pos.y, dropdown_width,
-                                      dropdown_height, dropdown_flags, true)) {
+                                      0.0f, dropdown_flags, true)) {
+            paint_background(t.bg_panel);
+            node_add_search_.dropdown_height = ImGui::GetWindowHeight();
             for (size_t i = 0; i < filtered_nodes_.size(); ++i) {
                 SearchableNode* node = filtered_nodes_[i].second;
                 bool is_selected = (static_cast<int>(i) == node_add_search_.selected_index);
 
-                ImVec2 item_pos = ImGui::GetCursorScreenPos();
-                ImVec2 item_size(dropdown_width - 8, item_height - 2);
+                const bool is_template = node->status == NodeImplementationStatus::Template;
+                const bool is_blocked = node->support_blocked;
+                const bool can_add = !is_template && !is_blocked;
+                const char* badge = is_template ? "[Coming Soon]" : is_blocked ? "[Blocked]" :
+                                    DoneOnceWithImages(node->type) ? "once" : "";
+                const std::string category = node->advanced_group.empty() ? node->category :
+                    "Advanced operation \xC2\xB7 " + node->advanced_group;
+                const ImVec2 item_pos = ImGui::GetCursorScreenPos();
+                const float width = ImGui::GetContentRegionAvail().x;
+                const float wrap = std::max(1.0f, width - 16.0f);
+                const auto height = [wrap](const char* text) {
+                    return *text ? ImGui::CalcTextSize(text, nullptr, false, wrap).y : 0.0f;
+                };
+                const float name_h = height(node->name.c_str());
+                const float badge_h = height(badge);
+                const float category_h = height(category.c_str());
+                const float reason_h = is_blocked ? height(node->support_reason.c_str()) : 0.0f;
+                const ImVec2 item_size(width, 8.0f + name_h + badge_h + category_h + reason_h);
 
                 // Highlight selected item
                 if (is_selected) {
@@ -533,9 +541,6 @@ void NodeEditor::ShowNodeAddSearch() {
                 }
 
                 // Handle click - block template and centrally unsupported nodes
-                bool is_template = (node->status == NodeImplementationStatus::Template);
-                bool is_blocked = node->support_blocked;
-                bool can_add = !is_template && !is_blocked;
                 ImGui::InvisibleButton(("node_result_" + std::to_string(i)).c_str(), item_size);
                 if (ImGui::IsItemClicked() && can_add) {
                     // Add the clicked node, in the free spot nearest the middle.
@@ -561,39 +566,17 @@ void NodeEditor::ShowNodeAddSearch() {
                     }
                 }
 
-                // Draw node name and category (with availability badge when blocked)
-                ImGui::SetCursorScreenPos(ImVec2(item_pos.x + 8, item_pos.y + 4));
-                if (!can_add) {
-                    // Grayed out name for unavailable nodes.
-                    ImGui::TextColored(t.text_faint, "%s", node->name.c_str());
-                    ImGui::SameLine();
-                    const ImVec4 badge_color = is_template
-                        ? t.pending
-                        : t.error;
-                    ImGui::PushStyleColor(ImGuiCol_Text, badge_color);
-                    ImGui::TextUnformatted(is_template ? " [Coming Soon]" : " [Blocked]");
-                    ImGui::PopStyleColor();
-                } else {
-                    ImGui::TextColored(t.text_bright, "%s", node->name.c_str());
-                    if (DoneOnceWithImages(node->type)) {
-                        ImGui::SameLine();
-                        ImGui::TextColored(t.success, "once");
-                    }
-                }
-
-                ImGui::SetCursorScreenPos(ImVec2(item_pos.x + 8, item_pos.y + 18));
-                if (!node->advanced_group.empty())
-                    ImGui::TextColored(t.text_dim, "Advanced operation \xC2\xB7 %s", node->advanced_group.c_str());
-                else
-                    ImGui::TextColored(t.text_dim, "%s", node->category.c_str());
-
-                if (is_blocked && !node->support_reason.empty()) {
-                    ImGui::SetCursorScreenPos(ImVec2(item_pos.x + 8, item_pos.y + 31));
-                    ImGui::TextColored(t.error,
-                                       "%s", node->support_reason.c_str());
-                }
-
-                ImGui::SetCursorScreenPos(ImVec2(item_pos.x, item_pos.y + item_height));
+                float y = item_pos.y + 4.0f;
+                const auto line = [&](const char* text, float h, const ImVec4& color) {
+                    if (h <= 0.0f) return;
+                    ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                        ImVec2(item_pos.x + 8.0f, y), cyxwiz::ui::ToU32(color), text, nullptr, wrap);
+                    y += h;
+                };
+                line(node->name.c_str(), name_h, can_add ? t.text_bright : t.text_faint);
+                line(badge, badge_h, is_template ? t.pending : is_blocked ? t.error : t.success);
+                line(category.c_str(), category_h, t.text_dim);
+                line(node->support_reason.c_str(), reason_h, t.error);
             }
             // What matched but cannot run yet: counted, listed on request.
             if (cant_run_footer) {
@@ -609,8 +592,7 @@ void NodeEditor::ShowNodeAddSearch() {
             }
         }
         ::gui::EndCanvasOverlay();
-        ImGui::PopStyleColor(2);
-        ImGui::PopStyleVar(2);
+        ImGui::PopStyleVar();
     }
 
     // Close dropdown when clicking outside

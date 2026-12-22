@@ -2,6 +2,7 @@
 
 #include "extension_node_registry.h"
 #include "model_builder.h"
+#include "normalize_from_training.h"
 #include "rl/engine_terms.h"
 #include "weight_start.h"
 
@@ -129,11 +130,12 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                               Clock::time_point now) {
     canvas_empty_ = nodes.empty();
     // An extension (or a task's Python term) registered, removed or approved changes what the graph
-    // compiles to, without a graph edit.
+    // compiles to, without a graph edit; so does a table or a profile the Normalize column check can
+    // now read (its notes).
     uint64_t revision =
         HashGraph(nodes, links) ^ (ExtensionNodeRegistry::Instance().Generation() * 0x9E3779B97F4A7C15ULL) ^
         (rl::EngineTermRegistry::Instance().Changes() * 0xD6E8FEB86659FD93ULL) ^
-        (invalidations_ * 0xC2B2AE3D27D4EB4FULL);
+        (invalidations_ * 0xC2B2AE3D27D4EB4FULL) ^ (ColumnCheckSourcesGeneration() * 0x165667B19E3779F9ULL);
     // A different project can resolve the same relative weights to a different file.
     Mix(revision, project_root);
     if (!seen_any_ || revision != seen_revision_) {
@@ -160,9 +162,10 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
             result->revision = revision;
             result->parameters_requested = count_parameters;
             // allow_unloaded_data: the canvas view compiles from the saved
-            // data contract; data readiness is reported as issues.
+            // data contract; data readiness is reported as issues. Off the
+            // GUI thread, so a table on disk may be read for its notes.
             const QuietModelBuildScope quiet;  // no Console lines per edit
-            result->config = GraphCompiler{}.Compile(nodes, links, true);
+            result->config = GraphCompiler{}.ReadTableFiles(true).Compile(nodes, links, true);
             if (!count_parameters || result->config.layers.empty()) return result;
             try {
                 TrainingConfiguration buildable = result->config;
