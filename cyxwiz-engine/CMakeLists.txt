@@ -8141,6 +8141,13 @@ target_compile_definitions(test_round_training_session PRIVATE
 )
 add_test(NAME round_training_pytorch_parity COMMAND test_round_training_session)
 
+# ===== Test: a pipeline job's stages, with their traffic as bytes, train as the model unsplit =====
+add_executable(test_pipeline_stage_session
+    tests/test_pipeline_stage_session.cpp
+)
+configure_training_executor_harness(test_pipeline_stage_session)
+add_test(NAME test_pipeline_stage_session COMMAND test_pipeline_stage_session)
+
 # ===== Test: the learning rate range test vs PyTorch (TOFIX129 D11) =====
 set(CYXWIZ_LEARNING_RATE_RANGE_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/learning_rate_range_pytorch.json")

@@ -27,6 +27,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -94,6 +95,40 @@ struct RoundFailure {
     std::string text;
 };
 
+// What every worker of a group job prepares alike, whatever its method (a
+// round session; a pipeline stage, pipeline_stage_session.h): the graph
+// compiled against the sample part given in `request.dataset_files`, refused
+// when a group cannot train it, with every row a training row in order and
+// the job's batch size, and the classes as the sample part numbers them.
+// The learning-rate schedule and the model seed are left as the graph has
+// them: each method decides what to do with them.
+struct PreparedGroupJob {
+    TrainingConfiguration config;
+    std::shared_ptr<ArrowDataset> sample;
+    std::string label_column;
+    // Every part's labels are read through it. Null: no class label is read
+    // (and always for token windows).
+    std::shared_ptr<const LabelPolicy> labels;
+    bool sequence = false;  // a language model on token windows
+};
+bool PrepareGroupJob(const GraphTrainingJobRequest& request, PreparedGroupJob& prepared, RoundFailure& failure);
+
+// The rows a group worker is leased, read from their files in lease order as
+// one table. The files of the last call stay loaded: a worker stays on its
+// part for a while.
+class LeasedRowsReader {
+public:
+    explicit LeasedRowsReader(std::string dataset_name) : dataset_name_(std::move(dataset_name)) {}
+    // Null with `failure` set when a file cannot be read, a lease does not fit
+    // its file, or the files do not have the same columns. `lease_rows`: the
+    // rows of each lease.
+    std::shared_ptr<ArrowDataset> Read(const RoundData& data, std::vector<uint64_t>& lease_rows, RoundFailure& failure);
+
+private:
+    std::string dataset_name_;
+    std::vector<std::pair<std::string, std::shared_ptr<ArrowDataset>>> loaded_files_;
+};
+
 class RoundTrainingSession {
 public:
     // `request.dataset_files` maps the graph's training Data Input to one
@@ -122,8 +157,6 @@ public:
 
 private:
     RoundTrainingSession();
-    std::shared_ptr<ArrowDataset> LoadLeases(const RoundData& data, std::vector<uint64_t>& lease_rows,
-                                             RoundFailure& failure);
 
     // One round's batchers over `dataset` handed to the executor.
     bool RunRound(const TrainingExecutor::RoundRun& run, const std::shared_ptr<ArrowDataset>& dataset,
@@ -153,8 +186,7 @@ private:
     ModelStateLayout layout_;
     std::vector<float> initial_state_;
     std::vector<float> pending_full_state_;
-    // The files of the last round, kept loaded: a worker stays on its chunk.
-    std::vector<std::pair<std::string, std::shared_ptr<ArrowDataset>>> loaded_files_;
+    std::unique_ptr<LeasedRowsReader> rows_;
 };
 
 }  // namespace cyxwiz

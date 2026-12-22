@@ -8,6 +8,7 @@
 #include "common/server_address.h"
 #include "core/execution_device_preferences.h"
 #include "core/graph_document.h"
+#include "core/pipeline_stage_session.h"
 #include "core/round_training_session.h"
 #include "core/round_update_codec.h"
 #include "core/sha256_digest.h"
@@ -33,9 +34,12 @@ namespace {
 namespace pb = cyxwiz::protocol;
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t kProtocolVersion = 1;
+// 2: rounds and pipeline jobs (StageLink).
+constexpr uint32_t kProtocolVersion = 2;
 constexpr int kCallSeconds = 30;          // a short call (join, describe, report, leave)
 constexpr int kTransferSeconds = 15 * 60; // a state or an update on a slow link
+// The most one step of a pipeline job carries in one tensor message.
+constexpr uint64_t kMaxStepBytes = 256ull << 20;
 
 std::string Sha256Of(const void* data, size_t bytes) {
     Sha256Hasher hasher;
@@ -77,6 +81,37 @@ pb::LeaveRequest::Reason ReasonOf(TrainingFailureKind kind) {
         case TrainingFailureKind::Cancelled: return pb::LeaveRequest::REASON_OWNER_STOP;
         default: return pb::LeaveRequest::REASON_TRAINING_ERROR;
     }
+}
+
+// The Engine's tensor types on the wire: float32 and int32 only.
+bool DataTypeOf(int wire, DataType& type) {
+    switch (wire) {
+        case pb::DATA_TYPE_FLOAT32: type = DataType::Float32; return true;
+        case pb::DATA_TYPE_INT32: type = DataType::Int32; return true;
+        default: return false;
+    }
+}
+
+void PutTensor(const StageTensorBytes& tensor, pb::StageTensor& wire) {
+    wire.set_type(tensor.type == DataType::Int32 ? pb::DATA_TYPE_INT32 : pb::DATA_TYPE_FLOAT32);
+    for (const size_t dimension : tensor.shape) wire.add_shape(dimension);
+}
+
+// A tensor header from the network: its type, and its shape when every
+// dimension is above 0 and the whole fits in `max_bytes`; else why not.
+std::string TensorFrom(const pb::StageTensor& wire, uint64_t max_bytes, DataType& type, std::vector<size_t>& shape,
+                       uint64_t& bytes) {
+    if (!DataTypeOf(wire.type(), type)) return "a tensor that is neither float32 nor int32";
+    if (wire.shape_size() == 0 || wire.shape_size() > 8) return "a tensor with no shape, or more than 8 dimensions";
+    uint64_t count = 1;
+    shape.clear();
+    for (const uint64_t dimension : wire.shape()) {
+        if (dimension == 0 || count > max_bytes / 4 / dimension) return "a tensor larger than a step carries";
+        count *= dimension;
+        shape.push_back(static_cast<size_t>(dimension));
+    }
+    bytes = count * 4;
+    return {};
 }
 
 // The graph's one Data Input: the name the job's data parts stand for.
@@ -247,7 +282,7 @@ public:
     }
 
     Step Describe() {
-        const ModelStateLayout& layout = session_->Layout();
+        const ModelStateLayout& layout = stage_ ? stage_->Layout() : session_->Layout();
         pb::ModelDescription request;
         request.set_worker_id(worker_id_);
         request.set_session_token(token_);
@@ -261,6 +296,11 @@ public:
         request.set_warm_up_steps(warm_up_steps_);
         request.set_warm_up_samples(warm_up_samples_);
         request.set_warm_up_seconds(warm_up_seconds_);
+        if (stage_) {
+            for (const size_t dimension : stage_->InputShape()) request.add_stage_input_shape(dimension);
+            for (const size_t dimension : stage_->OutputShape()) request.add_stage_output_shape(dimension);
+            request.set_device_name(stage_->DeviceName());
+        }
         // The group's first worker defines the layout; the others wait for it.
         for (;;) {
             pb::ModelAccepted response;
@@ -399,6 +439,84 @@ public:
             }
             if (!session_->LoadInitialState(state, error)) return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, error);
             return Step::Ok;
+        }
+    }
+
+    bool Pipeline() const { return job_.has_pipeline(); }
+
+    // A pipeline job: builds this worker's stage against the job's sample
+    // part. No warm-up: a step before the first would change the weights.
+    Step BuildStage() {
+        if (stage_) return Step::Ok;
+        worker_.Set(GroupWorkerState::BuildingModel);
+        std::string error;
+        std::string sample_path;
+        if (!TrainingInputName(job_.model_definition(), dataset_name_, error) || !PartFile(job_.sample(), sample_path, error)) {
+            return Fail(pb::LeaveRequest::REASON_DATA_ERROR, error);
+        }
+        GraphTrainingJobRequest request;
+        request.graph_json = job_.model_definition();
+        request.dataset_files[dataset_name_] = sample_path;
+        request.batch_size_override = static_cast<int>(job_.batch_size());
+        const pb::PipelineStage& plan = job_.pipeline();
+        PipelineStageOptions options;
+        options.range = {plan.first_layer(), plan.end_layer()};
+        options.model_seed = plan.model_seed();
+        RoundFailure failure;
+        SelectDevice();
+        stage_ = PipelineStageSession::Open(request, options, failure);
+        if (!stage_) return Fail(ReasonOf(failure.kind), failure.text);
+        worker_.Update([&](GroupWorkerStatus& status) {
+            status.state_values = stage_->Layout().total_count;
+            status.stage = plan.stage();
+            status.stages = plan.stages();
+        });
+        spdlog::info("Group worker: stage {} of {} built (layers {} to {}, {} values, layout {})", plan.stage() + 1,
+                     plan.stages(), plan.first_layer(), plan.end_layer(), stage_->Layout().total_count, stage_->Layout().hash);
+        return Step::Ok;
+    }
+
+    // A pipeline job's stream: every step's traffic until the job ends.
+    Step StageLink() {
+        worker_.Set(GroupWorkerState::Training);
+        Call call(worker_, 0);  // as long as the job
+        auto stream = stub_->StageLink(&call.context);
+        pb::StageMessage start;
+        start.mutable_start()->set_worker_id(worker_id_);
+        start.mutable_start()->set_session_token(token_);
+        if (!stream->Write(start)) return FinishLink(*stream, "start the stage link");
+        StageRun run;
+        pb::StageMessage message;
+        // The first stage starts each step itself once it has rows for it.
+        while (true) {
+            if (stage_->IsFirst() && !run.in_flight && !run.finishing && stage_->StepsReady() > 0) {
+                if (const Step step = SendForward(*stream, run); step != Step::Ok) return step;
+                continue;
+            }
+            if (!stream->Read(&message)) return FinishLink(*stream, "the stage link");
+            Step step = Step::Ok;
+            switch (message.kind_case()) {
+                case pb::StageMessage::kWork: step = TakeWork(message.work(), run); break;
+                case pb::StageMessage::kForward: step = TakeForward(*stream, message.forward(), run); break;
+                case pb::StageMessage::kBackward: step = TakeBackward(*stream, message.backward(), run); break;
+                case pb::StageMessage::kEnd: {
+                    const pb::StageEnd& end = message.end();
+                    stream->WritesDone();
+                    stream->Finish();
+                    if (end.removed()) worker_.Set(GroupWorkerState::Removed, end.text());
+                    else worker_.Set(GroupWorkerState::Finished, end.text());
+                    spdlog::info("Group worker: the pipeline job ended after {} steps: {}", run.steps, end.text());
+                    return Step::End;
+                }
+                default:
+                    step = Fail(pb::LeaveRequest::REASON_TRAINING_ERROR,
+                                "the coordinator sent a stage message out of turn (" + std::to_string(static_cast<int>(message.kind_case())) + ")");
+            }
+            if (step != Step::Ok) {
+                call.context.TryCancel();
+                stream->Finish();
+                return step;
+            }
         }
     }
 
@@ -632,6 +750,259 @@ private:
 
     size_t PieceBytes() const { return std::clamp<size_t>(settings_.piece_bytes(), 64 * 1024, 2 * 1024 * 1024); }
 
+    using StageStream = grpc::ClientReaderWriter<pb::StageMessage, pb::StageMessage>;
+
+    // Where this stage is in a pipeline job.
+    struct StageRun {
+        uint64_t next_step = 1;   // the first stage: the step it forwards next
+        uint64_t steps = 0;       // steps trained (optimizer steps taken)
+        bool in_flight = false;   // a step's forward went out and its backward has not come
+        uint64_t step = 0;        // the step in flight
+        bool finishing = false;   // the last step is in flight or done
+        double backward_seconds = 0.0;  // the first stage: its last backward and optimizer step
+    };
+
+    // The stream ended without the coordinator's end: how the call ended says what to do.
+    Step FinishLink(StageStream& stream, const char* what) {
+        const grpc::Status status = stream.Finish();
+        if (worker_.stop_.load()) return Step::End;
+        const std::string text = std::string("the stage link to the coordinator ended (") +
+                                 (status.ok() ? "closed" : status.error_message()) +
+                                 "); the job stops at its last checkpoint";
+        spdlog::error("Group worker: {}: {}", what, text);
+        worker_.Set(GroupWorkerState::Failed, text);
+        return Step::End;
+    }
+
+    // Reads the data pieces of a message that announced `bytes`.
+    bool ReadPieces(StageStream& stream, uint64_t bytes, std::string& data) {
+        data.clear();
+        data.reserve(static_cast<size_t>(bytes));
+        pb::StageMessage piece;
+        while (data.size() < bytes) {
+            if (!stream.Read(&piece) || piece.kind_case() != pb::StageMessage::kData) return false;
+            if (piece.data().size() > bytes - data.size()) return false;
+            data += piece.data();
+        }
+        return true;
+    }
+
+    bool WritePieces(StageStream& stream, const std::string& bytes) {
+        for (size_t offset = 0; offset < bytes.size(); offset += PieceBytes()) {
+            pb::StageMessage piece;
+            piece.set_data(bytes.substr(offset, PieceBytes()));
+            if (!stream.Write(piece)) return false;
+        }
+        return true;
+    }
+
+    void Stepped(StageRun& run, uint64_t step, double loss, bool has_loss) {
+        run.steps = step;
+        run.in_flight = false;
+        worker_.Update([&](GroupWorkerStatus& status) {
+            status.stage_steps = step;
+            if (has_loss) status.last_loss = loss;
+        });
+    }
+
+    // The first stage's rows for the steps that follow.
+    Step TakeWork(const pb::StageWork& work, StageRun& run) {
+        if (!stage_->IsFirst()) return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "the coordinator sent rows to a later stage");
+        if (work.first_step() != run.next_step + stage_->StepsReady()) {
+            return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR,
+                        "the coordinator's rows start at step " + std::to_string(work.first_step()) + ", this stage is at " +
+                            std::to_string(run.next_step + stage_->StepsReady()));
+        }
+        RoundData data;
+        std::string error;
+        for (const pb::RowLease& lease : work.leases()) {
+            std::string path;
+            if (!PartFile(lease.chunk(), path, error)) return Fail(pb::LeaveRequest::REASON_DATA_ERROR, error);
+            data.leases.push_back({path, lease.row_offset(), lease.rows()});
+        }
+        const uint64_t before = stage_->StepsReady();
+        RoundFailure failure;
+        SelectDevice();
+        if (!stage_->AddRows(data, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+        if (stage_->StepsReady() - before != work.steps()) {
+            return Fail(pb::LeaveRequest::REASON_DATA_ERROR,
+                        "the rows make " + std::to_string(stage_->StepsReady() - before) + " batches, the coordinator counts " +
+                            std::to_string(work.steps()));
+        }
+        return Step::Ok;
+    }
+
+    // The first stage: the next batch's forward, on to the next stage.
+    Step SendForward(StageStream& stream, StageRun& run) {
+        StageTensorBytes output, targets;
+        RoundFailure failure;
+        const auto started = Clock::now();
+        if (!stage_->ForwardNext(output, targets, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+        const double forward_seconds = std::chrono::duration<double>(Clock::now() - started).count();
+        run.in_flight = true;
+        run.step = run.next_step++;
+        if (stage_->IsLast()) {
+            // The whole model in one stage: its loss and backward here.
+            const auto loss_started = Clock::now();
+            double loss = 0.0;
+            if (!stage_->LossAndBackward(nullptr, nullptr, loss, nullptr, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+            stage_->Step();
+            pb::StageMessage message;
+            pb::StageBackward* backward = message.mutable_backward();
+            backward->set_step(run.step);
+            backward->set_loss(loss);
+            backward->set_compute_seconds(forward_seconds + std::chrono::duration<double>(Clock::now() - loss_started).count());
+            if (!stream.Write(message)) return FinishLink(stream, "send the step's loss");
+            return Step::Ok;  // the coordinator answers with the step's flags (no gradient)
+        }
+        pb::StageMessage message;
+        pb::StageForward* forward = message.mutable_forward();
+        forward->set_step(run.step);
+        PutTensor(output, *forward->mutable_output());
+        PutTensor(targets, *forward->mutable_targets());
+        forward->set_bytes(output.bytes.size() + targets.bytes.size());
+        forward->set_forward_seconds(forward_seconds);
+        forward->set_backward_seconds(run.backward_seconds);
+        if (!stream.Write(message) || !WritePieces(stream, output.bytes) || !WritePieces(stream, targets.bytes)) {
+            return FinishLink(stream, "send the step's output");
+        }
+        return Step::Ok;
+    }
+
+    // A later stage: the stage before's output (and the targets).
+    Step TakeForward(StageStream& stream, const pb::StageForward& forward, StageRun& run) {
+        if (stage_->IsFirst()) return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "the coordinator sent an activation to the first stage");
+        if (run.in_flight || run.finishing || forward.step() != run.steps + 1) {
+            return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR,
+                        "the coordinator sent step " + std::to_string(forward.step()) + "'s activation; this stage expects step " +
+                            std::to_string(run.steps + 1));
+        }
+        StageTensorBytes input, targets;
+        uint64_t input_bytes = 0, target_bytes = 0;
+        std::string problem = TensorFrom(forward.output(), kMaxStepBytes, input.type, input.shape, input_bytes);
+        if (problem.empty()) problem = stage_->InputProblem(input.type, input.shape);
+        if (problem.empty()) problem = TensorFrom(forward.targets(), kMaxStepBytes, targets.type, targets.shape, target_bytes);
+        if (problem.empty() && stage_->IsLast()) problem = stage_->TargetsProblem(targets.type, targets.shape, input.shape[0]);
+        if (problem.empty() && forward.bytes() != input_bytes + target_bytes) {
+            problem = "the step announces " + std::to_string(forward.bytes()) + " bytes, its tensors take " +
+                      std::to_string(input_bytes + target_bytes);
+        }
+        if (!problem.empty()) return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "step " + std::to_string(forward.step()) + ": " + problem);
+        std::string data;
+        if (!ReadPieces(stream, forward.bytes(), data)) return FinishLink(stream, "read the step's activation");
+        input.bytes = data.substr(0, static_cast<size_t>(input_bytes));
+        targets.bytes = data.substr(static_cast<size_t>(input_bytes));
+        run.in_flight = true;
+        run.step = forward.step();
+        run.finishing = forward.last();
+        RoundFailure failure;
+        const auto started = Clock::now();
+        if (!stage_->IsLast()) {
+            StageTensorBytes output;
+            if (!stage_->Forward(input, output, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+            pb::StageMessage message;
+            pb::StageForward* next = message.mutable_forward();
+            next->set_step(forward.step());
+            PutTensor(output, *next->mutable_output());
+            *next->mutable_targets() = forward.targets();
+            next->set_bytes(output.bytes.size() + targets.bytes.size());
+            next->set_forward_seconds(std::chrono::duration<double>(Clock::now() - started).count());
+            next->set_backward_seconds(run.backward_seconds);
+            if (!stream.Write(message) || !WritePieces(stream, output.bytes) || !WritePieces(stream, targets.bytes)) {
+                return FinishLink(stream, "send the step's output");
+            }
+            return Step::Ok;
+        }
+        double loss = 0.0;
+        StageTensorBytes gradient;
+        if (!stage_->LossAndBackward(&input, &targets, loss, &gradient, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+        pb::StageMessage message;
+        pb::StageBackward* backward = message.mutable_backward();
+        backward->set_step(forward.step());
+        PutTensor(gradient, *backward->mutable_gradient());
+        backward->set_bytes(gradient.bytes.size());
+        backward->set_loss(loss);
+        backward->set_compute_seconds(std::chrono::duration<double>(Clock::now() - started).count());
+        if (!stream.Write(message) || !WritePieces(stream, gradient.bytes)) return FinishLink(stream, "send the step's gradient");
+        // The optimizer step while the gradient travels back.
+        stage_->Step();
+        Stepped(run, forward.step(), loss, true);
+        if (forward.checkpoint()) return SendCheckpoint(stream, forward.step());
+        return Step::Ok;
+    }
+
+    // A stage that is not the last: the gradient of its output.
+    Step TakeBackward(StageStream& stream, const pb::StageBackward& backward, StageRun& run) {
+        if (!run.in_flight || backward.step() != run.step) {
+            return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR,
+                        "the coordinator sent step " + std::to_string(backward.step()) + "'s gradient; this stage has " +
+                            (run.in_flight ? "step " + std::to_string(run.step) : std::string("no step")) + " in flight");
+        }
+        run.finishing = run.finishing || backward.last();
+        const auto started = Clock::now();
+        if (stage_->IsLast()) {
+            // The whole model in one stage: the coordinator's answer to its
+            // loss; the optimizer stepped when the loss was sent.
+            if (backward.bytes() != 0) return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "a gradient for the last stage");
+            Stepped(run, backward.step(), backward.loss(), true);
+            if (backward.checkpoint()) return SendCheckpoint(stream, backward.step());
+            return Step::Ok;
+        } else {
+            StageTensorBytes gradient;
+            uint64_t bytes = 0;
+            std::string problem = TensorFrom(backward.gradient(), kMaxStepBytes, gradient.type, gradient.shape, bytes);
+            if (problem.empty()) problem = stage_->OutputGradientProblem(gradient.type, gradient.shape);
+            if (problem.empty() && backward.bytes() != bytes) problem = "the gradient's bytes do not match its shape";
+            if (!problem.empty()) return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "step " + std::to_string(backward.step()) + ": " + problem);
+            if (!ReadPieces(stream, bytes, gradient.bytes)) return FinishLink(stream, "read the step's gradient");
+            RoundFailure failure;
+            StageTensorBytes before;
+            if (!stage_->Backward(gradient, stage_->IsFirst() ? nullptr : &before, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+            if (!stage_->IsFirst()) {
+                pb::StageMessage message;
+                pb::StageBackward* back = message.mutable_backward();
+                back->set_step(backward.step());
+                PutTensor(before, *back->mutable_gradient());
+                back->set_bytes(before.bytes.size());
+                back->set_compute_seconds(std::chrono::duration<double>(Clock::now() - started).count());
+                if (!stream.Write(message) || !WritePieces(stream, before.bytes)) return FinishLink(stream, "send the step's gradient");
+            }
+        }
+        stage_->Step();
+        run.backward_seconds = std::chrono::duration<double>(Clock::now() - started).count();
+        Stepped(run, backward.step(), backward.loss(), stage_->IsFirst());
+        if (backward.checkpoint()) return SendCheckpoint(stream, backward.step());
+        return Step::Ok;
+    }
+
+    // The stage's whole state after `step`: its values, then its optimizer's.
+    Step SendCheckpoint(StageStream& stream, uint64_t step) {
+        std::vector<float> values;
+        std::string optimizer;
+        std::string error;
+        if (!stage_->SaveState(values, optimizer, error)) {
+            return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "the stage's state could not be saved: " + error);
+        }
+        const std::string state = FloatBytes(values);
+        Sha256Hasher hasher;
+        std::string digest;
+        if (!hasher.Update(state, error) || !hasher.Update(optimizer, error) || !hasher.Finish(digest, error)) {
+            return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "the stage's state could not be hashed: " + error);
+        }
+        pb::StageMessage message;
+        pb::StageCheckpoint* checkpoint = message.mutable_checkpoint();
+        checkpoint->set_step(step);
+        checkpoint->set_layout_hash(stage_->Layout().hash);
+        checkpoint->set_state_bytes(state.size());
+        checkpoint->set_optimizer_bytes(optimizer.size());
+        checkpoint->set_sha256(digest);
+        if (!stream.Write(message) || !WritePieces(stream, state) || !WritePieces(stream, optimizer)) {
+            return FinishLink(stream, "send the stage's state");
+        }
+        spdlog::info("Group worker: step {}: the stage's state sent ({} bytes)", step, state.size() + optimizer.size());
+        return Step::Ok;
+    }
+
     // A data part as a file on this node: its path, or the part fetched from
     // CyxCloud into the group's folder (once; later rounds reuse it).
     bool PartFile(const pb::ChunkGrant& chunk, std::string& path, std::string& error) {
@@ -692,6 +1063,7 @@ private:
     std::map<uint32_t, std::string> fetched_;
     std::unique_ptr<pb::TrainingGroupService::Stub> stub_;
     std::unique_ptr<RoundTrainingSession> session_;
+    std::unique_ptr<PipelineStageSession> stage_;  // a pipeline job's stage, in place of session_
     pb::GroupJobSpec job_;
     pb::GroupSettings settings_;
     bool joined_once_ = false;
@@ -748,15 +1120,16 @@ void GroupWorker::Run() {
         while (!stop_.load()) {
             Step step = Step::Ok;
             if (!in_group) {
-                // Join, build (once), describe, then send or fetch the starting state.
+                // Join, build (once), describe, then send or fetch the starting
+                // state; a pipeline stage has none to exchange.
                 step = session.Join();
-                if (step == Step::Ok) step = session.BuildModel();
+                if (step == Step::Ok) step = session.Pipeline() ? session.BuildStage() : session.BuildModel();
                 if (step == Step::Ok) step = session.Describe();
                 if (step == Step::Ok) step = session.ProbeLink();
-                if (step == Step::Ok) step = session.ExchangeInitialState();
+                if (step == Step::Ok && !session.Pipeline()) step = session.ExchangeInitialState();
                 in_group = step == Step::Ok;
             } else {
-                step = session.Round();
+                step = session.Pipeline() ? session.StageLink() : session.Round();
             }
             if (step == Step::End) break;
             if (step == Step::Rejoin) {

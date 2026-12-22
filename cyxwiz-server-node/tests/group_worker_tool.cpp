@@ -1,5 +1,6 @@
 // A group worker on its own, without the rest of the daemon: for running a
-// whole group on one machine (several of these against one coordinator).
+// whole group on one machine (several of these against one coordinator), in
+// rounds or as the stages of a pipeline job.
 //
 //   group_worker_tool --coordinator=127.0.0.1:50061 --ticket-file=PATH [--cpu]
 //
@@ -74,8 +75,13 @@ int main(int argc, char** argv) {
     cyxwiz::servernode::GroupWorker worker(std::move(options));
     worker.Run();
     const auto status = worker.Status();
-    std::cout << cyxwiz::servernode::GroupWorkerStateName(status.state) << ": " << status.text << " (rounds joined "
-              << status.rounds_joined << ", updates refused " << status.updates_refused << ")" << std::endl;
+    std::cout << cyxwiz::servernode::GroupWorkerStateName(status.state) << ": " << status.text;
+    if (status.stages > 0) {
+        std::cout << " (stage " << status.stage + 1 << " of " << status.stages << ", " << status.stage_steps << " steps)";
+    } else {
+        std::cout << " (rounds joined " << status.rounds_joined << ", updates refused " << status.updates_refused << ")";
+    }
+    std::cout << std::endl;
     cyxwiz::Shutdown();
     if (status.state == cyxwiz::servernode::GroupWorkerState::Finished) return 0;
     return status.state == cyxwiz::servernode::GroupWorkerState::Removed ? 2 : 1;

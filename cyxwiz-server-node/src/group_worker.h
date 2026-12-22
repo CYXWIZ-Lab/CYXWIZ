@@ -8,6 +8,12 @@
 // round after round, receives the group's state, trains on the rows it is
 // leased until the round's time is up and sends back the change it made.
 //
+// In a pipeline job the model is cut into stages instead, one per worker: the
+// worker builds only its stage and, over one stream to the coordinator for
+// the whole job, takes each step's activation (or rows, the first stage),
+// sends its output on, takes the gradient back and sends its input's
+// gradient back, and sends its whole state when a checkpoint is due.
+//
 // Every call is opened by this node. The worker runs on a thread of its own,
 // which is the only thread that touches the model.
 
@@ -67,7 +73,12 @@ struct GroupWorkerStatus {
     uint64_t updates_refused = 0;
     uint64_t parts_fetched = 0;  // data parts downloaded from CyxCloud
     uint64_t bytes_fetched = 0;
-    uint64_t state_values = 0;   // values exchanged each round
+    uint64_t state_values = 0;   // values exchanged each round (a pipeline stage: its values)
+    // A pipeline job: this worker's stage (0, 1, ...) of `stages`, and the
+    // steps it has trained. 0 stages: a job in rounds.
+    uint32_t stage = 0;
+    uint32_t stages = 0;
+    uint64_t stage_steps = 0;
     // The link as the coordinator measured it (0 until measured).
     double up_mbit = 0.0;
     double down_mbit = 0.0;

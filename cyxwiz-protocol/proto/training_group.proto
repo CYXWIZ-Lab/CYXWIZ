@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package cyxwiz.protocol;
 
+import "common.proto";
 import "job.proto";
 
 // ============================================================================
@@ -14,8 +15,13 @@ import "job.proto";
 //
 // Every call is opened by the worker, so a node behind a home router needs no
 // open port. Calls are unary or one-way streams, so each can be retried alone,
-// except the short link probe. Large values travel as a header message
-// followed by data pieces.
+// except the short link probe and a pipeline job's stage link. Large values
+// travel as a header message followed by data pieces.
+//
+// A pipeline job (GroupJobSpec.pipeline) cuts the model into consecutive
+// stages instead, one per worker: every worker holds only its own stage, and
+// each step's activations and gradients travel between the stages through the
+// coordinator, which relays them and holds no weights (see StageMessage).
 
 service TrainingGroupService {
   // The worker shows its ticket and gets the job and the group's settings.
@@ -36,6 +42,9 @@ service TrainingGroupService {
   // A header, then the int8 decode tables (if any), then the update.
   rpc SubmitUpdate(stream UpdatePiece) returns (UpdateReceipt);
   rpc Leave(LeaveRequest) returns (LeaveResponse);
+  // A pipeline job's stage worker, once its stage is described (and its link
+  // measured): every step's traffic, for the whole job (see StageMessage).
+  rpc StageLink(stream StageMessage) returns (stream StageMessage);
 }
 
 enum UpdateEncoding {
@@ -72,6 +81,7 @@ enum GroupRefusal {
   GROUP_REFUSAL_SIZE = 12;           // not the number of bytes the layout needs
   GROUP_REFUSAL_HASH = 13;           // the bytes do not have the hash the header gave
   GROUP_REFUSAL_JOB_ENDED = 14;
+  GROUP_REFUSAL_STAGE = 15;          // a pipeline stage that does not fit the stages beside it
 }
 
 // ---------------------------------------------------------------- joining
@@ -79,7 +89,9 @@ enum GroupRefusal {
 message JoinRequest {
   bytes ticket = 1;
   string node_version = 2;
-  uint32 protocol_version = 3;  // 1
+  // 1: rounds only; 2: rounds and pipeline jobs (StageLink). A pipeline job
+  // takes 2 only.
+  uint32 protocol_version = 3;
 }
 
 // The terms a group runs under. A member measured outside them leaves the
@@ -110,6 +122,21 @@ message GroupJobSpec {
   // The job's length in optimizer updates of one node training alone; 0 when
   // the graph has no schedule by step.
   uint64 schedule_total_steps = 5;
+  // Set: a pipeline job, and this worker's stage of it. Unset: rounds.
+  PipelineStage pipeline = 6;
+}
+
+// A worker's stage of a pipeline job: the compiled layers [first_layer,
+// end_layer) of the job's graph. The worker builds only these, with the whole
+// model's parameter names, starting from the whole model's weights: every
+// stage builds on `model_seed`, the run's seed, which replaces the graph's
+// own model seed. There is no warm-up and no starting state to exchange.
+message PipelineStage {
+  uint32 stage = 1;              // 0, 1, ...: in model order
+  uint32 stages = 2;
+  uint32 first_layer = 3;
+  uint32 end_layer = 4;
+  uint64 model_seed = 5;
 }
 
 message JoinResponse {
@@ -140,6 +167,10 @@ message ModelDescription {
   uint64 warm_up_steps = 8;      // the coordinator divides: a worker does not state its own speed
   double warm_up_seconds = 9;
   uint64 warm_up_samples = 10;
+  // A pipeline stage: one sample's shape as the stage takes it and as it
+  // gives it. `layout` and `layout_hash` are then the stage's own.
+  repeated uint64 stage_input_shape = 11;
+  repeated uint64 stage_output_shape = 12;
 }
 
 message ModelAccepted {
@@ -347,3 +378,99 @@ message LeaveRequest {
 }
 
 message LeaveResponse {}
+
+// ---------------------------------------------------------- a pipeline job
+
+// One long-lived StageLink stream per stage worker carries the job, one
+// micro-batch at a time:
+//   worker:      start
+//   coordinator: to the first stage, work (the rows of the steps that follow)
+//   first stage: forward (step 1: its output and the batch's targets), data
+//   coordinator: the same to the next stage, ... to the last stage
+//   last stage:  backward (the gradient of its input, and the step's loss), data
+//   coordinator: the same to the stage before, ... to the first stage
+//   every stage: its optimizer step; then, when the step's relayed forward or
+//                backward said so, checkpoint (its whole state), data
+//   ... the next step, until the coordinator sends end.
+// The whole model as one stage (the unsplit run a pipeline is compared with)
+// steps its optimizer and sends backward with the loss and no gradient; the
+// coordinator answers with a backward that carries only the step's flags.
+// Each stage checks what arrives against its own shapes before it allocates,
+// and so does the coordinator before it passes a message on.
+// A stream that breaks stops the job at the last checkpoint every stage sent.
+
+// A tensor's type and shape; its bytes are little-endian and row-major, the
+// batch first. Float32 and Int32 only.
+message StageTensor {
+  DataType type = 1;
+  repeated uint64 shape = 2;
+}
+
+message StageStart {
+  string worker_id = 1;
+  string session_token = 2;
+}
+
+// The first stage's rows: trained in this order, without shuffling, one batch
+// a step from `first_step` on, after the rows already given.
+message StageWork {
+  uint64 first_step = 1;
+  uint64 steps = 2;              // the batches these rows make
+  repeated RowLease leases = 3;
+}
+
+// A stage's output of a step and the batch's targets, on to the next stage:
+// the output's bytes, then the targets', in data pieces.
+message StageForward {
+  uint64 step = 1;               // 1, 2, ...
+  StageTensor output = 2;
+  StageTensor targets = 3;
+  uint64 bytes = 4;              // the output's and the targets' together
+  // Set by the coordinator, the same for every stage of the step:
+  bool checkpoint = 5;           // after this step's optimizer step, send checkpoint
+  bool last = 6;                 // the job's last step
+  // From the stage that sent it: its seconds of compute for this forward,
+  // and for the previous step's backward and optimizer step.
+  double forward_seconds = 7;
+  double backward_seconds = 8;
+}
+
+// The gradient of a stage's input of a step, back to the stage before.
+message StageBackward {
+  uint64 step = 1;
+  StageTensor gradient = 2;
+  uint64 bytes = 3;
+  bool checkpoint = 4;           // as in StageForward, set by the coordinator
+  bool last = 5;
+  double loss = 6;               // the last stage: the step's loss
+  double compute_seconds = 7;    // the stage's forward (and loss) and backward of this step
+}
+
+// A stage's whole state after a step: its values in its layout's order (every
+// tensor, float32), then its optimizer's state as the Engine writes it in a
+// checkpoint (optimizer/state.bin), in data pieces.
+message StageCheckpoint {
+  uint64 step = 1;
+  string layout_hash = 2;        // the stage's
+  uint64 state_bytes = 3;
+  uint64 optimizer_bytes = 4;
+  string sha256 = 5;             // of the state's and the optimizer's bytes together
+}
+
+message StageEnd {
+  string text = 1;
+  bool removed = 2;              // this worker is out of the group (see refusal)
+  GroupRefusal refusal = 3;
+}
+
+message StageMessage {
+  oneof kind {
+    StageStart start = 1;
+    StageWork work = 2;
+    StageForward forward = 3;
+    StageBackward backward = 4;
+    StageCheckpoint checkpoint = 5;
+    bytes data = 6;
+    StageEnd end = 7;
+  }
+}

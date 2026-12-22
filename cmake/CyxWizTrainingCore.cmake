@@ -166,6 +166,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/spatial_batch_layout.cpp
     ${_cyxwiz_engine_src}/core/executable_model.cpp
     ${_cyxwiz_engine_src}/core/model_stage.cpp
+    ${_cyxwiz_engine_src}/core/pipeline_stage_session.cpp
     ${_cyxwiz_engine_src}/core/model_state_layout.cpp
     ${_cyxwiz_engine_src}/core/round_update_codec.cpp
     ${_cyxwiz_engine_src}/core/round_training_session.cpp

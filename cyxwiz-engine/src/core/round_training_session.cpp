@@ -132,31 +132,29 @@ std::string RefusalFor(const TrainingConfiguration& config) {
 RoundTrainingSession::RoundTrainingSession() = default;
 RoundTrainingSession::~RoundTrainingSession() = default;
 
-std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrainingJobRequest& request,
-                                                                 const RoundSessionOptions& options,
-                                                                 RoundFailure& failure) {
-    const uint32_t worker = options.worker;
+bool PrepareGroupJob(const GraphTrainingJobRequest& request, PreparedGroupJob& job, RoundFailure& failure) {
     failure = {};
+    job = {};
     PreparedGraphJob prepared;
     if (auto refused = PrepareGraphJob(request, prepared); !refused.error.empty()) {
         failure = RoundFailure{refused.failure, refused.error};
-        return nullptr;
+        return false;
     }
     TrainingConfiguration& config = prepared.config;
     if (const std::string refusal = RefusalFor(config); !refusal.empty()) {
         failure = Failure(TrainingFailureKind::Refused, refusal);
-        return nullptr;
+        return false;
     }
     const auto sample = prepared.datasets.find(config.dataset_name);
     if (sample == prepared.datasets.end()) {
         failure = Failure(TrainingFailureKind::DataError,
                           "the file given for '" + config.dataset_name + "' is too large to hold in memory; a part "
                           "of a group's data must fit (split the dataset into smaller parts)");
-        return nullptr;
+        return false;
     }
     if (const std::string marked = MarkedPartRefusal(*sample->second); !marked.empty()) {
         failure = Failure(TrainingFailureKind::Refused, marked);
-        return nullptr;
+        return false;
     }
     const std::string label_column = config.dataset_roles.train.label_column;
     const bool sequence = config.sequence_batch.enabled;
@@ -170,16 +168,16 @@ std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrai
             failure = Failure(TrainingFailureKind::Refused,
                               "a language model trains in a group on token windows (the Tokenize step's output); "
                               "column '" + column + "' holds text, and every part of the data would build its own vocabulary");
-            return nullptr;
+            return false;
         }
     } else if (HoldsTextLabels(sample->second->GetArrowTable(), label_column)) {
         failure = Failure(TrainingFailureKind::Refused,
                           "the label column '" + label_column + "' holds text; in a group every part of the data "
                           "would number the classes on its own. Store the labels as class numbers");
-        return nullptr;
+        return false;
     }
 
-    // A round trains every leased row, in order, and nothing else: the
+    // A worker trains every leased row, in order, and nothing else: the
     // group's coordinator owns validation, checkpoints and when to stop.
     config.train_ratio = 1.0f;
     config.val_ratio = 0.0f;
@@ -192,6 +190,31 @@ std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrai
     config.early_stopping_patience = 0;
     config.generation_preview.enabled = false;
     if (request.batch_size_override > 0) config.batch_size = request.batch_size_override;
+
+    // Every part's labels are read through the sample part's policy.
+    if (!sequence) {
+        std::string refusal;
+        job.labels = GroupLabelPolicy(config, sample->second->GetArrowTable(), label_column, refusal);
+        if (!refusal.empty()) {
+            failure = Failure(TrainingFailureKind::Refused, refusal);
+            return false;
+        }
+    }
+    job.sample = sample->second;
+    job.label_column = label_column;
+    job.sequence = sequence;
+    job.config = std::move(config);
+    return true;
+}
+
+std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrainingJobRequest& request,
+                                                                 const RoundSessionOptions& options,
+                                                                 RoundFailure& failure) {
+    const uint32_t worker = options.worker;
+    PreparedGroupJob job;
+    if (!PrepareGroupJob(request, job, failure)) return nullptr;
+    TrainingConfiguration& config = job.config;
+    const bool sequence = job.sequence;
     if (config.model_seed >= 0) {
         // A seed of this worker's own, kept a non-negative int like the graph's.
         config.model_seed = static_cast<int>(
@@ -216,29 +239,19 @@ std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrai
     config.scheduler.reset();
     config.lr_schedule = "none";
 
-    // Every round reads the labels through the first part's policy.
-    std::shared_ptr<const LabelPolicy> labels;
-    if (!sequence) {
-        std::string refusal;
-        labels = GroupLabelPolicy(config, sample->second->GetArrowTable(), label_column, refusal);
-        if (!refusal.empty()) {
-            failure = Failure(TrainingFailureKind::Refused, refusal);
-            return nullptr;
-        }
-    }
-
     std::unique_ptr<RoundTrainingSession> session(new RoundTrainingSession());
-    session->labels_ = std::move(labels);
+    session->labels_ = std::move(job.labels);
     session->schedule_ = schedule;
     session->base_learning_rate_ = config.learning_rate;
     session->sequence_ = sequence;
-    session->label_column_ = label_column;
+    session->label_column_ = job.label_column;
     session->dataset_name_ = config.dataset_name;
+    session->rows_ = std::make_unique<LeasedRowsReader>(config.dataset_name);
     session->batch_size_ = std::max(1, config.batch_size);
     if (sequence) {
         // The windows' vocabulary and length complete the model's shape; later
         // parts must carry the same vocabulary (the batcher builder checks).
-        const auto first = BuildSequenceBatcherFromArrowDataset(sample->second, config, session->batch_size_);
+        const auto first = BuildSequenceBatcherFromArrowDataset(job.sample, config, session->batch_size_);
         if (!first.success()) {
             failure = Failure(TrainingFailureKind::DataError, "sequence batcher: " + first.error_message);
             return nullptr;
@@ -262,7 +275,7 @@ std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrai
     };
     TrainingExecutor::RoundRunResult built;
     std::string build_error;
-    if (!session->RunRound(setup, sample->second, built, build_error) || !built.ok) {
+    if (!session->RunRound(setup, job.sample, built, build_error) || !built.ok) {
         failure = Failure(TrainingFailureKind::Internal,
                           "the model could not be built: " + (build_error.empty() ? built.error : build_error));
         return nullptr;
@@ -340,8 +353,8 @@ bool RoundTrainingSession::LoadInitialState(std::span<const float> full_state, s
     return true;
 }
 
-std::shared_ptr<ArrowDataset> RoundTrainingSession::LoadLeases(const RoundData& data, std::vector<uint64_t>& lease_rows,
-                                                               RoundFailure& failure) {
+std::shared_ptr<ArrowDataset> LeasedRowsReader::Read(const RoundData& data, std::vector<uint64_t>& lease_rows,
+                                                     RoundFailure& failure) {
     if (data.leases.empty()) {
         failure = Failure(TrainingFailureKind::DataError, "the round leases no data");
         return nullptr;
@@ -425,7 +438,7 @@ bool RoundTrainingSession::TrainRound(const RoundPosition& position, std::span<c
         return false;
     }
     std::vector<uint64_t> lease_rows;
-    const auto dataset = LoadLeases(data, lease_rows, failure);
+    const auto dataset = rows_->Read(data, lease_rows, failure);
     if (!dataset) return false;
     if (!sequence_) {
         // Labels the group's policy cannot read (a binary loss's -1 / +1 in a
