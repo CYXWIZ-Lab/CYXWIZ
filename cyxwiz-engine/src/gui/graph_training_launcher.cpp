@@ -600,7 +600,7 @@ GraphMaterializationPreflightResult PreflightGraphMaterialization(
 
 GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     const std::vector<MLNode>& nodes,
-    const std::vector<NodeLink>& /*links*/,
+    const std::vector<NodeLink>& links,
     cyxwiz::TrainingConfiguration config,
     cyxwiz::DataRegistry& registry,
     std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,
@@ -743,6 +743,9 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     result.batch_size = batch_size;
 
     auto steps = detail::CaptureTrainingSteps(nodes, label_column, config.target.primary_column);
+    // What the training table is made from as this start begins
+    // (held_training_input.h), taken with the steps' snapshot.
+    auto run_start = cyxwiz::TrainingInputRunStartOf(nodes, links);
     auto materialization_cache_config =
         DefaultMaterializationCacheConfig(project_root);
     // Taken for this run; given back when the check below refuses it.
@@ -775,6 +778,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     auto launch_task = std::make_shared<cyxwiz::LambdaTask>(
         kGraphTrainingPreparationTaskName,
         [steps = std::move(steps),
+         run_start = std::move(run_start),
          config = std::move(config),
          &registry,
          dataset_name = std::move(dataset_name),
@@ -795,9 +799,6 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
             cyxwiz::TrainingActivity activity;
             if (!activity) throw std::runtime_error("An RL run or memory estimate is active. Try again when it finishes.");
             task.ReportProgress(0.01f, "Checking the data for missing values...");
-            // What the training table is made from as this start begins
-            // (held_training_input.h).
-            const cyxwiz::TrainingInputRunStart run_start = cyxwiz::TrainingInputRunStartOf(nodes, links);
 
             // The canvas run's table (TOFIX178 S0-d), while it is loaded: the
             // data steps already ran on it, nothing is prepared again. Without
