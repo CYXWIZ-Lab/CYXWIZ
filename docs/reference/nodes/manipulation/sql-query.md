@@ -23,6 +23,7 @@ Transform the input table with one read-only SQL SELECT.
 | --- | --- |
 | Category | [Manipulation](../categories/manipulation.md) |
 | Status | Runs |
+| Also read from graphs as | `SQLQuery` |
 | Search words | sql, query, select, transform |
 
 ## Inputs

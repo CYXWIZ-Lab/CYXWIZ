@@ -117,7 +117,9 @@ void NodeEditor::DrawPlotNodeStatus(const MLNode& node) {
             line2 = "Open the dashboard to read " + (st.feeder_name.empty() ? std::string("its input") : st.feeder_name) + ".";
     }
     const auto& t = cyxwiz::ui::CurrentTokens();
-    const ImVec2 pos = ImNodes::GetNodeScreenSpacePos(node.id);
+    const auto origin = ImNodes::GetNodeScreenSpacePos(node.id);
+    const auto offset = ImNodes::GetNodeDisplayOffset(node.id);
+    const ImVec2 pos(origin.x + offset.x * zoom_, origin.y + offset.y * zoom_);
     const ImVec2 dims = ImNodes::GetNodeDimensions(node.id);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImFont* font = ImGui::GetFont();

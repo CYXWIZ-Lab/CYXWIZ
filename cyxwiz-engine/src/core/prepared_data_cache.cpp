@@ -6,6 +6,7 @@
 #include "parquet_backed_dataset.h"
 #include "pipeline_runtime_capabilities.h"
 #include "project_data_path.h"
+#include "training_input_graph.h"
 #include "training_input_preparation.h"
 #include "sparse_feature_dataset.h"
 #include "sparse_feature_dataset_cache.h"
@@ -20,12 +21,6 @@
 namespace cyxwiz {
 
 namespace {
-
-const gui::MLNode* FindNode(const std::vector<gui::MLNode>& nodes, int id) {
-    for (const auto& node : nodes)
-        if (node.id == id) return &node;
-    return nullptr;
-}
 
 std::string Param(const gui::MLNode& node, const char* key) {
     const auto it = node.parameters.find(key);
@@ -101,30 +96,24 @@ PreparedDataKey ComputePreparedDataKey(const std::vector<gui::MLNode>& nodes,
     const auto not_kept = [&keep_out](std::string reason) {
         if (keep_out.empty()) keep_out = std::move(reason);
     };
-    if (!FindNode(nodes, feeder)) return refuse("no step feeds the Data Split");
+    const training_input::NodeIndex index(nodes);
+    const auto* target = index.Find(feeder);
+    if (!target) return refuse("no step feeds the Data Split");
     {
-        std::string format = Param(*FindNode(nodes, feeder), "output_format");
+        std::string format = Param(*target, "output_format");
         std::transform(format.begin(), format.end(), format.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         result.sparse = format == "sparse";
     }
 
     // The feeder and every node before it.
-    std::set<int> slice;
-    std::vector<int> pending{feeder};
-    while (!pending.empty()) {
-        const int id = pending.back();
-        pending.pop_back();
-        if (!slice.insert(id).second) continue;
-        for (const auto& link : links)
-            if (link.to_node == id) pending.push_back(link.from_node);
-    }
-
+    const auto slice = training_input::Upstream(links, feeder);
     MaterializationCacheKeyInput input;
+    input.nodes.reserve(slice.size());
     const gui::MLNode* source = nullptr;
     auto& factory = PipelineOperatorFactory::Instance();
     for (const int id : slice) {
-        const gui::MLNode* node = FindNode(nodes, id);
+        const gui::MLNode* node = index.Find(id);
         if (!node) return refuse("a step before the Data Split is missing");
         input.nodes.push_back(*node);
         if (node->type == gui::NodeType::DataInput) {
@@ -210,7 +199,7 @@ PreparedDataKey ComputePreparedDataKey(const std::vector<gui::MLNode>& nodes,
     if (policy && policy->Supplies()) {
         for (const auto& [id, role] : {std::pair{policy->validation_input, "Validation"},
                                        std::pair{policy->test_input, "Test"}}) {
-            const gui::MLNode* supplied = id >= 0 ? FindNode(nodes, id) : nullptr;
+            const gui::MLNode* supplied = id >= 0 ? index.Find(id) : nullptr;
             if (!supplied) continue;
             input.nodes.push_back(*supplied);
             std::string path;

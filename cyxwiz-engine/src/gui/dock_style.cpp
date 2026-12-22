@@ -1,4 +1,6 @@
 #include "appearance_settings.h"
+#include "interface_icons.h"
+#include "../core/menu_presentation.h"
 #include "dock_style.h"
 #include "separate_windows.h"
 #include <algorithm>
@@ -283,6 +285,35 @@ void DockStyle::ClearPanels() {
     panels_.clear();
 }
 
+bool DockStyle::BeginStudioToolbarHost(float height, const ImVec4& background) {
+    auto* node = ImGui::GetWindowDockNode();
+    if (!node || !ImGui::DockNodeGetRootNode(node)->IsDockSpace() ||
+        ImGui::GetWindowViewport() != ImGui::GetMainViewport()) return false;
+
+    // This viewport inset is shared by the dockspace and the sidebar.
+    NextWindowStaysInMain();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, background);
+    ImGui::BeginViewportSideBar("##StudioControls", ImGui::GetMainViewport(), ImGuiDir_Up, height,
+                                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
+                                ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+                                ImGuiWindowFlags_NoMove);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    return true;
+}
+
+void DockStyle::EndStudioToolbarHost() {
+    // Return mouse focus to the graph without interrupting keyboard navigation,
+    // popup commands, text editing, or a command that focused another panel.
+    const bool return_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
+                              !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput &&
+                              !ImGui::GetIO().NavVisible && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    ImGui::End();
+    if (return_focus) ImGui::SetWindowFocus();
+}
+
 bool DockStyle::RenderSidebarToggles(float bottom_inset) {
     bool any_changed = false;
 
@@ -297,7 +328,7 @@ bool DockStyle::RenderSidebarToggles(float bottom_inset) {
     // Sidebar geometry: one 26 px square per panel, a thin line between
     // groups, the action entries (Command Palette) pinned at the bottom.
     const float sidebar_width = kSidebarWidth;
-    const float icon_size = 26.0f;
+    const float icon_size = std::clamp(ImGui::GetFontSize() + 10.0f, 26.0f, sidebar_width - 4.0f);
     const float icon_gap = 3.0f;
     const float group_gap = 9.0f;
     const float edge_pad = 5.0f;
@@ -349,23 +380,10 @@ bool DockStyle::RenderSidebarToggles(float bottom_inset) {
     const float sidebar_height = viewport->WorkSize.y - bottom_inset;
     const float alpha = sidebar_visibility_;
 
-    // Content height: panels with their group lines, then the pinned actions.
-    float content_height = edge_pad;
-    {
-        std::string group;
-        bool first = true;
-        for (const auto& panel : panels_) {
-            if (!panel.visible_ptr) continue;  // pinned action
-            if (!first && panel.group != group) content_height += group_gap;
-            group = panel.group;
-            first = false;
-            content_height += icon_size + icon_gap;
-        }
-        for (const auto& panel : panels_) {
-            if (!panel.visible_ptr) content_height += icon_size + icon_gap;
-        }
-        content_height += edge_pad;
-    }
+    // Only the panel list scrolls. Keep the palette above the status bar.
+    const auto actions = std::count_if(panels_.begin(), panels_.end(),
+                                       [](const auto& panel) { return !panel.visible_ptr; });
+    const float pinned_height = actions ? edge_pad + static_cast<float>(actions) * (icon_size + icon_gap) : 0.0f;
 
     // Colours come from the active theme.
     auto themed = [&style, alpha](ImGuiCol col) {
@@ -379,13 +397,13 @@ bool DockStyle::RenderSidebarToggles(float bottom_inset) {
     ::gui::NextWindowStaysInMain();
     ImGui::SetNextWindowPos(sidebar_pos);
     ImGui::SetNextWindowSize(ImVec2(sidebar_width, sidebar_height));
-    ImGui::SetNextWindowContentSize(ImVec2(0.0f, content_height));
     ImGui::SetNextWindowBgAlpha(window_bg.w);
 
     const ImGuiWindowFlags sidebar_flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking |
-                                           ImGuiWindowFlags_NoNav;
+                                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                                           ImGuiWindowFlags_NoFocusOnAppearing;
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
@@ -397,8 +415,7 @@ bool DockStyle::RenderSidebarToggles(float bottom_inset) {
         ImDrawList* draw_list = ImGui::GetWindowDrawList();
 
         if (sidebar_visibility_ >= 0.5f) {
-            const ImVec2 content_origin = ImGui::GetCursorScreenPos();
-            const float x = content_origin.x + (sidebar_width - icon_size) * 0.5f;
+            const float x = sidebar_pos.x + (sidebar_width - icon_size) * 0.5f;
 
             auto draw_toggle = [&](PanelVisibility& panel, float y) {
                 const bool is_action = panel.visible_ptr == nullptr;
@@ -408,8 +425,10 @@ bool DockStyle::RenderSidebarToggles(float bottom_inset) {
 
                 ImGui::SetCursorScreenPos(icon_min);
                 ImGui::PushID(panel.name.c_str());
-                const bool clicked = ImGui::InvisibleButton("##toggle", ImVec2(icon_size, icon_size));
-                const bool hovered = ImGui::IsItemHovered();
+                const bool clicked = ImGui::InvisibleButton("##toggle", ImVec2(icon_size, icon_size),
+                                                            ImGuiButtonFlags_EnableNav);
+                const bool focused = io.NavVisible && ImGui::IsItemFocused();
+                const bool hovered = ImGui::IsItemHovered() || focused;
                 ImGui::PopID();
 
                 if (is_visible || hovered) {
@@ -427,29 +446,34 @@ bool DockStyle::RenderSidebarToggles(float bottom_inset) {
                     ? std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(panel.name[0]))))
                     : panel.icon;
                 const ImVec2 text_size = ImGui::CalcTextSize(label.c_str());
-                ImGui::SetCursorScreenPos(ImVec2(icon_min.x + (icon_size - text_size.x) * 0.5f,
-                                                 icon_min.y + (icon_size - text_size.y) * 0.5f));
-                ImVec4 text_color = style.Colors[(is_visible || is_action) ? ImGuiCol_Text : ImGuiCol_TextDisabled];
-                text_color.w *= alpha;
-                ImGui::PushStyleColor(ImGuiCol_Text, text_color);
-                ImGui::TextUnformatted(label.c_str());
-                ImGui::PopStyleColor();
+                auto ink = cyxwiz::ui::InterfaceIconColor(cyxwiz::appearance::PanelTone(panel.group));
+                ink.w *= alpha * ((is_visible || is_action || hovered) ? 1.0f : 0.70f);
+                draw_list->AddText(ImVec2(icon_min.x + (icon_size - text_size.x) * 0.5f,
+                                           icon_min.y + (icon_size - text_size.y) * 0.5f),
+                                   ImGui::GetColorU32(ink),
+                                   label.c_str());
 
                 if (clicked) {
                     if (panel.visible_ptr) *panel.visible_ptr = !*panel.visible_ptr;
                     if (panel.on_toggle) panel.on_toggle();
                     any_changed = true;
                 }
-                if (hovered) {
-                    ImGui::BeginTooltip();
-                    if (panel.shortcut.empty()) ImGui::TextUnformatted(panel.name.c_str());
-                    else ImGui::Text("%s  (%s)", panel.name.c_str(), panel.shortcut.c_str());
-                    if (!is_action) ImGui::TextDisabled(is_visible ? "Click to hide" : "Click to show");
+                if ((ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) || focused) &&
+                    ImGui::BeginTooltip()) {
+                    const auto title = cyxwiz::menu::PanelLabel(panel.name);
+                    ImGui::Text("%s  %s", title.c_str(), panel.shortcut.c_str());
+                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 22.0f);
+                    ImGui::TextUnformatted(cyxwiz::menu::PanelPurpose(panel.name).c_str());
+                    ImGui::PopTextWrapPos();
+                    if (!is_action) ImGui::TextDisabled(is_visible ? "Open · Select to hide" : "Closed · Select to show");
                     ImGui::EndTooltip();
                 }
             };
 
-            float y = content_origin.y + edge_pad;
+            const float list_height = std::max(1.0f, sidebar_height - pinned_height);
+            ImGui::BeginChild("##panels", ImVec2(sidebar_width, list_height));
+            draw_list = ImGui::GetWindowDrawList();
+            float y = ImGui::GetCursorScreenPos().y + edge_pad;
             std::string group;
             bool first = true;
             for (auto& panel : panels_) {
@@ -466,13 +490,12 @@ bool DockStyle::RenderSidebarToggles(float bottom_inset) {
                 y += icon_size + icon_gap;
             }
 
-            // Pinned actions sit at the bottom when there is room.
-            int actions = 0;
-            for (const auto& panel : panels_) if (!panel.visible_ptr) ++actions;
+            ImGui::EndChild();
+            draw_list = ImGui::GetWindowDrawList();
             if (actions > 0) {
-                const float window_bottom = ImGui::GetWindowPos().y + ImGui::GetWindowHeight();
-                const float bottom_y = window_bottom - edge_pad - actions * (icon_size + icon_gap) + icon_gap;
-                y = std::max(y, bottom_y);
+                y = sidebar_pos.y + list_height + icon_gap;
+                draw_list->AddLine(ImVec2(x, y - icon_gap), ImVec2(x + icon_size, y - icon_gap),
+                                   themed(ImGuiCol_Separator));
                 for (auto& panel : panels_) {
                     if (panel.visible_ptr) continue;
                     draw_toggle(panel, y);
@@ -481,7 +504,7 @@ bool DockStyle::RenderSidebarToggles(float bottom_inset) {
             }
 
             // Right-click: side and auto-hide
-            if (ImGui::IsWindowHovered() && io.MouseClicked[1]) {
+            if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && io.MouseClicked[1]) {
                 ImGui::OpenPopup("##SidebarContextMenu");
             }
             if (ImGui::BeginPopup("##SidebarContextMenu")) {

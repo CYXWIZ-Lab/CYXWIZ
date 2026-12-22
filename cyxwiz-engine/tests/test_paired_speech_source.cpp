@@ -80,6 +80,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -288,18 +289,47 @@ void TestDurations(const fs::path& root) {
     entry.durations_mode = cyxwiz::AudioDurationsMode::Column;
     entry = Loaded(entry);
     const auto& rows = entry.manifest->rows;
-    Check(entry.num_samples == 2 && rows[0].durations == std::vector<int32_t>{1, 2, 3} &&
-              rows[3].durations == std::vector<int32_t>{4, 5},
+    Check(entry.num_samples == 2 && rows[0].durations == std::vector<double>{1, 2, 3} &&
+              rows[3].durations == std::vector<double>{4, 5},
           "one whole number per character; a letter outside ASCII is one character");
+    const auto not_whole = [](int line) {
+        return "line " + std::to_string(line) + ": the durations are not whole numbers of 0 or more; seconds or "
+               "milliseconds are chosen under Counted in";
+    };
     Check(rows[1].unusable == "line 3: 3 durations for 4 characters", "count: " + rows[1].unusable);
-    Check(rows[2].unusable == "line 4: the durations are not whole numbers of 0 or more", "sign: " + rows[2].unusable);
+    Check(rows[2].unusable == not_whole(4), "sign: " + rows[2].unusable);
     Check(cyxwiz::PairedSpeechProblemOf(rows[1].unusable) == cyxwiz::PairedSpeechProblem::Durations &&
               cyxwiz::PairedSpeechProblemOf(rows[2].unusable) == cyxwiz::PairedSpeechProblem::Durations,
           "both durations reasons are read back as durations");
-    Check(rows[4].unusable == "line 6: the durations are not whole numbers of 0 or more", "fraction: " + rows[4].unusable);
+    Check(rows[4].unusable == not_whole(6), "fraction: " + rows[4].unusable);
     Check(cyxwiz::SpeechDurationsText(rows[0].durations) == "1 2 3" && !cyxwiz::ParseSpeechDurations("1 x") &&
               cyxwiz::ParseSpeechDurations("")->empty() && !cyxwiz::ParseSpeechDurations("99999999999"),
           "the durations cell: written back as read; letters and numbers past int32 refused");
+
+    // The same file counted in seconds: 1.5 is a number, -2 is not; whole
+    // numbers keep the manifest's fingerprint, whatever they count.
+    Entry timed = Paired(csv);
+    timed.durations_mode = cyxwiz::AudioDurationsMode::Column;
+    timed.durations_count.unit = cyxwiz::AudioDurationsUnit::Seconds;
+    timed = Loaded(timed);
+    Check(timed.num_samples == 3 && timed.manifest->rows[4].durations == std::vector<double>{1.5, 2} &&
+              timed.manifest->rows[2].unusable == "line 4: the durations are not numbers of 0 or more, such as 0.081" &&
+              cyxwiz::PairedSpeechProblemOf(timed.manifest->rows[2].unusable) == cyxwiz::PairedSpeechProblem::Durations,
+          "in seconds: decimals are read, a sign is not: " + timed.manifest->rows[2].unusable);
+    Entry frames = Paired(csv);
+    frames.durations_mode = cyxwiz::AudioDurationsMode::Column;
+    frames.durations_count = {cyxwiz::AudioDurationsUnit::Frames, 128, 16000};
+    frames = Loaded(frames);
+    Check(frames.manifest->fingerprint == entry.manifest->fingerprint,
+          "frames of another hop: the file's numbers are kept, and the files are the same files");
+    using D = std::vector<double>;
+    const auto seconds = [](const char* cell) { return cyxwiz::ParseSpeechDurations(cell, cyxwiz::AudioDurationsUnit::Seconds); };
+    Check(seconds("0.081 .5\t2. 0") == D{0.081, 0.5, 2, 0} && !seconds("1.2.3") && !seconds(".") && !seconds("+1") &&
+              !seconds("1e2") && !seconds("0,5") && !seconds("nan") && !seconds("inf") && !seconds("0x1"),
+          "a decimal cell: digits and one point only");
+    Check(!cyxwiz::ParseSpeechDurations("1.0", cyxwiz::AudioDurationsUnit::Frames), "a fraction of a frame is refused");
+    Check(cyxwiz::SpeechDurationsText(D{0.081, 100000, 2147483647, 0}) == "0.081 100000 2147483647 0",
+          "written back with the fewest digits, never with an exponent");
 
     // Column mode with no durations column is refused at Apply.
     Entry none = Paired(folder / "plain.csv");
@@ -414,15 +444,14 @@ void TestRefusals(const fs::path& root) {
     sampled.dataset_name = "paired_refusals";
     const auto sample = cyxwiz::MakeDebugSample(sampled, {});
     Check(Has(sample.unavailable, "'paired_refusals' is paired speech"), "Local Debug: " + sample.unavailable);
-    // Compiled on the set's named pins (TOFIX251 251.13): Local Debug runs one
-    // input, and says so in its own words.
+    // An incomplete binding without a target cannot provide a debug step.
     cyxwiz::CompiledFieldPin text_pin;
     text_pin.name = "text";
     text_pin.pin_id = 12;
     text_pin.role = cyxwiz::FieldRole::Input;
     sampled.fields = {text_pin};
     const auto fielded = cyxwiz::MakeDebugSample(sampled, {});
-    Check(fielded.unavailable == cyxwiz::kLocalDebugOneInput, "Local Debug on named pins: " + fielded.unavailable);
+    Check(fielded.unavailable == cyxwiz::kMissingDebugFields, "Local Debug on named pins: " + fielded.unavailable);
 
     // Wired as the Test set of a set of classes.
     const fs::path classes = root / "refusal_classes";
@@ -569,21 +598,96 @@ void TestDurationsSum() {
     spec.hop_length = 64;
     auto manifest = Texts({{"ab", "a"}, {"cd", "a"}, {"ef", "a"}});
     const int64_t frames = cyxwiz::audio::FrameCount(spec, 8000);  // 1 s at 8 kHz
-    manifest.rows[0].durations = {60, static_cast<int32_t>(frames - 61)};  // 1 frame short: fitted
-    manifest.rows[1].durations = {60, static_cast<int32_t>(frames - 57)};  // 3 too many
-    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(manifest, {0, 2}, {frames, frames}, spec, 8000).empty(),
+    manifest.rows[0].durations = {60, static_cast<double>(frames - 61)};  // 1 frame short: fitted
+    manifest.rows[1].durations = {60, static_cast<double>(frames - 57)};  // 3 too many
+    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(manifest, {0, 2}, {frames, frames}, {}, spec, 8000).empty(),
           "1 frame off and a row without durations: read");
-    const std::string refused = cyxwiz::SpeechDurationsRefusal(manifest, {0, 1, 2}, {frames, frames, frames}, spec, 8000);
+    const std::string refused = cyxwiz::SpeechDurationsRefusal(manifest, {0, 1, 2}, {frames, frames, frames}, {}, spec, 8000);
     Check(Has(refused, "1 recording has durations more than 2 frames from their Mel frames (hop 64 samples at 8000 Hz)") &&
               Has(refused, "line 3 ('wavs/1.wav'): 129 frames of durations for 126"),
           "3 off: refused naming the line, both numbers and the hop: " + refused);
     // The frames are the caller's (a batcher's prepared set), not worked out
     // again from the recording.
-    Check(cyxwiz::SpeechDurationsRefusal(manifest, {1}, {frames + 3}, spec, 8000).empty(),
+    Check(cyxwiz::SpeechDurationsRefusal(manifest, {1}, {frames + 3}, {}, spec, 8000).empty(),
           "the frames given are the ones the durations are held against");
-    Check(Has(ThrownBy([&] { (void)cyxwiz::SpeechDurationsRefusal(manifest, {0, 1}, {frames}, spec, 8000); }),
+    Check(Has(ThrownBy([&] { (void)cyxwiz::SpeechDurationsRefusal(manifest, {0, 1}, {frames}, {}, spec, 8000); }),
               "1 frame counts for 2 rows"),
           "a frame count missing for a row is an error");
+}
+
+void TestDurationsCount() {
+    std::cout << "durations in another unit, against NumPy\n";
+    using Unit = cyxwiz::AudioDurationsUnit;
+    const fs::path file = fs::path(CYXWIZ_SOURCE_ROOT) / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures" /
+                          "speech_durations_numpy.json";
+    std::ifstream in(file);
+    Check(in.good(), "the fixture speech_durations_numpy.json is there");
+    if (!in.good()) return;
+    const nlohmann::json f = nlohmann::json::parse(in);
+    std::cout << "    " << f.at("summary").get<std::string>() << "\n";
+    std::map<std::string, size_t> cells;
+    std::string fault;
+    for (const auto& c : f.at("cases")) {
+        cyxwiz::AudioDurationsCount count;
+        const std::string unit = c.at("unit").get<std::string>();
+        if (!cyxwiz::ReadAudioDurationsUnit(unit, count.unit)) fault = "no unit " + unit;
+        if (count.unit == Unit::Frames) {
+            count.hop = c.at("hop").get<int>();
+            count.rate = c.at("rate").get<int>();
+        }
+        const auto read = cyxwiz::ParseSpeechDurations(c.at("cell").get<std::string>(), count.unit);
+        if (!read || cyxwiz::SpeechDurationsToMelFrames(*read, count, c.at("mel_hop").get<int>(), c.at("mel_rate").get<int>()) !=
+                         c.at("mel_frames").get<std::vector<int32_t>>())
+            fault = unit + ", hop " + c.at("mel_hop").dump() + ": " + c.at("cell").get<std::string>().substr(0, 60);
+        ++cells[unit];
+    }
+    Check(fault.empty() && cells["frames"] > 0 && cells["seconds"] > 0 && cells["milliseconds"] > 0,
+          "every cell gives NumPy's Mel frames" + (fault.empty() ? std::string() : " (" + fault + ")"));
+
+    using V = std::vector<int32_t>;
+    Check(cyxwiz::SpeechDurationsToMelFrames({3, 0, 2147483647}, {}, 64, 8000) == V{3, 0, 2147483647},
+          "Mel frames are taken as they are");
+    Check(cyxwiz::SpeechDurationsToMelFrames({2147483647, 1}, {Unit::Seconds}, 1, 384000).front() == 2147483647,
+          "a number no recording is as long as stays a number (its row is refused)");
+    Check(!ThrownBy([] { (void)cyxwiz::SpeechDurationsToMelFrames({1}, {Unit::Frames, 0, 22050}, 64, 8000); }).empty(),
+          "a hop of 0 is an error");
+
+    // Three rows whose durations were made at 256 samples and 22050 Hz, for a
+    // Mel of 128 samples at 8000 Hz.
+    cyxwiz::audio::AudioFeatureSpec spec;
+    spec.sample_rate = 8000;
+    spec.n_fft = 256;
+    spec.hop_length = 128;
+    auto manifest = Texts({{"abc", "a"}, {"de", "a"}, {"fgh", "a"}});
+    manifest.rows[0].durations = {40, 30, 17};  // 87 -> 63.13
+    manifest.rows[1].durations = {50, 37};
+    manifest.rows[2].durations = {60, 1, 26};    // ends at 43.54 and 44.26: the second has 0 frames
+    const std::vector<size_t> rows = {0, 1, 2};
+    const std::vector<int64_t> frames = {63, 64, 63};
+    const cyxwiz::AudioDurationsCount source{Unit::Frames, 256, 22050};
+    const auto check = cyxwiz::CheckSpeechDurations(manifest, rows, frames, source, spec, 8000);
+    Check(check.checked == 3 && check.off.empty() && check.moved == 1 && check.emptied == 1,
+          "read as they were made: 3 add up, 1 moved, 1 character left with 0 frames (" + std::to_string(check.moved) + ", " +
+              std::to_string(check.emptied) + ")");
+    const auto wrong = cyxwiz::CheckSpeechDurations(manifest, rows, frames, {}, spec, 8000);
+    Check(wrong.off.size() == 3 && wrong.off[0].sum == 87 && wrong.off[0].frames == 63 && wrong.moved == 0,
+          "read as Mel frames: all three are off");
+    const std::string as_mel = cyxwiz::SpeechDurationsRefusal(manifest, rows, frames, {}, spec, 8000);
+    Check(Has(as_mel, "3 recordings have durations more than 2 frames") && Has(as_mel, "87 frames of durations for 63") &&
+              Has(as_mel, "say what they are counted in"),
+          "refused, and where to say it: " + as_mel);
+    const std::string as_ms = cyxwiz::SpeechDurationsRefusal(manifest, rows, frames, {Unit::Milliseconds}, spec, 8000);
+    Check(Has(as_ms, "durations, read as milliseconds, more than 2 frames"), "the unit they were read in: " + as_ms);
+    Check(Has(cyxwiz::SpeechDurationsRefusal(manifest, rows, frames, {Unit::Frames, 64, 16000}, spec, 8000),
+              "read as 64-sample frames at 16000 Hz,"),
+          "the hop and rate they were read at");
+    const auto suggested = cyxwiz::SuggestSpeechDurationsCount(manifest, rows, frames, spec, 8000);
+    Check(suggested && *suggested == source, "the common hop and rate at which every row adds up is found: " +
+                                                 (suggested ? cyxwiz::AudioDurationsCountText(*suggested) : "none"));
+    manifest.rows[1].durations = {500, 37};
+    Check(!cyxwiz::SuggestSpeechDurationsCount(manifest, rows, frames, spec, 8000), "one row that fits none: no hint");
+    manifest.rows[1].durations = {50.5, 36.5};
+    Check(!cyxwiz::SuggestSpeechDurationsCount(manifest, rows, frames, spec, 8000), "numbers that are not whole: no hint");
 }
 
 // The start of a file as the Data Input's pickers read it, and the columns
@@ -871,7 +975,7 @@ void TestBatchesAgainstPython() {
     entry = Loaded(entry);
     bool durations_read = entry.manifest->rows.size() == f.at("durations").size();
     for (size_t i = 0; durations_read && i < entry.manifest->rows.size(); ++i)
-        durations_read = entry.manifest->rows[i].durations == f.at("durations").at(i).get<std::vector<int32_t>>();
+        durations_read = entry.manifest->rows[i].durations == f.at("durations").at(i).get<std::vector<double>>();
     Check(durations_read, "the durations column is read as the csv module reads it");
     if (!durations_read) return;
 
@@ -974,6 +1078,7 @@ int main() {
         TestVocabulary();
         TestSpeakers();
         TestDurationsSum();
+        TestDurationsCount();
         TestAgainstPython();
         TestBatchesAgainstPython();
         TestRowWithoutSteps();

@@ -52,10 +52,19 @@ arrow::Result<std::shared_ptr<arrow::Table>> ClassicModelPredictorOperator::Appl
     ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
 
     if (probability_columns_ && artifact.IsRegressor())
-        return arrow::Status::Invalid(GetName() + ": an SVM Regressor predicts numbers; it has no class probabilities");
+        return arrow::Status::Invalid(GetName() + ": " +
+                                      (artifact.model_type == "CoxModel" ? "a Cox model gives a risk"
+                                                                         : "an SVM Regressor predicts numbers") +
+                                      "; it has no class probabilities");
     if (probability_columns_ && artifact.model_type == "SVMClassifier" && artifact.svm.prob_a.empty())
         return arrow::Status::Invalid(GetName() + ": this SVM Classifier was saved without probabilities; turn on "
                                                   "Probability columns on the SVM Classifier and run it again");
+    if (artifact.model_type == "CoxModel") {
+        // The risk: the log partial hazard, centred on the fitted rows' means.
+        spdlog::info("ClassicModelPredictor: CoxModel on {} rows", x.size());
+        return AppendNumericPredictions(input, prediction_col_, CoxLogPartialHazard(x, artifact.cox_coef, artifact.cox_mean),
+                                        GetName());
+    }
     if (artifact.IsRegressor()) {
         const std::vector<double> predicted = ClassicML::PredictSVR(artifact.svm, x, &error);
         if (predicted.size() != x.size()) return arrow::Status::Invalid(GetName() + ": " + error);

@@ -54,7 +54,8 @@ SpeechBatcher::SpeechBatcher(const DataRegistry::AudioDatasetEntry& entry,
       reader_(entry, preprocess_config, batch_size, kUploader),
       order_(*entry.manifest, split, batch_size, shuffle, shuffle_seed),
       lowercase_(entry.lowercase),
-      durations_from_column_(entry.durations_mode == AudioDurationsMode::Column) {
+      durations_from_column_(entry.durations_mode == AudioDurationsMode::Column),
+      durations_count_(entry.durations_count) {
     for (const size_t row : manifest_->UsableRows())
         has_speakers_ = has_speakers_ || !manifest_->rows[row].speaker.empty();
     Reset();
@@ -143,23 +144,41 @@ void SpeechBatcher::EncodeRows() {
     }
 }
 
+std::vector<int64_t> SpeechBatcher::PreparedFrames(const std::vector<size_t>& rows) const {
+    const PreparedAudioSet& set = *reader_.PreparedSet();
+    std::vector<int64_t> frames(rows.size());
+    for (size_t i = 0; i < rows.size(); ++i) frames[i] = set.Length(static_cast<size_t>(set.RowOf(rows[i])));
+    return frames;
+}
+
 void SpeechBatcher::PrepareData(const std::function<bool()>& stopped) {
     reader_.PrepareData(stopped);
+    // A7 (TOFIX251 251.16a): a Monotonic Alignment gives every character at
+    // least one frame, so every usable row, in every part, needs a frame per
+    // character in the set. Checked once, before the first step.
+    if (aligned_ && !durations_from_column_ && !align_checked_) {
+        const std::vector<size_t> usable = manifest_->UsableRows();
+        if (const std::string too_few = SpeechAlignRefusal(*manifest_, usable, PreparedFrames(usable), lowercase_);
+            !too_few.empty())
+            throw std::runtime_error(too_few);
+        align_checked_ = true;
+    }
     if (!durations_from_column_ || durations_fitted_) return;
-    // Every usable row's durations against its own frames in the set: the
-    // frames its audio field carries.
-    const PreparedAudioSet& set = *reader_.PreparedSet();
+    // Every usable row's durations, made Mel frames, against its own frames in
+    // the set: the frames its audio field carries.
     const std::vector<size_t> usable = manifest_->UsableRows();
-    std::vector<int64_t> frames(usable.size());
-    for (size_t i = 0; i < usable.size(); ++i) frames[i] = set.Length(static_cast<size_t>(set.RowOf(usable[i])));
+    const std::vector<int64_t> frames = PreparedFrames(usable);
     const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(reader_.Preprocessing(), reader_.SampleRate());
-    if (const std::string refusal = SpeechDurationsRefusal(*manifest_, usable, frames, spec, reader_.SampleRate());
+    if (const std::string refusal = SpeechDurationsRefusal(*manifest_, usable, frames, durations_count_, spec, reader_.SampleRate());
         !refusal.empty())
         throw std::runtime_error(refusal);
     durations_.clear();
     durations_start_.assign(manifest_->rows.size(), -1);
     for (size_t i = 0; i < usable.size(); ++i) {
-        const auto fitted = FitSpeechDurations(manifest_->rows[usable[i]].durations, frames[i]);
+        const auto fitted = FitSpeechDurations(
+            SpeechDurationsToMelFrames(manifest_->rows[usable[i]].durations, durations_count_, spec.HopLength(),
+                                       reader_.SampleRate()),
+            frames[i]);
         if (!fitted)  // a row without durations: the Data Input left none usable without them
             throw std::runtime_error("line " + std::to_string(manifest_->rows[usable[i]].line) + " ('" +
                                      manifest_->rows[usable[i]].path + "') has no durations");
@@ -290,6 +309,9 @@ std::shared_ptr<SpeechBatcher> MakeSpeechTrainingBatcher(const DataRegistry::Aud
     batcher->SetRoleTransform(BuildRoleTransform(config, nullptr));
     for (const CompiledFieldPin& field : config.fields)
         if (field.name == kSpeechSpeakerField && field.role != FieldRole::Unwired) batcher->SetSpeakerBound(true);
+    batcher->SetAligned(std::any_of(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
+        return layer.type == gui::NodeType::MonotonicAlignment;
+    }));
     return batcher;
 }
 

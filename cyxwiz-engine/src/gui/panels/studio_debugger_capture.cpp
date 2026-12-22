@@ -11,6 +11,7 @@
 #include "../../core/count_text.h"
 #include "../../core/data_input_presentation.h"
 #include "../../core/layer_capture_settings.h"
+#include "../../core/studio_live_debug.h"
 #include "../../core/live_graph_compile.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
@@ -71,6 +72,7 @@ void StudioDebuggerPanel::RenderCaptureControl() {
     core::StudioDebuggerConfig settings = CaptureSettings();
     const bool on = layer_capture::CapturesAnything(settings, false);
     const std::string label = std::string(ICON_FA_LAYER_GROUP " Layer capture: ") + layer_capture::Summary(settings) +
+                              (StudioLiveDebug::record_next_runs ? " + pins" : "") +
                               "##StudioDebuggerCapture";
     // Beside the sample stepper when it fits, else on the next line: never clipped.
     ImGui::SameLine(0.0f, 16.0f);
@@ -86,6 +88,11 @@ void StudioDebuggerPanel::RenderCaptureControl() {
 
     CardHeading("Layer capture");
     ImGui::Spacing();
+    ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
+    ImGui::SetItemTooltip("Session only. Records the next training runs independently of evaluation snapshots. Excludes sparse CSR and preference training.");
+    if (StudioLiveDebug::record_next_runs)
+        WrappedNote("Training batch 1 of epochs 1-8. Up to 512 observations and 128 values per pin. Device readbacks may slow these batches.");
+    ImGui::SeparatorText("Evaluation snapshots");
     if (RenderLayerCaptureControls(settings)) capture_session_ = settings;
 
     if (layer_capture::CapturesAnything(settings, false)) {

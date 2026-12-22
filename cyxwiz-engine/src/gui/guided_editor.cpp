@@ -194,6 +194,11 @@ bool ListEditor(const char* id, json& p, const char* key, const json& fresh, con
 // ---- State ----------------------------------------------------------------------
 
 bool GuidedEditor::Load(const std::string& guided_ops, std::string* error) {
+    // Loading a step also starts its own history and column context.
+    undo_.clear();
+    redo_.clear();
+    inputs_.clear();
+    inputs_current_ = false;
     active_ = false;
     step_ = guided::GuidedStep{};
     bool ok = true;
@@ -208,11 +213,12 @@ bool GuidedEditor::Load(const std::string& guided_ops, std::string* error) {
     saved_json_ = active_ ? Json() : std::string();
     picked_ = step_.ops.empty() ? -1 : 0;
     Regenerate();
-    inputs_key_.clear();  // the next SetInputs writes the SQL for the inputs as they are
     return ok;
 }
 
 void GuidedEditor::Start() {
+    undo_.clear();
+    redo_.clear();
     active_ = true;
     step_ = guided::GuidedStep{};
     picked_ = -1;
@@ -224,16 +230,19 @@ bool GuidedEditor::Edited() const {
 }
 
 bool GuidedEditor::SetInputs(std::vector<Input> inputs) {
-    std::string key;
-    for (const auto& input : inputs) {
-        key += input.alias + ":" +
-               (input.table ? std::to_string(input.table->num_columns()) + "@" + std::to_string(reinterpret_cast<uintptr_t>(input.table.get()))
-                            : std::string("-")) +
-               ";";
-    }
+    // Parquet previews can provide a fresh zero-row table on each refresh.
+    // Keep the latest data for previews but regenerate SQL only for changes
+    // that affect the column context.
+    const auto same_columns = [](const Input& a, const Input& b) {
+        if (a.alias != b.alias) return false;
+        if (a.table == b.table) return true;
+        return a.table && b.table && a.table->schema()->Equals(*b.table->schema());
+    };
+    const bool same = inputs_current_ &&
+                      std::equal(inputs.begin(), inputs.end(), inputs_.begin(), inputs_.end(), same_columns);
     inputs_ = std::move(inputs);
-    if (key == inputs_key_) return false;
-    inputs_key_ = key;
+    inputs_current_ = true;
+    if (same) return false;
     if (!active_) return false;
     Changed({});
     return true;

@@ -732,7 +732,7 @@ void TableGrid::RenderWorkLine() {
     if (!order_task_) return;
     const ui::Tokens& t = ui::CurrentTokens();
     const auto task = AsyncTaskManager::Instance().GetTask(order_task_);
-    const float done = task ? task->GetInfo().progress : 0.0f;
+    const float done = task ? task->GetProgress() : 0.0f;
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(t.accent, ICON_FA_SPINNER);
     ImGui::SameLine();

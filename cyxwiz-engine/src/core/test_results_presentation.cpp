@@ -43,10 +43,11 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
         double previous, latest;
         bool percent, lower_is_better, show;
     };
-    const bool classification = !b.regression_mode && !b.causal_lm_mode;
+    const bool classification = !b.regression_mode && !b.causal_lm_mode && !b.time_to_event_mode;
     const Row rows[] = {
         {"Loss", a.test_loss, b.test_loss, false, true, true},
-        {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, !b.regression_mode},
+        {"C-index", a.test_c_index, b.test_c_index, false, false, b.time_to_event_mode && a.time_to_event_mode},
+        {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, !b.regression_mode && !b.time_to_event_mode},
         {"Macro precision", a.macro_precision, b.macro_precision, true, false, classification},
         {"Macro recall", a.macro_recall, b.macro_recall, true, false, classification},
         {"Macro F1", a.macro_f1, b.macro_f1, true, false, classification},
@@ -98,9 +99,9 @@ std::string ClassName(const TestingMetrics& m, int index) {
 
 View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     View v;
-    v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression" : m.metric_learning_mode ? "metric_learning"
-                                                                                                      : "classification";
-    v.classification = !m.causal_lm_mode && !m.regression_mode;
+    v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression" : m.time_to_event_mode ? "time_to_event"
+           : m.metric_learning_mode ? "metric_learning" : "classification";
+    v.classification = !m.causal_lm_mode && !m.regression_mode && !m.time_to_event_mode;
     v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples") +
                  (m.total_time_seconds > 0.0f ? ", " + Fixed(m.total_time_seconds, 2) + " s" : std::string());
     if (m.partial)
@@ -122,6 +123,19 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
                        {Percent(m.test_reward_accuracy), "Reward accuracy",
                         "Share of pairs where the model prefers the chosen answer."}};
         }
+    } else if (m.time_to_event_mode) {
+        // Time to event (TOFIX269 269.1): the ranking the model is judged by.
+        v.headline = "Test C-index " + (m.test_c_index_text.empty() ? std::string("no comparable pairs")
+                                                                     : m.test_c_index_text);
+        v.headline_tone = Tone::Neutral;
+        if (std::isfinite(m.test_loss)) v.chips.push_back({"Cox loss " + Fixed(m.test_loss, 4), Tone::Neutral});
+        if (m.batches_without_event > 0)
+            v.chips.push_back({Count(static_cast<long long>(m.batches_without_event)) + " batches with no event",
+                               Tone::Warning});
+        const std::string about = "Harrell's C-index: the share of comparable pairs of test rows the model orders "
+                                  "right (0.5 is chance, 1 a perfect ranking).";
+        v.note = m.c_index_note.empty() ? (v.note.empty() ? about : about + " " + v.note)
+                                        : m.c_index_note + (v.note.empty() ? "" : " " + v.note);
     } else if (m.regression_mode) {
         v.headline = "MAE " + Fixed(m.test_mae, 4);
         v.headline_tone = Tone::Neutral;

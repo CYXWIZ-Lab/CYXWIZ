@@ -39,6 +39,7 @@ DebugRunExecutionSummary MakeDebugRunExecutionSummary(
     bool explicitly_selected = false);
 
 struct DebugRunStoreSummary {
+    std::string studio_graph;
     std::string run_id;
     std::string timestamp;
     uint64_t graph_hash = 0;
@@ -153,7 +154,7 @@ class DebugRunStore {
 public:
     static bool Save(const DebugRunStoreRecord& record);
     static std::optional<DebugRunStoreRecord> Load(const std::string& run_id);
-    static std::vector<DebugRunStoreSummary> ListRecent(size_t max_runs = 10);
+    static std::vector<DebugRunStoreSummary> ListRecent(size_t max_runs = 10, const std::string& project = {});
 };
 
 } // namespace cyxwiz

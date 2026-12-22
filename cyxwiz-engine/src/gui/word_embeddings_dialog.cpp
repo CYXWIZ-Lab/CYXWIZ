@@ -406,7 +406,7 @@ void WordEmbeddingsDialog::PollRun() {
     const auto& facts = node_editor_->GetNodeRunFacts();
     const auto it = facts.find(node_->id);
     if (it == facts.end() || (it->second.finished_at.empty() && it->second.error.empty())) return;
-    const std::string stamp = it->second.finished_at + '\n' + it->second.error;
+    const std::string stamp = it->second.ResultStamp() + '\n' + it->second.error;
     if (stamp == run_finished_at_ || node_editor_->IsDataPipelineRunning()) return;
     run_finished_at_ = stamp;
     run_error_ = it->second.error;
@@ -910,7 +910,7 @@ void WordEmbeddingsDialog::RenderRunCard() {
     if (BeginCard("##run")) {
         if (running) {
             const auto task = cyxwiz::AsyncTaskManager::Instance().GetTask(run_task_);
-            const std::string status = task ? task->GetInfo().status_message : std::string();
+            const std::string status = task ? task->GetStatusMessage() : std::string();
             const float share = cyxwiz::StepShareFromStatus(status);
             const std::string message = share >= 0.0f ? cyxwiz::StepMessageFromStatus(status) : "Running the steps before it";
             Heading(std::string(ICON_FA_SPINNER "  ") + message);

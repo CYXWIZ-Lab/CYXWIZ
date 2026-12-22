@@ -31,6 +31,7 @@ inline bool IsBuiltInLossNodeType(gui::NodeType type) {
         case gui::NodeType::ContrastiveLoss:
         case gui::NodeType::CosineEmbeddingLoss:
         case gui::NodeType::PreferencePairLoss:
+        case gui::NodeType::CoxLoss:
             return true;
         default:
             return false;
@@ -98,5 +99,10 @@ inline bool IsMetricLearningLossType(gui::NodeType type) {
     return type == gui::NodeType::TripletLoss || type == gui::NodeType::ContrastiveLoss ||
            type == gui::NodeType::CosineEmbeddingLoss;
 }
+
+// The time-to-event losses (TOFIX269 269.1): their targets are a time and an
+// event column, [B, 2], and their risk sets are the batch, so such a loss
+// trains alone.
+inline bool IsTimeToEventLossType(gui::NodeType type) { return type == gui::NodeType::CoxLoss; }
 
 }  // namespace cyxwiz

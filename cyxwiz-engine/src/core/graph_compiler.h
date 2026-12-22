@@ -134,12 +134,21 @@ struct GraphPreprocessingConfig {
     // Train part (normalize_from_training.h) into norm_mean / norm_std, or per
     // channel (norm_per_channel) into norm_channel_mean / norm_channel_std,
     // and kept with the trained model. Until measured: 0 / 1.
+    // Per column (norm_per_column, tables): one pair per feature column, in
+    // the batches' column order, in norm_channel_mean / norm_channel_std
+    // (norm_channel_names their columns); a constant column keeps std 1.
     bool norm_per_channel = false;
+    bool norm_per_column = false;
     bool norm_measured = false;
     size_t norm_measured_samples = 0;  // the Train items measured
     size_t norm_measured_total = 0;    // of the items of every part
     std::string norm_measured_unit;    // images, rows, clips
     std::string norm_measured_at;      // "2026-12-10 14:02"
+    // One value measured on a table whose columns' spreads differ by more
+    // than kNormalizeColumnSpreadRatio (normalize_from_training.h): the note
+    // that says so and points to Each column; empty otherwise. Said when the
+    // run measures; not kept with the model.
+    std::string norm_scale_note;
     // The values are not known yet: they are measured when a run starts.
     bool NormalizeMeasuresAtRunStart() const {
         return has_normalization && norm_statistics == "training" && !norm_measured;
@@ -297,7 +306,11 @@ enum class TargetValueKind {
     Continuous,
     Categorical,
     TokenIds,
-    EnvironmentSignal
+    EnvironmentSignal,
+    // A time and an event column (TOFIX269 269.1): the label is the time, the
+    // event column says whether the event happened (1) or the row is censored
+    // (0). Read as Float [B, 2]; a time-to-event loss (Cox) decides it.
+    TimeToEvent
 };
 
 struct TargetContract {
@@ -310,6 +323,9 @@ struct TargetContract {
     int producer_node_id = -1;
     std::string producer_node_name;
     std::string primary_column;
+    // A time-to-event target: the event column beside the time (the primary
+    // column); empty for every other target.
+    std::string event_column;
     size_t width = 0;
 
     bool IsResolved() const {
@@ -500,7 +516,18 @@ struct CompiledLoss {
     // The named part its targets read (a paired speech set's); empty: the
     // Data Input's labels.
     std::string target_part;
-    bool target_padded = false;   // that part is padded after each row's steps
+    bool target_padded = false;   // that part (or the made target) is padded after each row's steps
+    // Targets made inside the model (TOFIX251 251.16a): a Monotonic
+    // Alignment's Durations, read after each forward in place of a batch
+    // part (the one target that does not leave the Data Loader, design
+    // tofix251_s16 section 16). node_id -1: a batch part or the labels.
+    struct MadeTarget {
+        int node_id = -1;  // the node that makes it
+        int pin_id = -1;   // its output pin
+        explicit operator bool() const { return node_id >= 0; }
+        bool operator==(const MadeTarget&) const = default;
+    };
+    MadeTarget target_made_by;
     bool continuous = false;      // numeric targets (MAE, RMSE); else classes (accuracy)
     size_t output_size = 0;       // the prediction's values per sample (its last axis)
     // An extension loss (TOFIX125 P7): it trains alone.
@@ -608,6 +635,7 @@ struct TrainingConfiguration {
     int epochs = 10;
     bool shuffle = true;                // the batch order each epoch; never the split
     bool drop_last = false;
+    int loader_workers_requested = -1;
     int num_workers = 0;                // forwarded to supported batchers
     int prefetch_factor = 0;            // bounded async batch queue depth; 0 disables prefetch
     int log_interval = 10;              // batch metric/log cadence; 0 samples first/final only
@@ -887,6 +915,7 @@ struct TrainingConfiguration {
             case gui::NodeType::ContrastiveLoss: return "Contrastive";
             case gui::NodeType::CosineEmbeddingLoss: return "CosineEmbedding";
             case gui::NodeType::PreferencePairLoss: return "PreferencePair";
+            case gui::NodeType::CoxLoss: return "Cox";
             case gui::NodeType::PluginCustom: return loss_extension_name;
             default: return "CrossEntropy";
         }
@@ -913,6 +942,19 @@ inline bool UsesContinuousTargetMetrics(
            config.loss_type == gui::NodeType::L1Loss ||
            config.loss_type == gui::NodeType::SmoothL1Loss ||
            config.loss_type == gui::NodeType::HuberLoss;
+}
+
+// A time-to-event target (TOFIX269 269.1): the time and the event column,
+// read as numbers (no label policy), Float [B, 2].
+inline bool UsesTimeToEventTargets(const TrainingConfiguration& config) {
+    return config.target.value_kind == TargetValueKind::TimeToEvent;
+}
+
+// Targets read as values, never as classes: a continuous target, or a time and
+// an event. The label policy, class balancing and the split's strata (quantile
+// bins of the label) follow it.
+inline bool UsesValueTargets(const TrainingConfiguration& config) {
+    return UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config);
 }
 
 // The run's losses (TOFIX251 251.15): `losses` as Compile made them. A
@@ -993,12 +1035,17 @@ inline std::string TrainingLabelColumn(const TrainingConfiguration& config, cons
 }
 
 // The target columns a batcher reads for `label_column`: the label itself,
-// and for a continuous target of width > 1 the ordered <label>_1 ... columns.
+// for a continuous target of width > 1 the ordered <label>_1 ... columns, and
+// for a time-to-event target the event column after the time.
 inline std::vector<std::string> TrainingTargetColumns(const TrainingConfiguration& config,
                                                       const std::string& label_column) {
     std::vector<std::string> columns;
     if (label_column.empty()) return columns;
     columns.push_back(label_column);
+    if (UsesTimeToEventTargets(config)) {
+        if (!config.target.event_column.empty()) columns.push_back(config.target.event_column);
+        return columns;
+    }
     for (size_t target = 1; target < RegressionTargetWidth(config); ++target)
         columns.push_back(label_column + "_" + std::to_string(target));
     return columns;
@@ -1034,6 +1081,34 @@ void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguratio
 const gui::MLNode* FindTrainingDataInput(const std::vector<gui::MLNode>& nodes,
                                          const std::vector<gui::NodeLink>& links);
 
+// A Text Tokenizer on the training path, as Compile reads it (what the
+// training Data Input reaches on the way to a loss; every node without a
+// Data Input): Compile then reads a table's rows as text, and a new
+// Normalize does not start at Per: Each column.
+bool TextTokenizerOnTrainingPath(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
+// The dataset a Data Input names (dataset_name, else dataset; "" without).
+std::string DatasetNameFromNode(const gui::MLNode& node);
+
+// The bounded, kept sample of a table Data Input's feature columns as
+// training reads them (the label, a time-to-event loss's event column, the
+// partition column and the columns its roles keep out left out;
+// SampleTableColumns, normalize_from_training.h); with no label named, every
+// numeric column but those; a table on disk (Parquet) through
+// SampleParquetColumns. nullptr when it is not a loaded table (its
+// file_category another kind of data), or names a label the table lacks.
+// When the steps before the Data Split make the training table, the table a
+// run of them made while it is still current (HeldTrainingInputTable,
+// held_training_input.h); nullptr when none is held. With read_files false
+// (the GUI thread) a table on disk gives only a profile or a sample kept
+// before, no file is read. Compile takes it for the training Data Input,
+// reading a file only when asked to (GraphCompiler::ReadTableFiles); the new
+// Normalize default reads it (TableColumnsOfOneKind) with read_files false.
+struct TableColumnSample;
+std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<gui::MLNode>& nodes,
+                                                             const std::vector<gui::NodeLink>& links,
+                                                             const gui::MLNode& data_input, bool read_files);
+
 // A Data Input's data kind from its file_category (Unknown without one).
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
 
@@ -1056,6 +1131,15 @@ class GraphCompiler {
 public:
     GraphCompiler() = default;
     enum class Purpose { Training, ModelImport };
+
+    // Whether Compile may read a table kept on disk (Parquet) for the note on
+    // its columns' spreads (TableColumnSampleOf). Off by default: a compile on
+    // the GUI thread (Compile, Train, the Debugger) uses only a profile or a
+    // sample kept before. The canvas's background compile turns it on.
+    GraphCompiler& ReadTableFiles(bool read) {
+        read_table_files_ = read;
+        return *this;
+    }
 
     /**
      * Compile the node graph into a training configuration
@@ -1225,6 +1309,26 @@ private:
                                                const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
                                                TrainingConfiguration& config, CompiledLayer& layer) const;
 
+    // A Monotonic Alignment in the shape walk (TOFIX251 251.16a): its Frames
+    // from the audio through a feature node (A3), its Means as wide as the
+    // Mel bins (A4), a prior loss that trains its Means (A5: a Length
+    // Regulator of the same Means by these Durations into a loss on the
+    // audio). Returns its output's sample shape, [characters]. (A6, its
+    // Durations unread, is checked in Compile over every node: such an
+    // aligner is off the training path.)
+    std::vector<size_t> CompileMonotonicAlignment(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
+                                                  const std::vector<gui::NodeLink>& links,
+                                                  const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
+                                                  TrainingConfiguration& config) const;
+
+    // Each loss whose Targets are a Monotonic Alignment's Durations
+    // (TOFIX251 251.16a): CompiledLoss::target_made_by, target_padded (0
+    // after each row's characters); a loss that does not read each row's
+    // length (LossReadsTargetLengths) is refused, as one whose prediction is
+    // made from that node too (it would learn to copy its target).
+    void BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                             TrainingConfiguration& config) const;
+
     // A Labels pin may reach a loss's targets or a metric, through data and
     // preprocessing steps; one that reaches a node of the model is refused.
     void ValidateLabelsStayOutOfModel(
@@ -1244,6 +1348,8 @@ private:
         const std::vector<gui::NodeLink>& links,
         TrainingConfiguration& config
     ) const;
+
+    bool read_table_files_ = false;
 };
 
 } // namespace cyxwiz

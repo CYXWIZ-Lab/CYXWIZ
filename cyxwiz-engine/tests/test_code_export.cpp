@@ -1633,33 +1633,171 @@ void CheckOneLossWeight() {
 
 }  // namespace
 
-// A Length Regulator (TOFIX251 251.16) is refused by name in the PyTorch
-// export, until it packs the frames' made lengths (the other frameworks
-// refuse every graph on named parts before it).
-void CheckLengthRegulatorRefused() {
+// The PyTorch export of a Length Regulator (TOFIX251 251.16 commit 5, design
+// tofix251_s16 section 28): the helper module before the model (one
+// alignment matrix and one batched matmul; Speak rounds halves up with
+// floor(x + 0.5), as the Engine does, never torch's round-half-to-even), the
+// layer read with each input from its own source and the text's lengths, the
+// frames' lengths it makes written for the frame encoder after it (its key
+// padding), and the frame count left to the longest row's sum when the
+// audio is no forward argument. The run's parts (AddSequenceLengthsToExport
+// from the export's own compile) give the same text. TensorFlow, Keras and
+// PyCyxWiz refuse it by name; a graph that is not on a Data Loader's named
+// pins is refused in PyTorch. Fail-first: the export refused the regulator in
+// every framework.
+void CheckLengthRegulatorExport() {
     using T = gui::NodeType;
     namespace paired = cyxwiz::test::paired_graph;
     paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::L1Loss);
     const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
     const int regulator = g.Add(T::LengthRegulator, "Regulator");
+    const int frame_encoder = g.Add(T::TransformerEncoder, "Frame encoder",
+                                    {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0.0"}});
     const int head = g.Add(T::TimeDistributed, "Frames head", {{"units", "12"}});
     const int mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
     g.Field("text", embedding);
     g.Link(embedding, regulator, 0, 0);
     g.Field("durations", regulator, 1);
-    g.Link(regulator, head);
+    g.Link(regulator, frame_encoder);
+    g.Link(frame_encoder, head);
     g.Link(head, g.loss, 0, 0);
     g.Field("audio", mel);
     g.Link(mel, g.loss, 0, 1);
     cyxwiz::CodeExportOptions options;
     options.timestamp = false;
     options.output_activation_left_out_node_id = -1;
-    options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}},
-                            {"durations", g.PinId(g.loader, "durations", false), std::nullopt, {}}};
+    options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}, {regulator}},
+                            {"durations", g.PinId(g.loader, "durations", false), std::nullopt, {}, {}}};
+    options.made_lengths = {{regulator, "audio", {frame_encoder}}};
     options.padded_targets = {"audio"};
-    Check(Contains(cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code,
-                   "Regulator: code export does not support the Length Regulator yet; train it in Studio"),
-          "the PyTorch export names the Length Regulator");
+    const auto out = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options);
+    const std::string& code = out.code;
+    const std::string v = "v" + std::to_string(embedding);
+    const std::string made = "v" + std::to_string(regulator);
+    Check(Contains(code, "class LengthRegulator(nn.Module):\n") && !Contains(code, "class MonotonicAlignment") &&
+              Contains(code, "        alignment = ((steps >= (end - durations)[:, None, :]) & (steps < end[:, None, :]))"
+                             ".to(encodings.dtype)\n        return torch.bmm(alignment, encodings), "),
+          "Length Regulator: its helper module, one alignment matrix and one batched matmul");
+    Check(Contains(code, "        frames = torch.floor(frames * self.duration_scale + 0.5).clamp(min=1.0)\n") &&
+              !Contains(code, "torch.round"),
+          "Length Regulator: Speak rounds halves up (floor(x + 0.5)), as the Engine does, not to even");
+    Check(Contains(code, ModuleOf(out, regulator) + " = LengthRegulator(predicted_form='log1p', duration_scale=1.0)\n"),
+          "Length Regulator: the module takes the node's predicted form and duration scale");
+    Check(Contains(code, "    def forward(self, text, durations):\n") &&
+              Contains(code, "        text_lengths = (text != 0).sum(dim=1).clamp(min=1).cpu()\n") &&
+              !Contains(code, "text_key_padding"),
+          "Length Regulator: the text's lengths are written for it (no attention reads the text)");
+    Check(Contains(code, "        " + v + " = x\n        x, " + made + "_lengths = " + ModuleOf(out, regulator) + "(" + v +
+                             ", durations, None, text_lengths)  # each character's vector repeated by its durations\n"),
+          "Length Regulator: each input from its own source (Predicted unwired: None), the text's lengths, no "
+          "max_frames when the audio is no argument");
+    Check(Contains(code, "        " + made + "_key_padding = torch.arange(x.size(1), device=x.device)[None, :] >= " +
+                             made + "_lengths.to(x.device)[:, None]  # True: a frame past the row's own, no attention\n") &&
+              Contains(code, "        x = " + ModuleOf(out, frame_encoder) + "(x, src_key_padding_mask=" + made +
+                                 "_key_padding)\n"),
+          "Length Regulator: the frame encoder hides the frames past each row's made length");
+    Check(Contains(code, "    #     for batch_idx, (text, durations, audio, audio_lengths) in enumerate(train_loader):\n") &&
+              Contains(code, "    #         loss = masked_loss(criterion, output, audio, audio_lengths, 'mean')\n"),
+          "Length Regulator: the loop's target is the audio (through its Mel node), masked by its lengths");
+
+    cyxwiz::CodeExportOptions plain;
+    plain.timestamp = false;
+    plain.output_activation_left_out_node_id = -1;
+    Check(cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, plain).code == code,
+          "Length Regulator: the parts from the export's own compile give the same text");
+
+    for (const auto& [framework, name] : std::vector<std::pair<cyxwiz::CodeFramework, std::string>>{
+             {cyxwiz::CodeFramework::TensorFlow, "TensorFlow"},
+             {cyxwiz::CodeFramework::Keras, "Keras"},
+             {cyxwiz::CodeFramework::PyCyxWiz, "PyCyxWiz"}})
+        Check(Contains(cyxwiz::ExportGraphCode(g.nodes, g.links, framework, options).code,
+                       "Regulator: " + name +
+                           " export does not support the Length Regulator; export to PyTorch, or train it in Studio"),
+              name + ": the Length Regulator is refused by name");
+
+    Graph rows;
+    const int ids = rows.Add(T::DataInput, "Ids");
+    const int embed = rows.Add(T::Embedding, "Embed", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int lone = rows.Add(T::LengthRegulator, "Lone regulator");
+    const int frames = rows.Add(T::TimeDistributed, "Frames", {{"units", "4"}});
+    const int loss = rows.Add(T::MSELoss, "Loss");
+    rows.Connect(ids, embed);
+    rows.Connect(embed, lone);
+    rows.Connect(lone, frames);
+    rows.Connect(frames, loss);
+    Check(Contains(PyTorchOf(rows), "Lone regulator: code export writes the Length Regulator only in a graph on a Data "
+                                    "Loader\\'s named pins (a paired speech set); train it in Studio"),
+          "PyTorch: a Length Regulator off a Data Loader's named pins is refused by name");
+}
+
+// The PyTorch export of Monotonic Alignment (TOFIX251 251.16a commit 5, design
+// tofix251_s16 section 28), on the aligner graph: the search as a helper
+// module under no gradient (the score as one batched matmul, a strict tie
+// staying on the token), read with the text's lengths and the audio's; the
+// two regulators on its durations take the audio's padded length as their
+// frame count; the forward returns the durations after the predictions, and
+// the loop trains the duration head on them (log(1 + target), one per
+// character: the text's lengths). The run's parts give the same text; the
+// other frameworks refuse it by name.
+void CheckMonotonicAlignmentExport() {
+    namespace paired = cyxwiz::test::paired_graph;
+    paired::Aligner a = paired::AlignerGraph(4);
+    auto& g = a.g;
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = -1;
+    options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}, {a.aligner, a.prior, a.decoder}},
+                            {"audio", g.PinId(g.loader, "audio", false), std::nullopt, {}, {a.aligner}}};
+    options.made_lengths = {{a.prior, "audio", {}}, {a.decoder, "audio", {}}};
+    options.padded_targets = {"audio"};
+    const auto out = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options);
+    const std::string& code = out.code;
+    const auto v = [](int id) { return "v" + std::to_string(id); };
+    Check(Contains(code, "class MonotonicAlignment(nn.Module):\n") && Contains(code, "        with torch.no_grad():\n") &&
+              Contains(code, "torch.bmm(y, mu.transpose(1, 2))") &&
+              Contains(code, "            moves[:, j] = prev > value  # strict: a tie stays on the token\n"),
+          "Monotonic Alignment: its helper module, no gradient, the score as one batched matmul, a tie stays");
+    Check(Contains(code, ModuleOf(out, a.aligner) + " = MonotonicAlignment()\n") &&
+              Contains(code, "    def forward(self, text, audio, audio_lengths=None):\n"),
+          "Monotonic Alignment: its module; the forward takes the audio's lengths");
+    Check(Contains(code, "        x = " + ModuleOf(out, a.aligner) + "(" + v(a.means_head) + ", " + v(a.mel) +
+                             ", text_lengths, audio_lengths)  # each character's frames, found with no gradient\n"),
+          "Monotonic Alignment: the Means and the Frames from their sources, the text's lengths, the audio's");
+    Check(Contains(code, "        x, _ = " + ModuleOf(out, a.prior) + "(" + v(a.means_head) + ", " + v(a.aligner) +
+                             ", None, text_lengths, max_frames=audio.size(1))") &&
+              Contains(code, "        x, _ = " + ModuleOf(out, a.decoder) + "(" + v(a.embedding) + ", " + v(a.aligner) +
+                                 ", " + v(a.duration_head) + ", text_lengths, max_frames=audio.size(1))"),
+          "Monotonic Alignment: the regulators read its durations and take the audio's padded length as the frame "
+          "count");
+    Check(Contains(code, "        return x, " + v(a.prior) + ", " + v(a.duration_head) + ", " + v(a.aligner) +
+                             "  # one prediction per loss, in the losses' order, then the durations each aligner made "
+                             "(a loss's target)\n"),
+          "Monotonic Alignment: the forward returns its durations after the predictions");
+    Check(Contains(code, "    #     for batch_idx, (text, audio, audio_lengths) in enumerate(train_loader):\n") &&
+              Contains(code, "    #         head1_pred, head2_pred, head3_pred, aligned_durations = model(text, audio, "
+                             "audio_lengths)\n") &&
+              Contains(code, "    #         aligned_durations_lengths = (text != 0).sum(dim=1).clamp(min=1)  # one per "
+                             "character: the text's lengths\n") &&
+              Contains(code, "    #         aligned_durations = torch.log1p(aligned_durations.float())  # Targets: "
+                             "log(1 + target)\n") &&
+              Contains(code, " + 1 * masked_loss(criterion_head3, head3_pred, aligned_durations, "
+                             "aligned_durations_lengths, 'mean')\n"),
+          "Monotonic Alignment: the loop trains the duration head on the durations the model made, by the text's "
+          "lengths");
+
+    cyxwiz::CodeExportOptions plain;
+    plain.timestamp = false;
+    plain.output_activation_left_out_node_id = -1;
+    Check(cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, plain).code == code,
+          "Monotonic Alignment: the parts from the export's own compile give the same text");
+    for (const auto& [framework, name] : std::vector<std::pair<cyxwiz::CodeFramework, std::string>>{
+             {cyxwiz::CodeFramework::TensorFlow, "TensorFlow"},
+             {cyxwiz::CodeFramework::Keras, "Keras"},
+             {cyxwiz::CodeFramework::PyCyxWiz, "PyCyxWiz"}})
+        Check(Contains(cyxwiz::ExportGraphCode(g.nodes, g.links, framework, options).code,
+                       "Aligner: " + name +
+                           " export does not support Monotonic Alignment; export to PyTorch, or train it in Studio"),
+              name + ": Monotonic Alignment is refused by name");
 }
 
 int main() {
@@ -1684,7 +1822,8 @@ int main() {
         CheckMaskedTarget();
     CheckUnreadFeatureNode();
         CheckSeveralLosses();
-        CheckLengthRegulatorRefused();
+        CheckLengthRegulatorExport();
+        CheckMonotonicAlignmentExport();
         CheckPaddedTargetOnSecondLoss();
         CheckSeveralLossesOutsideBranchForm();
         CheckOneLossWeight();

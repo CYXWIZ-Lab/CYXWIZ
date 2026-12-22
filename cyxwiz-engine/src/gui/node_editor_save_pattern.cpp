@@ -157,7 +157,7 @@ void NodeEditor::DrawSavePatternDialog() {
     }
 }
 
-void NodeEditor::RenderSavedPatternNotice() {
+void NodeEditor::RenderSavedPatternNotice(float footer_height) {
     if (save_pattern_.saved_text.empty()) return;
     if (ImGui::GetTime() > save_pattern_.saved_until) {
         save_pattern_.saved_text.clear();
@@ -175,7 +175,7 @@ void NodeEditor::RenderSavedPatternNotice() {
     ::gui::NextWindowFollowsCurrent();
     // Above the canvas footer (node and link counts), as the minimap is.
     ImGui::SetNextWindowPos(
-        ImVec2(canvas_origin_.x + 12.0f, canvas_origin_.y + canvas_size_.y - kCanvasFooterHeight - 8.0f),
+        ImVec2(canvas_origin_.x + 12.0f, canvas_origin_.y + canvas_size_.y - footer_height - 8.0f),
         ImGuiCond_Always, ImVec2(0.0f, 1.0f));
     if (ImGui::Begin("##SavedPatternNotice", nullptr, flags)) {
         ImGui::AlignTextToFramePadding();

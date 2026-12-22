@@ -1,4 +1,6 @@
 #include "gui/subgraph_document.h"
+#include "gui/canvas_frame_document.h"
+#include "gui/graph_edit_state.h"
 #include "core/graph_fingerprint.h"
 #include "core/preparation_recipe.h"
 #include <fstream>
@@ -46,6 +48,158 @@ struct Fixture {
     std::vector<NodeLink> links{{1, 1, 11, 5, 51}, {3, 5, 52, 4, 41}};
     json Save() { json doc; WriteEditorGraphContent(doc, nodes, links, {group}, {{2,{123,456}}}); return doc; }
 };
+
+void CheckFlatGraphWriter() {
+    std::vector<MLNode> nodes;
+    std::vector<NodeLink> links;
+    for (int id = 1; id <= 1000; ++id) {
+        nodes.push_back(Node(id, NodeType::TextCleanNode, id * 10 + 1, id * 10 + 2));
+        nodes.back().parameters["text"] = std::to_string(id);
+        if (id > 1) links.push_back({id, id - 1, (id - 1) * 10 + 2, id, id * 10 + 1});
+    }
+    json doc;
+    WriteEditorGraphContent(doc, nodes, links, {}, {{1000, {25, 50}}});
+    Check(doc.at("nodes").size() == 1000 && doc.at("links").size() == 999 &&
+          doc.at("nodes").back().at("parameters").at("text") == "1000" &&
+          doc.at("nodes").back().at("pos_x") == 25 && !doc.contains("subgraphs"),
+          "flat graph preserves order, parameters and positions");
+    for (const auto& link : doc.at("links")) {
+        Check(link.at("from_pin_index") == 0 && link.at("to_pin_index") == 0 &&
+              link.at("to_node") == link.at("from_node").get<int>() + 1, "indexed endpoints match");
+    }
+    links.back().to_pin = -1;
+    Reject([&] { WriteEditorGraphContent(doc, nodes, links, {}, {}); }, "bad pin rejected");
+    links.back().to_node = -1;
+    Reject([&] { WriteEditorGraphContent(doc, nodes, links, {}, {}); }, "bad endpoint rejected");
+    Reject([&] { WriteEditorGraphContent(doc, {Fixture{}.wrapper}, {}, {}, {}); },
+           "flat path still rejects a wrapper without contents");
+}
+
+void CheckCanvasFrameDocument() {
+    json doc = Fixture{}.Save();
+    WriteCanvasFrames(doc, {});
+    Check(!doc.contains("frames") && ReadCanvasFrames(doc).next_id == 1,
+          "graphs without frames retain the legacy format");
+    CanvasFrame f;
+    f.id = 9;
+    f.title = "Training";
+    f.description = "Inputs\nand checks";
+    f.position = {-16.5f, 20};
+    f.size = {464, 274};
+    f.color = {0.7f, 0.6f, 0.3f, 0.9f};
+    f.is_selected = true;
+    CanvasFrame other;
+    other.id = 2;
+    WriteCanvasFrames(doc, {f, other});
+    const auto restored = ReadCanvasFrames(json::parse(doc.dump()));
+    Check(restored.frames.size() == 2 && restored.next_id == 10 && restored.frames[1].id == 2,
+          "frame order and next ID use the highest persisted ID");
+    const auto& saved = restored.frames.front();
+    Check(saved.id == f.id && saved.title == f.title && saved.description == f.description &&
+          !saved.is_selected, "frame text survives without transient selection");
+    Check(saved.position.x == -16.5f && saved.position.y == 20 && saved.size.x == 464 && saved.size.y == 274,
+          "frame retains its canvas position and size");
+    Check(saved.color.x == f.color.x && saved.color.y == f.color.y &&
+          saved.color.z == f.color.z && saved.color.w == f.color.w, "frame color survives");
+    const auto original = doc.dump();
+    f.is_selected = false;
+    WriteCanvasFrames(doc, {f, other});
+    Check(doc.dump() == original, "selection alone leaves the saved document unchanged");
+    f.position.x += 10;
+    WriteCanvasFrames(doc, {f, other});
+    Check(doc.dump() != original, "moving only a frame changes the dirty check");
+    auto& records = doc["frames"];
+    records[0]["id"] = 2;
+    Reject([&] { ReadCanvasFrames(doc); }, "duplicate frame IDs");
+    records[0]["id"] = 2147483647;
+    Reject([&] { ReadCanvasFrames(doc); }, "frame ID without a successor");
+    records[0]["id"] = 9;
+    records[0]["width"] = 0;
+    Reject([&] { ReadCanvasFrames(doc); }, "zero frame width");
+    records = json::object();
+    Reject([&] { ReadCanvasFrames(doc); }, "malformed frame list");
+}
+
+void CheckGraphRemoval() {
+    Fixture f;
+    f.nodes.front().parameters["dataset_name"] = "shared";
+    f.group.internal_nodes.front().type = NodeType::DataInput;
+    f.group.internal_nodes.front().parameters["dataset_name"] = "shared";
+    std::vector<SubgraphData> subgraphs{f.group};
+    Check(PlanGraphRemoval({1}, f.nodes, subgraphs).datasets.empty(), "collapsed input keeps a shared name");
+    auto wrapper = PlanGraphRemoval({5}, f.nodes, subgraphs);
+    Check(wrapper.ids == std::set<int>{2, 3, 5} && wrapper.datasets.empty(),
+          "collapsed removal includes hidden IDs and protects a visible owner");
+    auto all = PlanGraphRemoval({1, 5, 99}, f.nodes, subgraphs);
+    Check(all.ids == std::set<int>{1, 2, 3, 5} && all.datasets == std::set<std::string>{"shared"},
+          "release the final input name once and ignore stale IDs");
+
+    subgraphs.front().expanded = true;
+    f.nodes.push_back(f.group.internal_nodes.front());
+    f.nodes.back().parameters["dataset_name"] = "live";
+    f.nodes.push_back(f.second);
+    f.links.push_back(f.internal);
+    f.links.push_back({4, 1, 11, 4, 41});
+    const auto member = PlanGraphRemoval({2, 99}, f.nodes, subgraphs);
+    Check(member.skipped_members && member.ids.empty(), "protected or stale selection makes no edit");
+    const auto mixed = PlanGraphRemoval({1, 2}, f.nodes, subgraphs);
+    Check(mixed.skipped_members && mixed.ids == std::set<int>{1} && mixed.datasets.contains("shared"),
+          "expanded member snapshot cannot keep an old name alive");
+    auto expanded = PlanGraphRemoval({2, 5}, f.nodes, subgraphs);
+    Check(!expanded.skipped_members && expanded.ids == wrapper.ids &&
+              expanded.datasets == std::set<std::string>{"live"}, "expanded removal uses live members once");
+    std::vector<NodeGroup> groups(1);
+    groups.front().node_ids = {2, 1, 3, 4};
+    std::map<int, ImVec2> cached{{1, {4, 4}}, {5, {2, 2}}}, pending{{2, {8, 8}}, {4, {1, 1}}};
+    EraseGraphNodes(expanded.ids, f.nodes, f.links, subgraphs, groups, cached, pending);
+    Check(f.nodes.size() == 2 && f.nodes[0].id == 1 && f.nodes[1].id == 4 && subgraphs.empty(),
+          "one compaction keeps survivors in order");
+    Check(f.links.size() == 1 && f.links.front().id == 4, "only unrelated links survive");
+    Check(groups.front().node_ids == std::vector<int>{1, 4} && cached.size() == 1 && cached.contains(1) &&
+              pending.size() == 1 && pending.contains(4), "remove group and position references");
+    CanvasFrame frame{};
+    frame.position = {0, 0};
+    frame.size = {10, 10};
+    pending[1] = {20, 20};
+    Check(NodesInFrame(frame, f.nodes, cached, pending) == std::vector<int>{4},
+          "frame cut uses pending positions for both moved and undrawn nodes");
+}
+
+void CheckGraphEdits() {
+    Fixture f;
+    ClipboardData clip;
+    const std::vector<MLNode> nodes{f.source, f.first, f.second, f.sink};
+    const std::vector<NodeLink> links{f.internal, {1, 1, 11, 2, 21}};
+    Check(CopyGraphSelection(clip, {3, 2}, nodes, links, {}, {{2, {1, 2}}, {3, {5, 6}}}, {{2, {7, 8}}}),
+          "ordinary selection copies");
+    Check(clip.valid && clip.nodes.size() == 2 && clip.nodes.front().id == 3 && clip.nodes.back().id == 2,
+          "clipboard preserves selection order");
+    Check(clip.links.size() == 1 && clip.links.front().from_node == 2 && clip.links.front().to_node == 3,
+          "only internal links copied");
+    Check(clip.positions.at(2).x == 7 && clip.positions.at(3).x == 5, "pending position wins before first draw");
+    Check(!CopyGraphSelection(clip, {1, 99}, nodes, links, {}, {}, {}) && !clip.valid, "stale copy cannot be pasted");
+    Check(!CopyGraphSelection(clip, {2, 2}, nodes, links, {}, {}, {}), "duplicate IDs refused");
+    Check(!CopyGraphSelection(clip, {5}, f.nodes, f.links, {}, {}, {}), "wrapper refused");
+    Check(!CopyGraphSelection(clip, {2}, nodes, links, {f.group}, {}, {}), "subgraph member refused");
+    Check(CopyGraphSelection(clip, {}, nodes, links, {}, {}, {}) && clip.nodes.empty(), "empty frame may be copied");
+    GraphSnapshot press{};
+    press.positions = {{1, {15, 22}}, {3, {4, 5}}};
+    Check(!CanvasLayoutMoved(press, {{1, {15.1f, 22}}, {2, {9, 10}}}, {}), "jitter and new IDs are not moves");
+    Check(CanvasLayoutMoved(press, {{3, {4, 6}}}, {}), "move survives missing earlier ID");
+    const ImVec2 initial(300, 200);
+    const auto press_only = ResizedFrame(initial, {0, 0}, 1.0f);
+    Check(press_only.x == 300 && press_only.y == 200, "grabbing inside the handle preserves the undo size");
+    const auto resized = ResizedFrame(initial, {164, 74}, 1.0f);
+    Check(resized.x == 464 && resized.y == 274, "resize follows drag without losing the grab offset");
+    const auto zoomed = ResizedFrame(initial, {82, 37}, 0.5f);
+    Check(zoomed.x == resized.x && zoomed.y == resized.y, "resize uses canvas units");
+    const auto clamped = ResizedFrame(initial, {-500, -500}, 1.5f);
+    Check(clamped.x == 100 && clamped.y == 80, "resize retains the minimum frame size");
+    press.frames.emplace_back();
+    auto frames = press.frames;
+    frames.front().size.x += 20;
+    Check(CanvasLayoutMoved(press, press.positions, frames), "frame-only resize is undoable");
+}
 
 // Exercise the persistence boundary with the real Engine node factory and fresh IDs.
 void ReadFresh(const json& doc) {
@@ -121,6 +275,10 @@ int main(int argc, char** argv) {
         if (argc == 3 && std::string(argv[1]) == "--read") {
             std::ifstream file(argv[2]); json doc; file >> doc; ReadFresh(doc);
         } else {
+            CheckFlatGraphWriter();
+            CheckCanvasFrameDocument();
+            CheckGraphRemoval();
+            CheckGraphEdits();
             CheckRecipeFingerprint();
             Fixture f;
             const json original = f.Save();

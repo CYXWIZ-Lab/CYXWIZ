@@ -11,6 +11,7 @@
 #include <map>
 #include <utility>
 #include "../core/studio_toolbar_presentation.h"
+#include "../core/menu_presentation.h"
 #include "../core/graph_compiler.h"  // for cyxwiz::ValidationIssue
 #include "../core/compile_report_presentation.h"
 #include "../core/cross_validation_runner.h"
@@ -112,7 +113,6 @@ public:
     ~MainWindow();
 
     void Render();
-    void ResetDockLayout();
     Console* GetConsole() { return console_.get(); }
     cyxwiz::ScriptEditorPanel* GetScriptEditor() { return script_editor_.get(); }
     NodeEditor* GetNodeEditor() { return node_editor_.get(); }
@@ -194,7 +194,8 @@ private:
     void HandleGlobalShortcuts();
 
     // Training from node graph
-    void StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    void StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                std::string canvas_dataset = {});
     // Trains the canvas graph and shows the Training Dashboard (an RL graph has its own).
     void TrainCanvasGraph();
 
@@ -273,7 +274,7 @@ private:
     // the state below, the steps each action adds and removes, and the
     // training "Fix and train" starts once its steps are on the canvas.
     struct MissingValuesEntry;
-    void ShowMissingValuesReport(const std::vector<MissingValuesBlock>& blocks, const std::vector<MLNode>& nodes,
+    void ShowMissingValuesReport(std::vector<MissingValuesBlock> blocks, const std::vector<MLNode>& nodes,
                                  const std::string& source_dataset);
     void RefreshMissingValuesReport();
     void RenderMissingValuesCards();
@@ -414,12 +415,11 @@ private:
     bool StartTrainingPipelineRun(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
     void PollTrainingPipelineRun();
     struct TrainingPipelineRun {
-        uint64_t task_id = 0;
+        std::shared_ptr<cyxwiz::AsyncTask> task;
         int feeder = -1;
         std::string project;
     };
     std::optional<TrainingPipelineRun> training_pipeline_run_;
-    std::string training_pipeline_result_;  // read by the next StartTrainingFromGraph
     void PollDataInputLoads();
 
     // The last Local Debug run (TOFIX178 UI-1): passed or failed, when, why,
@@ -428,6 +428,8 @@ private:
     // it is now, or, under EngineConfig::RequireDebugBeforeTrain(), refuses.
     cyxwiz::studio_toolbar::DebugInputs local_debug_;
     uint64_t local_debug_graph_hash_ = 0;
+    uint64_t InspectorGraphHash();
+    uint64_t inspector_generation_ = 0, inspector_revision_ = 0, inspector_hash_ = 0;
     double local_debug_checked_at_ = -1.0;
     // Twice a second: is the canvas still the graph the run used?
     void UpdateLocalDebugStatus();
@@ -541,7 +543,7 @@ private:
 
 
     bool first_time_layout_;
-    bool reset_layout_requested_ = false;
+    std::optional<cyxwiz::menu::StudioLayout> requested_layout_;
     int front_tabs_countdown_ = 0;  // frames until the default tabs come to the front
 
     // Network components

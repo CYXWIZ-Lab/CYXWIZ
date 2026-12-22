@@ -7,10 +7,10 @@
 #include "split_partitioning.h"
 #include "class_label_range.h"
 #include "missing_values.h"
+#include "time_to_event_target.h"
 #include "class_balance.h"
 #include "data_budget.h"
 #include "device_data_budget.h"
-#include "normalize_divisor.h"
 #include "cyxwiz/portable_random.h"
 #include "node_executors/text_column_utils.h"
 
@@ -355,7 +355,7 @@ void ArrowDatasetBatcher::ExcludeColumns(const std::vector<std::string>& names) 
                  removed.size(), list, num_features_);
 }
 
-void ArrowDatasetBatcher::SetTargetColumns(size_t width) {
+void ArrowDatasetBatcher::SetTargetColumns(size_t width, const std::string& event_column) {
     if (width < 1) {
         throw std::invalid_argument(
             "ArrowDatasetBatcher regression target width must be at least 1");
@@ -369,12 +369,14 @@ void ArrowDatasetBatcher::SetTargetColumns(size_t width) {
     label_col_indices_.clear();
     label_col_indices_.push_back(label_col_idx_);
     for (size_t target = 1; target < width; ++target) {
-        const std::string name = label_column_ + "_" + std::to_string(target);
+        // A time-to-event target's second column is its event column.
+        const bool event = target == 1 && !event_column.empty();
+        const std::string name = event ? event_column : label_column_ + "_" + std::to_string(target);
         const int index = schema->GetFieldIndex(name);
         if (index < 0) {
             throw std::invalid_argument(
-                "ArrowDatasetBatcher missing ordered regression target column '" +
-                name + "'");
+                event ? "ArrowDatasetBatcher: the event column '" + name + "' is not in the table"
+                      : "ArrowDatasetBatcher missing ordered regression target column '" + name + "'");
         }
         label_col_indices_.push_back(index);
     }
@@ -391,7 +393,8 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
         throw std::logic_error("ArrowDatasetBatcher: the role transform's label policy is not the run's policy "
                                "this batcher was made with");
     ExcludeColumns(transform.excluded_columns);
-    if (transform.form == TargetForm::Float && transform.target_width > 0) SetTargetColumns(transform.target_width);
+    if (transform.form == TargetForm::Float && transform.target_width > 0)
+        SetTargetColumns(transform.target_width, transform.event_column);
     const size_t width = std::max<size_t>(1, label_col_indices_.size());
     if (!transform.target_scales.empty() &&
         (transform.target_scales.size() != width || transform.target_offsets.size() != width))
@@ -409,11 +412,9 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     for (const int col : feature_cols_)
         feature_names.push_back(schema && col >= 0 && col < schema->num_fields() ? schema->field(col)->name() : "");
     token_lengths_.Configure(transform.token_padding, feature_names, kUploader, BatcherPhaseName(split_phase_));
-    if (transform.normalize) {
-        normalize_ = true;
-        norm_mean_ = transform.norm_mean;
-        norm_std_ = NormalizeDivisor(transform.norm_std);
-    }
+    if (transform.normalize)
+        normalize_.Set(transform.norm_mean, transform.norm_std, transform.per_column, transform.channel_mean,
+                       transform.channel_std, num_features_, transform.norm_columns, feature_names);
     // The resident rows are prepared with the role's normalisation and lengths.
     if (transform.normalize || token_lengths_.Active()) DropResidentFeatures();
 }
@@ -457,6 +458,68 @@ void ArrowDatasetBatcher::SkipBatches(size_t batches) {
 
 size_t ArrowDatasetBatcher::SourceSampleCount() const {
     return dataset_ ? static_cast<size_t>(dataset_->GetNumRows()) : 0;
+}
+
+bool ArrowDatasetBatcher::ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                                           std::vector<std::string>& values, std::string& error) const {
+    const auto table = dataset_ ? dataset_->GetArrowTable() : nullptr;
+    const auto chunked = table ? table->GetColumnByName(column) : nullptr;
+    if (!chunked) {
+        error = "the table has no column '" + column + "'";
+        return false;
+    }
+    for (const int64_t row : rows) {
+        if (row < 0 || row >= chunked->length()) {
+            error = "row " + std::to_string(row) + " is outside the table";
+            return false;
+        }
+    }
+    ColumnTextAt(*chunked, 0, rows, values);
+    return true;
+}
+
+bool ArrowDatasetBatcher::ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                                              std::vector<double>& values, std::string& error) const {
+    const auto table = dataset_ ? dataset_->GetArrowTable() : nullptr;
+    const auto chunked = table ? table->GetColumnByName(column) : nullptr;
+    if (!chunked) {
+        error = "the table has no column '" + column + "'";
+        return false;
+    }
+    for (const int64_t row : rows) {
+        if (row < 0 || row >= chunked->length()) {
+            error = "row " + std::to_string(row) + " is outside the table";
+            return false;
+        }
+    }
+    values.clear();
+    ColumnNumbersAt(*chunked, 0, rows, values);
+    return true;
+}
+
+bool ArrowDatasetBatcher::VisitPartColumns(const std::vector<std::string>& columns, const PartColumnsVisitor& visit,
+                                           std::string& error) const {
+    const auto table = dataset_ ? dataset_->GetArrowTable() : nullptr;
+    if (!table) {
+        error = "the table is not loaded";
+        return false;
+    }
+    std::vector<std::shared_ptr<arrow::ChunkedArray>> read;
+    for (const std::string& column : columns) {
+        read.push_back(table->GetColumnByName(column));
+        if (!read.back()) {
+            error = "the table has no column '" + column + "'";
+            return false;
+        }
+    }
+    // The table is in memory: the whole part in one piece, in row order.
+    std::vector<int64_t> rows = base_indices_;
+    std::sort(rows.begin(), rows.end());
+    if (!rows.empty() && (rows.front() < 0 || rows.back() >= table->num_rows())) {
+        error = "row " + std::to_string(rows.front() < 0 ? rows.front() : rows.back()) + " is outside the table";
+        return false;
+    }
+    return visit(read, rows, error);
 }
 
 std::optional<Batch> ArrowDatasetBatcher::GetSourceSamples(const std::vector<size_t>& indices) {
@@ -557,7 +620,11 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
         // converted and normalised once per run, one lookup on the device per
         // batch instead of a host gather, a copy and an upload.
         bool resident = false;
-        if (PrepareResidentFeatures(table)) {
+        auto& sample = batch.loader;
+        sample.allowed = num_workers_;
+        sample.columns = static_cast<int>(feature_cols_.size());
+        sample.helpers = 0;
+        if (PrepareResidentFeatures(table, sample)) {
             std::vector<int32_t> positions(actual_batch_size);
             resident = true;
             for (size_t b = 0; b < actual_batch_size && resident; ++b) {
@@ -594,9 +661,10 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
             }
         }
         std::vector<float> batch_data;
+        sample.resident = resident;
         if (!resident) {
             batch_data.assign(actual_batch_size * num_features_, 0.0f);
-            GatherFeatures(table, batch_rows, actual_batch_size, batch_data.data());
+            GatherFeatures(table, batch_rows, actual_batch_size, batch_data.data(), sample);
             // The real tokens of each row, from the ids before Normalize
             if (token_lengths_.Active())
                 batch.lengths = token_lengths_.Upload(
@@ -730,7 +798,8 @@ size_t ArrowDatasetBatcher::GetNumBatches() const {
 // Converts the feature columns of `rows` to float into `out` ([count, num_features_],
 // row-major): the batcher's one conversion, per batch or once for the resident copy.
 void ArrowDatasetBatcher::GatherFeatures(const std::shared_ptr<arrow::Table>& table, const int64_t* rows,
-                                         size_t count, float* out) const {
+                                         size_t count, float* out, LoaderSample& sample) const {
+    const auto start = std::chrono::steady_clock::now();
     const int64_t num_rows = table->num_rows();
     const int num_cols = table->num_columns();
     auto process_feature_range = [&](size_t feat_begin, size_t feat_end) {
@@ -758,7 +827,7 @@ void ArrowDatasetBatcher::GatherFeatures(const std::shared_ptr<arrow::Table>& ta
     if (num_workers_ > 1 && feature_cols_.size() > 1) {
         size_t worker_count = std::min(static_cast<size_t>(num_workers_), feature_cols_.size());
         size_t chunk_size = (feature_cols_.size() + worker_count - 1) / worker_count;
-        std::vector<std::thread> workers;
+        std::vector<std::jthread> workers;
         workers.reserve(worker_count);
         for (size_t worker = 0; worker < worker_count; ++worker) {
             size_t begin = worker * chunk_size;
@@ -767,14 +836,16 @@ void ArrowDatasetBatcher::GatherFeatures(const std::shared_ptr<arrow::Table>& ta
             workers.emplace_back(process_feature_range, begin, end);
         }
         for (auto& worker : workers) worker.join();
+        sample.helpers = std::max(sample.helpers, static_cast<int>(workers.size()));
     } else {
         process_feature_range(0, feature_cols_.size());
     }
+    sample.conversion_ms = std::max(0.f, sample.conversion_ms) + std::chrono::duration<float, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
 }
 
 void ArrowDatasetBatcher::NormalizeInPlace(std::vector<float>& values) const {
-    if (!normalize_) return;
-    for (float& val : values) val = (val - norm_mean_) / norm_std_;
+    normalize_.Apply(values.data(), values.size(), num_features_);
 }
 
 void ArrowDatasetBatcher::DropResidentFeatures() {
@@ -786,7 +857,7 @@ void ArrowDatasetBatcher::DropResidentFeatures() {
     resident_lengths_.clear();
 }
 
-bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table) {
+bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table, LoaderSample& sample) {
     if (resident_tried_) return !resident_position_.empty();
     resident_tried_ = true;
     if (!device_resident_features_ || base_indices_.empty() || num_features_ == 0) return false;
@@ -807,7 +878,8 @@ bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::T
     }
     try {
         std::vector<float> values(rows * num_features_, 0.0f);
-        GatherFeatures(table, base_indices_.data(), rows, values.data());
+        GatherFeatures(table, base_indices_.data(), rows, values.data(), sample);
+        sample.prepared = true;
         if (token_lengths_.Active())
             resident_lengths_ = token_lengths_.Count(values.data(), rows, num_features_, base_indices_.data());
         NormalizeInPlace(values);

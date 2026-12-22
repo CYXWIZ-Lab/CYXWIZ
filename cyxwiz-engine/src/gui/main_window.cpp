@@ -1,4 +1,5 @@
 #include "../core/image_batchers.h"
+#include "../core/studio_recording.h"
 #include "../core/normalize_from_training.h"
 #include "../core/cloud_dataset_file_format.h"
 #include "../core/cloud_connection.h"
@@ -31,6 +32,7 @@
 #include "node_config_dialog.h"
 #include "../core/graph_topology_utils.h"
 #include "graph_training_launcher.h"
+#include "graph_training_inputs.h"
 #include "../core/training_input_preparation.h"
 #include "engine_graph_training_dispatch.h"
 #include "node_editor.h"
@@ -52,6 +54,7 @@
 #include "../core/compute_runtime_paths.h"
 #include "../core/user_folders.h"
 #include "../core/execution_device_preferences.h"
+#include <cyxwiz/device.h>
 #include <cyxwiz/gpu_execution_modes.h>
 #include "../core/keyboard_shortcuts.h"
 #include "../extension/python/python_node_factory.h"
@@ -77,6 +80,8 @@
 #include "panels/python_node_maker_panel.h"
 #include "panels/resume_run_dialog.h"
 #include "../core/graph_run_identity.h"
+#include "../core/studio_restart.h"
+#include "../core/graph_document.h"
 #include "patterns/pattern_library.h"
 #include "panels/theme_editor.h"
 #include "panels/monitor_panel.h"
@@ -151,6 +156,7 @@
 #include "../core/debug_memory_ownership_tracer.h"
 #include "../core/debug_node_inspector.h"
 #include "../core/training_trace_collector.h"
+#include "../core/training_activity.h"
 #include "../core/debug_run_store.h"
 #include "../core/layer_capture_settings.h"
 #include "../core/layer_capture_store.h"
@@ -172,6 +178,7 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#include "studio_geometry.h"
 #include <cyxwiz/cyxwiz.h>
 #include <cyxwiz/word_embeddings.h>
 #include <spdlog/spdlog.h>
@@ -414,6 +421,19 @@ cyxwiz::DebugArtifactObservation ObserveModelArtifact(
 }
 
 } // anonymous namespace
+
+uint64_t MainWindow::InspectorGraphHash() {
+    if (!node_editor_ || !studio_debugger_panel_ || !studio_debugger_panel_->HasSession()) return 0;
+    // Both views can be visible. Only sort and hash the graph again after a change.
+    const auto generation = node_editor_->GraphGeneration();
+    const auto revision = live_compile_ ? live_compile_->GraphRevision() : 0;
+    if (!live_compile_ || !inspector_hash_ || generation != inspector_generation_ || revision != inspector_revision_) {
+        inspector_hash_ = cyxwiz::ModelGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks());
+        inspector_generation_ = generation;
+        inspector_revision_ = revision;
+    }
+    return inspector_hash_;
+}
 
 MainWindow::MainWindow()
     : first_time_layout_(true) {
@@ -690,13 +710,50 @@ MainWindow::MainWindow()
     }
     // A node clicked on the canvas is kept in the Info panel too.
     if (node_editor_ && node_info_panel_) {
-        node_editor_->SetNodeSelectedCallback([this](const gui::MLNode* node) {
+        node_editor_->SetNodeSelectedCallback([this](const gui::MLNode* node, studio_cards::PanelAction action) {
             if (!node)
                 node_info_panel_->CanvasNodeRemoved();
             else if (node->type == gui::NodeType::PluginCustom && !node->extension_type_id.empty())
                 node_info_panel_->ShowCanvasExtension(node->extension_type_id);
             else
                 node_info_panel_->ShowCanvasNode(node->type, node->id);
+
+            if (!node) return;
+            using studio_cards::PanelAction;
+            if (!properties_ || action == PanelAction::None || action == PanelAction::Menu) return;
+            const auto page = action == PanelAction::Info ? StudioPage::Info :
+                              action == PanelAction::Debugger ? StudioPage::Debugger : StudioPage::Properties;
+            node_editor_->Navigation().FocusInspector(page);
+            *properties_->GetVisiblePtr() = true;
+            if (page == StudioPage::Info && WindowIsOutside(node_info_panel_->GetName())) {
+                node_info_panel_->Show();
+                ::gui::BringToFront(node_info_panel_->GetName());
+            } else if (page == StudioPage::Debugger && studio_debugger_panel_ &&
+                       WindowIsOutside("###StudioDebuggerPanel")) {
+                studio_debugger_panel_->InspectCanvasNode(
+                    node->id, node->name, InspectorGraphHash());
+                ::gui::BringToFront("###StudioDebuggerPanel");
+            } else {
+                ::gui::BringToFront("Properties");
+            }
+        });
+        node_editor_->Navigation().ConnectInspector([this](StudioPage page, const MLNode& node, bool standalone) {
+            if (page == StudioPage::Info) {
+                if (standalone) {
+                    node_info_panel_->Show();
+                    ::gui::BringToFront(node_info_panel_->GetName());
+                } else {
+                    node_info_panel_->RenderBody(&node);
+                }
+            } else if (page == StudioPage::Debugger && studio_debugger_panel_) {
+                const auto hash = InspectorGraphHash();
+                if (standalone) {
+                    studio_debugger_panel_->InspectCanvasNode(node.id, node.name, hash);
+                    ::gui::BringToFront("###StudioDebuggerPanel");
+                } else {
+                    studio_debugger_panel_->RenderCanvasFindings(node.id, hash);
+                }
+            }
         });
         // The Info panel reads the shown node's values each frame (TOFIX249).
         node_info_panel_->SetNodeLookup([this](int id) -> const gui::MLNode* {
@@ -804,6 +861,32 @@ MainWindow::MainWindow()
 
     // Connect Viewport to TrainingPlotPanel for real-time metrics display
     viewport_->SetTrainingPanel(training_plot_panel_.get());
+    viewport_->SetNodeEditor(node_editor_.get());
+    node_editor_->Navigation().Connect([this](StudioPage page) {
+        switch (page) {
+            case StudioPage::Model:
+            case StudioPage::System:
+                *viewport_->GetVisiblePtr() = true;
+                ::gui::BringToFront("Viewport");
+                break;
+            case StudioPage::Data:
+                *data_studio_panel_->GetVisiblePtr() = true;
+                ::gui::BringToFront("Data Studio");
+                break;
+            case StudioPage::Console:
+                *console_->GetVisiblePtr() = true;
+                ::gui::BringToFront("Console");
+                break;
+            case StudioPage::Training:
+                training_plot_panel_->SetVisible(true);
+                ::gui::BringToFront(training_plot_panel_->GetName());
+                break;
+            case StudioPage::Panels:
+                toolbar_->OpenCommandPalette();
+                break;
+            default: break;  // Node targets use the editor's selection callback.
+        }
+    });
 
     // Word-vector runs on the Training Dashboard (TOFIX152): a Word
     // Embeddings node's training from the pipeline (its dialog's Train), and
@@ -1042,6 +1125,9 @@ MainWindow::MainWindow()
                     links = std::move(links),
                     inputs = std::move(inputs)](
                        const cyxwiz::StudioDebuggerRunControl& control) mutable {
+                // ArrayFire selects a backend per thread. Use the same device as
+                // Train before preparing the sample or constructing any layers.
+                cyxwiz::Device::ActivateProcessDeviceOnThisThread();
                 cyxwiz::StudioDebuggerSnapshot session;
                 this->BuildStudioDebuggerSessionFromSnapshot(
                     session, mode, sample_index, std::move(nodes), std::move(links),
@@ -1086,6 +1172,10 @@ MainWindow::MainWindow()
                 const auto sample = cyxwiz::MakeDebugSample(reconciled, request);
                 if (!sample.ok()) {
                     items.why = sample.unavailable;
+                    return items;
+                }
+                if (sample.named_sample) {
+                    items.why = "This tool takes one input. Use Local Debug or a training snapshot for named inputs.";
                     return items;
                 }
                 // The debugger's layout, as a capture keeps it: images
@@ -1166,6 +1256,72 @@ MainWindow::MainWindow()
                 return {};
             }
         });
+        node_editor_->SetHoverEvidence([this](const MLNode& node, const NodePin* pin,
+                                               cyxwiz::studio_hover::Evidence& evidence) {
+            if (studio_debugger_panel_)
+                studio_debugger_panel_->ReadCanvasEvidence(node.id, pin ? pin->id : -1,
+                                                          pin && pin->is_input, evidence);
+        });
+        studio_debugger_panel_->current_graph = [this]() {
+            if (!node_editor_) return cyxwiz::StudioRecording{};
+            const auto& nodes = node_editor_->GetNodes();
+            const auto& links = node_editor_->GetLinks();
+            auto graph = cyxwiz::RecordStudioGraph(cyxwiz::ProjectManager::Instance().GetProjectRoot(),
+                                                  cyxwiz::ModelGraphHash(nodes, links), nodes, links);
+            const auto& positions = node_editor_->GetCachedNodePositions();
+            for (auto& node : graph.nodes) {
+                if (auto it = positions.find(node.id); it != positions.end()) {
+                    node.x = it->second.x;
+                    node.y = it->second.y;
+                }
+            }
+            return graph;
+        };
+        studio_debugger_panel_->load_replay_data = [this]() -> std::string {
+            if (!node_editor_) return {};
+            const auto loading = StartDataInputLoads(node_editor_->GetNodes(), node_editor_->GetLinks());
+            if (!loading.empty()) data_items_after_loads_ = true;
+            return loading;
+        };
+        studio_debugger_panel_->restart_recipe = [this](const std::string& saved, bool rebuild) {
+            auto input = std::make_shared<cyxwiz::StudioRestart>();
+            try {
+                auto& project = cyxwiz::ProjectManager::Instance();
+                if (!node_editor_ || !project.HasActiveProject()) {
+                    input->error = "Open the matching project and graph.";
+                    return input;
+                }
+                const auto& nodes = node_editor_->GetNodes();
+                const auto& links = node_editor_->GetLinks();
+                input->identity = cyxwiz::GraphRunIdentity(saved, nodes, links, project.GetProjectRoot());
+                cyxwiz::GraphDocument document;
+                if (rebuild) {
+                    // Loading a document regenerates pin IDs and restores data boundary
+                    // defaults. Compare like documents, in addition to the live run identity.
+                    cyxwiz::GraphDocument current;
+                    if (!cyxwiz::ParseGraphDocument(saved, document, input->error) ||
+                        !cyxwiz::ParseGraphDocument(node_editor_->GetGraphJson(), current, input->error))
+                        return input;
+                    if (document.links.size() != links.size() || current.links.size() != links.size() ||
+                        cyxwiz::TrainingGraphFingerprint(document.nodes, document.links) !=
+                            cyxwiz::TrainingGraphFingerprint(current.nodes, current.links)) {
+                        input->error = "The saved graph does not match the open graph.";
+                        return input;
+                    }
+                }
+                cyxwiz::GraphCompiler compiler;
+                auto& config = input->config;
+                config = rebuild ? compiler.Compile(document.nodes,document.links) : compiler.Compile(nodes,links);
+                if (!config.is_valid) {
+                    input->error = "Cannot compile the saved graph. " + config.error_message;
+                    return input;
+                }
+                cyxwiz::ResolveProjectRelativePaths(config,project.GetProjectRoot());
+                input->recipe = GraphTrainingRecipe(cyxwiz::DataRegistry::Instance(),config);
+                if (!input->recipe) input->error = input->recipe.error;
+            } catch (const std::exception& e) { input->error = e.what(); }
+            return input;
+        };
         studio_debugger_panel_->SetFocusNodeCallback([this](int node_id) {
             if (node_editor_) {
                 node_editor_->Show();
@@ -1211,8 +1367,21 @@ MainWindow::MainWindow()
     });
 
     // Set up callbacks in the toolbar
-    toolbar_->SetResetLayoutCallback([this]() {
-        this->ResetDockLayout();
+    toolbar_->SetStudioLayoutCallback([this](cyxwiz::menu::StudioLayout layout) {
+        requested_layout_ = layout;
+        // Only an explicit reset clears the user's panel visibility choices.
+        if (layout == cyxwiz::menu::StudioLayout::Automatic) {
+            for (const auto& panel : GetDockStyle().GetPanels()) {
+                const auto it = default_panel_visibility_.find(panel.name);
+                if (panel.visible_ptr && it != default_panel_visibility_.end()) *panel.visible_ptr = it->second;
+            }
+            SetDefaultPanelVisibility(true);
+            ForgetRememberedPanels();
+        } else {
+            if (node_editor_) *node_editor_->GetVisiblePtr() = true;
+            if (data_studio_panel_) *data_studio_panel_->GetVisiblePtr() = true;
+        }
+        ::gui::MoveAllWindowsBack();
     });
 
     toolbar_->SetSaveLayoutCallback([this]() {
@@ -2601,10 +2770,9 @@ bool MainWindow::OpenGraphInNodeEditor(const std::string& path) {
         return false;
     }
 
-    if (!node_editor_->LoadGraph(path)) {
-        spdlog::error("Failed to open graph file: {}", path);
-        return false;
-    }
+    // LoadGraph reports the reason itself. A busy editor can decline the
+    // switch before opening the file, which is not a file error.
+    if (!node_editor_->LoadGraph(path)) return false;
 
     node_editor_->Show();
     // The graph just opened is what the user looks at next, even when another
@@ -2831,21 +2999,6 @@ void MainWindow::PrepareForShutdown() {
     spdlog::info("MainWindow: Shutdown preparation complete");
 }
 
-void MainWindow::ResetDockLayout() {
-    // Rebuild the default docking layout on the next frame, even when a
-    // layout already exists (first_time_layout_ alone keeps a split layout).
-    reset_layout_requested_ = true;
-    // The default panels open again, and only those.
-    for (const auto& panel : GetDockStyle().GetPanels()) {
-        const auto it = default_panel_visibility_.find(panel.name);
-        if (panel.visible_ptr && it != default_panel_visibility_.end()) *panel.visible_ptr = it->second;
-    }
-    SetDefaultPanelVisibility(true);
-    ForgetRememberedPanels();
-    ::gui::MoveAllWindowsBack();
-    spdlog::info("Dock layout reset requested");
-}
-
 void MainWindow::Render() {
     FrameMetrics::Instance().BeginFrame();
     TrackPanelChanges();
@@ -2952,6 +3105,12 @@ void MainWindow::Render() {
     TimedRender("export dialog", export_dialog_);
     TimedRender("import dialog", import_dialog_);
     TimedRender("deployment dialog", deployment_dialog_);
+    if (studio_debugger_panel_ && studio_debugger_panel_->FollowingCanvas() && node_editor_) {
+        const auto* selected = node_editor_->GetNodeForConfiguration(node_editor_->GetSelectedNodeId());
+        const auto hash = selected ? InspectorGraphHash() : 0;
+        studio_debugger_panel_->FollowCanvasNode(selected ? selected->id : -1,
+                                                selected ? selected->name : std::string(), hash);
+    }
     TimedRender("studio debugger", studio_debugger_panel_);
 
     // Render Model Analysis panels (Phase 2)
@@ -3021,6 +3180,88 @@ void MainWindow::Render() {
     // Any panel's tab menu (Move to its own window / Dock back) while
     // Preferences let every window leave (TOFIX129 A8b).
     ::gui::WindowMenus();
+}
+
+// ImGui keeps the non-central siblings at their saved pixel sizes. On a
+// smaller display the central Studio can lose nearly its entire width.
+// Only adjust the stock split arrangement, never re-dock tabs or windows.
+static void FitRestoredStudio(ImGuiDockNode* root, ImVec2 available) {
+    const auto split = [](ImGuiDockNode* node, ImGuiAxis axis) {
+        return node && node->SplitAxis == axis && node->ChildNodes[0] && node->ChildNodes[1];
+    };
+    if (!split(root, ImGuiAxis_X)) return;
+    auto* body = root->ChildNodes[1];
+    if (!split(body, ImGuiAxis_X)) return;
+    auto* middle = body->ChildNodes[0];
+    if (!split(middle, ImGuiAxis_Y)) return;
+    auto* studios = middle->ChildNodes[0];
+
+    const auto dock = [](const char* name) -> ImGuiID {
+        if (const auto* window = ImGui::FindWindowByName(name)) return window->DockId;
+        const auto* saved = ImGui::FindWindowSettingsByID(ImHashStr(name));
+        return saved ? saved->DockId : 0;
+    };
+    if (split(studios, ImGuiAxis_X)) {
+        if (dock(NodeEditor::kWindowId) != studios->ChildNodes[0]->ID ||
+            dock("Data Studio") != studios->ChildNodes[1]->ID) return;
+        studio::FitSplit(available.x, available.y, root->ChildNodes[0]->SizeRef.x,
+                         body->ChildNodes[1]->SizeRef.x, studios->ChildNodes[1]->SizeRef.x,
+                         middle->ChildNodes[1]->SizeRef.y);
+    } else if (!studios->IsLeafNode() || dock(NodeEditor::kWindowId) != studios->ID ||
+               dock("Data Studio") != studios->ID) {
+        return;
+    }
+
+    // Both the split and tabbed Studio arrangements share this lower row.
+    // The lower panes use a ratio. Let the dashboard keep a readable column
+    // when the window shrinks, without taking more than half from Console.
+    auto* bottom = middle->ChildNodes[1];
+    if (split(bottom, ImGuiAxis_X) && dock("Training Dashboard") == bottom->ChildNodes[1]->ID) {
+        float& console = bottom->ChildNodes[0]->SizeRef.x;
+        float& dashboard = bottom->ChildNodes[1]->SizeRef.x;
+        const float span = available.x - root->ChildNodes[0]->SizeRef.x - body->ChildNodes[1]->SizeRef.x;
+        const float total = console + dashboard;
+        if (span > 0 && total > 0 && dashboard < total * 0.5f) {
+            dashboard = std::max(dashboard, total * std::min(0.5f, 280.0f / span));
+            console = total - dashboard;
+        }
+    }
+}
+
+// Size the stock browser from the native tab metrics. Leave manual splitter
+// drags alone until the viewport or the space needed by its labels changes.
+static void FitBrowserTabs(ImGuiDockNode* root, float width) {
+    if (!root || root->SplitAxis != ImGuiAxis_X || !root->ChildNodes[0]) return;
+    auto* left = root->ChildNodes[0];
+    if (!left->IsLeafNode() || left->Windows.Size < 2 || left->IsHiddenTabBar()) return;
+    const auto& style = ImGui::GetStyle();
+    float needed = 2.0f * (style.FramePadding.x + style.WindowBorderSize) +
+                   (left->Windows.Size - 1) * style.ItemInnerSpacing.x;
+    if (left->HasCloseButton) needed += ImGui::GetFontSize() + style.ItemInnerSpacing.x;
+    if (left->HasWindowMenuButton && style.WindowMenuButtonPosition != ImGuiDir_None)
+        needed += ImGui::GetFontSize() + style.ItemInnerSpacing.x;
+    bool nodes = false, assets = false;
+    for (auto* window : left->Windows) {
+        if (window->ID == ImHashStr("Nodes")) nodes = true;
+        if (window->ID == ImHashStr("Asset Browser")) assets = true;
+        needed += ImGui::TabItemCalcSize(window).x;
+    }
+    if (!nodes || !assets) return;
+    auto* state = ImGui::GetStateStorage();
+    const ImGuiID viewport_key = ImGui::GetID("##browser_viewport_width");
+    const ImGuiID tabs_key = ImGui::GetID("##browser_tabs_width");
+    if (state->GetFloat(viewport_key) == width && state->GetFloat(tabs_key) == needed) return;
+    state->SetFloat(viewport_key, width);
+    state->SetFloat(tabs_key, needed);
+
+    float occupied = style.DockingSeparatorSize;
+    for (auto* pane = root->CentralNode; pane && pane->ParentNode && pane->ParentNode != root; pane = pane->ParentNode) {
+        auto* parent = pane->ParentNode;
+        if (parent->SplitAxis != ImGuiAxis_X) continue;
+        auto* sibling = parent->ChildNodes[parent->ChildNodes[0] == pane ? 1 : 0];
+        if (sibling && sibling->IsVisible) occupied += sibling->SizeRef.x + style.DockingSeparatorSize;
+    }
+    left->SizeRef.x = studio::BrowserWidth(left->SizeRef.x, needed + 2.0f, width, occupied);
 }
 
 // Helper function to draw active tab indicator on a dock node
@@ -3139,10 +3380,10 @@ void MainWindow::UpdateLiveCompile() {
     // A new compile colours the pins; so does the last one when the canvas
     // cleared its colours (an undo that only moved nodes) and that compile is
     // of the graph as it is now.
+    if (!live_compile_->UpToDate()) return;
     const bool new_result = live_compile_->ResultSerial() != live_compile_serial_seen_;
-    const bool colours_cleared =
-        node_editor_->ValidationClears() != live_compile_clears_seen_ && live_compile_->UpToDate();
-    if ((!new_result && !colours_cleared) || !live_compile_->Config()) return;
+    const bool colours_cleared = node_editor_->ValidationClears() != live_compile_clears_seen_;
+    if (!new_result && !colours_cleared) return;
     live_compile_serial_seen_ = live_compile_->ResultSerial();
     live_compile_clears_seen_ = node_editor_->ValidationClears();
     // Pins and links show this compile, as the Compile button does.
@@ -3203,7 +3444,7 @@ void MainWindow::RenderDockSpace() {
         // only the tab focused while it updates, so this starts after a few
         // frames and focuses one window per frame, CyxWiz Studio last.
         if (front_tabs_countdown_ > 0) {
-            static constexpr const char* kFrontTabs[] = {"Asset Browser", "Console", "Data Studio", gui::NodeEditor::kWindowId};
+            static constexpr const char* kFrontTabs[] = {"Asset Browser", "Nodes", "Console", "Data Studio", gui::NodeEditor::kWindowId};
             constexpr int kCount = static_cast<int>(sizeof(kFrontTabs) / sizeof(kFrontTabs[0]));
             --front_tabs_countdown_;
             if (front_tabs_countdown_ < kCount) {
@@ -3216,10 +3457,17 @@ void MainWindow::RenderDockSpace() {
             }
         }
 
-        // View > Layout > Reset to Default: rebuild over the current layout
-        if (reset_layout_requested_) {
+        auto* saved = ImGui::DockBuilderGetNode(dockspace_id);
+        const ImVec2 available = ImGui::GetContentRegionAvail();
+        if (!requested_layout_ && saved &&
+            (available.x < saved->Size.x || available.y < saved->Size.y ||
+             (first_time_layout_ && saved->Size.x <= 0.0f)))
+            FitRestoredStudio(saved, available);
+
+        // Only explicit layout commands rebuild an existing arrangement.
+        if (requested_layout_) {
             BuildInitialDockLayout();
-            reset_layout_requested_ = false;
+            requested_layout_.reset();
             first_time_layout_ = false;
         }
 
@@ -3234,6 +3482,7 @@ void MainWindow::RenderDockSpace() {
             first_time_layout_ = false;
         }
 
+        FitBrowserTabs(ImGui::DockBuilderGetNode(dockspace_id), available.x);
         ::gui::SetMainDockSpace(dockspace_id);
         ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), dockspace_flags);
 
@@ -3253,18 +3502,10 @@ void MainWindow::BuildInitialDockLayout() {
     // Clear any existing layout
     ImGui::DockBuilderRemoveNode(dockspace_id);
     ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
-    ImGui::DockBuilderSetNodeSize(dockspace_id, ImGui::GetMainViewport()->Size);
-
-    // Create the docking layout structure
-    // We'll build this structure:
-    // - Left column (Asset Browser) ~15%
-    // - Center-Left (CyxWiz Studio) ~50% of center
-    // - Center-Right (Data Studio) ~50% of center - side by side
-    // - Right column (Properties) ~20%
-    // - Bottom section split into:
-    //   - Bottom-left (Console) ~70% of bottom
-    //   - Bottom-right (Training Dashboard) ~30% of bottom
-    //   - Bottom-bottom (Viewport)
+    const ImVec2 dock_size = ImGui::GetContentRegionAvail();
+    ImGui::DockBuilderSetNodeSize(dockspace_id, dock_size);
+    const bool split = cyxwiz::menu::SplitStudio(
+        requested_layout_.value_or(cyxwiz::menu::StudioLayout::Automatic), dock_size.x);
 
     ImGuiID dock_id_left = 0;
     ImGuiID dock_id_right = 0;
@@ -3275,23 +3516,23 @@ void MainWindow::BuildInitialDockLayout() {
     ImGuiID dock_id_bottom_left = 0;
     ImGuiID dock_id_bottom_right = 0;
 
-    // Split left side for Asset Browser (15% width)
-    dock_id_left = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Left, 0.15f, nullptr, &dock_id_center);
+    // Leave enough width for node names and properties without crowding the canvas.
+    dock_id_left = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Left, 0.18f, nullptr, &dock_id_center);
 
     // Split right side for Properties (20% width)
     dock_id_right = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Right, 0.25f, nullptr, &dock_id_center);
 
-    // Split bottom for the Console area: 42 % of the height and at least
-    // 390 px, so a terminal shows some eight lines of output above its input
-    // box. The pixels matter: the layout is built at the window's first size
-    // (720 px tall before a maximize) and a later maximize goes to the
-    // central node only. The menu, toolbar and status bars take some 40 px.
-    const float layout_height = std::max(1.0f, ImGui::GetMainViewport()->Size.y - 40.0f);
+    // Preserve terminal height using the actual dock area below navigation.
+    const float layout_height = std::max(1.0f, dock_size.y);
     const float bottom_ratio = std::clamp(390.0f / layout_height, 0.42f, 0.6f);
     dock_id_bottom = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Down, bottom_ratio, nullptr, &dock_id_center);
 
-    // Split center horizontally: CyxWiz Studio (left) and Data Studio (right) side by side
-    dock_id_center_right = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Right, 0.5f, nullptr, &dock_id_center_left);
+    if (split) {
+        dock_id_center_right = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Right, 0.32f, nullptr,
+                                                            &dock_id_center_left);
+    } else {
+        dock_id_center_left = dock_id_center_right = dock_id_center;
+    }
 
     // Split bottom section horizontally: left (Console) and right (Inspector)
     dock_id_bottom_right = ImGui::DockBuilderSplitNode(dock_id_bottom, ImGuiDir_Right, 0.25f, nullptr, &dock_id_bottom_left);
@@ -3299,10 +3540,11 @@ void MainWindow::BuildInitialDockLayout() {
 
     // Dock windows to their designated areas
     // Window names must EXACTLY match the names in ImGui::Begin() calls in each panel
+    ImGui::DockBuilderDockWindow("Graph outline", dock_id_left);
     ImGui::DockBuilderDockWindow("Asset Browser", dock_id_left);
     ImGui::DockBuilderDockWindow(gui::NodeEditor::kWindowId, dock_id_center_left);
     ImGui::DockBuilderDockWindow("Script Editor", dock_id_center_left); // Tabbed with CyxWiz Studio
-    ImGui::DockBuilderDockWindow("Data Studio", dock_id_center_right); // Beside CyxWiz Studio
+    ImGui::DockBuilderDockWindow("Data Studio", dock_id_center_right);
     ImGui::DockBuilderDockWindow("Properties", dock_id_right);
     ImGui::DockBuilderDockWindow("Console", dock_id_bottom_left);
     ImGui::DockBuilderDockWindow("Training Dashboard", dock_id_bottom_right);
@@ -3330,14 +3572,7 @@ void MainWindow::BuildInitialDockLayout() {
     ImGui::DockBuilderFinish(dockspace_id);
     front_tabs_countdown_ = 8;
 
-    spdlog::info("Initial dock layout built successfully");
-    spdlog::info("  - Left: Asset Browser (15%)");
-    spdlog::info("  - Center-Left: CyxWiz Studio (50%)");
-    spdlog::info("  - Center-Right: Data Studio (50%)");
-    spdlog::info("  - Right: Properties (20%)");
-    spdlog::info("  - Bottom-Left: Console");
-    spdlog::info("  - Bottom-Right: Training Dashboard");
-    spdlog::info("  - Bottom-Bottom: Viewport");
+    spdlog::info("Built Studio layout with Data Studio {}", split ? "alongside" : "tabbed");
 }
 
 void MainWindow::RegisterPanelsWithSidebar() {
@@ -3479,9 +3714,11 @@ std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, co
     for (const int id : ids) {
         MLNode* node = node_editor_->GetNodeForConfiguration(id);
         if (!node) continue;
+        const bool armed = studio_debugger_panel_ && studio_debugger_panel_->MarkerMatchesCanvas();
         auto dialog = std::make_unique<DataInputDialog>(node);
         dialog->SetNodeEditor(node_editor_.get());
         dialog->Apply();
+        if (armed) studio_debugger_panel_->RefreshMarkerAfterInputLoad();
         spdlog::info("Loading '{}' first (its data is not loaded in this session)", node->name);
         names += (names.empty() ? "" : ", ") + node->name;
         data_input_loads_.push_back({id, node->name, std::move(dialog)});
@@ -3503,7 +3740,7 @@ bool MainWindow::StartTrainingPipelineRun(const std::vector<MLNode>& nodes, cons
     }
     const int feeder = cyxwiz::TrainingInputFeeder(nodes, links);
     if (feeder < 0 || !node_editor_->ExecuteDataPipelineThrough(feeder, /*with_checks=*/false)) return false;
-    training_pipeline_run_ = TrainingPipelineRun{node_editor_->GetDataPipelineTaskId(), feeder,
+    training_pipeline_run_ = TrainingPipelineRun{node_editor_->GetDataPipelineTask(), feeder,
                                                  cyxwiz::ProjectManager::Instance().GetProjectRoot()};
     spdlog::info("Train: running the data steps before the Data Split first; training starts when they end");
     if (training_plot_panel_) {
@@ -3516,27 +3753,44 @@ bool MainWindow::StartTrainingPipelineRun(const std::vector<MLNode>& nodes, cons
 // The run Train started: when it ends, train on its result, or say why not.
 void MainWindow::PollTrainingPipelineRun() {
     if (!training_pipeline_run_) return;
-    if (!node_editor_) {
+    const auto abandon = [this](const std::string& reason) {
         training_pipeline_run_.reset();
+        if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+            training_plot_panel_->SetPreparationFailed(reason);
+        EndTrainLaunch(reason);
+    };
+    if (!node_editor_) {
+        abandon("Not started: the canvas closed while the data steps ran.");
         return;
     }
-    const auto task = cyxwiz::AsyncTaskManager::Instance().GetTask(training_pipeline_run_->task_id);
-    std::optional<cyxwiz::TaskInfo> info;
-    if (task) info = task->GetInfo();
-    if (info && (info->state == cyxwiz::TaskState::Pending || info->state == cyxwiz::TaskState::Running)) return;
-    const TrainingPipelineRun run = *training_pipeline_run_;
+    const auto& task = training_pipeline_run_->task;
+    const auto state = task ? task->GetState() : cyxwiz::TaskState::Failed;
+    if (state == cyxwiz::TaskState::Pending || state == cyxwiz::TaskState::Running) return;
+    const auto run = std::move(*training_pipeline_run_);
     training_pipeline_run_.reset();
     if (cyxwiz::ProjectManager::Instance().GetProjectRoot() != run.project) {
         spdlog::info("Train: the project changed while the data steps ran; not training");
-        EndTrainLaunch("Not started: the project changed while the data steps ran.");
+        abandon("Not started: the project changed while the data steps ran.");
+        return;
+    }
+    // LastRunResult belongs to the current canvas run. A replacement may
+    // reuse the same feeder ID, even in the same project.
+    if (!run.task || run.task != node_editor_->GetDataPipelineTask()) {
+        abandon("Not started: the data pipeline changed while the data steps ran.");
         return;
     }
     std::optional<std::string> result;
-    if (info && info->state == cyxwiz::TaskState::Completed) result = node_editor_->LastRunResult(run.feeder);
+    if (state == cyxwiz::TaskState::Completed) {
+        if (cyxwiz::TrainingInputFeeder(node_editor_->GetNodes(), node_editor_->GetLinks()) != run.feeder ||
+            node_editor_->NodeRunOutOfDate(run.feeder)) {
+            abandon("Not started: the training input changed while the data steps ran. Run Train again.");
+            return;
+        }
+        result = node_editor_->LastRunResult(run.feeder);
+    }
     if (!result) {
-        std::string why = "the run left no table";
-        if (info && !info->error_message.empty()) why = info->error_message;
-        else if (info && info->state == cyxwiz::TaskState::Cancelled) why = "the run was cancelled";
+        std::string why = run.task->GetErrorMessage();
+        if (why.empty()) why = state == cyxwiz::TaskState::Cancelled ? "the run was cancelled" : "the run left no table";
         spdlog::error("Train: the data steps before the Data Split failed: {}", why);
         compile_result_success_ = false;
         compile_result_issues_.clear();
@@ -3549,8 +3803,8 @@ void MainWindow::PollTrainingPipelineRun() {
         return;
     }
     spdlog::info("Train: the data steps ended; training reads '{}'", *result);
-    training_pipeline_result_ = *result;
-    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+    // A refusal before compilation finishes must not leave this table for a later Train.
+    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks(), std::move(*result));
 }
 
 // The loads Train or a Studio Debugger run started: when all have ended,
@@ -3560,7 +3814,9 @@ void MainWindow::PollDataInputLoads() {
     bool busy = false;
     for (auto& load : data_input_loads_) {
         load.dialog->RebindNode(node_editor_ ? node_editor_->GetNodeForConfiguration(load.node_id) : nullptr);
+        const bool armed = studio_debugger_panel_ && studio_debugger_panel_->MarkerMatchesCanvas();
         load.dialog->PollLoad();
+        if (armed) studio_debugger_panel_->RefreshMarkerAfterInputLoad();
         busy = busy || load.dialog->IsBusy();
     }
     if (busy) return;
@@ -3577,8 +3833,12 @@ void MainWindow::PollDataInputLoads() {
     }
     data_input_loads_.clear();
     data_input_loads_names_.clear();
-    if (std::exchange(data_items_after_loads_, false) && studio_debugger_panel_)
+    if (std::exchange(data_items_after_loads_, false) && studio_debugger_panel_) {
+        // The catalog pumps changes on a timer. Invalidate before this frame's
+        // UpdateLiveCompile so waiting views cannot take the pre-load schema.
+        if (failures.empty() && live_compile_) live_compile_->Invalidate();
         studio_debugger_panel_->DataLoadsEnded(failed_names);
+    }
     const bool train = std::exchange(train_after_loads_, false);
     const auto debug_run = std::exchange(debug_run_after_loads_, std::nullopt);
     const auto debugger_not_started = [&](const std::string& why) {
@@ -3586,7 +3846,12 @@ void MainWindow::PollDataInputLoads() {
     };
     if (!node_editor_ || cyxwiz::ProjectManager::Instance().GetProjectRoot() != data_input_loads_project_) {
         spdlog::info("The project changed while its data loaded; not starting");
-        if (train) EndTrainLaunch("Not started: the project changed while its data loaded.");
+        if (train) {
+            const std::string reason = "Not started: the project changed while its data loaded.";
+            if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+                training_plot_panel_->SetPreparationFailed(reason);
+            EndTrainLaunch(reason);
+        }
         debugger_not_started("the project changed while its data loaded.");
         return;
     }
@@ -3891,7 +4156,8 @@ void MainWindow::TrainCanvasGraph() {
     }
 }
 
-void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                        std::string canvas_dataset) {
     // A launch Results > Cross-validation / Learning curve marked: Train's own
     // checks and preparation, then its own dispatch. A stop on the way ends it
     // with a word in the view, except while the data loads, the data steps run
@@ -3951,6 +4217,19 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         missing_values_.clear();  // a new attempt: its own check
         dashboard_missing_ = MissingValuesEntry{};  // and a refused run gets a fresh card
 
+        // Loading a Data Input or running its pipeline can put the dashboard
+        // into Preparing before these checks. A refusal has no worker to end it.
+        const auto blocked = [this](std::string reason = {}) {
+            if (training_plot_panel_ && training_plot_panel_->IsPreparing() &&
+                !cyxwiz::TrainingManager::Instance().IsTrainingActive()) {
+                const auto error = std::find_if(compile_result_issues_.begin(), compile_result_issues_.end(),
+                    [](const auto& issue) { return issue.level == cyxwiz::IssueLevel::Error && !issue.message.empty(); });
+                training_plot_panel_->SetPreparationFailed(error != compile_result_issues_.end() ? error->message :
+                    reason.empty() ? "Training blocked. See the compile report." : reason);
+            }
+            ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, std::move(reason));
+        };
+
         // === Pre-flight compile gate ===
         // Run the same Compile pass the explicit Compile button uses, and
         // populate compile_result_* so the popup can render structured
@@ -3960,7 +4239,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         cyxwiz::TrainingConfiguration config;
         BuildCompileResult(nodes, links, &config);
         if (!compile_result_success_) {
-            ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked);
+            blocked();
             spdlog::error("StartTrainingFromGraph: blocked - graph has errors");
             return;
         }
@@ -3976,7 +4255,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             if (!node_editor_ || !node_editor_->StartRLTraining(compile_result_rl_, error)) {
                 if (error.empty()) error = "the node editor is not available";
                 spdlog::error("Train: {}", error);
-                ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, error);
+                blocked(error);
             }
             return;
         }
@@ -4010,8 +4289,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 {lvl, -1, "", msg, cyxwiz::errors::Ui::InvalidWorkflowState});
             if (strict) {
                 compile_result_success_ = false;
-                ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked,
-                                  "this project requires a Local Debug (F6) run first");
+                blocked("this project requires a Local Debug (F6) run first");
                 spdlog::error("StartTrainingFromGraph: blocked by "
                               "require_debug_before_train (hash mismatch)");
                 return;
@@ -4085,6 +4363,13 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 cyxwiz::TrainingManager::RunCheckpointPlan plan;
                 plan.identity = cyxwiz::GraphRunIdentity(node_editor_ ? node_editor_->GetGraphJson() : std::string(),
                                                          nodes, links, project.GetProjectRoot());
+                if (studio_debugger_panel_ && studio_debugger_panel_->current_graph) {
+                    auto frozen = studio_debugger_panel_->current_graph();
+                    if (frozen.revision == current_graph_hash) {
+                        plan.studio_graph = frozen.Encode();
+                        plan.live = studio_debugger_panel_->PrepareLiveDebug(frozen);
+                    }
+                }
                 plan.keep = config.keep_resume_checkpoints;
                 plan.resume_from = resume_from;
                 if (!resume_from.empty() &&
@@ -4105,7 +4390,6 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // The canvas already prepared this data: training reads that table and
         // prepares nothing, so it needs no memory plan for a preparation either.
         // A Train that just ran the steps itself reads that run's result.
-        std::string canvas_dataset = std::exchange(training_pipeline_result_, std::string());
         if (canvas_dataset.empty()) canvas_dataset = CanvasPreparedTrainingInput(node_editor_.get(), nodes, links);
         // The same table kept on disk by an earlier session (TOFIX178 S0-e2):
         // training loads it and nothing runs.
@@ -4141,7 +4425,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 memory_preflight.evidence.node_name,
                 memory_preflight.status_detail,
                 cyxwiz::errors::Training::InvalidTrainingSetup});
-            ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, "the prepared data would not fit in memory");
+            blocked("the prepared data would not fit in memory");
             spdlog::error(
                 "StartTrainingFromGraph: pre-start materialization memory "
                 "check blocked training: {}",
@@ -4212,7 +4496,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                                               "The data steps before the Data Split could not be started "
                                               "(a data pipeline run is in progress, or nothing feeds the Split).",
                                               cyxwiz::errors::Training::InvalidTrainingSetup});
-            ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, "the data steps could not run");
+            blocked("the data steps could not run");
             return;
         }
 
@@ -4243,7 +4527,8 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // The report is for this graph only: one opened or cleared during
         // the check gets no card for these columns and node ids.
         const uint64_t launch_graph = node_editor_ ? node_editor_->GraphGeneration() : 0;
-        auto on_missing_values = [this, nodes, source_dataset, launch_graph, held = static_cast<bool>(node_editor_callback),
+        auto on_missing_values = [this, sources = detail::MissingValueSources(nodes, config), source_dataset,
+                                  launch_graph, held = static_cast<bool>(node_editor_callback),
                                   not_started = marked ? marked->not_started : nullptr](
                                      std::vector<MissingValuesBlock> blocks) {
             const std::string why = "Not started: the data has missing values (the report says where).";
@@ -4257,12 +4542,12 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 spdlog::info("Missing values: the graph changed during the check; no report");
                 return;
             }
-            ShowMissingValuesReport(blocks, nodes, source_dataset);
+            ShowMissingValuesReport(std::move(blocks), sources, source_dataset);
         };
 
         auto launch_result = StartGraphTrainingFromCompiledConfig(
             nodes, links, std::move(config), registry, plot_panel,
-            node_editor_callback, dispatch_training,
+            std::move(node_editor_callback), std::move(dispatch_training),
             memory_preflight.estimate_available
                 ? std::make_optional(memory_preflight.evidence)
                 : std::nullopt,
@@ -4291,7 +4576,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                                                                : launch_result.status_title + ": " + detail;
             issue.error_code = cyxwiz::errors::Training::InvalidTrainingSetup;
             compile_result_issues_.push_back(std::move(issue));
-            ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, "the training launch was refused");
+            blocked("the training launch was refused");
         }
 
     } catch (const std::exception& e) {
@@ -4417,7 +4702,7 @@ void MainWindow::RecordArtifactConsistencyTrace(
         spdlog::warn(
             "Failed to persist artifact consistency run {}", run_id);
     }
-    session.run_history = cyxwiz::DebugRunStore::ListRecent(8);
+    // History is scoped by the panel when the run is published.
     studio_debugger_panel_->SetSession(std::move(session));
     studio_debugger_panel_->Show();
 }
@@ -4542,6 +4827,16 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     session.link_count = links.size();
     if (inputs) session.node_groups = inputs->node_groups;
     session.graph_hash = cyxwiz::ModelGraphHash(nodes, links);
+    if (inputs) {
+        auto graph = cyxwiz::RecordStudioGraph(inputs->project_root, session.graph_hash, nodes, links);
+        for (auto& node : graph.nodes) {
+            if (auto it = inputs->node_positions.find(node.id); it != inputs->node_positions.end()) {
+                node.x = it->second.first;
+                node.y = it->second.second;
+            }
+        }
+        session.studio_graph = graph.Encode();
+    }
     session.run_id = MakeDebuggerRunId(session.graph_hash);
     const bool run_full = mode == cyxwiz::StudioDebuggerRunMode::FullWorkflow;
     const bool run_local_debug = run_full || mode == cyxwiz::StudioDebuggerRunMode::LocalDebug;
@@ -4583,13 +4878,12 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     // that training is live. A finished run is shown as historical and does
     // not feed this run's execution summary, analyzers or recommendations
     // (Runtime Trace inspects it on purpose, so it may analyze it).
-    const auto training_trace =
-        cyxwiz::TrainingTraceCollector::LatestTrace();
+    auto training_trace = cyxwiz::TrainingTraceCollector::LatestTrace();
     if (training_trace.available) {
-        session.training_trace = training_trace;
+        session.training_trace = std::move(training_trace);
         const bool live = cyxwiz::IsTrainingTraceLive(
-            training_trace,
-            cyxwiz::TrainingManager::Instance().IsTrainingActive());
+            session.training_trace,
+            cyxwiz::TrainingManager::Instance().IsTrainingActive() || cyxwiz::TrainingActivity::RLActive());
         session.training_trace_historical = !live;
         if (live) {
             session.execution =
@@ -4732,6 +5026,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         record.summary.run_id = session.run_id;
         record.summary.timestamp = NowLocalTimestampForDebugStore();
         record.summary.graph_hash = session.graph_hash;
+        record.summary.studio_graph = session.studio_graph;
         record.summary.success = session.success;
         record.summary.summary = session.failure_summary.empty()
             ? std::string(cyxwiz::StudioDebuggerRunModeLabel(session.mode)) + ": " +
@@ -4744,7 +5039,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         record.studio_events = session.studio_events;
         record.recommendations = session.recommendations;
         cyxwiz::DebugRunStore::Save(record);
-        session.run_history = cyxwiz::DebugRunStore::ListRecent(8);
+        // The panel refreshes history using the active project on completion.
     };
 
     session.studio_events.push_back({
@@ -5021,7 +5316,8 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     if (stop_requested()) {
         return finish_stopped();
     }
-    if ((run_smoke || run_local_debug) && !config.dataset_name.empty()) {
+    const auto trace_preprocessing = [&](const cyxwiz::DebugTableSplit* split) {
+        if (config.dataset_name.empty()) return;
         auto arrow_dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(
             config.dataset_name);
         if (arrow_dataset) {
@@ -5032,7 +5328,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                 links,
                 arrow_dataset->GetArrowTable(),
                 config.dataset_name,
-                selected_sample_index);
+                selected_sample_index, 32, split);
             const bool has_operator_traces = !operator_traces.empty();
             session.traces.insert(
                 session.traces.end(),
@@ -5042,11 +5338,13 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                 session.studio_events.push_back({
                     run_id, NowLocalTimestampForDebugStore(), session.graph_hash, -1,
                     "OperatorPreprocessingTrace", "captured",
-                    "Captured operator-backed Arrow preprocessing trace."
+                    "Captured Arrow preprocessing trace."
                 });
             }
         }
-    }
+    };
+    // Local Debug observes the split when it prepares the selected sample.
+    if (run_smoke && !run_local_debug) trace_preprocessing(nullptr);
     // The prepared-data cache and project folders Train uses: Smoke Run and
     // Local Debug's picked sample run the data steps with them.
     auto step_cache_config = GraphMaterializationCacheConfig(inputs ? inputs->project_root : std::filesystem::path{});
@@ -5146,8 +5444,12 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         sample_request.cache_config = step_cache_config;
         sample_request.stop = [&stop_requested]() { return stop_requested(); };
         const auto sample = cyxwiz::MakeDebugSample(debug_config, sample_request);
+        trace_preprocessing(sample.table_split ? &*sample.table_split : nullptr);
         cyxwiz::DebugExecutor exe(sample.ok() ? debug_config : config);
-        if (sample.ok()) {
+        if (sample.ok() && sample.named_sample) {
+            exe.SetNamedSample(sample.named_sample, sample.description);
+            session.sample_facts.item_names = sample.item_names;
+        } else if (sample.ok()) {
             exe.SetInputSample(sample.features, sample.labels, sample.description, sample.label_policy);
             loss_metric_labels = sample.label_policy;
             // The items' names, labels and classes, and how the output reads,
@@ -5855,6 +6157,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.norm_imagenet = config.preprocessing.norm_statistics == "imagenet";
         facts.norm_at_run = config.preprocessing.NormalizeMeasuresAtRunStart();
         facts.norm_per_channel = config.preprocessing.norm_per_channel;
+        facts.norm_per_column = config.preprocessing.norm_per_column;
         facts.one_hot = config.preprocessing.has_onehot;
         facts.num_classes = static_cast<int>(config.preprocessing.num_classes);
 
@@ -5917,8 +6220,10 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
     }
     const auto fingerprint = cyxwiz::ModelGraphHash(nodes, links);
     const std::weak_ptr<int> lifetime = test_callback_lifetime_;
-    test_preparation_task_ = cyxwiz::SubmitGraphCompileTask(nodes, links,
-        [this, lifetime, nodes, links, model, fingerprint](bool success,
+    auto graph = std::make_shared<const cyxwiz::GraphCompileSnapshot>(
+        cyxwiz::GraphCompileSnapshot{nodes, links});
+    test_preparation_task_ = cyxwiz::SubmitGraphCompileSnapshot(graph,
+        [this, lifetime, graph, model, fingerprint](bool success,
             const std::string& error, cyxwiz::TrainingConfiguration config) {
             if (lifetime.expired()) return;
             test_preparation_task_.reset();
@@ -5936,7 +6241,7 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
                 ShowOperationError("Cannot run test", busy + ". Run Test again when it has finished.");
                 return;
             }
-            try { StartTestingWithConfig(nodes, links, std::move(config)); }
+            try { StartTestingWithConfig(graph->nodes, graph->links, std::move(config)); }
             catch (const std::exception& error) { spdlog::error("Run Test launch failed: {}", error.what()); }
         });
 }
@@ -6484,27 +6789,31 @@ void MainWindow::RenderStatusBar() {
             ImGui::TextDisabled("%s No Project", ICON_FA_FOLDER);
         }
 
-        // Centre: one sentence about the hovered menu item (TOFIX129).
+        // Reserve the task control before showing a menu hint. The menu
+        // tooltip always carries the full text, even on narrow windows.
+        const auto running_tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTaskCount();
+        const float tasks_width = cyxwiz::TaskStatusIndicator::Width(running_tasks);
+        const bool has_tasks = tasks_width > 0.0f && task_progress_panel_;
+        const float right_width = has_tasks ? tasks_width : ImGui::CalcTextSize(ICON_FA_CIRCLE_CHECK " Ready").x;
+        const float right_x = ImGui::GetWindowWidth() - right_width - 16.0f;
         ImGui::SameLine();
-        if (toolbar_ && !toolbar_->StatusHint().empty()) {
+        if (toolbar_ && !toolbar_->StatusHint().empty() &&
+            ImGui::GetCursorPosX() + ImGui::CalcTextSize(toolbar_->StatusHint().c_str()).x +
+                ImGui::CalcTextSize("|").x + 2.0f * ImGui::GetStyle().ItemSpacing.x < right_x) {
             ImGui::TextDisabled("|");
             ImGui::SameLine();
             ImGui::TextUnformatted(toolbar_->StatusHint().c_str());
         }
 
         // Right side: the running tasks (a click opens Background Tasks), else Ready
-        const auto running_tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTasks();
-        if (const float tasks_width = cyxwiz::TaskStatusIndicator::Width(running_tasks);
-            tasks_width > 0.0f && task_progress_panel_) {
-            ImGui::SameLine(ImGui::GetWindowWidth() - tasks_width - 16);
+        ImGui::SameLine(right_x);
+        if (has_tasks) {
             if (cyxwiz::TaskStatusIndicator::Render(running_tasks)) {
                 task_progress_panel_->Show();
                 ::gui::BringToFront(task_progress_panel_->GetName());
             }
         } else {
             // Show ready status on the right
-            float text_width = ImGui::CalcTextSize("Ready").x + 20;
-            ImGui::SameLine(ImGui::GetWindowWidth() - text_width - 16);
             ImGui::TextDisabled("%s Ready", ICON_FA_CIRCLE_CHECK);
         }
     }

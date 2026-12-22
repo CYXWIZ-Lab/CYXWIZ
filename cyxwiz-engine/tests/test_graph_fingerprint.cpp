@@ -146,6 +146,70 @@ int main() {
     Check(IsVisualizationNode(NodeType::Plot) && IsVisualizationNode(NodeType::Dashboard) &&
               !IsVisualizationNode(NodeType::Dense),
           "Plot and Dashboard are the visualization nodes");
+    {
+        // A step's run settings: its own and upstream settings, links and the
+        // Data Split; not a node downstream or beside it.
+        std::vector<MLNode> g = {Node(1, NodeType::DataInput, "Rows", {{"file_path", "a.csv"}}),
+                                 Node(2, NodeType::CoxModel, "Cox", {{"penalizer", "0"}}),
+                                 Node(3, NodeType::DataSplit, "Split", {{"seed", "7"}}),
+                                 Node(4, NodeType::FilterRows, "Elsewhere", {{"filter", "x > 1"}})};
+        const std::vector<NodeLink> wires = {Link(1, 1, 0, 2, 0), Link(2, 2, 0, 3, 0)};
+        const uint64_t base = NodeRunSettingsHash(g, wires, 2);
+        Check(base != 0 && NodeRunSettingsHash(g, wires, 99) == 0, "a step's settings hash; 0 for no such node");
+        auto edited = g;
+        edited[3].parameters["filter"] = "x > 2";
+        Check(NodeRunSettingsHash(edited, wires, 2) == base, "a node beside it changes nothing");
+        edited = g;
+        edited[1].parameters["penalizer"] = "0.1";
+        Check(NodeRunSettingsHash(edited, wires, 2) != base, "its own setting changes it");
+        edited = g;
+        edited[0].parameters["file_path"] = "b.csv";
+        Check(NodeRunSettingsHash(edited, wires, 2) != base, "an upstream setting changes it");
+        edited = g;
+        edited[2].parameters["seed"] = "8";
+        Check(NodeRunSettingsHash(edited, wires, 2) != base, "the Data Split's seed changes it");
+        Check(NodeRunSettingsHash(g, {Link(2, 2, 0, 3, 0)}, 2) != base, "an input unlinked changes it");
+
+        g[1].outputs = {{0, gui::PinType::Tensor, "Dataset", false}};
+        g[2].inputs = {{10, gui::PinType::Tensor, "Training Dataset", true},
+                       {11, gui::PinType::Tensor, "Validation Dataset", true},
+                       {12, gui::PinType::Tensor, "Test Dataset", true}};
+        g.push_back(Node(5, NodeType::DataInput, "Validation", {{"file_path", "val.csv"}}));
+        g.push_back(Node(6, NodeType::DataInput, "Test", {{"file_path", "test.csv"}}));
+        auto supplied = std::vector<NodeLink>{wires.front(), Link(2, 2, 0, 3, 10),
+                                              Link(3, 5, 0, 3, 11), Link(4, 6, 0, 3, 12)};
+        std::map<int, uint64_t> settings = {{4, 123}};
+        SnapshotNodeRunSettings(g, supplied, {1, 2}, settings);
+        Check(settings.size() == 3 && settings.at(4) == 123 && settings.at(1) == NodeRunSettingsHash(g, supplied, 1) &&
+                  settings.at(2) == NodeRunSettingsHash(g, supplied, 2), "partial snapshot preserves earlier steps");
+        const auto previous = settings.at(2);
+        const auto unrelated = NodeRunSettingsHash(g, supplied, 4);
+        edited = g;
+        edited[4].parameters["file_path"] = "changed.csv";
+        Check(NodeRunSettingsHash(edited, supplied, 2) != previous &&
+                  NodeRunSettingsHash(edited, supplied, 4) == unrelated, "supplied validation affects its training path");
+        edited = g;
+        edited[5].parameters["file_path"] = "changed.csv";
+        Check(NodeRunSettingsHash(edited, supplied, 2) != previous, "supplied test affects its training path");
+        g.push_back(Node(7, NodeType::TimeSeriesWindow, "Window"));
+        edited = g;
+        edited[5].parameters["file_path"] = "changed.csv";
+        Check(NodeRunSettingsHash(edited, supplied, 2) == NodeRunSettingsHash(g, supplied, 2),
+              "time series use their own split policy");
+        g.pop_back();
+        edited = g;
+        std::swap(edited[2].inputs[1], edited[2].inputs[2]);
+        Check(NodeRunSettingsHash(edited, supplied, 2) != previous, "a pin reorder changes role positions");
+        Check(ModelGraphFingerprint(edited, supplied) == ModelGraphFingerprint(g, supplied),
+              "run-only pin positions leave the persisted model hash format unchanged");
+        SnapshotNodeRunSettings(g, supplied, {99}, settings);
+        Check(settings.at(99) == 0, "a missing step in a group matches the single-step query");
+        std::swap(supplied[2].to_pin, supplied[3].to_pin);
+        Check(NodeRunSettingsHash(g, supplied, 2) != previous, "supplied validation and test roles matter");
+        supplied.resize(2);
+        Check(NodeRunSettingsHash(g, supplied, 2) != previous, "disconnecting supplied rows invalidates the run");
+    }
+
     std::cout << "test_graph_fingerprint: all checks passed\n";
     return 0;
 }

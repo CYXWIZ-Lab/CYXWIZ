@@ -114,8 +114,20 @@ void Properties::RenderCompiledCard(MLNode& node) {
 
     if (card.has_shapes) {
         ImGui::Spacing();
-        if (ImGui::BeginTable("##shapes", 3, ImGuiTableFlags_SizingStretchProp)) {
-            const std::string batch_header = "Batch of " + std::to_string(card.batch);
+        const std::string batch_header = "Batch of " + std::to_string(card.batch);
+        const auto width = [](const std::string& text) { return ImGui::CalcTextSize(text.c_str()).x; };
+        const float required = width("Output") + 6.f * ImGui::GetStyle().CellPadding.x +
+            std::max({width("Per sample"), width(card.input_sample), width(card.output_sample)}) +
+            std::max({width(batch_header), width(card.input_batch), width(card.output_batch)});
+        if (ImGui::GetContentRegionAvail().x < required) {
+            // Keep each tensor readable when the inspector cannot fit three columns.
+            Wrapped(t.text_dim, "Per sample");
+            Wrapped(t.text, "Input   " + card.input_sample);
+            Wrapped(t.text, "Output   " + card.output_sample);
+            Wrapped(t.text_dim, batch_header);
+            Wrapped(t.text, "Input   " + card.input_batch);
+            Wrapped(t.text, "Output   " + card.output_batch);
+        } else if (ImGui::BeginTable("##shapes", 3, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::TableNextColumn();

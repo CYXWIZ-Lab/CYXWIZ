@@ -95,6 +95,10 @@ std::string RefusalFor(const TrainingConfiguration& config) {
     if (config.loss_type == gui::NodeType::PreferencePairLoss) {
         return "the preference step (chosen and rejected answers) trains on one node, not in a group";
     }
+    if (UsesTimeToEventTargets(config)) {
+        return "a time-to-event run (Cox Loss) compares each row with the rows of its batch and picks its best epoch "
+               "by the validation C-index; it trains on one node, not in a group";
+    }
     // A round's rows are trained once each, in order (rows_done counts them so).
     if (config.balance_classes) {
         return "class balancing draws rows again or leaves them out, and a group's round trains each leased row "

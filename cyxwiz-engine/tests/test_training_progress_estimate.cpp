@@ -18,6 +18,20 @@ int main() {
     using cyxwiz::TrainingEtaEstimator;
     using cyxwiz::TrainingFractionComplete;
 
+    cyxwiz::TrainingTaskProgress task;
+    Check(task.Message({}) == "Starting training", "unknown total has no invented epoch");
+    task.total_epochs = 4;
+    Check(task.Message({}) == "Epoch 1/4 - waiting for first batch" &&
+              TrainingFractionComplete(task.current_epoch, 0, 0, 4) == 0,
+          "the initial task agrees with the dashboard without reporting a loss");
+    task.waiting_for_gpu = "Waiting for the GPU";
+    Check(task.Message({}) == task.waiting_for_gpu, "the GPU wait reason takes precedence");
+    task = {2, 4, 3, 10, 1234567.0f, {}};
+    Check(task.Message(12.0) == "Epoch 2/4 - batch 3/10 - Loss: 1.23457e+06 - ETA 12s",
+          "large loss keeps its magnitude and ETA");
+    task.train_loss = 0;
+    Check(task.Message({}).find("Loss: 0") != std::string::npos, "a measured zero loss is valid");
+
     // Progress counts the epoch in progress (the old formula said 1/1 = 100%).
     Check(Near(TrainingFractionComplete(1, 17971, 19426, 1), 17971.0 / 19426.0, 1e-9),
           "single-epoch progress is the batch fraction, not 100%");

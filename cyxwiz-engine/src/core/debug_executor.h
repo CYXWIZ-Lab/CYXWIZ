@@ -21,9 +21,8 @@ namespace cyxwiz {
 
 struct LabelPolicy;  // label_policy.h
 
-// What Local Debug says of a graph on named pins (a paired speech Data
-// Input's parts, TOFIX251 251.13): it steps one input through the model.
-inline constexpr const char* kLocalDebugOneInput = "Local Debug runs one input; a graph with several runs in training";
+struct Batch;
+inline constexpr const char* kMissingDebugFields = "Local Debug needs a real sample with the graph's named inputs";
 
 // Stage reached inside DebugExecutor::Run. Used for failure localization —
 // e.g. a crash in Backward surfaces as `reached == DebugStage::Backward`
@@ -162,6 +161,7 @@ public:
     // item, see debug_sample_source.h). `description` names it in the result.
     // `label_policy`: the run's label policy of the sample's data (its class
     // weights; TOFIX242 2.4c, L9), null when the data has none.
+    void SetNamedSample(std::shared_ptr<const Batch> batch, std::string description);
     void SetInputSample(Tensor features, Tensor labels, std::string description,
                         std::shared_ptr<const LabelPolicy> label_policy = nullptr);
 
@@ -179,6 +179,7 @@ private:
     std::unique_ptr<IExecutableModel> model_;
     std::unique_ptr<Loss> loss_;
     std::unique_ptr<Optimizer> optimizer_;
+    std::shared_ptr<const Batch> named_sample_;
     Tensor input_features_;
     Tensor input_labels_;
     std::string input_description_;

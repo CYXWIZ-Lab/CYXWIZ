@@ -8,6 +8,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,6 +50,10 @@ public:
     // (TOFIX251 251.15): a reverse walk that sums each node's consumers.
     size_t HeadCount() const override { return plan_.heads.size(); }
     Tensor Prediction(size_t head) const override;
+    // A node's output from the last forward, as the pins keep it (a loss
+    // target made inside the model, TOFIX251 251.16a); throws before a
+    // forward, or for a pin the forward did not fill.
+    Tensor OutputOf(int node_id, int pin_id) const override;
     Tensor BackwardHeads(const std::vector<Tensor>& head_gradients) override;
     void SetTraining(bool training) override;
 
@@ -67,6 +72,15 @@ public:
     const std::vector<int>& LayerNodeIds() const { return layer_node_ids_; }
     const std::vector<int>& GraphOpNodeIds() const { return graph_op_node_ids_; }
     const Tensor* FindCachedTensor(int node_id, int pin_id) const;
+
+    // Scoped to a debug forward. The module observer above the graph executor
+    // must never receive a made-up module id for a merge or split.
+    using CaptureObserver = std::function<void(const CompiledGraphNode&, std::optional<size_t>,
+                                               const std::vector<CompiledGraphEdge>&, int,
+                                               const Tensor*, size_t)>;
+    const CaptureObserver* ExchangeCaptureObserver(const CaptureObserver* observer) {
+        return std::exchange(capture_observer_, observer);
+    }
 
 private:
     // The forward over the plan, once the input pins hold their tensors.
@@ -99,6 +113,13 @@ private:
     std::vector<int> layer_node_ids_;
     std::vector<int> graph_op_node_ids_;
     std::map<std::pair<int, int>, CachedTensor> tensor_cache_;
+    // The modules the last BackwardHeads ran a backward of. A layer it did
+    // not reach (a head with no gradient this step) has no gradient: its
+    // entries leave GetGradients, as PyTorch leaves a parameter's grad None,
+    // instead of the gradient an earlier backward left in it.
+    bool backward_ran_ = false;
+    std::set<size_t> backward_reached_;
+    const CaptureObserver* capture_observer_ = nullptr;
 };
 
 } // namespace cyxwiz

@@ -266,6 +266,7 @@ set(ENGINE_SOURCES
     src/core/explore_presentation.cpp
     src/core/transform_step_presentation.cpp
     src/core/stats_explore.cpp src/core/explore_read.cpp
+    src/core/time_to_event_explore.cpp
     src/core/stats_presentation.cpp
     src/core/groups_explore.cpp
     src/core/groups_presentation.cpp
@@ -349,6 +350,7 @@ set(ENGINE_SOURCES
     src/core/layer_embedding.cpp
     src/core/unit_weights.cpp
     src/core/training_snapshots_presentation.cpp
+    src/core/training_difference.cpp
     src/core/debug_sample_source.cpp
     src/core/debug_numerics.cpp
     src/core/debug_batch_inspector.cpp
@@ -421,6 +423,7 @@ set(ENGINE_SOURCES
     src/core/node_executors/classic_model_common.cpp
     src/core/node_executors/classic_model_artifact.cpp
     src/core/node_executors/classic_model_predictor_operator.cpp
+    src/core/node_executors/cox_model_operator.cpp
     src/core/node_executors/naive_bayes_operator.cpp
     src/core/node_executors/knn_operator.cpp
     src/core/node_executors/logistic_regression_operator.cpp
@@ -494,6 +497,11 @@ set(ENGINE_SOURCES
     src/gui/subgraph_document.cpp
     src/gui/subgraph_presentation.cpp
     src/gui/training_flow_canvas.cpp  # the node canvas during a run
+    src/gui/studio_canvas_cards.cpp
+    src/gui/studio_hover.cpp
+    src/gui/studio_navigation.cpp
+    src/gui/studio_model.cpp
+    src/gui/studio_node_buttons.cpp
     src/gui/node_type_import_registry.cpp
     src/gui/node_editor_nodes.cpp
     src/gui/node_editor_validation.cpp
@@ -790,9 +798,14 @@ set(ENGINE_SOURCES
     src/gui/model_images.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
+    src/gui/panels/studio_debugger_runtime.cpp
+    src/gui/panels/studio_debugger_replay.cpp
+    src/gui/panels/studio_debugger_live.cpp
+    src/gui/panels/studio_debugger_optimizer.cpp
     src/gui/panels/studio_debugger_layers.cpp
     src/gui/panels/studio_debugger_where_it_looks.cpp
     src/gui/panels/studio_debugger_runs.cpp
+    src/gui/panels/studio_debugger_difference.cpp
     src/gui/panels/studio_debugger_top_images.cpp
     src/gui/panels/studio_debugger_contributions.cpp
     src/gui/panels/studio_debugger_items_run.cpp
@@ -886,6 +899,7 @@ set(ENGINE_SOURCES
     src/gui/data_studio/explore_tab.cpp
     src/gui/data_studio/transform_step_view.cpp
     src/gui/data_studio/tests_view.cpp
+    src/gui/data_studio/time_to_event_view.cpp
     src/gui/data_studio/regression_view.cpp
     src/gui/data_studio/groups_view.cpp
     src/gui/data_studio/plugins_view.cpp
@@ -1022,6 +1036,7 @@ set(ENGINE_HEADERS
     src/core/node_executors/knn_operator.h
     src/core/node_executors/logistic_regression_operator.h
     src/core/node_executors/svm_operators.h
+    src/core/node_executors/cox_model_operator.h
     src/core/node_executors/regression_model_predictor_operator.h
     src/core/node_executors/preprocessing_operators.h
     src/core/node_executors/time_series_analysis_operators.h
@@ -1155,6 +1170,7 @@ set(ENGINE_HEADERS
     src/gui/data_studio/explore_tab.h
     src/gui/data_studio/transform_step_view.h
     src/gui/data_studio/tests_view.h
+    src/gui/data_studio/time_to_event_view.h
     src/gui/data_studio/regression_view.h
     src/gui/data_studio/visualizer.h
     src/gui/data_studio/data_studio_panel.h
@@ -1213,6 +1229,11 @@ add_library(cyxwiz-engine-objects OBJECT
     ${ENGINE_HEADERS}
     src/core/backend_pack_qualification_adapter.cpp
 )
+# These large translation units exceed the standard COFF section limit in Debug.
+if(MSVC)
+    set_property(SOURCE src/core/pipeline_executor.cpp src/gui/main_window.cpp
+                 APPEND PROPERTY COMPILE_OPTIONS /bigobj)
+endif()
 add_library(cyxwiz-engine-lib STATIC $<TARGET_OBJECTS:cyxwiz-engine-objects>)
 target_link_libraries(cyxwiz-engine-lib INTERFACE cyxwiz-engine-objects)
 target_link_libraries(cyxwiz-engine-objects PUBLIC
@@ -3468,7 +3489,8 @@ set_target_properties(test_model_input_normalization PROPERTIES RUNTIME_OUTPUT_D
 add_test(NAME model_input_normalization COMMAND test_model_input_normalization)
 
 # The graph's model fingerprint (TOFIX134 S2, D2): plots and positions left out.
-add_executable(test_graph_fingerprint tests/test_graph_fingerprint.cpp src/core/graph_fingerprint.cpp)
+add_executable(test_graph_fingerprint tests/test_graph_fingerprint.cpp src/core/graph_fingerprint.cpp
+    src/core/graph_topology_utils.cpp)
 target_include_directories(test_graph_fingerprint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(WIN32)
     target_compile_definitions(test_graph_fingerprint PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
@@ -3763,6 +3785,22 @@ if(WIN32)
 endif()
 set_target_properties(test_text_token_vocabulary PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME text_token_vocabulary COMMAND test_text_token_vocabulary)
+
+# ===== Test: the time-to-event target, its checks and batches (TOFIX269 269.1) =====
+add_executable(test_time_to_event_target tests/test_time_to_event_target.cpp)
+target_link_libraries(test_time_to_event_target PRIVATE cyxwiz-engine-lib cyxwiz-training-core cyxwiz-backend
+    Arrow::arrow_shared Parquet::parquet_shared nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt)
+target_include_directories(test_time_to_event_target PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+if(MSVC)
+    target_link_options(test_time_to_event_target PRIVATE /STACK:4194304)
+endif()
+if(WIN32)
+    target_compile_definitions(test_time_to_event_target PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+target_compile_definitions(test_time_to_event_target PRIVATE CYXWIZ_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples")
+set_target_properties(test_time_to_event_target PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME time_to_event_target COMMAND test_time_to_event_target)
 
 # ===== Test: labels against the outputs at compile (TOFIX242 2.7c) =====
 add_executable(test_graph_compiler_label_width tests/test_graph_compiler_label_width.cpp)
@@ -5944,7 +5982,8 @@ add_test(NAME feature_importance_inputs COMMAND test_feature_importance_inputs)
 add_executable(test_normalize_from_checkpoint tests/test_normalize_from_checkpoint.cpp)
 target_link_libraries(test_normalize_from_checkpoint PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
 configure_training_executor_harness(test_normalize_from_checkpoint)
-add_test(NAME normalize_from_checkpoint COMMAND test_normalize_from_checkpoint)
+# An oracle test (CYXWIZ_ORACLE_TESTS): Each column against PyTorch's
+# per-feature standardisation (normalize_columns_pytorch.json).
 
 # The decision boundary of a network trained in the Engine (TOFIX134 S2).
 add_executable(test_neural_boundary_source tests/test_neural_boundary_source.cpp)
@@ -6747,6 +6786,80 @@ if(WIN32)
     target_compile_definitions(test_computation_truth_length_regulator PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 set_target_properties(test_computation_truth_length_regulator PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ===== Test: Monotonic Alignment (TOFIX251 251.16a) =====
+# MonotonicAlignmentModule (cyxwiz/sequential.h): monotonic alignment search on
+# the device, against the straight VITS loops in NumPy float32 fed the same
+# score, Grad-TTS's log prior for the score, and the templates case
+# (reference/generate_monotonic_alignment_fixtures.py).
+set(CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/monotonic_alignment_reference.json"
+)
+add_executable(test_computation_truth_monotonic_alignment
+    tests/computation_truth/test_computation_truth_monotonic_alignment.cpp
+)
+target_include_directories(test_computation_truth_monotonic_alignment PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_monotonic_alignment PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_monotonic_alignment PRIVATE
+    CYXWIZ_MONOTONIC_ALIGNMENT_FIXTURE="${CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_monotonic_alignment_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_monotonic_alignment>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_monotonic_alignment>/computation_truth_fixtures/monotonic_alignment_reference.json"
+    SOURCES "${CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_monotonic_alignment copy_test_computation_truth_monotonic_alignment_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_monotonic_alignment PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_monotonic_alignment PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ===== Test: time to event, the Cox Loss and the C-index (TOFIX269 269.1) =====
+# CoxLoss (core/cox_loss.h): Breslow's partial likelihood over a batch and its
+# gradient against torch's autograd; ConcordanceIndex (core/concordance_index.h)
+# against lifelines' concordance_index, strata included
+# (reference/generate_time_to_event_fixtures.py).
+set(CYXWIZ_TIME_TO_EVENT_FIXTURE_FILE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/time_to_event_pytorch_lifelines.json"
+)
+add_executable(test_computation_truth_time_to_event
+    tests/computation_truth/test_computation_truth_time_to_event.cpp
+)
+target_link_libraries(test_computation_truth_time_to_event PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-training-core
+)
+target_compile_definitions(test_computation_truth_time_to_event PRIVATE
+    CYXWIZ_TIME_TO_EVENT_FIXTURE="${CYXWIZ_TIME_TO_EVENT_FIXTURE_FILE}"
+)
+add_custom_target(copy_test_computation_truth_time_to_event_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_time_to_event>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_TIME_TO_EVENT_FIXTURE_FILE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_time_to_event>/computation_truth_fixtures/time_to_event_pytorch_lifelines.json"
+    SOURCES "${CYXWIZ_TIME_TO_EVENT_FIXTURE_FILE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_time_to_event copy_test_computation_truth_time_to_event_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_time_to_event PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    target_link_options(test_computation_truth_time_to_event PRIVATE /STACK:4194304)
+endif()
+set_target_properties(test_computation_truth_time_to_event PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -9182,6 +9295,22 @@ endif()
 set_target_properties(test_stats_explore PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME StatsExplore COMMAND test_stats_explore)
 
+# Data Studio > Explore > Time to event (TOFIX269 269.3): Kaplan-Meier and the
+# log-rank test against lifelines (the time-to-event fixture), and the answer
+# read through a query.
+add_executable(test_time_to_event_explore tests/test_time_to_event_explore.cpp)
+target_link_libraries(test_time_to_event_explore PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_time_to_event_explore PRIVATE src)
+target_link_libraries(test_time_to_event_explore PRIVATE cyxwiz-backend Arrow::arrow_shared Parquet::parquet_shared duckdb
+    spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json)
+target_compile_definitions(test_time_to_event_explore PRIVATE
+    CYXWIZ_TIME_TO_EVENT_FIXTURE="${CYXWIZ_TIME_TO_EVENT_FIXTURE_FILE}")
+if(WIN32)
+    target_compile_definitions(test_time_to_event_explore PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+set_target_properties(test_time_to_event_explore PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME TimeToEventExplore COMMAND test_time_to_event_explore)
+
 # Timing of the time series fits on a long series (TOFIX129 D6); prints, not a check.
 add_executable(bench_time_series_long tests/bench_time_series_long.cpp)
 target_include_directories(bench_time_series_long PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
@@ -9552,6 +9681,15 @@ if(MSVC)
 endif()
 add_test(NAME length_regulator_compile COMMAND test_length_regulator_compile)
 
+# ===== Test: Monotonic Alignment at Compile: Align mode, the made target, the copy rule's exception, each refusal by its words (TOFIX251 251.16a) =====
+add_executable(test_monotonic_alignment_compile tests/test_monotonic_alignment_compile.cpp)
+target_link_libraries(test_monotonic_alignment_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_monotonic_alignment_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME monotonic_alignment_compile COMMAND test_monotonic_alignment_compile)
+
 # ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
 add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
 target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -9561,6 +9699,21 @@ if(MSVC)
     target_link_options(test_length_regulator_graph_training PRIVATE /STACK:4194304)
 endif()
 add_test(NAME length_regulator_graph_training COMMAND test_length_regulator_graph_training)
+
+# ===== Test: Monotonic Alignment in the training step: the made target read after the forward, the aligner's lengths, Q3 on a synthetic corpus, A7 (TOFIX251 251.16a) =====
+# Trains through the training executor: an oracle test (BeginTrainingOracleTest
+# pins the run's device), registered per device in CYXWIZ_ORACLE_TESTS below.
+add_executable(test_monotonic_alignment_training tests/test_monotonic_alignment_training.cpp)
+target_link_libraries(test_monotonic_alignment_training PRIVATE cyxwiz-training-core cyxwiz-backend)
+target_compile_features(test_monotonic_alignment_training PRIVATE cxx_std_20)
+target_include_directories(test_monotonic_alignment_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_compile_definitions(test_monotonic_alignment_training PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+set_target_properties(test_monotonic_alignment_training PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_monotonic_alignment_training PRIVATE /STACK:4194304)
+endif()
 
 # ===== Test: several losses in one graph at Compile, each refusal by its words (TOFIX251 251.15) =====
 add_executable(test_graph_compiler_multi_loss tests/test_graph_compiler_multi_loss.cpp)
@@ -9809,6 +9962,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
     test_computation_truth_length_regulator
+    test_computation_truth_monotonic_alignment
+    test_computation_truth_time_to_event
     test_computation_truth_sequence_windows
     test_computation_truth_sequence_batchnorm
     test_computation_truth_roc_pr
@@ -9845,6 +10000,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_engine_node_parity
     test_graph_training_job
     test_masked_regression_training
+    test_monotonic_alignment_training
     test_run_resolver
     test_prefetch_batcher_forwarding
     test_modality_batcher_drop_last
@@ -9861,6 +10017,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_wired_roles
     test_class_weights
     test_role_transform
+    test_normalize_from_checkpoint
     test_run_test_trained_labels
     test_sequence_ignore_index
     test_one_batch_type

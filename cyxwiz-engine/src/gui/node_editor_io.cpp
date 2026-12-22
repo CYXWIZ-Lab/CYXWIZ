@@ -5,6 +5,8 @@
 // - Code export functionality (PyTorch, TensorFlow, Keras, PyCyxWiz)
 
 #include "node_editor.h"
+#include "canvas_frame_document.h"
+#include "../core/script_text_file.h"
 #include "../core/graph_document.h"
 #include "../core/graph_node_factory.h"
 #include "subgraph_document.h"
@@ -356,7 +358,8 @@ nlohmann::json NodeEditor::GraphDocumentJson() {
         ann_json["minimized"] = annotation.is_minimized;
         annotations_array.push_back(ann_json);
     }
-    j["annotations"] = annotations_array;
+    j["annotations"] = std::move(annotations_array);
+    detail::WriteCanvasFrames(j, frames_);
 
     // CyxWiz Studio: Save node groups
     json groups_array = json::array();
@@ -374,7 +377,7 @@ nlohmann::json NodeEditor::GraphDocumentJson() {
         group_json["padding"] = group.padding;
         groups_array.push_back(group_json);
     }
-    j["groups"] = groups_array;
+    j["groups"] = std::move(groups_array);
 
     detail::WriteEditorGraphContent(j, nodes_, links_, subgraphs_, cached_node_positions_);
     return j;
@@ -386,14 +389,13 @@ bool NodeEditor::SaveGraph(const std::string& filepath) {
     try {
         json j = GraphDocumentJson();
 
-        // Write to file
-        std::ofstream file(filepath);
-        if (!file.is_open()) {
-            spdlog::error("Failed to open file for writing: {}", filepath);
+        // Serialize before touching the destination. Only a successful replacement
+        // may advance the saved fingerprint or change the open graph's path.
+        std::string error;
+        if (!cyxwiz::scriptfile::WriteAtomically(filepath, j.dump(4), &error)) {
+            spdlog::error("Could not save graph to {}: {}", filepath, error);
             return false;
         }
-
-        file << j.dump(4);  // Pretty print with 4-space indent
         current_file_path_ = filepath;
         saved_fingerprint_ = FingerprintOf(j);
         unsaved_ = false;
@@ -452,6 +454,7 @@ bool NodeEditor::LoadGraphJson(const nlohmann::json& graph_json,
         std::map<int, ImVec2> loaded_positions;
         std::vector<NodeGroup> loaded_groups;
         std::vector<CanvasAnnotation> loaded_annotations;
+        auto loaded_frames = detail::ReadCanvasFrames(graph_json);
         int loaded_next_group_id = 1;
         int loaded_next_annotation_id = 1;
 
@@ -562,6 +565,8 @@ bool NodeEditor::LoadGraphJson(const nlohmann::json& graph_json,
         links_ = std::move(loaded_links);
         groups_ = std::move(loaded_groups);
         annotations_ = std::move(loaded_annotations);
+        frames_ = std::move(loaded_frames.frames);
+        next_frame_id_ = loaded_frames.next_id;
         pending_positions_ = std::move(loaded_positions);
         pending_positions_frames_ = pending_positions_.empty() ? 0 : 3;
         cached_node_positions_.clear();
@@ -751,9 +756,9 @@ void NodeEditor::ExportGraphCopy() {
                                                     start.empty() ? nullptr : start.c_str(), name.c_str());
     if (!path) return;
     try {
-        std::ofstream file(*path, std::ios::binary | std::ios::trunc);
-        if (!file || !(file << GraphDocumentJson().dump(4))) {
-            spdlog::error("Could not write the copy of the graph to {}", *path);
+        std::string error;
+        if (!cyxwiz::scriptfile::WriteAtomically(*path, GraphDocumentJson().dump(4), &error)) {
+            spdlog::error("Could not write the copy of the graph to {}: {}", *path, error);
             return;
         }
         // The open graph stays on its own file; the copy is not the graph's file.

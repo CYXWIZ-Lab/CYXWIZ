@@ -8,6 +8,7 @@
 #include "../run_execution_device.h"
 #include "../runtime_log_run_context.h"
 #include "../training_trace_collector.h"
+#include "../training_activity.h"
 #include "algorithms/arrayfire_backend_utils.h"
 
 #include <cyxwiz/device.h>
@@ -39,6 +40,11 @@ bool RLTrainingRun::Start(std::shared_ptr<const RLTrainingConfiguration> config,
         return false;
     }
     if (worker_.joinable()) worker_.join();
+    TrainingActivity activity(TrainingActivity::Kind::RL);
+    if (!activity) {
+        error = "Another training run or memory estimate is active. Wait for it to finish.";
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         updates_.clear();
@@ -64,7 +70,13 @@ bool RLTrainingRun::Start(std::shared_ptr<const RLTrainingConfiguration> config,
     paused_ = false;
     learning_ = false;
     state_ = State::Running;
-    worker_ = std::thread(&RLTrainingRun::Run, this);
+    try {
+        worker_ = std::thread([this, activity = std::move(activity)] { Run(); });
+    } catch (const std::exception& e) {
+        state_ = State::Failed;
+        error = e.what();
+        return false;
+    }
     return true;
 }
 
@@ -230,7 +242,6 @@ std::vector<OffPolicyUpdateMetrics> RLTrainingRun::TakeOffPolicyReports() {
 }
 
 namespace {
-std::atomic<int> active_runs{0};
 
 // How the run computes, in its trace at the start and on each change
 void TraceComputePath(const char* learner, const std::string& path, std::string& traced) {
@@ -243,7 +254,7 @@ void TraceComputePath(const char* learner, const std::string& path, std::string&
 }
 }  // namespace
 
-bool RLTrainingRun::AnyActive() { return active_runs.load() > 0; }
+bool RLTrainingRun::AnyActive() { return TrainingActivity::RLActive(); }
 
 namespace {
 // "ppo", "sac", "td3", "dqn": a run id's start
@@ -427,11 +438,6 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
 }
 
 void RLTrainingRun::Run() {
-    // Counted for the worker's whole life, every return included
-    struct Counted {
-        Counted() { ++active_runs; }
-        ~Counted() { --active_runs; }
-    } counted;
     const auto& c = *config_;
     const bool off_policy = IsOffPolicy(c.algorithm);
     const char* learner = Learner();

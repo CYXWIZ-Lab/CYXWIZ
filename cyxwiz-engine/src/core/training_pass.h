@@ -11,6 +11,7 @@
 //   - its accuracy, MAE and RMSE are summed on the device (MetricAccumulator)
 //     and read on the caller's cadence, not per batch.
 
+#include "concordance_collector.h"
 #include "dataset_batcher.h"
 #include "executable_model.h"
 #include "graph_compiler.h"
@@ -82,6 +83,8 @@ public:
     // the device for a regression loss, then log(1 + target) when the loss's
     // `targets` is log1p (251.14); every other run from Batch::labels. Each
     // loss of a graph with several (251.15) gets its own, in the losses' order.
+    // A target made inside the model (CompiledLoss::target_made_by, 251.16a)
+    // is read after the forward: ReadMadeTargets.
     TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config);
     // A token tagging or causal LM pass: the run's label policy gives the
     // step kind and its ignore_index, the id its padded targets hold; the
@@ -90,13 +93,31 @@ public:
 
     bool Sequences() const { return kind_ != StepKind::Rows; }
     size_t NumBatches() const { return batcher_->GetNumBatches(); }
+    const IBatcher* Batcher() const { return batcher_; }
     bool Complete() const { return batcher_->IsEpochComplete(); }
     void Reset() { batcher_->Reset(); }
     // A run resumed inside an epoch skips the batches its checkpoint trained
     // (every kind of data, TOFIX242 2.6e).
     void Skip(size_t batches) { batcher_->SkipBatches(batches); }
-    // The next batch into step; false at the pass's end.
+    // The next batch into step; false at the pass's end. A loss whose target
+    // the model makes has its lengths (the text's: one per character) and
+    // no targets until ReadMadeTargets.
     bool Next(TrainingStepInput& step);
+    // After the step's forward (TOFIX251 251.16a, design tofix251_s16 section
+    // 16): each target made inside the model, a Monotonic Alignment's
+    // Durations (IExecutableModel::OutputOf), into `step` as its loss reads
+    // it: cast to Float32 on the device, then log(1 + target) when the loss
+    // asks, as a batch part's. Nothing for a pass without one. Training,
+    // validation and Run Test call it between the forward and the losses.
+    void ReadMadeTargets(const IExecutableModel& model, TrainingStepInput& step);
+
+    // Debug and snapshot evaluation of the primary loss. The returned step
+    // borrows the selected source batch and any converted targets in storage.
+    static TrainingStepInput SampleStep(const Batch& batch, const TrainingConfiguration& config, Tensor& storage);
+    // Resolve a primary target produced by the forward pass, using the same
+    // device conversion as training. Source targets are already bound.
+    static void ResolveSampleTarget(const IExecutableModel& model, const TrainingConfiguration& config,
+                                    TrainingStepInput& step, Tensor& storage);
 
 private:
     // How one loss reads its targets. A source with named parts: the target
@@ -107,9 +128,19 @@ private:
         bool float_targets = false;
         bool log1p_targets = false;
         Tensor cast;
+        // A target made inside the model (251.16a): the node and pin it
+        // leaves, and its value from the step's forward.
+        CompiledLoss::MadeTarget made;
+        Tensor made_value;
     };
-    // `read`'s targets of the current batch, and their lengths when padded.
-    const Tensor* ReadTargets(TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths);
+    // `read`'s targets of the current batch, and their lengths when padded;
+    // null for a made target (ReadMadeTargets reads it after the forward).
+    static const Tensor* ReadTargets(const Batch& batch, TargetRead& read,
+                                     std::shared_ptr<const SequenceLengths>& lengths);
+    // `values` as `read`'s loss reads them: as they are, or cast into
+    // `read.cast` (Float32 for a regression loss, then log(1 + target)).
+    static const Tensor* AsLossReads(const Tensor& values, TargetRead& read);
+    explicit TrainingPassBatches(const TrainingConfiguration& config);
 
     IBatcher* batcher_ = nullptr;
     StepKind kind_ = StepKind::Rows;
@@ -186,6 +217,9 @@ public:
     PassMetrics(const TrainingConfiguration& config, const std::vector<std::string>& tag_labels, bool sequences);
 
     bool Regression() const { return regression_; }
+    // A time-to-event pass (TOFIX269 269.1): no counts or MAE; its rows are
+    // kept for the C-index (`concordance`), scored after the pass.
+    bool TimeToEvent() const { return time_to_event_; }
     bool Sequences() const { return sequences_; }
     // Token tagging: its accuracy is known on the host after every batch.
     bool Tagging() const { return sequences_ && !language_model_; }
@@ -211,15 +245,26 @@ public:
     MetricAccumulator sums;
     MetricAccumulator::Totals totals;
     SequenceTagMetrics tags;
+    ConcordanceCollector concordance;
 
 private:
     const TrainingConfiguration& config_;
     const std::vector<std::string>& tag_labels_;
     bool sequences_ = false;
     bool regression_ = false;
+    bool time_to_event_ = false;
     bool language_model_ = false;
     std::optional<int> ignore_index_;
 };
+
+// A time-to-event pass's C-index (TOFIX269 269.1): its rows read once and
+// checked (TimeToEventRowsProblem, `where` naming them), their times read
+// again in float64 and the strata column of the run's Cox Loss read by row
+// from `batcher`. Throws std::runtime_error naming the bad values. Whether
+// the Train part holds an event is checked once, before the first batch
+// (TimeToEventPartProblem).
+PassConcordance ReadPassConcordance(const PassMetrics& metrics, const TrainingConfiguration& config,
+                                    const IBatcher* batcher, std::string_view operation, const std::string& where);
 
 // The run's objective (TOFIX251 251.15, design section 16): every loss of
 // the graph with its weight, built once from RunLosses(config). The graph
@@ -313,9 +358,10 @@ Tensor AddStepLoss(Loss& loss, const Tensor& predictions, const TrainingStepInpu
 // per-row results reads it).
 Tensor EvaluateStep(IExecutableModel& model, Loss& loss, const TrainingConfiguration& config,
                     const TrainingStepInput& step, PassMetrics& metrics);
-// The same for every loss of the objective: each loss's sums in `pass`.
-// Returns the first head's output.
-Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, const TrainingStepInput& step,
-                    ObjectivePass& pass);
+// The same for every loss of the objective: each loss's sums in `pass`, the
+// targets the model makes read into `step` after the forward
+// (batches.ReadMadeTargets). Returns the first head's output.
+Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, TrainingPassBatches& batches,
+                    TrainingStepInput& step, ObjectivePass& pass);
 
 }  // namespace cyxwiz

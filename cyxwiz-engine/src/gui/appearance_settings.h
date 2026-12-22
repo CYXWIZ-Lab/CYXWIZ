@@ -37,6 +37,9 @@ void SetSidebarOnLeft(bool left);
 int NodeIconPack();
 void SetNodeIconPack(int pack);
 
+int InterfaceIconMode();
+void SetInterfaceIconMode(int mode);
+
 void ResetAppearance();
 
 // True once after SetUiTextPixels/ResetAppearance asked for new fonts; the

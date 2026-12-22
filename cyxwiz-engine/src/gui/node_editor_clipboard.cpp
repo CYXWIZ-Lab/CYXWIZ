@@ -1,4 +1,6 @@
+#include "../core/studio_canvas_layout.h"
 #include "node_editor.h"
+#include "graph_edit_state.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "subgraph_presentation.h"
 #include "properties.h"
@@ -14,28 +16,33 @@ namespace gui {
 
 GraphSnapshot NodeEditor::CaptureSnapshot() const {
     GraphSnapshot snapshot;
-    snapshot.nodes = nodes_;
-    snapshot.subgraphs = subgraphs_;
     snapshot.positions = cached_node_positions_;
     for (const auto& [id, pos] : pending_positions_) snapshot.positions[id] = pos;
+    snapshot.frames = frames_;
+    CaptureGraphContents(snapshot);
+    return snapshot;
+}
+
+void NodeEditor::CaptureGraphContents(GraphSnapshot& snapshot) const {
+    snapshot.nodes = nodes_;
+    snapshot.subgraphs = subgraphs_;
     snapshot.links = links_;
     snapshot.next_node_id = next_node_id_;
     snapshot.next_pin_id = next_pin_id_;
     snapshot.next_link_id = next_link_id_;
     snapshot.annotations = annotations_;
     snapshot.next_annotation_id = next_annotation_id_;
-    snapshot.frames = frames_;
     snapshot.next_frame_id = next_frame_id_;
     snapshot.groups = groups_;
     snapshot.next_group_id = next_group_id_;
-    return snapshot;
 }
 
-void NodeEditor::RestoreFramesAndGroups(const GraphSnapshot& snapshot) {
-    frames_ = snapshot.frames;
-    next_frame_id_ = snapshot.next_frame_id;
-    groups_ = snapshot.groups;
-    next_group_id_ = snapshot.next_group_id;
+void NodeEditor::SwapFramesAndGroups(GraphSnapshot& snapshot) {
+    using std::swap;
+    swap(frames_, snapshot.frames);
+    swap(next_frame_id_, snapshot.next_frame_id);
+    swap(groups_, snapshot.groups);
+    swap(next_group_id_, snapshot.next_group_id);
     selected_frame_id_ = -1;
     dragging_frame_id_ = -1;
     resizing_frame_id_ = -1;
@@ -60,105 +67,47 @@ void NodeEditor::PushUndoSnapshot(GraphSnapshot snapshot) {
 }
 
 void NodeEditor::Undo() {
-    if (!CanReplaceGraph("undo graph edits")) return;
-    if (!CanUndo()) {
-        spdlog::debug("Nothing to undo");
-        return;
-    }
-
-    // Save current state to redo stack
-    redo_stack_.push_back(CaptureSnapshot());
-
-    // Restore previous state from undo stack
-    GraphSnapshot previous = undo_stack_.back();
-    undo_stack_.pop_back();
-
-    if (properties_panel_) properties_panel_->ClearNodeReferences();
-    std::vector<MLNode> before = nodes_;
-    for (const auto& data : subgraphs_)
-        if (!data.expanded) before.insert(before.end(), data.internal_nodes.begin(), data.internal_nodes.end());
-    nodes_ = previous.nodes;
-    subgraphs_ = previous.subgraphs;
-    cached_node_positions_ = previous.positions;
-    pending_positions_ = previous.positions;
-    pending_positions_frames_ = 3;
-    pending_context_reset_ = true;
-    pending_context_keep_view_ = true;
-    selected_node_ids_.clear();
-    ClearValidationState();
-    links_ = previous.links;
-    next_node_id_ = previous.next_node_id;
-    next_pin_id_ = previous.next_pin_id;
-    next_link_id_ = previous.next_link_id;
-    annotations_ = previous.annotations;
-    next_annotation_id_ = previous.next_annotation_id;
-    RestoreFramesAndGroups(previous);
-    selected_annotation_id_ = -1;
-    dragging_annotation_id_ = -1;
-    editing_annotation_ = false;
-
-    // Rebuild pin lookup after restoring state
-    RebuildPinLookup();
-    SyncDataAfterSwap(before);
-
-    // Clear selection
-    ImNodes::ClearNodeSelection();
-    ImNodes::ClearLinkSelection();
-    selected_node_id_ = -1;
-
-    spdlog::info("Undo performed (undo stack: {}, redo stack: {})",
-                 undo_stack_.size(), redo_stack_.size());
+    if (CanReplaceGraph("undo graph edits") && CanUndo()) ExchangeHistory(undo_stack_, redo_stack_);
 }
 
 void NodeEditor::Redo() {
-    if (!CanReplaceGraph("redo graph edits")) return;
-    if (!CanRedo()) {
-        spdlog::debug("Nothing to redo");
-        return;
-    }
+    if (CanReplaceGraph("redo graph edits") && CanRedo()) ExchangeHistory(redo_stack_, undo_stack_);
+}
 
-    // Save current state to undo stack
-    undo_stack_.push_back(CaptureSnapshot());
-
-    // Restore next state from redo stack
-    GraphSnapshot next = redo_stack_.back();
-    redo_stack_.pop_back();
-
+void NodeEditor::ExchangeHistory(std::vector<GraphSnapshot>& from, std::vector<GraphSnapshot>& to) {
+    // Exchange ownership with the history entry. Its outgoing nodes also
+    // supply the old dataset names, including steps in collapsed subgraphs.
     if (properties_panel_) properties_panel_->ClearNodeReferences();
-    std::vector<MLNode> before = nodes_;
-    for (const auto& data : subgraphs_)
-        if (!data.expanded) before.insert(before.end(), data.internal_nodes.begin(), data.internal_nodes.end());
-    nodes_ = next.nodes;
-    subgraphs_ = next.subgraphs;
-    cached_node_positions_ = next.positions;
-    pending_positions_ = next.positions;
+    press_snapshot_.reset();
+    auto& state = from.back();
+    for (const auto& [id, pos] : pending_positions_) cached_node_positions_[id] = pos;
+    using std::swap;
+    swap(nodes_, state.nodes);
+    swap(subgraphs_, state.subgraphs);
+    swap(links_, state.links);
+    swap(cached_node_positions_, state.positions);
+    swap(next_node_id_, state.next_node_id);
+    swap(next_pin_id_, state.next_pin_id);
+    swap(next_link_id_, state.next_link_id);
+    swap(annotations_, state.annotations);
+    swap(next_annotation_id_, state.next_annotation_id);
+    SwapFramesAndGroups(state);
+    to.push_back(std::move(state));
+    from.pop_back();
+
+    pending_positions_ = cached_node_positions_;
     pending_positions_frames_ = 3;
     pending_context_reset_ = true;
-    pending_context_keep_view_ = true;
-    selected_node_ids_.clear();
-    ClearValidationState();
-    links_ = next.links;
-    next_node_id_ = next.next_node_id;
-    next_pin_id_ = next.next_pin_id;
-    next_link_id_ = next.next_link_id;
-    annotations_ = next.annotations;
-    next_annotation_id_ = next.next_annotation_id;
-    RestoreFramesAndGroups(next);
-    selected_annotation_id_ = -1;
-    dragging_annotation_id_ = -1;
+    // Let Fit measure restored cards when leaving an empty canvas.
+    pending_context_keep_view_ = !to.back().nodes.empty();
+    selected_annotation_id_ = dragging_annotation_id_ = -1;
     editing_annotation_ = false;
-
-    // Rebuild pin lookup after restoring state
+    ClearValidationState();
     RebuildPinLookup();
-    SyncDataAfterSwap(before);
-
-    // Clear selection
-    ImNodes::ClearNodeSelection();
-    ImNodes::ClearLinkSelection();
-    selected_node_id_ = -1;
-
-    spdlog::info("Redo performed (undo stack: {}, redo stack: {})",
-                 undo_stack_.size(), redo_stack_.size());
+    SyncDataAfterSwap(to.back().nodes, to.back().subgraphs);
+    ClearSelection();
+    spdlog::info("{} performed (undo stack: {}, redo stack: {})",
+                 &from == &undo_stack_ ? "Undo" : "Redo", undo_stack_.size(), redo_stack_.size());
 }
 
 // ===== Clipboard Support =====
@@ -203,24 +152,11 @@ void NodeEditor::RunEditCommand(EditCommand command) {
 }
 
 void NodeEditor::DeleteSelected() {
-    // Delete selected nodes without copying to clipboard
-    const int num_selected = ImNodes::NumSelectedNodes();
-    if (num_selected == 0) {
-        spdlog::debug("No nodes selected to delete");
-        return;
-    }
-
-    SaveUndoState();
-
-    std::vector<int> selected_ids(num_selected);
-    ImNodes::GetSelectedNodes(selected_ids.data());
-
-    for (int node_id : selected_ids) {
-        DeleteNode(node_id);
-    }
-
+    if (!CanReplaceGraph("delete selected nodes")) return;
+    detail::ReadCanvasSelection(selected_node_ids_);
+    if (selected_node_ids_.empty()) return;
+    DeleteNodes({selected_node_ids_.begin(), selected_node_ids_.end()}, true);
     ClearSelection();
-    spdlog::info("Deleted {} selected nodes", num_selected);
 }
 
 ImVec2 NodeEditor::FindEmptyPosition(ImVec2 size) {
@@ -298,59 +234,22 @@ void NodeEditor::CopySelection() {
 }
 
 bool NodeEditor::CopyNodes(const std::vector<int>& selected_ids) {
-    clipboard_.valid = false;
-    for (int id : selected_ids) {
-        if (IsSubgraphNode(id) || IsSubgraphMember(id)) {
-            spdlog::warn("Subgraph copy/cut/duplicate is not supported yet; save and load the complete graph instead.");
-            return false;
-        }
+    if (!detail::CopyGraphSelection(clipboard_, selected_ids, nodes_, links_, subgraphs_,
+                                    cached_node_positions_, pending_positions_)) {
+        spdlog::warn("Cannot copy a stale selection or parts of a subgraph. Select ordinary nodes or save the complete graph.");
+        return false;
     }
-
-    // Build set for quick lookup
-    std::set<int> selected_set(selected_ids.begin(), selected_ids.end());
-
-    // Copy the nodes and where they sit
-    clipboard_.nodes.clear();
-    clipboard_.links.clear();
-    clipboard_.positions.clear();
-    clipboard_.frame.reset();
-
-    for (int node_id : selected_ids) {
-        auto it = std::find_if(nodes_.begin(), nodes_.end(),
-            [node_id](const MLNode& node) { return node.id == node_id; });
-        if (it != nodes_.end()) {
-            clipboard_.nodes.push_back(*it);
-            const auto pos = cached_node_positions_.find(node_id);
-            if (pos != cached_node_positions_.end()) clipboard_.positions[node_id] = pos->second;
-        }
-    }
-
-    // Copy internal links (links between selected nodes only)
-    for (const auto& link : links_) {
-        if (selected_set.count(link.from_node) && selected_set.count(link.to_node)) {
-            clipboard_.links.push_back(link);
-        }
-    }
-
-    clipboard_.valid = true;
     spdlog::info("Copied {} nodes and {} internal links to clipboard",
                  clipboard_.nodes.size(), clipboard_.links.size());
     return true;
 }
 
 std::vector<int> NodeEditor::NodesInsideFrame(const CanvasFrame& frame) const {
-    std::vector<int> inside;
-    for (const auto& node : nodes_) {
-        const auto pos = cached_node_positions_.find(node.id);
-        if (pos == cached_node_positions_.end()) continue;
-        if (pos->second.x >= frame.position.x && pos->second.x <= frame.position.x + frame.size.x &&
-            pos->second.y >= frame.position.y && pos->second.y <= frame.position.y + frame.size.y)
-            inside.push_back(node.id);
-    }
-    return inside;
+    return detail::NodesInFrame(frame, nodes_, cached_node_positions_, pending_positions_);
 }
 
 void NodeEditor::CopyFrame(int frame_id) {
+    clipboard_.valid = false;  // A missing frame must not reuse the previous cut.
     const auto frame = std::find_if(frames_.begin(), frames_.end(),
                                     [frame_id](const CanvasFrame& f) { return f.id == frame_id; });
     if (frame == frames_.end()) return;
@@ -361,36 +260,27 @@ void NodeEditor::CopyFrame(int frame_id) {
 }
 
 void NodeEditor::CutFrame(int frame_id) {
+    if (!CanReplaceGraph("cut a frame")) return;
     CopyFrame(frame_id);
     if (!clipboard_.valid || !clipboard_.frame) return;
     SaveUndoState();
-    for (const auto& node : clipboard_.nodes) DeleteNode(node.id);
+    std::set<int> ids;
+    for (const auto& node : clipboard_.nodes) ids.insert(node.id);
+    if (!ids.empty()) DeleteNodes(ids, false);
     DeleteFrame(frame_id);
     ClearSelection();
 }
 
 void NodeEditor::CutSelection() {
+    if (!CanReplaceGraph("cut selected nodes")) return;
     CopySelection();
+    if (!clipboard_.valid || clipboard_.nodes.empty()) return;
 
-    if (!clipboard_.valid) {
-        return;
-    }
-
-    // Delete the selected nodes
-    const int num_selected = ImNodes::NumSelectedNodes();
-    if (num_selected > 0) {
-        SaveUndoState();
-
-        std::vector<int> selected_ids(num_selected);
-        ImNodes::GetSelectedNodes(selected_ids.data());
-
-        for (int node_id : selected_ids) {
-            DeleteNode(node_id);
-        }
-
-        ClearSelection();
-        spdlog::info("Cut {} nodes", num_selected);
-    }
+    std::set<int> ids;
+    for (const auto& node : clipboard_.nodes) ids.insert(node.id);
+    DeleteNodes(ids, true);
+    ClearSelection();
+    spdlog::info("Cut {} nodes", clipboard_.nodes.size());
 }
 
 void NodeEditor::PasteClipboard() {
@@ -404,8 +294,10 @@ void NodeEditor::PasteClipboard() {
     // Clear selection before pasting
     ImNodes::ClearNodeSelection();
 
-    // The copied layout's top-left (the frame's, when one was copied) lands
-    // at the paste offset; everything keeps its place relative to it.
+    // A fixed diagonal offset can land a single duplicate on another node.
+    // For a whole layout, retain the relative positions and staggered origin.
+    const bool single = clipboard_.nodes.size() == 1 && !clipboard_.frame;
+    const ImVec2 destination = single ? FindEmptyPosition() : paste_offset_;
     ImVec2 origin(std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
     for (const auto& [id, pos] : clipboard_.positions) {
         origin.x = std::min(origin.x, pos.x);
@@ -419,8 +311,8 @@ void NodeEditor::PasteClipboard() {
     if (clipboard_.frame) {
         CanvasFrame frame = *clipboard_.frame;
         frame.id = next_frame_id_++;
-        frame.position = ImVec2(paste_offset_.x + frame.position.x - origin.x,
-                                paste_offset_.y + frame.position.y - origin.y);
+        frame.position = ImVec2(destination.x + frame.position.x - origin.x,
+                                destination.y + frame.position.y - origin.y);
         frames_.push_back(frame);
     }
 
@@ -430,49 +322,52 @@ void NodeEditor::PasteClipboard() {
         const int old_id = clipboard_.nodes[i].id;
         const auto copied_at = clipboard_.positions.find(old_id);
         const float step = static_cast<float>(nodes_.size() + i) * 10.0f;
-        positions[old_id] = copied_at != clipboard_.positions.end()
-            ? ImVec2(paste_offset_.x + copied_at->second.x - origin.x, paste_offset_.y + copied_at->second.y - origin.y)
-            : ImVec2(paste_offset_.x + step, paste_offset_.y + step);
+        if (single) positions[old_id] = destination;
+        else if (copied_at != clipboard_.positions.end())
+            positions[old_id] = ImVec2(destination.x + copied_at->second.x - origin.x,
+                                       destination.y + copied_at->second.y - origin.y);
+        else positions[old_id] = ImVec2(destination.x + step, destination.y + step);
     }
     for (const auto& [old_id, new_id] : AddWithFreshIds(clipboard_.nodes, clipboard_.links, positions)) {
         ImNodes::SetNodeGridSpacePos(new_id, positions[old_id]);
         ImNodes::SelectNode(new_id);
     }
 
-    // Increase paste offset for next paste
-    paste_offset_.x += 50.0f;
-    paste_offset_.y += 50.0f;
-
-    // Reset paste offset if it gets too large
-    if (paste_offset_.x > 300.0f) {
-        paste_offset_ = ImVec2(50.0f, 50.0f);
+    if (!single) {
+        paste_offset_.x += 50.0f;
+        paste_offset_.y += 50.0f;
+        if (paste_offset_.x > 300.0f) paste_offset_ = ImVec2(50.0f, 50.0f);
     }
 
     spdlog::info("Pasted {} nodes and {} links",
                  clipboard_.nodes.size(), clipboard_.links.size());
 }
 
-// Copies the selection beside itself through the clipboard, then puts back
+// Copies the selection through the clipboard, then puts back
 // what the user had copied: Duplicate is not Copy.
-void NodeEditor::DuplicateSelection() {
-    const auto kept = clipboard_;
-    CopySelection();
+void NodeEditor::DuplicateSelection(int context_node) {
+    auto kept = std::move(clipboard_);
+    if (context_node >= 0) CopyNodes({context_node});
+    else CopySelection();
     if (clipboard_.valid) PasteClipboard();
-    clipboard_ = kept;
+    clipboard_ = std::move(kept);
 }
 
 // ===== Keyboard Shortcuts =====
 
 void NodeEditor::HandleKeyboardShortcuts() {
-    // Only process shortcuts when node editor window is focused
-    if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
-        return;
-    }
-    // A text field on a node has the keys: Ctrl+A, M, F ... are its typing.
-    if (ImGui::GetIO().WantTextInput) return;
+    if (!detail::CanvasHasKeyboard()) return;
 
     const bool ctrl = ImGui::GetIO().KeyCtrl;
     const bool shift = ImGui::GetIO().KeyShift;
+
+    // Share Edit > Delete selected, including its single undo snapshot.
+    if (!ctrl && !shift && !ImGui::GetIO().KeyAlt && !ImGui::GetIO().KeySuper &&
+        detail::CanvasDeletePressed()) {
+        if (ImNodes::NumSelectedNodes() > 0) DeleteSelected();
+        else if (selected_annotation_id_ >= 0) DeleteNote(selected_annotation_id_);
+        return;
+    }
 
     // Ctrl+Z - Undo
     if (ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_Z)) {
@@ -608,19 +503,21 @@ void NodeEditor::FrameNodes(const std::vector<int>& node_ids) {
     float max_x = -FLT_MAX, max_y = -FLT_MAX;
     for (int node_id : node_ids) {
         auto it = cached_node_positions_.find(node_id);
-        ImVec2 pos = (it != cached_node_positions_.end()) ? it->second : ImVec2(0, 0);
+        if (it == cached_node_positions_.end() || !placed_this_frame_.count(node_id)) continue;
+        ImVec2 pos = it->second;
+        const auto offset = ImNodes::GetNodeDisplayOffset(node_id);
+        pos.x += offset.x;
+        pos.y += offset.y;
         ImVec2 dims = ImNodes::GetNodeDimensions(node_id);
         min_x = std::min(min_x, pos.x);
         min_y = std::min(min_y, pos.y);
         max_x = std::max(max_x, pos.x + dims.x / zoom_);
         max_y = std::max(max_y, pos.y + dims.y / zoom_);
     }
-    // Zoom out until the box fits with a margin (never in past 100%, never
-    // below the wheel's minimum), then center it.
-    constexpr float kMargin = 48.0f;
-    const float fit_x = (canvas_size_.x - 2.0f * kMargin) / std::max(1.0f, max_x - min_x);
-    const float fit_y = (canvas_size_.y - 2.0f * kMargin) / std::max(1.0f, max_y - min_y);
-    zoom_ = std::clamp(std::min({fit_x, fit_y, 1.0f}), cyxwiz::studio_toolbar::kZoomMin, cyxwiz::studio_toolbar::kZoomMax);
+    if (min_x == FLT_MAX) return;
+    // Fit may temporarily go below the ordinary wheel limit. Include the
+    // larger of the overview and detail heights at the transition.
+    zoom_ = cyxwiz::studio_canvas::FitZoom(canvas_size_.x, canvas_size_.y, max_x - min_x, max_y - min_y + 28.f);
     CenterViewOn(ImVec2((min_x + max_x) * 0.5f, (min_y + max_y) * 0.5f));
 }
 

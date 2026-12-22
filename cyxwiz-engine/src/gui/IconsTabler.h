@@ -106,3 +106,5 @@
 #define ICON_TI_ABC                      "\xef\x95\xa7"  // U+F567 abc
 #define ICON_TI_BUG                      "\xee\xa9\x88"  // U+EA48 bug
 #define ICON_TI_CIRCLE_NODES             "\xef\x97\xa1"  // U+F5E1 topology-star-3
+#define ICON_TI_ARROW_AUTOFIT_WIDTH "\xee\xbc\xb7"  // U+EF37 arrow-autofit-width
+#define ICON_TI_ROUTE "\xee\xac\x97"  // U+EB17 route

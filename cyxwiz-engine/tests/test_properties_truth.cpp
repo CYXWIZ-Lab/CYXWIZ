@@ -122,8 +122,8 @@ int main() {
         cyxwiz::ParameterDefinition per;
         per.name = "per";
         Check(!shown("training", mean) && !shown("training", channel_mean) && shown("training", per),
-              "Normalize, from the training rows: no typed values, one value or one per channel");
-        Check(!shown("same", per), "Normalize, same: no choice of one value or per channel");
+              "Normalize, from the training rows: no typed values, one value, one per channel or one per column");
+        Check(!shown("same", per), "Normalize, same: no choice of Per");
     }
 
     {
@@ -166,9 +166,12 @@ int main() {
         // 76 tofix48 baseline nodes + RNN (tofix68 Studio RNN wiring) +
         // WordEmbeddings (TOFIX152) + Max-Abs Scaler, Quantile Transform and
         // Power Transform (TOFIX129 D2) + Hardswish and Hardsigmoid (TOFIX178 1.7) + ReLU6 (TOFIX178 1.9)
-        // + Cyx Transformer Decoder (TOFIX124) + Preference Loss (DPO) + Length Regulator (TOFIX251 251.16).
-        Check(covered.size() == 87,
+        // + Cyx Transformer Decoder (TOFIX124) + Preference Loss (DPO) + Length Regulator (TOFIX251 251.16)
+        // + Cox Loss (TOFIX269 269.1) + Monotonic Alignment (TOFIX251 251.16a).
+        Check(covered.size() == 89,
               "the baseline should record each specialized truth-covered node");
+        Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::CoxLoss),
+              "Cox Loss should be in specialized truth coverage");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::RNN),
               "RNN should be in specialized truth coverage");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::DataInput),
@@ -566,6 +569,44 @@ int main() {
     }
 
     {
+        // A time-to-event table: the Event column beside the Label column,
+        // Missing when the loaded table lacks it.
+        auto input = MakeNode(1, gui::NodeType::DataInput, "Rows");
+        input.parameters["file_category"] = "tabular";
+        input.parameters["dataset_name"] = "rows";
+        input.parameters["label_column"] = "duration";
+        input.parameters["event_column"] = "event";
+        gui::properties_truth::DatasetTruthFact fact;
+        fact.dataset_name = "rows";
+        fact.backing_store = "ArrowDataset";
+        fact.found = true;
+        fact.rows = 40;
+        fact.columns = {"x1", "duration", "event"};
+        std::vector<gui::properties_truth::DatasetTruthFact> facts = {fact};
+        auto report = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        const auto event_row = [](const gui::properties_truth::NodeTruthReport& r) {
+            for (const auto& p : r.properties)
+                if (p.canonical_key == "event_column") return &p;
+            return static_cast<const gui::properties_truth::PropertyTruth*>(nullptr);
+        };
+        const auto* row = event_row(report);
+        Check(row && row->label == "Event column" && row->effective_value == "event" &&
+                  !HasStatus(*row, gui::properties_truth::TruthStatus::Missing),
+              "the Event column shows beside the label");
+        facts[0].columns = {"x1", "duration"};
+        report = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        row = event_row(report);
+        Check(row && HasStatus(*row, gui::properties_truth::TruthStatus::Missing),
+              "an Event column the table lacks is Missing");
+        input.parameters.erase("event_column");
+        report = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        Check(!event_row(report), "no Event column row without one");
+    }
+
+    {
         // An image folder is labelled by its class folders or labels CSV: no
         // "Label column" row, before or after loading.
         auto input = MakeNode(1, gui::NodeType::DataInput, "Image input");
@@ -620,8 +661,8 @@ int main() {
     {
         // A paired speech file: its columns and durations, no label column and
         // no classes. It trains through its pins: no row says it cannot; in
-        // Align mode the durations say, in Compile's words, that this build
-        // has no aligner.
+        // Align mode the durations pin wired is refused in Compile's words
+        // (A1), and a column with an aligner in the graph too (A2).
         auto input = MakeNode(1, gui::NodeType::DataInput, "Speech input");
         input.parameters["file_category"] = "paired_speech";
         input.parameters["dataset_name"] = "speech";
@@ -641,13 +682,24 @@ int main() {
                   speaker && speaker->effective_value == "found by its name, or none" && durations &&
                   durations->effective_value == "from the column 'frames'",
               "paired speech: the category, the picked text column, a speaker found by name, the durations' column");
+        const auto* counted = FindProperty(unloaded, "audio_durations_unit");
+        auto counted_input = input;
+        counted_input.parameters["audio_durations_unit"] = "frames";
+        counted_input.parameters["audio_durations_hop"] = "256";
+        counted_input.parameters["audio_durations_rate"] = "22050";
+        const auto other = gui::properties_truth::ResolveNodeTruth(counted_input, gui::properties_truth::NodeTruthContext{});
+        const auto* converted = FindProperty(other, "audio_durations_unit");
+        Check(counted && counted->effective_value == "this Mel's frames" && converted &&
+                  converted->effective_value == "256-sample frames at 22050 Hz" &&
+                  converted->message.find("converts") != std::string::npos,
+              "paired speech: what the durations are counted in, and that the Engine converts them");
         Check(!FindProperty(unloaded, "paired_speech_training") && durations &&
                   !HasStatus(*durations, gui::properties_truth::TruthStatus::Unsupported) &&
                   durations->message.find("aligner") == std::string::npos,
               "paired speech: no row says it cannot train; durations from a column say nothing they cannot do");
         // Align mode: Unsupported only while the durations pin of a Data
-        // Loader it reaches is wired (until the aligner exists); unwired, a
-        // plain value saying what it will give.
+        // Loader it reaches is wired (A1); unwired, a plain value saying a
+        // Monotonic Alignment node finds them, by name when there is one.
         auto align_input = input;
         align_input.parameters["audio_durations"] = "align";
         gui::NodePin dataset;
@@ -672,12 +724,35 @@ int main() {
         const auto align = gui::properties_truth::ResolveNodeTruth(
             align_input, gui::properties_truth::NodeTruthContext{&canvas, &text_only});
         const auto* aligned = FindProperty(align, "audio_durations");
+        Check(!FindProperty(align, "audio_durations_unit"), "paired speech, Align: no durations column is counted in anything");
         Check(aligned && aligned->effective_value == "align in the Engine" &&
                   !HasStatus(*aligned, gui::properties_truth::TruthStatus::Unsupported) &&
-                  aligned->message.find("from the aligner while training") != std::string::npos &&
-                  aligned->message.find("It is not wired") != std::string::npos,
-              "paired speech in Align mode, durations pin unwired: a plain value saying what it will give: " +
+                  aligned->message == "Align: a Monotonic Alignment node in the graph finds each character's frames "
+                                      "while training; the Data Loader's durations pin gives nothing in this mode.",
+              "paired speech in Align mode, durations pin unwired: a plain value saying what gives them: " +
                   (aligned ? aligned->message : std::string("(no row)")));
+        {
+            std::vector<gui::MLNode> with_aligner = canvas;
+            with_aligner.push_back(MakeNode(4, gui::NodeType::MonotonicAlignment, "Aligner"));
+            const auto named = gui::properties_truth::ResolveNodeTruth(
+                align_input, gui::properties_truth::NodeTruthContext{&with_aligner, &text_only});
+            const auto* by_aligner = FindProperty(named, "audio_durations");
+            Check(by_aligner && !HasStatus(*by_aligner, gui::properties_truth::TruthStatus::Unsupported) &&
+                      by_aligner->message == "Align: Monotonic Alignment 'Aligner' finds each character's frames "
+                                             "while training; the Data Loader's durations pin gives nothing in this "
+                                             "mode.",
+                  "paired speech in Align mode with an aligner: a plain row naming it: " +
+                      (by_aligner ? by_aligner->message : std::string("(no row)")));
+            const auto column_with_aligner = gui::properties_truth::ResolveNodeTruth(
+                input, gui::properties_truth::NodeTruthContext{&with_aligner, &text_only});
+            const auto* both = FindProperty(column_with_aligner, "audio_durations");
+            Check(both && HasStatus(*both, gui::properties_truth::TruthStatus::Unsupported) &&
+                      both->message == "Monotonic Alignment 'Aligner' finds the durations, and 'Speech input' reads "
+                                       "them from the column 'frames': choose Align on 'Speech input', or remove the "
+                                       "Monotonic Alignment node.",
+                  "durations from a column with an aligner in the graph: refused in Compile's words: " +
+                      (both ? both->message : std::string("(no row)")));
+        }
         const auto no_links = gui::properties_truth::ResolveNodeTruth(align_input, gui::properties_truth::NodeTruthContext{});
         Check(FindProperty(no_links, "audio_durations") &&
                   !HasStatus(*FindProperty(no_links, "audio_durations"), gui::properties_truth::TruthStatus::Unsupported),
@@ -688,10 +763,11 @@ int main() {
         const auto* refused = FindProperty(wired, "audio_durations");
         Check(refused && refused->effective_value == "align in the Engine" &&
                   HasStatus(*refused, gui::properties_truth::TruthStatus::Unsupported) &&
-                  refused->message.find(cyxwiz::kPairedDurationsNeedAligner) != std::string::npos &&
-                  refused->message.find("Compile refuses the durations pin wired in this mode") != std::string::npos,
-              "paired speech in Align mode, its Data Loader's durations pin wired: Unsupported, naming the missing "
-              "aligner in Compile's words");
+                  refused->message == "In Align mode the durations come from a Monotonic Alignment node, not from "
+                                      "'Speech input': wire the Monotonic Alignment node's Durations output where the "
+                                      "durations pin goes, or choose From a column on 'Speech input'.",
+              "paired speech in Align mode, its Data Loader's durations pin wired: Unsupported, in Compile's words "
+              "(A1)");
         // A Data Loader it does not reach does not count.
         const std::vector<gui::NodeLink> other_loader = {{1, 3, 11, 2, 21}, {2, 3, 14, 2, 21}};
         const auto unreached = gui::properties_truth::ResolveNodeTruth(
@@ -2110,6 +2186,149 @@ int main() {
                                            "frames are the sum of its durations, and the layers after it mask the "
                                            "rest.",
               "Frames row names the audio pin");
+    }
+    {
+        // A Monotonic Alignment (TOFIX251 251.16a): Means from a Time
+        // Distributed, Frames from the audio pin through the Mel node, its
+        // Durations into the prior Length Regulator of the same Means, whose
+        // MSE Loss reads the audio pin. Then the same graph broken.
+        auto loader = MakeNode(1, gui::NodeType::DataLoader, "Loader");
+        AddOutput(loader, 11, "text");
+        AddOutput(loader, 12, "durations");
+        AddOutput(loader, 13, "audio");
+        auto mel = MakeNode(2, gui::NodeType::MelSpectrogram, "Mel");
+        AddInput(mel, 21, "Input");
+        AddOutput(mel, 22, "Output");
+        auto means = MakeNode(5, gui::NodeType::TimeDistributed, "Means");
+        AddInput(means, 51, "Input");
+        AddOutput(means, 52, "Output");
+        auto aligner = MakeNode(6, gui::NodeType::MonotonicAlignment, "Aligner");
+        AddInput(aligner, 61, "Means");
+        AddInput(aligner, 62, "Frames");
+        AddOutput(aligner, 63, "Durations");
+        auto prior = MakeNode(7, gui::NodeType::LengthRegulator, "Prior");
+        AddInput(prior, 71, "Encodings");
+        AddInput(prior, 72, "Durations");
+        AddInput(prior, 73, "Predicted durations");
+        AddOutput(prior, 74, "Frames");
+        auto loss = MakeNode(8, gui::NodeType::MSELoss, "Prior loss");
+        AddInput(loss, 81, "Predictions");
+        AddInput(loss, 82, "Targets");
+        const std::vector<gui::MLNode> nodes = {loader, mel, means, aligner, prior, loss};
+        const auto make_link = [](int id, int from_node, int from_pin, int to_node, int to_pin) {
+            gui::NodeLink l;
+            l.id = id;
+            l.from_node = from_node;
+            l.from_pin = from_pin;
+            l.to_node = to_node;
+            l.to_pin = to_pin;
+            return l;
+        };
+        const gui::NodeLink audio_to_mel = make_link(1, 1, 13, 2, 21);
+        const gui::NodeLink means_to_aligner = make_link(2, 5, 52, 6, 61);
+        const gui::NodeLink mel_to_aligner = make_link(3, 2, 22, 6, 62);
+        const gui::NodeLink means_to_prior = make_link(4, 5, 52, 7, 71);
+        const gui::NodeLink durations_to_prior = make_link(5, 6, 63, 7, 72);
+        const gui::NodeLink prior_to_loss = make_link(6, 7, 74, 8, 81);
+        const gui::NodeLink mel_to_loss = make_link(7, 2, 22, 8, 82);
+        const std::vector<gui::NodeLink> links = {audio_to_mel,   means_to_aligner, mel_to_aligner, means_to_prior,
+                                                  durations_to_prior, prior_to_loss, mel_to_loss};
+        gui::properties_truth::NodeTruthContext context;
+        context.nodes = &nodes;
+        context.links = &links;
+        Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::MonotonicAlignment),
+              "Monotonic Alignment has truth rows of its own");
+        const auto report = gui::properties_truth::ResolveNodeTruth(aligner, context);
+        const auto* row_means = FindProperty(report, "pin.means");
+        Check(row_means && row_means->message == "Each character's Mel mean, from 'Means'." &&
+                  HasStatus(*row_means, gui::properties_truth::TruthStatus::OK),
+              "aligner: the Means row names its source");
+        const auto* row_frames = FindProperty(report, "pin.frames");
+        Check(row_frames && row_frames->effective_value == "Mel" &&
+                  HasStatus(*row_frames, gui::properties_truth::TruthStatus::OK) &&
+                  row_frames->message.find("the Data Loader's audio pin through 'Mel'") != std::string::npos,
+              "aligner: the Frames row names the audio pin through the Mel node: " +
+                  (row_frames ? row_frames->message : std::string("(no row)")));
+        const auto* row_durations = FindProperty(report, "pin.durations");
+        Check(row_durations && HasStatus(*row_durations, gui::properties_truth::TruthStatus::OK) &&
+                  row_durations->message.find("read by 'Prior'.") != std::string::npos,
+              "aligner: the Durations row names what reads them: " +
+                  (row_durations ? row_durations->message : std::string("(no row)")));
+        const auto* row_alignment = FindProperty(report, "alignment");
+        Check(row_alignment && HasStatus(*row_alignment, gui::properties_truth::TruthStatus::OK) &&
+                  row_alignment->message ==
+                      "Monotonic Alignment: the most likely path of characters over frames; no gradient flows "
+                      "through it; trained by the prior loss 'Prior loss'.",
+              "aligner: the design's row, naming the prior loss: " +
+                  (row_alignment ? row_alignment->message : std::string("(no row)")));
+
+        // The regulator's Durations from the aligner, named so.
+        const auto regulated = gui::properties_truth::ResolveNodeTruth(prior, context);
+        const auto* from_aligner = FindProperty(regulated, "pin.durations");
+        Check(from_aligner && HasStatus(*from_aligner, gui::properties_truth::TruthStatus::OK) &&
+                  from_aligner->message == "Training, Evaluate and Run Test: from 'Aligner' (the Monotonic "
+                                           "Alignment's Durations, found while training).",
+              "Length Regulator: Durations from a Monotonic Alignment, named so: " +
+                  (from_aligner ? from_aligner->message : std::string("(no row)")));
+        // With no regulator that can speak, the prior's Predicted durations
+        // are missing (Speak cannot run the model).
+        const auto* alone = FindProperty(regulated, "pin.predicted_durations");
+        Check(alone && alone->effective_value == "Not wired" &&
+                  HasStatus(*alone, gui::properties_truth::TruthStatus::Missing),
+              "Length Regulator: the prior with nothing that speaks is missing Predicted durations: " +
+                  (alone ? alone->effective_value : std::string("(no row)")));
+        // With a decoder that has Predicted durations, the aligner's prior
+        // needs none (never spoken).
+        {
+            auto head = MakeNode(9, gui::NodeType::TimeDistributed, "Duration head");
+            AddInput(head, 91, "Input");
+            AddOutput(head, 92, "Output");
+            auto decoder = MakeNode(10, gui::NodeType::LengthRegulator, "Decoder");
+            AddInput(decoder, 101, "Encodings");
+            AddInput(decoder, 102, "Durations");
+            AddInput(decoder, 103, "Predicted durations");
+            AddOutput(decoder, 104, "Frames");
+            std::vector<gui::MLNode> speaking_nodes = nodes;
+            speaking_nodes.push_back(head);
+            speaking_nodes.push_back(decoder);
+            std::vector<gui::NodeLink> speaking_links = links;
+            speaking_links.push_back(make_link(20, 9, 92, 10, 103));
+            gui::properties_truth::NodeTruthContext speaking;
+            speaking.nodes = &speaking_nodes;
+            speaking.links = &speaking_links;
+            const auto prior_report = gui::properties_truth::ResolveNodeTruth(prior, speaking);
+            const auto* prior_predicted = FindProperty(prior_report, "pin.predicted_durations");
+            Check(prior_predicted && prior_predicted->effective_value == "not needed" &&
+                      HasStatus(*prior_predicted, gui::properties_truth::TruthStatus::OK),
+                  "Length Regulator: the aligner's prior needs no Predicted durations: " +
+                      (prior_predicted ? prior_predicted->effective_value : std::string("(no row)")));
+        }
+
+        // Broken: the Frames straight from the audio pin (A3), the Durations
+        // read by nothing (A6), so no prior loss trains the Means (A5).
+        const gui::NodeLink audio_to_aligner = make_link(3, 1, 13, 6, 62);
+        const std::vector<gui::NodeLink> broken_links = {audio_to_mel, means_to_aligner, audio_to_aligner,
+                                                         means_to_prior, prior_to_loss, mel_to_loss};
+        gui::properties_truth::NodeTruthContext broken_context;
+        broken_context.nodes = &nodes;
+        broken_context.links = &broken_links;
+        const auto broken = gui::properties_truth::ResolveNodeTruth(aligner, broken_context);
+        const auto* raw_frames = FindProperty(broken, "pin.frames");
+        Check(raw_frames && HasStatus(*raw_frames, gui::properties_truth::TruthStatus::Missing) &&
+                  raw_frames->message == "Monotonic Alignment 'Aligner' aligns to the recordings' Mel frames: wire "
+                                         "its Frames pin from the Data Loader's audio pin, through the Mel node.",
+              "aligner: Frames without the Mel node, in Compile's words");
+        const auto* unread = FindProperty(broken, "pin.durations");
+        Check(unread && HasStatus(*unread, gui::properties_truth::TruthStatus::Missing) &&
+                  unread->message == "Monotonic Alignment 'Aligner' finds durations that nothing reads: wire its "
+                                     "Durations output to a Length Regulator.",
+              "aligner: Durations read by nothing, in Compile's words");
+        const auto* untrained = FindProperty(broken, "alignment");
+        Check(untrained && HasStatus(*untrained, gui::properties_truth::TruthStatus::Missing) &&
+                  untrained->message == "Monotonic Alignment 'Aligner' learns from its Means, and no loss trains "
+                                        "them: add a Length Regulator from the same Means and these Durations into "
+                                        "an MSE Loss whose Targets are the Data Loader's audio pin.",
+              "aligner: no prior loss, in Compile's words");
     }
     std::cout << "Properties truth resolver tests passed\n";
     return 0;

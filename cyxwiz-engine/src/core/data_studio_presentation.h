@@ -46,7 +46,16 @@ struct GraphNode {
     std::string outcome, error, output_dataset, finished_at;
     std::string written_path;  // the file an output node wrote (Publish)
     std::string fitted_state;  // the fitted values a fitting node saved or applied
+    // Its other output pins' tables: (pin name, registry table), e.g. a Cox
+    // Model's ("Coefficients", "ds_operator_..._pin2").
+    std::vector<std::pair<std::string, std::string>> pin_tables;
+    uint64_t completion_id = 0;  // Process-local, stable across cache hits. The clock is display-only.
+    std::string ResultStamp() const { return completion_id ? std::to_string(completion_id) : finished_at; }
 };
+
+// The name of a node's output pin `pin` for its run's table there ("Coefficients"),
+// or "output N" (counted from 1) when the pin has no name.
+std::string PinTableName(const gui::MLNode& node, int pin);
 
 struct Dataset {
     std::string name;          // registry name ("ds_sql_101")

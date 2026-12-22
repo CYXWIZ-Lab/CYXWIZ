@@ -21,6 +21,16 @@ namespace cyxwiz {
 
 struct Batch;  // dataset_batcher.h
 
+// Synchronous observations on the training thread. The recorder never owns a
+// model tensor. Observe the return before it joins any other consumer's value.
+struct BackwardObserver {
+    virtual ~BackwardObserver() = default;
+    virtual void LossReturn(size_t head, const Tensor& value) noexcept = 0;
+    virtual void Sequential(size_t module, bool input, const Tensor& value) noexcept = 0;
+    virtual void Graph(int node, int pin, int slot, bool input, int source, int output,
+                       const Tensor* value, int axis = -1, const char* note = "") noexcept = 0;
+};
+
 // A layer module that reads a padded batch's lengths, and the input they come
 // from (TOFIX251 251.13): 0 for the one input of a run; a part's index in
 // TrainingConfiguration::fields for a source with named parts.
@@ -79,6 +89,14 @@ public:
     // forward returned).
     virtual Tensor Prediction(size_t /*head*/) const {
         throw std::runtime_error("this model has one prediction: the forward's output");
+    }
+    // What left output pin `pin_id` of node `node_id` in the last forward
+    // (TOFIX251 251.16a: a loss target made inside the model, a Monotonic
+    // Alignment's Durations, read after the forward). A model that keeps no
+    // node's output refuses it.
+    virtual Tensor OutputOf(int /*node_id*/, int /*pin_id*/) const {
+        throw std::runtime_error("this model keeps no node's output: a target made inside the model needs a graph "
+                                 "model");
     }
     // One gradient per head (fewer: the heads after them get none; an empty
     // tensor: that head gets none). Returns the input gradient.
@@ -160,12 +178,24 @@ public:
     void SetTokenPadId(std::optional<int64_t> pad_id) { token_pad_id_ = pad_id; }
     std::optional<int64_t> TokenPadId() const { return token_pad_id_; }
 
+    LayerForwardObserver ExchangeForwardObserver(LayerForwardObserver observer) {
+        layer_forward_observer_.swap(observer);
+        return observer;
+    }
     void SetLayerForwardObserver(LayerForwardObserver observer) {
         layer_forward_observer_ = std::move(observer);
+    }
+    LayerBackwardObserver ExchangeBackwardObserver(LayerBackwardObserver observer) {
+        layer_backward_observer_.swap(observer);
+        return observer;
     }
     void SetLayerBackwardObserver(LayerBackwardObserver observer) {
         layer_backward_observer_ = std::move(observer);
     }
+    BackwardObserver* ExchangeHistory(BackwardObserver* observer) {
+        return std::exchange(history_, observer);
+    }
+    BackwardObserver* History() const { return history_; }
 
     // For checkpoint / export / save paths that still need a real
     // SequentialModel; a graph model (GraphExecutableModel) returns nullptr.
@@ -183,6 +213,7 @@ protected:
 
     LayerForwardObserver layer_forward_observer_;
     LayerBackwardObserver layer_backward_observer_;
+    BackwardObserver* history_ = nullptr;
     std::vector<SequenceLengthsRoute> length_readers_;
     std::optional<int64_t> token_pad_id_;
     bool lengths_given_ = false;

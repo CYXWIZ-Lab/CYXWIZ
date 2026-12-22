@@ -20,6 +20,21 @@ void Check(bool condition, const std::string& message) {
 
 int main() {
     using namespace cyxwiz::appearance;
+    Check(kIconModes.size() == 3 && std::string(kIconModes[kDefaultIconMode]) == "Colorful",
+          "interface icons default to Colorful");
+    Check(NormalizeIconMode(0) == 0 && NormalizeIconMode(1) == 1 && NormalizeIconMode(2) == 2,
+          "all three saved modes survive normalization");
+    Check(NormalizeIconMode(-1) == kDefaultIconMode && NormalizeIconMode(3) == kDefaultIconMode,
+          "invalid modes fall back to Colorful");
+    Check(ActionTone("file.new_project") == IconTone::Green && ActionTone("file.open_project") == IconTone::Gold &&
+          ActionTone("file.save") == IconTone::Blue && ActionTone("file.exit") == IconTone::Red &&
+          ActionTone("file.preferences") == IconTone::Accent, "File preview matches the action palette");
+    Check(ActionTone("train.start") == PanelTone("Training") && ActionTone("train.stop") == IconTone::Red &&
+          ActionTone("train.pause") == IconTone::Gold && ActionTone("train.resume") == IconTone::Green,
+          "training action colors");
+    Check(PanelTone("Data") == IconTone::Blue && PanelTone("Network") == IconTone::Gold &&
+          PanelTone("Workspace") == IconTone::Accent && ActionTone("unknown") == IconTone::Accent,
+          "panel groups and unmapped actions");
     Check(NormalizeUiTextPx(15) == 15, "default interface size kept");
     Check(NormalizeUiTextPx(16) == 15 && NormalizeUiTextPx(18) == 17, "nearest interface size");
     Check(NormalizeUiTextPx(0) == 13 && NormalizeUiTextPx(99) == 20, "out of range snaps to ends");

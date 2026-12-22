@@ -53,6 +53,15 @@ GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
             if (l1 > 0.0f) grad = grad + weight.Sign() * l1;
             if (l2 > 0.0f) grad = grad + weight * (2.0f * l2);
         }
+        // A trainable parameter no loss reached this step has no gradient
+        // (GraphExecutableModel::GetGradients), but torch's penalty sums over
+        // every parameter, so its gradient is the penalty's alone.
+        for (const auto& [name, weight] : params) {
+            if (gradients.count(name)) continue;
+            Tensor penalty = l1 > 0.0f ? weight.Sign() * l1 : weight * (2.0f * l2);
+            if (l1 > 0.0f && l2 > 0.0f) penalty = penalty + weight * (2.0f * l2);
+            gradients.emplace(name, std::move(penalty));
+        }
     }
 
     if (settings.on_gradients) settings.on_gradients(gradients);

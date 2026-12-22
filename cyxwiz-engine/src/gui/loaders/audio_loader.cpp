@@ -82,6 +82,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
         entry.speaker_col     = ctx.audio_speaker_col;
         entry.durations_col   = ctx.audio_durations_col;
         entry.durations_mode  = ctx.audio_durations_mode;
+        entry.durations_count = ctx.audio_durations_count;
         entry.lowercase       = ctx.audio_lowercase;
         entry.delimiter       = ctx.delimiter;
         entry.has_header      = ctx.has_header;
@@ -203,8 +204,13 @@ std::vector<ParamSchema> AudioLoader::NodeParams() const {
         // Paired speech (a table file of recordings with their text).
         {"audio_text_col",      "",      "Paired speech: the text column (found by name if empty)"},
         {"audio_speaker_col",   "",      "Paired speech: the speaker column (found by name if empty)"},
-        {"audio_durations",     "align", "Paired speech: align (found while training) or column"},
+        {"audio_durations",     "align",
+         "Paired speech: align (a Monotonic Alignment node finds them while training) or column"},
         {"audio_durations_col", "",      "Paired speech: the durations column (mode column)"},
+        {"audio_durations_unit", "mel_frames",
+         "Paired speech: what its numbers count: mel_frames, frames, seconds or milliseconds"},
+        {"audio_durations_hop", "",      "Paired speech: samples per frame (unit frames)"},
+        {"audio_durations_rate", "",     "Paired speech: the frames' sample rate in Hz (unit frames)"},
         {"audio_lowercase",     "true",  "Paired speech: read the texts in lower case"},
     };
 }

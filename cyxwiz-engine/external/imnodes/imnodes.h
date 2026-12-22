@@ -278,7 +278,7 @@ void StyleColorsLight(ImNodesStyle* dest = NULL);
 
 // The top-level function call. Call this before calling BeginNode/EndNode. Calling this function
 // will result the node editor grid workspace being rendered.
-void BeginNodeEditor();
+void BeginNodeEditor(float width = 0.f);
 void EndNodeEditor();
 
 // Add a navigable minimap to the editor; call before EndNodeEditor after all
@@ -298,6 +298,9 @@ void PopStyleVar(int count = 1);
 
 // id can be any positive or negative integer, but INT_MIN is currently reserved for internal use.
 void BeginNode(int id);
+// CyxWiz: displace the visual bounds only, keeping saved and dragged origins stable.
+void BeginNode(int id, const ImVec2& offset_grid);
+ImVec2 GetNodeDisplayOffset(int id); // grid units
 void EndNode();
 
 ImVec2 GetNodeDimensions(int id);
@@ -337,6 +340,7 @@ void PopAttributeFlag();
 // The attributes ids used here must match the ids used in Begin(Input|Output)Attribute function
 // calls. The order of start_attr and end_attr doesn't make a difference for rendering the link.
 void Link(int id, int start_attribute_id, int end_attribute_id);
+void Link(int id, int start_attribute_id, int end_attribute_id, float bend_down);
 
 // Enable or disable the ability to click and drag a specific node.
 void SetNodeDraggable(int node_id, const bool draggable);

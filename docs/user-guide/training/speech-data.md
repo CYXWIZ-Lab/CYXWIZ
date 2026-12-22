@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-22
 related:
   - audio.md
   - ../../main-window/data-input-dialog.md
@@ -87,7 +87,7 @@ see the first row it left out (*The first: ...*).
 | **Rows that cannot be read** | It is not UTF-8 text, has more or fewer fields than the header, or names no audio file |
 | **No speaker** | A speaker column is read and its cell is empty |
 | **No group** | A group column is picked and its cell is empty |
-| **Durations** | Its durations are not whole numbers of 0 or more, or not one per character |
+| **Durations that cannot be read** | From a column: its durations are not one per character, or not numbers of 0 or more (whole numbers when they are counted in frames) |
 | **Listed again** | An earlier line names the same file with the same cells |
 
 The whole file is refused, with the reason, when it is UTF-16, has no text
@@ -99,19 +99,62 @@ too few fields.
 
 Durations say how many Mel frames each character of the text lasts.
 
-- **Align in the Engine**: nothing is read from the file. Each
-  character's frames are to be found by alignment while training.
-- **From a column**: the column holds one whole number per character,
-  separated by spaces. A row's numbers must add up to its recording's Mel
-  frames, within 2: the frames of the feature node on the audio pin, whether
-  the model reads it or not (see
+- **Align in the Engine**: nothing is read from the file. A **Monotonic
+  Alignment** node in the graph finds each character's frames while
+  training (see [Find the durations while training](#find-the-durations-while-training)).
+- **From a column**: the column holds one number per character, separated by
+  spaces. A row's numbers must add up to its recording's Mel frames, within
+  2: the frames of the feature node on the audio pin, whether the model reads
+  it or not (see
   [A model that does not read the audio](#a-model-that-does-not-read-the-audio)).
+  A row 1 or 2 frames off is fitted: its last character takes the
+  difference.
 
-Durations in Align mode come from the aligner, which this build does not
-have: the dialog says so, the **durations** pin's label on the node is
-greyed, and Compile refuses the pin wired in Align mode. **Properties**
-marks the Durations row unsupported only while the pin is wired; unwired,
-it says what the pin will give.
+In Align mode the Data Loader's **durations** pin gives nothing: its label
+on the node is greyed, and Compile refuses the pin wired. The dialog says
+*Align: a Monotonic Alignment node in the graph finds each character's frames
+while training*. **Properties** names the Monotonic Alignment node in the
+graph, and marks the Durations row unsupported while the pin is wired, or
+while **From a column** is chosen and the graph has a Monotonic Alignment
+node.
+
+### Durations counted in something else
+
+Durations made by another tool often count something other than this graph's
+Mel frames. Under **From a column**, **Counted in** says what the numbers
+are, and the Engine converts them. The file is not changed.
+
+| Counted in | The numbers are |
+| --- | --- |
+| **This Mel's frames** | Whole frames of the Mel node after this input, read as they are |
+| **Other frames** | Whole frames made at another hop or sample rate: type both, for example `256` samples at `22050` Hz |
+| **Seconds** | Lengths in seconds, such as `0.081` |
+| **Milliseconds** | Lengths in milliseconds, such as `81` |
+
+Write seconds with 3 decimals or more. With 2, a long recording can add up
+several frames off.
+
+A character ends at the sum of the numbers up to it, rounded to a Mel frame.
+The rounding does not add up over a long row. When a Mel frame is longer than
+a character, the character can be left with 0 frames.
+
+After **Apply**, with a Mel Spectrogram after the input, **Checked** shows:
+
+| Row | What it counts |
+| --- | --- |
+| **Durations add up to the recording** | Rows within 2 frames of their recording |
+| **Of those, moved by 1 or 2 frames to fit** | Rows whose last characters took a difference |
+| **Characters left with 0 frames** | Characters the file gives a length and the converted row does not |
+
+When a row is further off, training refuses the set. The dialog names the
+first line with both numbers. When one common hop and sample rate makes every
+row add up, it is named with a button, for example **Use 256 at 22050**.
+Select it, then **Apply**. Nothing changes until you do. The table **First
+rows, as the model reads them** shows the file's numbers beside the frames
+they become.
+
+A checkpoint of a run whose durations were counted in something else does not
+resume: its graph is another one.
 
 ## Read LJSpeech
 
@@ -169,11 +212,12 @@ Hover a pin for what it carries:
 | **text** | The transcript's character ids, one row per recording, 0 after each row's text, with each row's length |
 | **speaker** | The speaker's number in the Train rows' map |
 | **audio** | The recording's features from the feature node, 0 after each row's frames, with each row's frames |
-| **durations** | Mel frames per character, from the durations column or, in Align mode, the aligner |
+| **durations** | Mel frames per character, from the durations column; nothing in Align mode, where a Monotonic Alignment node finds them |
 
 While **Align in the Engine** is chosen on the Data Input, the
-**durations** label is greyed and its hover says *from the aligner while
-training; Compile refuses it wired until the aligner exists*. The dialog's
+**durations** label is greyed and its hover says *Align: a Monotonic
+Alignment node in the graph finds each character's frames while training;
+this pin gives nothing in this mode*. The dialog's
 **Output pins** card, under **Speakers**, lists the four pins in the same
 order with their types, and its last line names the Data Loader they are on
 (*On the right edge of 'Loader', the Data Loader this set reaches, in this
@@ -237,7 +281,8 @@ Compile refuses, each by name:
 | What | What to do |
 | --- | --- |
 | The **speaker** pin wired, and the set has no speaker column | Pick the speaker column, or unwire the pin |
-| The **durations** pin wired in Align mode | Choose **From a column**, or unwire the pin |
+| The **durations** pin wired in Align mode | Wire the Monotonic Alignment node's **Durations** where the pin goes, or choose **From a column** |
+| A Monotonic Alignment node, and the durations **From a column** | Choose **Align in the Engine**, or remove the Monotonic Alignment node |
 | The audio or durations as the target of a loss other than MSE, L1, Smooth L1 or Huber Loss (an extension loss too) | Use one of those four: they read each row's length and average over its real frames or tokens only; other losses would read the padding too |
 | The text as the loss's target | Use another part: the text's token ids are classes, and a class loss that reads each row's length is not in this version |
 | A prediction with other values a step than its padded target ("'Mel out' gives 80 values a step, and the audio target has 40 bins") | Give the prediction the target's values a step (one more axis of size 1 is accepted) |
@@ -344,8 +389,10 @@ sums and their histories.
 
 A **Length Regulator** turns one vector per character into Mel frames, as
 FastSpeech does: each character's vector repeated by its duration, then zero
-frames up to the batch's longest recording. The set needs its durations
-**From a column**.
+frames up to the batch's longest recording. The durations come from the
+Data Loader's **durations** pin (**From a column**), or from a Monotonic
+Alignment node in Align mode (see
+[Find the durations while training](#find-the-durations-while-training)).
 
 1. Wire the text into an **Embedding** (and a **Transformer Encoder**), then
    into the Length Regulator's **Encodings**.
@@ -372,16 +419,100 @@ Compile refuses, each by name on the regulator:
 
 | What | What to do |
 | --- | --- |
-| Nothing on **Durations** | Wire the Data Loader's durations pin (durations From a column) |
+| Nothing on **Durations** | Wire the Data Loader's durations pin (durations From a column), or a Monotonic Alignment node's **Durations** |
 | No loss after it reads the audio pin, or losses after it read two parts | Lead its output, through the layers after it, into one loss whose **Targets** come from the audio pin |
 | **Encodings** not one vector per character | Wire it after a layer that keeps the characters, such as a Transformer Encoder |
-| **Durations** or **Encodings** not from the Data Loader's text | Both must come from the text and durations pins |
+| **Durations** or **Encodings** not from the Data Loader's text | Both must come from the text: the text and durations pins, or a Monotonic Alignment whose **Means** come from the text |
 | **Predicted durations** of more than one value per character | Use a Time Distributed head with 1 unit |
 | **Predicted Form** against the duration loss's **Targets** | Set the same form on both |
 
 An unwired **Predicted durations** is a warning: the model trains, and Speak
-cannot run it. **Code** export refuses the Length Regulator for now; train it
-in the Engine.
+cannot run it. **Code** exports it to PyTorch only: see
+[Export the graph's code](#export-the-graphs-code).
+
+### Find the durations while training
+
+A set without a durations column, such as LJSpeech, trains with a
+**Monotonic Alignment** node: monotonic alignment search, as Glow-TTS and
+Grad-TTS do. Every step it scores each recording frame under each
+character's Mel mean and keeps the path through the characters in order
+with the highest total score. Every character gets at least one frame, and
+each row's durations add up to its frames. No gradient flows through it:
+the means learn through a prior loss. Load the set with **Durations** set
+to **Align in the Engine**, then wire:
+
+1. The **text** pin into an **Embedding** and a **Transformer Encoder**:
+   the encodings.
+2. The encodings into a **Time Distributed** with as many units as the Mel
+   Spectrogram has bands, into the Monotonic Alignment's **Means**: each
+   character's Mel mean.
+3. The **audio** pin into a **Mel Spectrogram**, and its output into the
+   Monotonic Alignment's **Frames**.
+4. The prior loss: a **Length Regulator** with the same means on
+   **Encodings** and the Monotonic Alignment's **Durations** on
+   **Durations**, into an **MSE Loss** whose **Targets** are the Mel
+   Spectrogram's output. It is never spoken, so leave its **Predicted
+   durations** empty: Properties shows *not needed* once the decoder in
+   step 6 has them.
+5. The decoder: a second **Length Regulator** with the encodings and the
+   same **Durations**, then the layers that make the Mel bins, into an
+   **L1 Loss** on the Mel Spectrogram's output.
+6. For Speak, a duration head: a **Time Distributed** with 1 unit from the
+   encodings into the decoder regulator's **Predicted durations**, and into
+   an **MSE Loss** with **Targets** log(1 + target), whose **Targets** pin
+   reads the Monotonic Alignment's **Durations**. Leave the Data Loader's
+   durations pin unwired.
+
+```mermaid
+flowchart LR
+    text[text pin] --> enc[Embedding, Transformer Encoder]
+    enc --> means[Time Distributed: Mel bands]
+    audio[audio pin] --> mel[Mel Spectrogram]
+    means --> mas[Monotonic Alignment]
+    mel -->|Frames| mas
+    means --> prior[Length Regulator: prior]
+    mas -->|Durations| prior
+    prior --> mse[MSE Loss]
+    mel -->|Targets| mse
+    enc --> dec[Length Regulator: decoder]
+    mas -->|Durations| dec
+    dec --> bins[Mel layers] --> l1[L1 Loss]
+    mel -->|Targets| l1
+    enc --> head[Time Distributed: 1 unit]
+    head -->|Predicted durations| dec
+    head --> dur[MSE Loss: durations]
+    mas -->|Targets| dur
+```
+
+The durations loss reads the durations the Monotonic Alignment found that
+step, cast to numbers and taken as log(1 + frames) when its **Targets** is
+log(1 + target), over each row's real characters. Training, Evaluate and
+Run Test all find them the same way. The search runs on the run's device.
+At the start the means are random and the path near the diagonal; it
+sharpens as the prior loss falls.
+
+Before the first step, a recording with fewer Mel frames than its text has
+characters stops the run: *line 12 ('wavs/a.wav') has 40 characters and 31
+Mel frames: Align gives every character at least one frame, so a recording
+needs at least as many frames as characters. Use a smaller hop length on
+the Mel node, or leave the row out.*
+
+Compile refuses, each by name on the Monotonic Alignment:
+
+| What | What to do |
+| --- | --- |
+| **Frames** not from the audio pin through the Mel Spectrogram | Wire **Frames** from the Data Loader's audio pin, through the Mel node |
+| **Means** with another width than the Mel bands | Give the layer before **Means** as many units as the Mel node has bands |
+| **Means** not one vector per character | Wire it after a layer that keeps the characters, such as a Time Distributed |
+| No prior loss trains the means | Add a Length Regulator from the same means and these **Durations** into an MSE Loss whose **Targets** are the audio |
+| A loss on these **Durations** whose prediction is made from them | Predict the durations with a head on the encodings, not from the Monotonic Alignment |
+
+**Durations** that nothing reads is a warning. The Monotonic Alignment's
+**Properties** has a row per pin and an **Alignment** row: *Monotonic
+Alignment: the most likely path of characters over frames; no gradient flows
+through it; trained by the prior loss 'Prior loss'*, or what is missing, in
+Compile's words. **Code** exports it to PyTorch only: see
+[Export the graph's code](#export-the-graphs-code).
 
 ## Export the graph's code
 
@@ -417,12 +548,35 @@ and the loss as each loss times its weight: `loss = 0.1 *
 masked_loss(criterion_durations, durations_pred, durations,
 durations_lengths, 'mean') + 1 * criterion_speaker(speaker_pred, speaker)`.
 
+A [Length Regulator](#make-the-mel-frames-from-the-text) is written as a
+`LengthRegulator` module at the top of the file, with the Engine's
+arithmetic: one alignment matrix per batch and one batched matmul, and for
+Speak, `floor(frames x duration scale + 0.5)` frames per character (halves
+round up, as the Engine rounds them). The forward calls it with each input
+from its own source and the text's lengths, `x, v10_lengths =
+self.layer3(v7, durations, v8, text_lengths)`, and the layers after it read
+the frames' lengths it returns (`v10_key_padding` for a Transformer
+Encoder). When the audio is a forward argument, it also takes
+`max_frames=audio.size(1)`, so its frames match the recordings'. A
+durations part that the regulator reads and a loss compares is unpacked
+once; its log goes in `durations_log`.
+
+A [Monotonic Alignment](#find-the-durations-while-training) is written as a
+`MonotonicAlignment` module: the same search, with no gradient. The forward
+returns the durations it finds after the predictions, `return x, v10, v14,
+v9`, and the loop trains the duration head on them, one per character:
+`aligned_durations_lengths = (text != 0).sum(dim=1).clamp(min=1)`, then
+`masked_loss(criterion_head3, head3_pred, aligned_durations,
+aligned_durations_lengths, 'mean')`. TensorFlow, Keras and PyCyxWiz refuse
+either node by name, and PyTorch refuses them in a graph that is not on a
+Data Loader's named pins.
+
 ## Where else it shows
 
 - The data strip above the tabs counts *recordings with text*, no classes.
-- The Data Input's **Properties** lists the columns, the durations and
-  **Lower case** (in Align mode with the durations pin wired, that this
-  build has no aligner), and the **Parts** row; the Data Loader's has a row
+- The Data Input's **Properties** lists the columns, the durations, what
+  they are counted in and **Lower case** (in Align mode, the Monotonic Alignment node that finds the
+  durations), and the **Parts** row; the Data Loader's has a row
   per pin: its type, what it is wired to and, after Compile, which layers
   read its lengths.
 - Data Studio's **Sources** shows *N recordings with text* and *paired

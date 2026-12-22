@@ -104,6 +104,11 @@ GraphDatasetCatalog GetGraphDatasetCatalog();
 
 std::shared_ptr<ArrowDataset> GraphArrowDataset(const std::string& name);
 std::shared_ptr<ParquetBackedDataset> GraphParquetDataset(const std::string& name);
+// What holds a loaded table's rows now: its in-memory Arrow table, else its
+// Parquet file on disk; nullptr when none. A dataset reloaded or replaced
+// holds new ones, so this tells whether facts taken from a table (a column
+// sample, a profile, a step's result) are still about the table loaded.
+std::shared_ptr<const void> GraphTableIdentity(const std::string& name);
 std::shared_ptr<const SparseFeatureDataset> GraphSparseDataset(const std::string& name);
 bool GraphDatasetIsKind(const std::string& name, GraphDatasetKind kind);
 std::optional<GraphTextDatasetInfo> GraphTextDatasetInfoFor(const std::string& name);

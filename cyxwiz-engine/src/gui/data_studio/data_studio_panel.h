@@ -19,6 +19,7 @@
 #include "correlation_view.h"
 #include "distribution_view.h"
 #include "tests_view.h"
+#include "time_to_event_view.h"
 #include "regression_view.h"
 #include "groups_view.h"
 #include "projection_view.h"
@@ -50,7 +51,7 @@ class DataStudioPanel {
 public:
     // Explore's tabs, in the order they show.
     // Images shows only for an image dataset.
-    enum class ExploreTab { Query, Profile, Images, Missing, Outliers, Correlation, Distribution, Tests, Regression, Groups, Projection, Series, Forecast, Signal, Text, Visualize, Plugins };
+    enum class ExploreTab { Query, Profile, Images, Missing, Outliers, Correlation, Distribution, Tests, Regression, TimeToEvent, Groups, Projection, Series, Forecast, Signal, Text, Visualize, Plugins };
 
     DataStudioPanel();
     ~DataStudioPanel() = default;
@@ -145,6 +146,7 @@ private:
     std::unique_ptr<DistributionView> distribution_;
     std::unique_ptr<TestsView> tests_;
     std::unique_ptr<RegressionView> regression_;
+    std::unique_ptr<TimeToEventView> time_to_event_;
     std::unique_ptr<GroupsView> groups_;
     std::unique_ptr<ProjectionView> projection_;
     std::unique_ptr<PluginsView> plugins_;

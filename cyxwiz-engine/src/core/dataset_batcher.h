@@ -1,8 +1,10 @@
 #pragma once
+#include "loader_sample.h"
 
 #include "data_registry.h"
 #include "arrow_dataset.h"
 #include "fitted_step.h"
+#include "normalize_divisor.h"
 #include "role_transform.h"
 #include "token_lengths.h"
 #include <cyxwiz/layers/linear_sparse_csr.h>
@@ -113,6 +115,7 @@ struct Batch {
     // so a wrapper that queues batches (PrefetchBatcher) passes it on as it was
     // when the batch was made.
     bool last = false;
+    LoaderSample loader;
     // A source with several named parts (paired speech) puts each here, with
     // its own lengths, and leaves data, labels and lengths empty. Empty for
     // every other batch, whose one input stays `data`.
@@ -323,6 +326,35 @@ public:
     virtual std::string SourceSampleName(size_t /*index*/) const { return {}; }
     // The classes in label order, when the batcher knows them.
     virtual std::vector<std::string> ClassNames() const { return {}; }
+    // A column's values at source rows (Batch::row_ids) as text, a missing
+    // value empty (TOFIX269 269.1: a C-index's strata). False, with `error`,
+    // when the batcher cannot read its table's columns by row or the table
+    // has no such column.
+    virtual bool ColumnTextAtRows(const std::string& /*column*/, const std::vector<int64_t>& /*rows*/,
+                                  std::vector<std::string>& /*values*/, std::string& error) const {
+        error = "this data is not read from a table by row";
+        return false;
+    }
+    // The same as numbers, NaN when missing or not a number (a time-to-event
+    // target's times in float64 for the C-index, and its up-front check).
+    virtual bool ColumnNumbersAtRows(const std::string& /*column*/, const std::vector<int64_t>& /*rows*/,
+                                     std::vector<double>& /*values*/, std::string& error) const {
+        error = "this data is not read from a table by row";
+        return false;
+    }
+    // This batcher's part of the split, before balancing or shuffling, a
+    // piece at a time (a table in memory at once, a Parquet file a row group
+    // at a time): `visit` gets the piece's `columns` (in that order) and the
+    // part's rows within them, and returns false with `error` to stop.
+    // False, with `error`, when the batcher does not read a table by row or a
+    // column is missing (a time-to-event target's up-front check).
+    using PartColumnsVisitor = std::function<bool(const std::vector<std::shared_ptr<arrow::ChunkedArray>>& columns,
+                                                  const std::vector<int64_t>& rows, std::string& error)>;
+    virtual bool VisitPartColumns(const std::vector<std::string>& /*columns*/, const PartColumnsVisitor& /*visit*/,
+                                  std::string& error) const {
+        error = "this data is not read from a table by row";
+        return false;
+    }
 
     // Normalize from the training rows (TOFIX253 Part B, normalize_from_training.h).
     // The numbers (as GetSourceSamples takes them) of the Train part's items,
@@ -335,6 +367,10 @@ public:
     virtual std::optional<TrainChannelMoments> MeasureTrainChannels() const { return std::nullopt; }
     // What its items are called, plural: "rows", "images", "clips".
     virtual std::string SourceItemWord() const { return "rows"; }
+    // The feature columns its rows carry, in batch order (a table's; Normalize
+    // Each column names its values by them); empty when the items are not
+    // rows of named columns.
+    virtual std::vector<std::string> FeatureColumnNames() const { return {}; }
 };
 
 // `count` items spread evenly over `total` items from `index` (Top images,
@@ -425,7 +461,7 @@ public:
 
     // The feature columns read, in order: the trained model's inputs by name
     // (their count is the input width).
-    std::vector<std::string> FeatureColumnNames() const;
+    std::vector<std::string> FeatureColumnNames() const override;
 
     // IBatcher interface
     Batch GetNextBatch() override;
@@ -444,6 +480,12 @@ public:
     // Rows of the table by number, as validation sees them (TOFIX178 6.0b).
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
     size_t SourceSampleCount() const override;
+    bool ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                          std::vector<std::string>& values, std::string& error) const override;
+    bool ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                             std::vector<double>& values, std::string& error) const override;
+    bool VisitPartColumns(const std::vector<std::string>& columns, const PartColumnsVisitor& visit,
+                          std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::optional<std::vector<size_t>> TrainSourceItems() const override;
@@ -464,6 +506,8 @@ public:
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     // The feature columns a batch holds (the model's input width).
     size_t FeatureCount() const { return num_features_; }
+    // Original split membership, before class balancing repeats or drops rows.
+    size_t PartitionRowCount() const { return base_indices_.size(); }
 
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;
@@ -477,8 +521,9 @@ public:
 
 private:
     // The continuous target's `width` ordered columns, the label and
-    // <label>_1 ...: none is a feature. Throws when one is missing.
-    void SetTargetColumns(size_t width);
+    // <label>_1 ...; a time-to-event target's two, the label (the time) and
+    // `event_column`: none is a feature. Throws when one is missing.
+    void SetTargetColumns(size_t width, const std::string& event_column);
     void ExcludeColumns(const std::vector<std::string>& names);
     Batch AssembleBatch(const int64_t* rows, size_t n);
     // Throws when a feature or label column holds missing values (null, or
@@ -519,10 +564,8 @@ private:
     std::vector<std::string> excluded_columns_;  // kept out by their roles (ExcludeColumns)
     size_t num_features_ = 0;
 
-    // Preprocessing
-    bool normalize_ = false;
-    float norm_mean_ = 0.0f;
-    float norm_std_ = 1.0f;
+    // Preprocessing: Normalize, one pair or one per feature column.
+    TableNormalize normalize_;
     // The role transform's target form (unset: no transform yet) and its
     // one-hot width and target transform (offsets / scales per column).
     std::optional<TargetForm> target_form_;
@@ -551,9 +594,9 @@ private:
     void SelectFeatureColumns();
     void RebuildBalancedIndices();
     void GatherFeatures(const std::shared_ptr<arrow::Table>& table, const int64_t* rows, size_t count,
-                        float* out) const;
+                        float* out, LoaderSample& sample) const;
     void NormalizeInPlace(std::vector<float>& values) const;
-    bool PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table);
+    bool PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table, LoaderSample& sample);
     void DropResidentFeatures();
 };
 

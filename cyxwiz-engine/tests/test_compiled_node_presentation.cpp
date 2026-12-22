@@ -194,6 +194,35 @@ void CheckPaddedTargetLossCard() {
     Check(detail(speaker, "Reduction") == "mean over every row", "the speaker loss averages over every row: " +
                                                                     detail(speaker, "Reduction"));
 
+    // A target made inside the model: the aligner's Durations, over the
+    // text's lengths (Align mode: no durations part).
+    {
+        gui::MLNode aligner;
+        aligner.id = 7;
+        aligner.name = "Aligner";
+        aligner.type = gui::NodeType::MonotonicAlignment;
+        gui::MLNode duration_loss = loss;
+        duration_loss.type = gui::NodeType::MSELoss;
+        duration_loss.parameters = {{"reduction", "mean"}, {"targets", "log1p"}};
+        cyxwiz::TrainingConfiguration made = config;
+        cyxwiz::CompiledFieldPin text;
+        text.name = "text";
+        text.role = cyxwiz::FieldRole::Input;
+        text.lengths_padded = true;
+        made.fields = {text};
+        cyxwiz::CompiledLoss compiled;
+        compiled.node_id = 4;
+        compiled.target_made_by = {7, 70};
+        made.losses = {compiled};
+        cyxwiz::CompiledNodeInputs made_inputs = inputs;
+        made_inputs.config = &made;
+        const auto made_card = cyxwiz::BuildCompiledNodeCard({speech, duration_loss, aligner}, {}, 4, made_inputs);
+        Check(detail(made_card, "Reduction") == "mean over real tokens (the text lengths)",
+              "a made target's loss averages over real tokens: " + detail(made_card, "Reduction"));
+        Check(detail(made_card, "Target") == "Durations of 'Aligner', found while training, as log(1 + target)",
+              "it compares with the aligner's Durations: " + detail(made_card, "Target"));
+    }
+
     config.fields.clear();
     const auto table = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
     Check(table.details.empty(), "a table run's loss card has no Reduction or Target row");

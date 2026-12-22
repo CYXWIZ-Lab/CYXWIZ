@@ -142,7 +142,9 @@ void KpiCard(const char* id, const char* label, const ImVec4& dot, const char* v
     ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + 4.0f, at.y + line * 0.5f), 4.0f, ImGui::GetColorU32(dot));
     ImGui::Dummy(ImVec2(8.0f, line));
     ImGui::SameLine(0.0f, t.space_sm);
-    ImGui::TextColored(t.text_dim, "%s", label);
+    // Wrapped beside the dot: a loss card's title ("Frames loss · audio ·
+    // epoch 30") is cut by a narrow card otherwise.
+    TextWrapAnywhere(label, t.text_dim);
     // The value in the bold face at 1.45 times the text size.
     ImFont* font = GetFont(Font::Bold) ? GetFont(Font::Bold) : ImGui::GetFont();
     const float size = ImGui::GetFontSize() * 1.45f;

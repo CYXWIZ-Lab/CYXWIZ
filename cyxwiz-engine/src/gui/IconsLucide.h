@@ -62,3 +62,5 @@
 #define ICON_LU_LINK             "\xee\x83\xbf"  // U+E0FF link
 #define ICON_LU_TARGET           "\xee\x85\xb6"  // U+E176 target
 #define ICON_LU_ZAP              "\xee\x86\xaa"  // U+E1AA zap
+#define ICON_LU_STRETCH_HORIZONTAL "\xee\x89\xb3"  // U+E273 stretch-horizontal
+#define ICON_LU_ROUTE "\xee\x95\x82"  // U+E542 route

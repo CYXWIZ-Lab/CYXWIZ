@@ -112,6 +112,12 @@ public:
     // Get builtin patterns directory
     const std::string& GetBuiltinPatternsDirectory() const { return builtin_patterns_dir_; }
 
+    // Read-only previews resolve the same template defaults as insertion.
+    std::string SubstituteParams(
+        const std::string& template_str,
+        const std::map<std::string, std::string>& params
+    ) const;
+
 private:
     PatternLibrary();
     ~PatternLibrary() = default;
@@ -120,12 +126,6 @@ private:
 
     // Parse pattern JSON
     bool ParsePatternJson(const std::string& json_content, Pattern& out_pattern) const;
-
-    // Substitute parameters in a template string
-    std::string SubstituteParams(
-        const std::string& template_str,
-        const std::map<std::string, std::string>& params
-    ) const;
 
     // Convert node type string to NodeType enum
     NodeType StringToNodeType(const std::string& type_str) const;

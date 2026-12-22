@@ -59,13 +59,14 @@ FeatureImportanceResult ScoredImportance(FeatureImportanceResult all, const std:
 FeatureImportanceAnalyzer::ModelForward ImportanceForward(std::shared_ptr<IExecutableModel> model,
                                                           const TrainingConfiguration& trained,
                                                           std::vector<std::vector<double>> inputs,
-                                                          std::vector<size_t> scored, bool classes) {
+                                                          std::vector<size_t> scored, bool classes,
+                                                          std::vector<std::string> names) {
     const size_t width = inputs.empty() ? 0 : inputs.front().size();
     std::vector<float> base(inputs.size() * width, 0.0f);
     for (size_t r = 0; r < inputs.size(); ++r)
         for (size_t f = 0; f < width; ++f) base[r * width + f] = static_cast<float>(inputs[r][f]);
     return [model = std::move(model), trained, base = std::move(base), rows = inputs.size(), width,
-            scored = std::move(scored), classes](const Tensor& picked) {
+            scored = std::move(scored), classes, names = std::move(names)](const Tensor& picked) {
         if (picked.Shape().size() != 2 || picked.Shape()[0] != rows || picked.Shape()[1] != scored.size())
             throw std::invalid_argument("Feature Importance gave rows that do not match the table");
         // The scored columns put back among every model input.
@@ -73,7 +74,7 @@ FeatureImportanceAnalyzer::ModelForward ImportanceForward(std::shared_ptr<IExecu
         const float* values = picked.ReadData<float>();
         for (size_t r = 0; r < rows; ++r)
             for (size_t j = 0; j < scored.size(); ++j) full[r * width + scored[j]] = values[r * scored.size() + j];
-        const Tensor outputs = ModelOutputsForRows(*model, trained, Tensor({rows, width}, full.data()));
+        const Tensor outputs = ModelOutputsForRows(*model, trained, Tensor({rows, width}, full.data()), names);
         if (!classes) return outputs;
         const RowPredictions predicted = ClassesFromOutputs(trained, outputs);
         size_t k = 1;

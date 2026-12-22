@@ -485,6 +485,7 @@ void TestPairedSettings() {
     s.group_column = "voice";
     s.durations_column = "frames";
     s.durations = cyxwiz::AudioDurationsMode::Column;
+    s.durations_count = {cyxwiz::AudioDurationsUnit::Frames, 300, 24000};
     s.lowercase = false;
     s.delimiter = '\t';
     s.has_header = false;
@@ -498,6 +499,25 @@ void TestPairedSettings() {
     Check(params.at("delimiter") == "\t" && params.at("quote_char").empty() && params.at("has_header") == "false" &&
               params.at("audio_durations") == "column" && params.at("audio_lowercase") == "false",
           "the keys hold the delimiter, no quote, no header, the durations' way and the case");
+
+    Check(params.at("audio_durations_unit") == "frames" && params.at("audio_durations_hop") == "300" &&
+              params.at("audio_durations_rate") == "24000",
+          "what the durations count, with their hop and rate");
+    auto bad = params;
+    bad["audio_durations_hop"] = "0";
+    bad["audio_durations_rate"] = "fast";
+    bad["audio_durations_unit"] = "beats";
+    const auto kept = view::ReadPairedSpeechSettings(bad).durations_count;
+    Check(kept.unit == cyxwiz::AudioDurationsUnit::MelFrames && kept.hop == 256 && kept.rate == 22050,
+          "a unit, hop or rate that is not one keeps the default");
+    for (int unit = 0; unit < 4; ++unit) {
+        view::PairedSpeechSettings each;
+        each.durations_count.unit = static_cast<cyxwiz::AudioDurationsUnit>(unit);
+        view::Parameters saved;
+        view::WritePairedSpeechSettings(each, saved);
+        Check(view::ReadPairedSpeechSettings(saved) == each && saved.at("audio_durations_hop").empty() == (unit != 1),
+              std::string("counted in ") + view::kPairedCountedInLabels[unit] + ": read back as written");
+    }
 
     view::PairedSpeechSettings own;
     own.text_column = "sentence";
@@ -628,17 +648,30 @@ void TestLjSpeechHint() {
 }
 
 void TestPairedDurations() {
-    std::cout << "paired speech: durations say what each way gives; Align that this build has no aligner\n";
+    std::cout << "paired speech: durations say what each way gives; Align that a Monotonic Alignment node finds "
+                 "them\n";
     view::PairedSpeechSettings s;
     const std::string align = view::PairedDurationsText(s);
-    Check(Has(align, cyxwiz::kPairedDurationsNeedAligner) && Has(align, "alignment") &&
-              Has(align, "Compile refuses the durations pin wired in this mode"),
-          "Align: Compile's words, and that the durations pin cannot be wired: " + align);
+    Check(align == "Align: a Monotonic Alignment node in the graph finds each character's frames while training; "
+                   "nothing is read from the file, and the Data Loader's durations pin gives nothing in this mode.",
+          "Align: a Monotonic Alignment node finds them, and the durations pin gives nothing: " + align);
     s.durations = cyxwiz::AudioDurationsMode::Column;
     s.durations_column = "frames";
     const std::string column = view::PairedDurationsText(s);
     Check(Has(column, "'frames'") && Has(column, "within 2") && !Has(column, "aligner") && !Has(column, "cannot"),
           "From a column: the column and the tolerance, nothing it cannot do: " + column);
+    using Unit = cyxwiz::AudioDurationsUnit;
+    const auto text = [&s](Unit unit) {
+        s.durations_count.unit = unit;
+        return view::PairedDurationsText(s);
+    };
+    Check(Has(text(Unit::Frames), "counted at another hop or sample rate. The Engine converts them") &&
+              Has(text(Unit::Seconds), "such as 0.081. Use 3 decimals or more") &&
+              Has(text(Unit::Milliseconds), "such as 81. The Engine converts them") &&
+              !Has(text(Unit::MelFrames), "converts"),
+          "each unit says what a number is: " + text(Unit::Seconds));
+    Check(view::FrameLengthText(256, 22050) == "11.61 ms" && view::FrameLengthText(0, 22050) == "-",
+          "a frame's length: " + view::FrameLengthText(256, 22050));
 }
 
 cyxwiz::AudioManifestRow SpeechRow(const std::string& path, const std::string& text, const std::string& speaker,
@@ -693,6 +726,60 @@ void TestPairedChecks() {
     Check(Has(checks.note, "Audit") && Has(checks.note, "line number"), "the note: " + checks.note);
     s.durations = cyxwiz::AudioDurationsMode::Column;
     Check(view::MakePairedChecks(m, s).rows.size() == checks.rows.size(), "From a column: the durations count instead");
+    const auto column = view::MakePairedChecks(m, s);
+    Check(std::any_of(column.rows.begin(), column.rows.end(),
+                      [](const view::CheckRow& r) { return r.label == "Durations that cannot be read" && r.value == "0"; }),
+          "the row counts the durations left out, not those that add up");
+}
+
+// The durations column against the Mel's frames, at Apply (TOFIX251 251.16b).
+void TestPairedDurationsView() {
+    std::cout << "paired speech: the durations against the Mel frames after Apply\n";
+    using Unit = cyxwiz::AudioDurationsUnit;
+    cyxwiz::AudioManifest m;
+    m.paired = true;
+    // 8000 samples: 63 frames of 128 at 8000 Hz; 87 frames of 256 at 22050 Hz.
+    m.rows = {SpeechRow("a.wav", "abc", "", 1.0), SpeechRow("b.wav", "de", "", 1.0),
+              SpeechRow("gone.wav", "", "", 0, "line 4: the row gives no text"), SpeechRow("c.wav", "fgh", "", 1.016)};
+    m.rows[0].durations = {40, 30, 17};
+    m.rows[1].durations = {50, 37};
+    m.rows[3].durations = {60, 1, 26};  // 64 frames: moved by 1; the second character has 0
+    for (size_t i = 0; i < m.rows.size(); ++i) m.rows[i].line = i + 2;
+    cyxwiz::AudioPreprocessingConfig mel;
+    mel.has_feature_node = true;
+    mel.feature_type = cyxwiz::AudioFeatureType::MelSpectrogram;
+    mel.spec.n_fft = 256;
+    mel.spec.hop_length = 128;
+    view::PairedSpeechSettings s;
+    Check(view::MakePairedDurationsView(m, s, view::FeatureAfterInput::Feature, mel, 8000, 8).checks.empty(),
+          "aligned: no durations are checked");
+    s.durations = cyxwiz::AudioDurationsMode::Column;
+    const auto off = view::MakePairedDurationsView(m, s, view::FeatureAfterInput::Feature, mel, 8000, 8);
+    Check(off.checks.size() == 3 && off.checks[0].label == "Durations add up to the recording" && off.checks[0].value == "0 of 3" &&
+              off.checks[0].tone == view::Tone::Error,
+          "read as Mel frames, no row adds up");
+    Check(off.refused == "3 recordings are more than 2 frames off, so training will not start. Line 2 adds up to 87 frames "
+                         "for a recording of 63.",
+          "what training would refuse: " + off.refused);
+    Check(off.suggested && *off.suggested == cyxwiz::AudioDurationsCount{Unit::Frames, 256, 22050} &&
+              off.hint == "Every row adds up at 256 samples and 22050 Hz (11.61 ms a frame)." && off.use_hint == "Use 256 at 22050",
+          "the hint: " + off.hint);
+    Check(off.rows.rows.size() == 3 && off.rows.rows[0] == std::vector<std::string>{"abc", "40 30 17", "-", "87 / 63, off"},
+          "a row that is off shows both numbers and no frames");
+    s.durations_count = *off.suggested;
+    const auto read = view::MakePairedDurationsView(m, s, view::FeatureAfterInput::Feature, mel, 8000, 8);
+    Check(read.checks[0].value == "3 of 3" && read.checks[0].tone == view::Tone::Ok && read.checks[1].value == "1" &&
+              read.checks[2].value == "1" && read.refused.empty() && !read.suggested,
+          "taken: every row adds up, 1 moved, 1 character with 0 frames");
+    Check(read.rows.rows[0] == std::vector<std::string>{"abc", "40 30 17", "29 22 12", "63 / 63"} &&
+              read.rows.rows[2] == std::vector<std::string>{"fgh", "60 1 26", "44 0 20", "64 / 64 (moved 1)"},
+          "the frames the model reads: " + read.rows.rows[2][2] + ", " + read.rows.rows[2][3]);
+    Check(view::MakePairedDurationsView(m, s, view::FeatureAfterInput::Feature, mel, 8000, 1).rows.rows.size() == 1,
+          "as many rows as asked for");
+    const auto unknown = view::MakePairedDurationsView(m, s, view::FeatureAfterInput::None, mel, 8000, 8);
+    Check(unknown.checks.size() == 1 && Has(unknown.checks[0].value, "Mel Spectrogram") && unknown.refused.empty() &&
+              unknown.rows.rows.empty(),
+          "no feature node: the check says what is missing");
 }
 
 void TestPairedFacts() {
@@ -784,6 +871,10 @@ void TestPairedLoadedSet() {
     entry.quote = '\0';
     entry.target_sr = 22050;
     const view::PairedLoadedSet loaded = view::PairedSettingsOf(entry);
+    auto counted = entry;
+    counted.durations_count = {cyxwiz::AudioDurationsUnit::Frames, 300, 24000};
+    Check(view::PairedSettingsOf(counted).settings.durations_count == counted.durations_count,
+          "a loaded set shows what its durations were read as");
     const auto& s = loaded.settings;
     Check(loaded.file == "speech/metadata.csv" || loaded.file == "speech\\metadata.csv", "the file: " + loaded.file);
     Check(loaded.sample_rate == 22050, "the rate it was read at");
@@ -813,6 +904,11 @@ void TestPairedLoadedSet() {
           "durations mode");
     Check(!changed([](view::PairedLoadedSet& n) { n.settings.durations_column = "durations"; }).empty(),
           "the durations column, read from a column");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.durations_count.unit = cyxwiz::AudioDurationsUnit::Seconds; }).empty(),
+          "what the durations count");
+    Check(changed([](view::PairedLoadedSet& n) { n.settings.durations_count.hop = 300; }).empty() &&
+              s.durations_count == entry.durations_count,
+          "a hop that Mel frames do not read: no line");
     Check(!changed([](view::PairedLoadedSet& n) { n.settings.lowercase = true; }).empty(),
           "lower case: the set keeps it for the vocabulary");
     Check(!changed([](view::PairedLoadedSet& n) { n.settings.delimiter = '\0'; }).empty(), "delimiter");
@@ -992,7 +1088,7 @@ void TestPairedPinRows() {
                                    "\xC2\xB7 its lengths read by Audio pool (#6)",
           "the audio names its pool: " + value(rows, "audio"));
     Check(value(rows, "durations") ==
-              "Int32 [batch, tokens] \xC2\xB7 from the aligner while training \xC2\xB7 not wired",
+              "Int32 [batch, tokens] \xC2\xB7 nothing in Align mode \xC2\xB7 not wired",
           "an unwired pin says so, and nothing about its lengths: " + value(rows, "durations"));
     compiled.fields[2].role = cyxwiz::FieldRole::Target;
     Check(Has(value(view::WhatItDoes(loader, &compiled, &nodes, &links), "audio"), "Mel (#5) \xC2\xB7 feeds the loss's "
@@ -1037,16 +1133,15 @@ void TestPairedOutputPins() {
     Check(lines == std::vector<std::string>{"text \xC2\xB7 Int64 [batch, tokens] + lengths",
                                             "speaker \xC2\xB7 Int64 [batch]",
                                             "audio \xC2\xB7 Float32 [batch, frames, bins] + lengths, from the Mel node after it",
-                                            "durations \xC2\xB7 Int32 [batch, tokens] \xC2\xB7 from the aligner while "
-                                            "training"},
+                                            "durations \xC2\xB7 Int32 [batch, tokens] \xC2\xB7 nothing in Align mode"},
           "Align: M2's four lines, in pin order");
     Check(align.pins.size() == 4 && align.pins[3].tone == view::PinLabelTone::Disabled &&
               align.pins[0].tone == view::PinLabelTone::Text && align.pins[1].tone == view::PinLabelTone::Text &&
               align.pins[2].tone == view::PinLabelTone::Text,
           "Align: only the durations in the disabled text colour");
-    Check(align.pins[3].hover_note == "Align: from the aligner while training; Compile refuses it wired until the "
-                                      "aligner exists.",
-          "Align: the durations' hover says Compile refuses it wired: " + align.pins[3].hover_note);
+    Check(align.pins[3].hover_note == "Align: a Monotonic Alignment node in the graph finds each character's frames "
+                                      "while training; this pin gives nothing in this mode.",
+          "Align: the durations' hover says a Monotonic Alignment node finds them: " + align.pins[3].hover_note);
     Check(align.where == "On the right edge of the Data Loader this set reaches (through a Data Split, or linked "
                          "straight), in this order.",
           "where the pins are: " + align.where);
@@ -1152,7 +1247,7 @@ void TestCanvasPinLabels() {
     Check(texts == "text, speaker, audio, durations", "each part pin labelled, in pin order: " + texts);
     Check(labels.size() == 4 && labels[3].tone == view::PinLabelTone::Disabled &&
               labels[0].tone == view::PinLabelTone::Text && labels[1].tone == view::PinLabelTone::Text &&
-              Has(labels[3].hover_note, "Compile refuses it wired until the aligner exists") &&
+              Has(labels[3].hover_note, "this pin gives nothing in this mode") &&
               labels[0].hover_note.empty() && labels[1].hover_note.empty(),
           "Align upstream: the durations label in the disabled colour with its hover note; the others in the text "
           "colour");
@@ -1197,6 +1292,7 @@ int main() {
         TestPairedColumns();
         TestLjSpeechHint();
         TestPairedDurations();
+        TestPairedDurationsView();
         TestPairedChecks();
         TestPairedFacts();
         TestPairedMelAndRows();

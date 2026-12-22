@@ -123,6 +123,12 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
         if (!(share > 0.0 && share <= 1.0)) return fail("each share of the training rows must be above 0 and at most 1");
     epochs = std::max(1, epochs);
     batch_size = std::max(1, batch_size);
+    // A time-to-event graph (Cox Loss) is scored by its C-index, which the
+    // folds' table and views do not hold yet (TOFIX269 follow-up).
+    if (UsesTimeToEventTargets(config))
+        return fail("cross-validation scores accuracy or MAE; a time-to-event graph (Cox Loss) is scored by its "
+                    "C-index, which cross-validation does not report yet. Train it with a Data Split and read the "
+                    "validation C-index on the Training Dashboard");
     result.regression = UsesContinuousTargetMetrics(config);
 
     std::shared_ptr<arrow::Table> table = dataset->GetArrowTable();

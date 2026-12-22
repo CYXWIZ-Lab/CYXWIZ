@@ -9,6 +9,7 @@
 #include "training_run_comparison_record.h"
 
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -72,6 +73,22 @@ struct RunFacts {
     // loss values above are then their total); empty with one loss, whose
     // Dashboard is as before.
     std::vector<LossFacts> losses;
+    // A time-to-event run (Cox Loss, TOFIX269 269.1): Harrell's C-index an
+    // epoch (validation: an epoch that validated; a value below 0 had no
+    // comparable pair), the latest validation's text (its strata named), the
+    // latest epoch's batches without an event, and the best epoch, chosen by
+    // the highest validation C-index.
+    struct TimeToEvent {
+        Series train_c_index;
+        Series val_c_index;
+        std::string val_text;  // "0.641 (A 0.652, B 0.630)"
+        size_t strata = 0;     // > 0: the C-index is the mean over these strata
+        size_t batches = 0;
+        size_t batches_without_event = 0;
+        int best_epoch = 0;
+        double best_c_index = -1.0;
+    };
+    std::optional<TimeToEvent> time_to_event;
 };
 
 enum class Tone { Good, Bad, Error, Plain, Faint };
@@ -153,8 +170,8 @@ struct HeaderFacts {
     double preparation_progress = 0.0;
     std::string terminal_status;  // "completed", "early_stopped", "cancelled", "stopped", "failed"
     std::string terminal_reason;  // "completed_all_epochs", "validation_loss_plateau_patience_3", ...
-    // A run refused for missing values: its columns (the Dashboard offers the fix).
-    std::vector<MissingColumn> missing_columns;
+    // Borrowed for BuildHeader. The panel owns the columns under data_mutex_.
+    std::span<const MissingColumn> missing_columns;
     std::optional<Route> route;
     // The data.
     std::string dataset;
@@ -173,6 +190,11 @@ struct HeaderFacts {
     double checkpoint_val_loss = 0.0;
     double checkpoint_val_accuracy = 0.0;  // a fraction
     bool classification = true;           // accuracy means something (not a regression)
+    // A time-to-event run (Cox Loss): no accuracy anywhere; the held-out
+    // test's C-index in words ("0.718 (A 0.733, B 0.703)"; empty: no
+    // comparable pair).
+    bool time_to_event = false;
+    std::string test_c_index_text;
     // The held-out test after the run.
     bool has_test = false;
     double test_loss = 0.0;
@@ -217,13 +239,15 @@ struct Header {
     Tone outcome_tone = Tone::Plain;
     std::string active_model;   // "Active model: the best validation checkpoint, epoch 10"
     std::string active_model_detail;  // "(validation loss 0.2554, accuracy 92.61%)"
-    std::string test;           // "Held-out test: accuracy 94.15%, loss 0.2220"
+    std::string test;           // "Held-out test: accuracy 94.15%, loss 0.2220" ("C-index 0.718 (...)" for time to event)
     std::string test_detail;    // "(188 rows the model never saw)"
     bool missing_values = false;  // failed for missing values: the fix card goes under the outcome
     // Run details > The run: the stop code, checkpoint, batches, engine tasks.
     std::vector<DetailRow> run_rows;
 };
 Header BuildHeader(const RunFacts& run, const HeaderFacts& facts);
+// Only these states consume the last trace's route, warnings and run details.
+bool ShowsRunTrace(const RunFacts& run, const HeaderFacts& facts);
 // The engine tasks as rows: up to three ("Engine task": "name · 55% · status"),
 // then "Engine tasks": "and N more".
 std::vector<DetailRow> TaskRows(const std::vector<EngineTask>& tasks);

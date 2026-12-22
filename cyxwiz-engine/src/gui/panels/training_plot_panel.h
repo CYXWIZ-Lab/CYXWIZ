@@ -131,6 +131,13 @@ public:
 
     // Configuration
     void ShowAccuracyPlot(bool show) { show_accuracy_plot_ = show; }
+    // A time-to-event run's C-index cards (TOFIX269 269.1); nullopt for any
+    // other run. The curves go through AddCustomMetric.
+    void SetTimeToEventFacts(std::optional<training_dashboard::RunFacts::TimeToEvent> facts) {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        ++data_version_;
+        time_to_event_ = std::move(facts);
+    }
     void ShowCustomMetrics(bool show) { show_custom_metrics_ = show; }
 
     // Training state updates (thread-safe) - call from TrainingManager
@@ -250,7 +257,8 @@ public:
     void AddRunComparisonRecord(const TrainingRunComparisonRecord& record);
 
     // Getters for live metrics (thread-safe)
-    TrainingStatusSnapshot GetStatusSnapshot() const;
+    // Optional run details and metrics come from the same locked sample.
+    TrainingStatusSnapshot GetStatusSnapshot(training_dashboard::HeaderFacts* run = nullptr) const;
 
 private:
     struct MetricSeries {
@@ -317,6 +325,7 @@ private:
         bool shown = true;          // its chip
     };
     std::vector<LossPart> loss_parts_;
+    std::optional<training_dashboard::RunFacts::TimeToEvent> time_to_event_;
     bool total_shown_ = true;  // the Total chip
     bool each_loss_default_ = true;  // Preferences: each loss's chip starts shown
     std::vector<std::string> LossLabels() const;
@@ -449,6 +458,7 @@ private:
     bool has_test_metrics_ = false;
     float test_loss_ = 0.0f;
     float test_accuracy_ = 0.0f;
+    std::string test_c_index_text_;  // a time-to-event run's held-out test C-index, in words
     float test_mae_ = 0.0f;
     bool test_preference_ = false;  // the held-out test's margin and reward accuracy apply
     float test_margin_ = 0.0f;

@@ -54,6 +54,17 @@ bool LoadClassicModelArtifact(const std::string& path, ClassicModelArtifact& art
             artifact = std::move(loaded);
             return true;
         }
+        if (model_type == "CoxModel") {
+            loaded.cox_coef = parameters.at("coef").get<std::vector<double>>();
+            loaded.cox_mean = parameters.at("mean").get<std::vector<double>>();
+            if (loaded.cox_coef.size() != loaded.feature_names.size() ||
+                loaded.cox_mean.size() != loaded.feature_names.size()) {
+                artifact_json::SetError(error, "the saved Cox model's coefficients do not match its features");
+                return false;
+            }
+            artifact = std::move(loaded);
+            return true;
+        }
 
         loaded.class_labels = payload.at("class_labels").get<std::vector<std::string>>();
         loaded.numeric_labels = payload.value("numeric_labels", false);

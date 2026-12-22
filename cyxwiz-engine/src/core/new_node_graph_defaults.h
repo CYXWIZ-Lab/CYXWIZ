@@ -10,7 +10,9 @@
 //   Normalize  - Statistics starts at Per bin when the node reads audio, since
 //                Compile refuses From the training rows on audio (it would
 //                count each clip's padding); everywhere else it keeps the
-//                registry's From the training rows.
+//                registry's From the training rows. On a table, Per starts at
+//                Each column (owner decision 2026-12-19, gap 20 of TOFIX270):
+//                columns in different units each get their own mean and std.
 
 #include "graph_model.h"
 
@@ -28,6 +30,29 @@ namespace cyxwiz {
 // is audio; with none of known kind, the graph has an audio feature node.
 bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                             int upstream_node_id = -1);
+
+// The table Data Input a new Normalize reads (nullptr: it reads no table's
+// feature columns), decided the same way: never with a Text Tokenizer on the
+// training path (Compile's rule, TextTokenizerOnTrainingPath); then a table
+// Data Input (and no audio, image or text step) upstream of
+// `upstream_node_id`, a Data Input of another kind there means not;
+// otherwise the Data Input the run trains on, when it is a table. nullptr
+// when nothing says (a Data Input not set up yet). Such a Normalize starts
+// at Per: Each column, unless TableColumnsOfOneKind.
+const gui::MLNode* NewNormalizeTableSource(const std::vector<gui::MLNode>& nodes,
+                                           const std::vector<gui::NodeLink>& links, int upstream_node_id = -1);
+
+// Whether the Data Input's table holds feature columns of one kind
+// (ColumnsOfOneKind, normalize_from_training.h), from the bounded, kept
+// sample Compile also reads (TableColumnSampleOf, graph_compiler.h; taken
+// here when Compile has not yet for a table in memory). A table on disk is
+// never read here (the GUI thread): only its profile or the sample the
+// canvas's background compile kept. False when nothing can be known (the
+// table not loaded, on disk and not looked at yet, or made by steps before
+// the Data Split with no current run of them held): such a Normalize starts
+// at Each column, and the run start's note says if One value fits.
+bool TableColumnsOfOneKind(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                           const gui::MLNode& data_input);
 
 // Applies the graph-dependent defaults above to `node`, just created and not
 // yet in `nodes` (or just linked after `upstream_node_id`). Values the caller

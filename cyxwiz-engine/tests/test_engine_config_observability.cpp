@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -151,6 +152,9 @@ int main() {
     config.SetPythonStart(start);
     cyxwiz::core::StudioConfig studio;
     Check(studio.animate_training && studio.wire_values, "the canvas animates a run and shows its values by default");
+    using cyxwiz::studio_canvas::Thresholds;
+    Check(studio.node_detail == Thresholds{65, 95}, "New Studio defaults");
+    studio.node_detail = {70, 105};
     studio.auto_save_at_start = true;
     studio.minimap = false;
     studio.plot_image_samples = 12;  // a Plot node's image defaults
@@ -160,6 +164,8 @@ int main() {
     studio.plot_image_random = true;
     studio.animate_training = false;
     studio.wire_values = false;
+    studio.time_to_event_quantile_groups = 6;  // Explore > Time to event's defaults
+    studio.time_to_event_censor_ticks = false;
     config.SetStudio(studio);
     cyxwiz::core::TrainingDashboardConfig view;
     view.follow_current_epoch = true;
@@ -182,6 +188,20 @@ int main() {
     Check(config.GetEditor() == editor && config.GetPythonStart() == start && config.GetStudio() == studio &&
               config.GetTrainingDashboard() == view,
           "the editor, Python start, Studio and dashboard settings survive a round trip");
+
+    for (const char* extra : {"", R"(,"node_preview_percent":70)", R"(,"node_full_percent":110)",
+                              R"(,"node_preview_percent":100,"node_full_percent":80)",
+                              R"(,"node_preview_percent":65,"node_full_percent":74)",
+                              R"(,"node_preview_percent":"70","node_full_percent":110)",
+                              R"(,"node_preview_percent":70.5,"node_full_percent":110)",
+                              R"(,"node_preview_percent":4294967366,"node_full_percent":110)"}) {
+        std::ofstream(path) << R"({"studio":{"minimap":false)" << extra << "}}";
+        Check(config.Load(path) && config.GetStudio().node_detail == Thresholds{} && !config.GetStudio().minimap,
+              "Older and malformed zoom settings fall back together without resetting the minimap");
+    }
+    studio.node_detail = {80, 85};
+    config.SetStudio(studio);
+    Check(config.GetStudio().node_detail == Thresholds{}, "Invalid setter input uses defaults");
 
     std::error_code error;
     std::filesystem::remove(path, error);

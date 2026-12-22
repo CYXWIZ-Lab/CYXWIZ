@@ -54,7 +54,7 @@ RuntimeTrainingEventTruth MakeEventTruth(const TrainingTraceEvent& event) {
 
 RuntimeTrainingTruth MakeTrainingTruth(
     const TrainingTraceSummary& trace, bool active,
-    const TrainingMetrics* metrics) {
+    const TrainingRunLive* metrics) {
     RuntimeTrainingTruth truth;
     truth.available = trace.available || active;
     truth.active = active;
@@ -525,7 +525,7 @@ public:
     RuntimeTrainingTruth GetCurrentTraining() const override {
         auto& manager = TrainingManager::Instance();
         if (manager.IsTrainingActive()) {
-            const auto metrics = manager.GetCurrentMetrics();
+            const auto metrics = manager.GetLiveMetrics();
             return MakeTrainingTruth(
                 TrainingTraceCollector::Instance().Snapshot(), true, &metrics);
         }
@@ -544,7 +544,7 @@ public:
         auto& manager = TrainingManager::Instance();
         const bool active = manager.IsTrainingActive();
         if (active) {
-            const auto metrics = manager.GetCurrentMetrics();
+            const auto metrics = manager.GetLiveMetrics();
             return MakeTrainingTruth(
                 TrainingTraceCollector::Instance().Snapshot(), true, &metrics);
         }
@@ -558,8 +558,11 @@ public:
 
     RuntimeDeviceTruth GetDeviceTruth(bool include_inventory) override {
         RuntimeDeviceTruth truth;
-        const auto training = GetCurrentTraining();
-        if (training.active && !training.effective_backend.empty()) {
+        // A device query needs no training curves, event history or materialization records.
+        const bool active = TrainingManager::Instance().IsTrainingActive() || rl::RLTrainingRun::AnyActive();
+        const auto training = active && TrainingTraceCollector::Instance().RunStartedNs() != 0
+            ? TrainingTraceCollector::LatestDeviceTrace() : TrainingDeviceTrace{};
+        if (!training.effective_backend.empty()) {
             truth.active_available = true;
             truth.active_source = "active_training_trace";
             truth.active_run_id = training.run_id;
@@ -612,7 +615,7 @@ public:
 
         std::lock_guard<std::mutex> lock(inventory_mutex_);
         if (!inventory_initialized_) {
-            if (HasActiveExecutionDeviceContext() || training.active) {
+            if (HasActiveExecutionDeviceContext() || active) {
                 truth.inventory_source = "not_queried";
                 truth.inventory_status =
                     "deferred_while_execution_context_is_active";

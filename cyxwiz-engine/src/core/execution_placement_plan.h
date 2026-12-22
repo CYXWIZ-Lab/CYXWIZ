@@ -458,6 +458,7 @@ inline bool IsArrayFireTrainingLoss(gui::NodeType type) {
         case gui::NodeType::HuberLoss:
         case gui::NodeType::NLLLoss:
         case gui::NodeType::PreferencePairLoss:
+        case gui::NodeType::CoxLoss:
         case gui::NodeType::TripletLoss:
         case gui::NodeType::ContrastiveLoss:
         case gui::NodeType::CosineEmbeddingLoss:
@@ -514,6 +515,10 @@ inline bool IsSupportedTrainingMetricContract(
     if (config.target.value_kind == TargetValueKind::Categorical ||
         config.target.value_kind == TargetValueKind::TokenIds) {
         return !IsRegressionTrainingLoss(config.loss_type);
+    }
+    // A time and an event column: the time-to-event losses (Cox).
+    if (config.target.value_kind == TargetValueKind::TimeToEvent) {
+        return config.loss_type == gui::NodeType::CoxLoss;
     }
     return false;
 }
@@ -777,7 +782,8 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
                    ? "Metrics.SequenceTokenAccuracy"
                    : (UsesContinuousTargetMetrics(config)
                           ? "Metrics.Regression"
-                          : "Metrics.Classification")),
+                          : (UsesTimeToEventTargets(config) ? "Metrics.ConcordanceIndex"
+                                                            : "Metrics.Classification"))),
         context,
         supported_metrics ? ExecutionPlacementStatus::ArrayFire
                           : BackendPlacementStatus::Unsupported,

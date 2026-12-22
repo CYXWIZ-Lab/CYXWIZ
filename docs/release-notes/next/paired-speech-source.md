@@ -8,4 +8,4 @@ page: user-guide/training/speech-data.md
 - Apply reads every row and opens every recording in the background, with **Stop**, and counts what it leaves out: missing or unreadable audio, empty text, rows that cannot be read, an empty speaker or group cell, durations that are not one whole number per character, a file listed again. **Audit** names each row by its line.
 - A file shaped as LJSpeech's `metadata.csv` is named, and **Use these settings** reads it with pipes, no header and quotes as text. Nothing changes until you select it.
 - The dialog shows the vocabulary of characters, the speakers with their rows and seconds, the Mel targets, the parts a linked Data Split gives, and the first rows; the Preview tab shows more rows.
-- Durations in Align mode come from the aligner, which this build does not have; the dialog and Properties say so, and Compile refuses the durations pin wired in that mode.
+- Durations in Align mode come from a Monotonic Alignment node in the graph, which finds them while training; the dialog and Properties say so, and Compile refuses the Data Loader's durations pin wired in that mode.

@@ -41,7 +41,7 @@ Body Measure(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& link
 // colour (its type's, or its run state's); `selected_term`: the row marked as
 // the one Properties shows, kNoRow for none.
 void Draw(ImDrawList* draw_list, const ImVec2& pos, const Body& body, const MLNode& node, ImU32 colour,
-          int selected_term, bool node_selected, float zoom);
+          int selected_term, bool node_selected, float zoom, ImFont* icons, const char* glyph);
 
 // The row under `mouse`: a term's place in the list, kAddRow, or kNoRow (the
 // header, or outside the box)

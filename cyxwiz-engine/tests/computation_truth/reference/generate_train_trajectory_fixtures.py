@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -325,7 +326,7 @@ class RecordingLoader:
 def run_model(name: str, steps: int) -> dict[str, Any]:
     code = (MODELS_DIR / f"{name}.py").read_text(encoding="utf-8").replace("\r\n", "\n")
     spec = json.loads((MODELS_DIR / f"{name}.json").read_text(encoding="utf-8"))
-    if spec["rows"] < steps * spec["batch_size"]:
+    if spec["rows"] < spec.get("steps", steps) * spec["batch_size"]:
         raise ValueError(f"{name}: {spec['rows']} rows are fewer than {steps} batches")
     setup, loop = split_export(code)
     setup = setup.replace("total_updates = 1000  #", f"total_updates = {steps}  #")
@@ -334,6 +335,8 @@ def run_model(name: str, steps: int) -> dict[str, Any]:
     namespace: dict[str, Any] = {"__name__": "__main__"}
     exec(compile(setup, f"{name}.py (setup)", "exec"), namespace)
     model = namespace["model"]
+    if spec.get("speech_parts"):
+        return run_speech_parts(name, spec, code, loop, namespace)
     if spec.get("class_target"):
         return run_two_heads(name, spec, code, loop, namespace, steps)
     if spec.get("parts"):
@@ -630,6 +633,397 @@ def run_two_heads(name: str, spec: dict[str, Any], code: str, loop: str, namespa
         "target": {"name": spec["target"]["name"], "values": plain(target[:rows]), "lengths": lengths[:rows].tolist()},
         "losses": [{"name": spec["target"]["name"], "weight": spec["target"]["weight"]},
                    {"name": spec["class_target"]["name"], "weight": spec["class_target"]["weight"]}],
+        "reference": reference,
+        "step_one": step_one,
+        "steps": loader.records,
+        "noise_mask": noise_mask,
+    }
+
+
+# ---------------------------------------------------------------- speech parts --
+# The models on a paired speech set's parts whose layers make lengths or
+# targets (the spec's "speech_parts"): a Length Regulator (the frames' lengths
+# it makes, read by the layers after it) and a Monotonic Alignment (the
+# durations it makes, the target of a duration loss). The loader hands out
+# each batch as the export's loop unpacks it, by name: the text (pad 0), the
+# durations (with the text's lengths) and the audio's features padded to the
+# batch's longest recording, with each recording's frames. Every loss is
+# masked; the running loss is each loss's epoch mean over its own real
+# elements times its weight, summed. The run is longer than the zoo's (the
+# spec's "steps") and held to its own tolerance (the spec's "tolerance").
+
+SPEECH_PARTS_TOLERANCE = 1e-5
+LOG_2PI = math.log(2.0 * math.pi)
+
+
+def make_speech_parts(spec: dict[str, Any]) -> dict[str, torch.Tensor]:
+    """The rows: text ids 1.. up to each row's length (1 to steps), then 0,
+    no id twice in a row (two equal means side by side tie the alignment's
+    choices, which rounding would then pick); durations 1 to top on each
+    real token, 0 after; the audio's features, each recording as many frames
+    as its row's durations sum to, a frame the template of its character's
+    id (scaled) plus noise, padded with 0."""
+    parts = spec["speech_parts"]
+    generator = torch.Generator().manual_seed(SEED + parts["data_seed"])
+    rows, text = spec["rows"], parts["text"]
+    ids = torch.randint(1, text["ids"], (rows, text["steps"]), generator=generator)
+    shifts = torch.randint(1, text["ids"] - 1, (rows, text["steps"]), generator=generator)
+    for t in range(1, text["steps"]):
+        ids[:, t] = 1 + (ids[:, t - 1] - 1 + shifts[:, t]) % (text["ids"] - 1)
+    text_lengths = torch.randint(1, text["steps"] + 1, (rows,), generator=generator)
+    real = torch.arange(text["steps"])[None, :] < text_lengths[:, None]
+    ids[~real] = 0
+    durations = torch.randint(1, parts["durations_top"] + 1, (rows, text["steps"]), generator=generator)
+    durations[~real] = 0
+    audio = parts["audio"]
+    templates = torch.randn(text["ids"], audio["bins"], generator=generator) * audio["scale"]
+    frames = durations.sum(1)
+    features = torch.zeros(rows, int(frames.max()), audio["bins"])
+    for b in range(rows):
+        token_of_frame = torch.repeat_interleave(ids[b, : text_lengths[b]], durations[b, : text_lengths[b]])
+        noise = torch.randn(int(frames[b]), audio["bins"], generator=generator) * audio["noise"]
+        features[b, : frames[b]] = templates[token_of_frame] + noise
+    return {"text": ids, "text_lengths": text_lengths, "durations": durations, "audio": features,
+            "audio_lengths": frames}
+
+
+def speech_batch(data: dict[str, torch.Tensor], lo: int, size: int) -> dict[str, torch.Tensor]:
+    """One batch by the names the export's loop unpacks: the audio cut to the
+    batch's longest recording (the Engine's speech batcher pads each batch
+    to its own longest row)."""
+    hi = lo + size
+    audio_lengths = data["audio_lengths"][lo:hi]
+    return {"text": data["text"][lo:hi], "durations": data["durations"][lo:hi],
+            "durations_lengths": data["text_lengths"][lo:hi],
+            "audio": data["audio"][lo:hi, : int(audio_lengths.max())].contiguous(), "audio_lengths": audio_lengths}
+
+
+def loop_names(loop: str) -> tuple[list[str], list[str], list[str]]:
+    """(unpacked, returned, body): the names the loop unpacks each batch
+    into, the names it gives the forward's results, and its body's lines
+    (dedented), up to its optimizer step."""
+    unpacked = re.search(r"for batch_idx, \((.*)\) in enumerate\(train_loader\):", loop)
+    returned = re.search(r"^\s*(.*) = model\(", loop, re.M)
+    if not unpacked or not returned:
+        raise ValueError("the example loop has no batch unpacking or no model call")
+    lines = loop.splitlines()
+    at = next(i for i, line in enumerate(lines) if "in enumerate(train_loader):" in line)
+    body = [line[8:] for line in lines[at + 1:]]
+    return ([n.strip() for n in unpacked.group(1).split(",")], [n.strip() for n in returned.group(1).split(",")],
+            body)
+
+
+def mas_with_margin(score: Any, tokens: int, frames: int) -> tuple[list[int], float]:
+    """Monotonic alignment search in float64 on one row's [frames, tokens]
+    score (VITS: start on the first token, end on the last at the last
+    frame, at most one token a frame, a tie stays), written apart from the
+    export's: each token's frames, and the smallest |Q(j-1, t-1) - Q(j-1, t)|
+    of the decisions the path reads (a forced move has none)."""
+    import numpy as np
+    s = np.asarray(score, dtype=np.float64)[:frames, :tokens]
+    off = -np.inf
+    q = np.full((frames, tokens), off)
+    q[0, 0] = s[0, 0]
+    for j in range(1, frames):
+        for t in range(min(tokens, j + 1)):
+            stay = q[j - 1, t]
+            move = q[j - 1, t - 1] if t > 0 else off
+            q[j, t] = s[j, t] + max(stay, move)
+    durations = [0] * tokens
+    margin = float("inf")
+    t = tokens - 1
+    for j in range(frames - 1, -1, -1):
+        durations[t] += 1
+        if j == 0 or t == 0:
+            continue
+        stay, move = q[j - 1, t], q[j - 1, t - 1]
+        if stay == off:  # t > j - 1: the path must move
+            t -= 1
+            continue
+        margin = min(margin, abs(move - stay))
+        if move > stay:
+            t -= 1
+    return durations, margin
+
+
+def aligner_reference(means: torch.Tensor, frames: torch.Tensor, text_lengths: torch.Tensor,
+                      audio_lengths: torch.Tensor) -> tuple[torch.Tensor, float]:
+    """The durations of a batch by mas_with_margin on the float64 score of
+    unit-variance Gaussians, and the batch's smallest decision margin."""
+    mu, y = means.detach().double(), frames.detach().double()
+    score = -0.5 * ((y[:, :, None, :] - mu[:, None, :, :]) ** 2).sum(-1) - 0.5 * mu.shape[2] * LOG_2PI
+    durations = torch.zeros(mu.shape[0], mu.shape[1], dtype=torch.long)
+    margin = float("inf")
+    for b in range(mu.shape[0]):
+        row, row_margin = mas_with_margin(score[b].numpy(), int(text_lengths[b]), int(audio_lengths[b]))
+        durations[b, : len(row)] = torch.tensor(row)
+        margin = min(margin, row_margin)
+    return durations, margin
+
+
+def regulate(encodings: torch.Tensor, durations: torch.Tensor, frames: int) -> torch.Tensor:
+    """Each token's vector repeated by its durations (torch's own
+    repeat_interleave), padded with 0 to `frames`."""
+    out = torch.zeros(encodings.shape[0], frames, encodings.shape[2])
+    for b in range(encodings.shape[0]):
+        row = torch.repeat_interleave(encodings[b], durations[b].long(), dim=0)
+        out[b, : row.shape[0]] = row
+    return out
+
+
+class RegulatorReference(torch.nn.Module):
+    """The Length Regulator model from torch's own modules: the text's
+    Embedding and TransformerEncoderLayer (pad keys hidden), a Linear
+    duration head, the encodings repeated by the durations
+    (repeat_interleave), a TransformerEncoderLayer over the frames (keys
+    past each row's sum of durations hidden) and a Linear frames head."""
+
+    def __init__(self, tokens: int, width: int, heads: int, feedforward: int, bins: int):
+        super().__init__()
+        self.text = torch.nn.Embedding(tokens, width)
+        self.encoder = torch.nn.TransformerEncoderLayer(width, heads, feedforward, dropout=0.0, batch_first=True)
+        self.head = torch.nn.Linear(width, 1)
+        self.frame_encoder = torch.nn.TransformerEncoderLayer(width, heads, feedforward, dropout=0.0,
+                                                              batch_first=True)
+        self.frames = torch.nn.Linear(width, bins)
+
+    def forward(self, text: torch.Tensor, durations: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        encoded = self.encoder(self.text(text), src_key_padding_mask=text == 0)
+        lengths = durations.sum(1)
+        frames = regulate(encoded, durations, int(lengths.max()))
+        padding = torch.arange(frames.shape[1])[None, :] >= lengths[:, None]
+        return self.frames(self.frame_encoder(frames, src_key_padding_mask=padding)), self.head(encoded)
+
+
+class AlignerReference(torch.nn.Module):
+    """The aligner model from torch's own modules: the text's Embedding, a
+    Linear means head and a Linear duration head on it; the durations by
+    mas_with_margin; the means and the embeddings repeated by them
+    (repeat_interleave), the latter through a Linear frames head."""
+
+    def __init__(self, tokens: int, width: int, bins: int):
+        super().__init__()
+        self.text = torch.nn.Embedding(tokens, width)
+        self.means = torch.nn.Linear(width, bins)
+        self.head = torch.nn.Linear(width, 1)
+        self.frames = torch.nn.Linear(width, bins)
+
+    def forward(self, text: torch.Tensor, audio: torch.Tensor, audio_lengths: torch.Tensor):
+        embedded = self.text(text)
+        means = self.means(embedded)
+        durations, _ = aligner_reference(means, audio, (text != 0).sum(1).clamp(min=1), audio_lengths)
+        frames = audio.shape[1]
+        return (self.frames(regulate(embedded, durations, frames)), regulate(means, durations, frames),
+                self.head(embedded), durations)
+
+
+SPEECH_PARTS_MODULES = {"Text embedding": "text", "Text encoder": "encoder", "Duration head": "head",
+                        "Frame encoder": "frame_encoder", "Frames head": "frames", "Means head": "means"}
+
+
+def speech_parts_reference(spec: dict[str, Any], model: torch.nn.Module, batch: dict[str, torch.Tensor],
+                           arguments: list[str]) -> dict[str, Any]:
+    """The export against the model written here from torch's own modules,
+    on the first batch from the same weights: every output (the aligner's
+    durations exactly) and every parameter's gradient for fixed upstream
+    gradients. Raises past SPEECH_PARTS_TOLERANCE."""
+    to_reference = {m["module"]: SPEECH_PARTS_MODULES[m["node"]] for m in spec["modules"]
+                    if m["node"] in SPEECH_PARTS_MODULES}
+    renamed = {}
+    for name, value in model.state_dict().items():
+        module, rest = name.split(".", 1)
+        renamed[to_reference[module] + "." + rest] = value
+    width, bins = renamed["text.weight"].shape[1], spec["speech_parts"]["audio"]["bins"]
+    if spec["speech_parts"].get("aligner"):
+        reference = AlignerReference(renamed["text.weight"].shape[0], width, bins)
+    else:
+        reference = RegulatorReference(renamed["text.weight"].shape[0], width, 2,
+                                       renamed["encoder.linear1.weight"].shape[0], bins)
+    reference.load_state_dict(renamed)
+    model.train()
+    reference.train()
+    outputs = model(*(batch[a] for a in arguments))
+    expected = reference(*(batch[a] for a in arguments))
+    made = [o for o in outputs if not o.is_floating_point()]
+    outputs = [o for o in outputs if o.is_floating_point()]
+    expected_made = [e for e in expected if not e.is_floating_point()]
+    expected = [e for e in expected if e.is_floating_point()]
+    if spec["speech_parts"].get("aligner"):
+        # The reference returns the frames, the prior, the duration head: the
+        # export returns its predictions in the losses' order (the frames
+        # loss, the prior loss, the duration loss), the same.
+        if any(not torch.equal(m, e) for m, e in zip(made, expected_made)):
+            raise ValueError(f"{spec['model']}: the export's aligned durations differ from the float64 search")
+    generator = torch.Generator().manual_seed(SEED + 2)
+    upstream = [torch.randn(e.shape, generator=generator) for e in expected]
+    model.zero_grad()
+    reference.zero_grad()
+    torch.autograd.backward(outputs, upstream)
+    torch.autograd.backward(expected, upstream)
+    gradients = dict(reference.named_parameters())
+    output_diff = max(float((o - e).abs().max()) for o, e in zip(outputs, expected))
+    gradient_diff = 0.0
+    for name, p in model.named_parameters():
+        module, rest = name.split(".", 1)
+        theirs = gradients[to_reference[module] + "." + rest].grad
+        mine = p.grad if p.grad is not None else torch.zeros_like(p)
+        gradient_diff = max(gradient_diff, float((mine - (theirs if theirs is not None else 0.0)).abs().max()))
+    model.zero_grad()
+    if max(output_diff, gradient_diff) > SPEECH_PARTS_TOLERANCE:
+        raise ValueError(f"{spec['model']}: the export differs from torch's own model: outputs {output_diff}, "
+                         f"gradients {gradient_diff}")
+    return {"tolerance": SPEECH_PARTS_TOLERANCE, "outputs": [plain(e) for e in expected],
+            "upstream": [plain(u) for u in upstream], "output_max_abs": output_diff, "gradient_max_abs": gradient_diff}
+
+
+class SpeechPartsLoader:
+    """The loop's train_loader: each batch as the loop unpacks it, by name.
+    Before each next batch (and at the end) it records the step just done:
+    the running loss (each loss's epoch mean over its own real elements
+    times its weight, summed), every parameter and buffer and, with an
+    aligner, the durations it made and their smallest decision margin."""
+
+    def __init__(self, data, names, batch_size, steps, namespace, weights, calls, aligner):
+        self.data, self.names, self.batch_size, self.steps = data, names, batch_size, steps
+        self.namespace, self.weights, self.calls, self.aligner = namespace, weights, calls, aligner
+        self.records: list[dict[str, Any]] = []
+        self.losses: list[float] = []
+        self.totals = [0.0] * len(weights)
+        self.counts = [0.0] * len(weights)
+        self.grad_max: dict[str, torch.Tensor] = {}
+
+    def record(self):
+        if len(self.calls) != len(self.weights):
+            raise ValueError(f"the loop's step computed {len(self.calls)} losses, not {len(self.weights)}")
+        for i, (value, count) in enumerate(self.calls):
+            self.totals[i] += value * count
+            self.counts[i] += count
+        running = sum(w * t / c for w, t, c in zip(self.weights, self.totals, self.counts))
+        batch_losses = [value for value, _ in self.calls]
+        self.calls.clear()
+        self.losses.append(float(self.namespace["loss"].detach()))
+        for name, p in self.namespace["model"].named_parameters():
+            g = p.grad.detach().abs() if p.grad is not None else torch.zeros_like(p)
+            self.grad_max[name] = torch.maximum(self.grad_max[name], g) if name in self.grad_max else g
+        record = {"step": len(self.records) + 1, "batch_loss": self.losses[-1], "batch_losses": batch_losses,
+                  "running_loss": running, "parameters": state(self.namespace["model"])}
+        if self.aligner is not None:
+            record.update(self.aligner.take())
+        self.records.append(record)
+
+    def __iter__(self):
+        for b in range(self.steps):
+            if b > 0:
+                self.record()
+            batch = speech_batch(self.data, b * self.batch_size, self.batch_size)
+            yield tuple(batch[n] for n in self.names)
+        self.record()
+
+
+class AlignerWatch:
+    """A forward hook on the export's Monotonic Alignment: each call's
+    durations and, by the float64 search on its Means and Frames, the
+    smallest decision margin (they must agree: a margin that small would let
+    rounding pick another path)."""
+
+    def __init__(self, module: torch.nn.Module):
+        self.durations: torch.Tensor | None = None
+        self.margin = float("inf")
+        module.register_forward_hook(self.hook)
+
+    def hook(self, module, inputs, output):
+        means, frames, text_lengths, audio_lengths = inputs
+        written, margin = aligner_reference(means, frames, text_lengths, audio_lengths)
+        if not torch.equal(written, output.cpu()):
+            raise ValueError("the export's aligned durations differ from the float64 search")
+        self.durations, self.margin = output.detach().clone(), margin
+
+    def take(self) -> dict[str, Any]:
+        return {"aligned_durations": plain(self.durations), "decision_margin": self.margin}
+
+
+def run_speech_parts(name: str, spec: dict[str, Any], code: str, loop: str,
+                     namespace: dict[str, Any]) -> dict[str, Any]:
+    """A model whose layers make lengths or targets: the export against
+    torch's own model, the first step (the loop's own lines up to the
+    backward), then the loop over the spec's steps."""
+    model = namespace["model"]
+    steps, size = spec["steps"], spec["batch_size"]
+    data = make_speech_parts(spec)
+    names, returned, body = loop_names(loop)
+    arguments = re.search(r"= model\((.*)\)", loop).group(1).split(", ")
+    first = speech_batch(data, 0, size)
+    model.eval()
+    with torch.no_grad():
+        model(*(first[a] for a in arguments))  # materialises the lazy layers
+    model.train()
+    init_name = f"{name}_init.pth"
+    torch.save({k: v.detach().clone() for k, v in model.state_dict().items()}, MODELS_DIR / init_name)
+    reference = speech_parts_reference(spec, model, first, arguments)
+
+    # Each masked loss the loop computes, with its real rows' count.
+    calls: list[tuple[float, float]] = []
+    masked_loss = namespace["masked_loss"]
+
+    def recording_masked_loss(criterion, output, target, lengths, reduction="mean"):
+        value = masked_loss(criterion, output, target, lengths, reduction)
+        calls.append((float(value.detach()), float(lengths.sum())))
+        return value
+
+    namespace["masked_loss"] = recording_masked_loss
+    aligner_type = namespace.get("MonotonicAlignment")
+    modules = [m for m in model.modules() if aligner_type is not None and isinstance(m, aligner_type)]
+    watch = AlignerWatch(modules[0]) if modules else None
+
+    # The first step: the loop's own lines from the starting weights, up to
+    # the backward (before clipping and the optimizer).
+    upto = next(i for i, line in enumerate(body) if line.strip() == "loss.backward()")
+    scope = dict(namespace)
+    scope.update({n: first[n] for n in names})
+    exec(compile("\n".join(body[: upto + 1]) + "\n", f"{name}.py (first step)", "exec"), scope)
+    step_one = {"outputs": [plain(scope[n]) for n in returned if scope[n].is_floating_point() and
+                            scope[n].requires_grad],
+                "losses": [value for value, _ in calls], "loss": float(scope["loss"].detach()),
+                "gradients": {n: plain(p.grad) for n, p in model.named_parameters()}}
+    if watch is not None:
+        step_one.update(watch.take())
+    calls.clear()
+    model.zero_grad()
+
+    loader = SpeechPartsLoader(data, names, size, steps, namespace, [l["weight"] for l in spec["losses"]], calls,
+                               watch)
+    namespace.update({"train_loader": loader, "num_epochs": 1})
+    exec(compile(loop, f"{name}.py (example loop)", "exec"), namespace)
+    noise_mask = noise_mask_of(loader)
+    margins = [r["decision_margin"] for r in loader.records if "decision_margin" in r]
+    if watch is not None:
+        bound = spec["speech_parts"]["score_bound"]
+        closest = min(margins + [step_one["decision_margin"]])
+        if closest <= bound:
+            raise ValueError(f"{name}: a decision of the alignment search is {closest} from a tie, within the score "
+                             f"bound {bound}: pick another data_seed")
+    print(f"{name}: {len(loader.records)} steps, loss {loader.losses[0]:.6f} -> {loader.losses[-1]:.6f}, "
+          f"against torch's own model: outputs {reference['output_max_abs']:.2e}, gradients "
+          f"{reference['gradient_max_abs']:.2e}"
+          + (f", smallest decision margin {min(margins):.3e}" if margins else "")
+          + f", noise-driven {sorted(noise_mask)}")
+    rows = steps * size
+    parts = {"text": plain(data["text"][:rows]), "audio": plain(data["audio"][:rows])}
+    if "durations" in names:
+        parts["durations"] = plain(data["durations"][:rows])
+    return {
+        "name": name,
+        "summary": spec["summary"],
+        "export_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
+        "task": spec["task"],
+        "rows": rows,
+        "batch_size": size,
+        "init_weights": init_name,
+        "speech_parts": parts,
+        "part_lengths": {"text": data["text_lengths"][:rows].tolist(), "audio": data["audio_lengths"][:rows].tolist()},
+        "losses": spec["losses"],
+        "tolerance": spec["tolerance"],
+        **({"score_bound": spec["speech_parts"]["score_bound"]} if watch is not None else {}),
         "reference": reference,
         "step_one": step_one,
         "steps": loader.records,

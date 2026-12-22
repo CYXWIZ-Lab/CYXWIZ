@@ -36,7 +36,7 @@ bool NumberOf(const std::string& text, double& value) {
 }  // namespace
 
 TargetForm RunTargetForm(const TrainingConfiguration& config) {
-    if (UsesContinuousTargetMetrics(config)) return TargetForm::Float;
+    if (UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config)) return TargetForm::Float;
     // The Pair / Triplet Dataset Builder groups rows by their class id.
     if (config.metric_sampling != MetricSampling::None) return TargetForm::ClassIndex;
     if (UsesScalarBinaryTargets(config.loss_type)) return TargetForm::Float;
@@ -52,6 +52,10 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
     transform.form = RunTargetForm(config);
     if (transform.form == TargetForm::OneHot) transform.classes = RunClassOutputs(config);
     transform.target_width = RegressionTargetWidth(config);
+    if (UsesTimeToEventTargets(config)) {
+        transform.target_width = 2;
+        transform.event_column = config.target.event_column;
+    }
     if (config.preprocessing.has_normalization) {
         transform.normalize = true;
         transform.statistics = config.preprocessing.norm_statistics;
@@ -59,6 +63,8 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
         transform.norm_std = config.preprocessing.norm_std;
         transform.channel_mean = config.preprocessing.norm_channel_mean;
         transform.channel_std = config.preprocessing.norm_channel_std;
+        transform.per_column = config.preprocessing.norm_per_column;
+        if (transform.per_column) transform.norm_columns = config.preprocessing.norm_channel_names;
     }
     transform.excluded_columns = config.excluded_feature_columns;
     transform.token_padding = config.token_padding;
@@ -74,8 +80,12 @@ std::string RoleTransformChange(const RoleTransform& trained, const RoleTransfor
     if (trained.target_width != now.target_width)
         return "the target's width is now " + std::to_string(now.target_width) + "; the model trained with " +
                std::to_string(trained.target_width);
+    if (trained.event_column != now.event_column)
+        return "the event column is now '" + now.event_column + "'; the model trained with '" + trained.event_column +
+               "'";
     if (trained.normalize != now.normalize || trained.norm_mean != now.norm_mean || trained.norm_std != now.norm_std ||
-        trained.channel_mean != now.channel_mean || trained.channel_std != now.channel_std)
+        trained.channel_mean != now.channel_mean || trained.channel_std != now.channel_std ||
+        trained.per_column != now.per_column)
         return "the Normalize node's settings changed";
     if (trained.normalize && trained.statistics != now.statistics)
         return "the Normalize node's statistics are now " + now.statistics + "; the model trained with " +
@@ -129,10 +139,12 @@ Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& class
     const size_t n = classes.size();
     if (transform.form == TargetForm::ClassIndex) {
         // HostBatchTensor copies the values into tensor-owned storage.
-        if constexpr (std::is_same_v<int, int32_t>)
+        if constexpr (std::is_same_v<int, int32_t>) {
             return HostBatchTensor(batcher, "labels", {n}, classes.data(), DataType::Int32);
-        std::vector<int32_t> targets(classes.begin(), classes.end());
-        return HostBatchTensor(batcher, "labels", {n}, targets.data(), DataType::Int32);
+        } else {
+            std::vector<int32_t> targets(classes.begin(), classes.end());
+            return HostBatchTensor(batcher, "labels", {n}, targets.data(), DataType::Int32);
+        }
     }
     if (transform.form == TargetForm::OneHot) {
         const size_t width = transform.classes;

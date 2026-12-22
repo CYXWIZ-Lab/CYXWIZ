@@ -13,6 +13,7 @@
 #include <cyxwiz/tensor.h>
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -23,6 +24,8 @@ namespace cyxwiz {
 class IExecutableModel;
 class Loss;
 struct BuiltModuleProvenance;
+struct TrainingStepInput;
+struct TrainingConfiguration;
 
 struct LayerCaptureOptions {
     bool activations = true;  // each layer's input and output
@@ -55,11 +58,25 @@ struct CapturedTensor {
     Tensor tensor;
 };
 
+struct CapturedPort {
+    bool output = false;
+    int pin_id = -1;
+    std::string tensor_name;
+    std::string unavailable;
+};
+
 struct CapturedLayer {
+    static constexpr size_t kGraphOperation = static_cast<size_t>(-1);
     size_t module_index = 0;
     int node_id = -1;
     std::string node_name;
     std::vector<CapturedTensor> tensors;
+    size_t invocation = 0;
+    std::vector<CapturedPort> ports;
+    bool HasModule() const { return module_index != kGraphOperation; }
+    bool SameCall(const CapturedLayer& other) const {
+        return module_index == other.module_index && node_id == other.node_id && invocation == other.invocation;
+    }
 
     // The first tensor of this role (and name, when given), or nullptr.
     const CapturedTensor* Find(CapturedTensorRole role, std::string_view name = {}) const;
@@ -77,6 +94,9 @@ public:
 
     // One layer's forward, from IExecutableModel's LayerForwardObserver.
     void RecordForward(size_t module_index, const Tensor& input, const Tensor& output);
+    // Retains the model's normal tracing while recording this evaluation only.
+    Tensor Forward(IExecutableModel& model, const Tensor& input);
+    Tensor ObserveForward(IExecutableModel& model, const std::function<Tensor()>& forward);
     // Every layer's parameters, kept state and gradients; call after backward.
     void RecordModuleTensors(IExecutableModel& model);
 
@@ -91,7 +111,8 @@ public:
     bool Truncated() const { return skipped_tensors_ > 0; }
 
 private:
-    CapturedLayer& LayerFor(size_t module_index);
+    CapturedLayer& LayerFor(size_t module_index, bool new_call = false, int node_id = -1);
+    void RecordPort(CapturedLayer& layer, bool output, int pin, size_t slot, const Tensor* tensor);
     void Hold(CapturedLayer& layer, CapturedTensorRole role, std::string name, const Tensor& tensor);
 
     LayerCaptureOptions options_;
@@ -115,6 +136,11 @@ private:
 // training mode. Throws what the model or the loss throws.
 std::shared_ptr<LayerCapture> CaptureStep(IExecutableModel& model, Loss& loss, const Tensor& input,
                                           const Tensor& labels, LayerCaptureOptions options,
+                                          const std::vector<BuiltModuleProvenance>& provenance);
+
+// Named inputs keep their individual lengths and the loss's target binding.
+std::shared_ptr<LayerCapture> CaptureStep(IExecutableModel& model, Loss& loss, const TrainingConfiguration& config,
+                                          const TrainingStepInput& step, LayerCaptureOptions options,
                                           const std::vector<BuiltModuleProvenance>& provenance);
 
 } // namespace cyxwiz

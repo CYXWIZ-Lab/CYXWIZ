@@ -100,7 +100,7 @@ public:
                         std::shared_ptr<const LabelPolicy> label_policy = nullptr);
 
     // The feature columns read, in order (as ArrowDatasetBatcher's).
-    std::vector<std::string> FeatureColumnNames() const;
+    std::vector<std::string> FeatureColumnNames() const override;
 
     // IBatcher interface
     Batch GetNextBatch() override;
@@ -117,6 +117,12 @@ public:
     // each read from its row group.
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
     size_t SourceSampleCount() const override;
+    bool ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                          std::vector<std::string>& values, std::string& error) const override;
+    bool ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                             std::vector<double>& values, std::string& error) const override;
+    bool VisitPartColumns(const std::vector<std::string>& columns, const PartColumnsVisitor& visit,
+                          std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     // Not with a partition column (its values are not read here).
@@ -201,9 +207,7 @@ private:
     size_t samples_served_ = 0; // samples served so far this epoch
 
     // Preprocessing state (same semantics as ArrowDatasetBatcher)
-    bool normalize_ = false;
-    float norm_mean_ = 0.0f;
-    float norm_std_ = 1.0f;
+    TableNormalize normalize_;
     // The role transform's target form (unset: no transform yet), one-hot
     // width and target transform.
     std::optional<TargetForm> target_form_;
@@ -234,7 +238,7 @@ private:
     std::mt19937_64 balance_rng_;
     void FillRows(const arrow::Table& table, const int64_t* rows, size_t n, size_t dst,
                   std::vector<float>& batch_data, std::vector<int>& batch_labels,
-                  std::vector<float>& batch_labels_float) const;
+                  std::vector<float>& batch_labels_float, LoaderSample* sample = nullptr) const;
     void FinishBatch(Batch& batch, size_t rows_filled, std::vector<float>& batch_data,
                      const std::vector<int>& batch_labels, std::vector<float>& batch_labels_float) const;
     bool CountBalanceClasses();        // false: fewer than two classes, or the labels cannot be read
@@ -244,8 +248,9 @@ private:
     // Helpers
     void InitializeColumns();
     // The continuous target's `width` ordered columns (the label,
-    // <label>_1 ...), none a feature; throws when one is missing.
-    void SetTargetColumns(size_t width);
+    // <label>_1 ...), or a time-to-event target's two (the label, the time,
+    // and `event_column`), none a feature; throws when one is missing.
+    void SetTargetColumns(size_t width, const std::string& event_column);
     void ExcludeColumns(const std::vector<std::string>& names);
     void AssignRowGroups();
     void ShuffleEpochGroupOrder();
@@ -253,6 +258,14 @@ private:
     void FillWindow();
     void WarnSingleClassGroups() const;
     size_t CountPartitionRowsInGroup(int row_group_idx) const;
+    // This part's rows of row group `group` (rows within it, in order): those
+    // whose `partition` value (the group's partition column, when the batcher
+    // has one) is this batcher's, else its row split's bucket, else every row.
+    // Empty with `problem` when the partition column is missing or not int8.
+    // What LoadNextRowGroup serves, TrainSourceItems lists and
+    // VisitPartColumns visits.
+    std::vector<size_t> PartRowsOfGroup(int group, int64_t rows_in_group, const arrow::ChunkedArray* partition,
+                                        std::string& problem) const;
     // The run's label policy (TOFIX242 2.4b): every label cell becomes its
     // class through it (a text label too, which needs one). Null: a number
     // label read as a whole class number.

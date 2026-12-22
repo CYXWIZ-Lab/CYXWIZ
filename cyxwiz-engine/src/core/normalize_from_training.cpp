@@ -1,17 +1,27 @@
 #include "normalize_from_training.h"
 
+#include "arrow_number.h"
 #include "count_text.h"
 #include "dataset_batcher.h"
+#include "held_training_input.h"
 #include "normalize_statistics.h"
+#include "parquet_backed_dataset.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <limits>
+#include <map>
+#include <mutex>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -27,6 +37,11 @@ std::string NormalizeCannotMeasureWords(const std::string& why) {
 const char* const kNormalizeTrainingNotForAudio =
     "From the training rows is not for audio: it would count each clip's padding. Use Per bin (measured on the "
     "training clips' own frames, after a feature node) or Per clip.";
+
+std::string NormalizeEachColumnNeedsTableWords(const std::string& data, bool images) {
+    return "Per: Each column needs a table (one mean and std per feature column): this graph's data is " + data +
+           (images ? ". Choose Per: One value or Each channel." : ". Choose Per: One value.");
+}
 
 std::string NormalizeMeasureRefusal(DatasetStorageKind train_storage, bool sequence_batches, bool sparse_features) {
     if (train_storage == DatasetStorageKind::AudioCached) return kNormalizeTrainingNotForAudio;
@@ -85,8 +100,11 @@ void Pool(const std::vector<double>& mean, const std::vector<double>& std_dev, d
 // Mean and spread per channel, a chunk at a time: each chunk's own mean and
 // sum of squared deviations (two passes over it), merged into the running
 // ones (Chan et al.), so a large mean with a small spread loses nothing.
+// Each channel's smallest and largest value and whether all are whole
+// numbers come along (a table's columns of one kind, ColumnsOfOneKind).
 struct Moments {
-    std::vector<double> mean, m2;
+    std::vector<double> mean, m2, low, high;
+    std::vector<char> whole;
     double count = 0.0;  // values per channel so far
 
     // False when a value is missing (NaN or infinite).
@@ -94,12 +112,20 @@ struct Moments {
         if (mean.empty()) {
             mean.assign(channels, 0.0);
             m2.assign(channels, 0.0);
+            low.assign(channels, std::numeric_limits<double>::infinity());
+            high.assign(channels, -std::numeric_limits<double>::infinity());
+            whole.assign(channels, 1);
         }
         const double k = static_cast<double>(n / channels);
         std::vector<double> chunk_mean(channels, 0.0), chunk_m2(channels, 0.0);
         for (size_t i = 0; i < n; ++i) {
             if (!std::isfinite(data[i])) return false;
-            chunk_mean[i % channels] += data[i];
+            const size_t c = i % channels;
+            const double v = data[i];
+            chunk_mean[c] += v;
+            low[c] = std::min(low[c], v);
+            high[c] = std::max(high[c], v);
+            if (whole[c] && v != std::floor(v)) whole[c] = 0;
         }
         for (double& v : chunk_mean) v /= k;
         for (size_t i = 0; i < n; ++i) {
@@ -117,6 +143,45 @@ struct Moments {
     }
 };
 
+// scikit-learn's test for a constant feature (_is_constant_feature, the
+// zero-variance rule of StandardScaler): a variance within the rounding of
+// its own sum. Each column scales such a column by 1.
+bool ConstantColumn(double mean, double variance, double count) {
+    const double eps = std::numeric_limits<double>::epsilon();
+    const double bound = count * eps * variance + (count * mean * eps) * (count * mean * eps);
+    return variance <= bound;
+}
+
+std::string ColumnName(size_t index, const std::vector<std::string>& names) {
+    return index < names.size() && !names[index].empty() ? names[index] : "column " + std::to_string(index + 1);
+}
+
+std::string Short(double value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.4g", value);
+    return text;
+}
+
+// One value on columns whose spreads differ past kNormalizeColumnSpreadRatio:
+// what to say, naming the widest and narrowest; "" when they do not (or
+// fewer than two columns vary).
+std::string SpreadNote(const std::vector<ColumnSpread>& columns, const std::vector<std::string>& names) {
+    size_t widest = 0, narrowest = 0, varying = 0;
+    for (size_t c = 0; c < columns.size(); ++c) {
+        const ColumnSpread& column = columns[c];
+        if (ConstantColumn(column.mean, column.std * column.std, column.count)) continue;
+        if (varying == 0 || column.std > columns[widest].std) widest = c;
+        if (varying == 0 || column.std < columns[narrowest].std) narrowest = c;
+        ++varying;
+    }
+    if (varying < 2 || columns[widest].std <= kNormalizeColumnSpreadRatio * columns[narrowest].std) return {};
+    return "The feature columns' spreads differ by more than " + Short(kNormalizeColumnSpreadRatio) +
+           " times (std " + Short(columns[narrowest].std) + " for '" + ColumnName(narrowest, names) + "', " +
+           Short(columns[widest].std) + " for '" + ColumnName(widest, names) +
+           "'): one mean and std for every value leaves the narrow columns near 0 beside the wide ones. Per: Each "
+           "column scales each column by its own.";
+}
+
 std::string MissingValuesWords(const std::string& unit) {
     return "The training " + (unit.empty() ? std::string("rows") : unit) +
            " Normalize sees have missing values (empty or not a number): fill them before Normalize, for example "
@@ -125,12 +190,287 @@ std::string MissingValuesWords(const std::string& unit) {
 
 }  // namespace
 
+ColumnsKind ColumnsOfOneKind(const std::vector<ColumnSpread>& columns) {
+    if (columns.size() < kOneKindMinColumns) return ColumnsKind::Mixed;
+    const bool unit = std::all_of(columns.begin(), columns.end(),
+                                  [](const ColumnSpread& c) { return c.low >= 0.0 && c.high <= 1.0; });
+    if (unit) return ColumnsKind::UnitRange;
+    const bool bytes = std::all_of(columns.begin(), columns.end(),
+                                   [](const ColumnSpread& c) { return c.whole && c.low >= 0.0 && c.high <= 255.0; });
+    return bytes ? ColumnsKind::Bytes : ColumnsKind::Mixed;
+}
+
+std::string NormalizeColumnsNote(const std::vector<ColumnSpread>& columns, const std::vector<std::string>& names,
+                                 bool per_column) {
+    const ColumnsKind kind = ColumnsOfOneKind(columns);
+    if (!per_column) return kind == ColumnsKind::Mixed ? SpreadNote(columns, names) : std::string();
+    if (kind == ColumnsKind::Mixed) return {};
+    return std::string("Every feature column ") +
+           (kind == ColumnsKind::Bytes ? "holds whole numbers from 0 to 255" : "already lies within 0..1") +
+           ", so one mean and std fits them all: Each column gives a column that is almost always the same (an "
+           "image's border pixel, a flag rarely set) a tiny std, so a rare value there becomes very large. Per: One "
+           "value scales them all by one mean and std.";
+}
+
+namespace {
+
+// Welford over the values met, missing (NaN) and infinite values skipped.
+struct SpreadAccumulator {
+    double count = 0.0, mean = 0.0, m2 = 0.0;
+    double low = std::numeric_limits<double>::infinity();
+    double high = -std::numeric_limits<double>::infinity();
+    bool whole = true;
+    void Add(double v) {
+        if (!std::isfinite(v)) return;
+        count += 1.0;
+        const double delta = v - mean;
+        mean += delta / count;
+        m2 += delta * (v - mean);
+        low = std::min(low, v);
+        high = std::max(high, v);
+        if (whole && v != std::floor(v)) whole = false;
+    }
+    ColumnSpread Spread() const {
+        ColumnSpread spread;
+        spread.count = count;
+        spread.mean = mean;
+        spread.std = count > 0.0 ? std::sqrt(m2 / count) : 0.0;
+        spread.low = count > 0.0 ? low : 0.0;
+        spread.high = count > 0.0 ? high : 0.0;
+        spread.whole = whole;
+        return spread;
+    }
+};
+
+bool SampleableType(arrow::Type::type id) { return IsArrowNumber(id) || id == arrow::Type::BOOL; }
+
+// What a sample was taken from (an in-memory table, a Parquet file): watched,
+// never kept alive.
+struct SampleEntry {
+    std::weak_ptr<const void> source;
+    std::shared_ptr<const TableColumnSample> sample;
+};
+// By dataset and feature columns: two Data Inputs on one dataset with other
+// labels or roles each keep theirs. At most kKeptSamples while their tables
+// are loaded.
+using SampleKey = std::pair<std::string, std::vector<std::string>>;
+constexpr size_t kKeptSamples = 16;
+std::mutex g_sample_mutex;
+std::map<SampleKey, SampleEntry> g_samples;
+
+std::shared_ptr<const TableColumnSample> KeptSample(const std::string& dataset, const void* source,
+                                                    const std::vector<std::string>& features) {
+    std::lock_guard<std::mutex> lock(g_sample_mutex);
+    const auto it = g_samples.find(SampleKey{dataset, features});
+    if (it != g_samples.end() && it->second.source.lock().get() == source) return it->second.sample;
+    return nullptr;
+}
+
+void KeepSample(const std::string& dataset, std::weak_ptr<const void> source,
+                const std::shared_ptr<const TableColumnSample>& sample) {
+    std::lock_guard<std::mutex> lock(g_sample_mutex);
+    // The samples of tables no longer loaded go: a dataset unloaded or
+    // renamed leaves no sample behind. Past kKeptSamples the rest go too and
+    // are taken again when asked for.
+    // A sample of a table gone is a change the canvas's notes follow
+    // (ColumnCheckSourcesGeneration); dropping samples past kKeptSamples is
+    // not: they are taken again, the same.
+    const bool gone = std::erase_if(g_samples, [](const auto& entry) { return entry.second.source.expired(); }) > 0;
+    if (g_samples.size() >= kKeptSamples) g_samples.clear();
+    g_samples[SampleKey{dataset, sample->names}] = SampleEntry{std::move(source), sample};
+    if (gone) ColumnCheckSourcesChanged();
+}
+
+// Profiles kept by dataset, with the table each was taken of. At most
+// kKeptSamples while their tables are loaded.
+struct ProfileEntry {
+    std::weak_ptr<const void> table;
+    std::map<std::string, ProfiledColumnFacts> columns;
+    size_t rows = 0;
+};
+std::map<std::string, ProfileEntry> g_profiles;
+
+// The look at `features` from the profile kept for `source`, when it
+// settles the check (KeepProfiledColumns); nullptr otherwise.
+std::shared_ptr<const TableColumnSample> ProfiledSample(const std::string& dataset, const void* source,
+                                                        const std::vector<std::string>& features) {
+    auto sample = std::make_shared<TableColumnSample>();
+    bool unit = true, unknown_whole = false;
+    {
+        std::lock_guard<std::mutex> lock(g_sample_mutex);
+        const auto it = g_profiles.find(dataset);
+        if (it == g_profiles.end() || it->second.table.lock().get() != source) return nullptr;
+        sample->of = sample->rows = it->second.rows;
+        for (const auto& name : features) {
+            const auto column = it->second.columns.find(name);
+            if (column == it->second.columns.end()) return nullptr;
+            const ProfiledColumnFacts& facts = column->second;
+            if (!facts.numeric || facts.count == 0 || !std::isfinite(facts.low) || !std::isfinite(facts.high) ||
+                !std::isfinite(facts.mean) || !std::isfinite(facts.std))
+                return nullptr;
+            ColumnSpread spread;
+            spread.mean = facts.mean;
+            spread.std = facts.std;
+            spread.low = facts.low;
+            spread.high = facts.high;
+            spread.count = static_cast<double>(facts.count);
+            // A decimal column's values may still be whole: unknown.
+            spread.whole = facts.integer;
+            unit = unit && facts.low >= 0.0 && facts.high <= 1.0;
+            unknown_whole = unknown_whole || (!facts.integer && facts.low >= 0.0 && facts.high <= 255.0);
+            sample->columns.push_back(spread);
+        }
+    }
+    // Whole numbers decide 0..255 only when the columns are not all 0..1.
+    if (unknown_whole && !unit) return nullptr;
+    sample->names = features;
+    return sample;
+}
+
+}  // namespace
+
+void KeepProfiledColumns(const std::string& dataset, const std::weak_ptr<const void>& table,
+                         std::vector<ProfiledColumnFacts> columns, size_t rows) {
+    if (dataset.empty() || table.expired()) return;
+    ProfileEntry entry{table, {}, rows};
+    for (auto& column : columns) entry.columns[column.name] = std::move(column);
+    const auto same_facts = [](const ProfiledColumnFacts& a, const ProfiledColumnFacts& b) {
+        return a.numeric == b.numeric && a.integer == b.integer && a.low == b.low && a.high == b.high &&
+               a.mean == b.mean && a.std == b.std && a.count == b.count;
+    };
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(g_sample_mutex);
+        changed = std::erase_if(g_profiles, [](const auto& kept) { return kept.second.table.expired(); }) > 0;
+        const auto it = g_profiles.find(dataset);
+        // The same table profiled again to the same facts changes nothing.
+        const bool same = it != g_profiles.end() && it->second.table.lock() == entry.table.lock() &&
+                          it->second.rows == entry.rows &&
+                          std::equal(it->second.columns.begin(), it->second.columns.end(), entry.columns.begin(),
+                                     entry.columns.end(), [&](const auto& a, const auto& b) {
+                                         return a.first == b.first && same_facts(a.second, b.second);
+                                     });
+        if (!same) {
+            if (g_profiles.size() >= kKeptSamples && it == g_profiles.end()) g_profiles.clear();
+            g_profiles[dataset] = std::move(entry);
+            changed = true;
+        }
+    }
+    if (changed) ColumnCheckSourcesChanged();
+}
+
+namespace {
+std::atomic<uint64_t> g_column_check_sources{0};
+}  // namespace
+
+uint64_t ColumnCheckSourcesGeneration() {
+    // What was kept of a table no longer held anywhere (unloaded, or replaced
+    // by applying its Data Input again) goes, and that is a change: the notes
+    // made from it no longer hold.
+    bool gone = DropGoneTrainingInputTables();
+    {
+        std::lock_guard<std::mutex> lock(g_sample_mutex);
+        gone = std::erase_if(g_samples, [](const auto& entry) { return entry.second.source.expired(); }) > 0 || gone;
+        gone = std::erase_if(g_profiles, [](const auto& kept) { return kept.second.table.expired(); }) > 0 || gone;
+    }
+    if (gone) ColumnCheckSourcesChanged();
+    return g_column_check_sources.load(std::memory_order_acquire);
+}
+
+void ColumnCheckSourcesChanged() { g_column_check_sources.fetch_add(1, std::memory_order_acq_rel); }
+
+std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
+                                                            const std::shared_ptr<arrow::Table>& table,
+                                                            const std::vector<std::string>& features) {
+    if (!table || features.empty() || table->num_rows() <= 0) return nullptr;
+    std::vector<std::shared_ptr<arrow::ChunkedArray>> columns;
+    for (const auto& name : features) {
+        auto column = table->GetColumnByName(name);
+        if (!column || !SampleableType(column->type()->id())) return nullptr;
+        columns.push_back(std::move(column));
+    }
+    // A profile of every row first, then a sample taken before.
+    if (auto profiled = ProfiledSample(dataset, table.get(), features)) return profiled;
+    if (auto kept = KeptSample(dataset, table.get(), features)) return kept;
+    auto sample = std::make_shared<TableColumnSample>();
+    sample->names = features;
+    sample->of = static_cast<size_t>(table->num_rows());
+    const size_t budget_rows = std::max<size_t>(1, kColumnSampleValues / features.size());
+    const size_t stride = std::max<size_t>(1, (sample->of + budget_rows - 1) / budget_rows);
+    sample->rows = (sample->of + stride - 1) / stride;
+    for (const auto& column : columns) {
+        SpreadAccumulator spread;
+        int64_t chunk_start = 0;
+        int chunk = 0;
+        for (size_t row = 0; row < sample->of; row += stride) {
+            const auto at = static_cast<int64_t>(row);
+            while (chunk < column->num_chunks() && at >= chunk_start + column->chunk(chunk)->length())
+                chunk_start += column->chunk(chunk++)->length();
+            if (chunk >= column->num_chunks()) break;
+            spread.Add(ArrowNumberAt(*column->chunk(chunk), at - chunk_start));
+        }
+        sample->columns.push_back(spread.Spread());
+    }
+    KeepSample(dataset, table, sample);
+    return sample;
+}
+
+std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string& dataset,
+                                                              const std::shared_ptr<ParquetBackedDataset>& file,
+                                                              const std::vector<std::string>& features,
+                                                              bool read_file) {
+    if (!file || !file->GetSchema() || features.empty() || file->GetNumRows() <= 0) return nullptr;
+    for (const auto& name : features) {
+        const auto field = file->GetSchema()->GetFieldByName(name);
+        if (!field || !SampleableType(field->type()->id())) return nullptr;
+    }
+    if (auto profiled = ProfiledSample(dataset, file.get(), features)) return profiled;
+    if (auto kept = KeptSample(dataset, file.get(), features)) return kept;
+    if (!read_file) return nullptr;
+    auto sample = std::make_shared<TableColumnSample>();
+    sample->names = features;
+    sample->of = static_cast<size_t>(file->GetNumRows());
+    // Slices of rows spread over the whole file, at most the same number of
+    // values as an in-memory table's sample.
+    const size_t budget_rows = std::max<size_t>(1, kColumnSampleValues / features.size());
+    std::vector<SpreadAccumulator> spreads(features.size());
+    const int64_t rows =
+        file->ReadSpreadValues(features, static_cast<int64_t>(budget_rows), kColumnSampleSlices, kColumnSampleBytes,
+                               [&spreads](size_t column, double value) { spreads[column].Add(value); });
+    if (rows <= 0) return nullptr;
+    sample->rows = static_cast<size_t>(rows);
+    // The lowest and highest value over the whole file, when its statistics
+    // hold them: a rare value outside the rows read still counts.
+    std::vector<double> low, high;
+    std::vector<uint8_t> known;
+    file->ColumnRanges(features, low, high, known);
+    for (size_t c = 0; c < features.size(); ++c) {
+        ColumnSpread spread = spreads[c].Spread();
+        if (known[c]) {
+            spread.low = low[c];
+            spread.high = high[c];
+        }
+        sample->columns.push_back(spread);
+    }
+    KeepSample(dataset, file, sample);
+    return sample;
+}
+
 bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre, std::string& error) {
     std::vector<double> mean, std_dev;
+    std::vector<ColumnSpread> spreads;  // a table's columns (rows of feature columns)
     size_t samples = 0, total = 0;
     std::string unit;
+    double values_per_column = 0.0;  // rows of feature columns: the rows measured; else 0
+    const std::string not_columns =
+        "Per: Each column needs rows of feature columns, and these training items are not: choose Per: One value";
+    pre.norm_scale_note.clear();
     if (const auto moments = train.MeasureTrainChannels()) {
         // Images: from the prepared images, as Data Studio measures them.
+        if (pre.norm_per_column) {
+            error = not_columns;
+            return false;
+        }
         mean = moments->mean;
         std_dev = moments->std_dev;
         samples = moments->items;
@@ -142,9 +482,11 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
             error = NormalizeCannotMeasureWords("its batches cannot be read back row by row");
             return false;
         }
-        // Per value of the last axis (an image's channel; a table row's
-        // features pool to one value below), read a chunk of items at a time.
+        // Per value of the last axis (an image's channel, a table row's
+        // feature column; One value pools them below), read a chunk of items
+        // at a time.
         Moments running;
+        bool rows_of_columns = false;
         size_t chunk_items = kFirstItems;
         std::vector<size_t> chunk;
         for (size_t begin = 0; begin < items->size(); begin += chunk.size()) {
@@ -156,7 +498,12 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
                 return false;
             }
             const auto& shape = batch->data.Shape();
-            const size_t channels = shape.size() > 2 ? shape.back() : 1;
+            rows_of_columns = shape.size() == 2;
+            if (pre.norm_per_column && !rows_of_columns) {
+                error = not_columns;
+                return false;
+            }
+            const size_t channels = shape.size() >= 2 ? shape.back() : 1;
             if (!running.mean.empty() && running.mean.size() != channels) {
                 error = "Normalize found training items of different shapes";
                 return false;
@@ -173,6 +520,12 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
         }
         mean = running.mean;
         for (const double m2 : running.m2) std_dev.push_back(std::sqrt(std::max(0.0, m2 / running.count)));
+        if (rows_of_columns) {
+            values_per_column = running.count;
+            for (size_t c = 0; c < mean.size(); ++c)
+                spreads.push_back({mean[c], std_dev[c], running.low[c], running.high[c], running.whole[c] != 0,
+                                   running.count});
+        }
         samples = items->size();
         total = train.SourceSampleCount();
         unit = train.SourceItemWord();
@@ -186,17 +539,28 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
                 " have " + std::to_string(mean.size());
         return false;
     }
-    if (!pre.norm_per_channel) {
-        double m = mean.front(), s = std_dev.front();
-        if (mean.size() > 1) Pool(mean, std_dev, m, s);
-        mean = {m};
-        std_dev = {s};
-    }
     for (size_t c = 0; c < mean.size(); ++c) {
         if (!std::isfinite(mean[c]) || !std::isfinite(std_dev[c])) {
             error = MissingValuesWords(unit);
             return false;
         }
+    }
+    const std::vector<std::string> names =
+        values_per_column > 0.0 ? train.FeatureColumnNames() : std::vector<std::string>{};
+    // Only on a table's named columns: a flattened image's pixels are not
+    // feature columns.
+    if (!pre.norm_per_channel && mean.size() > 1 && names.size() == mean.size() && spreads.size() == mean.size())
+        pre.norm_scale_note = NormalizeColumnsNote(spreads, names, pre.norm_per_column);
+    if (pre.norm_per_column) {
+        // A constant column is scaled by 1 (scikit-learn's StandardScaler):
+        // it becomes 0, like every centred column.
+        for (size_t c = 0; c < mean.size(); ++c)
+            if (ConstantColumn(mean[c], std_dev[c] * std_dev[c], values_per_column)) std_dev[c] = 1.0;
+    } else if (!pre.norm_per_channel) {
+        double m = mean.front(), s = std_dev.front();
+        if (mean.size() > 1) Pool(mean, std_dev, m, s);
+        mean = {m};
+        std_dev = {s};
     }
     for (const double s : std_dev) {
         if (!(s > 0.0)) {
@@ -204,9 +568,11 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
             return false;
         }
     }
-    if (pre.norm_per_channel) {
+    if (pre.norm_per_channel || pre.norm_per_column) {
         pre.norm_channel_mean = ToFloats(mean);
         pre.norm_channel_std = ToFloats(std_dev);
+        if (pre.norm_per_column)
+            pre.norm_channel_names = names.size() == mean.size() ? names : std::vector<std::string>{};
     } else {
         pre.norm_mean = static_cast<float>(mean.front());
         pre.norm_std = static_cast<float>(std_dev.front());
@@ -231,6 +597,8 @@ void ApplyNormalization(const GraphPreprocessingConfig& pre, IBatcher& batcher) 
     transform.norm_std = pre.norm_std;
     transform.channel_mean = pre.norm_channel_mean;
     transform.channel_std = pre.norm_channel_std;
+    transform.per_column = pre.norm_per_column;
+    transform.norm_columns = pre.norm_per_column ? pre.norm_channel_names : std::vector<std::string>{};
     batcher.SetRoleTransform(transform);
 }
 
@@ -239,7 +607,12 @@ std::string NormalizationJson(const GraphPreprocessingConfig& pre) {
     nlohmann::json j;
     j["statistics"] = "training";
     j["per_channel"] = pre.norm_per_channel;
-    if (pre.norm_per_channel) {
+    if (pre.norm_per_column) {
+        // Only when set: one value and each channel write what they always wrote.
+        j["per"] = "column";
+        j["columns"] = pre.norm_channel_names;
+    }
+    if (pre.norm_per_channel || pre.norm_per_column) {
         j["mean"] = pre.norm_channel_mean;
         j["std"] = pre.norm_channel_std;
     } else {
@@ -270,7 +643,17 @@ bool RestoreNormalization(const std::string& text, GraphPreprocessingConfig& pre
         return fail("Normalize statistics hold something other than numbers");
     }
     const bool per_channel = j.value("per_channel", false);
-    if (mean.empty() || mean.size() != std_dev.size() || (!per_channel && mean.size() != 1))
+    const bool per_column = j.value("per", std::string()) == "column";
+    std::vector<std::string> columns;
+    if (per_column && j.contains("columns")) {
+        try {
+            columns = j["columns"].get<std::vector<std::string>>();
+        } catch (const nlohmann::json::exception&) {
+            return fail("Normalize statistics name their columns with something other than text");
+        }
+    }
+    if (mean.empty() || mean.size() != std_dev.size() || (!per_channel && !per_column && mean.size() != 1) ||
+        (per_column && !columns.empty() && columns.size() != mean.size()))
         return fail("Normalize statistics have the wrong number of values");
     for (size_t c = 0; c < mean.size(); ++c)
         if (!std::isfinite(mean[c]) || !std::isfinite(std_dev[c]) || !(std_dev[c] > 0.0f))
@@ -278,9 +661,11 @@ bool RestoreNormalization(const std::string& text, GraphPreprocessingConfig& pre
     pre.has_normalization = true;
     pre.norm_statistics = "training";
     pre.norm_per_channel = per_channel;
-    if (per_channel) {
+    pre.norm_per_column = per_column;
+    if (per_channel || per_column) {
         pre.norm_channel_mean = std::move(mean);
         pre.norm_channel_std = std::move(std_dev);
+        if (per_column) pre.norm_channel_names = std::move(columns);
     } else {
         pre.norm_mean = mean.front();
         pre.norm_std = std_dev.front();
@@ -302,9 +687,15 @@ std::optional<FittedStep> NormalizationStep(const GraphPreprocessingConfig& pre)
     step.kind = kNormalizeTrainingStatistics;
     step.node = pre.norm_node_name;
     step.fitted_on = pre.norm_measured_samples;
-    step.state["mean"] = pre.norm_per_channel ? doubles(pre.norm_channel_mean) : std::vector<double>{pre.norm_mean};
-    step.state["std"] = pre.norm_per_channel ? doubles(pre.norm_channel_std) : std::vector<double>{pre.norm_std};
+    const bool several = pre.norm_per_channel || pre.norm_per_column;
+    step.state["mean"] = several ? doubles(pre.norm_channel_mean) : std::vector<double>{pre.norm_mean};
+    step.state["std"] = several ? doubles(pre.norm_channel_std) : std::vector<double>{pre.norm_std};
     step.state["per_channel"] = {pre.norm_per_channel ? 1.0 : 0.0};
+    if (pre.norm_per_column) {
+        // Only when set: one value and each channel keep the step they kept.
+        step.state["per_column"] = {1.0};
+        step.text["columns"] = pre.norm_channel_names;
+    }
     step.state["of"] = {static_cast<double>(pre.norm_measured_total)};
     step.text["unit"] = {pre.norm_measured_unit};
     step.text["measured_at"] = {pre.norm_measured_at};
@@ -327,6 +718,10 @@ bool RestoreNormalization(const FittedStep& step, GraphPreprocessingConfig& pre,
     nlohmann::json j;
     j["statistics"] = "training";
     j["per_channel"] = first("per_channel") != 0.0;
+    if (first("per_column") != 0.0) {
+        j["per"] = "column";
+        if (const auto columns = step.text.find("columns"); columns != step.text.end()) j["columns"] = columns->second;
+    }
     j["mean"] = step.state.count("mean") ? step.state.at("mean") : std::vector<double>{};
     j["std"] = step.state.count("std") ? step.state.at("std") : std::vector<double>{};
     j["measured_on"] = step.fitted_on;
@@ -371,7 +766,11 @@ NormalizeRunView BuildNormalizeRunView(const GraphPreprocessingConfig* last_run,
         return view;
     }
     view.measured = true;
-    if (last_run->norm_per_channel) {
+    if (last_run->norm_per_column) {
+        for (size_t c = 0; c < last_run->norm_channel_mean.size() && c < last_run->norm_channel_std.size(); ++c)
+            view.rows.push_back({ColumnName(c, last_run->norm_channel_names), Fixed4(last_run->norm_channel_mean[c]),
+                                 Fixed4(last_run->norm_channel_std[c])});
+    } else if (last_run->norm_per_channel) {
         const size_t channels = last_run->norm_channel_mean.size();
         for (size_t c = 0; c < channels; ++c)
             view.rows.push_back({ChannelName(c, channels, last_run->norm_channel_names),
@@ -383,6 +782,12 @@ NormalizeRunView BuildNormalizeRunView(const GraphPreprocessingConfig* last_run,
     view.footer = "from " + CountText(last_run->norm_measured_samples) + " training " + unit + " of " +
                   CountText(last_run->norm_measured_total);
     if (!last_run->norm_measured_at.empty()) view.footer += " \xC2\xB7 run of " + last_run->norm_measured_at;
+    view.note = last_run->norm_scale_note;
+    if (view.rows.size() > kNormalizeRunRowsShown) {
+        const size_t hidden = view.rows.size() - kNormalizeRunRowsShown;
+        view.more = "and " + CountText(hidden) + " more " + (last_run->norm_per_column ? "column" : "channel") +
+                    (hidden == 1 ? "" : "s");
+    }
     return view;
 }
 

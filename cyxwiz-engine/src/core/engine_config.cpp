@@ -314,8 +314,20 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             studio_.plot_boundary_pca_map = s.value("plot_boundary_pca_map", defaults.plot_boundary_pca_map);
             studio_.plot_boundary_held_row = s.value("plot_boundary_held_row", defaults.plot_boundary_held_row);
             studio_.plot_boundary_only_wrong = s.value("plot_boundary_only_wrong", defaults.plot_boundary_only_wrong);
+            studio_.time_to_event_quantile_groups =
+                std::clamp(s.value("time_to_event_quantile_groups", defaults.time_to_event_quantile_groups), 2, 10);
+            studio_.time_to_event_censor_ticks = s.value("time_to_event_censor_ticks", defaults.time_to_event_censor_ticks);
             studio_.animate_training = s.value("animate_training", true);
             studio_.wire_values = s.value("wire_values", true);
+            // Read both percentages together. A malformed pair must not invalidate other preferences.
+            const auto percent = [&](const char* key) {
+                const auto it = s.find(key);
+                if (it == s.end() || !it->is_number_integer() || *it < 0 ||
+                    *it > studio_canvas::Thresholds::kMaxFull) return 0;
+                return it->get<int>();
+            };
+            const studio_canvas::Thresholds detail{percent("node_preview_percent"), percent("node_full_percent")};
+            if (detail.Valid()) studio_.node_detail = detail;
         }
         training_dashboard_ = TrainingDashboardConfig{};
         if (config.contains("training_dashboard") && config["training_dashboard"].is_object()) {
@@ -405,6 +417,8 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             loaded.sidebar_left = look.value("sidebar_left", loaded.sidebar_left);
             loaded.custom_theme_file = look.value("custom_theme_file", std::string());
             loaded.node_icon_pack = look.value("node_icon_pack", loaded.node_icon_pack);
+            if (auto mode = look.find("interface_icon_color"); mode != look.end() && mode->is_number_integer())
+                loaded.interface_icon_color = appearance::NormalizeIconMode(mode->get<int>());
             appearance_ = loaded;
         }
 
@@ -726,8 +740,12 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
                             {"plot_boundary_pca_map", studio_.plot_boundary_pca_map},
                             {"plot_boundary_held_row", studio_.plot_boundary_held_row},
                             {"plot_boundary_only_wrong", studio_.plot_boundary_only_wrong},
+                            {"time_to_event_quantile_groups", studio_.time_to_event_quantile_groups},
+                            {"time_to_event_censor_ticks", studio_.time_to_event_censor_ticks},
                             {"animate_training", studio_.animate_training},
-                            {"wire_values", studio_.wire_values}};
+                            {"wire_values", studio_.wire_values},
+                            {"node_preview_percent", studio_.node_detail.preview},
+                            {"node_full_percent", studio_.node_detail.full}};
         config["training_dashboard"] = {{"auto_scale", training_dashboard_.auto_scale},
                                         {"follow_current_epoch", training_dashboard_.follow_current_epoch},
                                         {"epoch_window", training_dashboard_.epoch_window},
@@ -775,7 +793,8 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
             {"code_font_scale", appearance_.code_font_scale},
             {"sidebar_left", appearance_.sidebar_left},
             {"custom_theme_file", appearance_.custom_theme_file},
-            {"node_icon_pack", appearance_.node_icon_pack}
+            {"node_icon_pack", appearance_.node_icon_pack},
+            {"interface_icon_color", appearance_.interface_icon_color}
         };
         config["utilities"] = {
             {"tab", utilities_.tab},
@@ -1140,8 +1159,10 @@ StudioConfig EngineConfig::GetStudio() const {
 
 void EngineConfig::SetStudio(const StudioConfig& studio) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!(studio_ == studio)) {
-        studio_ = studio;
+    auto validated = studio;
+    if (!validated.node_detail.Valid()) validated.node_detail = {};
+    if (!(studio_ == validated)) {
+        studio_ = validated;
         modified_ = true;
     }
 }

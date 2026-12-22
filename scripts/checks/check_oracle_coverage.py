@@ -4,7 +4,7 @@ exists (TOFIX228 1.4, ORA-09).
 
 The components are read from the code, not written by hand: the public
 layers, modules, activations, losses, optimizers and schedulers of
-cyxwiz-backend/include/cyxwiz, the Engine's batchers, and every exported
+cyxwiz-backend/include/cyxwiz, the Engine's own losses and its batchers, and every exported
 function of the audio DSP core (cyxwiz/audio_dsp.h: DeviceRfft and
 audio::<name>). The evidence map,
 cyxwiz-engine/tests/computation_truth/oracle_coverage.json, gives each one
@@ -62,6 +62,11 @@ def components(root: Path) -> dict[str, dict[str, str]]:
         for match in function.finditer(text):
             inside = 0 <= opened < match.start()
             found[f"audio::{match.group(1)}" if inside else match.group(1)] = {"kind": "dsp", "header": relative}
+    # The Engine's own losses (on the SDK's Loss base, not exported).
+    engine_loss = re.compile(r"class\s+(\w+)\s+(?:final\s+)?:\s*public\s+(?:cyxwiz::)?Loss\b")
+    for header in sorted((root / "cyxwiz-engine/src").rglob("*.h")):
+        for name in engine_loss.findall(header.read_text(encoding="utf-8", errors="replace")):
+            found[name] = {"kind": "loss", "header": header.relative_to(root).as_posix()}
     batcher = re.compile(r"class\s+(\w+)\s+(?:final\s+)?:\s*public\s+(\w+)\b")
     for header in sorted((root / "cyxwiz-engine/src").rglob("*.h")):
         for name, base in batcher.findall(header.read_text(encoding="utf-8", errors="replace")):

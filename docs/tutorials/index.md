@@ -59,6 +59,18 @@ what is particular to its data. Take lesson 2 first.
   the digits network of lesson 2, written with `pycyxwiz` and run inside
   the Engine.
 
+## Studio Debugger
+
+1. [Debug a digit classifier with Studio Debugger](studio-debugger.md)
+   (20 minutes). Capture one sample, compare epochs and replay layer calls.
+2. [Watch tensors and pause training](studio-debugger-watches.md)
+   (15 minutes). Scan recorded outputs, step through live calls and check
+   runtime events and optimizer checkpoints.
+3. [Find the first numerical difference between training runs](studio-debugger-differences.md)
+   (10 minutes). Check alignment and inspect saved outputs and parameter gradients.
+4. [Trace a gradient through two branches](studio-debugger-backward.md)
+   (10 minutes). Follow the recorded execution order and inspect a branch sum.
+
 ## More lessons
 
 These go further than the learning path. Take lessons 1 to 5 first.
@@ -87,6 +99,7 @@ These go further than the learning path. Take lessons 1 to 5 first.
 | Audio | **Audio classification** (`speech_command_classifier.cyxgraph`) | `spoken_digits/`: 400 clips |
 | Time series | **Time-series forecasting** (`timeseries/airline_passengers_dense.cyxgraph`) | `airline_passengers.csv`: 144 months |
 | Python | `examples/python/digits_mlp.py` | `digits_8x8.csv` |
+| Studio Debugger | `examples/cyxgraph/digits_sequence/DigitsSequence.cyxwiz` | `seq_digits.csv` beside the project, 320 handwritten digits |
 | Customer segments | `analysis/customer_segments_analysis.cyxgraph` | `customer_segments.csv` beside the graph: 248 made-up customers |
 | ResNet | `cats_dogs_resnet_scratch.cyxgraph` | Not shipped: a two-class image folder of your own |
 | TF-IDF | The two TF-IDF graphs in `Sentiment analysis/` | Not shipped: a labelled text CSV of your own |

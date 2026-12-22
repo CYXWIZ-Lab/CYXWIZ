@@ -8,6 +8,8 @@
 #include "core/atomic_json_file.h"
 #include "core/child_process.h"
 #include "core/debug_run_paths.h"
+#include "core/execution_device_context.h"
+#include "core/studio_replay_scope.h"
 #include "core/training_trace_collector.h"
 
 #include <nlohmann/json.hpp>
@@ -72,7 +74,116 @@ void FillLongTrace(TrainingTraceCollector& collector, const std::string& run_id)
     collector.Configure(settings);
 }
 
-// Child mode: end the process right after a routine write was handed over.
+void CheckDeviceTrace(TrainingTraceCollector& collector, const std::filesystem::path& path) {
+    // Exercise the persisted cache before the first in-process run.
+    std::filesystem::create_directories(path.parent_path());
+    Check(WriteJsonFileAtomically(path, {{"run_id", "saved"}, {"status", "completed"},
+                                         {"effective_backend", "arrayfire_cpu"},
+                                         {"placement_entry_count", 7}}), "write saved trace");
+    const auto saved = collector.LatestDeviceTrace();
+    Check(saved.available && saved.run_id == "saved" && saved.status == "completed" &&
+              saved.effective_backend == "arrayfire_cpu" && saved.placement_entry_count == 7 &&
+              collector.LatestTrace().effective_backend == saved.effective_backend,
+          "device widgets and full diagnostics agree before a live run");
+    TrainingTraceSettings settings;
+    settings.persist_enabled = false;
+    settings.max_recent_events = 20;
+    collector.Configure(settings);
+    collector.StartRun("live");
+    ExecutionDeviceContext context;
+    context.valid = true;
+    context.route_identity = "test-route";
+    context.requested_backend = "arrayfire_cuda";
+    context.effective_backend = "arrayfire_opencl";
+    context.effective_device_id = 2;
+    context.device_name = "test device";
+    context.execution_validated = true;
+    context.selection_fallback_applied = true;
+    context.effective_qualification.matrix_id = "test-matrix";
+    collector.RecordExecutionDeviceContext(context);
+    collector.RecordPlacementPlan("test-plan", 5, "placements", "planned");
+    for (int i = 0; i < 30; ++i) collector.RecordRuntimeEvent("Batch", "training");
+    const auto full = collector.LatestTrace();
+    const auto view = collector.LatestDeviceTrace();
+    Check(full.recent_events.size() == 20 && view.run_id == "live" && view.status == "running" &&
+              view.latest_timestamp == full.latest_timestamp && !view.latest_timestamp.empty() &&
+              view.requested_backend == context.requested_backend &&
+              view.effective_backend == full.effective_backend && view.effective_device_id == 2 &&
+              view.effective_device_name == context.device_name && view.execution_validated &&
+              view.selection_fallback_applied && view.effective_qualification_matrix_id == "test-matrix" &&
+              view.placement_fingerprint == "test-plan" && view.placement_entry_count == 5,
+          "route and placement survive event eviction");
+    collector.FinishRun("completed");
+    Check(collector.LatestDeviceTrace().status == "completed", "terminal device status");
+    collector.StartRun("unbound");
+    const auto fresh = collector.LatestDeviceTrace();
+    Check(fresh.run_id == "unbound" && fresh.effective_backend.empty() &&
+              fresh.placement_fingerprint.empty() && !fresh.execution_validated,
+          "new run does not inherit the previous device or plan");
+    collector.FinishRun("completed");
+}
+
+void CheckTraceCursor(TrainingTraceCollector& collector) {
+    auto settings = collector.GetSettings();
+    settings.persist_enabled = false;
+    collector.Configure(settings);
+    uint64_t cursor = 0, other = 0;
+    collector.StartRun("preparation");
+    auto first = collector.SnapshotIfChanged(cursor);
+    Check(first && first->run_id == "preparation" && !collector.SnapshotIfChanged(cursor),
+          "unchanged refresh skips the history even with persistence off");
+    Check(collector.SnapshotIfChanged(other).has_value(), "independent debugger readers");
+    Check(collector.ContinueRun("canonical"), "rename preparation");
+    const auto renamed = collector.SnapshotIfChanged(cursor);
+    Check(renamed && renamed->run_id == "canonical", "rename advances the cursor");
+    collector.RecordNamedTiming("stage", 1.0f);
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "named timing without an event");
+    collector.ResetTimings();
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "reset without an event");
+    collector.RecordStageTiming(TrainingTraceStage::Forward, 2.0f);
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "stage timing without an event");
+    TrainingTraceHostSyncGroup group;
+    group.event_count = 1;
+    group.bytes = 4;
+    collector.RecordHostUpload(group);
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "upload without an event");
+    collector.RecordProviderDispatch(group, "", TrainingTraceCollector::ProviderDispatchNote::None);
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "dispatch without an event");
+    collector.RecordRuntimeEvent("step", "forward");
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "new event reaches the debugger");
+    collector.FinishRun("completed");
+    const auto terminal = collector.SnapshotIfChanged(cursor);
+    Check(terminal && terminal->status == "completed" && !collector.SnapshotIfChanged(cursor),
+          "finish without an event refreshes exactly once");
+    collector.StartRun("canonical");
+    auto restarted = collector.SnapshotIfChanged(cursor);
+    Check(restarted && restarted->status == "running" && restarted->recent_events.empty(),
+          "reused display ID starts a fresh history");
+    collector.FinishRun("completed");
+}
+
+void CompareDeviceReads(TrainingTraceCollector& collector) {
+    uint64_t cursor = 0;
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "initial debugger refresh");
+    int skipped = 0;
+    const double unchanged_ms = MillisecondsOf([&] {
+        for (int i = 0; i < 10; ++i) if (!collector.SnapshotIfChanged(cursor)) ++skipped;
+    });
+    Check(skipped == 10, "ten unchanged refreshes skip materializing 2000 events");
+    std::cout << "10 unchanged debugger reads in ms: " << unchanged_ms << '\n';
+    int matches = 0;
+    const double full_ms = MillisecondsOf([&] {
+        for (int i = 0; i < 10; ++i)
+            matches += collector.LatestTrace().run_id == "routine-off-thread";
+    });
+    const double device_ms = MillisecondsOf([&] {
+        for (int i = 0; i < 10; ++i)
+            matches += collector.LatestDeviceTrace().run_id == "routine-off-thread";
+    });
+    Check(matches == 20, "device view identifies the same long run");
+    std::cout << "10 reads of 2000 events: full " << full_ms << " ms, device "
+              << device_ms << " ms\n";
+}
 void CheckCanvasTrace(TrainingTraceCollector& collector) {
     TrainingTraceSettings settings;
     settings.persist_enabled = false;
@@ -82,6 +193,26 @@ void CheckCanvasTrace(TrainingTraceCollector& collector) {
     Check(collector.IsRunning() && !collector.LatestNodeProgress(), "empty run has no active node");
     for (int i = 0; i < 200; ++i)
         collector.RecordTaskProgress(1, "Prepare", "Features", 0.5f, "decoding", "running", i, "input", 4096, 4, 8);
+    const auto prepared = collector.Snapshot();
+    Check(prepared.recent_events.size() == 200 && prepared.recent_events.front().sequence == 1 &&
+              prepared.recent_events.front().node_id == 0 && prepared.recent_events.back().sequence == 200 &&
+              prepared.materialization_events.size() == 200 && prepared.materialization_events.back().sequence == 200,
+          "one numbered event per task update shared across both histories");
+    uint64_t cursor = 0;
+    collector.SnapshotIfChanged(cursor);
+    {
+        const auto folder = GetDebugRunRoot() / "verification";
+        StudioReplayScope replay(folder);
+        auto& isolated = TrainingTraceCollector::Instance();
+        Check(&isolated != &collector, "replay has a private trace");
+        isolated.StartRun("replay");
+        isolated.RecordRuntimeEvent("Verify", "replayed batch");
+        isolated.FinishRun("completed");
+        Check(!std::filesystem::exists(folder / "current_training_trace.json"),
+              "replay does not publish a trace file");
+    }
+    Check(!collector.SnapshotIfChanged(cursor) && collector.Snapshot().run_id == "prepare",
+          "replay leaves the active trace and reader cursor unchanged");
     collector.RecordRuntimeEvent("Setup", "a newer event without a node");
     const auto progress = collector.LatestNodeProgress();
     Check(progress && progress->node_id == 199 && progress->stage == "Features" &&
@@ -152,11 +283,14 @@ int main(int argc, char** argv) {
         const auto path = TracePath();
         const std::string detail(2048, 'z');
 
+        CheckDeviceTrace(collector, path);
         CheckCanvasTrace(collector);
+        CheckTraceCursor(collector);
 
         // 1. A routine write does not run on the recording thread: the
         // recording call costs the copy only, a forced one the whole write.
         FillLongTrace(collector, "routine-off-thread");
+        CompareDeviceReads(collector);
         std::vector<double> forced_ms;
         for (int index = 0; index < 3; ++index) {
             forced_ms.push_back(MillisecondsOf(

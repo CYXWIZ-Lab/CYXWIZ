@@ -305,6 +305,7 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
                            : json(nullptr)},
            {"early_stopping",
             {{"best_val_loss", r.best_val_loss_set ? json(r.best_val_loss) : json(nullptr)},
+             {"best_val_c_index", r.best_val_c_index_set ? json(r.best_val_c_index) : json(nullptr)},
              {"epochs_without_improvement", r.epochs_without_improvement}}},
            {"histories",
             {{"loss", r.loss_history},
@@ -319,7 +320,9 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"margin", r.margin_history},
              {"reward_accuracy", r.reward_accuracy_history},
              {"val_margin", r.val_margin_history},
-             {"val_reward_accuracy", r.val_reward_accuracy_history}}}};
+             {"val_reward_accuracy", r.val_reward_accuracy_history},
+             {"c_index", r.c_index_history},
+             {"val_c_index", r.val_c_index_history}}}};
     // Each loss's histories, only with several (a one-loss file as before).
     if (!r.loss_histories.empty()) {
         json losses = json::array();
@@ -389,6 +392,9 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     r.best_val_loss_set = !early.at("best_val_loss").is_null();
     r.best_val_loss = r.best_val_loss_set ? early.at("best_val_loss").get<float>()
                                           : std::numeric_limits<float>::infinity();
+    // Kept since the time-to-event runs: absent in older checkpoints.
+    r.best_val_c_index_set = early.contains("best_val_c_index") && !early.at("best_val_c_index").is_null();
+    r.best_val_c_index = r.best_val_c_index_set ? early.at("best_val_c_index").get<float>() : 0.0f;
     r.epochs_without_improvement = early.at("epochs_without_improvement").get<int>();
     const auto& h = j.at("histories");
     r.loss_history = h.at("loss").get<std::vector<float>>();
@@ -412,6 +418,8 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     optional_series("reward_accuracy", r.reward_accuracy_history);
     optional_series("val_margin", r.val_margin_history);
     optional_series("val_reward_accuracy", r.val_reward_accuracy_history);
+    optional_series("c_index", r.c_index_history);
+    optional_series("val_c_index", r.val_c_index_history);
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
         TrainingEpochProgress p;
@@ -552,12 +560,19 @@ json RoleTransformToJson(const RoleTransform& t) {
            {"target_scales", t.target_scales},
            {"excluded_columns", t.excluded_columns},
            {"token_pad_id", t.token_padding ? json(t.token_padding->pad_id) : json(nullptr)}};
+    // Only when set: a target without one writes the file it always wrote.
+    if (!t.event_column.empty()) j["event_column"] = t.event_column;
     if (t.normalize) {
         j["normalize"] = {{"statistics", t.statistics},
                           {"mean", t.norm_mean},
                           {"std", t.norm_std},
                           {"channel_mean", t.channel_mean},
                           {"channel_std", t.channel_std}};
+        // Only when set: one pair or one per channel write what they always wrote.
+        if (t.per_column) {
+            j["normalize"]["per_column"] = true;
+            j["normalize"]["columns"] = t.norm_columns;
+        }
     } else {
         j["normalize"] = nullptr;
     }
@@ -574,6 +589,7 @@ RoleTransform RoleTransformFromJson(const json& j, std::shared_ptr<const LabelPo
     t.target_offsets = j.at("target_offsets").get<std::vector<double>>();
     t.target_scales = j.at("target_scales").get<std::vector<double>>();
     t.excluded_columns = j.at("excluded_columns").get<std::vector<std::string>>();
+    t.event_column = j.value("event_column", std::string());
     if (!j.at("token_pad_id").is_null()) t.token_padding = TokenPadding{j.at("token_pad_id").get<int64_t>()};
     if (!j.at("normalize").is_null()) {
         const auto& n = j.at("normalize");
@@ -584,6 +600,8 @@ RoleTransform RoleTransformFromJson(const json& j, std::shared_ptr<const LabelPo
         t.norm_std = n.at("std").get<float>();
         t.channel_mean = n.at("channel_mean").get<std::vector<float>>();
         t.channel_std = n.at("channel_std").get<std::vector<float>>();
+        t.per_column = n.value("per_column", false);
+        if (t.per_column && n.contains("columns")) t.norm_columns = n.at("columns").get<std::vector<std::string>>();
     }
     return t;
 }
@@ -1183,6 +1201,27 @@ std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::strin
     } catch (const std::exception& error) {
         return error.what();
     }
+}
+
+bool CheckpointView::MatchesReplayEnvironment(const CheckpointView& target, std::string& reason) const {
+    const auto a = LoadCheckpointManifestV2(Path(), reason);
+    const auto b = LoadCheckpointManifestV2(target.Path(), reason);
+    if (!a || !b) return false;
+    if (a->engine_version != GetVersionString() || b->engine_version != a->engine_version ||
+        a->backend_version != BackendVersion() || b->backend_version != a->backend_version ||
+        Summary().runtime_schema_version != kTrainingRuntimeSchemaVersion ||
+        target.Summary().runtime_schema_version != kTrainingRuntimeSchemaVersion) {
+        reason = "The engine, backend or runtime version differs.";
+        return false;
+    }
+    if (PlanToJson(Runtime().plan) != PlanToJson(target.Runtime().plan) ||
+        PreparationManifestJson(Preparation()) != PreparationManifestJson(target.Preparation()) ||
+        Identity().partition_fingerprint.empty() || Identity().partition_fingerprint == "unrecorded" ||
+        Identity().partition_fingerprint != target.Identity().partition_fingerprint) {
+        reason = "The run plan, preparation or partition is missing or changed.";
+        return false;
+    }
+    return true;
 }
 
 std::string DataFilesManifestJson(const std::map<std::string, std::string>& files,

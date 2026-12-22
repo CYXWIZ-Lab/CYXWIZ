@@ -286,6 +286,10 @@ DataInputDialog::DataInputDialog(MLNode* node)
                     e.what());
             }
         }
+        if (const auto event = node_->parameters.find("event_column"); event != node_->parameters.end()) {
+            std::strncpy(event_column_, event->second.c_str(), sizeof(event_column_) - 1);
+            event_column_[sizeof(event_column_) - 1] = '\0';
+        }
         if (const auto time = node_->parameters.find("time_column"); time != node_->parameters.end()) {
             std::strncpy(time_column_, time->second.c_str(), sizeof(time_column_) - 1);
             time_column_[sizeof(time_column_) - 1] = '\0';

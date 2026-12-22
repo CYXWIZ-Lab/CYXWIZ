@@ -1586,8 +1586,10 @@ void DataLoaderDialog::RenderContent() {
             has_changes_ = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled(num_workers_ > 0 ? "per-batch workers where supported"
-                                             : "0 = batches load on the training thread");
+        ImGui::TextDisabled(num_workers_ > 1 ? "CPU column conversion" : "Inline conversion");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Arrow and Parquet split numeric feature columns across CPU threads.\n"
+                              "0 or 1 converts inline. Prefetch can still run in the background.");
         Field("Pin memory");
         ImGui::TextColored(pin_memory_requested_ ? t.warning : t.text_dim, "%s",
                            pin_memory_requested_ ? "not supported on this device (this graph asks for it; ignored)"
@@ -1774,7 +1776,9 @@ void DataSplitDialog::RenderContent() {
     ImGui::SetNextItemWidth(120);
     if (ImGui::InputInt("##seed", &seed_)) has_changes_ = true;
     ImGui::SameLine();
-    ImGui::TextDisabled("the shuffled order the parts are cut from");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("Sets the shuffle order before splitting.");
+    ImGui::PopTextWrapPos();
     if (ImGui::Checkbox("Shuffle the rows before splitting them (seeded)", &shuffle_)) has_changes_ = true;
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Shuffle the rows before splitting them into training, validation and test (seeded).\n"

@@ -3,8 +3,8 @@
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
   "covered": 72,
-  "gap": 27,
-  "partial": 71
+  "gap": 30,
+  "partial": 73
  },
  "components": [
   {
@@ -198,7 +198,7 @@
    "kind": "batcher",
    "header": "cyxwiz-engine/src/core/dataset_batcher.h",
    "status": "partial",
-   "checks": "class balancing: 4096 weighted draws, class probabilities vs torch.utils.data.WeightedRandomSampler (inverse frequency, within 0.03); level 3: a CSV through Data Input, the split, a fitted scaler and these batchers vs the Python port of the split rule and the epoch shuffle and a torch DataLoader (order, values, labels, 2 epochs of training); level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (text, series)",
+   "checks": "class balancing: 4096 weighted draws, class probabilities vs torch.utils.data.WeightedRandomSampler (inverse frequency, within 0.03); level 3: a CSV through Data Input, the split, a fitted scaler and these batchers vs the Python port of the split rule and the epoch shuffle and a torch DataLoader (order, values, labels, 2 epochs of training); level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (text, series); Normalize from the training rows, Each column: each feature column's mean and std from the Train rows of a table in different units with a constant column (std 1), every Train / Validation / Test row scaled, One value's pooled pair and its spread note, vs per-feature standardisation in torch (float64, scikit-learn's zero-variance rule), statistics relative 1e-6, rows 1e-5 absolute + 1e-5 relative",
    "evidence": [
     {
      "test": "test_training_batcher_setup",
@@ -233,6 +233,14 @@
       "epochs",
       "values",
       "labels"
+     ]
+    },
+    {
+     "test": "test_normalize_from_checkpoint",
+     "fixture": "normalize_columns_pytorch.json",
+     "cases": [
+      "cases/each_column",
+      "cases/one_value"
      ]
     }
    ],
@@ -751,6 +759,39 @@
     }
    ],
    "gap": ""
+  },
+  {
+   "component": "CoxLoss",
+   "kind": "loss",
+   "header": "cyxwiz-engine/src/core/cox_loss.h",
+   "status": "partial",
+   "checks": "Breslow partial likelihood (mean over the batch's events) and dL/d(log risk) vs PyTorch autograd (float64 reference, [B,B] risk-set mask + logsumexp), within 2e-5 + 2e-4 |torch|, 8 cases: distinct times, tied times, one event, every row an event, no event (loss 0, gradient 0), large log risks (mean 90), one row, 600 rows; the mean denominator is the event count exactly; [B] and [B,1] predictions alike; a shift of every log risk leaves loss and gradient unchanged; [B,1] targets and [B,2] predictions refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_time_to_event",
+     "fixture": "time_to_event_pytorch_lifelines.json",
+     "cases": [
+      "cox_loss/distinct times",
+      "cox_loss/tied times",
+      "cox_loss/one event",
+      "cox_loss/every row an event",
+      "cox_loss/no event",
+      "cox_loss/large log risks",
+      "cox_loss/one row",
+      "cox_loss/600 rows",
+      "concordance/distinct times",
+      "concordance/tied times and risks",
+      "concordance/heavy censoring",
+      "concordance/risk from the time",
+      "concordance/equal risks",
+      "concordance/same-time pair",
+      "concordance/two strata",
+      "concordance/a stratum without pairs",
+      "concordance/3000 rows"
+     ]
+    }
+   ],
+   "gap": "the C-index (Harrell's, lifelines concordance_index(T, -risk, E), within 1e-12, per stratum too) is host code checked by the same test; a training trajectory with the Cox Loss is checked engine vs engine only"
   },
   {
    "component": "CrossAttentionModule",
@@ -1296,6 +1337,15 @@
    "gap": "no multi-step training trajectory vs PyTorch; small shapes, float32 only"
   },
   {
+   "component": "GuardedExtensionLoss",
+   "kind": "loss",
+   "header": "cyxwiz-engine/src/core/guarded_extension_module.h",
+   "status": "gap",
+   "checks": "",
+   "evidence": [],
+   "gap": "runs a plugin's or Python bundle's own loss behind the Engine's guard; the extension's maths is its author's, so there is no reference to compare with"
+  },
+  {
    "component": "HardsigmoidActivation",
    "kind": "activation",
    "header": "cyxwiz-backend/include/cyxwiz/activation.h",
@@ -1647,7 +1697,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "token vectors repeated by their durations vs torch.repeat_interleave per row padded with zero frames to the frame count and cut there, and dL/dx through autograd, within 1e-6 (float64 reference), 7 cases: padded tokens (0 frames), a real token of 0 frames, one token holding every frame, a single token, a row cut at the frame count, the frame count given (the recordings') or the longest row's, the regulator reading the Speak rule's durations; the lengths it makes (min(sum, frame count)) exactly; the Speak rule on a duration head's prediction exactly (log1p and frames forms, duration scale 0.25 to 4, [B,T] and [B,T,1], at least one frame on a real token, none on a padded one), 5 cases; engine vs engine: a padded token's gradient exactly 0, no gradient for Durations and Predicted, Durations read over Predicted, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "token vectors repeated by their durations vs torch.repeat_interleave per row padded with zero frames to the frame count and cut there, and dL/dx through autograd, within 1e-6 (float64 reference), 7 cases: padded tokens (0 frames), a real token of 0 frames, one token holding every frame, a single token, a row cut at the frame count, the frame count given (the recordings') or the longest row's, the regulator reading the Speak rule's durations; the lengths it makes (min(sum, frame count)) exactly; the Speak rule on a duration head's prediction exactly (log1p and frames forms, duration scale 0.25 to 4, [B,T] and [B,T,1], at least one frame on a real token, none on a padded one), 5 cases; engine vs engine: a padded token's gradient exactly 0, no gradient for Durations and Predicted, Durations read over Predicted, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a Length Regulator graph (a text encoder, the regulator on the durations pin, a transformer encoder over the frames reading the lengths the regulator makes, an L1 loss on the audio's Mel bands and a log1p duration loss) trained 20 steps from the Engine's own PyTorch export: the running loss and every parameter within 1e-4, the first step's outputs, losses and gradients within 1e-5",
    "evidence": [
     {
      "test": "test_computation_truth_length_regulator",
@@ -1666,9 +1716,16 @@
       "speak_cases/frames",
       "speak_cases/frames_fast"
      ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/speech_length_regulator"
+     ]
     }
    ],
-   "gap": "level 1 only here; inside a graph and a training trajectory with the graph runtime's commits"
+   "gap": "float32 only; one 20-step trajectory (CPU fixture)"
   },
   {
    "component": "LinearAttentionModule",
@@ -1964,6 +2021,40 @@
    "checks": "",
    "evidence": [],
    "gap": "no oracle test drives the module; the MishActivation it wraps is checked separately; test_fused_mlp compares it with the fused kernel only (engine vs engine)"
+  },
+  {
+   "component": "MonotonicAlignmentModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "partial",
+   "checks": "monotonic alignment search vs the straight VITS loops (monotonic_align/core.pyx) in NumPy float32 fed the same score: durations exactly equal for 1, 2, 3, 4 (the module's) and 7 frames evaluated together, 9 cases: random score, exact ties at the backtrack's decisions, every cell a tie, as many tokens as frames, one token, padding on both axes with large values in the padded cells, one row much shorter, frame counts past a multiple of the count, few frames; each row's durations sum to its frames, at least 1 on a real token, 0 on a padded one; the score from means and frames vs Grad-TTS's log prior (float64) within 1e-5; templates repeated by known durations plus noise give those durations exactly; engine vs engine: no gradient for Means and Frames, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: the aligner graph (the means and the audio's Mel bands searched, a prior regulator and a decoder regulator on the found durations, a duration loss whose target is those durations) trained 20 steps from the Engine's own PyTorch export: the durations exactly at every step (each search's nearest decision more than 0.1 from a tie), the running loss and every parameter within 1e-4, the first step within 1e-5",
+   "evidence": [
+    {
+     "test": "test_computation_truth_monotonic_alignment",
+     "fixture": "monotonic_alignment_reference.json",
+     "cases": [
+      "score_cases/random",
+      "score_cases/ties",
+      "score_cases/all_ties",
+      "score_cases/tokens_equal_frames",
+      "score_cases/one_token",
+      "score_cases/padding_both_axes",
+      "score_cases/one_row_much_shorter",
+      "score_cases/wide",
+      "score_cases/few_frames",
+      "score_from_means",
+      "templates"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/speech_aligner"
+     ]
+    }
+   ],
+   "gap": "float32 only; one 20-step trajectory (CPU fixture)"
   },
   {
    "component": "MultiHeadAttentionLayer",
@@ -2891,7 +2982,7 @@
    "kind": "batcher",
    "header": "cyxwiz-engine/src/core/speech_batcher.h",
    "status": "partial",
-   "checks": "level 3 batch level: on Python's pipe file of 12 recordings (4 speakers, a durations column with rows 1 frame short, 2 over and 1 over with a last character of 0) every batch of Train epochs 1-2 (the order from the epoch's seed), Validation and Test vs Python, field by field: rows, last, text ids padded with 0 and their lengths, speaker ids (-1 for a speaker without Train rows), the durations fitted to each row's frames padded with 0, each row's own frames and the Mel (torchaudio's) scaled per bin by the Train rows' real frames' statistics (float64), 0 after them; batches of 4 and with drop-last (the short Train batch left out, the batch count one less); a run resumed at each epoch and inside epoch 2 serves the straight run's rows and every field's values (test_oracle_data replay); unit: every field against what its rows give on their own (test_speech_batcher)",
+   "checks": "level 3 batch level: on Python's pipe file of 12 recordings (4 speakers, a durations column with rows 1 frame short, 2 over and 1 over with a last character of 0) every batch of Train epochs 1-2 (the order from the epoch's seed), Validation and Test vs Python, field by field: rows, last, text ids padded with 0 and their lengths, speaker ids (-1 for a speaker without Train rows), the durations fitted to each row's frames padded with 0, each row's own frames and the Mel (torchaudio's) scaled per bin by the Train rows' real frames' statistics (float64), 0 after them; batches of 4 and with drop-last (the short Train batch left out, the batch count one less); a run resumed at each epoch and inside epoch 2 serves the straight run's rows and every field's values (test_oracle_data replay); unit: every field against what its rows give on their own (test_speech_batcher); durations counted in frames of another hop or rate, seconds or milliseconds become Mel frames as NumPy's rounded running sums give them (174 cells of 1 to 180 characters, equal)",
    "evidence": [
     {
      "test": "test_paired_speech_source",
@@ -2908,6 +2999,13 @@
      "fixture": "data_parity_speech.json",
      "cases": [
       "batching/batch_size"
+     ]
+    },
+    {
+     "test": "test_paired_speech_source",
+     "fixture": "speech_durations_numpy.json",
+     "cases": [
+      "cases"
      ]
     }
    ],
@@ -2947,6 +3045,24 @@
     }
    ],
    "gap": "checked only inside graph cases; no training trajectory"
+  },
+  {
+   "component": "StackedPairLoss",
+   "kind": "loss",
+   "header": "cyxwiz-engine/src/core/stacked_metric_loss.h",
+   "status": "gap",
+   "checks": "",
+   "evidence": [],
+   "gap": "splits one model pass's stacked [left; right] embeddings into ContrastiveLoss or CosineEmbeddingLoss (oracle-checked in their own rows); the split is checked engine vs engine in test_metric_graph_training, not against a reference"
+  },
+  {
+   "component": "StackedTripletLoss",
+   "kind": "loss",
+   "header": "cyxwiz-engine/src/core/stacked_metric_loss.h",
+   "status": "gap",
+   "checks": "",
+   "evidence": [],
+   "gap": "splits one model pass's stacked [anchors; positives; negatives] embeddings into TripletLoss (oracle-checked in its own row); the split is checked engine vs engine in test_metric_graph_training, not against a reference"
   },
   {
    "component": "StepLR",

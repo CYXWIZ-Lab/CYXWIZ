@@ -12,6 +12,7 @@
 #include "gui/node_editor.h"
 #include "gui/console.h"
 #include "gui/display_density.h"
+#include "gui/startup_window_bounds.h"
 #include "gui/editor_fonts.h"
 #include "gui/ui_fonts.h"
 #include "gui/ui_buttons.h"
@@ -336,6 +337,40 @@ void CyxWizApp::UpdateWindowTitle() {
     spdlog::debug("Window title updated to: {}", title);
 }
 
+#ifdef _WIN32
+// The normal placement is also what Restore Down will use after a maximized
+// launch. Fit the hidden window first, then let Windows activate it once.
+static bool ShowStartupWindow(GLFWwindow* window) {
+    HWND hwnd = glfwGetWin32Window(window);
+    if (!hwnd) {
+        spdlog::error("GLFW did not provide a native window");
+        return false;
+    }
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        const RECT& area = monitor.rcWork;
+        const auto bounds = cyxwiz::gui::RestoreBounds(area.left, area.top, area.right - area.left,
+                                                       area.bottom - area.top);
+        if (!SetWindowPos(hwnd, nullptr, bounds.x, bounds.y, bounds.width, bounds.height,
+                          SWP_NOACTIVATE | SWP_NOZORDER)) {
+            spdlog::warn("Could not place the Engine window (Windows error {})", GetLastError());
+        }
+    } else {
+        spdlog::warn("Could not read the monitor work area (Windows error {})", GetLastError());
+    }
+
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    GetStartupInfoW(&startup);
+    const int requested = (startup.dwFlags & STARTF_USESHOWWINDOW) ? startup.wShowWindow : SW_SHOWNORMAL;
+    // A console-suppressing launcher may supply SW_HIDE for the first show.
+    ShowWindow(hwnd, requested == SW_HIDE ? SW_SHOWNORMAL : requested);
+    if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNORMAL);
+    return true;
+}
+#endif
+
 bool CyxWizApp::Initialize() {
     // Setup GLFW
     glfwSetErrorCallback(glfw_error_callback);
@@ -391,7 +426,13 @@ bool CyxWizApp::Initialize() {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
     // Create window
+#ifdef _WIN32
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    window_ = glfwCreateWindow(1280, 720, "CyxWiz Engine", nullptr, nullptr);
+    glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+#else
     window_ = glfwCreateWindow(1920, 1080, "CyxWiz Engine", nullptr, nullptr);
+#endif
 #endif
 
     if (window_ == nullptr) {
@@ -407,18 +448,9 @@ bool CyxWizApp::Initialize() {
     enable_dark_title_bar(window_);
 #endif
 
-    // Make sure window is visible and focused
+#ifndef _WIN32
     glfwShowWindow(window_);
     glfwFocusWindow(window_);
-#ifdef _WIN32
-    if (HWND hwnd = glfwGetWin32Window(window_)) {
-        ShowWindow(hwnd, SW_RESTORE);
-        SetWindowPos(hwnd, HWND_TOP, 100, 100, 1280, 720, SWP_SHOWWINDOW);
-        SetForegroundWindow(hwnd);
-        spdlog::debug("Native Windows window shown: HWND={}", reinterpret_cast<void*>(hwnd));
-    } else {
-        spdlog::error("GLFW window was created but no native HWND is available");
-    }
 #endif
 
     glfwMakeContextCurrent(window_);
@@ -476,7 +508,31 @@ bool CyxWizApp::Initialize() {
     gui::SetEveryWindowMayLeave(cyxwiz::core::EngineConfig::Instance().EveryWindowMayLeave());
 
     // Setup Platform/Renderer backends
+#ifdef _WIN32
+    // A Windows virtual Delete can arrive with only the extended flag
+    // and no scan code. GLFW cannot map that event. Queue one complete
+    // tap for ImGui so normal focus/text handling still owns the key.
+    glfwSetKeyCallback(window_, [](GLFWwindow*, int key, int scan, int action, int) {
+        constexpr int extended_without_scan = 0x100;
+        if (key != GLFW_KEY_UNKNOWN || scan != extended_without_scan || action != GLFW_PRESS ||
+            !(GetKeyState(VK_DELETE) & 0x8000)) return;
+        auto& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiKey_Delete, true);
+        io.AddKeyEvent(ImGuiKey_Delete, false);
+    });
+    // Windows can deliver a wheel tick before the pending cursor move. Queue its
+    // position first so ImGui routes the tick to the panel under the pointer.
+    // The GLFW backend chains this callback before submitting the wheel itself.
+    glfwSetScrollCallback(window_, [](GLFWwindow* window, double, double) {
+        double x, y;
+        glfwGetCursorPos(window, &x, &y);
+        ImGui_ImplGlfw_CursorPosCallback(window, x, y);
+    });
+#endif
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
+#ifdef _WIN32
+    ImGui_ImplGlfw_SetCallbacksChainForAllWindows(true);  // Include detached panels.
+#endif
     ImGui_ImplOpenGL3_Init(glsl_version);
     gui::NameSeparateWindows();
     cyxwiz::plot::CapturePlotsInSeparateWindows();
@@ -494,6 +550,11 @@ bool CyxWizApp::Initialize() {
             }
         };
     }
+
+#ifdef _WIN32
+    // Only expose the window once its input callbacks and renderer are installed.
+    if (!ShowStartupWindow(window_)) return false;
+#endif
 
     // Match font rasterization to the physical framebuffer while preserving
     // logical font metrics and UI layout.

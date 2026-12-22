@@ -355,6 +355,7 @@ GetPipelineOperatorRuntimeCapabilities() {
         {"LogisticRegressionNode", gui::NodeType::LogisticRegressionNode},
         {"SVMClassifier", gui::NodeType::SVMClassifier},
         {"SVMRegressor", gui::NodeType::SVMRegressor},
+        {"CoxModel", gui::NodeType::CoxModel},
         {"StandardScaler", gui::NodeType::StandardScaler},
         {"MinMaxScaler", gui::NodeType::MinMaxScaler},
         {"RobustScaler", gui::NodeType::RobustScaler},
@@ -480,6 +481,8 @@ GetPipelineFailClosedRuntimeCapabilities() {
          gui::NodeType::NLLLoss, std::nullopt, false},
         {"PreferencePairLoss", "PreferencePairLoss is a training loss node; PipelineExecutor loss execution is not implemented",
          gui::NodeType::PreferencePairLoss, std::nullopt, false},
+        {"CoxLoss", "CoxLoss is a training loss node; PipelineExecutor loss execution is not implemented",
+         gui::NodeType::CoxLoss, std::nullopt, false},
         {"SGD", "SGD is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
          gui::NodeType::SGD, std::nullopt, false},
         {"Adam", "Adam is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
@@ -915,6 +918,7 @@ GetPipelineRequiredParameterRuntimeCapabilities() {
         {"LogisticRegressionNode", {"target_col"}},
         {"SVMClassifier", {"target_col"}},
         {"SVMRegressor", {"target_col"}},
+        {"CoxModel", {"target_col", "event_column"}},
         {"LabelEncoder", {"column"}},
         {"OrdinalEncoder", {"columns"}},
         {"TargetEncoder", {"columns", "target_col"}},
@@ -1000,6 +1004,7 @@ GetPipelineAllowedParameterValuesRuntimeCapabilities() {
         {"KNNClassifier", "metric", "euclidean", {"euclidean", "manhattan", "cosine"}},
         {"SVMClassifier", "kernel", "rbf", {"rbf", "linear", "poly", "sigmoid"}},
         {"SVMRegressor", "kernel", "rbf", {"rbf", "linear", "poly", "sigmoid"}},
+        {"CoxModel", "ties", "efron", {"efron", "breslow"}},
         {"RandomForestClassifier", "criterion", "gini", {"gini", "entropy"}},
         {"RandomForestClassifier", "max_features", "sqrt", {"sqrt", "log2", "all"}},
         {"KMeansCluster", "init", "kmeans++", {"random", "kmeans++"}},
@@ -1119,6 +1124,7 @@ GetPipelineIntegerParameterRuntimeCapabilities() {
         {"SVMClassifier", "degree", 0, false},
         {"SVMClassifier", "random_state", 0, false},
         {"SVMRegressor", "degree", 0, false},
+        {"CoxModel", "max_iter", 1, false},
         {"DecisionTreeClassifier", "min_samples_split", 2, false},
         {"DecisionTreeClassifier", "min_samples_leaf", 1, false},
         {"RandomForestClassifier", "n_estimators", 1, false},
@@ -1170,6 +1176,8 @@ GetPipelineFloatParameterRuntimeCapabilities() {
         {"SVMRegressor", "C", 0.0, std::nullopt, false},
         {"SVMRegressor", "tol", 0.0, std::nullopt, false},
         {"SVMRegressor", "epsilon", 0.0, std::nullopt},
+        {"CoxModel", "penalizer", 0.0, std::nullopt},
+        {"CoxModel", "tol", 0.0, std::nullopt, false},
         {"DBSCANCluster", "eps", 0.0, std::nullopt, false},
         {"FFTNode", "sample_rate", 0.0, std::nullopt, false},
         {"FilterDesigner", "cutoff", 0.0, std::nullopt, false},
@@ -1265,6 +1273,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::LengthRegulator, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a three-input layer without weights (Encodings, Durations, Predicted durations) in the graph "
          "runtime"},
+        {gui::NodeType::MonotonicAlignment, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a two-input layer without weights or gradient (Means, Frames) in the graph runtime: it gives "
+         "each character's frames"},
         {gui::NodeType::MultiHeadAttention, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable CPU-backed self-attention layer"},
         {gui::NodeType::LinearAttention, PipelineTrainingSupportRole::ModelLayer,
@@ -1409,6 +1420,10 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         // reference model.
         {gui::NodeType::PreferencePairLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration over the chosen and rejected token windows"},
+        // Time to event (TOFIX269 269.1): the batch's risk sets, a time and an
+        // event column as the target.
+        {gui::NodeType::CoxLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over the batch's time and event targets"},
         // Metric learning (TOFIX140 A5): the loss splits the stacked
         // [anchors; positives; negatives] embeddings of one model pass.
         {gui::NodeType::TripletLoss, PipelineTrainingSupportRole::Loss,

@@ -59,6 +59,7 @@
 #include <random>
 #include <stdexcept>
 #include <thread>
+#include <future>
 // Last on purpose: the checks are asserts, and they must run in Release too
 // (NDEBUG would compile them to nothing).
 #undef NDEBUG
@@ -2334,6 +2335,9 @@ void TestLayerTensorReader() {
     const Tensor sample = SampleOf(activation, 1);
     ExpectTrue(sample.Shape() == std::vector<size_t>({H, W, C}), "a spatial sample is [H, W, C]");
     const std::vector<float> sample_values = ReadValues(sample);
+    ExpectTrue(ReadPage(activation, 0, true, 1) == sample_values, "paged HWCN reads the selected item");
+    ExpectTrue(ReadPage(activation, sample_values.size()-1, true, 1) == std::vector<float>{sample_values.back()},
+               "paged HWCN last scalar");
     bool same = sample_values.size() == H * W * C;
     for (size_t h = 0; same && h < H; ++h)
         for (size_t w = 0; w < W; ++w)
@@ -2764,7 +2768,24 @@ void TestLayerCaptureResNetExample() {
     ExpectTrue(res.success && res.layer_capture, "ResNet runs with capture: " + res.failure_summary);
     const LayerCapture& capture = *res.layer_capture;
     ExpectTrue(!capture.Truncated(), "the ResNet's one-image step fits the default budget");
-    ExpectEq(capture.Layers().size(), res.layer_traces.size(), "one captured layer per layer that ran");
+    size_t modules = 0, merges = 0;
+    for (const auto& call : capture.Layers()) {
+        if (call.HasModule()) { ++modules; continue; }
+        ++merges;
+        ExpectEq(call.ports.size(), 3, "residual merge has two inputs and one output");
+        ExpectTrue(call.ports[0].pin_id != call.ports[1].pin_id && call.ports[2].output,
+                   "residual merge preserves ordered graph pin identities");
+        const auto left = HostValues(CapturedTensorOf(call, CapturedTensorRole::Input));
+        const auto right = HostValues(CapturedTensorOf(call, CapturedTensorRole::Input, "input 2"));
+        const auto out = HostValues(CapturedTensorOf(call, CapturedTensorRole::Output));
+        ExpectTrue(left.size() == out.size() && right.size() == out.size(), "residual branch shapes");
+        float diff = 0;
+        for (size_t j = 0; j < out.size(); ++j)
+            diff = std::max(diff, std::fabs(out[j] - (left[j] + right[j])));
+        ExpectTrue(diff < 1e-5f, "observed addition agrees with both branches");
+    }
+    ExpectEq(modules, res.layer_traces.size(), "one captured module per module that ran");
+    ExpectTrue(merges >= 2, "residual merges are captured in forward order");
     for (const auto& trace : res.layer_traces) {
         const auto& layer = CapturedNamed(capture, trace.name);
         ExpectTrue(CapturedTensorOf(layer, CapturedTensorRole::Output).Shape() == trace.actual_shape,
@@ -3652,6 +3673,15 @@ void TestDebugModelSession() {
     ExpectTrue(res.success && res.layer_capture, "the MLP runs with capture: " + res.failure_summary);
     const LayerCapture& capture = *res.layer_capture;
     std::string error;
+    // Before a reopened table supplies its columns, the placeholder width
+    // must not accept this capture. Retry the same capture with the real schema.
+    auto placeholder = cfg;
+    placeholder.input_size = 1;
+    placeholder.layers.front().input_shape = {1};
+    ExpectTrue(!DebugModelSession::FromCapture(placeholder, capture, &error) &&
+                   error.find("was kept as") != std::string::npos,
+               "a one-feature placeholder cannot accept ten-feature weights");
+    error.clear();
     auto session = DebugModelSession::FromCapture(cfg, capture, &error);
     ExpectTrue(session != nullptr, "the MLP's model is rebuilt from its capture: " + error);
     const Tensor& input = CapturedTensorOf(capture.Layers().front(), CapturedTensorRole::Input);
@@ -3741,13 +3771,31 @@ void TestDebugModelSession() {
     const auto r_res = r_exe.Run();
     ExpectTrue(r_res.success && r_res.layer_capture, "the ResNet runs with capture: " + r_res.failure_summary);
     error.clear();
-    auto r_session = DebugModelSession::FromCapture(resnet, *r_res.layer_capture, &error);
+    auto r_session = std::async(std::launch::async, [&] {
+        return DebugModelSession::FromCapture(resnet, *r_res.layer_capture, &error);
+    }).get();
     ExpectTrue(r_session != nullptr, "the ResNet's model is rebuilt from its capture: " + error);
     const Tensor& image = CapturedTensorOf(r_res.layer_capture->Layers().front(), CapturedTensorRole::Input);
     const Tensor r_out = r_session->Forward(image);
     ExpectTrue(r_out.Shape() == CapturedTensorOf(r_res.layer_capture->Layers().back(), CapturedTensorRole::Output).Shape(),
                "the rebuilt ResNet's output has the run's output shape");
     for (float v : RowMajor(r_out)) ExpectTrue(std::isfinite(v), "the rebuilt ResNet's output is finite");
+    // Studio dispatches construction and each evaluation independently.
+    const auto selected = Device::GetProcessDevice();
+    const auto reference = RowMajor(r_out);
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto values = std::async(std::launch::async, [&] {
+            if (selected && selected->type != DeviceType::CPU)
+                Device(DeviceType::CPU, 0).ActivateExact(false);
+            r_session->BindWorker();
+            const auto* active = Device::GetCurrentDevice();
+            ExpectTrue(active && (!selected || (active->GetType() == selected->type &&
+                                               active->GetDeviceId() == selected->device_id)),
+                       "evaluation uses the selected device on a fresh worker");
+            return RowMajor(r_session->Forward(image));
+        }).get();
+        ExpectTrue(MaxAbsDifference(reference, values) < 1e-5f, "worker ResNet prediction matches reference");
+    }
     const size_t pixels = image.NumElements();
     CheckInputGradient(*r_session, image, {pixels / 7, pixels / 2 + 13, pixels - 5}, 1e-2f, "ResNet");
     spdlog::info("  OK: MLP rebuilt output worst {}", worst);
@@ -3989,7 +4037,10 @@ void TestCaptureStepLeavesTheModel() {
     std::map<std::string, std::vector<float>> before;
     for (const auto& [name, t] : built.model->GetParameters()) before[name] = HostValues(t);
     const auto capture = CaptureStep(*built.model, *built.loss, input, batch.labels, {}, built.module_provenance);
-    ExpectEq(capture->Layers().size(), config.layers.size(), "the snapshot holds every layer");
+    size_t module_count = 0;
+    for (const auto& layer : capture->Layers()) if (layer.HasModule()) ++module_count;
+    ExpectEq(module_count, config.layers.size(), "the snapshot holds every module");
+    ExpectTrue(capture->Layers().size() >= module_count + 2, "saved evaluation includes residual operations");
     size_t changed = 0;
     for (const auto& [name, t] : built.model->GetParameters())
         if (HostValues(t) != before.at(name)) ++changed;
@@ -4017,6 +4068,19 @@ void TestLayerCaptureStore() {
     const LayerCapture& kept = *res.layer_capture;
 
     std::string error;
+    {
+        const auto& sample = kept.Layers().front().tensors.front().tensor;
+        LayerCapture repeated({}, std::vector<BuiltModuleProvenance>{});
+        repeated.RecordForward(3, sample, sample);
+        repeated.RecordForward(3, sample, sample * 2.f);
+        ExpectTrue(SaveLayerCapture(repeated, "run-a", kLocalDebugCaptureLabel, &error), "repeated calls save");
+        const auto calls = LoadLayerCapture("run-a", kLocalDebugCaptureLabel, &error);
+        ExpectTrue(calls && calls->Layers().size() == 2 && calls->Layers()[1].invocation == 1 &&
+                       !calls->Layers()[0].SameCall(calls->Layers()[1]), "shared module retains each call");
+        ExpectTrue(HostValues(CapturedTensorOf(calls->Layers()[0], CapturedTensorRole::Output)) == HostValues(sample) &&
+                   HostValues(CapturedTensorOf(calls->Layers()[1], CapturedTensorRole::Output)) == HostValues(sample * 2.f),
+                   "stored tensors belong to distinct calls");
+    }
     ExpectTrue(SaveLayerCapture(kept, "run-a", kLocalDebugCaptureLabel, &error), "the capture saves: " + error);
     const auto loaded = LoadLayerCapture("run-a", kLocalDebugCaptureLabel, &error);
     ExpectTrue(loaded != nullptr, "the capture reads back: " + error);
@@ -4028,7 +4092,12 @@ void TestLayerCaptureStore() {
     for (size_t l = 0; l < kept.Layers().size(); ++l) {
         const auto& a = kept.Layers()[l];
         const auto& b = loaded->Layers()[l];
-        ExpectTrue(a.module_index == b.module_index && a.node_id == b.node_id && a.node_name == b.node_name &&
+        ExpectEq(a.ports.size(), b.ports.size(), "port count reads back");
+        for (size_t p = 0; p < a.ports.size(); ++p)
+            ExpectTrue(a.ports[p].output == b.ports[p].output && a.ports[p].pin_id == b.ports[p].pin_id &&
+                       a.ports[p].tensor_name == b.ports[p].tensor_name && a.ports[p].unavailable == b.ports[p].unavailable,
+                       "port identity and reason for missing values read back");
+        ExpectTrue(a.SameCall(b) && a.node_name == b.node_name &&
                        a.tensors.size() == b.tensors.size(),
                    a.node_name + " keeps its module, node and tensors");
         for (size_t t = 0; t < a.tensors.size(); ++t) {
@@ -4196,11 +4265,9 @@ void TestDebugExecutorUnsupportedLayerStopsBuild() {
     spdlog::info("  OK: a layer with no module stops the build with its name");
 }
 
-// A graph on named pins (a paired speech Data Input's parts, TOFIX251
-// 251.13): Local Debug steps one input, so it refuses the graph in its own
-// words, before building, whether a sample or a synthetic one was given.
-void TestDebugExecutorRefusesNamedParts() {
-    spdlog::info("--- TestDebugExecutorRefusesNamedParts ---");
+// A synthetic tensor cannot stand in for named inputs.
+void TestDebugExecutorRequiresNamedSample() {
+    spdlog::info("--- TestDebugExecutorRequiresNamedSample ---");
     auto cfg = MakeTabularConfig();
     CompiledFieldPin text;
     text.name = "text";
@@ -4209,13 +4276,13 @@ void TestDebugExecutorRefusesNamedParts() {
     cfg.fields = {text};
     DebugExecutor exe(cfg);
     auto res = exe.Run();
-    ExpectTrue(res.failure_summary == kLocalDebugOneInput,
-               "Local Debug refuses a graph on named pins in its words: " + res.failure_summary);
+    ExpectTrue(res.failure_summary == kMissingDebugFields,
+               "Local Debug refuses a missing named sample in its words: " + res.failure_summary);
     ExpectTrue(res.reached == DebugStage::BuildModel && res.model_build_traces.empty(),
                "the refusal comes before the model is built");
     ExpectTrue(!res.issues.empty() && res.issues.back().level == IssueLevel::Error,
                "the refusal is reported as an error");
-    spdlog::info("  OK: Local Debug refuses a graph on named pins");
+    spdlog::info("  OK: Local Debug refuses a missing named sample");
 }
 
 void TestDebugExecutorGradNormBookkeeping() {
@@ -4581,6 +4648,12 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (argc == 2 && std::string(argv[1]) == "--model-session-only") {
+            TestDebugModelSession();
+            std::cout << "Debug model session passed\n";
+            return 0;
+        }
+
         const bool run_slow_sentiment =
             std::getenv("CYXWIZ_RUN_SLOW_DEBUG_TESTS") != nullptr;
 
@@ -4636,7 +4709,7 @@ int main(int argc, char** argv) {
         TestDebugExecutorBinaryHeadBackward();
         TestDebugExecutorFirstShapeMismatch();
         TestDebugExecutorUnsupportedLayerStopsBuild();
-        TestDebugExecutorRefusesNamedParts();
+        TestDebugExecutorRequiresNamedSample();
         TestDebugExecutorGradNormBookkeeping();
         TestDebugExecutorTextGraph();
         TestLossMetricExplainerContract();

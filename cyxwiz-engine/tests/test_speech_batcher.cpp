@@ -18,7 +18,9 @@
 // and refused when missing or of another case. Refused by name: an entry that
 // is not paired, a clip mode other than Whole, no feature node, the Audio
 // Augmentation, Normalize per clip, durations more than 2 frames off (the
-// first rows by line), and with the speaker pin wired, Validation or Test
+// first rows by line), with a Monotonic Alignment in the graph a row with
+// fewer Mel frames than characters (A7, the first by line; TOFIX251
+// 251.16a), and with the speaker pin wired, Validation or Test
 // speakers the Train rows lack (Compile's words and counts). Without a
 // speaker or a durations column the batch has no such field.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
@@ -112,6 +114,8 @@ struct SetShape {
     bool speakers = true;
     bool durations = true;
     std::map<size_t, int> off;  // row -> frames its durations are off by (default: row 1 one short, row 2 two over)
+    cyxwiz::AudioDurationsCount count;  // what the column's numbers count
+    int per_frame = 1;                  // of them in a Mel frame
 };
 
 // Twelve tones at 8 kHz of 0.25 to 0.8 s with their texts, four speakers
@@ -130,7 +134,9 @@ Entry WriteSet(const fs::path& folder, const SetShape& shape) {
         if (shape.durations) {
             const auto found = shape.off.find(r);
             const int off = found != shape.off.end() ? found->second : r == 1 ? -1 : r == 2 ? 2 : 0;
-            out << '|' << cyxwiz::SpeechDurationsText(Durations(r, off));
+            std::vector<int32_t> cell = Durations(r, off);
+            for (int32_t& d : cell) d *= shape.per_frame;
+            out << '|' << cyxwiz::SpeechDurationsText(cell);
         }
         out << "\n";
     }
@@ -143,6 +149,7 @@ Entry WriteSet(const fs::path& folder, const SetShape& shape) {
     entry.target_sr = kRate;
     entry.clip_mode = cyxwiz::AudioClipMode::Whole;
     entry.durations_mode = shape.durations ? cyxwiz::AudioDurationsMode::Column : cyxwiz::AudioDurationsMode::Align;
+    entry.durations_count = shape.count;
     if (shape.speakers) entry.group_col = "speaker";
     cyxwiz::LoadAudioManifest(entry);
     return entry;
@@ -234,7 +241,10 @@ std::string Fault(const cyxwiz::Batch& b, cyxwiz::SpeechBatcher& batcher, const 
             return "durations are not Int32 [rows, longest text] with the text's lengths";
         const auto got = Read<int32_t>(durations->values);
         for (size_t i = 0; i < n; ++i) {
-            const auto want = cyxwiz::FitSpeechDurations(manifest.rows[rows[i]].durations, own_frames[i]);
+            const auto want = cyxwiz::FitSpeechDurations(
+                cyxwiz::SpeechDurationsToMelFrames(manifest.rows[rows[i]].durations, entry.durations_count, Mel().spec.HopLength(),
+                                                   entry.target_sr),
+                own_frames[i]);
             int64_t sum = 0;
             for (size_t t = 0; t < width; ++t) {
                 const int32_t w = t < want->size() ? (*want)[t] : 0;
@@ -511,6 +521,38 @@ void TestColumns(const fs::path& root) {
               Fault(b, batcher, entry, nullptr).empty(),
           "no speaker column, durations aligned: text and audio only, no speaker map");
 
+    // A Monotonic Alignment in the graph (A7, TOFIX251 251.16a): a recording
+    // with fewer Mel frames than characters is refused before the first
+    // step, the first such row by line; without an aligner, or with a frame
+    // for every character, every row is read.
+    cyxwiz::AudioPreprocessingConfig coarse = Mel();
+    coarse.spec.n_fft = 512;
+    coarse.spec.hop_length = 512;
+    const int64_t coarse_frames = cyxwiz::audio::FrameCount(coarse.spec, static_cast<int64_t>(Samples(0)));
+    cyxwiz::SpeechBatcher aligned(entry, coarse, 4, kSplit, true, 7);
+    aligned.SetAligned(true);
+    const std::string too_few = ThrownBy([&] { aligned.PrepareData(); });
+    Check(coarse_frames < 7 &&
+              too_few == "line 2 ('wavs/r0.wav') has 7 characters and " + std::to_string(coarse_frames) +
+                             " Mel frames: Align gives every character at least one frame, so a recording needs at "
+                             "least as many frames as characters. Use a smaller hop length on the Mel node, or leave "
+                             "the row out.",
+          "A7: with an aligner, a row with fewer frames than characters is refused by line: " + too_few);
+    // The factory sets it for a graph with a Monotonic Alignment layer.
+    cyxwiz::TrainingConfiguration aligner_run;
+    aligner_run.audio_preprocessing = coarse;
+    cyxwiz::CompiledLayer aligner_layer;
+    aligner_layer.type = ::gui::NodeType::MonotonicAlignment;
+    aligner_run.layers.push_back(aligner_layer);
+    const auto from_factory = cyxwiz::MakeSpeechTrainingBatcher(entry, aligner_run, 4, kSplit);
+    Check(ThrownBy([&] { from_factory->PrepareData(); }) == too_few,
+          "A7: the factory refuses the same row for a graph with a Monotonic Alignment");
+    cyxwiz::SpeechBatcher unaligned(entry, coarse, 4, kSplit, true, 7);
+    Check(ThrownBy([&] { unaligned.PrepareData(); }).empty(), "A7: without an aligner the same rows are read");
+    cyxwiz::SpeechBatcher enough(entry, Mel(), 4, kSplit, true, 7);
+    enough.SetAligned(true);
+    Check(ThrownBy([&] { enough.PrepareData(); }).empty(), "A7: with a frame for every character every row is read");
+
     SetShape off;
     off.off = {{4, 3}, {7, -3}};
     const Entry shifted = WriteSet(root / "off", off);
@@ -521,6 +563,35 @@ void TestColumns(const fs::path& root) {
                            std::to_string(Frames(4))) &&
               Has(why, "line 9 ('wavs/r7.wav')"),
           "durations 3 frames off refuse the run, naming the rows by line: " + why);
+
+    // The same durations counted otherwise (a Mel frame is 64 samples at
+    // 8000 Hz, 8 ms): every batch carries the same frames (TOFIX251 251.16b).
+    const auto batches = [](const Entry& set) {
+        cyxwiz::SpeechBatcher batcher(set, Mel(), 4, kSplit, true, 7);
+        batcher.PrepareData();
+        (void)batcher.PrepareFittedSteps({}, true);
+        std::vector<std::vector<int32_t>> read;
+        for (const auto phase : {cyxwiz::BatcherPhase::Train, cyxwiz::BatcherPhase::Val, cyxwiz::BatcherPhase::Test}) {
+            batcher.SetPhase(phase);
+            batcher.Reset();
+            while (!batcher.IsEpochComplete())
+                read.push_back(Read<int32_t>(batcher.GetNextBatch().FindField(cyxwiz::kSpeechDurationsField)->values));
+        }
+        return read;
+    };
+    const auto as_mel = batches(WriteSet(root / "in_mel", {}));
+    SetShape ms, frames;
+    ms.count.unit = cyxwiz::AudioDurationsUnit::Milliseconds;
+    ms.per_frame = 8;
+    frames.count = {cyxwiz::AudioDurationsUnit::Frames, 32, 8000};
+    frames.per_frame = 2;
+    const Entry in_ms = WriteSet(root / "in_ms", ms);
+    Check(as_mel.size() >= 3 && batches(in_ms) == as_mel, "milliseconds: the same durations in every batch as Mel frames");
+    Check(batches(WriteSet(root / "in_frames", frames)) == as_mel, "frames of another hop: the same durations in every batch");
+    Entry misread = in_ms;
+    misread.durations_count = {};
+    Check(Has(ThrownBy([&] { (void)batches(misread); }), "12 recordings have durations more than 2 frames"),
+          "milliseconds read as Mel frames refuse the run");
 }
 
 void TestRefusals(const fs::path& root) {

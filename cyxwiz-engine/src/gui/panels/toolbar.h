@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -30,6 +31,7 @@
 namespace cyxwiz {
     enum class DeviceType;
     struct DeviceInfo;
+    class AsyncTask;
     class RouteQualificationService;
     struct RouteQualificationProgress;
     namespace runtime {
@@ -59,7 +61,9 @@ public:
     // User profile popup (for custom title bar integration)
 
     // Callbacks
-    void SetResetLayoutCallback(std::function<void()> callback) { reset_layout_callback_ = callback; }
+    void SetStudioLayoutCallback(std::function<void(menu::StudioLayout)> callback) {
+        studio_layout_callback_ = std::move(callback);
+    }
     void SetSaveLayoutCallback(std::function<void()> callback) { save_layout_callback_ = callback; }
     void SetSaveProjectSettingsCallback(std::function<void()> callback) { save_project_settings_callback_ = callback; }
     void SetConnectToServerCallback(std::function<void()> callback) { connect_to_server_callback_ = callback; }
@@ -373,6 +377,7 @@ private:
     // Preferences > Nodes panel (toolbar_preferences_nodes_panel.cpp)
     void RenderNodesPanelPreferences();
     void RenderTrainingPreferences();
+    std::optional<studio_canvas::Thresholds> pending_node_detail_;
     void RenderStudioPreferences();  // Preferences > Studio
     void RenderToolsPreferences();   // Preferences > Tools
     void RenderRestoreDefaults(const std::string& page);  // "Restore this page's defaults"
@@ -430,7 +435,7 @@ private:
     std::future<auth::AuthResult> login_future_;
 
 
-    std::function<void()> reset_layout_callback_;
+    std::function<void(menu::StudioLayout)> studio_layout_callback_;
     std::function<void()> save_layout_callback_;
     std::function<void()> save_project_settings_callback_;
     std::function<void()> connect_to_server_callback_;
@@ -652,7 +657,8 @@ private:
     };
     std::vector<CachedDevice> cached_devices_;
     std::shared_ptr<RouteQualificationService> route_qualification_service_;
-    uint64_t route_qualification_task_id_ = 0;
+    // Keep the last verification error visible even after task history rotates.
+    std::shared_ptr<AsyncTask> route_qualification_task_;
     bool route_qualification_task_refreshed_ = true;
     // Set by a Verify that published new evidence; its provider checks are
     // applied on the next frame no run holds a device (a run keeps the

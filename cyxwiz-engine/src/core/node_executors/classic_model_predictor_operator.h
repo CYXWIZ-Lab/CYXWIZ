@@ -1,8 +1,8 @@
 #pragma once
 
 // Classic Model Predictor node (TOFIX145): applies a fitted classic ML model
-// (Naive Bayes, KNN, Logistic Regression, SVM Classifier or SVM Regressor) to a
-// table. The model comes from the Model input (this run) or from a saved
+// (Naive Bayes, KNN, Logistic Regression, SVM Classifier, SVM Regressor or Cox
+// model: its risk) to a table. The model comes from the Model input (this run) or from a saved
 // cyxwiz_classic_model file (an earlier run); the executor puts its path in
 // `model_path`. Features are read by the model's saved column names.
 

@@ -1,0 +1,74 @@
+{
+ "version": "2.1",
+ "data_boundary_version": 2,
+ "data_validator_contract_version": 2,
+ "evaluation_table_contract_version": 2,
+ "classical_tree_table_contract_version": 2,
+ "framework": 0,
+ "execution_mode": 1,
+ "workflow_description": "Time to event (also called survival analysis) with the classic Cox proportional hazards model: the Cox Model node reads duration (the time), event (1 = the event happened, 0 = censored) and the features x1, x2, x3. As any data step before a Data Split, it learns from the Split's Train rows; it appends each row's risk (the log partial hazard; higher = the event sooner) and gives one row per feature with its coefficient, hazard ratio, standard error, z and p-value. Its outcome line gives the C-index of the Train, Validation and Test rows. Run the pipeline, then open the Cox Model's outputs.",
+ "groups": [],
+ "annotations": [],
+ "nodes": [
+  {
+   "id": 1,
+   "type": 157,
+   "name": "Rows",
+   "pos_x": 0,
+   "pos_y": 0,
+   "parameters": {
+    "dataset_name": "time_to_event_rows",
+    "source_type": "file",
+    "file_path": "time_to_event.csv",
+    "file_type": "csv",
+    "file_category": "tabular",
+    "has_header": "true",
+    "label_column": "duration",
+    "event_column": "event"
+   }
+  },
+  {
+   "id": 3,
+   "type": 398,
+   "name": "Cox Model",
+   "pos_x": 260,
+   "pos_y": 0,
+   "parameters": {
+    "target_col": "duration",
+    "event_column": "event",
+    "feature_cols": "x1,x2,x3",
+    "penalizer": "0.0",
+    "ties": "efron"
+   }
+  },
+  {
+   "id": 2,
+   "type": 106,
+   "name": "Data Split",
+   "pos_x": 520,
+   "pos_y": 0,
+   "parameters": {
+    "train_ratio": "0.7",
+    "val_ratio": "0.15",
+    "test_ratio": "0.15",
+    "seed": "7"
+   }
+  }
+ ],
+ "links": [
+  {
+   "id": 1,
+   "from_node": 1,
+   "to_node": 3,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  },
+  {
+   "id": 2,
+   "from_node": 3,
+   "to_node": 2,
+   "from_pin_index": 0,
+   "to_pin_index": 0
+  }
+ ]
+}

@@ -17,13 +17,13 @@ related:
 
 Centre and scale the inputs by a mean and standard deviation.
 
-Each value becomes (x - mean) / std. Statistics: from the training rows (tables and images: measured at the start of every run on the training part of the split only, one value or one per image channel; kept with the trained model), same for every channel (one mean and std typed here: tables, audio, images), per bin (audio features: one mean and std per mel bin, frequency bin or coefficient, fitted on the Train clips' real frames when training starts, each clip as Validation reads it (with Random (Train), its middle window), and kept with the model and its checkpoints, so Run Test, a warm start and a resume use the same), per clip (audio features: each clip by the mean and std of its own real frames, nothing kept), per channel (one typed pair for each image channel, often measured in Data Studio), or ImageNet (0.485, 0.456, 0.406 / 0.229, 0.224, 0.225, for models pretrained on ImageNet). On audio features the padding after each clip's own frames is 0 afterwards and carried by the clip lengths; nothing else scales audio features, so without Normalize the model reads them as the feature node gives them. Same values in training, validation and test.
+Each value becomes (x - mean) / std. Statistics: from the training rows (tables and images: measured at the start of every run on the training part of the split only, one value, one per image channel, or one per table column, which a new Normalize on a table starts at; kept with the trained model), same for every channel (one mean and std typed here: tables, audio, images), per bin (audio features: one mean and std per mel bin, frequency bin or coefficient, fitted on the Train clips' real frames when training starts, each clip as Validation reads it (with Random (Train), its middle window), and kept with the model and its checkpoints, so Run Test, a warm start and a resume use the same), per clip (audio features: each clip by the mean and std of its own real frames, nothing kept), per channel (one typed pair for each image channel, often measured in Data Studio), or ImageNet (0.485, 0.456, 0.406 / 0.229, 0.224, 0.225, for models pretrained on ImageNet). On audio features the padding after each clip's own frames is 0 afterwards and carried by the clip lengths; nothing else scales audio features, so without Normalize the model reads them as the feature node gives them. Same values in training, validation and test.
 
 | | |
 | --- | --- |
 | Category | [Preprocessing](../categories/preprocessing.md) |
 | Status | Runs |
-| Search words | normalize, scale, mean, standard deviation, per channel, imagenet, training rows, per bin, per clip, audio |
+| Search words | normalize, scale, mean, standard deviation, per channel, imagenet, training rows, per bin, per clip, audio, per column, standardize, standard scaler |
 
 ## Inputs
 
@@ -41,8 +41,8 @@ Each value becomes (x - mean) / std. Statistics: from the training rows (tables 
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| Statistics | `statistics` | Choice | `training` | `same` (Same for every channel), `per_bin` (Per bin, fitted on Train), `per_clip` (Per clip), `per_channel` (Per channel), `imagenet` (ImageNet), `training` (From the training rows) | The run | training: measured at the start of every run on the training part of the split only, then used unchanged for validation, test and the trained model (tables and images; not for audio, sparse features or sequence batches: Compile refuses them; batches that cannot be read back row by row stop the run before the first epoch); same: one mean and std typed here for every value (tables, audio, images); per_bin: audio features, one mean and std per feature row (mel bin, frequency bin or coefficient), fitted on the Train clips' real frames when training starts (each clip as Validation reads it: with Random (Train), its middle window) and kept with the model and its checkpoints, not for the raw waveform (no feature node: no bins); per_clip: audio, each clip by the mean and std of its own real frames (with a feature node's deltas, the values, the deltas and the delta-deltas each by their own), or of its own samples on the raw waveform, nothing kept; per_channel: one typed pair per image channel; imagenet: torchvision's ImageNet values. A new node starts at training, or at per_bin when it reads audio: added after audio or a feature node, or added to a graph whose training Data Input is audio. |
-| Per | `per` | Choice | `one` | `one` (One value), `channel` (Each channel) | The run | From the training rows: one mean and std over every value, or one pair for each image channel. |
+| Statistics | `statistics` | Choice | `training` | `same` (Same for every channel), `per_bin` (Per bin, fitted on Train), `per_clip` (Per clip), `per_channel` (Per channel), `imagenet` (ImageNet), `training` (From the training rows) | The run | training: measured at the start of every run on the training part of the split only, then used unchanged for validation, test and the trained model (tables and images, one value, each image channel or each table column, see Per; not for audio, sparse features or sequence batches: Compile refuses them; batches that cannot be read back row by row stop the run before the first epoch); same: one mean and std typed here for every value (tables, audio, images); per_bin: audio features, one mean and std per feature row (mel bin, frequency bin or coefficient), fitted on the Train clips' real frames when training starts (each clip as Validation reads it: with Random (Train), its middle window) and kept with the model and its checkpoints, not for the raw waveform (no feature node: no bins); per_clip: audio, each clip by the mean and std of its own real frames (with a feature node's deltas, the values, the deltas and the delta-deltas each by their own), or of its own samples on the raw waveform, nothing kept; per_channel: one typed pair per image channel; imagenet: torchvision's ImageNet values. A new node starts at training, or at per_bin when it reads audio: added after audio or a feature node, or added to a graph whose training Data Input is audio. |
+| Per | `per` | Choice | `one` | `one` (One value), `channel` (Each channel), `column` (Each column) | The run | From the training rows: one: one mean and std over every value; channel: one pair for each image channel (images only); column: one pair for each feature column of a table, so columns in different units (0/1 flags beside counts in the thousands) are each centred at 0 with spread 1 instead of the widest columns setting one scale for all; a constant column (std 0) is divided by 1 and becomes 0, as scikit-learn's StandardScaler does. Every choice is kept with the trained model and its checkpoints, so Run Test, a warm start and a resume use the same values; column refuses a table whose columns are renamed or reordered since. A new Normalize on a graph whose training Data Input is a table starts at column, except on a table whose feature columns share one range (at least 16, every one whole numbers 0 to 255 or every one within 0..1, such as an image kept as a table), which stays at one: there a column that is almost always the same would get a tiny std and a rare value a very large result. Feature columns are the number columns less the label (with label (none) every number column counts), a time-to-event loss's event column and the columns whose role is id, group, weight or ignore, so one other column (an id without a role) makes the table mixed: give it a role. This is known only for a loaded table (in memory; on disk, once the canvas's background compile has read up to 16 slices of rows spread over the file and the file's statistics, or Data Studio's Profile has profiled it: a new Normalize never reads a file itself), or the table the steps before the Data Split made in their last run while no step or Data Input changed since, whose chosen label is in it (a sample of at most 1,000,000 values, or Data Studio's Profile of that table when it has one that settles it). With one on a table whose columns' stds differ more than 100 times, and with column on columns that share one range, a note says so at the run start and, for a loaded table, in Compile. Compile refuses column on images, audio, text and time series, and channel on data that is not images. |
 | Mean | `mean` | Number | `0.0` |   | The run | Mean subtracted from each feature. |
 | Std | `std` | Number | `1.0` | `>0` | The run | Standard deviation each value is divided by, above 0; Compile refuses 0 or below. |
 | Channel means | `channel_mean` | One number per channel | (empty) |   | The run | Per channel: the mean of each image channel. |
@@ -79,16 +79,18 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 ## Usage
 
 ```text
-Resize -> image steps -> Normalize -> Conv2D. From the training rows needs nothing typed; Data Studio > Explore > Profile > Channel statistics > Use in Normalize types the training images' values.
+Resize -> image steps -> Normalize -> Conv2D. From the training rows needs nothing typed; Data Studio > Explore > Profile > Channel statistics > Use in Normalize types the training images' values. On a table, Per: Each column scales each feature column by its own mean and std.
 ```
 
 ```text
-Statistics: from the training rows (tables and images: measured at the start of every run on the Train part only, one value or one per image channel, kept with the model; not for audio), same for every channel (one mean and std: tables, audio, images), per bin (audio features: one mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip (audio features: each clip by its own real frames), per channel (one for each image channel, applied each batch on the GPU after the image steps) or ImageNet (torchvision's values). On audio features the padding after a clip's own frames is 0 afterwards. Same result in training, validation and test.
+Statistics: from the training rows (tables and images: measured at the start of every run on the Train part only, one value, one per image channel or one per table column, kept with the model; not for audio), same for every channel (one mean and std: tables, audio, images), per bin (audio features: one mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip (audio features: each clip by its own real frames), per channel (one for each image channel, applied each batch on the GPU after the image steps) or ImageNet (torchvision's values). On audio features the padding after a clip's own frames is 0 afterwards. Same result in training, validation and test.
 ```
 
 ## Tips
 
 - Tables and images: From the training rows needs nothing typed and never sees the validation or test rows.
+- Tables whose columns have different units (0/1 flags beside counts in the thousands): Per: Each column (a new Normalize on a table starts there); with One value the run start and Compile note columns whose spreads differ more than 100 times.
+- Columns that share one range (16 or more, all whole numbers 0 to 255 or all within 0..1, such as an image kept as a table): Per: One value (a new Normalize there stays at it); Each column would turn a rare value in a column that is almost always the same into a very large one. An id column without a role makes the table mixed: give it a role.
 - Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC (a new Normalize on an audio graph starts there); Per clip keeps the scaling the loader once did without a node.
 - ImageNet statistics for models pretrained on ImageNet.
 - Your data's own: Data Studio > Explore > Profile > Channel statistics > Use in Normalize.
@@ -123,7 +125,7 @@ numbers:
 
 | Statistics | Numbers | For |
 | --- | --- | --- |
-| From the training rows (new nodes, except on audio) | Measured at the start of every run on the training part of the split only; **Per**: *One value* or *Each channel* | Tables and images (not audio: it would count each clip's padding); *Each channel* for images |
+| From the training rows (new nodes, except on audio) | Measured at the start of every run on the training part of the split only; **Per**: *One value*, *Each channel* or *Each column* | Tables and images (not audio: it would count each clip's padding); *Each channel* for images, *Each column* for tables (new nodes on a table start there) |
 | Same for every channel | `mean`, `std` | Tables, audio, text features, and images when one pair is enough |
 | Per channel | `channel_mean`, `channel_std`: one typed row per channel (R, G, B, or grey) | Images, with each channel's own statistics |
 | ImageNet | 0.485, 0.456, 0.406 and 0.229, 0.224, 0.225 (torchvision), read-only | Models pretrained on ImageNet; pick Per channel to change a value, and the numbers carry over |
@@ -135,7 +137,8 @@ numbers:
   Normalize** fills Per channel from the training images of this graph's
   split ([Profile](../../../user-guide/data-studio/profile.md)).
 - The compiler refuses Per channel, ImageNet and *Each channel* on data
-  that is not images, a count of rows that does not match the channels,
+  that is not images, *Each column* on data that is not a table (images,
+  audio, text, time series), a count of rows that does not match the channels,
   ImageNet on images that are not RGB, and a std that is not above 0
   (the typed **Std** of Same for every channel, or a channel's). ImageNet
   adds an Info note: for training from scratch, the data's own statistics
@@ -157,8 +160,33 @@ Split only, so the validation and test rows never shape them.
 
 - Images are measured from the prepared images (after the Resize and the
   steps done once), as Data Studio's Channel statistics measure them:
-  *One value* over every channel, or *Each channel*. Tables and audio are
-  measured over every feature value of the training rows (*One value*).
+  *One value* over every channel, or *Each channel*. Tables are measured
+  over the feature values of the training rows: *One value* pools them,
+  *Each column* gives every feature column its own mean and std (as
+  scikit-learn's `StandardScaler`), so columns in different units each get
+  a spread of 1. A column that holds one value in the training rows is
+  divided by 1 and becomes 0. With *One value* on a table whose column
+  stds differ more than 100 times, a note names the narrowest and widest
+  columns: in the run log, in Properties and, for a loaded table (in memory or on disk), in
+  Compile (a sample of at most 1,000,000 values, or Data Studio's Profile
+  of that table when it has one that settles it). A table whose feature
+  columns share one range (at least 16, every one whole numbers 0 to 255,
+  or every one within 0..1, such as an image kept as a table) is the
+  exception: a new Normalize on it stays at *One value*, *One value* gets
+  no spread note there, and *Each column* gets a note that *One value*
+  fits it. The feature columns are the number columns less the Label
+  column (with Label *(none)* every number column counts), the Event
+  column when a time-to-event loss is on the graph, and the columns whose
+  role is id, group, weight or ignore; so one other column (an id or index
+  without a role) makes the table mixed: give it a role to leave it out.
+  The Engine can look only at a loaded table (in memory; on disk, once the
+  canvas's background compile has read up to 16 slices of rows spread over
+  the whole file, with each column's range from the file's statistics, or
+  Data Studio's Profile has profiled it: a new Normalize never reads a file
+  itself), or at the table the steps before the Data Split
+  made in their last run while no step or Data Input changed since, and
+  whose chosen Label column is in it; otherwise
+  a new Normalize on a table starts at *Each column*.
 - Validation and test use the same values, and the trained model keeps
   them with its other settings (its checkpoints and its `.cyxmodel`).
   **Run Test**, a supplied test file and a loaded checkpoint use the
@@ -174,7 +202,9 @@ Split only, so the validation and test rows never shape them.
 - Training again measures again: a change to the split or to the steps
   before Normalize changes the values at the next run. Typed values stay
   as they are until you type or measure new ones.
-- New Normalize nodes start with From the training rows. On a graph that
+- New Normalize nodes start with From the training rows; on a graph that
+  trains on a table, with **Per: Each column** (a Text Tokenizer on the
+  table keeps *One value*). On a graph that
   reads audio they start with **Per bin, fitted on Train** instead: added
   after a node, the data that feeds it decides (audio, or a feature node,
   upstream: Per bin; a table or images: From the training rows); added from

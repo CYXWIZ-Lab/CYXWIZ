@@ -45,13 +45,17 @@ TestRowErrors RowErrorsFromPredictions(const std::shared_ptr<arrow::Table>& tabl
 // table order (the whole column in memory, or one row group of a file).
 struct GatheredColumn {
     bool numeric = false;
+    bool integer = false;             // an integer column gathered with exact digits: labels hold them
     std::vector<double> numbers;      // numeric: per test row
-    std::vector<std::string> labels;  // otherwise: per test row
+    std::vector<std::string> labels;  // text: per test row; an integer column: its exact digits
     std::vector<uint8_t> valid;       // 0 missing
 };
 class ColumnGatherer {
 public:
-    explicit ColumnGatherer(const std::vector<int64_t>& row_ids);
+    // `exact_integers`: an integer column also keeps each value's digits (an
+    // ID written out, GatheredTexts); off for slicing by value, which reads
+    // the numbers only.
+    explicit ColumnGatherer(const std::vector<int64_t>& row_ids, bool exact_integers = false);
     // The next piece of the column; false (with `error`) on a type that cannot
     // be sliced or a row id past the table's end at Finish.
     bool Add(const std::shared_ptr<arrow::ChunkedArray>& piece, std::string& error);
@@ -64,7 +68,14 @@ private:
     int64_t offset_ = 0;         // rows seen
     GatheredColumn column_;
     bool typed_ = false;
+    bool exact_integers_ = false;
 };
+
+// Each gathered value as text, for writing out (an ID column): an integer
+// column gathered with exact_integers exactly ("1234567890123456789"), a whole number without
+// decimals ("1042"), another number as the shortest text that reads back the
+// same, a missing value as "".
+std::vector<std::string> GatheredTexts(const GatheredColumn& column);
 
 struct ValueSlice {
     std::string value;  // the value, a range "a to b" for numbers, "(missing)", or "(other values)"

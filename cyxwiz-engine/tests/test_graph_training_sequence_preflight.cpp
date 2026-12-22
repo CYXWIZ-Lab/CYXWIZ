@@ -3,8 +3,13 @@
 #include "../src/core/node_executors/text_tokenizer_operator.h"
 #include <arrow/util/key_value_metadata.h>
 #include "../src/gui/graph_training_launcher.h"
+#include "../src/gui/graph_training_inputs.h"
 
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/graph_training_prep.h"
+#include "../src/core/parquet_backed_dataset.h"
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
 #include "../src/core/async_task_manager.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/user_folders.h"
@@ -185,6 +190,110 @@ cyxwiz::TrainingConfiguration MakeRoleConfig(
     config.dataset_roles.test.source_node_id = 11;
     config.dataset_roles.test.externally_supplied = true;
     return config;
+}
+
+void CheckLaunchInputs() {
+    auto config = MakeRoleConfig("train", "test");
+    config.dataset_roles.dev.source_node_id = 12;
+    std::vector<gui::MLNode> nodes = {MakeRoleDataInputNode(10, "Train", "train"),
+                                      MakeRoleDataInputNode(11, "Test", "test"),
+                                      MakeRoleDataInputNode(12, "Dev", "dev")};
+    for (int i = 0; i < 512; ++i) {
+        auto& step = nodes.emplace_back();
+        step.id = 100 + i;
+        step.type = gui::NodeType::Dense;
+        step.description.assign(4096, 'x');
+        step.parameters["label_col"] = i < 508 ? "other" : i == 511 ? "target" : "price";
+    }
+    const auto sources = gui::detail::MissingValueSources(nodes, config);
+    const auto inputs = gui::detail::CaptureTrainingSteps(nodes, "price", "target");
+    config.dataset_roles.dev.source_node_id = 10;
+    config.dataset_roles.test.source_node_id = 9999;
+    Check(gui::detail::MissingValueSources(nodes, config).size() == 1, "skip duplicate and missing sources");
+    Check(gui::detail::CaptureTrainingSteps(nodes, "price", "price").label_steps.size() == 1 &&
+              gui::detail::CaptureTrainingSteps(nodes, "", "").label_steps.empty(),
+          "identical or absent targets require at most one label step");
+    nodes.clear();
+    Check(sources.size() == 3 && sources[0].name == "Train" && sources[1].name == "Dev" &&
+              sources[2].name == "Test", "report retains the original source names");
+    Check(inputs.types.size() == 515 && inputs.types.front() == gui::NodeType::DataInput &&
+              inputs.types.back() == gui::NodeType::Dense, "preserve node types including repeated steps");
+    Check(inputs.label_steps.size() == 2 && inputs.label_steps[0].parameters.at("label_col") == "price" &&
+              inputs.label_steps[1].parameters.at("label_col") == "target",
+          "keep only the first step taking each requested label");
+}
+
+void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
+    using Status = cyxwiz::PartitionLeakageStatus;
+    const std::string train = "preflight_keys_train", test = "preflight_keys_test";
+    const auto verify = [&](Status expected, const std::string& detail) {
+        auto config = MakeRoleConfig(train, test);
+        config.dataset_roles.train.label_column = "label";
+        cyxwiz::LaunchBlock block;
+        const bool allowed = cyxwiz::ValidateSuppliedRolePreflight(config.dataset_roles, config, block);
+        const auto& manifest = config.dataset_roles.manifest;
+        Check(allowed == (expected != Status::Failed) && manifest.test_leakage == expected &&
+                  manifest.test_status_reason.find(detail) != std::string::npos,
+              detail + " / " + manifest.test_status_reason + " / " + block.error_message);
+    };
+    const auto add = [&](const std::string& name, std::shared_ptr<arrow::Table> table) {
+        registry.UnregisterTabularDataset(name);
+        Check(registry.RegisterArrowTable(table, name) != nullptr, "register " + name);
+    };
+    // The label column spans one chunk while the feature crosses an empty chunk.
+    const auto rows = [](bool null_label) {
+        arrow::StringBuilder labels;
+        Check(labels.Append("first").ok(), "append first label");
+        Check((null_label ? labels.AppendNull() : labels.Append("<null>")).ok(), "append last label");
+        auto label = labels.Finish();
+        Check(label.ok(), "finish labels");
+        auto feature = std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{
+            FinishDoubleArray({1}), FinishDoubleArray({}), FinishDoubleArray({2})});
+        return arrow::Table::Make(
+            arrow::schema({arrow::field("feature", arrow::float64()), arrow::field("label", arrow::utf8())}),
+            {feature, std::make_shared<arrow::ChunkedArray>(*label)});
+    };
+    add(train, rows(true));
+    add(test, rows(false)->Slice(1, 1));
+    verify(Status::Passed, "no overlap");
+    add(test, rows(true)->Slice(1, 1));
+    verify(Status::Failed, "exact duplicate row");
+
+    add(train, MakeRoleTableWithSampleIds({100, 200, 300}));
+    auto ids = MakeRoleTableWithSampleIds({400, 500, 600});
+    arrow::Int64Builder partial;
+    Check(partial.AppendNull().ok() && partial.Append(500).ok() && partial.Append(600).ok(), "append partial IDs");
+    auto values = partial.Finish();
+    Check(values.ok(), "finish partial IDs");
+    auto with_null = ids->SetColumn(0, ids->field(0), std::make_shared<arrow::ChunkedArray>(*values));
+    Check(with_null.ok(), "replace sample IDs");
+    add(test, *with_null);
+    verify(Status::Unavailable, "null values");
+    add(train, MakeRoleTableWithSampleIds({100, 200, 600}));
+    verify(Status::Failed, "identifier column");
+
+    // Check the final row group as well as the no-overlap path.
+    registry.UnregisterTabularDataset(test);
+    const auto path = std::filesystem::temp_directory_path() /
+        ("cyxwiz_preflight_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".parquet");
+    {
+        auto output = arrow::io::FileOutputStream::Open(path.string());
+        Check(output.ok(), "open test parquet");
+        Check(parquet::arrow::WriteTable(*ids, arrow::default_memory_pool(), *output, 1).ok(),
+              "write one row per group");
+        Check((*output)->Close().ok(), "finish test parquet");
+    }
+    {
+        auto data = cyxwiz::ParquetBackedDataset::Open(path.string(), test);
+        Check(data && data->GetNumRowGroups() == 3, "open three test row groups");
+        registry.RegisterParquetBacked(test, data);
+        verify(Status::Failed, "identifier column");
+        add(train, MakeRoleTableWithSampleIds({100, 200, 300}));
+        verify(Status::Passed, "no overlap");
+        registry.UnregisterTabularDataset(test);
+    }
+    registry.UnregisterTabularDataset(train);
+    std::filesystem::remove(path);
 }
 
 bool WaitFor(const std::function<bool()>& predicate,
@@ -708,6 +817,8 @@ int main() {
     registry.UnregisterTabularDataset(kRoleMissingLabelDataset);
     registry.UnregisterTabularDataset(kRoleMismatchedFeatureDataset);
     registry.UnregisterTabularDataset(kRoleOverlappingIdDataset);
+    CheckLaunchInputs();
+    CheckOverlapScans(registry);
     CheckCausalExternalRoleLaunch(registry);
     CheckLaunchReadinessAtCompile(registry);
     CheckMissingValuesFoundByTheLaunchTask(registry);

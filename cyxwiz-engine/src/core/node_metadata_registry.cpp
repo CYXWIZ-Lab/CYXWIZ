@@ -710,6 +710,10 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         "language_model",
         "Use for chosen and rejected answer pairs on a language model.");
     apply_task_type_guidance(
+        NodeType::CoxLoss,
+        "time_to_event",
+        "Use for a time column and an event column (1 = the event happened, 0 = censored): ranks rows by risk.");
+    apply_task_type_guidance(
         NodeType::BCELoss,
         "binary_classification",
         "Use for binary targets when predictions are probabilities.");
@@ -1288,8 +1292,10 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Input that no Data Loader reaches, binds each pin to what it reaches and names what a run cannot "
         "read. Train fits the character vocabulary and speaker map on the Train rows and keeps them with the "
         "model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
-        "Durations in Align mode come from the aligner, which this build does not have: the Data Loader's "
-        "durations label is greyed then, and Compile refuses the pin wired. Properties has a Parts row naming "
+        "Durations in Align mode come from a Monotonic Alignment node in the graph, which finds them while "
+        "training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Durations "
+        "From a column may count this Mel's frames, other frames, seconds or milliseconds. Properties "
+        "has a Parts row naming "
         "the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches "
         "and removes their links, each link named.",
         "",
@@ -1392,7 +1398,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
          {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
-         {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false}},
+         {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false},
+         {"event_column", "column", "", "Event column for a time-to-event loss (Cox Loss); empty uses the Data Input's Event column. 1 = the event happened, 0 = censored (followed up to the time in the Label column, no event yet). Set it when a step before the Split makes or renames it", {}, "", "Event column", "Split", false, false}},
         NodeImplementationStatus::Implemented});
     RegisterNode({NodeType::DeployToNodeEditorNode, NodeCategory::DataSources, "Deploy to Node Editor", ICON_FA_FILE_EXPORT,
         {"deploy", "node", "editor", "handoff", "dataset"}, 0, false,
@@ -1705,11 +1712,13 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         // start of every run on the Train part, the default for new nodes (a
         // node saved without the choice keeps its typed mean and std); audio
         // features (TOFIX251 251.7) per bin or per clip. A new node on a graph
-        // that reads audio starts at per_bin (new_node_graph_defaults.h).
+        // that reads audio starts at per_bin (new_node_graph_defaults.h); on a
+        // table, Per starts at each column (TOFIX270 gap 20).
         ParameterDefinition statistics{"statistics", "enum", "training",
                                        "training: measured at the start of every run on the training part of the "
                                        "split only, then used unchanged for validation, test and the trained model "
-                                       "(tables and images; not for audio, sparse features or sequence batches: "
+                                       "(tables and images, one value, each image channel or each table column, "
+                                       "see Per; not for audio, sparse features or sequence batches: "
                                        "Compile refuses them; batches that cannot be read back row by row stop the "
                                        "run before the first epoch); "
                                        "same: one mean and std typed here for every value (tables, audio, images); "
@@ -1731,17 +1740,44 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                   "ImageNet", "From the training rows"};
         statistics.absent_value = "same";
         ParameterDefinition per{"per", "enum", "one",
-                                "From the training rows: one mean and std over every value, or one pair for each "
-                                "image channel",
-                                {"one", "channel"}, "", "Per"};
-        per.enum_labels = {"One value", "Each channel"};
+                                "From the training rows: one: one mean and std over every value; channel: one pair "
+                                "for each image channel (images only); column: one pair for each feature column of a "
+                                "table, so columns in different units (0/1 flags beside counts in the thousands) are "
+                                "each centred at 0 with spread 1 instead of the widest columns setting one scale for "
+                                "all; a constant column (std 0) is divided by 1 and becomes 0, as scikit-learn's "
+                                "StandardScaler does. Every choice is kept with the trained model and its "
+                                "checkpoints, so Run Test, a warm start and a resume use the same values; column "
+                                "refuses a table whose columns are renamed or reordered since. A new Normalize on a "
+                                "graph whose training Data Input is a table starts at column, except on a table whose "
+                                "feature columns share one range (at least 16, every one whole numbers 0 to 255 or "
+                                "every one within 0..1, such as an image kept as a table), which stays at one: there "
+                                "a column that is almost always the same would get a tiny std and a rare value a very "
+                                "large result. Feature columns are the number columns less the label (with label "
+                                "(none) every number column counts), a time-to-event loss's event column and the "
+                                "columns whose role is id, group, weight or ignore, so one other column (an id "
+                                "without a role) makes the table mixed: give it a role. This is known only for a "
+                                "loaded table (in memory; on disk, once the canvas's background compile has read up "
+                                "to 16 slices of rows spread over the file and the file's statistics, or Data "
+                                "Studio's Profile has profiled it: a new Normalize never reads a file itself), or "
+                                "the table the steps before the Data Split made in their "
+                                "last run while no step or Data Input changed since, whose chosen label is in it (a "
+                                "sample of at most 1,000,000 values, or Data Studio's Profile of that table when it "
+                                "has one that settles it). With one on a table whose columns' "
+                                "stds "
+                                "differ more than 100 times, and with column on columns that share one range, a "
+                                "note says so at the run start and, for a loaded table, in Compile. Compile "
+                                "refuses column on images, audio, text and time series, and channel on data that is "
+                                "not images",
+                                {"one", "channel", "column"}, "", "Per"};
+        per.enum_labels = {"One value", "Each channel", "Each column"};
         RegisterNode({NodeType::Normalize, NodeCategory::Preprocessing, "Normalize", ICON_FA_SCALE_BALANCED,
             {"normalize", "scale", "mean", "standard deviation", "per channel", "imagenet", "training rows", "per bin",
-             "per clip", "audio"}, 0, false,
+             "per clip", "audio", "per column", "standardize", "standard scaler"}, 0, false,
             "Centre and scale the inputs by a mean and standard deviation",
             "Each value becomes (x - mean) / std. Statistics: from the training rows (tables and images: measured "
-            "at the start of every run on the training part of the split only, one value or one per image channel; "
-            "kept with the trained model), same for every channel (one mean and std typed here: tables, audio, "
+            "at the start of every run on the training part of the split only, one value, one per image channel, or "
+            "one per table column, which a new Normalize on a table starts at; kept with the trained model), same "
+            "for every channel (one mean and std typed here: tables, audio, "
             "images), per bin (audio features: one mean and std per mel bin, frequency bin or coefficient, fitted "
             "on the Train clips' real frames when training starts, each clip as Validation reads it (with Random "
             "(Train), its middle window), and kept with the model and its checkpoints, so Run Test, a warm start "
@@ -1752,7 +1788,8 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
             "lengths; nothing else scales audio features, so without Normalize the model reads them as the feature "
             "node gives them. Same values in training, validation and test.",
             "Resize -> image steps -> Normalize -> Conv2D. From the training rows needs nothing typed; Data Studio "
-            "> Explore > Profile > Channel statistics > Use in Normalize types the training images' values.",
+            "> Explore > Profile > Channel statistics > Use in Normalize types the training images' values. On a "
+            "table, Per: Each column scales each feature column by its own mean and std.",
             {{"Input", PinType::Tensor, true, "Batched feature tensor to normalize"}},
             {{"Output", PinType::Tensor, true, "Tensor centered by mean and scaled by standard deviation"}},
             {statistics,
@@ -2580,6 +2617,33 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"tol", "float", "1e-3", "Stop when the largest optimality violation is below this", {}, "", "Tolerance", "Model"}},
         NodeImplementationStatus::Implemented});
 
+    // Time to event (TOFIX269 269.2): the classic Cox proportional hazards model.
+    RegisterNode({NodeType::CoxModel, NodeCategory::Analytics, "Cox Model", ICON_FA_CHART_LINE,
+        {"cox", "proportional hazards", "time to event", "survival", "hazard ratio", "censored", "classic ml"}, 0, false,
+        "Cox proportional hazards model of a time to event",
+        "Fits the classic Cox proportional hazards model (time to event, also called survival analysis) on a time "
+        "column and an event column (1 = the event happened, 0 = censored: followed up to that time with no event "
+        "yet), by Newton-Raphson on the partial likelihood with an L2 penalizer, as lifelines' CoxPHFitter does. It "
+        "learns from the Train rows when a Data Split marked them (every row otherwise) and appends each row's risk, "
+        "the log partial hazard (x - mean) . coefficients: higher means the event is expected sooner. Coefficients "
+        "gives one row per feature (coefficient, hazard ratio, standard error, z, p-value); the outcome line gives "
+        "the C-index of the Train rows and of the Validation and Test rows. The Model output feeds a Classic Model "
+        "Predictor, which gives the risk of other rows.", "",
+        {{"Data", PinType::Dataset, true, "Input table with the features, the time column and the event column"}},
+        {{"Predictions", PinType::Dataset, true, "Input table plus the risk column (log partial hazard)"},
+         {"Model", PinType::Parameters, false, "Fitted Cox model (coefficients and the fitted rows' feature means)"},
+         {"Coefficients", PinType::Dataset, false, "One row per feature: coefficient, hazard_ratio, standard_error, z, p_value"}},
+        {{"target_col", "column", "", "Time column: the time to the event, or to the end of follow-up for a censored row; a number above 0 on every row", {}, "", "Time column", "Columns", true},
+         {"event_column", "column", "", "Event column: 1 = the event happened at that time, 0 = censored (no event yet when follow-up ended)", {}, "", "Event column", "Columns", true},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time and the event (name the features when the table has a numeric id column)", {}, "", "Feature columns", "Columns"},
+         {"prediction_col", "string", "risk", "Name of the appended risk column (log partial hazard; higher = the event sooner)", {}, "", "Risk column", "Output"},
+         {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
+         {"penalizer", "float", "0.0", "L2 penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x 0.5 x (sum of squared coefficients of the standardised features), so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events", {}, "", "Penalizer (L2)", "Model"},
+         {"ties", "enum", "efron", "Tied event times: Efron (lifelines' and R's default) or Breslow (the Cox Loss's); the same when no two events share a time", {"efron", "breslow"}, "", "Ties", "Model"},
+         {"max_iter", "int", "100", "Most Newton-Raphson steps; a fit that stops here before Tolerance is marked not converged on the outcome line, with the likely reason (a feature that separates the events: raise the penalizer)", {}, "", "Maximum iterations", "Model"},
+         {"tol", "float", "1e-9", "Converged when Newton's full step changes no standardised coefficient by this much", {}, "", "Tolerance", "Model"}},
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::RegressionModelPredictor, NodeCategory::Analytics, "Regression Model Predictor", ICON_FA_FILE_IMPORT,
         {"regression", "model", "predict", "inference", "artifact", "classic ml"}, 0, false, "Fitted regression inference",
         "Applies a fitted Linear or Polynomial Regression model to compatible numeric table columns.", "",
@@ -2591,9 +2655,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
 
     RegisterNode({NodeType::ClassicModelPredictor, NodeCategory::Analytics, "Classic Model Predictor", ICON_FA_FILE_IMPORT,
         {"classic", "model", "predict", "predictor", "inference", "artifact", "classic ml", "naive bayes", "knn",
-         "logistic", "svm", "saved"}, 0, false, "Fitted classic ML model inference",
-        "Applies a fitted Naive Bayes, KNN, Logistic Regression, SVM Classifier or SVM Regressor model to a table and "
-        "appends a prediction column. The model comes from the Model input, or from a saved model file when the Model "
+         "logistic", "svm", "cox", "saved"}, 0, false, "Fitted classic ML model inference",
+        "Applies a fitted Naive Bayes, KNN, Logistic Regression, SVM Classifier, SVM Regressor or Cox model to a table "
+        "and appends a prediction column (a Cox model's: the risk, its log partial hazard). The model comes from the Model input, or from a saved model file when the Model "
         "input is not connected. Feature columns are matched by the names the model was fitted on.", "",
         {{"Data", PinType::Dataset, true, "Input table with the model's feature columns"},
          {"Model", PinType::Parameters, false, "Fitted model from a classic ML node; when connected it is used instead of the saved model file"}},
@@ -3471,7 +3535,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Repeats each character's vector by its duration in frames: [characters, D] -> [frames, D]",
         "FastSpeech's length regulator. Each row's characters in order, each repeated by its duration, then zero "
         "frames up to the batch's frame count (while training, the recordings' padded length). Training, Evaluate "
-        "and Run Test read Durations (the Data Loader's durations pin, durations From a column); Speak reads "
+        "and Run Test read Durations (the Data Loader's durations pin with durations From a column, or a Monotonic "
+        "Alignment's Durations in Align mode); Speak reads "
         "Predicted durations: frames per character = max(1, round((e^p - 1) x duration scale)), 0 after the text. "
         "Each row's frames are the sum of its durations, and the layers after it read them, so the padded frames "
         "stay out. One alignment matrix and one batched matmul on the run's device; the gradient reaches the "
@@ -3484,10 +3549,11 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Embedding, an Add of the speaker)."},
          {"Durations", PinType::Tensor, true,
           "Frames per character [characters], whole numbers: the Data Loader's durations pin (durations From a "
-          "column). Read in training, Evaluate and Run Test."},
+          "column) or a Monotonic Alignment's Durations (Align mode). Read in training, Evaluate and Run Test."},
          {"Predicted durations", PinType::Tensor, false,
           "A duration head's prediction [characters] or [characters, 1] (Time Distributed, 1 unit). Read by "
-          "Speak only; without it the model trains and cannot speak."}},
+          "Speak only; without it the model trains and cannot speak. The aligner's prior (the Length Regulator "
+          "of the Means a Monotonic Alignment reads) needs none while another Length Regulator has them."}},
         {{"Frames", PinType::Tensor, true,
           "[frames, D]: each row's characters repeated by their frames, zero frames after them."}},
         {{"predicted_form", "enum", "log1p",
@@ -3498,6 +3564,32 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Speak only: each character's frames are multiplied by it before rounding (above 1 slower speech, below "
           "1 faster).",
           {}, "0.25-4.0", "Duration Scale", "Durations", false, false}},
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::MonotonicAlignment, NodeCategory::Layers, "Monotonic Alignment", ICON_FA_ROUTE,
+        {"monotonic_alignment", "monotonic alignment", "aligner", "align", "mas", "durations", "speech", "tts",
+         "glow-tts", "vits"}, 0, false,
+        "Finds each character's frames while training: Means [characters, F] and Frames [frames, F] -> Durations",
+        "Monotonic alignment search (Glow-TTS, VITS, Grad-TTS), for a paired speech set in Align mode (no durations "
+        "column). It scores every recording frame under every character's Mel mean (a unit-variance Gaussian) and "
+        "finds the path through the characters in order with the highest total score: every character gets at "
+        "least one frame, and each row's durations sum to its frames. No gradient flows through it; the Means learn "
+        "through the prior loss, a Length Regulator of the same Means by these Durations into an MSE Loss on the "
+        "Data Loader's audio pin. Its Durations feed the Length Regulators and the duration loss's Targets. The "
+        "search runs on the run's device, frame by frame over every character and row.",
+        "Text Embedding -> Transformer Encoder -> Time Distributed (Mel bins) = Means -> Monotonic Alignment (Frames "
+        "= the audio through the Mel node); Means -> Length Regulator (Durations = the aligner's) -> MSE Loss on the "
+        "audio; the encodings -> Length Regulator -> decoder -> L1 Loss on the audio; a duration head -> MSE Loss "
+        "(targets log1p) with the aligner's Durations as Targets",
+        {{"Means", PinType::Tensor, true,
+          "Each character's Mel mean [characters, F], made by the model (a Time Distributed with as many units as "
+          "the Mel node has bins)."},
+         {"Frames", PinType::Tensor, true,
+          "The recordings' Mel frames [frames, F]: the Data Loader's audio pin through the Mel node."}},
+        {{"Durations", PinType::Tensor, false,
+          "Frames per character [characters], whole numbers, 0 after the text: to the Length Regulators' Durations "
+          "and the duration loss's Targets."}},
+        {},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::LinearAttention, NodeCategory::Attention, "Linear Attention", ICON_FA_BULLSEYE,
@@ -4299,6 +4391,36 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {{"beta", "float", "0.1", "How strongly the policy may move from the reference model: the loss is -log sigmoid(beta * margin), margin = (log p_policy(chosen) - log p_reference(chosen)) - (log p_policy(rejected) - log p_reference(rejected)), summed over each answer's tokens.", {}, ""},
          {"reference_checkpoint", "string", "", "Checkpoint folder of the frozen reference model (the SFT model). Empty = the Data Loader's Initialize from checkpoint, which is the model this run starts from.", {}, ""},
          {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). The padded targets and the prompt positions hold this id, so only the answer's tokens count. One value for the padding, the loss and the metrics: it replaces the Data Loader's own ignore_index", {}, ""}},
+        NodeImplementationStatus::Implemented});
+
+    // Time to event (TOFIX269 269.1): the Data Input's Label column is the
+    // time, its Event column the event; one log risk per row from the model.
+    ParameterDefinition cox_ties{
+        "ties", "enum", "breslow",
+        "How rows with the same time share a risk set: Breslow's approximation, as lifelines and the PyTorch "
+        "reference use (every row still at risk at that time is in it)",
+        {"breslow"}, "", "Ties"};
+    cox_ties.enum_labels = {"Breslow"};
+    ParameterDefinition cox_strata{
+        "strata_column", "column", "",
+        "Optional. The C-index is scored inside each group of this column, then averaged (for example a site, "
+        "region or cohort column); the loss itself is unchanged. The column is read by row from the table the "
+        "rows come from; give it the Group role to keep it out of the features",
+        {}, "", "Strata column"};
+    RegisterNode({NodeType::CoxLoss, NodeCategory::Training, "Cox Loss", ICON_FA_CHART_LINE,
+        {"cox", "time to event", "survival", "censored", "hazard", "risk", "c-index", "concordance",
+         "criterion", "objective", "optimization", "loss"},
+        0, false,
+        "Time to event (also called survival analysis): the negative Cox partial log-likelihood, Breslow ties, mean "
+        "over the batch's events. Risk sets are the batch: each row is compared only with rows in its own batch, so "
+        "use large batches (the whole training set for a few thousand rows). A batch with no event adds nothing; the "
+        "Training Dashboard counts them. The best epoch is the one with the highest validation C-index. The loss reads "
+        "times as 32-bit numbers: times within about 1 part in 16 million of each other (timestamps in seconds, say) "
+        "count as tied; the C-index reads them in 64-bit", "", "",
+        {{"Predictions", PinType::Tensor, true, "One value per row [N,1]: the log risk (higher = the event expected sooner), no activation"},
+         {"Targets", PinType::Labels, true, "Time-to-event target [N,2]: the Data Input's Label column (the time, a number above 0) and its Event column (1 = the event happened, 0 = censored). A table's rows only (not images, audio, recordings or token sequences), each with both values"}},
+        {{"Loss", PinType::Loss, true, "Loss value"}},
+        {cox_ties, cox_strata},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,

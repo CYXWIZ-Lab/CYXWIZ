@@ -99,7 +99,7 @@ private:
     int picked_ = -1;
     char search_[64] = {};
     std::vector<Input> inputs_;
-    std::string inputs_key_;  // inputs the SQL was last written for
+    bool inputs_current_ = false;  // regenerate once after loading a different step
 };
 
 }  // namespace gui

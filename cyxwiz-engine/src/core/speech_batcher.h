@@ -51,7 +51,9 @@ namespace cyxwiz {
  * clip mode other than Whole, no feature node (the raw waveform), the Audio
  * Augmentation; by SetRoleTransform: Normalize per clip (a generated clip has
  * no statistics of its own to undo it with). PrepareData refuses durations
- * more than 2 frames from their rows' frames (SpeechDurationsRefusal).
+ * more than 2 frames from their rows' frames (SpeechDurationsRefusal), and
+ * for a graph with a Monotonic Alignment (SetAligned) a row with fewer frames
+ * than characters (SpeechAlignRefusal).
  */
 class SpeechBatcher : public IBatcher {
 public:
@@ -90,9 +92,16 @@ public:
     // whose speaker the map has not (UnseenSpeakersRefusal). Compile refuses
     // them first, in the same words; this holds when the file changed since.
     void SetSpeakerBound(bool bound) { speaker_bound_ = bound; }
+    // The graph has a Monotonic Alignment (TOFIX251 251.16a, A7): its
+    // durations are found in the model, one frame or more per character, so
+    // PrepareData refuses a row with fewer frames than characters, before the
+    // first step (no host read in a step).
+    void SetAligned(bool aligned) { aligned_ = aligned; }
     // The prepared audio set (PreparedAudioReader::PrepareData), then with
     // durations from a column every usable row's fitted to its own frames in
-    // the set; throws naming the rows that are further off.
+    // the set; throws naming the rows that are further off. Aligned, the
+    // first usable row with fewer frames in the set than characters is
+    // refused by line (SpeechAlignRefusal).
     void PrepareData(const std::function<bool()>& stopped = {}) override;
 
     // Rows by number, as a Validation pass reads them.
@@ -115,6 +124,8 @@ public:
 private:
     Batch AssembleBatch(const size_t* rows, size_t n);
     void EncodeRows();
+    // Each of `rows`' frames in the prepared set: the frames its audio field carries.
+    std::vector<int64_t> PreparedFrames(const std::vector<size_t>& rows) const;
 
     std::shared_ptr<const AudioManifest> manifest_;
     PreparedAudioReader reader_;
@@ -122,7 +133,10 @@ private:
     bool lowercase_ = true;
     bool has_speakers_ = false;
     bool speaker_bound_ = false;
+    bool aligned_ = false;
+    bool align_checked_ = false;
     bool durations_from_column_ = false;
+    AudioDurationsCount durations_count_;  // what the column's numbers count
     std::optional<RoleTransform> transform_;
 
     std::optional<CharacterVocabulary> vocabulary_;
@@ -153,8 +167,8 @@ void RefuseSpeechRowsWithoutSteps(const AudioManifest& manifest, const size_t* r
 // The speech batcher training and Run Test read for a paired speech entry:
 // the graph's feature node, `split`'s parts (with the entry's group column),
 // drop-last, the dataloader's shuffle and seed, the run's Normalize, and
-// whether the run's speaker pin is wired (SetSpeakerBound). Throws as the
-// batcher does.
+// whether the run's speaker pin is wired (SetSpeakerBound), and whether
+// its graph has a Monotonic Alignment (SetAligned). Throws as the batcher does.
 std::shared_ptr<SpeechBatcher> MakeSpeechTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,
                                                          const TrainingConfiguration& config, int batch_size,
                                                          const SampleSplitSettings& split);

@@ -16,6 +16,7 @@
 #include "training_scheduler_controller.h"
 #include "training_randomness.h"
 #include "training_checkpoint.h"
+#include "concordance_collector.h"
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/optimizer.h>
 #include <cyxwiz/sequential.h>
@@ -31,6 +32,7 @@
 
 namespace cyxwiz {
 
+class StudioLiveDebug;
 class TrainingGenerationPreview;
 struct GenerationPreviewPoint;
 
@@ -144,6 +146,26 @@ struct TrainingRunLive {
     float train_reward_accuracy = 0.0f;
     float val_reward_accuracy = 0.0f;
     float test_reward_accuracy = 0.0f;
+    // Time to event (TOFIX269 269.1): Harrell's C-index of the epoch's
+    // training rows (each scored as its batch trained, as train accuracy is)
+    // and of the latest validation pass, -1 without a comparable pair. The
+    // text names each stratum when the Cox Loss has a strata column ("0.641
+    // (A 0.652, B 0.630)"). Batches without an event add nothing to the loss;
+    // they are counted. The best epoch is the highest validation C-index.
+    bool time_to_event_metrics = false;
+    float train_c_index = -1.0f;
+    float val_c_index = -1.0f;
+    float test_c_index = -1.0f;  // the held-out test rows', after training
+    std::string train_c_index_text;
+    std::string val_c_index_text;
+    std::string test_c_index_text;
+    std::string c_index_note;  // why the strata could not be used, when they could not
+    size_t val_strata = 0;     // > 0: the validation C-index is the mean over these strata
+    size_t train_batches = 0;
+    size_t train_batches_without_event = 0;
+    size_t val_batches_without_event = 0;
+    float best_val_c_index = -1.0f;
+    int best_c_index_epoch = 0;
 
     // Timing
     float epoch_time_seconds = 0.0f;   // the epoch's training and validation
@@ -195,6 +217,10 @@ struct TrainingRunSeries {
     std::vector<float> val_accuracy_history;
     std::vector<float> val_mae_history;
     std::vector<float> val_rmse_history;
+    // Time to event: the C-index an epoch (validation: an epoch that
+    // validated, -1 without a comparable pair); empty for any other loss.
+    std::vector<float> c_index_history;
+    std::vector<float> val_c_index_history;
     // Preference Loss (DPO): one entry an epoch (validation: an epoch that
     // validated); empty for any other loss.
     std::vector<float> margin_history;
@@ -226,6 +252,7 @@ struct ObjectiveEvaluationMetrics {
     // order (`loss` is their total); empty with one.
     std::vector<float> losses;
     PreferenceMarginTotals margins;  // a preference (DPO) pass's pairs
+    std::optional<PassConcordance> concordance;  // a time-to-event pass's C-index
 };
 
 // One batch as the training and evaluation loops see it, and one pass's
@@ -425,6 +452,10 @@ public:
     // Who the run is (its graph and data files) without resume checkpoints
     // (TOFIX242 2.6h: an Engine run whose Data Loader keeps none): its best
     // checkpoints record it, and a resume compares it. Set before Train.
+    void SetStudioDebug(std::string graph, std::shared_ptr<StudioLiveDebug> live) {
+        studio_graph_ = std::move(graph);
+        studio_live_ = std::move(live);
+    }
     void SetRunIdentity(RunIdentity identity) { resume_identity_ = std::move(identity); }
     // Resume checkpoints are on for this run (EnableResumeCheckpoints), so
     // StopWithCheckpoint keeps one.
@@ -457,6 +488,7 @@ public:
         int every_epochs = 5;
         Tensor features;
         Tensor labels;
+        std::shared_ptr<const Batch> named_sample;
         size_t source_index = 0;
         size_t source_count = 0;
         bool save = true;
@@ -629,6 +661,8 @@ private:
     std::vector<LayerSnapshot> layer_snapshots_;
     // Every epoch's metrics while snapshots are on, saved with each snapshot.
     TrainingRunRecord snapshot_run_record_;
+    std::string studio_graph_;
+    std::shared_ptr<StudioLiveDebug> studio_live_;
     void TakeLayerSnapshot(int epoch, const std::string& run_id);
     // Generation previews (TOFIX159): bound for the duration of Train.
     std::unique_ptr<TrainingGenerationPreview> generation_preview_;
@@ -650,6 +684,7 @@ private:
     int hook_total_epochs_ = 0;  // the run's epochs, for plugin batch hooks
     int resume_model_seed_ = -1;
     float resume_best_val_loss_ = 0.0f;
+    std::optional<float> resume_best_val_c_index_;  // a time-to-event run's best so far
     int resume_epochs_without_improvement_ = 0;
     // The Train role's transform (its batcher's), kept in checkpoints.
     std::optional<RoleTransform> train_role_transform_;

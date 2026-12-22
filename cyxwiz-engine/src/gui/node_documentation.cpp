@@ -1,5 +1,4 @@
 #include "node_documentation.h"
-#include "../core/extension_node_metadata.h"
 #include "../core/node_metadata_registry.h"
 #include "ui_tokens.h"
 #include <imgui.h>
@@ -27,15 +26,6 @@ void NodeDocumentationManager::RenderTooltip(NodeType type) {
     auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
     registry.Initialize();
     RenderTooltip(registry.GetMetadata(type), GetDocumentation(type));
-}
-
-void NodeDocumentationManager::RenderTooltip(const MLNode& node) {
-    if (node.type != NodeType::PluginCustom) {
-        RenderTooltip(node.type);
-        return;
-    }
-    const auto metadata = cyxwiz::ResolveNodeMetadata(node);
-    RenderTooltip(metadata ? &*metadata : nullptr, nullptr);
 }
 
 void NodeDocumentationManager::RenderTooltip(const cyxwiz::NodeMetadata* metadata,
@@ -151,6 +141,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         // Core Layers
         case NodeType::Dense:
         case NodeType::LengthRegulator:
+        case NodeType::MonotonicAlignment:
             return "Core Layers";
 
         // Convolutional
@@ -271,6 +262,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::HuberLoss:
         case NodeType::NLLLoss:
         case NodeType::PreferencePairLoss:
+        case NodeType::CoxLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -844,11 +836,11 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Repeats each character's vector by its duration in frames (FastSpeech).",
         "Encodings [characters, D] in, Frames [frames, D] out: each row's characters in order, each repeated by "
         "its duration, then zero frames up to the batch's frame count. Training, Evaluate and Run Test read "
-        "Durations (the Data Loader's durations pin, durations From a column), so the frames match the "
-        "recordings; Speak reads Predicted durations: frames per character = max(1, round((e^p - 1) x duration "
-        "scale)), 0 after the text. Each row's frames are the sum of its durations, and the layers after it "
-        "(a Transformer Encoder, the pools, Conv1D) read them, so the padded frames stay out. No weights; the "
-        "gradient reaches the Encodings only.",
+        "Durations (the Data Loader's durations pin with durations From a column, or a Monotonic Alignment's "
+        "Durations in Align mode), so the frames match the recordings; Speak reads Predicted durations: frames "
+        "per character = max(1, round((e^p - 1) x duration scale)), 0 after the text. Each row's frames are "
+        "the sum of its durations, and the layers after it (a Transformer Encoder, the pools, Conv1D) read "
+        "them, so the padded frames stay out. No weights; the gradient reaches the Encodings only.",
         {
             {"predicted_form", "What Predicted durations carry: log1p = log(1 + frames), frames = as they are; "
                                "must match the targets of the loss that trains the duration head"},
@@ -859,7 +851,33 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "decides the frames",
             "Wire a Time Distributed head with 1 unit to Predicted durations, trained by an MSE Loss on the "
             "durations with targets log1p, so the model can speak",
-            "Both Encodings and Durations must come from the same text (the Data Loader's text and durations pins)"
+            "Both Encodings and Durations must come from the same text (the Data Loader's text and durations pins, "
+            "or a Monotonic Alignment whose Means come from that text)"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::MonotonicAlignment] = {
+        "Monotonic Alignment",
+        "Finds each character's Mel frames while training (monotonic alignment search, Glow-TTS / Grad-TTS).",
+        "Means [characters, F] and Frames [frames, F] in, Durations [characters] out. It scores every recording "
+        "frame under every character's Mel mean (a unit-variance Gaussian) and keeps the path through the "
+        "characters in order with the highest total score: every character gets at least one frame, and each "
+        "row's durations sum to its frames; 0 after the text. For a paired speech set in Align mode (no "
+        "durations column). No gradient flows through it: the Means learn through the prior loss. A graph: "
+        "the encodings into a Time Distributed with as many units as the Mel node has bins give the Means; the "
+        "Data Loader's audio pin through the Mel node gives the Frames; a Length Regulator of the Means by these "
+        "Durations into an MSE Loss on the audio is the prior loss; a second Length Regulator of the encodings by "
+        "these Durations leads the decoder into the L1 Loss on the audio; a duration head into an MSE Loss "
+        "(targets log1p) whose Targets are these Durations teaches the model to speak. The search runs on the "
+        "run's device.",
+        {},
+        {
+            "Give the layer before Means as many units as the Mel node has bins",
+            "Wire Frames from the Data Loader's audio pin through the Mel node, not through a layer of the model",
+            "Leave the Data Loader's durations pin unwired in Align mode: this node gives the durations",
+            "Every recording needs at least as many Mel frames as its text has characters; a smaller hop length "
+            "on the Mel node gives more frames"
         },
         "Core Layers"
     };
@@ -1501,6 +1519,29 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Loss Functions"
     };
 
+    docs_[NodeType::CoxLoss] = {
+        "Cox Loss",
+        "Time to event (also called survival analysis): for a table with a time column and an event column (1 = the "
+        "event happened, 0 = censored, followed up to that time with no event yet). The model gives one log risk per "
+        "row; rows whose event comes sooner should get a higher risk.",
+        "Computes the negative Cox partial log-likelihood with Breslow ties, the mean over the batch's events: "
+        "-(1/E) sum over events i of (eta_i - log sum over rows j with t_j >= t_i of exp(eta_j)).",
+        {
+            {"ties", "Breslow: every row still at risk at a tied time is in the risk set (lifelines, PyTorch reference)"},
+            {"strata_column", "Optional. The C-index is scored inside each group of this column, then averaged; the "
+                              "loss is unchanged"}
+        },
+        {
+            "Set the Data Input's Label column to the time and its Event column to the event",
+            "Risk sets are the batch: use large batches (the whole training set for a few thousand rows)",
+            "The model's last layer has 1 unit and no activation",
+            "The best epoch is the one with the highest validation C-index",
+            "The loss reads times as 32-bit numbers: times within about 1 part in 16 million of each other count as "
+            "tied (give long timestamps as durations from a start); the C-index reads them in 64-bit"
+        },
+        "Loss Functions"
+    };
+
     docs_[NodeType::SoftDiceLoss] = {
         "Soft Dice Loss",
         "Dice overlap loss for segmentation-style probability masks. "
@@ -1909,7 +1950,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Normalize",
         "Centres and scales the inputs: output = (input - mean) / std.",
         "Statistics: from the training rows (tables and images: measured at the start of every run on the Train "
-        "part only, one value or one per image channel, kept with the model; not for audio), same for every "
+        "part only, one value, one per image channel or one per table column, kept with the model; not for "
+        "audio), same for every "
         "channel (one mean and std: tables, audio, images), per bin (audio features: one "
         "mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip "
         "(audio features: each clip by its own real frames), per channel (one for each image channel, applied each "
@@ -1917,13 +1959,21 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "after a clip's own frames is 0 afterwards. Same result in training, validation and test.",
         {
             {"statistics", "training, same, per_bin, per_clip, per_channel or imagenet"},
-            {"per", "From the training rows: one value, or one pair for each image channel"},
+            {"per", "From the training rows: one value, one pair for each image channel, or one pair for each table "
+                    "column (a constant column divided by 1, as scikit-learn's StandardScaler)"},
             {"mean, std", "Same for every channel: the one mean and std"},
             {"channel_mean, channel_std", "Per channel: one value for each image channel (R, G, B, or grey)"}
         },
         {
             "Tables and images: From the training rows needs nothing typed and never sees the validation or test "
             "rows",
+            "Tables whose columns have different units (0/1 flags beside counts in the thousands): Per: Each column "
+            "(a new Normalize on a table starts there); with One value the run start and Compile note columns "
+            "whose spreads differ more than 100 times",
+            "Columns that share one range (16 or more, all whole numbers 0 to 255 or all within 0..1, such as an "
+            "image kept as a table): Per: One value (a new Normalize there stays at it); Each column would turn a "
+            "rare value in a column that is almost always the same into a very large one. An id column without a "
+            "role makes the table mixed: give it a role",
             "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC (a new Normalize on an audio graph starts "
             "there); Per clip keeps the scaling the loader once did without a node",
             "ImageNet statistics for models pretrained on ImageNet",

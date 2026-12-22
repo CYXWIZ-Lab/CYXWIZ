@@ -20,11 +20,13 @@
 #include "../core/label_column_resolver.h"
 #include "../core/normalize_statistics.h"
 #include "../core/path_text.h"
+#include "../core/time_to_event_target.h"
 
 #include <arrow/api.h>
 #include <imgui_stdlib.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -513,6 +515,80 @@ void DataInputDialog::RenderLabelColumn() {
                        label_column_idx_ < 0
                            ? "No label: every column is an input feature. A graph with a loss needs a label column."
                            : "Every other column is an input feature.");
+    if (label_column_idx_ >= 0) RenderEventColumn();
+}
+
+void DataInputDialog::RenderEventColumn() {
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    FieldLabel("Event column");
+    if (ColumnPicker("##eventcol", event_column_, sizeof(event_column_), available_columns_, "(none)")) {
+        for (size_t i = 0; i < available_columns_.size() && i < selected_columns_.size(); ++i)
+            if (available_columns_[i] == event_column_) selected_columns_[i] = true;
+        has_changes_ = true;
+    }
+    cyxwiz::ui::Tooltip(
+        "Optional. 1 = the event happened, 0 = censored (followed up to this time, no event yet).\n"
+        "With an event column the Label column is the time (a number above 0): a time-to-event target\n"
+        "(also called survival analysis), used when the graph's loss is a time-to-event loss (Cox Loss).\n"
+        "Every row needs both a time and an event: rows with either missing are refused (fill or drop them first).\n"
+        "It is not an input feature. The graph's Data Split can override both columns, as it does the label.");
+    const std::string time = available_columns_[static_cast<size_t>(label_column_idx_)];
+    ImGui::PushTextWrapPos(0.0f);
+    if (event_column_[0] == '\0') {
+        ImGui::TextColored(t.text_dim, "No event column: %s is a plain regression label.", time.c_str());
+        ImGui::TextColored(t.text_faint,
+                           "A Cox loss in the graph needs an event column: Compile says so and names this field.");
+        ImGui::PopTextWrapPos();
+        return;
+    }
+    const std::string event = event_column_;
+    // The loaded table's two columns, checked once per choice.
+    const std::string key = loaded_dataset_name_ + '\n' + time + '\n' + event;
+    if (event_summary_.key != key) {
+        event_summary_ = {};
+        event_summary_.key = key;
+        if (time == event) {
+            event_summary_.checked = true;
+            event_summary_.problem = "The event column must differ from the Label column (the time).";
+        } else if (const auto dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(loaded_dataset_name_)) {
+            if (const auto table = dataset->GetArrowTable()) {
+                cyxwiz::TimeToEventCounts counts;
+                std::string error;
+                event_summary_.checked = true;
+                if (!cyxwiz::CheckTimeToEventTable(*table, time, event, counts, error)) {
+                    event_summary_.problem = error;
+                } else {
+                    event_summary_.problem = cyxwiz::TimeToEventCheck(time, event).Problem(counts, "the table");
+                    event_summary_.missing = counts.missing > 0;
+                    event_summary_.summary = cyxwiz::TimeToEventCheck::Summary(counts);
+                }
+                if (!event_summary_.problem.empty())
+                    event_summary_.problem[0] = static_cast<char>(
+                        std::toupper(static_cast<unsigned char>(event_summary_.problem[0])));
+            }
+        }
+    }
+    if (!event_summary_.problem.empty()) {
+        ImGui::TextColored(t.warning, "%s", event_summary_.problem.c_str());
+        ImGui::TextColored(t.text_dim, "%s",
+                           event_summary_.missing
+                               ? "Every row needs a time and an event: fill or drop the rows without one in Data "
+                                 "Studio before this column is used. Training refuses until then."
+                               : "An event column takes 1 (event) and 0 (censored). Map the codes with a Map Values or "
+                                 "SQL step before this column is used. Training refuses until then.");
+    } else {
+        ImGui::TextColored(t.success, "Time-to-event target: %s is the time, %s marks whether the event happened.",
+                           time.c_str(), event.c_str());
+        if (event_summary_.checked) {
+            ImGui::TextColored(t.text_dim, "%s", event_summary_.summary.c_str());
+        } else {
+            ImGui::TextColored(t.text_dim, "The values are checked when the table is read (Preview or Apply), and "
+                                           "again when training starts.");
+        }
+        ImGui::TextColored(t.text_faint, "Used when the graph's loss is a time-to-event loss (Cox). The graph's Data "
+                                         "Split can override both columns, as it does the label.");
+    }
+    ImGui::PopTextWrapPos();
 }
 
 void DataInputDialog::RenderTextColumns() {

@@ -2,6 +2,8 @@
 // change these for the session; here is what every start uses.
 
 #include "toolbar.h"
+#include "../ui_buttons.h"
+#include "../ui_widgets.h"
 
 #include "../ui_buttons.h"
 #include "../ui_widgets.h"
@@ -119,6 +121,59 @@ void ToolbarPanel::RenderStudioPreferences() {
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("What a Plot node's Decision boundary draws when opened. Each node's Plot window can change its own.");
     ImGui::PopTextWrapPos();
+
+    // Data Studio > Explore > Time to event (TOFIX269 269.3).
+    ImGui::Spacing();
+    ImGui::Text("Explore time to event");
+    ImGui::Separator();
+    ImGui::Spacing();
+    number("Number groups", "##time_to_event_quantile_groups", &studio.time_to_event_quantile_groups, 2, 10, 1,
+           "A number column with more than 12 values, compared by group, is cut into this many groups of about equal rows");
+    ImGui::NewLine();
+    ImGui::SameLine(200.0f);
+    ImGui::Checkbox("Tick censored rows##time_to_event_censor_ticks", &studio.time_to_event_censor_ticks);
+    if (ImGui::IsItemHovered())
+        ui::Tooltip("A short upright tick on the Kaplan-Meier curves at each time with rows whose follow-up ended without the event");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("What Data Studio's Explore > Time to event starts with. The view can change them for the session.");
+    ImGui::PopTextWrapPos();
+
+    ImGui::Spacing();
+    ImGui::Text("Canvas node detail");
+    ImGui::Separator();
+    ImGui::TextDisabled("Choose when nodes show more information as you zoom in. "
+                        "Zooming out reverses the same steps.");
+    using studio_canvas::Thresholds;
+    auto detail = pending_node_detail_.value_or(saved.node_detail);
+    const auto percentage = [](const char* label, int& value, int low, int high, const char* hint) {
+        const float width = 5.f * ImGui::GetFontSize();
+        const float space = ImGui::GetContentRegionAvail().x;
+        const bool fits = space >= ImGui::CalcTextSize(label).x + width + ImGui::GetStyle().ItemSpacing.x;
+        if (fits) ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", hint);
+        if (fits) ImGui::SameLine(ImGui::GetCursorPosX() + space - width);
+        ui::NumberField(label, &value, low, high, 0, (std::min)(space, width), hint);
+    };
+    percentage("Show previews at (%)", detail.preview, Thresholds::kMinPreview, Thresholds::kMaxPreview,
+               "Below this zoom, nodes use compact icons and a single actions menu.");
+    percentage("Show full details at (%)", detail.full, Thresholds::kMinPreview + Thresholds::kGap,
+               Thresholds::kMaxFull, "Show extra labels and values when space permits. Keep at least 10 points between levels.");
+    if (ui::LinkButton("Restore node detail defaults")) detail = {};
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        ImGui::SetTooltip("Restore previews at %d%% and full details at %d%%.", Thresholds{}.preview, Thresholds{}.full);
+
+    if (detail.Valid()) {
+        studio.node_detail = detail;
+        pending_node_detail_.reset();
+    } else {
+        pending_node_detail_ = detail;
+        ImGui::TextWrapped("Full details must start at least %d percentage points after previews. "
+                           "Your previous settings remain active.", Thresholds::kGap);
+    }
+    ImGui::TextDisabled("Icons below %d%%    Previews from %d%%    Full details from %d%%",
+                        studio.node_detail.preview, studio.node_detail.preview, studio.node_detail.full);
+    ImGui::TextDisabled("Tightly spaced nodes may keep compact controls to avoid overlap.");
 
     ImGui::Spacing();
     ImGui::Text("Before Train");

@@ -79,11 +79,14 @@ void RowsTable(const char* id, const view::FirstRows& rows) {
     ImGui::TableHeadersRow();
     for (const auto& row : rows.rows) {
         ImGui::TableNextRow();
-        for (const auto& cell : row) {
+        for (size_t c = 0; c < row.size(); ++c) {
+            const std::string& cell = row[c];
             ImGui::TableNextColumn();
             ImGui::PushTextWrapPos(0.0f);
             if (cell.rfind("left out: ", 0) == 0)
                 ImGui::TextColored(cyxwiz::ui::CurrentTokens().warning, "%s", cell.c_str());
+            else if (c < rows.columns.size() && rows.columns[c] == "sum / recording")
+                ImGui::TextColored(ToneColour(cell.ends_with(", off") ? view::Tone::Error : view::Tone::Ok), "%s", cell.c_str());
             else
                 ImGui::TextUnformatted(cell.c_str());
             ImGui::PopTextWrapPos();
@@ -111,8 +114,8 @@ bool ColumnCombo(const char* id, const view::PairedColumnRow& row, std::string& 
 }
 
 // The Output pins card (mockup M2): the four pins as the canvas has them,
-// each on its line (a pin nothing gives in this build in the disabled text
-// colour), and where they are: on the Data Loaders named in `loaders` (null:
+// each on its line (a pin that gives nothing in the chosen mode in the
+// disabled text colour), and where they are: on the Data Loaders named in `loaders` (null:
 // the canvas is not known).
 void OutputPinsCard(const view::PairedSpeechSettings& settings, const std::vector<std::string>* loaders) {
     const auto& t = cyxwiz::ui::CurrentTokens();
@@ -193,6 +196,7 @@ struct DataInputDialog::PairedViewCache {
     std::string facts, vocabulary, characters, speakers_note, parts;
     std::vector<view::SpeakerChip> speakers;
     view::MelTargets mel;
+    view::PairedDurationsView durations;
     view::FirstRows first_rows, preview_rows;
 };
 
@@ -255,6 +259,9 @@ const DataInputDialog::PairedViewCache* DataInputDialog::PairedLoadedView() {
         cache->speakers_note = view::PairedSpeakersNote(cache->speakers.size());
         if (graph.split) cache->parts = view::PairedPartsText(*manifest, graph.split_settings, settings.lowercase);
         cache->mel = view::PairedMelTargets(graph.after, graph.feature, manifest.get(), read.sample_rate);
+        cache->durations = view::MakePairedDurationsView(*manifest, settings, graph.after, graph.feature,
+                                                         read.sample_rate, kFirstRows);
+        cache->checks.rows.insert(cache->checks.rows.end(), cache->durations.checks.begin(), cache->durations.checks.end());
         // The manifest's rows: the head is not read for them.
         const cyxwiz::PairedSpeechHead no_head;
         cache->first_rows = view::PairedFirstRows(no_head, settings, manifest.get(), kFirstRows);
@@ -375,10 +382,36 @@ void DataInputDialog::RenderPairedSpeech() {
         paired_.durations = static_cast<cyxwiz::AudioDurationsMode>(durations);
         has_changes_ = true;
     }
-    if (paired_.durations == cyxwiz::AudioDurationsMode::Column)
+    if (paired_.durations == cyxwiz::AudioDurationsMode::Column) {
         for (const auto& row : rows)
             if (row.role == cyxwiz::PairedSpeechRole::Durations) picker(row);
-    Under(t.warning, view::PairedDurationsText(paired_));
+        PairedLabel("Counted in", view::PairedField::CountedIn);
+        cyxwiz::AudioDurationsCount& counted = paired_.durations_count;
+        int unit = static_cast<int>(counted.unit);
+        if (cyxwiz::ui::SegmentedControl("##paired_counted_in", view::kPairedCountedInLabels, 4, &unit)) {
+            counted.unit = static_cast<cyxwiz::AudioDurationsUnit>(unit);
+            has_changes_ = true;
+        }
+        if (counted.unit == cyxwiz::AudioDurationsUnit::Frames) {
+            ImGui::SetCursorPosX(kLabelWidth);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(t.text_dim, "One frame every");
+            ImGui::SameLine();
+            if (cyxwiz::ui::NumberField("##paired_durations_hop", &counted.hop, 1, 1000000, 0, 64.0f,
+                                        "Samples from one frame to the next where the durations were made"))
+                has_changes_ = true;
+            ImGui::SameLine();
+            ImGui::TextColored(t.text_dim, "samples at");
+            ImGui::SameLine();
+            if (cyxwiz::ui::NumberField("##paired_durations_rate", &counted.rate, 1, 384000, 0, 72.0f,
+                                        "The sample rate the durations were made at"))
+                has_changes_ = true;
+            ImGui::SameLine();
+            ImGui::TextColored(t.text_dim, "Hz = %s", view::FrameLengthText(counted.hop, counted.rate).c_str());
+        }
+    }
+    // What the chosen way gives: neither is a fault, so the dim text.
+    Under(t.text_dim, view::PairedDurationsText(paired_));
 
     // Text into tokens.
     Section("Text into tokens", view::PairedField::Tokenizer);
@@ -454,6 +487,31 @@ void DataInputDialog::RenderPairedSpeech() {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.text_faint, "%s", checks.note.c_str());
         ImGui::PopTextWrapPos();
+        // Durations that do not add up: training would refuse the set.
+        const view::PairedDurationsView& read = shown->durations;
+        if (!read.refused.empty()) {
+            cyxwiz::ui::BeginCard("##paired_durations_off");
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(t.warning, "%s", read.refused.c_str());
+            if (read.suggested) ImGui::TextUnformatted(read.hint.c_str());
+            ImGui::PopTextWrapPos();
+            if (read.suggested) {
+                const bool taken = paired_.durations_count == *read.suggested;
+                if (cyxwiz::ui::SecondaryButton(read.use_hint.c_str(), !taken, view::kPairedHintTaken,
+                                                cyxwiz::ui::ButtonSize::Small)) {
+                    paired_.durations_count = *read.suggested;
+                    has_changes_ = true;
+                }
+                if (taken) {
+                    ImGui::SameLine();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextColored(t.info, "%s", view::kPairedHintTaken);
+                } else {
+                    cyxwiz::ui::Tooltip("Sets Counted in to these frames; Apply reads the rows again.");
+                }
+            }
+            cyxwiz::ui::EndCard();
+        }
 
         const auto& speakers = shown->speakers;
         Section("Speakers", view::PairedField::Speakers);
@@ -485,6 +543,10 @@ void DataInputDialog::RenderPairedSpeech() {
 
     Section("First rows", view::PairedField::FirstRows);
     RowsTable("##paired_first_rows", shown ? shown->first_rows : view::PairedFirstRows(head, paired_, nullptr, kFirstRows));
+    if (shown && !shown->durations.rows.rows.empty()) {
+        Section("First rows, as the model reads them", view::PairedField::CountedIn);
+        RowsTable("##paired_durations_rows", shown->durations.rows);
+    }
 }
 
 void DataInputDialog::RenderPairedSpeechPreview() {

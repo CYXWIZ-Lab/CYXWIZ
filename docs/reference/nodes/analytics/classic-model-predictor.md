@@ -17,14 +17,14 @@ related:
 
 Fitted classic ML model inference.
 
-Applies a fitted Naive Bayes, KNN, Logistic Regression, SVM Classifier or SVM Regressor model to a table and appends a prediction column. The model comes from the Model input, or from a saved model file when the Model input is not connected. Feature columns are matched by the names the model was fitted on.
+Applies a fitted Naive Bayes, KNN, Logistic Regression, SVM Classifier, SVM Regressor or Cox model to a table and appends a prediction column (a Cox model's: the risk, its log partial hazard). The model comes from the Model input, or from a saved model file when the Model input is not connected. Feature columns are matched by the names the model was fitted on.
 
 | | |
 | --- | --- |
 | Category | [Analytics](../categories/analytics.md) |
 | Status | Runs |
 | Also read from graphs as | `ClassicModelPredictor` |
-| Search words | classic, model, predict, predictor, inference, artifact, classic ml, naive bayes, knn, logistic, svm, saved |
+| Search words | classic, model, predict, predictor, inference, artifact, classic ml, naive bayes, knn, logistic, svm, cox, saved |
 
 ## Inputs
 

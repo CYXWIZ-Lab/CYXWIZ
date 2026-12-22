@@ -11,8 +11,12 @@
 #include "../../core/layer_view_presentation.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
+#include "../../core/studio_recording.h"
+#include "../../core/studio_hover.h"
+#include "../../core/project_manager.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace cyxwiz {
 
@@ -45,7 +49,14 @@ const std::optional<TrainingRunRecord>& StudioDebuggerPanel::ShownTrainingRecord
 }
 
 void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
+    ResetReplay();
+    section_view_[static_cast<int>(StudioDebuggerSection::Training)] = 0;
     shown_training_run_ = run_id;
+    recording_.reset();
+    recorded_node_ = -1;
+    center_recording_ = true;
+    optimizer_.reset();
+    differences_.reset();
     // Model > Layers reads this run from now on (a snapshot opened from
     // Compare before Layers is shown is kept).
     layer_capture_.reset();
@@ -73,6 +84,7 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
         nullptr,
         [this, loaded, run_id](bool, const std::string&) {
             if (shown_training_run_ != run_id) return;  // another run is shown now
+            recording_.reset();
             shown_training_record_ = loaded->record;
             shown_training_captures_ = loaded->captures;
             shown_training_read_ = true;
@@ -86,18 +98,285 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
         });
 }
 
+const StudioRecording& StudioDebuggerPanel::Recording() const {
+    const bool training = !shown_training_run_.empty();
+    const auto& id = training ? shown_training_run_ : session_.run_id;
+    if (!recording_ || recording_id_ != id) {
+        recording_id_ = id;
+        recording_ = std::make_shared<StudioRecording>(StudioRecording::Decode(
+            training ? (shown_training_record_ ? shown_training_record_->studio_graph : std::string{}) : session_.studio_graph));
+    }
+    return *recording_;
+}
+
+bool StudioDebuggerPanel::CanFocusRecorded(int id) const {
+    return shown_training_run_.empty() && current_graph && MatchStudioGraph(Recording(), current_graph(), id).allowed;
+}
+
+void StudioDebuggerPanel::ReadCanvasEvidence(int id, int pin, bool input, studio_hover::Evidence& out) const {
+    const bool local = shown_training_run_.empty();
+    if (!current_graph || (local && !has_session_)) return;
+    const auto& run = local ? session_.run_id : shown_training_run_;
+    const auto* capture = local && session_.debug_result.layer_capture
+        ? session_.debug_result.layer_capture.get()
+        : (!layer_capture_loading_ && layer_capture_run_id_ == run ? layer_capture_.get() : nullptr);
+    if (run.empty() || (!capture && !local) || !Recording().Find(id)) return;
+    if (!MatchStudioGraph(Recording(), current_graph(), id).allowed) return;
+
+    if (local) {
+        for (const auto& trace : session_.traces) {
+            if (trace.node_id != id || trace.phase != "DataSplit") continue;
+            const auto& data = trace.payload;
+            if (!data.contains("selected_part") || !data["selected_part"].is_string()) continue;
+            studio_hover::Partition split;
+            size_t i = 0;
+            for (const auto* key : {"train_rows", "validation_rows", "test_rows"}) {
+                if (!data.contains(key) || !data[key].is_number_unsigned()) return;
+                split.rows[i++] = data[key].get<uint64_t>();
+            }
+            split.selection = data["selected_part"].get<std::string>();
+            if (data.contains("message") && data["message"].is_string()) {
+                const auto& text = data["message"].get_ref<const std::string&>();
+                const auto start = text.find("\nRow ");
+                if (start != std::string::npos) split.selection = text.substr(start + 1);
+            }
+            out.split = std::move(split);
+            return;
+        }
+    }
+    if (!capture) return;
+    const CapturedLayer* layer = nullptr;
+    for (const auto& entry : capture->Layers()) {
+        if (entry.node_id != id) continue;
+        if (layer) return; // Repeated calls need the debugger's call selector.
+        layer = &entry;
+    }
+    if (!layer) return;
+    const auto role = input ? CapturedTensorRole::Input : CapturedTensorRole::Output;
+    const CapturedTensor* tensor = nullptr;
+    if (pin >= 0 && std::any_of(layer->ports.begin(), layer->ports.end(),
+        [input](const auto& p) { return p.output != input && p.pin_id >= 0; })) {
+        for (const auto& port : layer->ports) {
+            if (port.output == input || port.pin_id != pin) continue;
+            if (tensor || !port.unavailable.empty() || port.tensor_name.empty()) return;
+            tensor = layer->Find(role, port.tensor_name);
+        }
+    } else {
+        if (pin >= 0 && !out.allow_unmapped) return;
+        for (const auto& item : layer->tensors) {
+            if (item.role != role) continue;
+            if (tensor) return;
+            tensor = &item;
+        }
+    }
+    if (!tensor) return;
+    out.source = local ? "Local Debug" : "Capture";
+    if (!local && layer_capture_label_.starts_with("epoch_")) {
+        const auto first = layer_capture_label_.find_first_not_of('0', 6);
+        if (first != std::string::npos) out.source += " · epoch " + layer_capture_label_.substr(first);
+    }
+    switch (tensor->tensor.GetDataType()) {
+        case DataType::Float32: out.dtype = "Float32"; break;
+        case DataType::Float64: out.dtype = "Float64"; break;
+        case DataType::Int32: out.dtype = "Int32"; break;
+        case DataType::Int64: out.dtype = "Int64"; break;
+        case DataType::UInt8: out.dtype = "UInt8"; break;
+        default: break;
+    }
+    for (auto dim : tensor->tensor.Shape()) {
+        if (!out.shape.empty()) out.shape += " × ";
+        out.shape += std::to_string(dim);
+    }
+}
+
+void StudioDebuggerPanel::RenderRecordedGraph(bool replay) {
+    const auto& graph = Recording();
+    if (graph.nodes.empty()) {
+        Wrapped(DebuggerMuted(), "Reference only. No verified graph was saved with this run.");
+        return;
+    }
+    const bool training = !shown_training_run_.empty();
+    if (!training && graph.Find(selected_graph_node_) && selected_graph_node_ != recorded_node_) {
+        recorded_node_ = selected_graph_node_;
+        center_recording_ = true;
+    }
+    if (!graph.Find(recorded_node_)) recorded_node_ = graph.nodes.front().id;
+    const auto match = MatchStudioGraph(graph, current_graph ? current_graph() : StudioRecording{}, recorded_node_);
+    Wrapped(match.allowed ? DebuggerSuccess() : DebuggerWarning(),
+            (match.allowed ? "Link available    " : "Reference only    ") + match.reason);
+    const auto label = [](const RecordedNode& n) { return n.name + " #" + std::to_string(n.id); };
+    const auto select = [&](int id) {
+        recorded_node_ = id;
+        center_recording_ = true;
+        replay_.playing = false;
+        if (!training) { SelectGraphNode(id); MatchTraceLayer(); }
+        else if (layer_capture_) {
+            replay_.missing = true;
+            for (size_t i = 0; i < layer_capture_->Layers().size(); ++i)
+                if (layer_capture_->Layers()[i].node_id == id) { PickLayer(i); break; }
+        }
+    };
+    const auto describe = [&](const RecordedEdge& e) {
+        const auto* a = graph.Find(e[0]);
+        const auto* b = graph.Find(e[2]);
+        return (a ? label(*a) : "#" + std::to_string(e[0])) + " pin " + std::to_string(e[1]) + " -> " +
+               (b ? label(*b) : "#" + std::to_string(e[2])) + " pin " + std::to_string(e[3]);
+    };
+    if (!match.changed.empty()) {
+        const auto& edge = match.changed.front();
+        Wrapped(DebuggerWarning(), "Changed connection  |  " + describe(edge));
+        if (graph.Find(edge[2]) && ui::LinkButton("Inspect changed input")) select(edge[2]);
+    }
+    ImGui::SetNextItemWidth(std::min(225.f, ImGui::GetContentRegionAvail().x));
+    if (ImGui::BeginCombo("##recordedNode", label(*graph.Find(recorded_node_)).c_str())) {
+        for (const auto& node : graph.nodes)
+            if (ImGui::Selectable(label(node).c_str(), node.id == recorded_node_)) select(node.id);
+        ImGui::EndCombo();
+    }
+    SameLineIfFits(134.f);
+    const auto prior_scale = recording_scale_;
+    if (ui::SecondaryButton("-##recording")) recording_scale_ = std::max(.25f, recording_scale_ / 1.25f);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zoom out of the frozen graph");
+    ImGui::SameLine();
+    if (ui::SecondaryButton("+##recording")) recording_scale_ = std::min(2.f, recording_scale_ * 1.25f);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zoom in on the frozen graph");
+    float min_x = graph.nodes.front().x, min_y = graph.nodes.front().y, max_x = min_x;
+    for (const auto& n : graph.nodes) {
+        min_x = std::min(min_x, n.x);
+        min_y = std::min(min_y, n.y);
+        max_x = std::max(max_x, n.x);
+    }
+    const bool linear = max_x == min_x;
+    const float extent = linear ? 150.f * graph.nodes.size() : (max_x - min_x) * .65f + 135.f;
+    SameLineIfFits(65.f);
+    if (ui::SecondaryButton("Fit##recording")) {
+        recording_scale_ = std::clamp((ImGui::GetWindowWidth() - 52.f) / extent, .25f, 1.5f);
+        center_recording_ = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fit the recorded architecture to this panel");
+    if (prior_scale != recording_scale_) center_recording_ = true;
+    ImGui::BeginChild("##recordedGraph", ImVec2(0, replay ? 190.f : 144.f), false, ImGuiWindowFlags_HorizontalScrollbar);
+    const auto origin = ImGui::GetCursorScreenPos();
+    const float z = recording_scale_, w = 126.f*z, h = 48.f*z;
+    std::map<int, ImVec2> points;
+    float right = 0, bottom = 0;
+    for (size_t i = 0; i < graph.nodes.size(); ++i) {
+        const auto& node = graph.nodes[i];
+        const float x = 6.f + (linear ? 150.f * i : (node.x - min_x) * .65f) * z;
+        const float y = 8.f + (linear ? 0.f : (node.y - min_y) * .65f * z);
+        points[node.id] = ImVec2(origin.x + x, origin.y + y);
+        right = std::max(right, x + w);
+        bottom = std::max(bottom, y + h);
+    }
+    auto* draw = ImGui::GetWindowDrawList();
+    for (const auto& edge : graph.edges) {
+        if (!points.count(edge[0]) || !points.count(edge[2])) continue;
+        const auto a = points.at(edge[0]), b = points.at(edge[2]);
+        const bool changed = std::find(match.changed.begin(), match.changed.end(), edge) != match.changed.end();
+        const bool selected = edge[0] == recorded_node_ || edge[2] == recorded_node_;
+        const auto color = DebuggerU32(changed ? DebuggerWarning() : selected ? DebuggerSuccess() : DebuggerMuted());
+        const float thickness = changed ? 3.f : 1.6f;
+        if (b.x - a.x > 2.f*w && std::abs(a.y-b.y) < h) {
+            // Keep skip connections clear of intermediate node labels.
+            const float lane = std::max(a.y,b.y) + h + 35.f*z;
+            draw->AddBezierCubic({a.x+w,a.y+h*.65f},{a.x+w+18*z,lane},{b.x-18*z,lane},{b.x,b.y+h*.65f},
+                                  color, thickness);
+            bottom = std::max(bottom, lane - origin.y);
+        } else {
+            draw->AddBezierCubic({a.x+w,a.y+h*.5f},{a.x+w+18*z,a.y+h*.5f},{b.x-18*z,b.y+h*.5f},
+                                  {b.x,b.y+h*.5f}, color, thickness);
+        }
+    }
+    for (const auto& n : graph.nodes) {
+        const ImVec2 p = points.at(n.id), end(p.x+w, p.y+h);
+        ImGui::SetCursorScreenPos(p);
+        ImGui::PushID(n.id);
+        if (ImGui::InvisibleButton("##recorded", {w,h})) select(n.id);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s  |  Inspect recorded pins", label(n).c_str());
+        draw->AddRectFilled(p, end, DebuggerU32(DebuggerPanelBg()), 5.f);
+        const bool selected = n.id == recorded_node_;
+        if (selected) draw->AddRectFilled(p, end, DebuggerU32(DebuggerAccentText(), .34f), 5.f);
+        draw->AddRect(p, end, DebuggerU32(selected ? DebuggerAccentText() : DebuggerMuted(), selected ? 1.f : .42f), 5.f);
+        draw->PushClipRect(p, end, true);
+        const float font = ImGui::GetFontSize();
+        const auto number = "#" + std::to_string(n.id);
+        if (z >= .72f) {
+            const float size = font * std::min(1.f,z);
+            const float width = ImGui::CalcTextSize(n.name.c_str()).x;
+            std::string text = n.name;
+            if (width * size / font > w-12*z) {
+                const char* rest = nullptr;
+                ImGui::GetFont()->CalcTextSizeA(size, w-12*z-ImGui::CalcTextSize("...").x, 0.f,
+                                                text.c_str(), nullptr, &rest);
+                if (rest) text = text.substr(0, rest-text.c_str()) + "...";
+            }
+            draw->AddText(ImGui::GetFont(), size, {p.x+6*z,p.y+4*z}, DebuggerU32(DebuggerBright()), text.c_str());
+            draw->AddText(ImGui::GetFont(), size, {p.x+6*z,p.y+24*z}, DebuggerU32(DebuggerText()), number.c_str());
+        } else {
+            const float size = std::min(h-1.f, font);
+            draw->AddText(ImGui::GetFont(), size, {p.x+3.f,p.y+(h-size)*.5f}, DebuggerU32(DebuggerBright()), number.c_str());
+        }
+        draw->PopClipRect();
+        ImGui::PopID();
+    }
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy({right+5.f,bottom+5.f});
+    if (center_recording_) {
+        const auto p = points.at(recorded_node_);
+        ImGui::SetScrollFromPosX(p.x-ImGui::GetWindowPos().x + w*.5f, .5f);
+        ImGui::SetScrollFromPosY(p.y-ImGui::GetWindowPos().y + h*.5f, .5f);
+        center_recording_ = false;
+    }
+    ImGui::EndChild();
+    const auto touches = [&](const auto& e) { return e[0] == recorded_node_ || e[2] == recorded_node_; };
+    if (match.route_checked) {
+        const bool changed = std::any_of(match.changed.begin(), match.changed.end(), touches);
+        Wrapped(changed ? DebuggerWarning() : DebuggerMuted(), changed ? "Selected route changed" : "Selected route unchanged");
+    }
+    for (const auto& edge : graph.edges) if (touches(edge)) Wrapped(DebuggerText(), describe(edge));
+    if (ui::SecondaryButton("Focus in Studio", match.allowed && !!focus_node_callback_, match.reason.c_str()) &&
+        current_graph && MatchStudioGraph(graph, current_graph(), recorded_node_).allowed)
+        focus_node_callback_(recorded_node_);
+    if (!replay) {
+        SameLineIfFits(150.f);
+        if (ui::GhostButton("Inspect recording")) {
+            SelectSection(StudioDebuggerSection::Replay);
+            replay_.reference = true;
+            select(recorded_node_);
+        }
+    }
+}
+
 void StudioDebuggerPanel::RenderRunHistory() {
-    if (!history_loaded_) RequestRunHistoryRefresh();
+    const auto project = StudioProjectKey(ProjectManager::Instance().GetProjectRoot());
+    if (!history_loaded_ || history_scope_ != (all_projects_ ? std::string{} : project))
+        RequestRunHistoryRefresh();
 
     std::vector<ts::RunRow> rows = training_run_rows_;
     for (const auto& run : session_.run_history) rows.push_back(ts::DebugRunRow(run));
     std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.when > b.when; });
 
     ImGui::BeginChild("StudioDebuggerRunHistory", ImVec2(0.0f, 0.0f), false);
-    Wrapped(DebuggerMuted(), "Saved runs, newest first. A training run is listed when it kept layer snapshots.");
+    if (ui::GhostButton("This project", !project.empty(), "Open a project to narrow the list", !all_projects_ && !project.empty())) {
+        all_projects_ = false;
+        RequestRunHistoryRefresh();
+    }
+    SameLineIfFits(125.f);
+    if (ui::GhostButton("All projects", true, nullptr, all_projects_ || project.empty())) {
+        all_projects_ = true;
+        RequestRunHistoryRefresh();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Include earlier recordings with unknown project identity");
+    Wrapped(DebuggerMuted(), "Newest recordings first. Click a row to inspect its original graph.");
+    if (!shown_training_run_.empty() || has_session_) RenderRecordedGraph(false);
+    if (history_refresh_in_progress_) {
+        ImGui::TextDisabled("Reading saved runs...");
+        ImGui::EndChild();
+        return;
+    }
     ImGui::Spacing();
     if (rows.empty()) {
-        Wrapped(DebuggerMuted(), "No saved runs yet: run Local Debug, or train with Layer capture on.");
+        Wrapped(DebuggerMuted(), "No recordings here. Choose All projects to include older runs.");
         ImGui::EndChild();
         return;
     }
@@ -154,6 +433,9 @@ void StudioDebuggerPanel::RenderRunHistory() {
                 ImGui::EndTable();
             }
         }
+        const bool open = ui::SecondaryButton(shown ? "Selected" : "Open", !shown && !load_in_progress_ && !run_in_progress_);
+        SameLineIfFits(118.f);
+        const bool compare = ui::GhostButton("Compare", !load_in_progress_ && !run_in_progress_);
         const bool clicked = !details_clicked && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
                              ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive() &&
                              !ImGui::IsAnyItemHovered();
@@ -161,13 +443,18 @@ void StudioDebuggerPanel::RenderRunHistory() {
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        if (clicked && !shown) {
+        if ((clicked || open || compare) && !shown && !load_in_progress_ && !run_in_progress_) {
             if (row.training) {
                 ShowTrainingRun(row.run_id);
             } else {
                 shown_training_run_.clear();
                 LoadStoredRun(row.run_id);
             }
+        }
+        if (compare) section_view_[0] = 2;
+        if (open && row.training) {
+            SelectSection(StudioDebuggerSection::Replay);
+            section_view_[static_cast<int>(active_section_)] = 0;
         }
         ImGui::Spacing();
         ImGui::PopID();
@@ -177,6 +464,12 @@ void StudioDebuggerPanel::RenderRunHistory() {
 }
 
 void StudioDebuggerPanel::RenderSnapshotTable() {
+    static const char* const views[] = {"Snapshots", "Numerical differences"};
+    SubViewSelector("##training_compare", views, 2, &snapshot_view_);
+    if (snapshot_view_ == 1) {
+        RenderNumericalDifferences();
+        return;
+    }
     const auto table = ts::SnapshotTableFor(shown_training_run_, shown_training_record_, shown_training_captures_);
     ImGui::BeginChild("StudioDebuggerSnapshots", ImVec2(0.0f, 0.0f), false);
     CardHeading(table.heading.c_str());

@@ -1,0 +1,61 @@
+{
+  "batch_size": 4,
+  "losses": [
+    {
+      "name": "audio",
+      "weight": 1.0
+    },
+    {
+      "name": "durations",
+      "weight": 0.1
+    }
+  ],
+  "model": "speech_length_regulator",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Text embedding"
+    },
+    {
+      "module": "layer1",
+      "node": "Text encoder"
+    },
+    {
+      "module": "layer2",
+      "node": "Duration head"
+    },
+    {
+      "module": "layer3",
+      "node": "Regulator"
+    },
+    {
+      "module": "layer4",
+      "node": "Frame encoder"
+    },
+    {
+      "module": "layer5",
+      "node": "Frames head"
+    }
+  ],
+  "rows": 80,
+  "speech_parts": {
+    "audio": {
+      "bins": 12,
+      "noise": 0.3,
+      "scale": 1.0
+    },
+    "data_seed": 0,
+    "durations_top": 4,
+    "text": {
+      "ids": 12,
+      "steps": 7
+    }
+  },
+  "steps": 20,
+  "summary": "a Length Regulator on a paired speech Data Loader's named pins: text (pad 0, lengths 1-7) -> Embedding 12 x 8, transformer encoder (d 8, 2 heads, ff 16; the text's pad keys hidden); a per-token duration head (1 unit), MSE on the padded durations (1-4, log(1 + target)), weight 0.1; the encodings repeated by the durations pin (the duration head as Predicted), a transformer encoder over the frames (keys past each row's made length hidden), a per-frame head (12 units), L1 on the audio's 12 Mel bands (each recording as many frames as its durations sum to, padded to the batch's longest), the mean over the real frames; Adam clip; 20 steps",
+  "task": "several_losses",
+  "tolerance": {
+    "atol": 0.0001,
+    "rtol": 0.0001
+  }
+}

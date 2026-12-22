@@ -133,6 +133,10 @@ struct TrainingResumeRuntime {
     int scheduler_step_count = 0;
     float best_val_loss = 0.0f;       // +inf when no validation improved yet
     bool best_val_loss_set = false;
+    // A time-to-event run (TOFIX269 269.1) picks its best epoch by the
+    // highest validation C-index: the best so far, when one was scored.
+    float best_val_c_index = 0.0f;
+    bool best_val_c_index_set = false;
     int epochs_without_improvement = 0;
     std::int64_t model_seed = -1;      // < 0: unseeded run (resume not exact)
     std::int64_t dataloader_seed = -1;
@@ -154,6 +158,7 @@ struct TrainingResumeRuntime {
     // checkpoint written before these were kept).
     std::vector<float> margin_history, reward_accuracy_history;
     std::vector<float> val_margin_history, val_reward_accuracy_history;
+    std::vector<float> c_index_history, val_c_index_history;  // time to event
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
     std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };
@@ -327,6 +332,7 @@ public:
     const PreparationManifest& Preparation() const { return state_.preparation; }
     const CheckpointTokenizer& Tokenizer() const { return state_.tokenizer; }
     const RunIdentity& Identity() const { return state_.identity; }
+    bool MatchesReplayEnvironment(const CheckpointView& target, std::string& reason) const;
     const TrainingResumeRuntime& Runtime() const { return state_.runtime; }
     // What the checkpoint records about its run (both formats).
     const CheckpointMetadata& Record() const { return record_; }

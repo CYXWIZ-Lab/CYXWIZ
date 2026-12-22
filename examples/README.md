@@ -7,7 +7,7 @@ This directory contains public sample inputs and integration examples. Examples 
 - `c_api_example.c` — basic C API lifecycle and tensor operations.
 - `cyx/` and `cyx_tests/` — scripting examples and focused script checks.
 - `cyxcloud/` — store and fetch files in CyxCloud with the `cyxcloud` CLI and over HTTP (mock data).
-- `cyxgraph/` — saved graph examples and contract fixtures.
+- `cyxgraph/` — saved graph examples and contract fixtures. Try the [handwritten digit classifier](cyxgraph/digits_sequence/README.md) to inspect LSTM and attention captures.
 - `data/` — small redistributable input samples used by examples and the Engine build.
 - `python/` and `python_tests/` — Python API examples and parity checks.
 - `server-node/` — a server node settings file and a small graph for a first remote training job.

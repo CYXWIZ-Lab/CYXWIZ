@@ -2,6 +2,8 @@
 #pragma once
 
 #include "user_folders.h"  // ExecutableDirectory()
+#include "appearance_options.h"
+#include "studio_canvas_detail.h"
 
 #include <string>
 #include <mutex>
@@ -28,6 +30,7 @@ struct AppearanceConfig {
     bool sidebar_left = false;     // tool sidebar on the left
     std::string custom_theme_file; // saved Theme Editor theme applied over the preset
     int node_icon_pack = 0;        // the canvas's node icons: gui::IconPack index (0 = Font Awesome)
+    int interface_icon_color = appearance::kDefaultIconMode;
 
     bool operator==(const AppearanceConfig&) const = default;
 };
@@ -144,8 +147,13 @@ struct StudioConfig {
     bool plot_boundary_pca_map = false;      // view with three or more features: the PCA map, else a slice
     bool plot_boundary_held_row = false;     // the others held at a training row, else their median
     bool plot_boundary_only_wrong = false;   // only the wrong rows on top
+    // Data Studio > Explore > Time to event (TOFIX269 269.3): what a new view
+    // starts with; the view's own fields change them for the session.
+    int time_to_event_quantile_groups = 4;   // a number column with many values cut into this many groups (2 to 10)
+    bool time_to_event_censor_ticks = true;  // tick the censored rows on the Kaplan-Meier curves
     bool animate_training = true;     // lights along the training path while a graph trains
     bool wire_values = true;          // batch shapes, the loss and the readout on the canvas during a run
+    studio_canvas::Thresholds node_detail;
     bool operator==(const StudioConfig&) const = default;
 };
 

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-22
 related:
   - node-dialogs.md
   - data-input-formats.md
@@ -131,16 +131,20 @@ text spoken in it. The Source tab shows, in order: **Reading the file**
 (**Delimiter**: **From the file**, **Comma**, **Tab**, **Semicolon**,
 **Pipe**; **First row is the header**; quotes), **Columns** (**Audio**,
 **Text**, **Speaker**, **Group**, each a picker of the file's own
-columns), **Durations** (**Align in the Engine** or **From a column**),
+columns), **Durations** (**Align in the Engine** or **From a column**, which
+shows **Counted in**: **This Mel's frames**, **Other frames**, **Seconds** or
+**Milliseconds**),
 **Text into tokens** (**Characters**, **Lower case**, **Vocabulary**),
 **Mel targets** with **Sample rate**, and after Apply **Checked**,
 **Speakers**, **Output pins** and, with a Data Split after the input,
-**Parts**. **First rows** ends it. **Output pins** lists the four pins the
+**Parts**. **First rows** ends it, and with durations from a column a second
+table shows them as the model reads them. **Output pins** lists the four pins the
 set gives on the Data Loader after the input, with their types: *text · Int64
 [batch, tokens] + lengths*, *speaker · Int64 [batch]*, *audio · Float32
 [batch, frames, bins] + lengths, from the Mel node after it*, *durations · Int32 [batch, tokens]*
-from the aligner while training (greyed: this build has no aligner) or
-from the column; before Apply it follows **Mel targets**. Its last line names
+nothing in Align mode (greyed: a Monotonic Alignment node in the graph finds
+the durations while training) or from the column; before Apply it follows
+**Mel targets**. Its last line names
 that Data Loader, or says that none is linked yet. A file shaped as
 LJSpeech's `metadata.csv` gets a line naming it and **Use these
 settings**. While Apply reads the rows, **Stop** ends it. Every field's

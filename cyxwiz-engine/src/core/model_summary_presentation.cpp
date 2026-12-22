@@ -62,6 +62,8 @@ bool IsZeroCostLayer(gui::NodeType type) {
         case gui::NodeType::TransformerDecoder:
         case gui::NodeType::LinearAttention:
         case gui::NodeType::CrossAttention:
+        case gui::NodeType::LengthRegulator:
+        case gui::NodeType::MonotonicAlignment:
         case gui::NodeType::SqueezeExcitation:
         case gui::NodeType::PluginCustom:
             return false;
@@ -191,6 +193,12 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 return {true, value, Count(frames) + "\xC2\xB7" + Count(characters) + "\xC2\xB7" + Count(width) + " = " +
                                          Count(value)};
             }
+            case gui::NodeType::MonotonicAlignment:
+                // The score is one matmul per row, frames x characters x Mel
+                // bins (TOFIX251 251.16a), then the search; the compile
+                // records the characters, not the recordings' frames.
+                return NotCounted("Depends on the recordings' frames, which the compile does not record: frames x "
+                                  "characters x Mel bins for the score, then the search.");
             case gui::NodeType::PluginCustom:
                 return NotCounted("An extension node: its cost is its own code's.");
             case gui::NodeType::SqueezeExcitation: {

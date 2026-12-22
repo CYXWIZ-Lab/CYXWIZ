@@ -9,6 +9,7 @@
 #include "studio_debugger_panel.h"
 #include "studio_debugger_items_run.h"
 #include "studio_debugger_colors.h"
+#include "studio_evaluation_notice.h"
 #include "studio_debugger_widgets.h"
 
 #include "../../core/async_task_manager.h"
@@ -98,7 +99,7 @@ void StudioDebuggerPanel::RenderTopImages() {
     const CapturedTensor* input = layers.front().Find(CapturedTensorRole::Input);
     const std::string unavailable = EvalModelUnavailable();
     if (!unavailable.empty()) {
-        Wrapped(DebuggerMuted(), "Top images run the run's model again, and it cannot be rebuilt: " + unavailable + ".");
+        RenderEvaluationNotice("top_images", unavailable);
         return;
     }
     if (!output) {
@@ -186,6 +187,7 @@ void StudioDebuggerPanel::RenderTopImages() {
             [shared_run, computed, job, session, module, rank](LambdaTask&) {
                 ItemsRun& r = *shared_run;
                 try {
+                    session->BindWorker();
                     computed->items = job(kTopItems, [&r] { return r.cancel->load(); });
                     if (!computed->items.why.empty()) throw std::runtime_error(computed->items.why);
                     const auto& shape = computed->items.features.Shape();
@@ -296,7 +298,7 @@ void StudioDebuggerPanel::RenderTopImages() {
                          2);
         return;
     }
-    if (!run.error.empty()) Wrapped(DebuggerMuted(), "Not computed: " + run.error + ".");
+    if (!run.error.empty()) RenderEvaluationNotice("top_images", run.error);
 
     // Ready: what Compute does.
     if (s.result_key != key || s.strengths.channels != channels) {

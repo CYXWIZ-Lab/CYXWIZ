@@ -2,6 +2,7 @@
 
 #include "graph_compiler.h"
 #include "graph_topology_utils.h"
+#include "normalize_from_training.h"
 
 #include <algorithm>
 
@@ -29,6 +30,14 @@ const gui::MLNode* FindNode(const std::vector<gui::MLNode>& nodes, int id) {
     return it == nodes.end() ? nullptr : &*it;
 }
 
+// A step that makes the rows something other than a table's feature columns:
+// audio or image preprocessing, or a Text Tokenizer (tokens, Compile's text).
+bool TurnsRowsAway(const gui::MLNode& node) {
+    const auto domain = GraphCompiler::GetPreprocessingNodeDomain(node.type);
+    return node.type == gui::NodeType::TextTokenizer || domain == PreprocessingDomain::Audio ||
+           domain == PreprocessingDomain::Image || domain == PreprocessingDomain::Text;
+}
+
 }  // namespace
 
 bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
@@ -52,10 +61,46 @@ bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::ve
     return std::any_of(nodes.begin(), nodes.end(), IsAudioStep);
 }
 
+const gui::MLNode* NewNormalizeTableSource(const std::vector<gui::MLNode>& nodes,
+                                           const std::vector<gui::NodeLink>& links, int upstream_node_id) {
+    // Compile's rule: a Text Tokenizer anywhere on the training path makes
+    // the rows text (graph_compiler.h), wherever the Normalize is added.
+    if (TextTokenizerOnTrainingPath(nodes, links)) return nullptr;
+    if (upstream_node_id >= 0 && FindNode(nodes, upstream_node_id)) {
+        const gui::MLNode* table = nullptr;
+        bool other_source = false;
+        for (const int id : CollectAncestorNodeIds(upstream_node_id, links)) {
+            const gui::MLNode* node = FindNode(nodes, id);
+            if (!node) continue;
+            if (TurnsRowsAway(*node)) return nullptr;
+            const DatasetModality modality = SourceModality(*node);
+            if (modality == DatasetModality::Tabular) table = table ? table : node;
+            else if (modality != DatasetModality::Unknown) other_source = true;
+        }
+        if (table || other_source) return other_source ? nullptr : table;
+    }
+    const gui::MLNode* source = FindTrainingDataInput(nodes, links);
+    return source && SourceModality(*source) == DatasetModality::Tabular ? source : nullptr;
+}
+
+bool TableColumnsOfOneKind(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                           const gui::MLNode& data_input) {
+    // No file is read here (the GUI thread): a table on disk is known once
+    // the background compile has looked at it.
+    const auto sample = TableColumnSampleOf(nodes, links, data_input, false);
+    return sample && ColumnsOfOneKind(sample->columns) != ColumnsKind::Mixed;
+}
+
 void ApplyNewNodeGraphDefaults(gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
                                const std::vector<gui::NodeLink>& links, int upstream_node_id) {
-    if (node.type == gui::NodeType::Normalize && NewNormalizeReadsAudio(nodes, links, upstream_node_id))
+    if (node.type != gui::NodeType::Normalize) return;
+    if (NewNormalizeReadsAudio(nodes, links, upstream_node_id)) {
         node.parameters["statistics"] = "per_bin";
+    } else if (const gui::MLNode* table = NewNormalizeTableSource(nodes, links, upstream_node_id)) {
+        // Columns that share one range (an image kept as a table) stay at
+        // One value (ColumnsOfOneKind).
+        if (!TableColumnsOfOneKind(nodes, links, *table)) node.parameters["per"] = "column";
+    }
 }
 
 }  // namespace cyxwiz

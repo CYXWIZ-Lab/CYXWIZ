@@ -67,14 +67,19 @@ void DataStudioPanel::Render() {
             view_time_ = now;
         }
         RenderHeader();
+        if (node_editor_) node_editor_->Navigation().DrawDataLinks(*node_editor_);
         const float status_h = ImGui::GetFrameHeightWithSpacing() + 2.0f;
-        const float body_h = std::max(120.0f, ImGui::GetContentRegionAvail().y - status_h);
+        const float body_h = std::max(3.0f * ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().y - status_h);
         // Side by side, a narrow panel left the job ~120 px (tables one
         // letter per line); there the rail goes above the job instead.
         float main_h = body_h;
         if (ImGui::GetContentRegionAvail().x < rail_width_ + kMinJobWidth) {
-            RenderRail(0.0f, body_h * 0.35f);
-            main_h = std::max(120.0f, body_h - ImGui::GetItemRectSize().y - ImGui::GetStyle().ItemSpacing.y);
+            // Leave a full first input (title, name and state) visible even
+            // with large text. The job below still gets a scrollable row.
+            const float first_input = 20.0f + ImGui::GetStyle().ItemSpacing.y + 3 * ImGui::GetTextLineHeight();
+            RenderRail(0.0f, std::min(body_h * 0.55f, std::max(first_input, body_h * 0.35f)));
+            // Both child panes scroll. Keep the status line inside a short dock.
+            main_h = std::max(ImGui::GetFrameHeight(), body_h - ImGui::GetItemRectSize().y - ImGui::GetStyle().ItemSpacing.y);
         } else {
             RenderRail(body_h);
             ImGui::SameLine(0.0f, 0.0f);
@@ -95,9 +100,14 @@ void DataStudioPanel::RenderHeader() {
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(t.text_bright, "Data Studio");
     ImGui::SameLine(0.0f, 14.0f);
+    const float chip_min = ImGui::CalcTextSize("Graph").x + 18.0f;
+    if (ImGui::GetContentRegionAvail().x < chip_min) ImGui::NewLine();
 
     const float show_w = ui::ButtonWidth("Show graph", ui::ButtonSize::Small);
-    const float publish_w = ui::ButtonWidth("Publish...", ui::ButtonSize::Regular);
+    const float row_width = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
+    const float regular = show_w + ImGui::GetStyle().ItemSpacing.x + ui::ButtonWidth("Publish...", ui::ButtonSize::Regular);
+    const auto publish_size = regular > row_width ? ui::ButtonSize::Small : ui::ButtonSize::Regular;
+    const float publish_w = ui::ButtonWidth("Publish...", publish_size);
     const float right = show_w + publish_w + ImGui::GetStyle().ItemSpacing.x;
 
     // The graph it works on: a tinted chip, no outline. In a narrow panel the
@@ -108,7 +118,9 @@ void DataStudioPanel::RenderHeader() {
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const float label_w = ImGui::CalcTextSize("Graph").x;
     const float full_w = pad * 2.0f + label_w + 8.0f + ImGui::CalcTextSize(graph.c_str()).x;
-    const float w = std::min(full_w, std::max(pad * 2.0f + label_w, ImGui::GetContentRegionAvail().x - right - 14.0f));
+    const float available = ImGui::GetContentRegionAvail().x;
+    const bool inline_actions = available >= chip_min + right + 14.0f;
+    const float w = std::min(full_w, std::max(1.0f, inline_actions ? available - right - 14.0f : available));
     const float h = ImGui::GetFrameHeight();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), ui::ToU32(t.bg_raised), 6.0f);
@@ -130,14 +142,16 @@ void DataStudioPanel::RenderHeader() {
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(t.text_faint, "%s", note);
     }
-    ImGui::SameLine(0.0f, 14.0f);
-    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - right));
+    if (inline_actions) {
+        ImGui::SameLine(0.0f, 14.0f);
+        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - right));
+    }
     if (ui::SecondaryButton("Show graph", static_cast<bool>(open_node_editor_callback_), "CyxWiz Studio is not available"))
         open_node_editor_callback_();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open CyxWiz Studio on this graph");
-    ImGui::SameLine();
+    ui::NextInRow("Publish...", publish_size);
     if (ui::PrimaryButton("Publish...", node_editor_ != nullptr && publish_ && !publish_->IsRunning(),
-                          !node_editor_ ? "No graph is open" : "The Data Pipeline is running")) {
+                          !node_editor_ ? "No graph is open" : "The Data Pipeline is running", publish_size)) {
         job_ = studio::Job::Publish;
         view_time_ = -1.0;  // read what feeds the outputs now
         publish_->OpenPublish();
@@ -161,15 +175,29 @@ void DataStudioPanel::RenderRail(float height, float max_height) {
             ImGui::TextColored(t.text_faint, section.title == "Data Inputs" ? "None in this graph" : "None yet");
         }
         for (const auto& item : section.items) {
-            ImGui::PushID(item.node_id >= 0 ? item.node_id : static_cast<int>(std::hash<std::string>{}(item.dataset)));
+            // One ID per row: a node's row and its other output tables' rows
+            // (a Cox Model's Coefficients) share the node id, not the table.
+            ImGui::PushID((std::to_string(static_cast<int>(item.kind)) + "|" + std::to_string(item.node_id) + "|" +
+                           item.dataset + "|" + item.label)
+                              .c_str());
             const bool chosen = !item.dataset.empty() && item.dataset == active_dataset_;
             // An image input's index sits under it, indented.
             const float indent = item.kind == studio::RailItem::Kind::ImageIndex ? 14.0f : 0.0f;
             const ImVec2 row = ImGui::GetCursorScreenPos();
             const ImVec2 pos(row.x + indent, row.y);
             const float w = ImGui::GetContentRegionAvail().x - indent;
+            const float cap_w = item.training ? ImGui::CalcTextSize(ICON_FA_GRADUATION_CAP).x + 6.0f : 0.0f;
+            const float meta_w = ImGui::CalcTextSize(item.meta.c_str()).x + cap_w;
+            const float icon_w = ImGui::CalcTextSize(KindIcon(item.kind)).x + 6.0f;
+            const float line = ImGui::GetTextLineHeight();
+            const float text_width = std::max(1.0f, w - icon_w);
+            const bool below = meta_w > 0 && ImGui::CalcTextSize(item.label.c_str()).x + meta_w + 10.0f > text_width;
+            const float name_h = std::max(line, ImGui::CalcTextSize(item.label.c_str(), nullptr, false, text_width).y);
+            const float state_width = std::max(1.0f, text_width - cap_w);
+            const float state_h = below ? ImGui::CalcTextSize(item.meta.c_str(), nullptr, false, state_width).y : 0.0f;
             ui::PushListRowColours();
-            if (ImGui::Selectable("##item", chosen, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(w + indent, 0.0f))) {
+            if (ImGui::Selectable("##item", chosen, ImGuiSelectableFlags_AllowDoubleClick,
+                                  ImVec2(w + indent, name_h + state_h))) {
                 if (!item.dataset.empty()) SetActiveDataset(item.dataset);
                 if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && item.node_id >= 0) ShowOnCanvas({item.node_id});
             }
@@ -183,15 +211,13 @@ void DataStudioPanel::RenderRail(float height, float max_height) {
             }
             ImDrawList* dl = ImGui::GetWindowDrawList();
             // The table training reads carries a cap before its count (TOFIX129 D7a).
-            const float cap_w = item.training ? ImGui::CalcTextSize(ICON_FA_GRADUATION_CAP).x + 6.0f : 0.0f;
-            const float meta_w = ImGui::CalcTextSize(item.meta.c_str()).x + cap_w;
-            const float icon_w = ImGui::CalcTextSize(ICON_FA_TABLE).x + 6.0f;
+            const ImVec2 meta(below ? pos.x + icon_w : pos.x + w - meta_w, pos.y + (below ? name_h : 0.0f));
             dl->AddText(ImVec2(pos.x + 2.0f, pos.y), ui::ToU32(t.text_faint), KindIcon(item.kind));
-            if (item.training) dl->AddText(ImVec2(pos.x + w - meta_w, pos.y), ui::ToU32(t.info), ICON_FA_GRADUATION_CAP);
-            const ImVec4 clip(pos.x, pos.y, pos.x + w - meta_w - 10.0f, pos.y + ImGui::GetTextLineHeight());
-            dl->AddText(nullptr, 0.0f, ImVec2(pos.x + icon_w, pos.y), ui::ToU32(item.dataset.empty() ? t.text_dim : t.text),
-                        item.label.c_str(), nullptr, 0.0f, &clip);
-            dl->AddText(ImVec2(pos.x + w - meta_w + cap_w, pos.y), ui::ToU32(ToneColour(item.tone)), item.meta.c_str());
+            if (item.training) dl->AddText(meta, ui::ToU32(t.info), ICON_FA_GRADUATION_CAP);
+            dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(pos.x + icon_w, pos.y),
+                        ui::ToU32(item.dataset.empty() ? t.text_dim : t.text), item.label.c_str(), nullptr, text_width);
+            dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(meta.x + cap_w, meta.y),
+                        ui::ToU32(ToneColour(item.tone)), item.meta.c_str(), nullptr, below ? state_width : 0.0f);
             ImGui::PopID();
         }
         ImGui::Spacing();
@@ -413,7 +439,7 @@ void DataStudioPanel::RenderExplore() {
     static const std::pair<const char*, ExploreTab> kTabs[] = {
         {"Query", ExploreTab::Query}, {"Profile", ExploreTab::Profile}, {"Images", ExploreTab::Images}, {"Missing", ExploreTab::Missing},
         {"Outliers", ExploreTab::Outliers}, {"Correlation", ExploreTab::Correlation}, {"Distribution", ExploreTab::Distribution},
-        {"Tests", ExploreTab::Tests}, {"Regression", ExploreTab::Regression},
+        {"Tests", ExploreTab::Tests}, {"Regression", ExploreTab::Regression}, {"Time to event", ExploreTab::TimeToEvent},
         {"Groups", ExploreTab::Groups}, {"Projection", ExploreTab::Projection}, {"Series", ExploreTab::Series}, {"Forecast", ExploreTab::Forecast}, {"Signal", ExploreTab::Signal},
         {"Text", ExploreTab::Text},
         {"Visualize", ExploreTab::Visualize}, {"Plugins", ExploreTab::Plugins}};
@@ -478,6 +504,7 @@ void DataStudioPanel::RenderExplore() {
         case ExploreTab::Distribution: if (distribution_) distribution_->Render(MakeExploreContext()); break;
         case ExploreTab::Tests: if (tests_) tests_->Render(MakeExploreContext()); break;
         case ExploreTab::Regression: if (regression_) regression_->Render(MakeExploreContext()); break;
+        case ExploreTab::TimeToEvent: if (time_to_event_) time_to_event_->Render(MakeExploreContext()); break;
         case ExploreTab::Groups: if (groups_) groups_->Render(MakeExploreContext()); break;
         case ExploreTab::Projection: if (projection_) projection_->Render(MakeExploreContext()); break;
         case ExploreTab::Series: if (series_) series_->Render(MakeExploreContext()); break;
@@ -505,6 +532,7 @@ void DataStudioPanel::RenderStatusBar() {
     else if (distribution_ && distribution_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Fitting distributions");
     else if (tests_ && tests_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Testing");
     else if (regression_ && regression_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Fitting");
+    else if (time_to_event_ && time_to_event_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Working out the curves");
     else if (plugins_ && plugins_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Running a plugin's analytic");
     else if (groups_ && groups_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Grouping");
     else if (projection_ && projection_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Projecting");
@@ -519,7 +547,12 @@ void DataStudioPanel::RenderStatusBar() {
     else if (validate_ && validate_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Data Pipeline running");
     else ImGui::TextColored(t.success, ICON_FA_CIRCLE " Ready");
     ImGui::SameLine(0.0f, 14.0f);
-    if (view_.last_run.empty()) ImGui::TextColored(t.text_dim, "No run in this session");
+    if (view_.last_run.empty()) {
+        const char* idle = "No run in this session";
+        const bool compact = ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(idle).x;
+        ImGui::TextColored(t.text_dim, "%s", compact ? "No run yet" : idle);
+        if (compact && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", idle);
+    }
     else ImGui::TextColored(view_.last_run_tone == studio::Tone::Ok ? t.text_dim : ToneColour(view_.last_run_tone), "Last run: %s",
                             view_.last_run.c_str());
     // Right-aligned, and only where the last-run line leaves room for it.

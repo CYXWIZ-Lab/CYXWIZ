@@ -16,11 +16,20 @@ void PipelineExecutionTracker::Record(
     std::lock_guard<std::mutex> lock(mutex_);
     snapshot_.node_states[node_id] = event;
     snapshot_.node_status[node_id] = status;
+    editor_dirty_ = true;
 }
 
 PipelineExecutionSnapshot PipelineExecutionTracker::GetSnapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return snapshot_;
+}
+
+bool PipelineExecutionTracker::ReadEditorSnapshot(PipelineExecutionSnapshot& out, bool force) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!force && !editor_dirty_) return false;
+    out = snapshot_;
+    editor_dirty_ = false;
+    return true;
 }
 
 void PipelineExecutionTracker::RecordFigures(const OperatorFigures& figures) {
@@ -44,40 +53,43 @@ PipelineExecutionSubmission SubmitPipelineExecutionTask(
     }
 
     auto tracker = std::make_shared<PipelineExecutionTracker>();
-    executor->SetNodeExecutionCallback(
-        [weak_tracker = std::weak_ptr<PipelineExecutionTracker>(tracker)](
-            int node_id,
-            PipelineNodeExecutionEvent event,
-            const std::string& status) {
-            if (auto current = weak_tracker.lock()) {
-                current->Record(node_id, event, status);
-            }
-        });
-    executor->SetOperatorFiguresCallback(
-        [weak_tracker = std::weak_ptr<PipelineExecutionTracker>(tracker)](const OperatorFigures& figures) {
-            if (auto current = weak_tracker.lock()) current->RecordFigures(figures);
-        });
-
     auto task = std::make_shared<LambdaTask>(
         task_name,
-        [pipeline_json = std::move(pipeline_json), executor](LambdaTask& task) {
-            if (task.ShouldStop()) {
-                return;
-            }
+        [pipeline_json = std::move(pipeline_json), executor,
+         weak_tracker = std::weak_ptr<PipelineExecutionTracker>(tracker)](LambdaTask& task) {
+            if (task.ShouldStop()) return;
 
-            executor->SetProgressCallback(
-                [&task, weak_executor = std::weak_ptr<PipelineExecutor>(executor)](
-                    float progress, const std::string& status) {
-                    task.ReportProgress(progress, status);
-                    if (task.ShouldStop()) {
-                        if (auto current = weak_executor.lock()) {
-                            current->RequestCancel();
-                        }
+            bool success;
+            {
+                // The caller can reuse this executor. Detach all observations
+                // before publishing a terminal state, also on exceptional exit.
+                struct RunCallbacks {
+                    PipelineExecutor& executor;
+                    ~RunCallbacks() {
+                        executor.SetProgressCallback({});
+                        executor.SetNodeExecutionCallback({});
+                        executor.SetOperatorFiguresCallback({});
                     }
+                } callbacks{*executor};
+                executor->SetNodeExecutionCallback(
+                    [weak_tracker](int id, PipelineNodeExecutionEvent event, const std::string& status) {
+                        if (auto current = weak_tracker.lock()) current->Record(id, event, status);
+                    });
+                executor->SetOperatorFiguresCallback([weak_tracker](const OperatorFigures& figures) {
+                    if (auto current = weak_tracker.lock()) current->RecordFigures(figures);
                 });
-
-            const bool success = executor->ExecutePipeline(pipeline_json);
+                executor->SetProgressCallback(
+                    [&task, weak_executor = std::weak_ptr<PipelineExecutor>(executor)](
+                        float progress, const std::string& status) {
+                        task.ReportProgress(progress, status);
+                        if (task.ShouldStop()) {
+                            if (auto current = weak_executor.lock()) current->RequestCancel();
+                        }
+                    });
+                success = executor->ExecutePipeline(pipeline_json);
+            }
             if (task.ShouldStop() || executor->IsCancelled()) {
+                task.MarkCancelled();
                 return;
             }
             if (!success) {
@@ -104,6 +116,7 @@ PipelineExecutionSubmission SubmitPipelineExecutionTask(
     submission.executor = std::move(executor);
     submission.tracker = std::move(tracker);
     submission.task_id = AsyncTaskManager::Instance().Submit(task);
+    submission.task = std::move(task);
     return submission;
 }
 

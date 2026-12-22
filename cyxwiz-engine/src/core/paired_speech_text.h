@@ -11,6 +11,7 @@
 // character vocabulary (kTextCharacters) and the speaker map (kSpeakerMap).
 // Their readers refuse a step of another version by name.
 
+#include "audio_clip_mode.h"
 #include "fitted_step.h"
 
 #include <cstddef>
@@ -44,11 +45,6 @@ inline constexpr const char* kSpeakerMap = "speaker_map";
 // Mel frames a row's durations may be off from its clip's and still be read:
 // the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
 inline constexpr int64_t kSpeechDurationsTolerance = 2;
-// Why the durations pin cannot be wired in Align mode (TOFIX251 251.13; the
-// aligner comes with 251.16a): Compile refuses the pin in these words, and
-// the Data Input dialog and Properties say it so.
-inline constexpr const char* kPairedDurationsNeedAligner =
-    "Durations in Align mode come from the aligner, which this build does not have";
 
 // The cell trimmed (spaces, tabs, line ends) and, with `lowercase`, lowered
 // one code point to one code point (TextProcessing::ToLowercase), so the
@@ -63,12 +59,17 @@ inline size_t SpeechCharacterCount(std::string_view text) {
     return count;
 }
 
-// A durations cell: whole numbers of 0 or more (Mel frames) separated by
-// spaces; nullopt when a part is not one (a sign, a fraction, a letter).
-// Empty cell: an empty list.
-std::optional<std::vector<int32_t>> ParseSpeechDurations(std::string_view cell);
+// A durations cell: numbers of 0 or more separated by spaces, as the file has
+// them (SpeechDurationsToMelFrames makes them Mel frames). Counted in frames
+// they are whole; in seconds or milliseconds they may have decimals (0.081).
+// nullopt when a part is not one (a sign, an exponent, a letter, a fraction of
+// a frame) or is larger than an int32 holds. Empty cell: an empty list.
+std::optional<std::vector<double>> ParseSpeechDurations(std::string_view cell,
+                                                        AudioDurationsUnit unit = AudioDurationsUnit::MelFrames);
 
-// Durations as a cell holds them, one space between: what ParseSpeechDurations reads.
+// Durations as a cell holds them, one space between, each with the fewest
+// digits that read back the same: what ParseSpeechDurations reads.
+std::string SpeechDurationsText(const std::vector<double>& durations);
 std::string SpeechDurationsText(const std::vector<int32_t>& durations);
 
 // --- The character vocabulary -------------------------------------------
@@ -157,16 +158,55 @@ std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmenta
 
 // --- Durations against the Mel frames -----------------------------------
 
+// `durations`, counted as `count` says, in frames of `hop` samples at `rate`
+// (the Mel node's): each character ends at the running sum of the numbers
+// before it, rounded to a frame, round(seconds x rate / hop) with halves to
+// even, and lasts from the end before it to its own, so rounding does not add
+// up over a long row (TOFIX251 251.16b; FastSpeech 2's preparation rounds
+// interval ends the same way). Mel frames are taken as they are.
+std::vector<int32_t> SpeechDurationsToMelFrames(const std::vector<double>& durations, const AudioDurationsCount& count,
+                                                int hop, int rate);
+// "256-sample frames at 22050 Hz", "seconds", "milliseconds", "Mel frames".
+std::string AudioDurationsCountText(const AudioDurationsCount& count);
 // The durations made to add up to `frames`: within kSpeechDurationsTolerance,
 // the difference goes to the last token, and what it cannot give (a token is
 // never below 0) is taken from the ones before it. nullopt when further off.
 std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> durations, int64_t frames);
-// Why the durations of `rows` cannot be read against their Mel frames
+// The durations of `rows`, counted as `count` says, against their Mel frames
 // (`frames`, one per row: a batcher passes its prepared set's, where the
-// batch's frames come from; rows further off than the tolerance: how many,
-// the first three by line with both numbers, the hop of `spec` at `rate`);
-// empty when they can. Rows without durations are not checked.
+// batch's frames come from). Rows without durations are not checked.
+struct SpeechDurationsCheck {
+    struct Off {
+        size_t row = 0;  // in the manifest
+        int64_t sum = 0, frames = 0;
+    };
+    size_t checked = 0;     // rows with durations
+    size_t moved = 0;       // of them, 1 or 2 frames off: fitted
+    size_t emptied = 0;     // characters the file gives a length and the fitted rows give 0 frames
+    std::vector<Off> off;   // further off than kSpeechDurationsTolerance, in the order of `rows`
+};
+SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                                          const std::vector<int64_t>& frames, const AudioDurationsCount& count,
+                                          const audio::AudioFeatureSpec& spec, int rate);
+// Why they cannot be read: how many rows are further off, the first three by
+// line with both numbers, the hop of `spec` at `rate`; empty when they can.
 std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                   const std::vector<int64_t>& frames, const audio::AudioFeatureSpec& spec, int rate);
+                                   const std::vector<int64_t>& frames, const AudioDurationsCount& count,
+                                   const audio::AudioFeatureSpec& spec, int rate);
+// A common hop and sample rate at which the whole numbers of every row add up
+// to its Mel frames, the closest one in all; nullopt when there is none, or a
+// number is not whole. A guess to offer, never to use unasked.
+std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const AudioManifest& manifest,
+                                                               const std::vector<size_t>& rows,
+                                                               const std::vector<int64_t>& frames,
+                                                               const audio::AudioFeatureSpec& spec, int rate);
+// Why `rows` cannot be aligned by a Monotonic Alignment node (TOFIX251
+// 251.16a, design tofix251_s16 A7): the first row whose text (read with
+// `lowercase`, as the vocabulary reads it) has more characters than its Mel
+// frames (`frames`, one per row: a batcher passes its prepared set's), by
+// line and path; empty when every row has a frame for each character. A
+// monotonic path gives every character at least one frame.
+std::string SpeechAlignRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                               const std::vector<int64_t>& frames, bool lowercase);
 
 }  // namespace cyxwiz

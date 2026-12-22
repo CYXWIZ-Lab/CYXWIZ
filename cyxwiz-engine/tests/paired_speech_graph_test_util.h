@@ -6,7 +6,8 @@
 // graph (the design's Q4 (b)): text
 // -> Embedding -> Global Avg Pool, audio -> Mel Spectrogram -> Global Avg
 // Pool, Concatenate -> Dense -> Cross Entropy on the speaker pin; and a
-// durations model (TOFIX251 251.14). Training core only: a test that links
+// durations model (TOFIX251 251.14); a Length Regulator graph (251.16) and
+// the aligner graph (251.16a). Training core only: a test that links
 // nothing else can use it.
 
 #include "../src/core/graph_compiler.h"
@@ -183,6 +184,62 @@ inline SpeechFrames SpeechFramesGraph(size_t width = 8, size_t bins = 12, bool d
         g.Link(s.duration_loss, s.adam);
     }
     return s;
+}
+
+// The aligner graph (TOFIX251 251.16a, design tofix251_s16 section 15), the
+// durations in Align mode: text -> Embedding (64 rows of 8, 'Text
+// embedding') -> Time Distributed `bins` ('Means head') -> Monotonic
+// Alignment ('Aligner', Frames = the audio through 'Mel', `bins` bands; n_fft
+// 256, hop 128); the Means -> Length Regulator 'Prior' (the aligner's
+// Durations) -> MSE Loss 'Prior loss' on the audio; the Embedding -> Length
+// Regulator 'Decoder' (the aligner's Durations, Predicted from 'Duration
+// head') -> Time Distributed `bins` ('Frames head') -> the base's L1 Loss
+// ('Loss') on the audio; the Embedding -> Time Distributed 1 ('Duration
+// head') -> MSE Loss 'Duration loss' (targets log1p) whose Targets are the
+// aligner's Durations. Every loss steps Adam.
+struct Aligner {
+    Graph g;
+    int embedding = -1, mel = -1, means_head = -1, aligner = -1, prior = -1, prior_loss = -1, decoder = -1;
+    int frames_head = -1, duration_head = -1, duration_loss = -1, adam = -1;
+};
+
+inline Aligner AlignerGraph(size_t bins = 12, const Params& speech_params = {}) {
+    Aligner a{PairedBase(speech_params, "speech", {}, {}, T::L1Loss)};
+    Graph& g = a.g;
+    for (const auto& node : g.nodes)
+        if (node.type == T::Adam) a.adam = node.id;
+    const std::string units = std::to_string(bins);
+    a.embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", "8"}});
+    a.mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", units}});
+    a.means_head = g.Add(T::TimeDistributed, "Means head", {{"units", units}});
+    a.aligner = g.Add(T::MonotonicAlignment, "Aligner");
+    a.prior = g.Add(T::LengthRegulator, "Prior");
+    a.prior_loss = g.Add(T::MSELoss, "Prior loss");
+    a.decoder = g.Add(T::LengthRegulator, "Decoder");
+    a.frames_head = g.Add(T::TimeDistributed, "Frames head", {{"units", units}});
+    a.duration_head = g.Add(T::TimeDistributed, "Duration head", {{"units", "1"}});
+    a.duration_loss = g.Add(T::MSELoss, "Duration loss", {{"targets", "log1p"}});
+    g.Field("text", a.embedding);
+    g.Field("audio", a.mel);
+    g.Link(a.embedding, a.means_head);
+    g.Link(a.means_head, a.aligner, 0, 0);
+    g.Link(a.mel, a.aligner, 0, 1);
+    g.Link(a.means_head, a.prior, 0, 0);
+    g.Link(a.aligner, a.prior, 0, 1);
+    g.Link(a.prior, a.prior_loss, 0, 0);
+    g.Link(a.mel, a.prior_loss, 0, 1);
+    g.Link(a.prior_loss, a.adam);
+    g.Link(a.embedding, a.decoder, 0, 0);
+    g.Link(a.aligner, a.decoder, 0, 1);
+    g.Link(a.embedding, a.duration_head);
+    g.Link(a.duration_head, a.decoder, 0, 2);
+    g.Link(a.decoder, a.frames_head);
+    g.Link(a.frames_head, g.loss, 0, 0);
+    g.Link(a.mel, g.loss, 0, 1);
+    g.Link(a.duration_head, a.duration_loss, 0, 0);
+    g.Link(a.aligner, a.duration_loss, 0, 1);
+    g.Link(a.duration_loss, a.adam);
+    return a;
 }
 
 inline cyxwiz::TrainingConfiguration Compile(const Graph& g) {

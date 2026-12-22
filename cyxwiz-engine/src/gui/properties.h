@@ -18,6 +18,8 @@
 
 namespace cyxwiz {
 class LiveGraphCompile;
+struct ActiveModelInfo;
+struct NormalizeRunView;
 }  // namespace cyxwiz
 
 namespace gui {
@@ -123,6 +125,9 @@ private:
     // The cards (properties_compiled_card.cpp, properties_sequence_fusion.cpp).
     void RenderInsideLayer();
     void RenderWhatItDoes(MLNode& node);
+    // The node's latest pipeline run: its summary (a Cox Model's C-index of
+    // each part) and its other output tables, each opened in the Table Viewer.
+    void RenderLastRun(const MLNode& node);
     void RenderNormalizeStatistics(MLNode& node, std::string& value, bool& changed);
     void RenderCompiledCard(MLNode& node);
     void RenderFusionCard(MLNode& node);
@@ -164,6 +169,7 @@ private:
     bool section_advanced_open_ = false;
     bool section_inside_open_ = true;
     bool section_what_open_ = true;
+    bool section_last_run_open_ = true;
     std::set<int> settings_details_open_;   // node ids with the rows' provenance shown
     std::set<int> fusion_details_open_;     // Concatenate ids with Details shown
     std::set<int> compiled_details_open_;   // node ids with AS COMPILED Details shown
@@ -197,6 +203,18 @@ private:
     // order, Expand / Collapse and the role switch, in place of the generic
     // sections.
     std::set<int> subgraph_details_open_;
+    // Normalize from the training rows: the last run's values, built once per
+    // active model, node and kind of data (a table's thousands of columns are
+    // not rebuilt each frame), and the nodes whose every row is open. The
+    // model is only watched: Properties never keeps a replaced model alive.
+    struct NormalizeRunCache {
+        std::weak_ptr<const cyxwiz::ActiveModelInfo> model;
+        int node = -1;
+        bool images = false;
+        std::shared_ptr<const cyxwiz::NormalizeRunView> view;
+    };
+    NormalizeRunCache normalize_run_;
+    std::set<int> normalize_rows_open_;
     void RenderSubgraph(MLNode& node, const cyxwiz::NodeMetadata* metadata);
 };
 

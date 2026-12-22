@@ -299,6 +299,7 @@ private:
     void RenderFormatOptions();
     void RenderTimeColumn();
     void RenderLabelColumn();
+    void RenderEventColumn();
     void RenderTextColumns();
     void RenderImageLabels();
     void RenderImageClassNames();
@@ -513,6 +514,18 @@ private:
     char text_column_[128] = "text";
     char text_label_column_[128] = "label";
     char time_column_[128] = {};  // time series: rows sorted by it on load ("" = file order)
+    // Time to event (TOFIX269 269.1): the event column beside the label (the
+    // time); "" = none, the label is a plain regression label. The summary
+    // of the loaded table's two columns is worked out once per choice.
+    char event_column_[256] = {};
+    struct EventColumnSummary {
+        std::string key;      // dataset, time column, event column
+        std::string summary;  // "n events · m censored (p%) · time a to b"
+        std::string problem;  // what is wrong with the values, when anything is
+        bool checked = false;  // false: the table is not in memory (checked when training starts)
+        bool missing = false;  // rows with no time or no event
+    };
+    EventColumnSummary event_summary_;
 
     AudioLayout audio_layout_ = AudioLayout::ClassSubdirs;
 

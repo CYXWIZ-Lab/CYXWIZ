@@ -4,6 +4,7 @@
 // --guided.
 #include "../src/core/guided_sql.h"
 #include "../src/core/sql_step_presentation.h"
+#include "../src/gui/guided_editor.h"
 
 #include <iostream>
 #include <string>
@@ -204,6 +205,27 @@ void TestChecksBecomeNodes() {
                                                  {{"kind", "row_count"}, {"min", ""}, {"max", ""}, {"exact", ""}},
                                                  {{"kind", "not_empty"}, {"column", "title"}}})}}});
     Check(guided::GenerateSql(step, context).ok, "checks as the last operation generate (the preview runs them)");
+    gui::GuidedEditor editor;
+    Check(editor.Load(guided::ToJson(step)), "open the guided editor");
+    Check(editor.TakeChecks().size() == 4 && editor.CanUndo(), "taking checks creates an undo entry");
+    editor.Undo();
+    Check(editor.CanRedo(), "undo creates a redo entry");
+    Check(editor.Load(guided::ToJson(step)) && !editor.CanUndo() && !editor.CanRedo(),
+          "loading another step starts fresh history");
+    const auto make_table = [](const std::string& column) {
+        return arrow::Table::MakeEmpty(arrow::schema({arrow::field(column, arrow::int64())})).ValueOrDie();
+    };
+    const auto first = make_table("chapter");
+    const auto fresh = make_table("chapter");
+    Check(editor.SetInputs({{"input", first, "first.parquet", 9}}), "first schema generates the query");
+    Check(!editor.SetInputs({{"input", fresh, "second.parquet", 42}}) &&
+              editor.Inputs().front().table == fresh && editor.Inputs().front().rows == 42,
+          "same columns refresh data without rewriting the query");
+    Check(editor.SetInputs({{"input", make_table("verse")}}), "a renamed column regenerates the query");
+    Check(editor.SetInputs({{"changed", make_table("verse")}}), "a renamed input regenerates the query");
+    editor.TakeChecks();
+    Check(editor.CanUndo() && editor.Load("") && !editor.CanUndo() && editor.Inputs().empty(),
+          "an SQL step cannot inherit operations or tables from the previous step");
     const auto split = guided::SplitOffChecks(step);
     Check(split.step.ops.size() == 1 && split.step.ops[0].type == "keep_rows", "the checks leave the step");
     Check(split.checks.size() == 4, "one node per check, an empty row count skipped: " + std::to_string(split.checks.size()));

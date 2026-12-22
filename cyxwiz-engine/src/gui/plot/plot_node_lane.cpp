@@ -228,8 +228,8 @@ std::set<std::string> PlotNodeLane::OwnedNames() { return owned_ ? owned_->Owned
 
 void PlotNodeLane::Cancel(int plot_id) {
     auto it = entries_.find(plot_id);
-    if (it == entries_.end() || it->second.task_id == 0) return;
-    AsyncTaskManager::Instance().Cancel(it->second.task_id);
+    if (it == entries_.end() || !it->second.task) return;
+    AsyncTaskManager::Instance().Cancel(it->second.task->GetId());
 }
 
 void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& nodes,
@@ -391,14 +391,14 @@ void PlotNodeLane::Start(int plot_id, Entry& e, const std::shared_ptr<const void
     executor->HoldFittedStatesAfterRun(true);
     const std::string name = "Plot data: " + (e.plan.feeder_name.empty() ? std::string("node") : e.plan.feeder_name);
     auto submission = SubmitPipelineExecutionTask(name, e.plan.pipeline_json, executor, owner);
-    e.task_id = submission.task_id;
-    e.executor = submission.executor;
+    e.task = std::move(submission.task);
+    e.executor = std::move(submission.executor);
     e.run_fingerprint = e.plan.fingerprint;
     e.status.state = Status::State::Running;
     e.status.progress = 0.0f;
     e.status.progress_text = "Starting";
     e.status.error.clear();
-    spdlog::info("Plot node {}: running {} node(s) above it (task {})", plot_id, e.plan.run_node_count, e.task_id);
+    spdlog::info("Plot node {}: running {} node(s) above it (task {})", plot_id, e.plan.run_node_count, e.task->GetId());
 }
 
 void PlotNodeLane::StartSparse(int plot_id, Entry& e, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
@@ -442,7 +442,8 @@ void PlotNodeLane::StartSparse(int plot_id, Entry& e, const std::vector<gui::MLN
             *result = prepared.dataset;
             t.MarkCompleted("Sparse features ready");
         });
-    e.task_id = AsyncTaskManager::Instance().Submit(task);
+    AsyncTaskManager::Instance().Submit(task);
+    e.task = std::move(task);
     e.executor.reset();
     e.sparse_result = result;
     e.run_fingerprint = e.plan.fingerprint;
@@ -450,22 +451,24 @@ void PlotNodeLane::StartSparse(int plot_id, Entry& e, const std::vector<gui::MLN
     e.status.progress = 0.0f;
     e.status.progress_text = "Starting";
     e.status.error.clear();
-    spdlog::info("Plot node {}: making sparse features with {} (task {})", plot_id, e.plan.feeder_name, e.task_id);
+    spdlog::info("Plot node {}: making sparse features with {} (task {})", plot_id, e.plan.feeder_name, e.task->GetId());
 }
 
 void PlotNodeLane::Finish(Entry& e) {
-    auto task = AsyncTaskManager::Instance().GetTask(e.task_id);
+    const auto& task = e.task;
     Status& s = e.status;
     if (task) {
-        const TaskState state = task->GetState();
+        // Copy status text while the task still holds its message lock.
+        auto info = task->GetInfo();
+        const TaskState state = info.state;
         if (state == TaskState::Pending || state == TaskState::Running) {
-            s.progress = task->GetProgress();
-            s.progress_text = task->GetStatusMessage();
+            s.progress = info.progress;
+            s.progress_text = std::move(info.status_message);
             return;
         }
         if (state == TaskState::Failed) {
             s.state = Status::State::Failed;
-            s.error = task->GetErrorMessage().empty() ? std::string("The run failed.") : task->GetErrorMessage();
+            s.error = info.error_message.empty() ? std::string("The run failed.") : std::move(info.error_message);
         } else if (state == TaskState::Cancelled) {
             s.state = s.table || s.sparse ? Status::State::OutOfDate : Status::State::Idle;
         } else if (e.plan.sparse) {
@@ -591,7 +594,7 @@ void PlotNodeLane::Finish(Entry& e) {
     } else {
         s.state = s.table ? Status::State::OutOfDate : Status::State::Idle;
     }
-    e.task_id = 0;
+    e.task.reset();
     // Its in-memory copies of disk inputs go now (the plot holds the rows it
     // read); its other names stay owned here until their nodes leave.
     if (e.executor) {
@@ -606,7 +609,7 @@ void PlotNodeLane::Poll(const std::vector<gui::MLNode>& nodes, const std::vector
                         const std::shared_ptr<const void>& owner) {
     (void)owner;
     for (auto& [id, e] : entries_)
-        if (e.task_id != 0) Finish(e);
+        if (e.task) Finish(e);
     const double now = ImGui::GetTime();
     if (last_plan_time_ >= 0 && now - last_plan_time_ < 0.5) return;
     last_plan_time_ = now;
@@ -617,7 +620,7 @@ void PlotNodeLane::Poll(const std::vector<gui::MLNode>& nodes, const std::vector
         Plan(n.id, entries_[n.id], nodes, links);
     }
     for (auto it = entries_.begin(); it != entries_.end();) {
-        if (std::find(alive.begin(), alive.end(), it->first) == alive.end() && it->second.task_id == 0) {
+        if (std::find(alive.begin(), alive.end(), it->first) == alive.end() && !it->second.task) {
             ReleaseModelTable(it->second.model_table, it->first);
             it = entries_.erase(it);
         }
@@ -629,7 +632,7 @@ void PlotNodeLane::Poll(const std::vector<gui::MLNode>& nodes, const std::vector
 void PlotNodeLane::Refresh(int plot_id, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                            const std::shared_ptr<const void>& owner) {
     Entry& e = entries_[plot_id];
-    if (e.task_id != 0) return;  // running already
+    if (e.task) return;  // running already
     if (e.plan.state == NodeResultPlan::State::TrainedModel) e.drawn_serial = 0;  // draw again
     Plan(plot_id, e, nodes, links);
     if (e.plan.state == NodeResultPlan::State::Loaded ||

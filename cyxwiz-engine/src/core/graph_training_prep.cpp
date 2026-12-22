@@ -1,8 +1,7 @@
 // Headless training preparation shared by every host (TOFIX118 P2): the
 // label/target/feature-width reconciliation and the supplied-role and
-// sequence-column checks that the Engine runs before a graph trains, moved
-// verbatim from gui/graph_training_launcher.cpp. Datasets are read through
-// the GraphDatasetCatalog, so the Engine (DataRegistry) and a Server Node
+// sequence-column checks that the Engine runs before a graph trains.
+// GraphDatasetCatalog lets the Engine (DataRegistry) and a Server Node
 // (its job's files) run identical checks.
 #include "graph_training_prep.h"
 
@@ -18,7 +17,7 @@
 
 #include <algorithm>
 #include <cctype>
-#include <sstream>
+#include <optional>
 #include <unordered_set>
 
 namespace cyxwiz {
@@ -360,128 +359,103 @@ std::string FindSharedStableIdentifierColumn(
     return {};
 }
 
-bool AppendColumnValues(
-    const std::shared_ptr<arrow::Table>& table,
-    const std::string& column_name,
-    std::unordered_set<std::string>& values,
-    int64_t& rows_scanned) {
-    if (!table) return false;
-    auto column = table->GetColumnByName(column_name);
+namespace {
+// Keep only the training keys. Check each supplied key as it arrives so a
+// confirmed overlap can stop the scan, including later Parquet row groups.
+struct OverlapScan {
+    std::unordered_set<std::string> training;
+    std::optional<std::string> match;
+    bool missing_id = false;
+
+    void Accept(std::string key, bool building) {
+        if (building) training.insert(std::move(key));
+        else if (training.contains(key)) match = std::move(key);
+    }
+};
+
+bool ScanIdentifiers(const std::shared_ptr<arrow::ChunkedArray>& column,
+                     OverlapScan& scan, bool building) {
     if (!column) return false;
     for (const auto& chunk : column->chunks()) {
-        if (!chunk) continue;
         for (int64_t i = 0; i < chunk->length(); ++i) {
-            auto scalar_result = chunk->GetScalar(i);
-            if (!scalar_result.ok()) return false;
-            const auto scalar = scalar_result.ValueOrDie();
-            if (scalar && scalar->is_valid) {
-                values.insert(scalar->ToString());
-            }
-            ++rows_scanned;
-        }
-    }
-    return true;
-}
-
-bool AppendDatasetColumnValues(
-    const std::string& dataset_name,
-    const std::string& column_name,
-    int64_t max_rows,
-    std::unordered_set<std::string>& values,
-    int64_t& rows_scanned,
-    std::string& reason) {
-    if (auto arrow_ds = GraphArrowDataset(dataset_name)) {
-        if (arrow_ds->GetNumRows() > max_rows) {
-            reason = "row count exceeds bounded identifier scan limit";
-            return false;
-        }
-        return AppendColumnValues(
-            arrow_ds->GetArrowTable(), column_name, values, rows_scanned);
-    }
-    if (auto parquet_ds = GraphParquetDataset(dataset_name)) {
-        if (parquet_ds->GetNumRows() > max_rows) {
-            reason = "row count exceeds bounded identifier scan limit";
-            return false;
-        }
-        for (int i = 0; i < parquet_ds->GetNumRowGroups(); ++i) {
-            if (!AppendColumnValues(
-                    parquet_ds->ReadRowGroup(i), column_name, values,
-                    rows_scanned)) {
-                reason = "could not read Parquet row group for identifier scan";
-                return false;
-            }
-        }
-        return true;
-    }
-    reason = "dataset is not a registered Arrow/Parquet table";
-    return false;
-}
-
-std::string BuildRowSignature(
-    const std::shared_ptr<arrow::Table>& table,
-    int64_t row,
-    const std::vector<std::string>& columns) {
-    std::ostringstream out;
-    for (const auto& column_name : columns) {
-        auto column = table->GetColumnByName(column_name);
-        if (!column) return {};
-        int64_t offset = row;
-        for (const auto& chunk : column->chunks()) {
-            if (!chunk) continue;
-            if (offset >= chunk->length()) {
-                offset -= chunk->length();
+            if (chunk->IsNull(i)) {
+                scan.missing_id = true;
                 continue;
             }
-            auto scalar_result = chunk->GetScalar(offset);
-            if (!scalar_result.ok()) return {};
-            const auto scalar = scalar_result.ValueOrDie();
-            out << ((scalar && scalar->is_valid) ? scalar->ToString() : "<null>")
-                << '\x1f';
-            break;
+            const auto scalar = chunk->GetScalar(i);
+            if (!scalar.ok()) return false;
+            scan.Accept((*scalar)->ToString(), building);
+            if (scan.match) return true;
         }
-    }
-    return out.str();
-}
-
-bool AppendRowSignatures(
-    const std::shared_ptr<arrow::Table>& table,
-    const std::vector<std::string>& columns,
-    std::unordered_set<std::string>& values,
-    std::string& example) {
-    if (!table) return false;
-    for (int64_t row = 0; row < table->num_rows(); ++row) {
-        const std::string signature = BuildRowSignature(table, row, columns);
-        if (signature.empty()) return false;
-        if (example.empty()) example = signature;
-        values.insert(signature);
     }
     return true;
 }
 
-bool AppendDatasetRowSignatures(
-    const std::string& dataset_name,
-    const std::vector<std::string>& columns,
-    int64_t max_rows,
-    std::unordered_set<std::string>& values,
-    std::string& example,
-    std::string& reason) {
-    if (auto arrow_ds = GraphArrowDataset(dataset_name)) {
-        if (arrow_ds->GetNumRows() > max_rows) {
-            reason = "row count exceeds bounded exact-row scan limit";
-            return false;
-        }
-        return AppendRowSignatures(
-            arrow_ds->GetArrowTable(), columns, values, example);
+bool ScanExactRows(const std::shared_ptr<arrow::Table>& table,
+                   const std::vector<std::string>& names, OverlapScan& scan, bool building) {
+    if (!table || names.empty()) return false;
+    std::vector<std::shared_ptr<arrow::ChunkedArray>> columns;
+    columns.reserve(names.size());
+    for (const auto& name : names) {
+        auto column = table->GetColumnByName(name);
+        if (!column) return false;
+        columns.push_back(std::move(column));
     }
-    if (auto parquet_ds = GraphParquetDataset(dataset_name)) {
-        if (parquet_ds->GetNumRows() > max_rows) {
-            reason = "row count exceeds bounded exact-row scan limit";
-            return false;
+    for (int64_t row = 0; row < table->num_rows(); ++row) {
+        std::string signature;
+        for (const auto& column : columns) {
+            // Each column can have different chunk boundaries. Arrow resolves
+            // the row without restarting a linear scan at chunk zero.
+            const auto scalar = column->GetScalar(row);
+            if (!scalar.ok()) return false;
+            if (!(*scalar)->is_valid) {
+                signature += '-';
+                continue;
+            }
+            // Distinguish null, empty strings and literal "<null>" labels.
+            const auto value = (*scalar)->ToString();
+            signature += std::to_string(value.size());
+            signature += ':';
+            signature += value;
         }
-        for (int i = 0; i < parquet_ds->GetNumRowGroups(); ++i) {
-            if (!AppendRowSignatures(
-                    parquet_ds->ReadRowGroup(i), columns, values, example)) {
-                reason = "could not read Parquet row group for exact-row scan";
+        scan.Accept(std::move(signature), building);
+        if (scan.match) return true;
+    }
+    return true;
+}
+
+bool ScanDatasetKeys(const std::string& dataset, const std::string& id,
+                     const std::vector<std::string>& columns, int64_t limit,
+                     OverlapScan& scan, bool building, std::string& reason) {
+    const auto scan_table = [&](const std::shared_ptr<arrow::Table>& table) {
+        if (id.empty()) return ScanExactRows(table, columns, scan, building);
+        return table && ScanIdentifiers(table->GetColumnByName(id), scan, building);
+    };
+    const auto too_many = [&](int64_t count) {
+        if (count <= limit) return false;
+        reason = id.empty() ? "row count exceeds bounded exact-row scan limit"
+                            : "row count exceeds bounded identifier scan limit";
+        return true;
+    };
+    if (auto data = GraphArrowDataset(dataset)) {
+        if (too_many(data->GetNumRows())) return false;
+        if (scan_table(data->GetArrowTable())) return true;
+        reason = "could not read Arrow overlap columns";
+        return false;
+    }
+    if (auto data = GraphParquetDataset(dataset)) {
+        if (too_many(data->GetNumRows())) return false;
+        // RowGroupColumn takes a leaf index. A nested field can shift it
+        // away from the logical field index, so keep name lookup there.
+        const auto schema = data->GetSchema();
+        const bool project_id = !id.empty() && schema &&
+            std::none_of(schema->fields().begin(), schema->fields().end(),
+                         [](const auto& field) { return field->type()->num_fields() != 0; });
+        for (int i = 0; i < data->GetNumRowGroups() && !scan.match; ++i) {
+            const bool read = project_id ? ScanIdentifiers(data->ReadRowGroupColumn(i, id), scan, building)
+                                         : scan_table(data->ReadRowGroup(i));
+            if (!read) {
+                reason = "could not read Parquet row group for overlap scan";
                 return false;
             }
         }
@@ -490,6 +464,7 @@ bool AppendDatasetRowSignatures(
     reason = "dataset is not a registered Arrow/Parquet table";
     return false;
 }
+} // namespace
 
 std::vector<std::string> ExactRowSignatureColumns(
     const std::vector<std::shared_ptr<arrow::Field>>& feature_fields,
@@ -532,134 +507,59 @@ bool ValidateSuppliedRoleLeakage(
 
     const std::string id_column = FindSharedStableIdentifierColumn(
         train_schema, role_schema, train_label->name(), role_label->name());
-    if (!id_column.empty()) {
-        std::unordered_set<std::string> train_ids;
-        std::string reason;
-        int64_t ignored_rows_scanned = 0;
-        if (!AppendDatasetColumnValues(train_role.dataset_name,
-                                       id_column, kMaxIdentifierScanRows,
-                                       train_ids, ignored_rows_scanned, reason)) {
-            spdlog::warn(
-                "Track70: skipped {} overlap check against Training dataset '{}' using identifier '{}': {}",
-                role_name, train_role.dataset_name, id_column, reason);
+    std::vector<std::string> train_columns, role_columns;
+    if (id_column.empty()) {
+        const auto row_count = [](const std::string& name) -> int64_t {
+            if (auto data = GraphArrowDataset(name)) return data->GetNumRows();
+            if (auto data = GraphParquetDataset(name)) return data->GetNumRows();
+            return 0;
+        };
+        const auto train_rows = row_count(train_role.dataset_name);
+        const auto role_rows = row_count(role.dataset_name);
+        if (train_rows > kMaxExactRowScanRows - role_rows) {
+            spdlog::warn("Track70: skipped exact-row {} overlap check for '{}' ({} training, {} supplied rows)",
+                         role_name, role.dataset_name, train_rows, role_rows);
             status = cyxwiz::PartitionLeakageStatus::Unavailable;
-            status_reason = reason;
+            status_reason = "no shared stable identifier and exact-row scan limit exceeded";
             return true;
         }
-
-        std::unordered_set<std::string> role_ids;
-        reason.clear();
-        if (!AppendDatasetColumnValues(role.dataset_name,
-                                       id_column, kMaxIdentifierScanRows,
-                                       role_ids, ignored_rows_scanned, reason)) {
-            spdlog::warn(
-                "Track70: skipped {} overlap check for dataset '{}' using identifier '{}': {}",
-                role_name, role.dataset_name, id_column, reason);
-            status = cyxwiz::PartitionLeakageStatus::Unavailable;
-            status_reason = reason;
-            return true;
-        }
-
-        for (const auto& id : role_ids) {
-            if (train_ids.count(id) > 0) {
-                SetBlockedStatus(
-                    launch_result,
-                    std::string(role_name) + " dataset leakage detected",
-                    std::string(role_name) + " Dataset '" + role.dataset_name +
-                        "' overlaps Training Dataset '" +
-                        train_role.dataset_name + "' on identifier column '" +
-                        id_column + "' with value " + id +
-                        ". External " + role_name +
-                        " data must not duplicate Training rows.");
-                status = cyxwiz::PartitionLeakageStatus::Failed;
-                status_reason = "overlap detected on identifier column '" +
-                    id_column + "'";
-                return false;
-            }
-        }
-        status = cyxwiz::PartitionLeakageStatus::Passed;
-        status_reason = "no overlap found on identifier column '" +
-            id_column + "'";
-        return true;
+        train_columns = ExactRowSignatureColumns(
+            RoleFeatureFields(train_schema, train_label->name()), train_label->name());
+        role_columns = ExactRowSignatureColumns(
+            RoleFeatureFields(role_schema, role_label->name()), role_label->name());
     }
 
-    auto train_arrow = GraphArrowDataset(train_role.dataset_name);
-    auto role_arrow = GraphArrowDataset(role.dataset_name);
-    auto train_parquet = GraphParquetDataset(train_role.dataset_name);
-    auto role_parquet = GraphParquetDataset(role.dataset_name);
-    const int64_t train_rows = train_arrow ? train_arrow->GetNumRows()
-        : train_parquet ? train_parquet->GetNumRows()
-        : 0;
-    const int64_t role_rows = role_arrow ? role_arrow->GetNumRows()
-        : role_parquet ? role_parquet->GetNumRows()
-        : 0;
-    if (train_rows + role_rows > kMaxExactRowScanRows) {
-        spdlog::warn(
-            "Track70: {} overlap check for dataset '{}' could not find a shared stable identifier and skipped exact-row comparison for {} combined rows",
-            role_name, role.dataset_name, train_rows + role_rows);
+    OverlapScan scan;
+    const auto limit = id_column.empty() ? kMaxExactRowScanRows : kMaxIdentifierScanRows;
+    if (!ScanDatasetKeys(train_role.dataset_name, id_column, train_columns, limit, scan, true, status_reason) ||
+        !ScanDatasetKeys(role.dataset_name, id_column, role_columns, limit, scan, false, status_reason)) {
+        spdlog::warn("Track70: skipped {} overlap check for '{}' against '{}': {}",
+                     role_name, role.dataset_name, train_role.dataset_name, status_reason);
         status = cyxwiz::PartitionLeakageStatus::Unavailable;
-        status_reason = "no shared stable identifier and exact-row scan limit exceeded";
         return true;
     }
 
-    const auto train_features =
-        RoleFeatureFields(train_schema, train_label->name());
-    const std::vector<std::string> train_columns =
-        ExactRowSignatureColumns(train_features, train_label->name());
-    const auto role_features =
-        RoleFeatureFields(role_schema, role_label->name());
-    std::vector<std::string> role_columns;
-    role_columns.reserve(role_features.size() + 1);
-    for (const auto& field : role_features) {
-        if (field) role_columns.push_back(field->name());
+    if (scan.match) {
+        const std::string overlap = id_column.empty()
+            ? "contains an exact row also present in Training Dataset '" + train_role.dataset_name + "'"
+            : "overlaps Training Dataset '" + train_role.dataset_name + "' on identifier column '" +
+                  id_column + "' with value " + *scan.match;
+        SetBlockedStatus(launch_result, std::string(role_name) + " dataset leakage detected",
+                         std::string(role_name) + " Dataset '" + role.dataset_name + "' " + overlap +
+                             ". External " + role_name + " data must not duplicate Training rows.");
+        status = cyxwiz::PartitionLeakageStatus::Failed;
+        status_reason = id_column.empty() ? "an exact duplicate row overlaps Training Dataset"
+                                          : "overlap detected on identifier column '" + id_column + "'";
+        return false;
     }
-    if (!role_label->name().empty()) role_columns.push_back(role_label->name());
-
-    std::unordered_set<std::string> train_rows_seen;
-    std::string reason;
-    std::string ignored_example;
-    if (!AppendDatasetRowSignatures(train_role.dataset_name,
-                                    train_columns, kMaxExactRowScanRows,
-                                    train_rows_seen, ignored_example, reason)) {
-        spdlog::warn(
-            "Track70: skipped exact-row {} overlap check for Training dataset '{}': {}",
-            role_name, train_role.dataset_name, reason);
+    if (scan.missing_id) {
         status = cyxwiz::PartitionLeakageStatus::Unavailable;
-        status_reason = reason;
+        status_reason = "identifier column '" + id_column + "' contains null values";
         return true;
     }
-
-    std::unordered_set<std::string> role_rows_seen;
-    reason.clear();
-    if (!AppendDatasetRowSignatures(role.dataset_name,
-                                    role_columns, kMaxExactRowScanRows,
-                                    role_rows_seen, ignored_example, reason)) {
-        spdlog::warn(
-            "Track70: skipped exact-row {} overlap check for dataset '{}': {}",
-            role_name, role.dataset_name, reason);
-        status = cyxwiz::PartitionLeakageStatus::Unavailable;
-        status_reason = reason;
-        return true;
-    }
-
-    for (const auto& signature : role_rows_seen) {
-        if (train_rows_seen.count(signature) > 0) {
-            SetBlockedStatus(
-                launch_result,
-                std::string(role_name) + " dataset leakage detected",
-                std::string(role_name) + " Dataset '" + role.dataset_name +
-                    "' contains an exact row also present in Training Dataset '" +
-                    train_role.dataset_name +
-                    "'. External " + role_name +
-                    " data must not duplicate Training rows.");
-            status = cyxwiz::PartitionLeakageStatus::Failed;
-            status_reason = "an exact duplicate row overlaps Training Dataset";
-            return false;
-        }
-    }
-
     status = cyxwiz::PartitionLeakageStatus::Passed;
-    status_reason = "bounded exact-row comparison found no overlap";
+    status_reason = id_column.empty() ? "bounded exact-row comparison found no overlap"
+                                      : "no overlap found on identifier column '" + id_column + "'";
     return true;
 }
 

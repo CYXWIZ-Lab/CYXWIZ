@@ -11,6 +11,8 @@
 #include "../src/core/debug_node_inspector.h"
 #include "../src/core/debug_operator_trace_adapter.h"
 #include "../src/core/debug_operator_trace_producer.h"
+#include "../src/core/debug_sample_source.h"
+#include "../src/core/data_registry.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/debug_run_store.h"
 #include "../src/core/debug_runtime_backend_classifier.h"
@@ -2668,6 +2670,82 @@ void TestOperatorBackedPreprocessingTraceContract() {
           "operator-backed trace should include output schema summary");
 }
 
+void TestDataSplitTrace() {
+    // A preassigned, imbalanced table distinguishes membership from both
+    // configured ratios and the rows emitted by the training sampler.
+    arrow::FloatBuilder features;
+    arrow::Int32Builder labels;
+    arrow::Int8Builder partitions;
+    const int8_t parts[] = {0, 0, 0, 0, 0, 0, 0, 1, 2, 1};
+    for (int i = 0; i < 10; ++i) {
+        Check(features.Append(static_cast<float>(i)).ok() && labels.Append(i % 2).ok() &&
+                  partitions.Append(parts[i]).ok(), "build split fixture");
+    }
+    std::shared_ptr<arrow::Array> x, y, p;
+    Check(features.Finish(&x).ok() && labels.Finish(&y).ok() && partitions.Finish(&p).ok(),
+          "finish split fixture");
+    const auto table = arrow::Table::Make(arrow::schema({
+        arrow::field("x", arrow::float32()), arrow::field("label", arrow::int32()),
+        arrow::field("__partition__", arrow::int8())}), {x, y, p});
+    const std::string name = "split_trace_fixture";
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    Check(registry.RegisterArrowTable(table, name) != nullptr, "register split fixture");
+
+    cyxwiz::TrainingConfiguration config;
+    config.dataset_name = config.dataset_roles.train.dataset_name = name;
+    config.dataset_roles.train.label_column = "label";
+    config.data_source_node_id = 1;
+    config.has_data_split = true;
+    config.data_split_node_id = 2;
+    config.input_size = 1;
+    config.input_shape = {1};
+    config.output_size = 2;
+    config.loss_type = gui::NodeType::CrossEntropyLoss;
+    config.balance_classes = true;
+    config.balance_mode = "oversample";
+
+    auto data = MakeNode(1, gui::NodeType::DataInput, "Data");
+    data.parameters["dataset_name"] = name;
+    const auto split = MakeNode(2, gui::NodeType::DataSplit, "Split");
+    const auto loader = MakeNode(3, gui::NodeType::DataLoader, "Loader");
+    gui::NodeLink in, out;
+    in.from_node = 1;
+    in.to_node = out.from_node = 2;
+    out.to_node = 3;
+    cyxwiz::DebugOperatorTraceProducer producer;
+    auto trace = [&](size_t row, const cyxwiz::DebugTableSplit* evidence) {
+        auto records = producer.TracePreprocessingGraph(
+            "split-run", {data, split, loader}, {in, out}, table, name, row, 1, evidence);
+        Check(records.size() == 1 && records.front().node_id == 2, "stop at the observed split");
+        return records.front();
+    };
+    const char* names[] = {"train", "validation", "test"};
+    for (size_t row : {6u, 7u, 8u}) {
+        cyxwiz::DebugSampleRequest request;
+        request.index = row;
+        auto sample = cyxwiz::MakeDebugSample(config, request);
+        Check(sample.ok() && sample.table_split.has_value(), "observe split membership " + sample.unavailable);
+        const auto record = trace(row, &*sample.table_split);
+        const auto& payload = record.payload;
+        Check(record.status == "ok" && record.phase == "DataSplit" &&
+                  record.role == cyxwiz::DebugTraceRole::PreprocessingOutput &&
+                  payload.at("debug_row_count") == 1 && payload.at("selected_sample_index") == row &&
+                  payload.at("selected_part") == names[parts[row]] &&
+                  payload.at("train_rows") == 7 && payload.at("validation_rows") == 2 &&
+                  payload.at("test_rows") == 1, "trace the original partitions independently of preview and balancing");
+
+        auto wrong = *sample.table_split;
+        Check(trace(row, nullptr).status == "warning" && trace(row + 1, &wrong).status == "warning",
+              "never infer an unobserved row");
+        wrong.source_node_id = 5;
+        Check(trace(row, &wrong).status == "warning", "reject another source");
+        wrong = *sample.table_split;
+        wrong.node_id = 5;
+        Check(trace(row, &wrong).status == "warning", "reject another split");
+    }
+    registry.UnloadDataset(name);
+}
+
 void TestOperatorTraceProducerContract() {
     auto text = FinishStringArray({
         "Small text sample",
@@ -3160,7 +3238,7 @@ void TestOperatorTraceProducerContract() {
                   cyxwiz::errors::Runtime::UnsupportedNode,
           "unsupported-only cycle issue should expose unsupported-node code");
     Check(unsupported_cycle_traces[0].payload["message"].get<std::string>().find(
-              "supports TextTokenizer only") != std::string::npos,
+              "No preprocessing trace is available for this operator") != std::string::npos,
           "unsupported-only cycle should not be masked by topology validation");
 
     const auto mixed_cycle_traces = producer.TracePreprocessingGraph(
@@ -3189,7 +3267,7 @@ void TestOperatorTraceProducerContract() {
                   cyxwiz::errors::Runtime::UnsupportedNode,
           "mixed unsupported cycle issue should expose unsupported-node code");
     Check(mixed_cycle_traces[1].payload["message"].get<std::string>().find(
-              "supports TextTokenizer only") != std::string::npos,
+              "No preprocessing trace is available for this operator") != std::string::npos,
           "mixed unsupported cycle should not report graph-walk topology failure");
 
     auto unsupported = MakeNode(3, gui::NodeType::Dense, "Dense Head");
@@ -3284,7 +3362,7 @@ void TestOperatorTraceProducerContract() {
                   cyxwiz::errors::Runtime::UnsupportedNode,
           "unsupported boundary issue should expose unsupported-node code");
     Check(tokenizer_after_unsupported_traces[0].payload["message"].get<std::string>().find(
-              "supports TextTokenizer only") != std::string::npos,
+              "No preprocessing trace is available for this operator") != std::string::npos,
           "unsupported boundary warning should explain skipped downstream trace");
 
     const auto direct_and_unsupported_tokenizer_traces = producer.TracePreprocessingGraph(
@@ -3312,7 +3390,7 @@ void TestOperatorTraceProducerContract() {
                   cyxwiz::errors::Runtime::UnsupportedNode,
           "unsupported side path issue should expose unsupported-node code");
     Check(direct_and_unsupported_tokenizer_traces[1].payload["message"].get<std::string>().find(
-              "supports TextTokenizer only") != std::string::npos,
+              "No preprocessing trace is available for this operator") != std::string::npos,
           "unsupported side path should not be reported as branched topology");
 
     auto invalid_tokenizer = tokenizer;
@@ -4505,6 +4583,7 @@ int main() {
     TestNodeInspectorSummaryContract();
     TestNodeExplanationTraceContract();
     TestOperatorBackedPreprocessingTraceContract();
+    TestDataSplitTrace();
     TestOperatorTraceProducerContract();
     TestSmokeSampleSelectionContract();
     TestRecommendationContract();

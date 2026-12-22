@@ -1,9 +1,14 @@
 #include "graph_topology_utils.h"
+#include "training_input_graph.h"
 
 #include <queue>
 #include <unordered_map>
 
 namespace cyxwiz {
+
+int TrainingInputFeeder(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    return training_input::FindTrainingFeeder(nodes, links);
+}
 
 std::unordered_set<int> CollectReachableNodeIds(
     int source_node_id,
@@ -58,10 +63,16 @@ std::unordered_set<int> CollectAncestorNodeIds(
     int sink_node_id,
     const IncomingNodeMap& incoming) {
 
+    return CollectAncestorsOf({sink_node_id}, incoming);
+}
+
+std::unordered_set<int> CollectAncestorsOf(
+    const std::vector<int>& sink_ids,
+    const IncomingNodeMap& incoming) {
     std::unordered_set<int> visited;
     std::queue<int> pending;
-    visited.insert(sink_node_id);
-    pending.push(sink_node_id);
+    for (int id : sink_ids)
+        if (visited.insert(id).second) pending.push(id);
 
     while (!pending.empty()) {
         const int current = pending.front();
@@ -80,6 +91,23 @@ std::unordered_set<int> CollectAncestorNodeIds(
     }
 
     return visited;
+}
+
+bool CollectRowCountChecks(int start, const std::map<int, std::vector<int>>& downstream,
+                           const std::function<bool(int)>& is_check, std::vector<int>& checks) {
+    checks.clear();
+    std::unordered_set<int> seen{start};
+    for (int at = start;;) {
+        const auto it = downstream.find(at);
+        if (it == downstream.end() || it->second.size() != 1) return true;
+        at = it->second.front();
+        if (!is_check(at)) return true;
+        if (!seen.insert(at).second) {
+            checks.clear();
+            return false;
+        }
+        checks.push_back(at);
+    }
 }
 
 bool HasOutgoingLink(
@@ -122,9 +150,14 @@ std::vector<int> CollectDataInputsToLoad(
     const std::vector<gui::NodeLink>& links,
     const std::function<bool(const std::string& dataset_name)>& is_loaded) {
 
+    std::vector<int> loaders;
+    for (const auto& node : nodes)
+        if (node.type == gui::NodeType::DataLoader) loaders.push_back(node.id);
+    if (loaders.empty()) return {};
+    const auto feeding_loader = CollectAncestorsOf(loaders, BuildIncomingNodeMap(links));
     std::vector<int> ids;
     for (const auto& node : nodes) {
-        if (node.type != gui::NodeType::DataInput) continue;
+        if (node.type != gui::NodeType::DataInput || !feeding_loader.count(node.id)) continue;
         const std::string source_type = Parameter(node, "source_type");
         if (!source_type.empty() && source_type != "file") continue;
         const std::string file = Parameter(node, "file_path");
@@ -132,10 +165,6 @@ std::vector<int> CollectDataInputsToLoad(
         if (file.empty() && folder.empty()) continue;
         const std::string dataset = Parameter(node, "dataset_name");
         if (!dataset.empty() && is_loaded(dataset)) continue;
-        if (!FindFirstReachableNodeOfType(nodes, CollectReachableNodeIds(node.id, links),
-                                          gui::NodeType::DataLoader)) {
-            continue;
-        }
         ids.push_back(node.id);
     }
     return ids;

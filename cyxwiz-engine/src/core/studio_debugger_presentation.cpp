@@ -306,6 +306,17 @@ StudioDebuggerOutcome AggregateStudioDebuggerOutcome(
     return any_required_passed ? StudioDebuggerOutcome::Passed : StudioDebuggerOutcome::NeedsAttention;
 }
 
+std::string DebuggerBatchLabel(const TrainingTraceSummary& trace) {
+    if (trace.latest_batch > 0 && trace.latest_total_batches >= trace.latest_batch)
+        return "Batch " + std::to_string(trace.latest_batch) + "/" + std::to_string(trace.latest_total_batches);
+    for (auto it = trace.recent_events.rbegin(); it != trace.recent_events.rend(); ++it) {
+        if (it->epoch != trace.latest_epoch || it->batch <= 0 || it->total_batches < it->batch ||
+            (!it->run_id.empty() && it->run_id != trace.run_id)) continue;
+        return "Last recorded batch " + std::to_string(it->batch) + "/" + std::to_string(it->total_batches);
+    }
+    return "No batch recorded";
+}
+
 bool IsTrainingTraceLive(const TrainingTraceSummary& trace, bool training_active) {
     if (!training_active || !trace.available || trace.run_id.empty()) return false;
     const std::string status = Lower(trace.status);
@@ -316,7 +327,7 @@ bool IsTrainingTraceLive(const TrainingTraceSummary& trace, bool training_active
 
 bool UpdateStudioDebuggerTrainingTrace(
     StudioDebuggerSnapshot& snapshot, const std::string& current_run_id,
-    const TrainingTraceSummary& trace, bool training_active) {
+    TrainingTraceSummary trace, bool training_active) {
     if ((!snapshot.run_id.empty() && snapshot.run_id != current_run_id) ||
         !trace.available || trace.run_id.empty()) {
         return false;
@@ -328,9 +339,9 @@ bool UpdateStudioDebuggerTrainingTrace(
 
     const bool explicitly_selected = snapshot.mode == StudioDebuggerRunMode::RuntimeTrace ||
         (snapshot.execution.correlated && snapshot.execution.training_run_id == trace.run_id);
-    snapshot.training_trace = trace;
-    snapshot.training_trace_historical = !live;
     snapshot.execution = MakeDebugRunExecutionSummary(trace, explicitly_selected);
+    snapshot.training_trace_historical = !live;
+    snapshot.training_trace = std::move(trace);
     return true;
 }
 
@@ -740,6 +751,69 @@ bool ApplyStudioDebuggerRunSummaryTrace(StudioDebuggerSnapshot& snapshot) {
         return true;
     }
     return false;
+}
+
+DebuggerPanes PlanDebuggerPanes(float width, float preferred, bool show_outline, bool show_inspector) {
+    DebuggerPanes panes;
+    if (show_outline && width > 1310.f)
+        panes.outline = std::clamp(width * 0.145f, 176.0f, 232.0f);
+    const float room = width - panes.outline;
+    panes.compact = width <= 1060.f;
+    if (show_inspector && !panes.compact)
+        panes.inspector = std::clamp(preferred, 280.0f, std::min(640.0f, room - 470.0f));
+    return panes;
+}
+
+int DebuggerMapColumns(float width, size_t channels) {
+    // Keep the channel and its mean legible, including side-by-side comparisons.
+    const int fit = std::max(1, static_cast<int>((width + 10.f) / 158.f));
+    int columns = 1;
+    while (columns < 8 && columns * 2 <= fit && columns * 2 <= channels) columns *= 2;
+    return columns;
+}
+
+ReplayStatistics SummarizeReplayValues(const std::vector<float>& values) {
+    ReplayStatistics stats;
+    for (float v : values) {
+        if (!std::isfinite(v)) continue;
+        stats.minimum = stats.finite ? std::min(stats.minimum, v) : v;
+        stats.maximum = stats.finite ? std::max(stats.maximum, v) : v;
+        stats.mean += v;
+        stats.zeros += v == 0.f;
+        ++stats.finite;
+    }
+    if (stats.finite) stats.mean /= stats.finite;
+    return stats;
+}
+
+const char* ReplayOperationHint(const std::string& name) {
+    // Captures carry display names, not the operator configuration. Never infer
+    // a stride, kernel, pooling mode or a mapping between different shapes.
+    const auto label = Lower(name);
+    if (label == "relu") return "ReLU keeps positive values and sets negative values to zero.";
+    if (label == "pool" || label.find("pooling") != std::string::npos)
+        return "Pooling summarizes regions of each channel. Compare the input and output resolutions.";
+    if (label == "flatten") return "Flatten packs the sample into a vector for the following layer.";
+    if (label == "dense" || label == "linear")
+        return "Each output combines input features using learned weights. Select a saved parameter to inspect it.";
+    if (label == "conv" || label == "conv2d")
+        return "Convolution applies learned filters across the input. Each output channel shows one response map.";
+    return "Explore the saved tensors for this call. Offsets refer to the selected tensor.";
+}
+
+int ReplayStep(int current, int direction, int count) {
+    if (current < 0 || current >= count || (direction != 1 && direction != -1)) return -1;
+    const int next = current + direction;
+    return next >= 0 && next < count ? next : -1;
+}
+
+int NearestReplayEpoch(const std::vector<int>& epochs, float fraction) {
+    if (epochs.empty()) return -1;
+    const double target = epochs.front() + std::clamp(fraction, 0.f, 1.f) * (epochs.back() - epochs.front());
+    const auto pos = std::lower_bound(epochs.begin(), epochs.end(), target);
+    if (pos == epochs.end()) return epochs.back();
+    if (pos != epochs.begin() && target - pos[-1] < *pos - target) return pos[-1];
+    return *pos;
 }
 
 } // namespace cyxwiz

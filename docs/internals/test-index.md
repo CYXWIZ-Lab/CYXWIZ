@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 493 | 351 |
+| Engine tests | 499 | 357 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
@@ -62,6 +62,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_gradient_clipping` | Gradient clipping by the global norm against PyTorch. | yes |
 | `test_computation_truth_length_regulator` | The Length Regulator: the backend's LengthRegulatorModule, token vectors repeated by their durations in frames. | yes |
 | `test_computation_truth_linear_algebra` | The host LinearAlgebra API (the analysis panels) against PyTorch torch.linalg in float64. | yes |
+| `test_computation_truth_monotonic_alignment` | MonotonicAlignmentModule, monotonic alignment search on the device. | yes |
 | `test_computation_truth_optimization` | The optimization window's backend against sympy / scipy / torch: fixtures/optimization_truth.json from reference/generate_optimization_fixtures.py. | yes |
 | `test_computation_truth_optimizer_trajectory` | 50-step optimizer trajectories against PyTorch, in which epsilon matters. | yes |
 | `test_computation_truth_ppo` | Stable-Baselines3 loss and its gradients for Gaussian and categorical policies under three settings, log-probabilities, GAE, and the samplers' seeds and distributions, and orthogonal weight init. | yes |
@@ -81,6 +82,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_text_vectorizers` | Checks `core/node_executors/count_vectorizer_operator.h` *(no description in the source yet)* | yes |
 | `test_computation_truth_tfidf_loss` | Checks `core/execution_device_context.h` *(no description in the source yet)* | yes |
 | `test_computation_truth_time_series` | Truth for cyxwiz::TimeSeries against statsmodels / scipy fixtures (reference/generate_time_series_fixtures.py). | yes |
+| `test_computation_truth_time_to_event` | Time-to-event: the Cox Loss on the device and Harrell's C-index on the host. | yes |
 | `test_computation_truth_transformer_primitives` | Checks `core/language_model_training.h` *(no description in the source yet)* | yes |
 | `test_computation_truth_utilities` | cyxwiz::Utilities against Python. | yes |
 | `test_computation_truth_vec_normalize` | The Engine's VecNormalize (core/rl/vec_normalize) against Stable-Baselines3's. | yes |
@@ -354,6 +356,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_metric_learning_metrics` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | yes |
 | `test_ml_readiness` | Data Studio's ML readiness. | yes |
 | `test_modality_batcher_drop_last` | Checks `core/audio_manifest.h` *(no description in the source yet)* | yes |
+| `test_monotonic_alignment_training` | Monotonic Alignment in the training step. | yes |
 | `test_nas_mutation` | NAS mutations keep the graph connected: adding a layer splices it into the links that fed its target, removing one joins what fed it to what it fed. | no |
 | `test_nas_presentation` | Neural Architecture Search's presentation. | yes |
 | `test_network_worker_lifecycle` | Checks `network/datastream_client.h` *(no description in the source yet)* | yes |
@@ -491,6 +494,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_test_predictions_table` | BuildTestPredictionsTable. | yes |
 | `test_time_series_analysis_operators` | Checks `core/formats/timeseries_dataset.h` *(no description in the source yet)* | no |
 | `test_time_series_recurrent_rows` | A recurrent layer first on time-series window rows. | yes |
+| `test_time_to_event_explore` | Data Studio's Explore tab Time to event. | yes |
 
 ### Graphs, nodes and pipelines
 
@@ -510,6 +514,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_length_regulator_compile` | The Length Regulator at Compile. | yes |
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |
 | `test_ml_primitive_coverage_matrix` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | no |
+| `test_monotonic_alignment_compile` | Monotonic Alignment at Compile. | yes |
 | `test_new_node_graph_defaults` | A new Normalize's Statistics on the graph it joins. | yes |
 | `test_node_contract_gates` | Checks `core/node_metadata_registry.h` *(no description in the source yet)* | yes |
 | `test_node_explainer_cyx_decoder` | The Cyx Transformer Decoder's "How it works" in the Info panel. | yes |
@@ -621,6 +626,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_role_transform` | The run's role transform. | yes |
 | `test_run_resolver` | One run resolver for every host. | yes |
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
+| `test_time_to_event_target` | Time to event: the target a graph with a Cox Loss compiles to, its compile checks, the batchers' [B, 2] (time, event) targets, the end-of-pass row checks and the strata read by row. | yes |
 | `test_tutorial_content` | The built-in tutorials. | yes |
 | `test_user_folders` | Where the Engine writes (core/user_folders.h). | yes |
 | `test_weight_download` | Checks `network/weight_download.h` *(no description in the source yet)* | yes |
@@ -678,7 +684,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_onnx_export.cpp` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. |
 | `tests/unit/test_opencl_provider_parity.cpp` | The OpenCL neural provider. |
 | `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 17 more |
-| `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 4 more |
+| `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 5 more |
 | `tests/unit/test_pixel_shuffle_execution.cpp` | Cases "PixelShuffle rejects empty and unrepresentable geometry before ", "PixelShuffle strict permutation and inverse stay device resident", "PixelShuffle composes with trainable modules and checkpoint state" and 1 more |
 | `tests/unit/test_pooling_layer.cpp` | Cases "MaxPool2D honors negative padding and overlapping gradients", "MaxPool2D uses row-major first-index tie behavior", "MaxPool2D preserves [H, W, C, N] batch/channel layout" and 4 more |
 | `tests/unit/test_ppo_contract.cpp` | The PPO contracts (sampling, the loss, the advantages) the provider modules that serve them apply (one header in the providers' folder, not a public one). |

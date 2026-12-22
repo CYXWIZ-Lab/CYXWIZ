@@ -112,6 +112,39 @@ int main() {
               "a table shorter than the test's rows is refused");
     }
 
+    // An integer ID column is written exactly: a double holds integers only up
+    // to 2^53, and above 9e15 its shortest text is in scientific notation.
+    {
+        arrow::Int64Builder ids;
+        (void)ids.AppendValues({1234567890123456789LL, -9007199254740993LL, 42});
+        (void)ids.AppendNull();
+        arrow::UInt64Builder big;
+        (void)big.AppendValues({18446744073709551615ULL, 0, 7, 9007199254740993ULL});
+        std::shared_ptr<arrow::Array> id_array, big_array;
+        (void)ids.Finish(&id_array);
+        (void)big.Finish(&big_array);
+        std::string why;
+        cyxwiz::studio::GatheredColumn gathered, gathered_big;
+        cyxwiz::studio::ColumnGatherer by_id({3, 0, 1, 2}, true), by_big({0, 3}, true), by_value({0, 2});
+        Check(by_id.Add(std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{id_array}), why) &&
+                  by_id.Finish(gathered, why),
+              "gather int64 IDs: " + why);
+        Check(gathered.integer && cyxwiz::studio::GatheredTexts(gathered) ==
+                                      std::vector<std::string>({"", "1234567890123456789", "-9007199254740993", "42"}),
+              "int64 IDs exactly, a missing one empty");
+        Check(by_big.Add(std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{big_array}), why) &&
+                  by_big.Finish(gathered_big, why) &&
+                  cyxwiz::studio::GatheredTexts(gathered_big) ==
+                      std::vector<std::string>({"18446744073709551615", "9007199254740993"}),
+              "uint64 IDs exactly: " + why);
+        // Slicing by value reads the numbers only: no digit strings kept.
+        cyxwiz::studio::GatheredColumn numbers_only;
+        Check(by_value.Add(std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{id_array}), why) &&
+                  by_value.Finish(numbers_only, why) && !numbers_only.integer && numbers_only.labels.empty() &&
+                  numbers_only.numbers.size() == 2,
+              "without exact integers, numbers only: " + why);
+    }
+
     // A regression test.
     {
         const auto table = cyxwiz::BuildRegressionPredictionsTable({1, 2, 3}, {1.5f, 2, 1}, 1, {{4, 5, 6}, "houses"});

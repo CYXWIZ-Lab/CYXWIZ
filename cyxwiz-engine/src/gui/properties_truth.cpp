@@ -1169,6 +1169,7 @@ bool IsLossNode(NodeType type) {
            type == NodeType::HuberLoss ||
            type == NodeType::NLLLoss ||
            type == NodeType::PreferencePairLoss ||
+           type == NodeType::CoxLoss ||
            type == NodeType::SoftDiceLoss ||
            type == NodeType::TverskyLoss ||
            type == NodeType::JaccardLoss;
@@ -1204,6 +1205,29 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
             false,
             false,
             "Empty: the Data Loader's Initialize from checkpoint is the reference model."));
+        return;
+    }
+
+    // Time to event (TOFIX269 269.1): Breslow ties, the mean over the batch's
+    // events, no reduction to choose; the strata column is the C-index's.
+    if (node.type == NodeType::CoxLoss) {
+        auto ties = ResolveStringProperty(node, "Ties", "ties", "breslow", TruthOwner::Runtime, true, false, false);
+        if (ties.effective_value != "breslow") {
+            ties.statuses.clear();
+            AddStatus(ties, TruthStatus::Unsupported);
+            ties.message = "Ties must be breslow (Breslow's approximation).";
+        } else {
+            ties.message = "Breslow's approximation for tied times, as lifelines and the PyTorch reference use. The "
+                           "loss is the mean over the batch's events. Risk sets are the batch: each row is compared "
+                           "only with rows in its own batch, so use large batches (the whole training set for a few "
+                           "thousand rows). A batch with no event adds nothing; the Training Dashboard counts them.";
+        }
+        report.properties.push_back(std::move(ties));
+        report.properties.push_back(ResolveStringProperty(
+            node, "Strata column", "strata_column", "", TruthOwner::Runtime, true, false, false,
+            "Optional. The C-index is scored inside each group of this column, then averaged (for example a site, "
+            "region or cohort column). The loss itself is unchanged. The best epoch is the one with the highest "
+            "validation C-index."));
         return;
     }
 
@@ -2960,6 +2984,7 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::HuberLoss,
         NodeType::NLLLoss,
         NodeType::PreferencePairLoss,
+        NodeType::CoxLoss,
         NodeType::SoftDiceLoss,
         NodeType::TverskyLoss,
         NodeType::JaccardLoss,
@@ -2977,6 +3002,7 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::TreeModelPredictor,
         NodeType::WordEmbeddings,
         NodeType::LengthRegulator,
+        NodeType::MonotonicAlignment,
     };
     return node_types;
 }
@@ -3047,113 +3073,158 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
     report.properties.push_back(std::move(lengths));
 }
 
+// The canvas walks of the speech layers' rows (TOFIX251 251.16, 251.16a).
+static const MLNode* CanvasNode(const NodeTruthContext& context, int id) {
+    return context.nodes ? FindNodeById(*context.nodes, id) : nullptr;
+}
+
+// The link into the node's input `input`, if any.
+static const NodeLink* LinkIntoInput(const MLNode& node, size_t input, const NodeTruthContext& context) {
+    if (!context.links || node.inputs.size() <= input) return nullptr;
+    for (const auto& link : *context.links)
+        if (link.to_node == node.id && link.to_pin == node.inputs[input].id) return &link;
+    return nullptr;
+}
+
+// A row the compiler decides, read from the canvas.
+static void AddCompilerPinTruth(NodeTruthReport& report, const char* label, const char* key, std::string value,
+                                std::string message, TruthStatus status) {
+    PropertyTruth truth;
+    truth.label = label;
+    truth.canonical_key = key;
+    truth.source_key = key;
+    truth.effective_value = std::move(value);
+    truth.owner = TruthOwner::Compiler;
+    truth.message = std::move(message);
+    AddStatus(truth, status);
+    report.properties.push_back(std::move(truth));
+}
+
+// The first built-in loss reached downstream of the node, through any pin.
+static const MLNode* FirstLossAfter(int node_id, const NodeTruthContext& context) {
+    if (!context.nodes || !context.links) return nullptr;
+    std::vector<int> queue = {node_id};
+    std::set<int> seen;
+    while (!queue.empty()) {
+        const int at = queue.back();
+        queue.pop_back();
+        if (!seen.insert(at).second) continue;
+        for (const auto& link : *context.links) {
+            if (link.from_node != at) continue;
+            const MLNode* next = CanvasNode(context, link.to_node);
+            if (next && cyxwiz::IsBuiltInLossNodeType(next->type)) return next;
+            queue.push_back(link.to_node);
+        }
+    }
+    return nullptr;
+}
+
+// The Data Loader pin a node's input pin reads, walked up each node's first
+// input ("" when none is reached). `through`: the node just after the Data
+// Loader on the way (the input's own node when the pin is the loader's).
+static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContext& context,
+                                  const MLNode** through = nullptr) {
+    if (!context.links) return {};
+    int at = node_id;
+    int pin = pin_id;
+    std::set<int> walked;
+    while (walked.insert(at).second) {
+        const auto link = std::find_if(context.links->begin(), context.links->end(),
+                                       [&](const NodeLink& l) { return l.to_node == at && l.to_pin == pin; });
+        if (link == context.links->end()) return {};
+        const MLNode* from = CanvasNode(context, link->from_node);
+        if (!from) return {};
+        if (from->type == NodeType::DataLoader) {
+            if (through) *through = CanvasNode(context, at);
+            const NodePin* out = FindPin(*from, link->from_pin);
+            return out ? out->name : std::string();
+        }
+        if (from->inputs.empty()) return {};
+        at = from->id;
+        pin = from->inputs.front().id;
+    }
+    return {};
+}
+
+// The part a loss compares with: the Data Loader pin its Targets read.
+static std::string LossTargetPart(const MLNode& loss, const NodeTruthContext& context) {
+    return loss.inputs.size() > 1 ? LoaderPartInto(loss.id, loss.inputs[1].id, context) : std::string();
+}
+
+// A Length Regulator of the same Means a Monotonic Alignment reads (the
+// aligner's prior) while another Length Regulator has Predicted durations
+// (the one Speak runs): GraphCompiler::CompileLengthRegulator's rule.
+static bool IsAlignerPrior(const MLNode& node, const NodeTruthContext& context) {
+    const NodeLink* encodings = LinkIntoInput(node, 0, context);
+    if (!encodings || !context.nodes) return false;
+    bool reads_aligner_means = false, another_speaks = false;
+    for (const MLNode& other : *context.nodes) {
+        if (other.type == NodeType::MonotonicAlignment) {
+            const NodeLink* means = LinkIntoInput(other, 0, context);
+            if (means && means->from_pin == encodings->from_pin) reads_aligner_means = true;
+        } else if (other.type == NodeType::LengthRegulator && other.id != node.id &&
+                   LinkIntoInput(other, 2, context)) {
+            another_speaks = true;
+        }
+    }
+    return reads_aligner_means && another_speaks;
+}
+
 // A Length Regulator's pins (TOFIX251 251.16, design tofix251_s16 section 7):
 // which pin feeds Training, Evaluate and Run Test, which feeds Speak, and how
 // many frames it makes. Read from the canvas's links.
 static void AddLengthRegulatorTruth(NodeTruthReport& report, const MLNode& node, const NodeTruthContext& context) {
-    const auto find_node = [&](int id) -> const MLNode* {
-        if (!context.nodes) return nullptr;
-        for (const auto& n : *context.nodes)
-            if (n.id == id) return &n;
-        return nullptr;
-    };
-    const auto link_into = [&](size_t input) -> const NodeLink* {
-        if (!context.links || node.inputs.size() <= input) return nullptr;
-        for (const auto& link : *context.links)
-            if (link.to_node == node.id && link.to_pin == node.inputs[input].id) return &link;
-        return nullptr;
-    };
-    const auto add = [&](const char* label, const char* key, std::string value, std::string message,
-                         TruthStatus status) {
-        PropertyTruth truth;
-        truth.label = label;
-        truth.canonical_key = key;
-        truth.source_key = key;
-        truth.effective_value = std::move(value);
-        truth.owner = TruthOwner::Compiler;
-        truth.message = std::move(message);
-        AddStatus(truth, status);
-        report.properties.push_back(std::move(truth));
-    };
     const std::string name = "Length Regulator '" + node.name + "'";
 
-    if (const NodeLink* durations = link_into(1)) {
-        const MLNode* source = find_node(durations->from_node);
+    if (const NodeLink* durations = LinkIntoInput(node, 1, context)) {
+        const MLNode* source = CanvasNode(context, durations->from_node);
         const std::string from = source ? source->name : std::string("its source");
-        // The design's words name a Monotonic Alignment source too (251.16a);
-        // until it exists, the Data Loader's pin is the one source.
-        const bool loader = source && source->type == NodeType::DataLoader;
-        add("Durations", "pin.durations", from,
-            "Training, Evaluate and Run Test: from '" + from + "'" +
-                (loader ? std::string(" (the Data Loader's durations pin).") : std::string(".")),
-            TruthStatus::OK);
+        // Its two sources (251.16a): the Data Loader's pin (durations From a
+        // column) or a Monotonic Alignment's Durations (Align mode).
+        std::string whose = ".";
+        if (source && source->type == NodeType::DataLoader)
+            whose = " (the Data Loader's durations pin).";
+        else if (source && source->type == NodeType::MonotonicAlignment)
+            whose = " (the Monotonic Alignment's Durations, found while training).";
+        AddCompilerPinTruth(report, "Durations", "pin.durations", from,
+                            "Training, Evaluate and Run Test: from '" + from + "'" + whose, TruthStatus::OK);
     } else {
-        add("Durations", "pin.durations", "Not wired",
-            name + " has nothing on its Durations pin: wire the Data Loader's durations pin (durations From a "
-                   "column), or a Monotonic Alignment node's Durations output.",
-            TruthStatus::Missing);
+        AddCompilerPinTruth(report, "Durations", "pin.durations", "Not wired",
+                            name + " has nothing on its Durations pin: wire the Data Loader's durations pin (durations "
+                                   "From a column), or a Monotonic Alignment node's Durations output.",
+                            TruthStatus::Missing);
     }
 
     const auto form = node.parameters.find("predicted_form");
     const bool frames_form = form != node.parameters.end() && form->second == "frames";
-    if (const NodeLink* predicted = link_into(2)) {
-        const MLNode* head = find_node(predicted->from_node);
+    if (const NodeLink* predicted = LinkIntoInput(node, 2, context)) {
+        const MLNode* head = CanvasNode(context, predicted->from_node);
         const std::string from = head ? head->name : std::string("its source");
-        add("Predicted durations", "pin.predicted_durations", from,
-            "Speak: from '" + from + "'; frames per character = " +
-                (frames_form ? std::string("max(1, round(p x duration scale))")
-                             : std::string("max(1, round((e^p - 1) x duration scale))")) +
-                ", 0 after the text.",
-            TruthStatus::OK);
+        AddCompilerPinTruth(report, "Predicted durations", "pin.predicted_durations", from,
+                            "Speak: from '" + from + "'; frames per character = " +
+                                (frames_form ? std::string("max(1, round(p x duration scale))")
+                                             : std::string("max(1, round((e^p - 1) x duration scale))")) +
+                                ", 0 after the text.",
+                            TruthStatus::OK);
+    } else if (IsAlignerPrior(node, context)) {
+        // The aligner's prior (251.16a): it only trains the aligner and is
+        // never spoken, as Compile says (no Speak warning).
+        AddCompilerPinTruth(report, "Predicted durations", "pin.predicted_durations", "not needed",
+                            name + " spreads the Means a Monotonic Alignment reads over the frames for the prior "
+                                   "loss: it trains the aligner and is never spoken; Speak runs the Length "
+                                   "Regulator that has Predicted durations.",
+                            TruthStatus::OK);
     } else {
-        add("Predicted durations", "pin.predicted_durations", "Not wired", "Not wired: Speak cannot run this model.",
-            TruthStatus::Missing);
+        AddCompilerPinTruth(report, "Predicted durations", "pin.predicted_durations", "Not wired",
+                            "Not wired: Speak cannot run this model.", TruthStatus::Missing);
     }
 
     // The part the losses after it read as their targets: the Data Loader pin
     // upstream of the first loss its output reaches.
-    std::string part;
-    if (context.nodes && context.links) {
-        std::vector<int> queue = {node.id};
-        std::set<int> seen;
-        const MLNode* loss = nullptr;
-        while (!queue.empty() && !loss) {
-            const int at = queue.back();
-            queue.pop_back();
-            if (!seen.insert(at).second) continue;
-            for (const auto& link : *context.links) {
-                if (link.from_node != at) continue;
-                const MLNode* next = find_node(link.to_node);
-                if (next && cyxwiz::IsBuiltInLossNodeType(next->type)) {
-                    loss = next;
-                    break;
-                }
-                queue.push_back(link.to_node);
-            }
-        }
-        if (loss && loss->inputs.size() > 1) {
-            int pin = loss->inputs[1].id;
-            int at = loss->id;
-            std::set<int> walked;
-            for (bool found = true; found && part.empty() && walked.insert(at).second;) {
-                found = false;
-                for (const auto& link : *context.links) {
-                    if (link.to_node != at || link.to_pin != pin) continue;
-                    const MLNode* from = find_node(link.from_node);
-                    if (from && from->type == NodeType::DataLoader) {
-                        for (const auto& out : from->outputs)
-                            if (out.id == link.from_pin) part = out.name;
-                    } else if (from && !from->inputs.empty()) {
-                        at = from->id;
-                        pin = from->inputs.front().id;
-                        found = true;
-                    }
-                    break;
-                }
-            }
-        }
-    }
-    add("Frames", "pin.frames", part.empty() ? std::string("Not found") : part,
+    const MLNode* loss = FirstLossAfter(node.id, context);
+    const std::string part = loss ? LossTargetPart(*loss, context) : std::string();
+    AddCompilerPinTruth(
+        report, "Frames", "pin.frames", part.empty() ? std::string("Not found") : part,
         part.empty() ? name + " makes frames that no loss compares with the recordings: lead its output, through "
                               "the layers after it, into a loss whose Targets come from the Data Loader's audio pin."
                      : "As many as the recordings in the batch ('" + part +
@@ -3162,12 +3233,103 @@ static void AddLengthRegulatorTruth(NodeTruthReport& report, const MLNode& node,
         part.empty() ? TruthStatus::Missing : TruthStatus::OK);
 }
 
+// A Monotonic Alignment's pins (TOFIX251 251.16a, design tofix251_s16
+// sections 12, 15, 17 and 22): where its Means and Frames come from, what
+// reads its Durations, and the prior loss that trains its Means, in
+// Compile's words (A3, A5, A6) where one is missing. Read from the canvas.
+static void AddMonotonicAlignmentTruth(NodeTruthReport& report, const MLNode& node, const NodeTruthContext& context) {
+    const std::string name = "Monotonic Alignment '" + node.name + "'";
+    const NodeLink* means = LinkIntoInput(node, 0, context);
+    if (means) {
+        const MLNode* source = CanvasNode(context, means->from_node);
+        const std::string from = source ? source->name : std::string("its source");
+        AddCompilerPinTruth(report, "Means", "pin.means", from, "Each character's Mel mean, from '" + from + "'.",
+                            TruthStatus::OK);
+    } else {
+        AddCompilerPinTruth(report, "Means", "pin.means", "Not wired",
+                            name + " has nothing on its Means pin: wire a Time Distributed with as many units as the "
+                                   "Mel node has bins.",
+                            TruthStatus::Missing);
+    }
+
+    // Frames: the audio part through a feature node (the compiler's Mel
+    // Spectrogram, Spectrogram or MFCC), no layer of the model on the way.
+    const MLNode* features = nullptr;
+    const std::string part =
+        node.inputs.size() > 1 ? LoaderPartInto(node.id, node.inputs[1].id, context, &features) : std::string();
+    const bool through_features =
+        features && (features->type == NodeType::MelSpectrogram || features->type == NodeType::Spectrogram ||
+                     features->type == NodeType::MFCC);
+    if (part == cyxwiz::kSpeechAudioField && through_features) {
+        AddCompilerPinTruth(report, "Frames", "pin.frames", features->name,
+                            "The recordings' Mel frames: the Data Loader's audio pin through '" + features->name +
+                                "'; each row's own frames, the padding after them left out.",
+                            TruthStatus::OK);
+    } else {
+        AddCompilerPinTruth(report, "Frames", "pin.frames", part.empty() ? std::string("Not wired") : part,
+                            name + " aligns to the recordings' Mel frames: wire its Frames pin from the Data Loader's "
+                                   "audio pin, through the Mel node.",
+                            TruthStatus::Missing);
+    }
+
+    // Durations: the nodes that read them (the Length Regulators and the
+    // duration loss's Targets).
+    std::vector<std::string> readers;
+    if (!node.outputs.empty() && context.links)
+        for (const auto& link : *context.links)
+            if (link.from_node == node.id && link.from_pin == node.outputs.front().id)
+                if (const MLNode* reader = CanvasNode(context, link.to_node))
+                    readers.push_back("'" + reader->name + "'");
+    if (readers.empty()) {
+        AddCompilerPinTruth(report, "Durations", "pin.durations", "Not read",
+                            name + " finds durations that nothing reads: wire its Durations output to a Length "
+                                   "Regulator.",
+                            TruthStatus::Missing);
+    } else {
+        std::string names;
+        for (size_t i = 0; i < readers.size(); ++i)
+            names += (i == 0 ? "" : i + 1 == readers.size() ? " and " : ", ") + readers[i];
+        AddCompilerPinTruth(report, "Durations", "pin.durations", std::to_string(readers.size()) + " read",
+                            "Frames per character, whole numbers, 0 after the text; read by " + names + ".",
+                            TruthStatus::OK);
+    }
+
+    // The prior loss (A5): a Length Regulator of the same Means by these
+    // Durations, into a loss whose Targets are the audio part.
+    const MLNode* prior = nullptr;
+    if (means && context.nodes && context.links && !node.outputs.empty()) {
+        for (const auto& regulator : *context.nodes) {
+            if (prior) break;
+            if (regulator.type != NodeType::LengthRegulator) continue;
+            const NodeLink* encodings = LinkIntoInput(regulator, 0, context);
+            const NodeLink* durations = LinkIntoInput(regulator, 1, context);
+            if (!encodings || !durations || encodings->from_pin != means->from_pin ||
+                durations->from_pin != node.outputs.front().id)
+                continue;
+            const MLNode* loss = FirstLossAfter(regulator.id, context);
+            if (loss && LossTargetPart(*loss, context) == cyxwiz::kSpeechAudioField) prior = loss;
+        }
+    }
+    if (prior) {
+        AddCompilerPinTruth(report, "Alignment", "alignment", prior->name,
+                            "Monotonic Alignment: the most likely path of characters over frames; no gradient flows "
+                            "through it; trained by the prior loss '" + prior->name + "'.",
+                            TruthStatus::OK);
+    } else {
+        AddCompilerPinTruth(report, "Alignment", "alignment", "No prior loss",
+                            name + " learns from its Means, and no loss trains them: add a Length Regulator from "
+                                   "the same Means and these Durations into an MSE Loss whose Targets are the Data "
+                                   "Loader's audio pin.",
+                            TruthStatus::Missing);
+    }
+}
+
 // A paired speech Data Input (a table file of recordings with their text): its
 // columns, durations and case, set in the Data Input dialog; no label column
-// and no classes. In Align mode the durations say, in Compile's words, that
-// this build has no aligner, when the durations pin of a Data Loader it
-// reaches is wired (Compile refuses it); unwired, they say what the pin will
-// give.
+// and no classes. The durations row gives Compile's words where it refuses:
+// Align with the durations pin of a Data Loader it reaches wired (A1), a
+// column with a Monotonic Alignment in the graph (A2); otherwise what the
+// chosen way gives.
 static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode& node,
                                           const DatasetTruthFact* fact, const NodeTruthContext& context) {
     namespace view = cyxwiz::audio_input_view;
@@ -3196,7 +3358,6 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
     column("Text column", "audio_text_col", settings.text_column, "found by its name");
     column("Speaker column", "audio_speaker_col", settings.speaker_column, "found by its name, or none");
     column("Group column", "audio_group_col", settings.group_column, "none");
-    // Until the aligner exists only a wired durations pin is refused.
     // The parts leave by the Data Loaders it reaches (TOFIX251 251.13b).
     bool durations_wired = false;
     if (context.nodes && context.links)
@@ -3207,18 +3368,44 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
                                   std::any_of(context.links->begin(), context.links->end(),
                                               [&pin](const NodeLink& link) { return link.from_pin == pin.id; });
             }
+    // The Monotonic Alignment in the graph, if any (TOFIX251 251.16a).
+    const MLNode* aligner = nullptr;
+    if (context.nodes)
+        for (const auto& candidate : *context.nodes)
+            if (!aligner && candidate.type == NodeType::MonotonicAlignment) aligner = &candidate;
+    const std::string data = "'" + node.name + "'";
+    const std::string durations_column =
+        settings.durations_column.empty() ? std::string("durations") : settings.durations_column;
     if (settings.durations == cyxwiz::AudioDurationsMode::Align && durations_wired)
         add("Durations", "audio_durations", "align in the Engine",
-            std::string(cyxwiz::kPairedDurationsNeedAligner) + ": Compile refuses the durations pin wired in this mode.",
+            "In Align mode the durations come from a Monotonic Alignment node, not from " + data +
+                ": wire the Monotonic Alignment node's Durations output where the durations pin goes, or choose From "
+                "a column on " + data + ".",
             TruthStatus::Unsupported);
+    else if (settings.durations == cyxwiz::AudioDurationsMode::Align && aligner)
+        add("Durations", "audio_durations", "align in the Engine",
+            "Align: Monotonic Alignment '" + aligner->name +
+                "' finds each character's frames while training; the Data Loader's durations pin gives nothing in "
+                "this mode.");
     else if (settings.durations == cyxwiz::AudioDurationsMode::Align)
         add("Durations", "audio_durations", "align in the Engine",
-            "The durations pin gives each character's Mel frames from the aligner while training. It is not wired; "
-            "wired, Compile refuses it until the aligner exists.");
+            "Align: a Monotonic Alignment node in the graph finds each character's frames while training; the Data "
+            "Loader's durations pin gives nothing in this mode.");
+    else if (aligner)
+        add("Durations", "audio_durations", "from the column '" + durations_column + "'",
+            "Monotonic Alignment '" + aligner->name + "' finds the durations, and " + data +
+                " reads them from the column '" + durations_column + "': choose Align on " + data +
+                ", or remove the Monotonic Alignment node.",
+            TruthStatus::Unsupported);
     else
-        add("Durations", "audio_durations",
-            "from the column '" + (settings.durations_column.empty() ? std::string("durations") : settings.durations_column) + "'",
-            {});
+        add("Durations", "audio_durations", "from the column '" + durations_column + "'", {});
+    if (settings.durations == cyxwiz::AudioDurationsMode::Column) {
+        const bool mel = settings.durations_count.unit == cyxwiz::AudioDurationsUnit::MelFrames;
+        add("Counted in", "audio_durations_unit",
+            mel ? "this Mel's frames" : cyxwiz::AudioDurationsCountText(settings.durations_count),
+            mel ? "The column's numbers are read as they are."
+                : "The Engine converts the column's numbers to the Mel node's frames.");
+    }
     add("Lower case", "audio_lowercase", settings.lowercase ? "true" : "false", "Texts are read in lower case.");
 }
 
@@ -3275,6 +3462,20 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
         }
 
         report.properties.push_back(std::move(label_truth));
+
+        // The time-to-event target's event column (TOFIX269 269.1): set in
+        // the dialog beside the label; read only by a Cox Loss.
+        if (const auto event = node.parameters.find("event_column");
+            event != node.parameters.end() && !event->second.empty()) {
+            auto event_truth = ResolveAliasedStringProperty(
+                node, "Event column", "event_column", {"event_column"}, TruthOwner::Loader, false, true);
+            if (fact && fact->found && !fact->columns.empty() &&
+                !ContainsColumn(fact->columns, event_truth.effective_value)) {
+                AddStatus(event_truth, TruthStatus::Missing);
+                event_truth.message = "Event column was not found in loaded dataset columns.";
+            }
+            report.properties.push_back(std::move(event_truth));
+        }
     }
 
     if (node.type == NodeType::DataOutput) {
@@ -3373,6 +3574,7 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
     }
 
     if (node.type == NodeType::LengthRegulator) AddLengthRegulatorTruth(report, node, context);
+    if (node.type == NodeType::MonotonicAlignment) AddMonotonicAlignmentTruth(report, node, context);
 
     if (node.type == NodeType::MultiHeadAttention ||
         node.type == NodeType::TransformerEncoder ||
