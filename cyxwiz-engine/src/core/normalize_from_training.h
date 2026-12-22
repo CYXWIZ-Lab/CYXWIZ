@@ -24,6 +24,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <functional>
@@ -126,6 +127,13 @@ struct ProfiledColumnFacts {
 // unless every column lies within 0..1); otherwise the rows are read.
 void KeepProfiledColumns(const std::string& dataset, const std::weak_ptr<const void>& table,
                          std::vector<ProfiledColumnFacts> columns, size_t rows);
+
+// Counts what the column check can read without a graph edit: a profile
+// kept (KeepProfiledColumns) or a table a run of the steps before the Data
+// Split made (KeepTrainingInputTable, held_training_input.h). The canvas's
+// background compile mixes it into its revision, so its notes follow.
+uint64_t ColumnCheckSourcesGeneration();
+void ColumnCheckSourcesChanged();
 // nullptr without a table, without columns, or when a column is not numbers.
 std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
                                                             const std::shared_ptr<arrow::Table>& table,

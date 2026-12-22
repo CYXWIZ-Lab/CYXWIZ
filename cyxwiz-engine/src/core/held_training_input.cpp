@@ -4,6 +4,7 @@
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_fingerprint.h"
 #include "graph_topology_utils.h"
+#include "normalize_from_training.h"
 
 #include <cstdint>
 #include <map>
@@ -55,6 +56,7 @@ void KeepTrainingInputTable(const std::vector<gui::MLNode>& nodes, const std::ve
     std::erase_if(g_held, [](const auto& entry) { return entry.second.table.expired(); });
     if (g_held.size() >= kHeldTables && g_held.count(settings) == 0) g_held.clear();
     g_held[settings] = std::move(held);
+    ColumnCheckSourcesChanged();
 }
 
 std::string HeldTrainingInputTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {

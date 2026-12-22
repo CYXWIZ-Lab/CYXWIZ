@@ -2,6 +2,7 @@
 
 #include "extension_node_registry.h"
 #include "model_builder.h"
+#include "normalize_from_training.h"
 #include "rl/engine_terms.h"
 #include "weight_start.h"
 
@@ -128,11 +129,12 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
     Collect();
     canvas_empty_ = nodes.empty();
     // An extension (or a task's Python term) registered, removed or approved changes what the graph
-    // compiles to, without a graph edit.
+    // compiles to, without a graph edit; so does a table or a profile the Normalize column check can
+    // now read (its notes).
     const uint64_t revision =
         HashGraph(nodes, links) ^ (ExtensionNodeRegistry::Instance().Generation() * 0x9E3779B97F4A7C15ULL) ^
         (rl::EngineTermRegistry::Instance().Changes() * 0xD6E8FEB86659FD93ULL) ^
-        (invalidations_ * 0xC2B2AE3D27D4EB4FULL);
+        (invalidations_ * 0xC2B2AE3D27D4EB4FULL) ^ (ColumnCheckSourcesGeneration() * 0x165667B19E3779F9ULL);
     if (!seen_any_ || revision != seen_revision_) {
         seen_any_ = true;
         seen_revision_ = revision;

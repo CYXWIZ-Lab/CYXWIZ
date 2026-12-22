@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -329,11 +330,22 @@ void KeepProfiledColumns(const std::string& dataset, const std::weak_ptr<const v
     if (dataset.empty() || table.expired()) return;
     ProfileEntry entry{table, {}, rows};
     for (auto& column : columns) entry.columns[column.name] = std::move(column);
-    std::lock_guard<std::mutex> lock(g_sample_mutex);
-    std::erase_if(g_profiles, [](const auto& kept) { return kept.second.table.expired(); });
-    if (g_profiles.size() >= kKeptSamples && g_profiles.count(dataset) == 0) g_profiles.clear();
-    g_profiles[dataset] = std::move(entry);
+    {
+        std::lock_guard<std::mutex> lock(g_sample_mutex);
+        std::erase_if(g_profiles, [](const auto& kept) { return kept.second.table.expired(); });
+        if (g_profiles.size() >= kKeptSamples && g_profiles.count(dataset) == 0) g_profiles.clear();
+        g_profiles[dataset] = std::move(entry);
+    }
+    ColumnCheckSourcesChanged();
 }
+
+namespace {
+std::atomic<uint64_t> g_column_check_sources{0};
+}  // namespace
+
+uint64_t ColumnCheckSourcesGeneration() { return g_column_check_sources.load(std::memory_order_acquire); }
+
+void ColumnCheckSourcesChanged() { g_column_check_sources.fetch_add(1, std::memory_order_acq_rel); }
 
 std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
                                                             const std::shared_ptr<arrow::Table>& table,
