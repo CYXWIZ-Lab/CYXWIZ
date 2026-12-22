@@ -411,6 +411,9 @@ std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string&
         if (rows <= 0) continue;
         const auto head = file->ReadRowGroupHead(group, features, rows);
         if (!head || head->num_columns() != static_cast<int>(features.size())) return nullptr;
+        // The columns asked for, in their order: anything else is no sample.
+        for (size_t c = 0; c < features.size(); ++c)
+            if (head->field(static_cast<int>(c))->name() != features[c]) return nullptr;
         for (size_t c = 0; c < features.size(); ++c)
             for (const auto& chunk : head->column(static_cast<int>(c))->chunks())
                 for (int64_t r = 0; r < chunk->length(); ++r) spreads[c].Add(ArrowNumberAt(*chunk, r));

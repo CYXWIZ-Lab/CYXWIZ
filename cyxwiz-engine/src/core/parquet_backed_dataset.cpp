@@ -335,13 +335,18 @@ std::shared_ptr<arrow::Table> ParquetBackedDataset::ReadRowGroupHead(int row_gro
                                                                     int64_t max_rows) const {
     if (!reader_ || !schema_ || max_rows <= 0) return nullptr;
     if (row_group_idx < 0 || row_group_idx >= static_cast<int>(row_group_ends_.size())) return nullptr;
+    std::lock_guard<std::mutex> lock(reader_mutex_);
+    // The reader takes Parquet leaf columns, not Arrow fields: a struct
+    // before a column moves its leaf index. A top-level column only.
+    const auto file = reader_->parquet_reader();
+    const auto metadata = file ? file->metadata() : nullptr;
+    if (!metadata) return nullptr;
     std::vector<int> indices;
     for (const auto& name : columns) {
-        const int index = schema_->GetFieldIndex(name);
-        if (index < 0) return nullptr;
+        const int index = metadata->schema()->ColumnIndex(name);
+        if (index < 0 || metadata->schema()->Column(index)->path()->ToDotString() != name) return nullptr;
         indices.push_back(index);
     }
-    std::lock_guard<std::mutex> lock(reader_mutex_);
     // One batch of max_rows rows: the reader decodes only what it needs for it.
     const int64_t kept_batch_size = reader_->properties().batch_size();
     reader_->set_batch_size(max_rows);

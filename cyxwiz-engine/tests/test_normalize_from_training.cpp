@@ -694,6 +694,42 @@ void CheckParquetSample() {
           "the column's range over the whole file comes from its row-group statistics");
     Check(SampleParquetColumns("rare_on_disk", rare, {"p0", "no_such_column"}) == nullptr,
           "a column the file lacks: no sample");
+
+    // A struct column before the pixels (two leaf columns of values in the
+    // thousands): the pixels are still the columns read.
+    {
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        const auto numbers = [](int64_t base, int64_t step) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < 1000; ++row) (void)builder.Append(base + step * row);
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            return array;
+        };
+        const auto inner = std::vector<std::shared_ptr<arrow::Field>>{arrow::field("a", arrow::int64()),
+                                                                     arrow::field("b", arrow::int64())};
+        fields.push_back(arrow::field("meta", arrow::struct_(inner)));
+        arrays.push_back(arrow::StructArray::Make({numbers(1000, 7), numbers(5000, 3)}, inner).ValueOrDie());
+        for (int c = 0; c < 20; ++c) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < 1000; ++row) (void)builder.Append((row * 37 + c * 11) % 256);
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            fields.push_back(arrow::field("p" + std::to_string(c), arrow::int64()));
+            arrays.push_back(array);
+        }
+        const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+        const auto path = std::filesystem::temp_directory_path() / "normalize_sample_nested.parquet";
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        const bool written =
+            parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 250).ok() && out->Close().ok();
+        const auto nested = written ? ParquetBackedDataset::Open(path.string(), "nested_on_disk") : nullptr;
+        const auto nested_sample = nested ? SampleParquetColumns("nested_on_disk", nested, PixelNames()) : nullptr;
+        Check(nested_sample && ColumnsOfOneKind(nested_sample->columns) == ColumnsKind::Bytes &&
+                  nested_sample->columns[0].high <= 255.0,
+              "a struct column before the features moves no feature onto its leaves");
+    }
 }
 
 // A profile of the whole table kept for it (Data Studio's Profile) is used
