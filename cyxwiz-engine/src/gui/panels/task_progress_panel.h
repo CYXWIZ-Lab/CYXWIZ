@@ -29,9 +29,6 @@ private:
 
     bool show_finished_ = true;
     std::function<void()> open_training_dashboard_;
-    // Only the last-run line is needed between trace refreshes.
-    std::optional<task_list::RunFacts> last_run_;
-    std::chrono::steady_clock::time_point trace_read_at_{};
 };
 
 // The status bar's task indicator: a spinner and "N tasks running" while

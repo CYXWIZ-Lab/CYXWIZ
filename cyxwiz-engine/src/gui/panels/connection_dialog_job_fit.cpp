@@ -43,7 +43,20 @@ void ConnectionDialog::RefreshGraph() {
     graph_next_check_ = now + 1.0;
 
     std::string graph_json = node_editor_->GetGraphJson();
-    if (graph_json == graph_json_ && graph_known_) return;
+    const auto& root = ProjectManager::Instance().GetProjectRoot();
+    const auto selected = Device::GetProcessDevice();
+    const int type = selected ? static_cast<int>(selected->type) : -1;
+    const int id = selected ? selected->device_id : -1;
+    if (graph_json == graph_json_ && root == estimate_root_ &&
+        type == estimate_device_type_ && id == estimate_device_id_) return;
+    // A pending measurement still owns its inputs. Drain it before starting
+    // the replacement, and never present it as a result for this graph.
+    estimate_root_ = root;
+    estimate_device_type_ = type;
+    estimate_device_id_ = id;
+    estimate_state_ = JobEstimateState::NotStarted;
+    estimate_result_ = {};
+    last_rejection_reason_.clear();
     graph_known_ = !graph_json.empty() && graph_json != "{}";
     graph_json_ = std::move(graph_json);
     graph_loop_ = graph_known_ ? cyxwiz::GraphJobLoopSettings(graph_json_) : cyxwiz::GraphLoopSettings{};
@@ -59,29 +72,30 @@ void ConnectionDialog::RenderTrainingLoopLine() const {
 }
 
 void ConnectionDialog::UpdateJobEstimate() {
-    if (estimate_future_.valid() &&
-        estimate_future_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        estimate_result_ = estimate_future_.get();
-        estimate_state_ = estimate_result_.ok ? JobEstimateState::Ready : JobEstimateState::Failed;
-    }
-    if (!graph_known_ || estimate_future_.valid()) return;
+    try {
+        if (estimate_future_.valid()) {
+            if (estimate_future_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+            if (estimate_state_ == JobEstimateState::Running) {
+                estimate_result_ = estimate_future_.get();
+                estimate_state_ = estimate_result_.ok ? JobEstimateState::Ready : JobEstimateState::Failed;
+            } else {
+                estimate_future_ = {};  // obsolete and already ready
+            }
+        }
+        if (!graph_known_ || estimate_state_ != JobEstimateState::NotStarted) return;
 
-    const std::size_t key = std::hash<std::string>{}(graph_json_);
-    if (key == estimate_key_ && estimate_state_ != JobEstimateState::NotStarted) return;
-
-    estimate_key_ = key;
-    estimate_state_ = JobEstimateState::Running;
-    last_rejection_reason_.clear();  // a changed job deserves a fresh check
-    if (const auto selected = Device::GetProcessDevice()) {
-        estimate_device_ = Device(selected->type, selected->device_id).GetInfo().name;
+        estimate_state_ = JobEstimateState::Running;
+        GraphTrainingJobRequest request;
+        request.graph_json = graph_json_;
+        estimate_future_ = std::async(std::launch::async, [request = std::move(request), root = estimate_root_]() mutable {
+            Device::ActivateProcessDeviceOnThisThread();
+            request.dataset_files = DataInputFiles(request.graph_json, root);
+            return ProbeGraphJobMemory(std::move(request));
+        });
+    } catch (const std::exception& error) {
+        estimate_result_.error = error.what();
+        estimate_state_ = JobEstimateState::Failed;
     }
-    GraphTrainingJobRequest request;
-    request.graph_json = graph_json_;
-    // Graphs save Data Input paths project-relative; the probe reads them
-    // resolved, as the node reads its own copies.
-    request.dataset_files =
-        cyxwiz::DataInputFiles(request.graph_json, cyxwiz::ProjectManager::Instance().GetProjectRoot());
-    estimate_future_ = std::async(std::launch::async, [request]() { return ProbeGraphJobMemory(request); });
 }
 
 JobFitCard ConnectionDialog::CurrentJobFitCard() const {
@@ -91,7 +105,7 @@ JobFitCard ConnectionDialog::CurrentJobFitCard() const {
         inputs.training_bytes = static_cast<std::uint64_t>(std::max<long long>(0, estimate_result_.training_bytes));
     }
     inputs.estimate_backend = estimate_result_.backend;
-    inputs.estimate_device = estimate_device_;
+    inputs.estimate_device = estimate_result_.device_name;
     inputs.estimate_error = estimate_result_.error;
     inputs.estimate_data_error =
         estimate_state_ == JobEstimateState::Failed && estimate_result_.failure == TrainingFailureKind::DataError;

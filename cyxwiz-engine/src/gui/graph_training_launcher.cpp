@@ -39,8 +39,7 @@ namespace gui {
 
 namespace {
 
-constexpr const char* kGraphTrainingPreparationTaskName =
-    "Prepare graph training";
+const std::string kGraphTrainingPreparationTaskName = "Prepare graph training";
 
 void SetBlockedStatus(GraphTrainingLaunchResult& result,
                       std::string title,
@@ -65,9 +64,7 @@ void ReportMaterializationProgress(
     std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,
     const cyxwiz::PipelineOperatorProgress& event,
     float task_progress) {
-    const std::string message = event.message.empty()
-        ? event.stage
-        : event.message;
+    const auto& message = event.message.empty() ? event.stage : event.message;
     task.ReportProgress(task_progress, message);
     cyxwiz::TrainingTraceCollector::Instance().RecordTaskProgress(
         task.GetId(),
@@ -89,10 +86,12 @@ void ReportMaterializationProgress(
         event.process_private_memory_bytes,
         event.process_resident_growth_bytes,
         event.process_private_memory_name,
-        event.process_memory_source);
+        event.process_memory_source,
+        task.TraceStart());
     PostPlotPanelUpdate(
         plot_panel,
-        [event, message, task_progress](cyxwiz::TrainingPlotPanel& panel) {
+        [event, task_progress](cyxwiz::TrainingPlotPanel& panel) {
+            const auto& message = event.message.empty() ? event.stage : event.message;
             panel.SetPreparationState(true, message, task_progress);
             // A Word Embeddings node training while the model prepares: its
             // own run on the dashboard.
@@ -882,15 +881,15 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
             const auto now = std::chrono::system_clock::now().time_since_epoch();
             const auto run_ms =
                 std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-            cyxwiz::TrainingTraceCollector::Instance().StartRun(
-                "train-" + std::to_string(run_ms));
-            cyxwiz::TrainingTraceCollector::Instance().RecordTaskProgress(
-                task.GetId(),
-                task.GetName(),
-                "TrainingSetup",
-                0.0f,
-                "Preparing graph materialization and training loaders...",
-                "running");
+            task.BeginTrainingTrace("train-" + std::to_string(run_ms));
+            cyxwiz::TrainingTraceEvent setup;
+            setup.task_id = task.GetId();
+            setup.task_name = task.GetName();
+            setup.task_stage = setup.stage = "TrainingSetup";
+            setup.metric_scope = "task";
+            setup.status = "running";
+            setup.message = "Preparing graph materialization and training loaders...";
+            cyxwiz::TrainingTraceCollector::Instance().RecordTaskEvent(std::move(setup), task.TraceStart());
             if (materialization_preflight_evidence) {
                 ReportMaterializationProgress(
                     task,
@@ -1101,18 +1100,13 @@ cyxwiz::MaterializationCachePruneResult ClearGraphMaterializationCache(
 }
 
 bool HasActiveGraphTrainingPreparation() {
-    const auto tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTasks();
-    return std::any_of(
-        tasks.begin(), tasks.end(), [](const cyxwiz::TaskInfo& task) {
-            return task.name == kGraphTrainingPreparationTaskName;
-        });
+    return cyxwiz::AsyncTaskManager::Instance().FindActiveTaskId(kGraphTrainingPreparationTaskName) != 0;
 }
 
 bool CancelGraphTrainingPreparation() {
-    for (const auto& task : cyxwiz::AsyncTaskManager::Instance().GetActiveTasks()) {
-        if (task.name == kGraphTrainingPreparationTaskName) return cyxwiz::AsyncTaskManager::Instance().Cancel(task.id);
-    }
-    return false;
+    auto& tasks = cyxwiz::AsyncTaskManager::Instance();
+    const auto id = tasks.FindActiveTaskId(kGraphTrainingPreparationTaskName);
+    return id != 0 && tasks.Cancel(id);
 }
 
 } // namespace gui

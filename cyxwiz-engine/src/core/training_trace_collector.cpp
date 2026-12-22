@@ -649,9 +649,10 @@ double TrainingTraceCollector::RunMsLocked() const {
     return std::chrono::duration<double, std::milli>(Ticks(now - started)).count();
 }
 
-void TrainingTraceCollector::StartRun(const std::string& run_id) {
+long long TrainingTraceCollector::StartRun(const std::string& run_id) {
     std::lock_guard<std::mutex> lock(mutex_);
-    run_started_ns_.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    const long long now = std::chrono::steady_clock::now().time_since_epoch().count();
+    run_started_ns_.store(std::max(now, RunStartedNs() + 1), std::memory_order_relaxed);
     // The host-tensor peak shown with the run is this run's, not the highest
     // since the Engine started.
     MemoryManager::ResetPeak();
@@ -685,6 +686,7 @@ void TrainingTraceCollector::StartRun(const std::string& run_id) {
     declared_output_boundary_count_ = 0;
     events_since_write_ = 0;
     MaybePersistLocked(true);
+    return RunStartedNs();
 }
 
 void TrainingTraceCollector::ResetTimings() {
@@ -1169,18 +1171,10 @@ void TrainingTraceCollector::RecordTaskProgress(
     uint64_t process_private_memory_bytes,
     uint64_t process_resident_growth_bytes,
     const std::string& process_private_memory_name,
-    const std::string& process_memory_source) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (run_id_.empty()) {
-        return;
-    }
-
+    const std::string& process_memory_source,
+    std::optional<long long> trace_start) {
     TrainingTraceEvent event;
-    event.timestamp = TraceUtcSecondStamp();
-    event.run_ms = RunMsLocked();
-    event.run_id = run_id_;
     event.stage = task_stage.empty() ? "TaskProgress" : task_stage;
-    event.thread_id = TraceThreadIdText();
     event.status = status.empty() ? "running" : status;
     event.message = message;
     event.metric_scope = "task";
@@ -1202,6 +1196,21 @@ void TrainingTraceCollector::RecordTaskProgress(
     event.process_memory_source = process_memory_source;
     event.processed_items = processed_items;
     event.total_items = total_items;
+    RecordTaskEvent(std::move(event), trace_start);
+}
+
+void TrainingTraceCollector::RecordTaskEvent(TrainingTraceEvent event,
+                                              std::optional<long long> trace_start,
+                                              bool ends_preparation) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // A delayed callback must not change a finished trace or the next run.
+    // ContinueRun renames a preparation trace without changing its start.
+    if (run_id_.empty() || status_ != "running" ||
+        (trace_start && *trace_start != RunStartedNs())) return;
+    event.timestamp = TraceUtcSecondStamp();
+    event.run_ms = RunMsLocked();
+    event.run_id = run_id_;
+    event.thread_id = TraceThreadIdText();
     if (!events_.empty()) {
         const auto& latest = events_.back();
         event.epoch = latest.epoch;
@@ -1214,10 +1223,6 @@ void TrainingTraceCollector::RecordTaskProgress(
     }
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
-    events_.push_back(event);
-    while (events_.size() > settings_.max_recent_events) {
-        events_.pop_front();
-    }
 
     if (event.node_id >= 0) {
         materialization_events_.push_back(event);
@@ -1228,13 +1233,17 @@ void TrainingTraceCollector::RecordTaskProgress(
 
     if (IsTrainingTaskAttentionStatus(event.status) &&
         !event.message.empty()) {
-        warnings_.push_back(task_name + ": " + event.message);
+        warnings_.push_back(event.task_name + ": " + event.message);
         if (warnings_.size() > 50) {
             warnings_.erase(warnings_.begin());
         }
     }
 
-    MaybePersistLocked(event.status != "running");
+    if (ends_preparation) status_ = event.status;
+    const bool force = event.status != "running";
+    events_.push_back(std::move(event));
+    while (events_.size() > settings_.max_recent_events) events_.pop_front();
+    MaybePersistLocked(force);
 }
 
 void TrainingTraceCollector::RecordValidationMetrics(
@@ -1377,10 +1386,14 @@ void TrainingTraceCollector::RecordTerminalEvent(
     const std::string& terminal_reason,
     int epoch,
     float loss,
-    float accuracy) {
+    float accuracy,
+    std::optional<long long> finish_if_active) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (run_id_.empty()) {
-        return;
+    if (run_id_.empty()) return;
+    if (finish_if_active) {
+        // Setup can fail before an executor exists to publish the outcome.
+        if (*finish_if_active != RunStartedNs() || status_ != "running") return;
+        status_ = terminal_status;
     }
 
     TrainingTraceEvent event;
