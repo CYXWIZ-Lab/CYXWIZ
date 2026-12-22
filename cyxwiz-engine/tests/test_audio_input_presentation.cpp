@@ -871,6 +871,10 @@ void TestPairedLoadedSet() {
     entry.quote = '\0';
     entry.target_sr = 22050;
     const view::PairedLoadedSet loaded = view::PairedSettingsOf(entry);
+    auto counted = entry;
+    counted.durations_count = {cyxwiz::AudioDurationsUnit::Frames, 300, 24000};
+    Check(view::PairedSettingsOf(counted).settings.durations_count == counted.durations_count,
+          "a loaded set shows what its durations were read as");
     const auto& s = loaded.settings;
     Check(loaded.file == "speech/metadata.csv" || loaded.file == "speech\\metadata.csv", "the file: " + loaded.file);
     Check(loaded.sample_rate == 22050, "the rate it was read at");
