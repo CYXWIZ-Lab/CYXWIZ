@@ -1230,7 +1230,7 @@ PairedChecks MakePairedChecks(const AudioManifest& manifest, const PairedSpeechS
     add("Rows that cannot be read", P::Unreadable);
     if (!settings.speaker_column.empty() || count.count(P::NoSpeaker)) add("No speaker", P::NoSpeaker);
     if (!settings.group_column.empty()) add("No group", P::NoGroup);
-    if (settings.durations == AudioDurationsMode::Column) add("Durations", P::Durations);
+    if (settings.durations == AudioDurationsMode::Column) add("Durations that cannot be read", P::Durations);
     else checks.rows.push_back({"Durations", "aligned in the Engine; none read", "", Tone::Plain});
     if (count.count(P::ListedAgain)) add("Listed again", P::ListedAgain);
     checks.note = "A row that fails a check is left out, and the run says how many. Audit names the first five with "

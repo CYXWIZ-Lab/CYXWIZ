@@ -726,6 +726,10 @@ void TestPairedChecks() {
     Check(Has(checks.note, "Audit") && Has(checks.note, "line number"), "the note: " + checks.note);
     s.durations = cyxwiz::AudioDurationsMode::Column;
     Check(view::MakePairedChecks(m, s).rows.size() == checks.rows.size(), "From a column: the durations count instead");
+    const auto column = view::MakePairedChecks(m, s);
+    Check(std::any_of(column.rows.begin(), column.rows.end(),
+                      [](const view::CheckRow& r) { return r.label == "Durations that cannot be read" && r.value == "0"; }),
+          "the row counts the durations left out, not those that add up");
 }
 
 // The durations column against the Mel's frames, at Apply (TOFIX251 251.16b).

@@ -497,12 +497,18 @@ void DataInputDialog::RenderPairedSpeech() {
             ImGui::PopTextWrapPos();
             if (read.suggested) {
                 const bool taken = paired_.durations_count == *read.suggested;
-                if (cyxwiz::ui::SecondaryButton(read.use_hint.c_str(), !taken, "Chosen: Apply reads the rows again.",
+                if (cyxwiz::ui::SecondaryButton(read.use_hint.c_str(), !taken, view::kPairedHintTaken,
                                                 cyxwiz::ui::ButtonSize::Small)) {
                     paired_.durations_count = *read.suggested;
                     has_changes_ = true;
                 }
-                if (!taken) cyxwiz::ui::Tooltip("Sets Counted in to these frames; Apply reads the rows again.");
+                if (taken) {
+                    ImGui::SameLine();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextColored(t.info, "%s", view::kPairedHintTaken);
+                } else {
+                    cyxwiz::ui::Tooltip("Sets Counted in to these frames; Apply reads the rows again.");
+                }
             }
             cyxwiz::ui::EndCard();
         }

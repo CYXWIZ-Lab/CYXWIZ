@@ -87,7 +87,7 @@ see the first row it left out (*The first: ...*).
 | **Rows that cannot be read** | It is not UTF-8 text, has more or fewer fields than the header, or names no audio file |
 | **No speaker** | A speaker column is read and its cell is empty |
 | **No group** | A group column is picked and its cell is empty |
-| **Durations** | Its durations are not one per character, or not numbers of 0 or more (whole numbers when they are counted in frames) |
+| **Durations that cannot be read** | From a column: its durations are not one per character, or not numbers of 0 or more (whole numbers when they are counted in frames) |
 | **Listed again** | An earlier line names the same file with the same cells |
 
 The whole file is refused, with the reason, when it is UTF-16, has no text

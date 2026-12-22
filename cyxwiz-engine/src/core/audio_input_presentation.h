@@ -280,6 +280,8 @@ struct PairedDurationsView {
     std::optional<AudioDurationsCount> suggested;
     FirstRows rows;
 };
+// Beside that button once it is taken: the loaded rows are still the old ones.
+inline constexpr const char* kPairedHintTaken = "Chosen: select Apply to read the rows again.";
 PairedDurationsView MakePairedDurationsView(const AudioManifest& manifest, const PairedSpeechSettings& settings,
                                             FeatureAfterInput found, const AudioPreprocessingConfig& feature,
                                             int sample_rate, size_t count);
