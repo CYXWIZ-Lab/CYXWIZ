@@ -268,6 +268,9 @@ private:
 
 PYBIND11_MODULE(_cyxwiz_envs, m) {
     m.doc() = "Plugin environments for reinforcement learning (use pycyxwiz.rl)";
+    m.attr("plugin_api") = cyxwiz::plugin::PluginVersion{
+        cyxwiz::plugin::PLUGIN_API_VERSION_MAJOR, cyxwiz::plugin::PLUGIN_API_VERSION_MINOR,
+        cyxwiz::plugin::PLUGIN_API_VERSION_PATCH}.ToString();
     m.def("load_plugin", &LoadPlugin, py::arg("folder"),
           "Load and start the plugin in a folder (plugin.json); returns its id");
     m.def("environments", &Environments, "The environments the loaded plugins offer");

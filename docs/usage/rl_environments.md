@@ -95,6 +95,14 @@ envs = rl.VectorEnv("HalfCheetah-v5", 16, ctrl_cost_weight=0.05)  # a gymnasium 
 - A plugin permission the Engine would ask you about is refused in this
   process, which cannot ask.
 
+When it does not load, the error says which file is at fault:
+
+| The error says | Do this |
+|---|---|
+| `API version mismatch: plugin requires ..., engine provides ...` | The plugin is newer than the `_cyxwiz_envs` file named at the end of the message. Use the one of an Engine at least as new as the plugin, and take older Engine folders off `sys.path`. |
+| `... is built for another Python` | Run the Python version the Engine was built with: 3.12 for the released packages. |
+| `... did not load` | A library is missing. Keep the module in the Engine's folder. If ArrayFire is installed elsewhere, call `os.add_dll_directory` with its `lib` folder before the import (Windows). |
+
 Stable-Baselines3 trains on it as on any Gymnasium environment:
 
 ```python

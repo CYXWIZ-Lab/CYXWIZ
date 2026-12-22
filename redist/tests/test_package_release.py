@@ -81,6 +81,8 @@ class PackageReleaseTests(unittest.TestCase):
             "cyxwiz-backend.dll",
             "fmt.dll",
             "python312.dll",
+            "pycyxwiz.pyd",
+            "_cyxwiz_envs.cp312-win_amd64.pyd",
         ):
             (build / name).write_bytes(name.encode("ascii"))
         tools = build / "python_tools"
@@ -383,6 +385,15 @@ class PackageReleaseTests(unittest.TestCase):
         (self.root / ".git").mkdir()  # not a repository git can read
         with self.assertRaisesRegex(package_release.PackageError, "tracked examples"):
             package_release.example_files(self.root)
+
+    def test_python_modules_ship_and_a_missing_environment_module_fails_closed(self) -> None:
+        stage, _ = package_release.build_package(self.args("minimal"), self.script)
+        module = "_cyxwiz_envs.cp312-win_amd64.pyd"
+        self.assertTrue((stage / module).is_file())
+        self.assertTrue((stage / "pycyxwiz.pyd").is_file())
+        (self.root / "build" / "bin" / "Release" / module).unlink()
+        with self.assertRaisesRegex(package_release.PackageError, "_cyxwiz_envs"):
+            package_release.build_package(self.args("minimal"), self.script)
 
     def test_missing_python_tools_fail_closed(self) -> None:
         shutil.rmtree(self.root / "build" / "bin" / "Release" / "python_tools")

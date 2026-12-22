@@ -14,14 +14,35 @@ def _native():
     try:
         return _importlib.import_module("_cyxwiz_envs")
     except ImportError as error:
-        raise ImportError(
-            "pycyxwiz.rl needs the _cyxwiz_envs module, which is built with the Engine and sits next to "
-            "pycyxwiz. Add that folder to sys.path.") from error
+        raise ImportError(_why_no_host(error)) from error
+
+
+def _why_no_host(error):
+    """Why _cyxwiz_envs did not import: not there, built for another Python, or a library it needs is missing."""
+    import glob
+    import os
+    import sys
+    found = [path for folder in sys.path
+             for path in sorted(glob.glob(os.path.join(glob.escape(folder or "."), "_cyxwiz_envs*")))
+             if path.endswith((".pyd", ".so"))]
+    if not found:
+        return ("pycyxwiz.rl needs the _cyxwiz_envs module, which is built with the Engine and sits next to "
+                "pycyxwiz. Add that folder to sys.path.")
+    if isinstance(error, ModuleNotFoundError) and error.name == "_cyxwiz_envs":
+        return "%s is built for another Python; this is Python %d.%d." % (found[0], *sys.version_info[:2])
+    return ("%s did not load (%s). A library it needs may be missing: keep it in the Engine's folder, and make "
+            "ArrayFire's folder known with os.add_dll_directory when it is installed elsewhere." % (found[0], error))
 
 
 def load_plugin(folder):
     """Loads and starts the plugin in `folder` (the one holding plugin.json); returns its id."""
-    return _native().load_plugin(str(folder))
+    native = _native()
+    try:
+        return native.load_plugin(str(folder))
+    except RuntimeError as error:
+        # Two builds on one path: say which module spoke, and its plugin API
+        raise RuntimeError("%s (loaded with %s, plugin API %s)" % (
+            error, native.__file__, getattr(native, "plugin_api", "unknown"))) from None
 
 
 def environments():

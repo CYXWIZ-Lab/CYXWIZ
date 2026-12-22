@@ -1468,6 +1468,9 @@ if(TARGET pycyxwiz)
     # name (pycyxwiz.cpython-312-*.so) that the Engine and packaging expect.
     if(WIN32)
         set(_cyxwiz_pycyxwiz_name "pycyxwiz.pyd")
+        # Python prefers the ABI-tagged name: one left beside it would load instead of pycyxwiz.pyd
+        add_custom_command(TARGET cyxwiz-engine POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE_DIR:cyxwiz-engine>/$<TARGET_FILE_NAME:pycyxwiz>")
     else()
         set(_cyxwiz_pycyxwiz_name "$<TARGET_FILE_NAME:pycyxwiz>")
     endif()
@@ -9567,8 +9570,17 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         cyxwiz-backend-pack-maintenance PROPERTIES POSITION_INDEPENDENT_CODE ON)
     # Beside pycyxwiz and the backend DLLs it loads
     set_target_properties(_cyxwiz_envs PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    # Every Engine build brings it, so its plugin API is the Engine's and the packages carry it
+    add_dependencies(cyxwiz-engine _cyxwiz_envs)
     if(WIN32)
         target_compile_definitions(_cyxwiz_envs PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    endif()
+    # Its import, its environments and what it says when something does not fit; needs no numpy or gymnasium
+    if(Python3_EXECUTABLE)
+        add_test(NAME pycyxwiz_python_rl_host
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_host.py
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs>)
+        set_tests_properties(pycyxwiz_python_rl_host PROPERTIES LABELS gpu)
     endif()
     # The oracle checks need a Python with numpy and gymnasium (the Engine's
     # python-embed, which also has mujoco and stable_baselines3).
