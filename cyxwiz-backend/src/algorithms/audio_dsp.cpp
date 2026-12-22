@@ -5,6 +5,7 @@
 #include "cyxwiz/audio_dsp.h"
 
 #include "arrayfire_matmul.h"
+#include "audio_dsp_internal.h"
 #include "device_random.h"
 
 #include <arrayfire.h>
@@ -19,11 +20,7 @@
 
 namespace cyxwiz::audio {
 
-namespace {
-
-constexpr double kPi = 3.14159265358979323846;
-constexpr int kMaxFft = 1 << 20;
-constexpr int kMaxMels = 1 << 16;
+namespace detail {
 
 void Refuse(const std::string& why) { throw std::invalid_argument("audio DSP: " + why); }
 
@@ -32,9 +29,8 @@ void RequireValid(const AudioFeatureSpec& spec) {
     if (!error.empty()) Refuse(error);
 }
 
-// Tables (windows, filterbanks, DCT matrices) made once per parameters and
-// device, then shared. The map is never destroyed: at process exit ArrayFire
-// may be gone before a static destructor would free its arrays.
+// The map is never destroyed: at process exit ArrayFire may be gone before a
+// static destructor would free its arrays.
 af::array Cached(const std::string& parameters, const std::function<af::array()>& make) {
     static std::mutex* const mutex = new std::mutex;
     static auto* const tables = new std::map<std::string, af::array>;
@@ -51,6 +47,24 @@ af::array Cached(const std::string& parameters, const std::function<af::array()>
     if (tables->size() >= 64) tables->clear();  // a bound; specs rarely change within a run
     return tables->emplace(key, made).first->second;
 }
+
+std::string MelParameters(const AudioFeatureSpec& spec) {
+    return std::to_string(spec.Bins()) + " " + std::to_string(spec.n_mels) + " " + std::to_string(spec.sample_rate) +
+           " " + std::to_string(spec.f_min) + " " + std::to_string(spec.FMax()) + " " +
+           std::to_string(static_cast<int>(spec.mel_scale)) + " " + std::to_string(static_cast<int>(spec.mel_norm));
+}
+
+}  // namespace detail
+
+using detail::Cached;
+using detail::Refuse;
+using detail::RequireValid;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr int kMaxFft = 1 << 20;
+constexpr int kMaxMels = 1 << 16;
 
 // float32 (samples, clips); a vector is one clip.
 af::array AsClips(const af::array& waveforms) {
@@ -272,11 +286,7 @@ af::array MelFilterbank(const AudioFeatureSpec& spec) {
     RequireValid(spec);
     const int n_freqs = spec.Bins();
     const int n_mels = spec.n_mels;
-    const std::string key = "mel " + std::to_string(n_freqs) + " " + std::to_string(n_mels) + " " +
-                            std::to_string(spec.sample_rate) + " " + std::to_string(spec.f_min) + " " +
-                            std::to_string(spec.FMax()) + " " + std::to_string(static_cast<int>(spec.mel_scale)) +
-                            " " + std::to_string(static_cast<int>(spec.mel_norm));
-    return Cached(key, [&]() {
+    return Cached("mel " + detail::MelParameters(spec), [&]() {
         // torchaudio.functional.melscale_fbanks, step for step in float32.
         const af::array all_freqs = Linspace(0.0, static_cast<double>(spec.sample_rate / 2), n_freqs);
         const af::array m_pts = Linspace(HzToMel(spec.f_min, spec.mel_scale), HzToMel(spec.FMax(), spec.mel_scale),
