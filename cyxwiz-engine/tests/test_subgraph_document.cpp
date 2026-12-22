@@ -49,6 +49,32 @@ struct Fixture {
     json Save() { json doc; WriteEditorGraphContent(doc, nodes, links, {group}, {{2,{123,456}}}); return doc; }
 };
 
+void CheckFlatGraphWriter() {
+    std::vector<MLNode> nodes;
+    std::vector<NodeLink> links;
+    for (int id = 1; id <= 1000; ++id) {
+        nodes.push_back(Node(id, NodeType::TextCleanNode, id * 10 + 1, id * 10 + 2));
+        nodes.back().parameters["text"] = std::to_string(id);
+        if (id > 1) links.push_back({id, id - 1, (id - 1) * 10 + 2, id, id * 10 + 1});
+    }
+    json doc;
+    WriteEditorGraphContent(doc, nodes, links, {}, {{1000, {25, 50}}});
+    Check(doc.at("nodes").size() == 1000 && doc.at("links").size() == 999 &&
+          doc.at("nodes").back().at("parameters").at("text") == "1000" &&
+          doc.at("nodes").back().at("pos_x") == 25 && !doc.contains("subgraphs"),
+          "flat graph preserves order, parameters and positions");
+    for (const auto& link : doc.at("links")) {
+        Check(link.at("from_pin_index") == 0 && link.at("to_pin_index") == 0 &&
+              link.at("to_node") == link.at("from_node").get<int>() + 1, "indexed endpoints match");
+    }
+    links.back().to_pin = -1;
+    Reject([&] { WriteEditorGraphContent(doc, nodes, links, {}, {}); }, "bad pin rejected");
+    links.back().to_node = -1;
+    Reject([&] { WriteEditorGraphContent(doc, nodes, links, {}, {}); }, "bad endpoint rejected");
+    Reject([&] { WriteEditorGraphContent(doc, {Fixture{}.wrapper}, {}, {}, {}); },
+           "flat path still rejects a wrapper without contents");
+}
+
 void CheckCanvasFrameDocument() {
     json doc = Fixture{}.Save();
     WriteCanvasFrames(doc, {});
@@ -249,6 +275,7 @@ int main(int argc, char** argv) {
         if (argc == 3 && std::string(argv[1]) == "--read") {
             std::ifstream file(argv[2]); json doc; file >> doc; ReadFresh(doc);
         } else {
+            CheckFlatGraphWriter();
             CheckCanvasFrameDocument();
             CheckGraphRemoval();
             CheckGraphEdits();

@@ -7,6 +7,7 @@
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace gui::detail {
 namespace {
@@ -27,6 +28,7 @@ double CanvasUnits(float value) { return std::round(static_cast<double>(value) *
 
 json Nodes(const std::vector<MLNode>& nodes, const std::map<int, ImVec2>& positions) {
     json result = json::array();
+    result.get_ref<json::array_t&>().reserve(nodes.size());
     for (const auto& node : nodes) {
         const auto it = positions.find(node.id);
         const auto pos = it == positions.end()
@@ -48,12 +50,23 @@ int PinIndex(const std::vector<NodePin>& pins, int id) {
 }
 json Links(const std::vector<NodeLink>& links, const std::vector<MLNode>& nodes) {
     json result = json::array();
+    if (links.empty()) return result;
+    result.get_ref<json::array_t&>().reserve(links.size());
+    // Two linear searches per link made large canvas saves quadratic.
+    std::unordered_map<int, const MLNode*> by_id;
+    by_id.reserve(nodes.size());
+    for (const auto& node : nodes) by_id.emplace(node.id, &node);
+    const auto endpoint = [&](int id) -> const MLNode& {
+        const auto found = by_id.find(id);
+        if (found == by_id.end()) Invalid("missing node " + std::to_string(id));
+        return *found->second;
+    };
     for (const auto& link : links) {
         result.push_back({{"id", link.id}, {"from_node", link.from_node},
             {"from_pin", link.from_pin}, {"to_node", link.to_node},
             {"to_pin", link.to_pin}, {"link_type", static_cast<int>(link.type)},
-            {"from_pin_index", PinIndex(Node(nodes, link.from_node).outputs, link.from_pin)},
-            {"to_pin_index", PinIndex(Node(nodes, link.to_node).inputs, link.to_pin)}});
+            {"from_pin_index", PinIndex(endpoint(link.from_node).outputs, link.from_pin)},
+            {"to_pin_index", PinIndex(endpoint(link.to_node).inputs, link.to_pin)}});
     }
     return result;
 }
@@ -108,12 +121,28 @@ void CaptureExpandedSubgraph(SubgraphData& data, const std::vector<MLNode>& node
 void WriteEditorGraphContent(json& document, const std::vector<MLNode>& nodes,
     const std::vector<NodeLink>& links, const std::vector<SubgraphData>& subgraphs,
     const std::map<int, ImVec2>& positions) {
+    // A flat graph already has its outer nodes and links. Avoid copying all
+    // node parameters, then building a second JSON tree just to discard it.
+    if (subgraphs.empty()) {
+        document["nodes"] = Nodes(nodes, positions);
+        document["links"] = Links(links, nodes);
+        if (document.contains("subgraphs") || document.contains("subgraph_contract_version") ||
+            std::any_of(nodes.begin(), nodes.end(), [](const auto& n) { return n.type == NodeType::Subgraph; })) {
+            (void)FlattenSubgraphDocument(document);
+        }
+        return;
+    }
     std::set<int> internal_ids, internal_link_ids;
     json records = json::array();
-    for (auto data : subgraphs) {
+    for (const auto& saved : subgraphs) {
+        SubgraphData expanded;
+        if (saved.expanded) {
+            expanded = saved;
+            CaptureExpandedSubgraph(expanded, nodes, links);
+        }
+        const auto& data = saved.expanded ? expanded : saved;
         const auto& wrapper = Node(nodes, data.subgraph_node_id);
         if (wrapper.type != NodeType::Subgraph) Invalid("owner is not a Subgraph node");
-        CaptureExpandedSubgraph(data, nodes, links);
         for (const auto& node : data.internal_nodes) internal_ids.insert(node.id);
         for (const auto& link : data.internal_links) internal_link_ids.insert(link.id);
         records.push_back({{"node_id", data.subgraph_node_id}, {"expanded", data.expanded},

@@ -9,6 +9,7 @@
 #include "../src/core/graph_training_job.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/training_trace_collector.h"
+#include "../src/core/training_activity.h"
 #include "causal_lm_token_window_fixture.h"
 #include "route_qualification_test_fixture.h"
 
@@ -659,7 +660,23 @@ int main() {
         request.dataset_files["tiny_causal_lm_tokens"] = parquet.string();
         request.resume_checkpoint_root = (work / "probe_resume").string();
         request.resume_from = "latest";
+        auto& collector = cyxwiz::TrainingTraceCollector::Instance();
+        const auto before = collector.Snapshot();
+        const auto last = cyxwiz::CrashRunRecorder::LoadLastRun();
+        const auto persisted = cyxwiz::TrainingTraceCollector::LoadLastTrace();
+        {
+            cyxwiz::TrainingActivity training;
+            const auto deferred = cyxwiz::ProbeGraphJobMemory(request);
+            Check(deferred.busy && !deferred.ok, "local training defers the estimate");
+        }
         const auto probe = cyxwiz::ProbeGraphJobMemory(request);
+        const auto after = collector.Snapshot();
+        const auto recorded = cyxwiz::CrashRunRecorder::LoadLastRun();
+        const auto saved = cyxwiz::TrainingTraceCollector::LoadLastTrace();
+        Check(before.available && before.run_id == after.run_id && before.status == after.status &&
+              before.recent_events.size() == after.recent_events.size(), "estimate preserves the live trace");
+        Check(last && recorded && last->run_id == recorded->run_id, "estimate preserves current_run.json");
+        Check(persisted && saved && persisted->run_id == saved->run_id, "estimate preserves the persisted trace");
         Check(!fs::exists(request.resume_checkpoint_root), "probe does not touch the job's resume folder");
         Check(probe.ok, "probe measured the job" + (probe.error.empty() ? "" : " (" + probe.error + ")"));
         Check(probe.training_bytes > 0, "one step allocates device memory (" + std::to_string(probe.training_bytes) +
@@ -670,6 +687,8 @@ int main() {
         const auto missing = cyxwiz::ProbeGraphJobMemory(request);
         Check(!missing.ok && missing.failure == cyxwiz::TrainingFailureKind::DataError,
               "a job that cannot run reports why instead of a size");
+        Check(!cyxwiz::TrainingActivity::Busy() && collector.Snapshot().run_id == before.run_id,
+              "failed estimate releases its claim and restores diagnostics");
     }
 
     std::cout << "failure categories from executor reasons\n";

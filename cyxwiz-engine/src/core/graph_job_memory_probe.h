@@ -21,6 +21,7 @@ struct GraphJobMemoryProbe {
     std::uint64_t training_bytes = 0;  // measured growth over the first step
     std::string backend;               // route that measured it
     std::string device_name;           // the bound route, including any fallback
+    bool busy = false;                 // retry after local training
 };
 
 // Runs one step of `request` (its epochs/checkpoints are overridden).

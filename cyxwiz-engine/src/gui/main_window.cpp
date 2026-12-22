@@ -152,6 +152,7 @@
 #include "../core/debug_memory_ownership_tracer.h"
 #include "../core/debug_node_inspector.h"
 #include "../core/training_trace_collector.h"
+#include "../core/training_activity.h"
 #include "../core/debug_run_store.h"
 #include "../core/layer_capture_settings.h"
 #include "../core/layer_capture_store.h"
@@ -4611,7 +4612,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         session.training_trace = std::move(training_trace);
         const bool live = cyxwiz::IsTrainingTraceLive(
             session.training_trace,
-            cyxwiz::TrainingManager::Instance().IsTrainingActive());
+            cyxwiz::TrainingManager::Instance().IsTrainingActive() || cyxwiz::TrainingActivity::RLActive());
         session.training_trace_historical = !live;
         if (live) {
             session.execution =

@@ -122,7 +122,54 @@ void CheckDeviceTrace(TrainingTraceCollector& collector, const std::filesystem::
     collector.FinishRun("completed");
 }
 
+void CheckTraceCursor(TrainingTraceCollector& collector) {
+    auto settings = collector.GetSettings();
+    settings.persist_enabled = false;
+    collector.Configure(settings);
+    uint64_t cursor = 0, other = 0;
+    collector.StartRun("preparation");
+    auto first = collector.SnapshotIfChanged(cursor);
+    Check(first && first->run_id == "preparation" && !collector.SnapshotIfChanged(cursor),
+          "unchanged refresh skips the history even with persistence off");
+    Check(collector.SnapshotIfChanged(other).has_value(), "independent debugger readers");
+    Check(collector.ContinueRun("canonical"), "rename preparation");
+    const auto renamed = collector.SnapshotIfChanged(cursor);
+    Check(renamed && renamed->run_id == "canonical", "rename advances the cursor");
+    collector.RecordNamedTiming("stage", 1.0f);
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "named timing without an event");
+    collector.ResetTimings();
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "reset without an event");
+    collector.RecordStageTiming(TrainingTraceStage::Forward, 2.0f);
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "stage timing without an event");
+    TrainingTraceHostSyncGroup group;
+    group.event_count = 1;
+    group.bytes = 4;
+    collector.RecordHostUpload(group);
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "upload without an event");
+    collector.RecordProviderDispatch(group, "", TrainingTraceCollector::ProviderDispatchNote::None);
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "dispatch without an event");
+    collector.RecordRuntimeEvent("step", "forward");
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "new event reaches the debugger");
+    collector.FinishRun("completed");
+    const auto terminal = collector.SnapshotIfChanged(cursor);
+    Check(terminal && terminal->status == "completed" && !collector.SnapshotIfChanged(cursor),
+          "finish without an event refreshes exactly once");
+    collector.StartRun("canonical");
+    auto restarted = collector.SnapshotIfChanged(cursor);
+    Check(restarted && restarted->status == "running" && restarted->recent_events.empty(),
+          "reused display ID starts a fresh history");
+    collector.FinishRun("completed");
+}
+
 void CompareDeviceReads(TrainingTraceCollector& collector) {
+    uint64_t cursor = 0;
+    Check(collector.SnapshotIfChanged(cursor).has_value(), "initial debugger refresh");
+    int skipped = 0;
+    const double unchanged_ms = MillisecondsOf([&] {
+        for (int i = 0; i < 10; ++i) if (!collector.SnapshotIfChanged(cursor)) ++skipped;
+    });
+    Check(skipped == 10, "ten unchanged refreshes skip materializing 2000 events");
+    std::cout << "10 unchanged debugger reads in ms: " << unchanged_ms << '\n';
     int matches = 0;
     const double full_ms = MillisecondsOf([&] {
         for (int i = 0; i < 10; ++i)
@@ -217,6 +264,7 @@ int main(int argc, char** argv) {
 
         CheckDeviceTrace(collector, path);
         CheckCanvasTrace(collector);
+        CheckTraceCursor(collector);
 
         // 1. A routine write does not run on the recording thread: the
         // recording call costs the copy only, a forced one the whole write.

@@ -1,4 +1,5 @@
 #include "graph_training_launcher.h"
+#include "../core/training_activity.h"
 #include "graph_training_inputs.h"
 #include "../core/user_folders.h"
 
@@ -790,6 +791,8 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
          prepared_key = std::move(prepared_data_key),
          on_missing_values = std::move(on_missing_values)](cyxwiz::LambdaTask& task) mutable {
             CYXWIZ_PROFILE_ZONE("CyxWiz Prepare Graph Training");
+            cyxwiz::TrainingActivity activity;
+            if (!activity) throw std::runtime_error("An RL run or memory estimate is active. Try again when it finishes.");
             task.ReportProgress(0.01f, "Checking the data for missing values...");
 
             // The canvas run's table (TOFIX178 S0-d), while it is loaded: the

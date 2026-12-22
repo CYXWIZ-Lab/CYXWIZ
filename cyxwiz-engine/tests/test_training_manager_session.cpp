@@ -8,6 +8,7 @@
 #include "../src/core/training_manager.h"
 #include "../src/core/training_recipe.h"
 #include "../src/core/training_trace_collector.h"
+#include "../src/core/training_activity.h"
 #include "../src/gui/panels/training_plot_panel.h"
 #include "route_qualification_test_fixture.h"
 #include "../src/core/execution_device_preferences.h"
@@ -290,6 +291,15 @@ int main(int argc, char** argv) {
         Check(report_loss.load() > 0.0f, "during the run the manager reports the latest Dashboard loss (" +
                                              std::to_string(report_loss.load()) + ")");
         std::cout << "PASS: the manager's metrics hold the run's series while it trains\n";
+    }
+
+    {
+        cyxwiz::TrainingActivity rl(cyxwiz::TrainingActivity::Kind::RL);
+        auto& trace = cyxwiz::TrainingTraceCollector::Instance();
+        const auto started = trace.RunStartedNs();
+        Check(rl && !StartArrow(manager, MakeConfig(work_dir / "rl_busy"), MakeDataset(), "label", 1, 2, {}) &&
+              !manager.IsTrainingActive() && started == trace.RunStartedNs(),
+              "manager refuses to attach to RL without replacing its trace");
     }
 
     // Neither tracker runs until both recipes have finished. Reading the

@@ -58,7 +58,7 @@ bool IsTrainingTraceLive(const TrainingTraceSummary& trace, bool training_active
 // its terminal snapshot after the manager has already become inactive.
 bool UpdateStudioDebuggerTrainingTrace(
     StudioDebuggerSnapshot& snapshot, const std::string& current_run_id,
-    const TrainingTraceSummary& trace, bool training_active);
+    TrainingTraceSummary trace, bool training_active);
 
 // One vocabulary for raw trace statuses (ok, shape_mismatch, nan, ...).
 DebuggerTone TraceStatusTone(const std::string& status);
