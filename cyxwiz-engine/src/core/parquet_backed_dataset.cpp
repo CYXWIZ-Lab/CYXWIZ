@@ -14,6 +14,7 @@
 #include <arrow/io/file.h>
 #include <arrow/io/memory.h>
 #include <arrow/record_batch.h>
+#include <arrow/util/float16.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <chrono>
@@ -335,8 +336,8 @@ std::vector<std::string> ParquetBackedDataset::GetColumnNames() const {
 
 namespace {
 
-// The leaf of a top-level column of plain numbers (integers, floats,
-// booleans; not decimals, texts or nested), or -1.
+// The leaf of a top-level column of plain numbers (integers, floats, half
+// floats, booleans; not decimals, texts or nested), or -1.
 int PlainNumberLeaf(const parquet::FileMetaData& metadata, const std::string& name) {
     const int leaf = metadata.schema()->ColumnIndex(name);
     if (leaf < 0) return -1;
@@ -353,9 +354,15 @@ int PlainNumberLeaf(const parquet::FileMetaData& metadata, const std::string& na
         case parquet::Type::DOUBLE:
         case parquet::Type::BOOLEAN:
             return leaf;
+        case parquet::Type::FIXED_LEN_BYTE_ARRAY:  // a half float: two bytes, little-endian
+            return logical && logical->is_float16() && column->type_length() == 2 ? leaf : -1;
         default:
             return -1;
     }
+}
+
+double HalfFloatValue(const parquet::FixedLenByteArray& bytes) {
+    return arrow::util::Float16::FromLittleEndian(bytes.ptr).ToDouble();
 }
 
 // Unsigned integers are stored in signed physical types.
@@ -581,6 +588,9 @@ int64_t ParquetBackedDataset::ReadSpreadValues(const std::vector<std::string>& c
                         read = ReadKeptSlices<parquet::BooleanType>(
                             *column, kept, local, [](bool v) { return v ? 1.0 : 0.0; }, to_visit);
                         break;
+                    case parquet::Type::FIXED_LEN_BYTE_ARRAY:
+                        read = ReadKeptSlices<parquet::FLBAType>(*column, kept, local, HalfFloatValue, to_visit);
+                        break;
                     default:
                         break;
                 }
@@ -656,6 +666,12 @@ void ParquetBackedDataset::ColumnRanges(const std::vector<std::string>& columns,
                     const auto& t = static_cast<const parquet::BoolStatistics&>(*stats);
                     lo = t.min() ? 1.0 : 0.0;
                     hi = t.max() ? 1.0 : 0.0;
+                    break;
+                }
+                case parquet::Type::FIXED_LEN_BYTE_ARRAY: {  // a half float (PlainNumberLeaf)
+                    const auto& t = static_cast<const parquet::FLBAStatistics&>(*stats);
+                    lo = HalfFloatValue(t.min());
+                    hi = HalfFloatValue(t.max());
                     break;
                 }
                 default:

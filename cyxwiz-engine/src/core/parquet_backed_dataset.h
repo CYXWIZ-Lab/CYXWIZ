@@ -159,8 +159,8 @@ public:
     // max_slices): a wide file then decompresses what 4 slices cost.
     // visit(column, value) gets every value that is not empty, in file
     // order. Returns the rows read, or -1 when a column is not a top-level
-    // column of plain numbers (integers, floats, booleans; not decimals,
-    // texts or nested) or the file cannot be read.
+    // column of plain numbers (integers, floats, half floats, booleans; not
+    // decimals, texts or nested) or the file cannot be read.
     int64_t ReadSpreadValues(const std::vector<std::string>& columns, int64_t max_rows, int max_slices,
                              int64_t max_bytes, const std::function<void(size_t, double)>& visit) const;
 

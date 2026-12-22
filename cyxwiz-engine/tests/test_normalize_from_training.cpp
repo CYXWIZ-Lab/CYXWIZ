@@ -881,6 +881,46 @@ void CheckSpreadPagesPassedOver() {
               std::to_string(seen.size()) + " values of " + std::to_string(expected.size()));
 }
 
+// Half floats on disk (an image kept as a table of 0..1 values, two bytes
+// each): read from their bits and their ranges from the statistics, a NaN
+// and a missing value skipped; the table is found to be 0..1 columns.
+void CheckHalfFloatParquetSample() {
+    constexpr int kRows = 1000;
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    std::vector<std::shared_ptr<arrow::Array>> arrays;
+    for (int c = 0; c < 20; ++c) {
+        arrow::HalfFloatBuilder builder;
+        for (int row = 0; row < kRows; ++row) {
+            if (c == 3 && row == 10) (void)builder.Append(uint16_t{0x7E00});  // NaN
+            else if (c == 5 && row == 20) (void)builder.AppendNull();
+            else (void)builder.Append(arrow::util::Float16((row * 37 + c * 11) % 256 / 255.0).bits());
+        }
+        std::shared_ptr<arrow::Array> array;
+        (void)builder.Finish(&array);
+        fields.push_back(arrow::field("p" + std::to_string(c), arrow::float16()));
+        arrays.push_back(array);
+    }
+    const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+    const auto path = std::filesystem::temp_directory_path() / "normalize_sample_half.parquet";
+    auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+    Check(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 250).ok() && out->Close().ok(),
+          "the half-float table is written");
+    const auto half = ParquetBackedDataset::Open(path.string(), "half_on_disk");
+    const auto sample = half ? SampleParquetColumns("half_on_disk", half, PixelNames()) : nullptr;
+    double mean = 0.0;
+    for (int row = 0; row < kRows; ++row)
+        mean += static_cast<double>(arrow::util::Float16((row * 37) % 256 / 255.0).ToDouble()) / kRows;
+    Check(sample && sample->rows == static_cast<size_t>(kRows) && sample->columns[0].count == kRows &&
+              std::fabs(sample->columns[0].mean - mean) < 1e-12 && sample->columns[3].count == kRows - 1 &&
+              sample->columns[5].count == kRows - 1 && ColumnsOfOneKind(sample->columns) == ColumnsKind::UnitRange,
+          "half floats on disk are read from their bits, a NaN and a missing value skipped: 0..1 columns");
+    std::vector<double> low, high;
+    std::vector<uint8_t> known;
+    if (half) half->ColumnRanges({"p0", "p3"}, low, high, known);
+    Check(known.size() == 2 && known[0] && low[0] == 0.0 && high[0] == 1.0 && known[1] && high[1] == 1.0,
+          "half floats' ranges come from the file's statistics");
+}
+
 // A table on disk's column ranges from its row-group statistics: unsigned
 // integers, NaN values, a group where a column is empty in every row, a file
 // written without statistics, and a nested schema.
@@ -1214,6 +1254,7 @@ int main() {
         CheckParquetSample();
         CheckWideParquetSample();
         CheckSpreadPagesPassedOver();
+        CheckHalfFloatParquetSample();
         CheckColumnRanges();
         CheckProfiledColumns();
         CheckMissingAndFarValues();
