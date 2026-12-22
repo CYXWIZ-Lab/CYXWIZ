@@ -462,7 +462,8 @@ int64_t ParquetBackedDataset::ReadSpreadValues(const std::vector<std::string>& c
         leaves.push_back(leaf);
     }
     const int groups = metadata_->num_row_groups();
-    // What a slice costs in a column chunk: the page it lands in.
+    // What a slice costs in a column chunk: the pages it spans, taking the
+    // chunk's rows as spread evenly over its pages.
     std::vector<int64_t> group_first(static_cast<size_t>(groups) + 1, 0);
     std::vector<std::vector<std::pair<int64_t, int64_t>>> chunk_pages(static_cast<size_t>(groups));
     for (int g = 0; g < groups; ++g) {
@@ -486,10 +487,21 @@ int64_t ParquetBackedDataset::ReadSpreadValues(const std::vector<std::string>& c
     const auto estimate = [&](const std::vector<RowSlice>& slices) {
         int64_t bytes = 0;
         for (int g = 0; g < groups; ++g) {
-            const auto hits = static_cast<int64_t>(slices_in_group(slices, g).size());
-            if (hits == 0) continue;
-            for (const auto& [pages, page_bytes] : chunk_pages[static_cast<size_t>(g)])
-                bytes += std::min(hits, pages) * page_bytes;
+            const auto local = slices_in_group(slices, g);
+            if (local.empty()) continue;
+            const int64_t group_rows =
+                std::max<int64_t>(1, group_first[static_cast<size_t>(g) + 1] - group_first[static_cast<size_t>(g)]);
+            for (const auto& [pages, page_bytes] : chunk_pages[static_cast<size_t>(g)]) {
+                // A page two slices share counts once (the slices are in order).
+                int64_t spanned = 0, last = -1;
+                for (const auto& [from, count] : local) {
+                    const int64_t first_page = std::max(last + 1, from * pages / group_rows);
+                    const int64_t last_page = (from + count - 1) * pages / group_rows;
+                    if (last_page >= first_page) spanned += last_page - first_page + 1;
+                    last = std::max(last, last_page);
+                }
+                bytes += spanned * page_bytes;
+            }
         }
         return bytes;
     };
