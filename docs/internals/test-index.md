@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 499 | 357 |
+| Engine tests | 500 | 358 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
@@ -281,6 +281,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_language_model_inference_contract` | Checks `inference/bert_encoder_inference_contract.h` *(no description in the source yet)* | no |
 | `test_mnist_onnx` | Tests the mnist.onnx model using our ONNXLoader. | no |
 | `test_model_builder_upsampling` | The main of the Catch2 suites. | yes |
+| `test_model_cut_contract` | The model cut contract (model_cut_contract.h). | yes |
 | `test_model_explain` | The Model window's Explain tab against PyTorch (generate_model_explain_fixtures.py). | yes |
 | `test_model_input_normalization` | The graph's Normalize on raw rows outside training. | yes |
 | `test_model_memory_estimate` | The training-step memory estimate for every layer kind. | yes |

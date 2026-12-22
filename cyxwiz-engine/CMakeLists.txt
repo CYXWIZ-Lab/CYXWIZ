@@ -9681,6 +9681,19 @@ if(MSVC)
 endif()
 add_test(NAME length_regulator_compile COMMAND test_length_regulator_compile)
 
+# ===== Test: the model cut contract against the examples, hand-checked graphs and the built models =====
+add_executable(test_model_cut_contract
+    tests/test_model_cut_contract.cpp
+    src/gui/node_type_import_registry.cpp
+)
+target_link_libraries(test_model_cut_contract PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_model_cut_contract PRIVATE /STACK:4194304)
+endif()
+set_target_properties(test_model_cut_contract PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME model_cut_contract COMMAND test_model_cut_contract)
+
 # ===== Test: Monotonic Alignment at Compile: Align mode, the made target, the copy rule's exception, each refusal by its words (TOFIX251 251.16a) =====
 add_executable(test_monotonic_alignment_compile tests/test_monotonic_alignment_compile.cpp)
 target_link_libraries(test_monotonic_alignment_compile PRIVATE cyxwiz-training-core)
