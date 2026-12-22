@@ -914,6 +914,11 @@ void CyxWizApp::Render() {
     // Start ImGui frame
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
+    // As the window minimises or comes back it can have no size while it no
+    // longer counts as minimised. A frame drawn then would fit the docked
+    // panels to nothing, and that layout would be saved.
+    const ImVec2 window_size = ImGui::GetIO().DisplaySize;
+    if (window_size.x <= 0.0f || window_size.y <= 0.0f) return;
     ImGui::NewFrame();
     // The keyboard cursor (the outline Alt, Tab or an arrow key turns on) hides
     // on any mouse click: ImGui hides it on a left click only, so a menu opened
