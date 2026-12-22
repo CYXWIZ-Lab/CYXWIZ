@@ -4,16 +4,21 @@
 
 #include <parquet/arrow/reader.h>
 #include <parquet/arrow/writer.h>
+#include <parquet/column_reader.h>
+#include <parquet/file_reader.h>
 #include <parquet/metadata.h>
 #include <parquet/properties.h>
 #include <parquet/statistics.h>
+#include <parquet/types.h>
 #include <arrow/csv/api.h>
 #include <arrow/io/file.h>
 #include <arrow/io/memory.h>
 #include <arrow/record_batch.h>
+#include <arrow/util/float16.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -140,6 +145,7 @@ std::shared_ptr<ParquetBackedDataset> ParquetBackedDataset::Open(
     auto ds = std::shared_ptr<ParquetBackedDataset>(new ParquetBackedDataset(name, path));
     ds->mmap_file_ = mmap_file;
     ds->reader_ = std::move(reader);
+    ds->metadata_ = metadata;
     ds->schema_ = schema;
     ds->num_rows_ = total_rows;
     ds->num_columns_ = metadata->num_columns();
@@ -326,6 +332,362 @@ std::vector<std::string> ParquetBackedDataset::GetColumnNames() const {
         names.push_back(schema_->field(i)->name());
     }
     return names;
+}
+
+namespace {
+
+// The leaf of a top-level column of plain numbers (integers, floats, half
+// floats, booleans; not decimals, texts or nested), or -1.
+int PlainNumberLeaf(const parquet::FileMetaData& metadata, const std::string& name) {
+    const int leaf = metadata.schema()->ColumnIndex(name);
+    if (leaf < 0) return -1;
+    const parquet::ColumnDescriptor* column = metadata.schema()->Column(leaf);
+    if (column->path()->ToDotString() != name || column->max_repetition_level() > 0 ||
+        column->max_definition_level() > 1)
+        return -1;
+    const auto logical = column->logical_type();
+    if (logical && logical->is_decimal()) return -1;
+    switch (column->physical_type()) {
+        case parquet::Type::INT32:
+        case parquet::Type::INT64:
+        case parquet::Type::FLOAT:
+        case parquet::Type::DOUBLE:
+        case parquet::Type::BOOLEAN:
+            return leaf;
+        case parquet::Type::FIXED_LEN_BYTE_ARRAY:  // a half float: two bytes, little-endian
+            return logical && logical->is_float16() && column->type_length() == 2 ? leaf : -1;
+        default:
+            return -1;
+    }
+}
+
+double HalfFloatValue(const parquet::FixedLenByteArray& bytes) {
+    return arrow::util::Float16::FromLittleEndian(bytes.ptr).ToDouble();
+}
+
+// Unsigned integers are stored in signed physical types.
+bool UnsignedLeaf(const parquet::ColumnDescriptor& column) {
+    const auto logical = column.logical_type();
+    return logical && logical->is_int() && !static_cast<const parquet::IntLogicalType&>(*logical).is_signed();
+}
+
+using RowSlice = std::pair<int64_t, int64_t>;  // first row, rows
+
+// `count` slices of about `rows` rows in all, spread evenly over `total`
+// rows: the first starts at row 0, the last ends at the last row.
+std::vector<RowSlice> SpreadSlices(int64_t total, int64_t rows, int count) {
+    std::vector<RowSlice> slices;
+    if (rows >= total || count <= 1) {
+        slices.emplace_back(0, std::min(rows, total));
+        return slices;
+    }
+    const int64_t length = (rows + count - 1) / count;
+    int64_t end = 0;
+    for (int i = 0; i < count; ++i) {
+        int64_t start = (total - length) * i / (count - 1);
+        start = std::max(start, end);
+        const int64_t take = std::min(length, total - start);
+        if (take <= 0) break;
+        slices.emplace_back(start, take);
+        end = start + take;
+    }
+    return slices;
+}
+
+// The pages of one column chunk a read went through: rows [start, end) of
+// the row group.
+struct KeptPage {
+    int64_t start = 0, end = 0;
+};
+
+// Reads `slices` (rows of the row group, in order) of one column chunk whose
+// pages that hold no slice were passed over (`kept` grows as the reader
+// meets the pages it keeps). The rows read, or -1 on a read error.
+template <typename DType, typename Convert>
+int64_t ReadKeptSlices(parquet::ColumnReader& column, const std::vector<KeptPage>& kept,
+                       const std::vector<RowSlice>& slices, Convert convert, const std::function<void(double)>& visit) {
+    auto& reader = static_cast<parquet::TypedColumnReader<DType>&>(column);
+    using Value = typename DType::c_type;
+    constexpr int64_t kBatch = 4096;
+    // Not std::vector: its bool form holds no array of bools.
+    const std::unique_ptr<Value[]> values(new Value[kBatch]);
+    std::vector<int16_t> levels(kBatch);
+    int64_t current = -1;  // the kept page the reader is in
+    int64_t at = 0;        // the row the reader reads next
+    int64_t rows_read = 0;
+    // On to the next kept page, once the current one is read to its end.
+    // HasNext loads the next page the filter keeps, which adds it to `kept`.
+    const auto next_page = [&]() -> bool {
+        if (current + 1 >= static_cast<int64_t>(kept.size())) reader.HasNext();
+        if (current + 1 >= static_cast<int64_t>(kept.size())) return false;
+        ++current;
+        at = kept[static_cast<size_t>(current)].start;
+        return true;
+    };
+    for (const auto& [first, count] : slices) {
+        int64_t row = first;
+        int64_t left = count;
+        while (left > 0) {
+            if (current < 0 || row >= kept[static_cast<size_t>(current)].end) {
+                const int64_t page_end = current < 0 ? at : kept[static_cast<size_t>(current)].end;
+                if (at < page_end && reader.Skip(page_end - at) != page_end - at) return -1;
+                at = page_end;
+                if (!next_page()) return rows_read;
+                continue;
+            }
+            if (row < at) return -1;  // a slice in a page passed over: never
+            if (row > at) {
+                if (reader.Skip(row - at) != row - at) return -1;
+                at = row;
+            }
+            const int64_t want = std::min({left, kept[static_cast<size_t>(current)].end - at, kBatch});
+            int64_t got_values = 0;
+            const int64_t got_rows = reader.ReadBatch(want, levels.data(), nullptr, values.get(), &got_values);
+            if (got_rows <= 0) return -1;
+            for (int64_t i = 0; i < got_values; ++i) visit(convert(values[i]));
+            at += got_rows;
+            row += got_rows;
+            left -= got_rows;
+            rows_read += got_rows;
+        }
+    }
+    return rows_read;
+}
+
+constexpr int64_t kPageBytes = 1 << 20;  // the writers' usual page size limit
+
+}  // namespace
+
+int64_t ParquetBackedDataset::ReadSpreadValues(const std::vector<std::string>& columns, int64_t max_rows,
+                                               int max_slices, int64_t max_bytes,
+                                               const std::function<void(size_t, double)>& visit) const {
+    if (!metadata_ || !mmap_file_ || columns.empty() || max_rows <= 0 || num_rows_ <= 0) return -1;
+    std::vector<int> leaves;
+    for (const auto& name : columns) {
+        const int leaf = PlainNumberLeaf(*metadata_, name);
+        if (leaf < 0) return -1;
+        leaves.push_back(leaf);
+    }
+    const int groups = metadata_->num_row_groups();
+    // What a slice costs in a column chunk: the pages it spans, taking the
+    // chunk's rows as spread evenly over its pages.
+    std::vector<int64_t> group_first(static_cast<size_t>(groups) + 1, 0);
+    std::vector<std::vector<std::pair<int64_t, int64_t>>> chunk_pages(static_cast<size_t>(groups));
+    for (int g = 0; g < groups; ++g) {
+        const auto group = metadata_->RowGroup(g);
+        group_first[static_cast<size_t>(g) + 1] = group_first[static_cast<size_t>(g)] + group->num_rows();
+        for (const int leaf : leaves) {
+            const int64_t bytes = std::max<int64_t>(0, group->ColumnChunk(leaf)->total_uncompressed_size());
+            const int64_t pages = std::max<int64_t>(1, (bytes + kPageBytes - 1) / kPageBytes);
+            chunk_pages[static_cast<size_t>(g)].emplace_back(pages, bytes / pages);
+        }
+    }
+    const auto slices_in_group = [&](const std::vector<RowSlice>& slices, int g) {
+        std::vector<RowSlice> local;
+        const int64_t first = group_first[static_cast<size_t>(g)], end = group_first[static_cast<size_t>(g) + 1];
+        for (const auto& [start, count] : slices) {
+            const int64_t from = std::max(start, first), to = std::min(start + count, end);
+            if (from < to) local.emplace_back(from - first, to - from);
+        }
+        return local;
+    };
+    const auto estimate = [&](const std::vector<RowSlice>& slices) {
+        int64_t bytes = 0;
+        for (int g = 0; g < groups; ++g) {
+            const auto local = slices_in_group(slices, g);
+            if (local.empty()) continue;
+            const int64_t group_rows =
+                std::max<int64_t>(1, group_first[static_cast<size_t>(g) + 1] - group_first[static_cast<size_t>(g)]);
+            for (const auto& [pages, page_bytes] : chunk_pages[static_cast<size_t>(g)]) {
+                // A page two slices share counts once (the slices are in order).
+                int64_t spanned = 0, last = -1;
+                for (const auto& [from, count] : local) {
+                    const int64_t first_page = std::max(last + 1, from * pages / group_rows);
+                    const int64_t last_page = (from + count - 1) * pages / group_rows;
+                    if (last_page >= first_page) spanned += last_page - first_page + 1;
+                    last = std::max(last, last_page);
+                }
+                bytes += spanned * page_bytes;
+            }
+        }
+        return bytes;
+    };
+    // As many slices as fit the bytes, never fewer than kLeastSpread: a wide
+    // file, where every slice unpacks a page of each column, costs what that
+    // many slices cost rather than its sample becoming the file's first rows.
+    constexpr int kLeastSpread = 4;
+    const int most = std::max(1, max_slices);
+    const int least = std::min(most, kLeastSpread);
+    std::vector<RowSlice> slices = SpreadSlices(num_rows_, max_rows, least);
+    const int64_t allowed = std::max(max_bytes, estimate(slices));
+    int chosen = least;
+    for (int count = most; count > least; --count) {
+        auto spread = SpreadSlices(num_rows_, max_rows, count);
+        if (estimate(spread) <= allowed) {
+            slices = std::move(spread);
+            chosen = count;
+            break;
+        }
+    }
+    if (chosen < most && max_rows < num_rows_)
+        spdlog::debug("ParquetBackedDataset::ReadSpreadValues({}): {} slices of rows rather than {}, which would "
+                      "unpack more than {} bytes", name_, chosen, most, allowed);
+
+    std::unique_ptr<parquet::ParquetFileReader> file;
+    try {
+        file = parquet::ParquetFileReader::Open(mmap_file_, parquet::default_reader_properties(), metadata_);
+    } catch (const std::exception& e) {
+        spdlog::error("ParquetBackedDataset::ReadSpreadValues: {}", e.what());
+        return -1;
+    }
+    int64_t rows = -1;
+    for (size_t c = 0; c < leaves.size(); ++c) {
+        const parquet::ColumnDescriptor* descriptor = metadata_->schema()->Column(leaves[c]);
+        const bool is_unsigned = UnsignedLeaf(*descriptor);
+        const std::function<void(double)> to_visit = [&visit, c](double value) { visit(c, value); };
+        int64_t column_rows = 0;
+        for (int g = 0; g < groups; ++g) {
+            const auto local = slices_in_group(slices, g);
+            if (local.empty()) continue;
+            try {
+                auto pager = file->RowGroup(g)->GetColumnPageReader(leaves[c]);
+                std::vector<KeptPage> kept;
+                int64_t page_start = 0;
+                size_t next_slice = 0;  // the first slice not yet wholly before the pages met
+                pager->set_data_page_filter([&](const parquet::DataPageStats& page) {
+                    const int64_t start = page_start, end = start + page.num_values;
+                    page_start = end;
+                    while (next_slice < local.size() && local[next_slice].first + local[next_slice].second <= start)
+                        ++next_slice;
+                    const bool holds = next_slice < local.size() && local[next_slice].first < end;
+                    if (holds) kept.push_back({start, end});
+                    return !holds;
+                });
+                auto column = parquet::ColumnReader::Make(descriptor, std::move(pager));
+                int64_t read = -1;
+                switch (descriptor->physical_type()) {
+                    case parquet::Type::INT32:
+                        read = ReadKeptSlices<parquet::Int32Type>(*column, kept, local, [is_unsigned](int32_t v) {
+                            return is_unsigned ? static_cast<double>(static_cast<uint32_t>(v)) : static_cast<double>(v);
+                        }, to_visit);
+                        break;
+                    case parquet::Type::INT64:
+                        read = ReadKeptSlices<parquet::Int64Type>(*column, kept, local, [is_unsigned](int64_t v) {
+                            return is_unsigned ? static_cast<double>(static_cast<uint64_t>(v)) : static_cast<double>(v);
+                        }, to_visit);
+                        break;
+                    case parquet::Type::FLOAT:
+                        read = ReadKeptSlices<parquet::FloatType>(
+                            *column, kept, local, [](float v) { return static_cast<double>(v); }, to_visit);
+                        break;
+                    case parquet::Type::DOUBLE:
+                        read = ReadKeptSlices<parquet::DoubleType>(
+                            *column, kept, local, [](double v) { return v; }, to_visit);
+                        break;
+                    case parquet::Type::BOOLEAN:
+                        read = ReadKeptSlices<parquet::BooleanType>(
+                            *column, kept, local, [](bool v) { return v ? 1.0 : 0.0; }, to_visit);
+                        break;
+                    case parquet::Type::FIXED_LEN_BYTE_ARRAY:
+                        read = ReadKeptSlices<parquet::FLBAType>(*column, kept, local, HalfFloatValue, to_visit);
+                        break;
+                    default:
+                        break;
+                }
+                if (read < 0) return -1;
+                column_rows += read;
+            } catch (const std::exception& e) {
+                spdlog::error("ParquetBackedDataset::ReadSpreadValues({}): {}", columns[c], e.what());
+                return -1;
+            }
+        }
+        if (rows >= 0 && column_rows != rows) return -1;
+        rows = column_rows;
+    }
+    return rows;
+}
+
+void ParquetBackedDataset::ColumnRanges(const std::vector<std::string>& columns, std::vector<double>& low,
+                                        std::vector<double>& high, std::vector<uint8_t>& known) const {
+    low.assign(columns.size(), std::numeric_limits<double>::infinity());
+    high.assign(columns.size(), -std::numeric_limits<double>::infinity());
+    known.assign(columns.size(), 0);
+    if (!metadata_) return;
+    std::vector<int> leaves(columns.size(), -1);
+    std::vector<uint8_t> is_unsigned(columns.size(), 0);
+    for (size_t c = 0; c < columns.size(); ++c) {
+        leaves[c] = PlainNumberLeaf(*metadata_, columns[c]);
+        if (leaves[c] < 0) continue;
+        known[c] = 1;
+        is_unsigned[c] = UnsignedLeaf(*metadata_->schema()->Column(leaves[c]));
+    }
+    for (int group = 0; group < metadata_->num_row_groups(); ++group) {
+        const auto row_group = metadata_->RowGroup(group);
+        if (!row_group || row_group->num_rows() == 0) continue;
+        for (size_t c = 0; c < columns.size(); ++c) {
+            if (!known[c]) continue;
+            const auto chunk = row_group->ColumnChunk(leaves[c]);
+            const auto stats = chunk ? chunk->statistics() : nullptr;
+            // A group where the column is empty in every row has no min /
+            // max and nothing to add.
+            if (stats && stats->HasNullCount() && stats->null_count() == chunk->num_values()) continue;
+            if (!stats || !stats->HasMinMax()) {
+                known[c] = 0;
+                continue;
+            }
+            const bool u = is_unsigned[c] != 0;
+            double lo = 0.0, hi = 0.0;
+            switch (stats->physical_type()) {
+                case parquet::Type::INT32: {
+                    const auto& t = static_cast<const parquet::Int32Statistics&>(*stats);
+                    lo = u ? static_cast<double>(static_cast<uint32_t>(t.min())) : t.min();
+                    hi = u ? static_cast<double>(static_cast<uint32_t>(t.max())) : t.max();
+                    break;
+                }
+                case parquet::Type::INT64: {
+                    const auto& t = static_cast<const parquet::Int64Statistics&>(*stats);
+                    lo = u ? static_cast<double>(static_cast<uint64_t>(t.min())) : static_cast<double>(t.min());
+                    hi = u ? static_cast<double>(static_cast<uint64_t>(t.max())) : static_cast<double>(t.max());
+                    break;
+                }
+                case parquet::Type::FLOAT: {
+                    const auto& t = static_cast<const parquet::FloatStatistics&>(*stats);
+                    lo = t.min();
+                    hi = t.max();
+                    break;
+                }
+                case parquet::Type::DOUBLE: {
+                    const auto& t = static_cast<const parquet::DoubleStatistics&>(*stats);
+                    lo = t.min();
+                    hi = t.max();
+                    break;
+                }
+                case parquet::Type::BOOLEAN: {
+                    const auto& t = static_cast<const parquet::BoolStatistics&>(*stats);
+                    lo = t.min() ? 1.0 : 0.0;
+                    hi = t.max() ? 1.0 : 0.0;
+                    break;
+                }
+                case parquet::Type::FIXED_LEN_BYTE_ARRAY: {  // a half float (PlainNumberLeaf)
+                    const auto& t = static_cast<const parquet::FLBAStatistics&>(*stats);
+                    lo = HalfFloatValue(t.min());
+                    hi = HalfFloatValue(t.max());
+                    break;
+                }
+                default:
+                    known[c] = 0;
+                    continue;
+            }
+            if (!std::isfinite(lo) || !std::isfinite(hi)) {
+                known[c] = 0;
+                continue;
+            }
+            low[c] = std::min(low[c], lo);
+            high[c] = std::max(high[c], hi);
+        }
+    }
+    for (size_t c = 0; c < columns.size(); ++c)
+        if (known[c] && !(std::isfinite(low[c]) && std::isfinite(high[c]))) known[c] = 0;
 }
 
 int64_t ParquetBackedDataset::NullCount(const std::string& column) const {

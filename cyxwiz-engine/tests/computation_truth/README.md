@@ -430,6 +430,8 @@ Initial target cases:
   rule), every Train, Validation and Test row as the table batchers and the
   trained model's own scaling on the device give it (1e-5 absolute + 1e-5
   relative), One value's pooled pair and its note on the columns' spreads.
+  The same table written to Parquet (4 row groups) gives the same values and
+  rows through the Parquet batchers.
 - Then trains with Each column: the values are kept with the checkpoints, and
   a resume, a warm start and a checkpoint loaded for testing take them.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).

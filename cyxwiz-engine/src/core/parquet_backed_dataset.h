@@ -3,6 +3,7 @@
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <parquet/arrow/reader.h>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -148,6 +149,31 @@ public:
     // plot of a table on disk): fast, and it spans the whole file.
     std::shared_ptr<arrow::Table> ReadSpreadRowGroups(int64_t max_rows) const;
 
+    // About max_rows rows of `columns` in up to max_slices slices spread
+    // evenly over the whole file, the last one ending at its last row, read
+    // through the Parquet column readers on a reader of their own (this
+    // dataset's reader and its lock are not used). A page that holds no
+    // slice is passed over without being decompressed. Fewer slices when
+    // more would decompress more than max_bytes, estimated from the column
+    // chunks' sizes (pages of at most 1 MiB), but never fewer than 4 (or
+    // max_slices): a wide file then decompresses what 4 slices cost.
+    // visit(column, value) gets every value that is not empty, in file
+    // order. Returns the rows read, or -1 when a column is not a top-level
+    // column of plain numbers (integers, floats, half floats, booleans; not
+    // decimals, texts or nested) or the file cannot be read.
+    int64_t ReadSpreadValues(const std::vector<std::string>& columns, int64_t max_rows, int max_slices,
+                             int64_t max_bytes, const std::function<void(size_t, double)>& visit) const;
+
+    // Each of `columns`' lowest and highest value over the whole file, from
+    // the row-group statistics the writer stored: no data is read, in one
+    // pass over the metadata read at Open, without the reader's lock.
+    // known[c] is 0 when a row group where the column has values holds no
+    // finite min / max for it, or the column is not a top-level column of
+    // plain numbers (decimals, texts, nested); a group where it is empty in
+    // every row adds nothing.
+    void ColumnRanges(const std::vector<std::string>& columns, std::vector<double>& low, std::vector<double>& high,
+                      std::vector<uint8_t>& known) const;
+
     // Write the selected columns of a Parquet file to another Parquet file,
     // one row group at a time (Data Input's column selection on a file that
     // stays on disk). Writes to a UniqueTempPath and renames on success.
@@ -200,6 +226,9 @@ private:
     // of the dataset. Arrow's FileReader reads through this mapping.
     std::shared_ptr<arrow::io::MemoryMappedFile> mmap_file_;
     std::unique_ptr<parquet::arrow::FileReader> reader_;
+    // The file's metadata, read once at Open and never changed: read without
+    // the lock (ReadSpreadValues opens its own reader on it).
+    std::shared_ptr<parquet::FileMetaData> metadata_;
     // One FileReader is not safe for two threads; sibling branches and a
     // prefetching batcher can read one table at once.
     mutable std::mutex reader_mutex_;

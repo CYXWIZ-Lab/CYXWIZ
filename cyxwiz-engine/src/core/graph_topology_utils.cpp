@@ -1,9 +1,14 @@
 #include "graph_topology_utils.h"
+#include "training_input_graph.h"
 
 #include <queue>
 #include <unordered_map>
 
 namespace cyxwiz {
+
+int TrainingInputFeeder(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    return training_input::FindTrainingFeeder(nodes, links);
+}
 
 std::unordered_set<int> CollectReachableNodeIds(
     int source_node_id,

@@ -89,10 +89,6 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     return policy;
 }
 
-int TrainingInputFeeder(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
-    return FindTrainingFeeder(nodes, links);
-}
-
 namespace {
 struct EstimatePublished {};
 }  // namespace

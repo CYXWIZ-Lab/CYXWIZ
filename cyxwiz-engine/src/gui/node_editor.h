@@ -29,6 +29,7 @@ struct ImNodesEditorContext;
 // Forward declare ScriptingEngine in global scripting namespace
 #include "../core/code_export.h"
 #include "../core/graph_model.h"
+#include "../core/held_training_input.h"
 #include "../core/graph_simulation_session.h"
 #include "../core/simulation_commands.h"
 #include "../core/studio_toolbar_presentation.h"
@@ -1752,6 +1753,9 @@ private:
     // executor also owns (the same node ids).
     std::vector<std::shared_ptr<cyxwiz::PipelineExecutor>> retired_executors_;
     bool pipeline_facts_final_ = true;
+    // What the last canvas run's training table was made from, taken when it
+    // was submitted (held_training_input.h).
+    cyxwiz::TrainingInputRunStart pipeline_run_start_;
     // The run's step figures read so far, and the step that sent them.
     WordVectorFeed word_vector_feed_;
     size_t figures_read_ = 0;

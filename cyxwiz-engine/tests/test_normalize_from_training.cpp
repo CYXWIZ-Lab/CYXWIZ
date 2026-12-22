@@ -14,13 +14,23 @@
 #include "../src/core/fitted_step.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/normalize_from_training.h"
+#include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/training_batcher_setup.h"
 
 #include <arrow/api.h>
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
+#include <parquet/column_page.h>
+#include <parquet/column_reader.h>
+#include <parquet/file_reader.h>
+#include <parquet/properties.h>
 #include <arrow/util/float16.h>
 
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -631,6 +641,497 @@ void CheckColumnsOfOneKind() {
     }
 }
 
+// A table on disk (Parquet): the heads of row groups spread over the file, at
+// most kColumnSampleValues values; each column's range from the file's
+// row-group statistics, so a rare value outside the rows read still counts.
+void CheckParquetSample() {
+    // 20 pixel columns, 100,000 rows in row groups of 10,000: 2,000,000
+    // values, twice the sample.
+    constexpr int kRows = 100000;
+    const auto write = [](bool rare, const std::string& file_name) {
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        for (int c = 0; c < 20; ++c) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < kRows; ++row) {
+                int64_t value = (row * 37 + c * 11) % 256;
+                if (rare && c == 7 && row == 5000) value = 300;  // between the first two slices
+                (void)builder.Append(value);
+            }
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            fields.push_back(arrow::field("p" + std::to_string(c), arrow::int64()));
+            arrays.push_back(array);
+        }
+        const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+        const auto path = std::filesystem::temp_directory_path() / file_name;
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        const bool written =
+            parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 10000).ok() && out->Close().ok();
+        Check(written, "the Parquet sample table is written: " + path.string());
+        return ParquetBackedDataset::Open(path.string(), file_name);
+    };
+    const auto plain = write(false, "normalize_sample_plain.parquet");
+    Check(plain && plain->GetNumRowGroups() == 10, "the Parquet sample table has 10 row groups");
+    const auto started = std::chrono::steady_clock::now();
+    const auto sample = SampleParquetColumns("plain_on_disk", plain, PixelNames());
+    std::printf("  sample of a table on disk (100,000 rows x 20 columns, 10 row groups): %.1f ms\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+    const size_t budget_rows = kColumnSampleValues / 20;
+    Check(sample && sample->of == static_cast<size_t>(kRows) && sample->rows >= budget_rows &&
+              sample->rows < budget_rows + kColumnSampleSlices,
+          "a table on disk is read in slices spread over it, about the sample's values: " +
+              std::to_string(sample ? sample->rows : 0) + " rows");
+    Check(sample && ColumnsOfOneKind(sample->columns) == ColumnsKind::Bytes &&
+              NormalizeColumnsNote(sample->columns, sample->names, true).find("whole numbers from 0 to 255") !=
+                  std::string::npos,
+          "pixels on disk are found, and Each column on them gets the note");
+    Check(SampleParquetColumns("plain_on_disk", plain, PixelNames()) == sample, "the file is not read again");
+    const auto rare = write(true, "normalize_sample_rare.parquet");
+    const auto rare_sample = SampleParquetColumns("rare_on_disk", rare, PixelNames());
+    Check(rare_sample && rare_sample->columns[7].high == 300.0 &&
+              ColumnsOfOneKind(rare_sample->columns) == ColumnsKind::Mixed,
+          "a value past 255 outside the rows read is found in the statistics: the table is not pixels");
+    std::vector<double> low, high;
+    std::vector<uint8_t> known;
+    rare->ColumnRanges({"p7", "p3"}, low, high, known);
+    Check(known[0] && low[0] == 0.0 && high[0] == 300.0 && known[1] && high[1] == 255.0,
+          "the columns' ranges over the whole file come from its row-group statistics");
+    // Asked not to read the file (the GUI thread): a table never looked at
+    // gives nothing, one looked at before gives its kept sample.
+    const auto unread = write(false, "normalize_sample_unread.parquet");
+    Check(SampleParquetColumns("unread_on_disk", unread, PixelNames(), false) == nullptr,
+          "a table on disk not looked at yet is not read when reading is not allowed");
+    Check(SampleParquetColumns("plain_on_disk", plain, PixelNames(), false) == sample,
+          "a table on disk looked at before gives its kept sample without a read");
+    Check(SampleParquetColumns("rare_on_disk", rare, {"p0", "no_such_column"}) == nullptr,
+          "a column the file lacks: no sample");
+
+    // Sorted rows in one row group (as most writers make a file of up to a
+    // million rows): the slices cover the whole file, so the sample's mean is
+    // the file's, not its first rows'.
+    {
+        constexpr int kSorted = 200000;
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        for (int c = 0; c < 20; ++c) {
+            arrow::DoubleBuilder builder;
+            for (int row = 0; row < kSorted; ++row) (void)builder.Append(row * 400.0 / kSorted);
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            fields.push_back(arrow::field("p" + std::to_string(c), arrow::float64()));
+            arrays.push_back(array);
+        }
+        const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+        const auto path = std::filesystem::temp_directory_path() / "normalize_sample_sorted.parquet";
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        const bool written = parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, kSorted).ok() &&
+                             out->Close().ok();
+        const auto sorted = written ? ParquetBackedDataset::Open(path.string(), "sorted_on_disk") : nullptr;
+        Check(sorted && sorted->GetNumRowGroups() == 1, "the sorted table is one row group");
+        const auto sorted_started = std::chrono::steady_clock::now();
+        const auto spread = sorted ? SampleParquetColumns("sorted_on_disk", sorted, PixelNames()) : nullptr;
+        const double sorted_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sorted_started).count();
+        std::printf("  sample of a sorted table on disk (200,000 rows x 20 columns, 1 row group): %.1f ms, mean %.2f\n",
+                    sorted_ms, spread ? spread->columns[0].mean : 0.0);
+        Check(spread && spread->rows >= kColumnSampleValues / 20 && spread->rows < kColumnSampleValues / 20 + 16 &&
+                  std::abs(spread->columns[0].mean - 200.0) < 5.0 &&
+                  spread->columns[19].high == 400.0 * (kSorted - 1) / kSorted,
+              "the rows read are spread over the whole file: mean " +
+                  std::to_string(spread ? spread->columns[0].mean : 0.0) + " (the first rows alone give 50)");
+    }
+
+    // A struct column before the pixels (two leaf columns of values in the
+    // thousands): the pixels are still the columns read.
+    {
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        const auto numbers = [](int64_t base, int64_t step) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < 1000; ++row) (void)builder.Append(base + step * row);
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            return array;
+        };
+        const auto inner = std::vector<std::shared_ptr<arrow::Field>>{arrow::field("a", arrow::int64()),
+                                                                     arrow::field("b", arrow::int64())};
+        fields.push_back(arrow::field("meta", arrow::struct_(inner)));
+        arrays.push_back(arrow::StructArray::Make({numbers(1000, 7), numbers(5000, 3)}, inner).ValueOrDie());
+        for (int c = 0; c < 20; ++c) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < 1000; ++row) (void)builder.Append((row * 37 + c * 11) % 256);
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            fields.push_back(arrow::field("p" + std::to_string(c), arrow::int64()));
+            arrays.push_back(array);
+        }
+        const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+        const auto path = std::filesystem::temp_directory_path() / "normalize_sample_nested.parquet";
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        const bool written =
+            parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 250).ok() && out->Close().ok();
+        const auto nested = written ? ParquetBackedDataset::Open(path.string(), "nested_on_disk") : nullptr;
+        const auto nested_sample = nested ? SampleParquetColumns("nested_on_disk", nested, PixelNames()) : nullptr;
+        Check(nested_sample && ColumnsOfOneKind(nested_sample->columns) == ColumnsKind::Bytes &&
+                  nested_sample->columns[0].high <= 255.0,
+              "a struct column before the features moves no feature onto its leaves");
+    }
+}
+
+// A wide table on disk: 64 columns of 140,000 rows in one row group, each
+// column chunk two pages of plain doubles (1.1 MB). A slice of rows unpacks
+// a page of every column (36 MB) and the two pages hold the whole file
+// (72 MB, past the 64 MB the sample unpacks): the sample still takes its
+// slices from the whole file, so a sorted column's mean is the file's, not
+// its first rows'.
+void CheckWideParquetSample() {
+    constexpr int kRows = 140000;
+    constexpr int kColumns = 64;
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    std::vector<std::shared_ptr<arrow::Array>> arrays;
+    std::vector<std::string> names;
+    for (int c = 0; c < kColumns; ++c) {
+        arrow::DoubleBuilder builder;
+        (void)builder.Reserve(kRows);
+        for (int row = 0; row < kRows; ++row)
+            builder.UnsafeAppend(c == 0 ? static_cast<double>(row)
+                                        : static_cast<double>((int64_t{row} * 7919 + c * 104729) % 1000003));
+        std::shared_ptr<arrow::Array> array;
+        (void)builder.Finish(&array);
+        names.push_back("f" + std::to_string(c));
+        fields.push_back(arrow::field(names.back(), arrow::float64()));
+        arrays.push_back(array);
+    }
+    const auto path = std::filesystem::temp_directory_path() / "normalize_sample_wide.parquet";
+    {
+        const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        const auto properties = parquet::WriterProperties::Builder().disable_dictionary()->build();
+        Check(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, kRows, properties).ok() &&
+                  out->Close().ok(),
+              "the wide table is written");
+    }
+    arrays.clear();
+    {
+        const auto metadata = parquet::ParquetFileReader::OpenFile(path.string())->metadata();
+        int64_t bytes = 0;
+        for (int c = 0; c < kColumns; ++c) bytes += metadata->RowGroup(0)->ColumnChunk(c)->total_uncompressed_size();
+        Check(metadata->num_row_groups() == 1 &&
+                  metadata->RowGroup(0)->ColumnChunk(0)->total_uncompressed_size() > (int64_t{1} << 20) &&
+                  bytes > kColumnSampleBytes,
+              "the wide table is one row group of column chunks past a page each, past the bytes a sample unpacks");
+    }
+    const auto wide = ParquetBackedDataset::Open(path.string(), "wide_on_disk");
+    const auto started = std::chrono::steady_clock::now();
+    const auto sample = wide ? SampleParquetColumns("wide_on_disk", wide, names) : nullptr;
+    std::printf("  sample of a wide table on disk (140,000 rows x 64 columns, 1 row group): %.1f ms, mean %.1f\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(),
+                sample ? sample->columns[0].mean : 0.0);
+    const size_t budget_rows = kColumnSampleValues / kColumns;
+    Check(sample && sample->rows >= budget_rows && sample->rows < budget_rows + kColumnSampleSlices &&
+              std::abs(sample->columns[0].mean - (kRows - 1) / 2.0) < 0.05 * kRows,
+          "a wide table's slices are spread over the whole file: mean " +
+              std::to_string(sample ? sample->columns[0].mean : 0.0) + " (its first rows alone give about 7,800)");
+}
+
+// The pages no slice is in are passed over: one row group of 100,000 rows of
+// a whole-number column with every 7th row missing, in small pages (4 KB, no
+// dictionary). The values read are exactly the slices' rows that are not
+// missing, in order, slices starting inside a page and running over into the
+// next.
+void CheckSpreadPagesPassedOver() {
+    constexpr int kRows = 100000;
+    arrow::Int64Builder builder;
+    for (int row = 0; row < kRows; ++row) (void)(row % 7 == 0 ? builder.AppendNull() : builder.Append(row));
+    std::shared_ptr<arrow::Array> array;
+    (void)builder.Finish(&array);
+    const auto table = arrow::Table::Make(arrow::schema({arrow::field("n", arrow::int64())}), {array});
+    const auto path = std::filesystem::temp_directory_path() / "normalize_sample_pages.parquet";
+    {
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        parquet::WriterProperties::Builder writer;
+        const auto properties = writer.disable_dictionary()->data_pagesize(4096)->write_batch_size(256)->build();
+        Check(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, kRows, properties).ok() &&
+                  out->Close().ok(),
+              "the small-page table is written");
+    }
+    int pages = 0;
+    {
+        const auto reader = parquet::ParquetFileReader::OpenFile(path.string());
+        Check(reader->metadata()->num_row_groups() == 1, "the small-page table is one row group");
+        const auto pager = reader->RowGroup(0)->GetColumnPageReader(0);
+        while (const auto page = pager->NextPage())
+            if (page->type() == parquet::PageType::DATA_PAGE || page->type() == parquet::PageType::DATA_PAGE_V2)
+                ++pages;
+    }
+    Check(pages > 50, "the small-page table has many pages: " + std::to_string(pages));
+    const auto file = ParquetBackedDataset::Open(path.string(), "pages_on_disk");
+    // 4,500 rows in 3 slices: rows 0, 49,250 and 98,500 on, 1,500 each.
+    std::vector<double> seen;
+    const int64_t rows = file ? file->ReadSpreadValues({"n"}, 4500, 3, int64_t{1} << 30,
+                                                       [&seen](size_t, double value) { seen.push_back(value); })
+                              : -1;
+    std::vector<double> expected;
+    for (const int start : {0, 49250, 98500})
+        for (int row = start; row < start + 1500; ++row)
+            if (row % 7 != 0) expected.push_back(row);
+    Check(rows == 4500 && seen == expected,
+          "only the slices' rows are read, their missing values skipped: " + std::to_string(rows) + " rows, " +
+              std::to_string(seen.size()) + " values of " + std::to_string(expected.size()));
+}
+
+// Half floats on disk (an image kept as a table of 0..1 values, two bytes
+// each): read from their bits and their ranges from the statistics, a NaN
+// and a missing value skipped; the table is found to be 0..1 columns.
+void CheckHalfFloatParquetSample() {
+    constexpr int kRows = 1000;
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    std::vector<std::shared_ptr<arrow::Array>> arrays;
+    for (int c = 0; c < 20; ++c) {
+        arrow::HalfFloatBuilder builder;
+        for (int row = 0; row < kRows; ++row) {
+            if (c == 3 && row == 10) (void)builder.Append(uint16_t{0x7E00});  // NaN
+            else if (c == 5 && row == 20) (void)builder.AppendNull();
+            else (void)builder.Append(arrow::util::Float16((row * 37 + c * 11) % 256 / 255.0).bits());
+        }
+        std::shared_ptr<arrow::Array> array;
+        (void)builder.Finish(&array);
+        fields.push_back(arrow::field("p" + std::to_string(c), arrow::float16()));
+        arrays.push_back(array);
+    }
+    const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+    const auto path = std::filesystem::temp_directory_path() / "normalize_sample_half.parquet";
+    auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+    Check(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 250).ok() && out->Close().ok(),
+          "the half-float table is written");
+    const auto half = ParquetBackedDataset::Open(path.string(), "half_on_disk");
+    const auto sample = half ? SampleParquetColumns("half_on_disk", half, PixelNames()) : nullptr;
+    double mean = 0.0;
+    for (int row = 0; row < kRows; ++row)
+        mean += static_cast<double>(arrow::util::Float16((row * 37) % 256 / 255.0).ToDouble()) / kRows;
+    Check(sample && sample->rows == static_cast<size_t>(kRows) && sample->columns[0].count == kRows &&
+              std::fabs(sample->columns[0].mean - mean) < 1e-12 && sample->columns[3].count == kRows - 1 &&
+              sample->columns[5].count == kRows - 1 && ColumnsOfOneKind(sample->columns) == ColumnsKind::UnitRange,
+          "half floats on disk are read from their bits, a NaN and a missing value skipped: 0..1 columns");
+    std::vector<double> low, high;
+    std::vector<uint8_t> known;
+    if (half) half->ColumnRanges({"p0", "p3"}, low, high, known);
+    Check(known.size() == 2 && known[0] && low[0] == 0.0 && high[0] == 1.0 && known[1] && high[1] == 1.0,
+          "half floats' ranges come from the file's statistics");
+}
+
+// A table on disk's column ranges from its row-group statistics: unsigned
+// integers, NaN values, a group where a column is empty in every row, a file
+// written without statistics, and a nested schema.
+void CheckColumnRanges() {
+    constexpr int kRows = 400;  // four row groups of 100
+    const auto write = [](const std::shared_ptr<arrow::Table>& table, const std::string& file_name,
+                          bool statistics) {
+        const auto path = std::filesystem::temp_directory_path() / file_name;
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        parquet::WriterProperties::Builder properties;
+        if (!statistics) properties.disable_statistics();
+        const bool written = parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 100,
+                                                        properties.build())
+                                 .ok() &&
+                             out->Close().ok();
+        Check(written, "the ranges table is written: " + file_name);
+        return ParquetBackedDataset::Open(path.string(), file_name);
+    };
+    arrow::UInt8Builder small;
+    arrow::UInt32Builder wide;
+    arrow::UInt64Builder widest;
+    arrow::DoubleBuilder with_nan, empty_group;
+    for (int row = 0; row < kRows; ++row) {
+        (void)small.Append(static_cast<uint8_t>(row % 251));
+        (void)wide.Append(row == 7 ? 4000000000u : static_cast<uint32_t>(row));
+        (void)widest.Append(row == 9 ? (uint64_t{1} << 63) + 4096 : static_cast<uint64_t>(row));
+        if (row % 5 == 0) (void)with_nan.Append(std::numeric_limits<double>::quiet_NaN());
+        else (void)with_nan.Append(row * 0.5);
+        if (row >= 200 && row < 300) (void)empty_group.AppendNull();  // the third group: empty
+        else (void)empty_group.Append(row - 150.0);
+    }
+    std::vector<std::shared_ptr<arrow::Array>> arrays(5);
+    (void)small.Finish(&arrays[0]);
+    (void)wide.Finish(&arrays[1]);
+    (void)widest.Finish(&arrays[2]);
+    (void)with_nan.Finish(&arrays[3]);
+    (void)empty_group.Finish(&arrays[4]);
+    const auto schema = arrow::schema({arrow::field("small", arrow::uint8()), arrow::field("wide", arrow::uint32()),
+                                       arrow::field("widest", arrow::uint64()),
+                                       arrow::field("with_nan", arrow::float64()),
+                                       arrow::field("empty_group", arrow::float64())});
+    const auto table = arrow::Table::Make(schema, arrays);
+    const std::vector<std::string> names = {"small", "wide", "widest", "with_nan", "empty_group"};
+    std::vector<double> low, high;
+    std::vector<uint8_t> known;
+
+    const auto stats = write(table, "normalize_ranges.parquet", true);
+    Check(stats && stats->GetNumRowGroups() == 4, "the ranges table has four row groups");
+    stats->ColumnRanges(names, low, high, known);
+    Check(known[0] && low[0] == 0.0 && high[0] == 250.0, "an unsigned byte column's range");
+    Check(known[1] && high[1] == 4000000000.0, "an unsigned 32-bit value past 2^31 reads as unsigned: " +
+                                                   std::to_string(high[1]));
+    Check(known[2] && high[2] == static_cast<double>((uint64_t{1} << 63) + 4096),
+          "an unsigned 64-bit value past 2^63 reads as unsigned: " + std::to_string(high[2]));
+    Check(known[3] && std::isfinite(low[3]) && high[3] == (kRows - 1) * 0.5,
+          "NaN values leave the range of the other values: " + std::to_string(high[3]));
+    Check(known[4] && low[4] == -150.0 && high[4] == kRows - 1 - 150.0,
+          "a group where the column is empty in every row adds nothing and drops nothing");
+
+    // Every value of a group NaN: that group has no min / max, the range is
+    // not known, and the sample's own range stands.
+    {
+        arrow::DoubleBuilder nan_group;
+        for (int row = 0; row < kRows; ++row)
+            (void)nan_group.Append(row < 100 ? std::numeric_limits<double>::quiet_NaN() : row * 1.0);
+        std::shared_ptr<arrow::Array> array;
+        (void)nan_group.Finish(&array);
+        const auto nan_file = write(arrow::Table::Make(arrow::schema({arrow::field("x", arrow::float64())}), {array}),
+                                    "normalize_ranges_nan.parquet", true);
+        nan_file->ColumnRanges({"x"}, low, high, known);
+        Check(!known[0] || (low[0] == 100.0 && high[0] == kRows - 1.0),
+              "a group of NaN values gives no wrong range: known " + std::to_string(known[0]));
+    }
+
+    const auto bare = write(table, "normalize_ranges_bare.parquet", false);
+    bare->ColumnRanges(names, low, high, known);
+    Check(std::none_of(known.begin(), known.end(), [](uint8_t k) { return k != 0; }),
+          "a file written without statistics knows no range");
+    const auto bare_sample = SampleParquetColumns("bare_ranges", bare, {"small", "wide"});
+    Check(bare_sample && bare_sample->columns[0].high == 250.0 && bare_sample->columns[1].high == 4000000000.0,
+          "without statistics the sample's own range stands (every row is read here)");
+
+    // Nested: a struct column first; its leaves are not the features, and it
+    // is no column of plain numbers itself.
+    {
+        const auto numbers = [](int64_t base) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < kRows; ++row) (void)builder.Append(base + row);
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            return array;
+        };
+        const auto inner = std::vector<std::shared_ptr<arrow::Field>>{arrow::field("a", arrow::int64()),
+                                                                     arrow::field("b", arrow::int64())};
+        const auto nested_table = arrow::Table::Make(
+            arrow::schema({arrow::field("meta", arrow::struct_(inner)), arrow::field("small", arrow::uint8())}),
+            {arrow::StructArray::Make({numbers(1000), numbers(9000)}, inner).ValueOrDie(), arrays[0]});
+        const auto nested = write(nested_table, "normalize_ranges_nested.parquet", true);
+        nested->ColumnRanges({"small", "meta", "meta.a", "a"}, low, high, known);
+        Check(known[0] && high[0] == 250.0, "a column after a struct keeps its own range");
+        Check(!known[1] && !known[2] && !known[3], "a struct and its leaves are not plain number columns");
+        Check(nested->ReadSpreadValues({"meta"}, 10, 4, kColumnSampleBytes, [](size_t, double) {}) < 0,
+              "a struct column is not read as numbers");
+    }
+}
+
+// A profile of the whole table kept for it (Data Studio's Profile) is used
+// in place of reading the rows while that table is loaded, and only when it
+// settles the check.
+void CheckProfiledColumns() {
+    const auto pixels = [](int rows) {
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        for (int c = 0; c < 20; ++c) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < rows; ++row) (void)builder.Append((row * 37 + c * 11) % 256);
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            fields.push_back(arrow::field("p" + std::to_string(c), arrow::int64()));
+            arrays.push_back(array);
+        }
+        return arrow::Table::Make(arrow::schema(fields), arrays);
+    };
+    // What a profile says: whole numbers 0..255, except p7 reaches 300 (a
+    // value the rows read here never hold, so its use shows).
+    const auto profile_of = [](bool integer, double top, const std::string& left_out) {
+        std::vector<ProfiledColumnFacts> columns;
+        for (const auto& name : PixelNames()) {
+            if (name == left_out) continue;
+            ProfiledColumnFacts facts;
+            facts.name = name;
+            facts.numeric = true;
+            facts.integer = integer;
+            facts.low = 0.0;
+            facts.high = name == "p7" ? top * 300.0 / 255.0 : top;
+            facts.mean = top / 2.0;
+            facts.std = top / 4.0;
+            facts.count = 600;
+            columns.push_back(facts);
+        }
+        return columns;
+    };
+    // The profile's std (top / 4) is not the rows' (about 74 for 0..255).
+    const auto uses_profile = [](const std::shared_ptr<const TableColumnSample>& sample, double top) {
+        return sample && std::abs(sample->columns[3].std - top / 4.0) < 1e-12;
+    };
+    const auto table = pixels(600);
+    const auto before = SampleTableColumns("profiled_table", table, PixelNames());
+    Check(before && !uses_profile(before, 255.0) && ColumnsOfOneKind(before->columns) == ColumnsKind::Bytes,
+          "without a profile the rows are read: pixels");
+    KeepProfiledColumns("profiled_table", table, profile_of(true, 255.0, ""), 600);
+    const auto profiled = SampleTableColumns("profiled_table", table, PixelNames());
+    Check(uses_profile(profiled, 255.0) && profiled->of == 600 && profiled->columns[7].high == 300.0 &&
+              ColumnsOfOneKind(profiled->columns) == ColumnsKind::Mixed,
+          "a profile kept for the table is used in place of a sample taken before it");
+    Check(profiled && std::abs(profiled->columns[3].mean - 127.5) < 1e-12 &&
+              std::abs(profiled->columns[3].std - 63.75) < 1e-12,
+          "its mean and std are the profile's");
+    const auto reloaded = pixels(600);
+    const auto other = SampleTableColumns("profiled_table", reloaded, PixelNames());
+    Check(other && !uses_profile(other, 255.0) && ColumnsOfOneKind(other->columns) == ColumnsKind::Bytes,
+          "a table reloaded since the profile is read, not taken from it");
+
+    KeepProfiledColumns("partly_profiled", table, profile_of(true, 255.0, "p3"), 600);
+    const auto partly = SampleTableColumns("partly_profiled", table, PixelNames());
+    Check(partly && !uses_profile(partly, 255.0), "a profile without a feature column leaves the rows to be read");
+
+    KeepProfiledColumns("decimal_profile", table, profile_of(false, 255.0, ""), 600);
+    const auto decimal = SampleTableColumns("decimal_profile", table, PixelNames());
+    Check(decimal && !uses_profile(decimal, 255.0),
+          "decimal columns within 0..255 do not say whether they hold whole numbers: the rows are read");
+    KeepProfiledColumns("unit_profile", table, profile_of(false, 0.85, ""), 600);
+    const auto unit = SampleTableColumns("unit_profile", table, PixelNames());
+    Check(uses_profile(unit, 0.85) && ColumnsOfOneKind(unit->columns) == ColumnsKind::UnitRange,
+          "decimal columns all within 0..1 need no whole numbers: the profile is used");
+
+    auto broken = profile_of(true, 255.0, "");
+    broken[5].high = std::numeric_limits<double>::infinity();
+    KeepProfiledColumns("broken_profile", table, broken, 600);
+    const auto infinite = SampleTableColumns("broken_profile", table, PixelNames());
+    Check(infinite && !uses_profile(infinite, 255.0), "a profile with an infinite range leaves the rows to be read");
+
+    // On disk: the same, tied to the open file.
+    const auto path = std::filesystem::temp_directory_path() / "normalize_profiled.parquet";
+    auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+    const bool written = parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 100).ok() &&
+                         out->Close().ok();
+    const auto file = written ? ParquetBackedDataset::Open(path.string(), "profiled_file") : nullptr;
+    Check(file != nullptr, "the profiled table is written to disk");
+    KeepProfiledColumns("profiled_file", std::shared_ptr<const void>(file), profile_of(true, 255.0, ""), 600);
+    const auto on_disk = SampleParquetColumns("profiled_file", file, PixelNames());
+    Check(uses_profile(on_disk, 255.0) && on_disk->columns[7].high == 300.0,
+          "a profile kept for a table on disk is used in place of reading the file");
+
+    // What the canvas's notes follow: the same profile kept again is no
+    // change, other facts are; a profile of a table no longer held anywhere
+    // is dropped, a change once.
+    auto held = pixels(600);
+    KeepProfiledColumns("generation_profile", held, profile_of(true, 255.0, ""), 600);
+    const uint64_t kept = ColumnCheckSourcesGeneration();
+    KeepProfiledColumns("generation_profile", held, profile_of(true, 255.0, ""), 600);
+    Check(ColumnCheckSourcesGeneration() == kept, "the same profile kept again is no change");
+    KeepProfiledColumns("generation_profile", held, profile_of(true, 200.0, ""), 600);
+    const uint64_t other_facts = ColumnCheckSourcesGeneration();
+    Check(other_facts != kept, "a profile of other facts is a change");
+    held.reset();
+    const uint64_t dropped = ColumnCheckSourcesGeneration();
+    Check(dropped != other_facts && ColumnCheckSourcesGeneration() == dropped,
+          "a profile of a table no longer held anywhere is dropped: a change, once");
+}
+
 void CheckWhatCanBeMeasured() {
     Check(NormalizeMeasureRefusal(DatasetStorageKind::InMemoryArrow, false, false).empty() &&
               NormalizeMeasureRefusal(DatasetStorageKind::DiskBackedParquet, false, false).empty() &&
@@ -766,6 +1267,12 @@ int main() {
         CheckTables();
         CheckEachColumn();
         CheckColumnsOfOneKind();
+        CheckParquetSample();
+        CheckWideParquetSample();
+        CheckSpreadPagesPassedOver();
+        CheckHalfFloatParquetSample();
+        CheckColumnRanges();
+        CheckProfiledColumns();
         CheckMissingAndFarValues();
         CheckWhatCanBeMeasured();
         CheckKeptWithTheModel();

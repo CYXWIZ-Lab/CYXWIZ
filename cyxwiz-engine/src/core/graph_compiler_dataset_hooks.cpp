@@ -56,6 +56,12 @@ std::shared_ptr<ParquetBackedDataset> GraphParquetDataset(const std::string& nam
     return (!name.empty() && catalog.parquet_dataset) ? catalog.parquet_dataset(name) : nullptr;
 }
 
+std::shared_ptr<const void> GraphTableIdentity(const std::string& name) {
+    if (const auto dataset = GraphArrowDataset(name))
+        if (auto table = dataset->GetArrowTable()) return table;
+    return GraphParquetDataset(name);
+}
+
 std::shared_ptr<const SparseFeatureDataset> GraphSparseDataset(const std::string& name) {
     const auto& catalog = Catalog();
     return (!name.empty() && catalog.sparse_dataset) ? catalog.sparse_dataset(name) : nullptr;

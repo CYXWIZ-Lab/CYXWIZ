@@ -29,6 +29,7 @@
 #include "../core/data_registry.h"
 #include "../core/training_input_graph.h"
 #include "../core/training_input_preparation.h"
+#include "../core/held_training_input.h"
 #include "../core/training_manager.h"
 #include "../core/training_trace_collector.h"
 #include "../core/async_task_manager.h"
@@ -4734,6 +4735,9 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
     // unchanged node's result, and drops the earlier result of each node it
     // runs again, so a node the run fails at leaves nothing stale.
     ApplyPendingRunRelease();
+    // What the training table is made from as the run is asked for: kept with
+    // its result at the end (held_training_input.h).
+    pipeline_run_start_ = cyxwiz::TrainingInputRunStartOf(nodes_, links_);
     // A run of part of the graph replaces files only the rest may name.
     KeepNamedStateFiles();
     // A training graph's data steps run; its Data Split, Data Loader, model,
@@ -4852,6 +4856,13 @@ void NodeEditor::SyncPipelineExecutionVisualization() {
         if (pipeline_facts_final_) {
             for (const auto& [node_id, event] : snapshot.node_states)
                 if (event == cyxwiz::PipelineNodeExecutionEvent::Pending) node_run_facts_.erase(node_id);
+            // The training table this run made, while it is current: Compile
+            // and a new Normalize look at its columns (held_training_input.h).
+            if (task_info.state == cyxwiz::TaskState::Completed) {
+                const int feeder = cyxwiz::TrainingInputFeeder(nodes_, links_);
+                if (const auto made = feeder >= 0 ? CurrentRunResult(feeder) : std::nullopt)
+                    cyxwiz::KeepTrainingInputTable(pipeline_run_start_, *made);
+            }
         }
     }
 
