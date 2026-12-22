@@ -417,7 +417,11 @@ private:
         std::string text = "Copy " + std::to_string(first_end_->copy) + " ended first, at step " +
                            std::to_string(first_end_->step) + ": ";
         if (first_end_->cut) return text + "cut at the step limit.";
-        if (!first_end_->ending.empty()) return text + first_end_->ending + ".";
+        if (!first_end_->ending.empty()) {
+            std::string ending = first_end_->ending;  // "pole_fell" reads "pole fell"
+            std::replace(ending.begin(), ending.end(), '_', ' ');
+            return text + ending + ".";
+        }
         return text + "a terminal state, which the environment does not name.";
     }
 

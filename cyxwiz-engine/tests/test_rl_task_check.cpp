@@ -255,7 +255,7 @@ void CheckGood() {
     // Copy 0 ends at 35 and 70, copy 1 is cut at 50 and 100
     Check(result.episodes == 4 && result.first_end && result.first_end->copy == 0 && result.first_end->step == 35 &&
               !result.first_end->cut && result.first_end->ending == "tipped_over" &&
-              result.first_end_text == "Copy 0 ended first, at step 35: tipped_over.",
+              result.first_end_text == "Copy 0 ended first, at step 35: tipped over.",
           "how the first episode ended: " + result.first_end_text);
     Check(Has(result.Of(TaskCheckId::SameSeed).text, "identical over 100 steps"), "two runs are the same");
     Check(g_script.made == 2, "two batches of its own");
