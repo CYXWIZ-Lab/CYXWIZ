@@ -11,6 +11,7 @@
 #include <map>
 #include <utility>
 #include "../core/studio_toolbar_presentation.h"
+#include "../core/menu_presentation.h"
 #include "../core/graph_compiler.h"  // for cyxwiz::ValidationIssue
 #include "../core/compile_report_presentation.h"
 #include "../core/cross_validation_runner.h"
@@ -112,7 +113,6 @@ public:
     ~MainWindow();
 
     void Render();
-    void ResetDockLayout();
     Console* GetConsole() { return console_.get(); }
     cyxwiz::ScriptEditorPanel* GetScriptEditor() { return script_editor_.get(); }
     NodeEditor* GetNodeEditor() { return node_editor_.get(); }
@@ -428,6 +428,8 @@ private:
     // it is now, or, under EngineConfig::RequireDebugBeforeTrain(), refuses.
     cyxwiz::studio_toolbar::DebugInputs local_debug_;
     uint64_t local_debug_graph_hash_ = 0;
+    uint64_t InspectorGraphHash();
+    uint64_t inspector_generation_ = 0, inspector_revision_ = 0, inspector_hash_ = 0;
     double local_debug_checked_at_ = -1.0;
     // Twice a second: is the canvas still the graph the run used?
     void UpdateLocalDebugStatus();
@@ -541,7 +543,7 @@ private:
 
 
     bool first_time_layout_;
-    bool reset_layout_requested_ = false;
+    std::optional<cyxwiz::menu::StudioLayout> requested_layout_;
     int front_tabs_countdown_ = 0;  // frames until the default tabs come to the front
 
     // Network components

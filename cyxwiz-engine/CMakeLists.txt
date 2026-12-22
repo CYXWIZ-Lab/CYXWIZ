@@ -350,6 +350,7 @@ set(ENGINE_SOURCES
     src/core/layer_embedding.cpp
     src/core/unit_weights.cpp
     src/core/training_snapshots_presentation.cpp
+    src/core/training_difference.cpp
     src/core/debug_sample_source.cpp
     src/core/debug_numerics.cpp
     src/core/debug_batch_inspector.cpp
@@ -496,6 +497,11 @@ set(ENGINE_SOURCES
     src/gui/subgraph_document.cpp
     src/gui/subgraph_presentation.cpp
     src/gui/training_flow_canvas.cpp  # the node canvas during a run
+    src/gui/studio_canvas_cards.cpp
+    src/gui/studio_hover.cpp
+    src/gui/studio_navigation.cpp
+    src/gui/studio_model.cpp
+    src/gui/studio_node_buttons.cpp
     src/gui/node_type_import_registry.cpp
     src/gui/node_editor_nodes.cpp
     src/gui/node_editor_validation.cpp
@@ -792,9 +798,14 @@ set(ENGINE_SOURCES
     src/gui/model_images.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
+    src/gui/panels/studio_debugger_runtime.cpp
+    src/gui/panels/studio_debugger_replay.cpp
+    src/gui/panels/studio_debugger_live.cpp
+    src/gui/panels/studio_debugger_optimizer.cpp
     src/gui/panels/studio_debugger_layers.cpp
     src/gui/panels/studio_debugger_where_it_looks.cpp
     src/gui/panels/studio_debugger_runs.cpp
+    src/gui/panels/studio_debugger_difference.cpp
     src/gui/panels/studio_debugger_top_images.cpp
     src/gui/panels/studio_debugger_contributions.cpp
     src/gui/panels/studio_debugger_items_run.cpp
@@ -1218,6 +1229,11 @@ add_library(cyxwiz-engine-objects OBJECT
     ${ENGINE_HEADERS}
     src/core/backend_pack_qualification_adapter.cpp
 )
+# These large translation units exceed the standard COFF section limit in Debug.
+if(MSVC)
+    set_property(SOURCE src/core/pipeline_executor.cpp src/gui/main_window.cpp
+                 APPEND PROPERTY COMPILE_OPTIONS /bigobj)
+endif()
 add_library(cyxwiz-engine-lib STATIC $<TARGET_OBJECTS:cyxwiz-engine-objects>)
 target_link_libraries(cyxwiz-engine-lib INTERFACE cyxwiz-engine-objects)
 target_link_libraries(cyxwiz-engine-objects PUBLIC

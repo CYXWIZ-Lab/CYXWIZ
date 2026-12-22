@@ -9,6 +9,7 @@
 #include "core/child_process.h"
 #include "core/debug_run_paths.h"
 #include "core/execution_device_context.h"
+#include "core/studio_replay_scope.h"
 #include "core/training_trace_collector.h"
 
 #include <nlohmann/json.hpp>
@@ -192,6 +193,26 @@ void CheckCanvasTrace(TrainingTraceCollector& collector) {
     Check(collector.IsRunning() && !collector.LatestNodeProgress(), "empty run has no active node");
     for (int i = 0; i < 200; ++i)
         collector.RecordTaskProgress(1, "Prepare", "Features", 0.5f, "decoding", "running", i, "input", 4096, 4, 8);
+    const auto prepared = collector.Snapshot();
+    Check(prepared.recent_events.size() == 200 && prepared.recent_events.front().sequence == 1 &&
+              prepared.recent_events.front().node_id == 0 && prepared.recent_events.back().sequence == 200 &&
+              prepared.materialization_events.size() == 200 && prepared.materialization_events.back().sequence == 200,
+          "one numbered event per task update shared across both histories");
+    uint64_t cursor = 0;
+    collector.SnapshotIfChanged(cursor);
+    {
+        const auto folder = GetDebugRunRoot() / "verification";
+        StudioReplayScope replay(folder);
+        auto& isolated = TrainingTraceCollector::Instance();
+        Check(&isolated != &collector, "replay has a private trace");
+        isolated.StartRun("replay");
+        isolated.RecordRuntimeEvent("Verify", "replayed batch");
+        isolated.FinishRun("completed");
+        Check(!std::filesystem::exists(folder / "current_training_trace.json"),
+              "replay does not publish a trace file");
+    }
+    Check(!collector.SnapshotIfChanged(cursor) && collector.Snapshot().run_id == "prepare",
+          "replay leaves the active trace and reader cursor unchanged");
     collector.RecordRuntimeEvent("Setup", "a newer event without a node");
     const auto progress = collector.LatestNodeProgress();
     Check(progress && progress->node_id == 199 && progress->stage == "Features" &&

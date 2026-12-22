@@ -263,7 +263,7 @@ TrainingRecipe MakeTrainingRecipe(
 
 TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::string label_column) {
     if (!dataset) return FailedTrainingRecipe("the Arrow dataset is missing");
-    return MakeTrainingRecipe(
+    auto recipe = MakeTrainingRecipe(
         "Training Model (Arrow)", "Training from Arrow Dataset",
         [dataset, label_column](TrainingConfiguration config, int,
                                 std::string& error) -> std::unique_ptr<TrainingExecutor> {
@@ -273,6 +273,8 @@ TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::s
             return std::make_unique<TrainingExecutor>(std::move(config), RunBatchers::Table(dataset, label_column));
         },
         ArrowTestRole(dataset, label_column));
+    recipe.replay_table = dataset;
+    return recipe;
 }
 
 TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column) {

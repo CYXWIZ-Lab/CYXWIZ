@@ -300,6 +300,18 @@ int main(int argc, char** argv) {
         Check(rl && !StartArrow(manager, MakeConfig(work_dir / "rl_busy"), MakeDataset(), "label", 1, 2, {}) &&
               !manager.IsTrainingActive() && started == trace.RunStartedNs(),
               "manager refuses to attach to RL without replacing its trace");
+        Check(manager.VerifyReplay("busy", {}, {}, [] { return false; }) ==
+                  "Replay requires an idle training runtime.",
+              "replay refuses a busy runtime before touching the device or checkpoints");
+    }
+    {
+        using Activity = cyxwiz::TrainingActivity;
+        Activity replay(Activity::Kind::Replay);
+        Check(replay && !Activity{} && !Activity(Activity::Kind::RL) && !Activity(Activity::Kind::Probe) &&
+                  !Activity(Activity::Kind::Replay),
+              "replay excludes competing training, probes and other replays");
+        Check(!StartArrow(manager, MakeConfig(work_dir / "replay_busy"), MakeDataset(), "label", 1, 2, {}),
+              "manager cannot start during replay verification");
     }
 
     // Neither tracker runs until both recipes have finished. Reading the

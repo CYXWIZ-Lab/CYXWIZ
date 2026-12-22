@@ -209,14 +209,16 @@ int main() {
     Check(live.ResultSerial() == before_terms + 1, "the task terms read again compile the graph again, once");
     const auto settled = live.ResultSerial();
 
-    // Invalidate (Python started): compiled again without an edit.
+    // Data Input may finish before the catalog notification. The same
+    // frame's update must hide the old schema even during the debounce.
+    Check(live.UpToDate(), "the previous compile is current before the load");
     live.Invalidate();
-    now += live.debounce + std::chrono::milliseconds(1);
     live.Update(nodes, links, true, now);
+    Check(!live.UpToDate() && !live.CleanConfig(), "a waiting view cannot use the pre-load compile");
     now += live.debounce + std::chrono::milliseconds(1);
     live.Update(nodes, links, true, now);
     Finish(live, nodes, links, true, now);
-    Check(live.ResultSerial() == settled + 1, "Invalidate compiles the graph once more");
+    Check(live.UpToDate() && live.ResultSerial() == settled + 1, "Invalidate compiles the graph once more");
 
     std::cout << "test_live_graph_compile: all checks passed\n";
     return 0;

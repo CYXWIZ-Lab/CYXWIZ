@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,23 @@ namespace cyxwiz {
 
 struct LabelPolicy;  // label_policy.h
 
+struct Batch;
+
+// Observed when Local Debug builds the same Arrow batchers as training.
+// The partition counts cover the prepared table, not the trace preview window.
+struct DebugTableSplit {
+    int node_id = -1;
+    int source_node_id = -1;
+    size_t selected_index = 0;
+    size_t train = 0;
+    size_t validation = 0;
+    size_t test = 0;
+    std::string selected_part;
+};
+
 struct DebugSample {
+    std::optional<DebugTableSplit> table_split;
+    std::shared_ptr<const Batch> named_sample;
     Tensor features;
     Tensor labels;
     // "row 120 of reviews, validation"; empty when unavailable.

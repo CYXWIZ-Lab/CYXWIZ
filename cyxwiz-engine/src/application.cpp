@@ -485,7 +485,31 @@ bool CyxWizApp::Initialize() {
     gui::SetEveryWindowMayLeave(cyxwiz::core::EngineConfig::Instance().EveryWindowMayLeave());
 
     // Setup Platform/Renderer backends
+#ifdef _WIN32
+    // A Windows virtual Delete can arrive with only the extended flag
+    // and no scan code. GLFW cannot map that event. Queue one complete
+    // tap for ImGui so normal focus/text handling still owns the key.
+    glfwSetKeyCallback(window_, [](GLFWwindow*, int key, int scan, int action, int) {
+        constexpr int extended_without_scan = 0x100;
+        if (key != GLFW_KEY_UNKNOWN || scan != extended_without_scan || action != GLFW_PRESS ||
+            !(GetKeyState(VK_DELETE) & 0x8000)) return;
+        auto& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiKey_Delete, true);
+        io.AddKeyEvent(ImGuiKey_Delete, false);
+    });
+    // Windows can deliver a wheel tick before the pending cursor move. Queue its
+    // position first so ImGui routes the tick to the panel under the pointer.
+    // The GLFW backend chains this callback before submitting the wheel itself.
+    glfwSetScrollCallback(window_, [](GLFWwindow* window, double, double) {
+        double x, y;
+        glfwGetCursorPos(window, &x, &y);
+        ImGui_ImplGlfw_CursorPosCallback(window, x, y);
+    });
+#endif
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
+#ifdef _WIN32
+    ImGui_ImplGlfw_SetCallbacksChainForAllWindows(true);  // Include detached panels.
+#endif
     ImGui_ImplOpenGL3_Init(glsl_version);
     gui::NameSeparateWindows();
     cyxwiz::plot::CapturePlotsInSeparateWindows();

@@ -3,6 +3,7 @@
 #include "atomic_json_file.h"
 #include "debug_run_paths.h"
 #include "probe_diagnostics.h"
+#include "studio_replay_scope.h"
 #include "algorithms/arrayfire_backend_utils.h"
 #include "execution_device_context.h"
 #include "process_memory_snapshot.h"
@@ -39,6 +40,7 @@ namespace {
 
 std::filesystem::path TraceDir() {
     if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->root;
+    if (const auto* folder = StudioReplayScope::Current()) return *folder;
     return GetDebugRunRoot();
 }
 
@@ -230,7 +232,8 @@ TrainingTraceHostSyncGroup HostSyncGroupFromJson(
 }
 
 nlohmann::json EventToJson(const TrainingTraceEvent& event) {
-    return {
+    nlohmann::json result = {
+        {"sequence", event.sequence},
         {"timestamp", event.timestamp},
         {"run_id", event.run_id},
         {"stage", event.stage},
@@ -324,10 +327,49 @@ nlohmann::json EventToJson(const TrainingTraceEvent& event) {
         {"placement_entry_count", event.placement_entry_count},
         {"placement_summary", event.placement_summary}
     };
+    if (event.loader) {
+        const auto& v = *event.loader;
+        result["loader"] = {
+            {"node", v.node},
+            {"requested", v.requested},
+            {"prefetch", v.prefetch},
+            {"allowed", v.allowed},
+            {"helpers", v.helpers},
+            {"columns", v.columns},
+            {"parquet", v.parquet},
+            {"resident", v.resident},
+            {"prepared", v.prepared},
+            {"capacity", v.capacity},
+            {"ready", v.ready},
+            {"wait_ms", v.wait_ms},
+            {"producer_ms", v.producer_ms},
+            {"conversion_ms", v.conversion_ms}
+        };
+    }
+    return result;
 }
 
 TrainingTraceEvent EventFromJson(const nlohmann::json& j) {
     TrainingTraceEvent event;
+    event.sequence = j.value("sequence", uint64_t{0});
+    if (j.contains("loader") && j.at("loader").is_object()) {
+        auto& v = event.loader.emplace();
+        const auto& data = j.at("loader");
+        v.node = data.value("node", v.node);
+        v.requested = data.value("requested", v.requested);
+        v.prefetch = data.value("prefetch", v.prefetch);
+        v.allowed = data.value("allowed", v.allowed);
+        v.helpers = data.value("helpers", v.helpers);
+        v.columns = data.value("columns", v.columns);
+        v.parquet = data.value("parquet", v.parquet);
+        v.resident = data.value("resident", v.resident);
+        v.prepared = data.value("prepared", v.prepared);
+        v.capacity = data.value("capacity", v.capacity);
+        v.ready = data.value("ready", v.ready);
+        v.wait_ms = data.value("wait_ms", v.wait_ms);
+        v.producer_ms = data.value("producer_ms", v.producer_ms);
+        v.conversion_ms = data.value("conversion_ms", v.conversion_ms);
+    }
     event.timestamp = j.value("timestamp", "");
     event.run_id = j.value("run_id", "");
     event.stage = j.value("stage", "");
@@ -641,6 +683,10 @@ void PopulateRunLevelTraceSummary(TrainingTraceSummary& summary) {
 
 TrainingTraceCollector& TrainingTraceCollector::Instance() {
     if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->trace;
+    if (StudioReplayScope::Current()) {
+        static TrainingTraceCollector verification;
+        return verification;
+    }
     static TrainingTraceCollector collector;
     return collector;
 }
@@ -658,11 +704,13 @@ long long TrainingTraceCollector::StartRun(const std::string& run_id) {
     run_started_ns_.store(std::max(now, RunStartedNs() + 1), std::memory_order_relaxed);
     // The host-tensor peak shown with the run is this run's, not the highest
     // since the Engine started.
-    if (!ScopedProbeDiagnostics::Current()) MemoryManager::ResetPeak();
+    if (!ScopedProbeDiagnostics::Current() && !StudioReplayScope::Current()) MemoryManager::ResetPeak();
     run_id_ = run_id;
     randomness_ = TrainingRandomness{};
     status_ = "running";
     events_.clear();
+    loader_events_.clear();
+    next_sequence_ = 0;
     materialization_events_.clear();
     warnings_.clear();
     execution_context_event_ = TrainingTraceEvent{};
@@ -732,6 +780,7 @@ bool TrainingTraceCollector::ContinueRun(const std::string& run_id) {
     for (auto& event : events_) {
         event.run_id = run_id_;
     }
+    for (auto& event : loader_events_) event.run_id = run_id_;
     for (auto& event : materialization_events_) {
         event.run_id = run_id_;
     }
@@ -753,7 +802,8 @@ void TrainingTraceCollector::RecordStage(TrainingTraceStage stage,
                                          float accuracy,
                                          float duration_ms,
                                          const std::string& status,
-                                         const std::string& message) {
+                                         const std::string& message,
+                                         const LoaderSample* loader) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (run_id_.empty()) {
         return;
@@ -784,6 +834,12 @@ void TrainingTraceCollector::RecordStage(TrainingTraceStage stage,
     PopulateMemorySnapshot(event);
     // A training stage names no node and no output boundary: the event goes
     // to the recent events only (moved: a batch records several).
+    event.sequence = ++next_sequence_;
+    if (loader) {
+        event.loader = *loader;
+        loader_events_.push_back(event);
+        if (loader_events_.size() > 64) loader_events_.pop_front();
+    }
     events_.push_back(std::move(event));
     while (events_.size() > settings_.max_recent_events) {
         events_.pop_front();
@@ -848,6 +904,7 @@ void TrainingTraceCollector::RecordRuntimeEvent(const std::string& stage,
     if (event.stage == "TrainingExecutor.OutputBoundary") {
         ++declared_output_boundary_count_;
     }
+    event.sequence = ++next_sequence_;
     events_.push_back(event);
     while (events_.size() > settings_.max_recent_events) {
         events_.pop_front();
@@ -902,6 +959,7 @@ void TrainingTraceCollector::RecordPinMemoryTransferStatus(
     }
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
+    event.sequence = ++next_sequence_;
     events_.push_back(event);
     ++transfer_event_count_;
     ++transfer_reason_counts_[
@@ -958,6 +1016,7 @@ void TrainingTraceCollector::RecordArrayFireHostSync(
     }
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
+    event.sequence = ++next_sequence_;
     events_.push_back(event);
     ++transfer_event_count_;
     transfer_known_bytes_ += sync.bytes;
@@ -1097,6 +1156,7 @@ void TrainingTraceCollector::RecordExecutionDeviceContext(
     event.stage_device_name = context.device_name;
     event.execution_policy = context.ExecutionPolicyName();
     PopulateMemorySnapshot(event);
+    event.sequence = ++next_sequence_;
     events_.push_back(event);
     execution_context_event_ = event;
     has_execution_context_event_ = true;
@@ -1150,6 +1210,7 @@ void TrainingTraceCollector::RecordPlacementPlan(
     event.placement_summary = placement_summary;
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
+    event.sequence = ++next_sequence_;
     events_.push_back(event);
     placement_plan_event_ = event;
     has_placement_plan_event_ = true;
@@ -1232,6 +1293,7 @@ void TrainingTraceCollector::RecordTaskEvent(TrainingTraceEvent event,
     }
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
+    event.sequence = ++next_sequence_;
 
     if (event.node_id >= 0) {
         materialization_events_.push_back(event);
@@ -1282,6 +1344,7 @@ void TrainingTraceCollector::RecordValidationMetrics(
     event.metric_scope = "validation";
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
+    event.sequence = ++next_sequence_;
     events_.push_back(event);
     while (events_.size() > settings_.max_recent_events) {
         events_.pop_front();
@@ -1315,6 +1378,7 @@ void TrainingTraceCollector::RecordCheckpointSaved(
     event.is_best_checkpoint = is_best_checkpoint;
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
+    event.sequence = ++next_sequence_;
     events_.push_back(event);
     while (events_.size() > settings_.max_recent_events) {
         events_.pop_front();
@@ -1348,6 +1412,7 @@ void TrainingTraceCollector::RecordCheckpointRestored(
     event.message = "Active model restored from best validation checkpoint";
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
+    event.sequence = ++next_sequence_;
     events_.push_back(event);
     while (events_.size() > settings_.max_recent_events) {
         events_.pop_front();
@@ -1382,6 +1447,7 @@ void TrainingTraceCollector::RecordHeldOutTestMetrics(
         active_model_provenance;
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
+    event.sequence = ++next_sequence_;
     events_.push_back(event);
     while (events_.size() > settings_.max_recent_events) {
         events_.pop_front();
@@ -1421,6 +1487,7 @@ void TrainingTraceCollector::RecordTerminalEvent(
     event.terminal_reason = terminal_reason;
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
+    event.sequence = ++next_sequence_;
     events_.push_back(event);
     while (events_.size() > settings_.max_recent_events) {
         events_.pop_front();
@@ -1508,6 +1575,7 @@ TrainingTraceSummary TrainingTraceCollector::SnapshotLocked() const {
     summary.randomness = randomness_;
     summary.status = status_;
     summary.warnings = warnings_;
+    summary.loader_events.assign(loader_events_.begin(), loader_events_.end());
     summary.recent_events.assign(events_.begin(), events_.end());
     summary.materialization_events.assign(
         materialization_events_.begin(), materialization_events_.end());
@@ -1642,6 +1710,8 @@ nlohmann::json TraceFileDocument(TrainingTraceSummary summary) {
     for (const auto& event : summary.recent_events) {
         events.push_back(EventToJson(event));
     }
+    nlohmann::json requests = nlohmann::json::array();
+    for (const auto& event : summary.loader_events) requests.push_back(EventToJson(event));
     nlohmann::json materialization_events = nlohmann::json::array();
     for (const auto& event : summary.materialization_events) {
         materialization_events.push_back(EventToJson(event));
@@ -1659,6 +1729,7 @@ nlohmann::json TraceFileDocument(TrainingTraceSummary summary) {
         {"randomness", summary.randomness},
         {"status", summary.status},
         {"events", std::move(events)},
+        {"loader_events", std::move(requests)},
         {"materialization_events", std::move(materialization_events)},
         {"warnings", summary.warnings},
         {"transfer_event_count", summary.transfer_event_count},
@@ -1926,6 +1997,12 @@ std::optional<TrainingTraceSummary> TrainingTraceCollector::LoadLastTrace() {
             }
         }
         training_trace_detail::RemoveLegacyNonAttentionTaskWarnings(summary);
+        if (j.contains("loader_events") && j["loader_events"].is_array()) {
+            for (const auto& item : j["loader_events"]) {
+                summary.loader_events.push_back(EventFromJson(item));
+                if (summary.loader_events.size() == 64) break;
+            }
+        }
         if (j.contains("materialization_events") &&
             j["materialization_events"].is_array()) {
             for (const auto& item : j["materialization_events"]) {
@@ -2091,7 +2168,7 @@ void TrainingTraceCollector::FlushPersistedTrace() {
 void TrainingTraceCollector::MaybePersistLocked(bool force) {
     // Even without disk persistence, live readers need committed changes.
     ++revision_;
-    if (!settings_.persist_enabled) {
+    if (StudioReplayScope::Current() || !settings_.persist_enabled) {
         return;
     }
 

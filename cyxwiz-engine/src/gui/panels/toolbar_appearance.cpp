@@ -8,6 +8,7 @@
 #include "../console_palette.h"
 #include "../editor_fonts.h"
 #include "../icons.h"
+#include "../interface_icons.h"
 #include "../theme.h"
 #include "../ui_buttons.h"
 
@@ -193,6 +194,46 @@ void ToolbarPanel::RenderAppearancePreferences() {
     ImGui::Spacing();
     RenderThemeGrid();
 
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    SectionTitle("Interface icon color", nullptr);
+    int mode = ::gui::InterfaceIconMode();
+    const auto& modes = appearance::kIconModes;
+    ImGui::BeginGroup();
+    if (ui::SegmentedControl("interface_icon_color", modes.data(), static_cast<int>(modes.size()), &mode))
+        ::gui::SetInterfaceIconMode(mode);
+    ImGui::EndGroup();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+        const auto pos = ImGui::GetItemRectMin();
+        ImGui::SetNextWindowPos(ImVec2(pos.x, pos.y - ImGui::GetStyle().ItemSpacing.y),
+                                ImGuiCond_Always, ImVec2(0, 1));
+        if (ImGui::BeginTooltip()) {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+            ImGui::TextUnformatted("Applies to navigation menus, the command palette and the panel sidebar. "
+                                   "Canvas nodes and training indicators keep their own colors.");
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    }
+
+    // Show the same glyphs and colors as the menu, even while the dialog is modal.
+    ImGui::TextColored(ui::InterfaceIconColor(appearance::ActionTone("file.new_project")), ICON_FA_FOLDER_PLUS);
+    ImGui::SameLine();
+    ImGui::TextColored(ui::InterfaceIconColor(appearance::ActionTone("file.open_project")), ICON_FA_FOLDER_OPEN);
+    ImGui::SameLine();
+    ImGui::TextColored(ui::InterfaceIconColor(appearance::ActionTone("file.save")), ICON_FA_FLOPPY_DISK);
+    ImGui::SameLine();
+    ImGui::TextColored(ui::InterfaceIconColor(appearance::ActionTone("file.preferences")), ICON_FA_GEAR);
+    ImGui::SameLine();
+    ImGui::TextColored(ui::InterfaceIconColor(appearance::ActionTone("file.exit")), ICON_FA_XMARK);
+    ImGui::SameLine();
+    ImGui::TextWrapped("%s", mode == static_cast<int>(appearance::IconMode::White)
+        ? "White on dark themes, dark on light themes."
+        : mode == static_cast<int>(appearance::IconMode::Theme)
+            ? "Use the current theme's accent."
+            : "Use different colors for different actions.");
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();

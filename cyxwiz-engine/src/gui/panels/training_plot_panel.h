@@ -257,7 +257,8 @@ public:
     void AddRunComparisonRecord(const TrainingRunComparisonRecord& record);
 
     // Getters for live metrics (thread-safe)
-    TrainingStatusSnapshot GetStatusSnapshot() const;
+    // Optional run details and metrics come from the same locked sample.
+    TrainingStatusSnapshot GetStatusSnapshot(training_dashboard::HeaderFacts* run = nullptr) const;
 
 private:
     struct MetricSeries {

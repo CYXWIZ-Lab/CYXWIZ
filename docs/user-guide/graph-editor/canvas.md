@@ -66,6 +66,29 @@ current level.
 Left-drag on empty canvas always pans. There is no box (rubber-band)
 selection: use Ctrl+click or **Ctrl+A** instead.
 
+## Inspect a node or pin
+
+1. Hover over a node to read its purpose and available settings. Open
+   **Info** for the full reference. Hovering leaves your selection in place.
+   If the tooltip shows a page count, use **Page Up** and **Page Down**
+   to read longer notes or error messages.
+2. Move the pointer onto a pin to check its direction, data type and
+   connections. **From** identifies the source of an input. **To** shows
+   where an output goes. A count beside the name indicates additional links.
+3. Turn the mouse wheel to zoom. The tooltip keeps the interface text size
+   and follows the node or pin under the pointer.
+
+On **Multi-Head Attention**, connect the sequence to **Query**. The layer
+uses it for all three projections. Leave **Key**, **Value** and **Mask**
+disconnected. Use **Cross Attention** for a separate sequence.
+
+When a compiled shape is available, compare it with the shape from a
+matching Local Debug or Studio Debugger capture. A capture can contain fewer
+examples than the training batch. Studio omits the recorded shape when it
+cannot identify the source unambiguously or while training is active.
+See [The canvas while a graph trains](canvas-while-training.md) for live
+progress and run metrics.
+
 ## Select nodes
 
 - Click a node to select it. The **Properties** panel shows its settings.

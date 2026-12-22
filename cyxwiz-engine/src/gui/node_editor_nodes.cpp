@@ -202,6 +202,9 @@ void NodeEditor::ClearGraph() {
 
 void NodeEditor::ResetGraphContents() {
     ++graph_generation_;
+    // A replacement can reuse both the ID and type. The Info panel keeps
+    // independent browser pins when the canvas selection is removed.
+    PublishNodeSelection(nullptr, studio_cards::PanelAction::None);
     simulation_session_.ClearHistory();  // node ids of the next graph are not this one's Scopes
     ClearValidationState();  // Graph changed — stale compile results
 

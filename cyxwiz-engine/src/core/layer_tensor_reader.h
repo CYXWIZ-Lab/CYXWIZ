@@ -32,6 +32,8 @@ std::vector<float> ReadChannelImages(const Tensor& spatial_sample, const std::ve
 
 // Every value, row-major (a flat sample's units, a vector parameter).
 std::vector<float> ReadValues(const Tensor& tensor);
+// At most 64 row-major values. A sample selects N in HWCN, otherwise the leading batch axis.
+std::vector<float> ReadPage(const Tensor& tensor, size_t start, bool activation, size_t sample);
 
 // A histogram of the finite values over [low, high] (the scan's range).
 struct Histogram {
