@@ -128,7 +128,11 @@ Filter, an SQL Query), the Engine looks at the table their last run made
 Smoke Run, the Debugger, a checkpoint test or a Plot makes of them),
 while it is current. A step edited, a Data Input
 reloaded or that table released since the run leaves nothing to look at
-until the steps run again.
+until the steps run again. The run's table is matched to the steps'
+settings and the Data Inputs' tables only, not to other files a step
+reads by path (a lookup or join file, an extension that reads from
+disk): when such a file changes, the note and the new Normalize's
+default still follow the last run until that step runs again.
 
 When Data Studio's **Profile** has profiled the loaded table, the Engine
 reads each column's lowest and highest value, mean and std from that
