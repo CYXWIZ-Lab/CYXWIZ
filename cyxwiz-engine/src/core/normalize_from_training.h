@@ -97,9 +97,11 @@ std::string NormalizeColumnsNote(const std::vector<ColumnSpread>& columns, const
 // most): the same table and columns are not read again (by Compile, or by
 // the new-node default: TableColumnSampleOf).
 inline constexpr size_t kColumnSampleValues = 1000000;
-// A table on disk: the first rows of at most this many row groups, spread
-// over the file (SampleParquetColumns).
-inline constexpr int kColumnSampleRowGroups = 8;
+// A table on disk (SampleParquetColumns): the sample's rows in at most this
+// many slices spread evenly over the whole file, fewer when more would
+// decompress more than kColumnSampleBytes.
+inline constexpr int kColumnSampleSlices = 16;
+inline constexpr int64_t kColumnSampleBytes = int64_t{64} << 20;
 struct TableColumnSample {
     std::vector<std::string> names;
     std::vector<ColumnSpread> columns;
@@ -138,12 +140,13 @@ void ColumnCheckSourcesChanged();
 std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
                                                             const std::shared_ptr<arrow::Table>& table,
                                                             const std::vector<std::string>& features);
-// The same look at a table on disk (Parquet): the first rows of up to
-// kColumnSampleRowGroups row groups spread over the file, at most
-// kColumnSampleValues values in all (the decoder reads only the pages that
-// hold them); each column's lowest and highest value from the file's
-// row-group statistics when it has them, so a rare value outside the rows
-// read still counts. Kept as SampleTableColumns keeps its samples.
+// The same look at a table on disk (Parquet): at most kColumnSampleValues
+// values, in up to kColumnSampleSlices slices of rows spread evenly over the
+// whole file (ParquetBackedDataset::ReadSpreadValues: only the pages that
+// hold a slice are decompressed); each column's lowest and highest value
+// from the file's row-group statistics when it has them, so a rare value
+// outside the rows read still counts. Kept as SampleTableColumns keeps its
+// samples.
 std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string& dataset,
                                                               const std::shared_ptr<ParquetBackedDataset>& file,
                                                               const std::vector<std::string>& features);

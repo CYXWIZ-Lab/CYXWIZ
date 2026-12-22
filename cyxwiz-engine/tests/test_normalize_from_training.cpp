@@ -651,7 +651,7 @@ void CheckParquetSample() {
             arrow::Int64Builder builder;
             for (int row = 0; row < kRows; ++row) {
                 int64_t value = (row * 37 + c * 11) % 256;
-                if (rare && c == 7 && row == 9000) value = 300;  // past the first group's head
+                if (rare && c == 7 && row == 5000) value = 300;  // between the first two slices
                 (void)builder.Append(value);
             }
             std::shared_ptr<arrow::Array> array;
@@ -673,12 +673,11 @@ void CheckParquetSample() {
     const auto sample = SampleParquetColumns("plain_on_disk", plain, PixelNames());
     std::printf("  sample of a table on disk (100,000 rows x 20 columns, 10 row groups): %.1f ms\n",
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
-    const size_t per_group = (kColumnSampleValues / 20 + kColumnSampleRowGroups - 1) / kColumnSampleRowGroups;
-    Check(sample && sample->of == static_cast<size_t>(kRows) &&
-              sample->rows == per_group * static_cast<size_t>(kColumnSampleRowGroups) &&
-              sample->rows * 20 <= kColumnSampleValues + 20 * kColumnSampleRowGroups,
-          "a table on disk is read in the heads of " + std::to_string(kColumnSampleRowGroups) +
-              " row groups, at most the sample's values: " + std::to_string(sample ? sample->rows : 0) + " rows");
+    const size_t budget_rows = kColumnSampleValues / 20;
+    Check(sample && sample->of == static_cast<size_t>(kRows) && sample->rows >= budget_rows &&
+              sample->rows < budget_rows + kColumnSampleSlices,
+          "a table on disk is read in slices spread over it, about the sample's values: " +
+              std::to_string(sample ? sample->rows : 0) + " rows");
     Check(sample && ColumnsOfOneKind(sample->columns) == ColumnsKind::Bytes &&
               NormalizeColumnsNote(sample->columns, sample->names, true).find("whole numbers from 0 to 255") !=
                   std::string::npos,
@@ -694,6 +693,41 @@ void CheckParquetSample() {
           "the column's range over the whole file comes from its row-group statistics");
     Check(SampleParquetColumns("rare_on_disk", rare, {"p0", "no_such_column"}) == nullptr,
           "a column the file lacks: no sample");
+
+    // Sorted rows in one row group (as most writers make a file of up to a
+    // million rows): the slices cover the whole file, so the sample's mean is
+    // the file's, not its first rows'.
+    {
+        constexpr int kSorted = 200000;
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        for (int c = 0; c < 20; ++c) {
+            arrow::DoubleBuilder builder;
+            for (int row = 0; row < kSorted; ++row) (void)builder.Append(row * 400.0 / kSorted);
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            fields.push_back(arrow::field("p" + std::to_string(c), arrow::float64()));
+            arrays.push_back(array);
+        }
+        const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+        const auto path = std::filesystem::temp_directory_path() / "normalize_sample_sorted.parquet";
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        const bool written = parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, kSorted).ok() &&
+                             out->Close().ok();
+        const auto sorted = written ? ParquetBackedDataset::Open(path.string(), "sorted_on_disk") : nullptr;
+        Check(sorted && sorted->GetNumRowGroups() == 1, "the sorted table is one row group");
+        const auto sorted_started = std::chrono::steady_clock::now();
+        const auto spread = sorted ? SampleParquetColumns("sorted_on_disk", sorted, PixelNames()) : nullptr;
+        const double sorted_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sorted_started).count();
+        std::printf("  sample of a sorted table on disk (200,000 rows x 20 columns, 1 row group): %.1f ms, mean %.2f\n",
+                    sorted_ms, spread ? spread->columns[0].mean : 0.0);
+        Check(spread && spread->rows >= kColumnSampleValues / 20 && spread->rows < kColumnSampleValues / 20 + 16 &&
+                  std::abs(spread->columns[0].mean - 200.0) < 5.0 &&
+                  spread->columns[19].high == 400.0 * (kSorted - 1) / kSorted,
+              "the rows read are spread over the whole file: mean " +
+                  std::to_string(spread ? spread->columns[0].mean : 0.0) + " (the first rows alone give 50)");
+    }
 
     // A struct column before the pixels (two leaf columns of values in the
     // thousands): the pixels are still the columns read.

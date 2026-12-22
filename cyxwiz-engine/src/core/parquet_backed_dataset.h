@@ -3,6 +3,7 @@
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <parquet/arrow/reader.h>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -148,11 +149,19 @@ public:
     // plot of a table on disk): fast, and it spans the whole file.
     std::shared_ptr<arrow::Table> ReadSpreadRowGroups(int64_t max_rows) const;
 
-    // The first max_rows rows of `columns` in one row group, without reading
-    // the rest of the group's rows (the decoder stops after the pages that
-    // hold them); nullptr when a column is missing or the group unreadable.
-    std::shared_ptr<arrow::Table> ReadRowGroupHead(int row_group_idx, const std::vector<std::string>& columns,
-                                                   int64_t max_rows) const;
+    // About max_rows rows of `columns` in up to max_slices slices spread
+    // evenly over the whole file, the last one ending at its last row, read
+    // through the Parquet column readers on a reader of their own (this
+    // dataset's reader and its lock are not used). A page that holds no
+    // slice is passed over without being decompressed. Fewer slices when
+    // more would decompress more than max_bytes, estimated from the column
+    // chunks' sizes (pages of at most 1 MiB); one slice costs what it costs.
+    // visit(column, value) gets every value that is not empty, in file
+    // order. Returns the rows read, or -1 when a column is not a top-level
+    // column of plain numbers (integers, floats, booleans; not decimals,
+    // texts or nested) or the file cannot be read.
+    int64_t ReadSpreadValues(const std::vector<std::string>& columns, int64_t max_rows, int max_slices,
+                             int64_t max_bytes, const std::function<void(size_t, double)>& visit) const;
 
     // A number column's lowest and highest value over the whole file, from
     // the row-group statistics the writer stored (no data is read). False
@@ -212,6 +221,9 @@ private:
     // of the dataset. Arrow's FileReader reads through this mapping.
     std::shared_ptr<arrow::io::MemoryMappedFile> mmap_file_;
     std::unique_ptr<parquet::arrow::FileReader> reader_;
+    // The file's metadata, read once at Open and never changed: read without
+    // the lock (ReadSpreadValues opens its own reader on it).
+    std::shared_ptr<parquet::FileMetaData> metadata_;
     // One FileReader is not safe for two threads; sibling branches and a
     // prefetching batcher can read one table at once.
     mutable std::mutex reader_mutex_;

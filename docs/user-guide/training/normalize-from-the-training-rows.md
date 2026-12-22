@@ -115,9 +115,12 @@ The Engine looks at a bounded sample of the training table (at most
 1,000,000 values, spread evenly over the rows), the same one **Compile**
 reads. It can look when the table is loaded, in memory or on disk, and a
 chosen Label column is in the table. A table kept on disk (Parquet) is
-read in the first rows of up to 8 row groups spread over the file, and
-each column's lowest and highest value come from the file's own
-statistics, so a rare value in the rows not read still counts.
+read in up to 16 slices of rows spread evenly over the whole file, the
+last ending at its last row; only the pages that hold a slice are
+unpacked, and a file where that would mean unpacking more than 64 MB is
+read in fewer slices. Each column's lowest and highest value come from
+the file's own statistics, so a rare value in the rows not read still
+counts.
 
 When steps before the Data Split make the training table (a Column
 Filter, an SQL Query), the Engine looks at the table their last run made

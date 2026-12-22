@@ -396,29 +396,15 @@ std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string&
     auto sample = std::make_shared<TableColumnSample>();
     sample->names = features;
     sample->of = static_cast<size_t>(file->GetNumRows());
-    // The heads of row groups spread over the file, at most the same number
-    // of values as an in-memory table's sample.
-    const int groups = file->GetNumRowGroups();
-    const int picked = std::min(groups, kColumnSampleRowGroups);
-    if (picked <= 0) return nullptr;
+    // Slices of rows spread over the whole file, at most the same number of
+    // values as an in-memory table's sample.
     const size_t budget_rows = std::max<size_t>(1, kColumnSampleValues / features.size());
-    const auto per_group = static_cast<int64_t>((budget_rows + static_cast<size_t>(picked) - 1) /
-                                                static_cast<size_t>(picked));
     std::vector<SpreadAccumulator> spreads(features.size());
-    for (int i = 0; i < picked; ++i) {
-        const int group = static_cast<int>(static_cast<int64_t>(i) * groups / picked);
-        const int64_t rows = std::min(per_group, file->GetRowGroupSize(group));
-        if (rows <= 0) continue;
-        const auto head = file->ReadRowGroupHead(group, features, rows);
-        if (!head || head->num_columns() != static_cast<int>(features.size())) return nullptr;
-        // The columns asked for, in their order: anything else is no sample.
-        for (size_t c = 0; c < features.size(); ++c)
-            if (head->field(static_cast<int>(c))->name() != features[c]) return nullptr;
-        for (size_t c = 0; c < features.size(); ++c)
-            for (const auto& chunk : head->column(static_cast<int>(c))->chunks())
-                for (int64_t r = 0; r < chunk->length(); ++r) spreads[c].Add(ArrowNumberAt(*chunk, r));
-        sample->rows += static_cast<size_t>(head->num_rows());
-    }
+    const int64_t rows =
+        file->ReadSpreadValues(features, static_cast<int64_t>(budget_rows), kColumnSampleSlices, kColumnSampleBytes,
+                               [&spreads](size_t column, double value) { spreads[column].Add(value); });
+    if (rows <= 0) return nullptr;
+    sample->rows = static_cast<size_t>(rows);
     for (size_t c = 0; c < features.size(); ++c) {
         ColumnSpread spread = spreads[c].Spread();
         // The lowest and highest value over the whole file, when its

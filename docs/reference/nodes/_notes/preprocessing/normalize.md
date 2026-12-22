@@ -60,9 +60,9 @@ Split only, so the validation and test rows never shape them.
   column when a time-to-event loss is on the graph, and the columns whose
   role is id, group, weight or ignore; so one other column (an id or index
   without a role) makes the table mixed: give it a role to leave it out.
-  The Engine can look only at a loaded table (in memory, or on disk: the
-  first rows of up to 8 row groups, with each column's range from the
-  file's statistics), or at the table the steps before the Data Split
+  The Engine can look only at a loaded table (in memory, or on disk: up
+  to 16 slices of rows spread over the whole file, with each column's
+  range from the file's statistics), or at the table the steps before the Data Split
   made in their last run while no step or Data Input changed since, and
   whose chosen Label column is in it; otherwise
   a new Normalize on a table starts at *Each column*.
