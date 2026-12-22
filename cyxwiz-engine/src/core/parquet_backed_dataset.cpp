@@ -391,6 +391,9 @@ bool ParquetBackedDataset::ColumnRange(const std::string& column, double& low, d
         if (!row_group || row_group->num_rows() == 0) continue;
         const auto chunk = row_group->ColumnChunk(index);
         const auto stats = chunk ? chunk->statistics() : nullptr;
+        // A group where the column is empty in every row has no min / max
+        // and nothing to add.
+        if (stats && stats->HasNullCount() && stats->null_count() == chunk->num_values()) continue;
         if (!stats || !stats->HasMinMax()) return false;
         double lo = 0.0, hi = 0.0;
         switch (descriptor->physical_type()) {
