@@ -323,6 +323,10 @@ void CheckEveryLayer() {
           {T::DepthwiseConv2D, {{"kernel_size", "3"}, {"padding", "1"}, {"depth_multiplier", "2"}}},
           {T::SqueezeExcitation, {{"reduction", "4"}}},
           {T::ConvTranspose2D, {{"filters", "5"}, {"kernel_size", "2"}, {"stride", "2"}}}}, end},
+        {"image norms", image,
+         {{T::Conv2D, {{"filters", "6"}, {"kernel_size", "3"}}},
+          {T::GroupNorm, {{"num_groups", "3"}}},
+          {T::InstanceNorm, {{"affine", "true"}}}}, end},
         {"convolutions without a bias", image,
          {{T::Conv2D, {{"filters", "6"}, {"kernel_size", "3"}, {"use_bias", "false"}}},
           {T::DepthwiseConv2D, {{"kernel_size", "3"}, {"use_bias", "false"}, {"frozen", "true"}}}}, end},
@@ -369,19 +373,6 @@ void CheckEveryLayer() {
     const auto opened = Describe("an LSTM on rows of 8 steps", rows);
     Check(!opened.units[0].state.empty() && opened.units[0].state[0].name.rfind("layer2.", 0) == 0,
           "its tensors are named after the two modules before it");
-    // The compiler leaves these two out of the layers, the builder makes them.
-    auto norms = Chain(image, {{T::Conv2D, {{"filters", "6"}, {"kernel_size", "3"}}}, {T::Flatten, {}}, {T::Dense, {{"units", "2"}}}});
-    CompiledLayer group, instance;
-    group.type = T::GroupNorm;
-    group.parameters = {{"num_groups", "3"}};
-    instance.type = T::InstanceNorm;
-    instance.parameters = {{"affine", "true"}};
-    group.input_shape = group.output_shape = instance.input_shape = instance.output_shape = norms.layers.at(0).output_shape;
-    norms.layers.insert(norms.layers.begin() + 1, {group, instance});
-    ModelCutContract normed;
-    std::string error;
-    Check(DescribeModelCuts(norms, normed, error), "image norms: " + error);
-    CheckAgrees("image norms", norms, normed, tally);
     for (const T type : {T::Dense, T::PReLU, T::LSTM, T::GRU, T::RNN, T::TransformerEncoder, T::TransformerDecoder,
                          T::CyxTransformerDecoder, T::MultiHeadAttention, T::LinearAttention, T::PositionalEncoding,
                          T::BatchNorm, T::LayerNorm, T::GroupNorm, T::InstanceNorm, T::Conv1D, T::Conv2D,
