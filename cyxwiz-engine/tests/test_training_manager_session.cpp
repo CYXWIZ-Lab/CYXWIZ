@@ -2,6 +2,7 @@
 #include "../src/core/async_task_manager.h"
 #include "../src/core/crash_run_recorder.h"
 #include "../src/core/debug_run_paths.h"
+#include "../src/core/runtime_truth_query.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_manager.h"
@@ -321,10 +322,58 @@ int main(int argc, char** argv) {
                   "finish " + reason);
             manager.WaitForTrainingStop();
             manager.SetOnTrainingEnd(nullptr);
+            const auto trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
+            Check(trace.status == "failed" && !trace.recent_events.empty() &&
+                      trace.recent_events.back().stage == "TrainingTerminal" &&
+                      trace.recent_events.back().terminal_reason.find(reason) != std::string::npos,
+                  "setup failure closes its own trace before the tracker runs");
             return id;
         };
         const auto first = fail_run("first_recipe_error");
+        const auto first_start = cyxwiz::TrainingTraceCollector::Instance().RunStartedNs();
         const auto second = fail_run("second_recipe_error");
+        Check(cyxwiz::TrainingTraceCollector::Instance().RunStartedNs() != first_start,
+              "a failed setup is never continued as the next run");
+
+        // Do not rely on winning the 100 ms polling race. Freeze the worker
+        // and read the same task list the GUI draws at an epoch boundary.
+        int live_reads = 0;
+        auto provider = cyxwiz::CreateEngineRuntimeTruthProvider();
+        manager.SetOnProgress([&](int epoch, float, float) {
+            const auto live = manager.GetLiveMetrics();
+            const auto id = manager.GetCurrentTaskId();
+            const auto device = provider->GetDeviceTruth(true);
+            Check(device.inventory_status == "deferred_while_execution_context_is_active",
+                  "device inventory stays deferred during training");
+            const auto diagnostic = provider->GetCurrentTraining();
+            Check(device.active_available && device.active_execution_validated &&
+                      device.active_run_id == diagnostic.run_id &&
+                      device.active_backend == diagnostic.effective_backend &&
+                      device.active_device_id == diagnostic.effective_device_id &&
+                      diagnostic.batch == live.current_batch,
+                  "compact device query and full training diagnostics agree");
+            const auto tracker = tasks.GetTask(id);
+            Check(tracker && tracker->GetState() == cyxwiz::TaskState::Pending &&
+                      tracker->GetProgress() == 0.0f, "worker has not sampled this run");
+            const auto expected = "Epoch " + std::to_string(epoch) + "/2 - batch " +
+                                  std::to_string(live.current_batch) + "/" + std::to_string(live.total_batches);
+            const auto list = tasks.GetTaskList(0);
+            for (const auto& row : list.active) {
+                if (row.id != id) continue;
+                Check(live.current_batch > 0 && live.current_batch == live.total_batches &&
+                          row.state == cyxwiz::TaskState::Running &&
+                          row.status_message.find(expected) == 0 && row.progress == epoch * 0.5f,
+                      "current callback reaches the GUI while tracker is queued: " + row.status_message);
+                ++live_reads;
+            }
+        });
+        Check(StartArrow(manager, MakeConfig(work_dir / "live_tasks"), MakeDataset(), "label", 2, 2, {}),
+              "start a run with no tracker worker available");
+        manager.WaitForTrainingStop();
+        manager.SetOnProgress(nullptr);
+        Check(live_reads == 2, "both task list reads report live counters");
+        manager.ClearTrainedModel();
+        std::cout << "PASS: GUI reads both epochs while task sampling remains at zero\n";
         // A queued tracker does not run its body when cancelled. The real
         // executor must still see the stop before processing the first batch.
         uint64_t pending = 0;
@@ -339,6 +388,9 @@ int main(int argc, char** argv) {
         Check(manager.StartTrainingRecipe(cancel_pending, MakeConfig(work_dir / "pending"), 1, 2, {}),
               "start run with pending tracker");
         manager.WaitForTrainingStop();
+        auto& traces = cyxwiz::TrainingTraceCollector::Instance();
+        const auto terminal = traces.Snapshot();
+        Check(terminal.status == "cancelled", "pre-batch cancellation closes its trace");
         release = true;
         const auto stopped = manager.GetCurrentMetrics();
         Check(stopped.terminal_status == "cancelled" && stopped.last_executed_epoch == 0,
@@ -352,6 +404,9 @@ int main(int argc, char** argv) {
         Check(a && b && a->GetErrorMessage().find("first_recipe_error") != std::string::npos &&
                   b->GetErrorMessage().find("second_recipe_error") != std::string::npos,
               "delayed trackers retain their own terminal reasons");
+        const auto after = traces.Snapshot();
+        Check(after.status == terminal.status && after.recent_events.size() == terminal.recent_events.size() &&
+                  after.warnings == terminal.warnings, "late tasks cannot rewrite the last run");
         std::cout << "PASS: delayed training tasks report their own run's failure\n";
     }
 

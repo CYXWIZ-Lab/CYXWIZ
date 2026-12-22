@@ -197,13 +197,13 @@ private:
     std::vector<ActiveReservationListing> found_reservations_;  // reconnect prompt
     network::NodeDisplayInfo reserved_node_;  // the listing the reservation was made from
 
-    // Job memory estimate (ProbeGraphJobMemory on a worker), keyed by the
-    // graph and batch size it measured.
+    // Invalidate the job estimate when the graph, project or selected route changes.
     std::future<cyxwiz::GraphJobMemoryProbe> estimate_future_;
     cyxwiz::GraphJobMemoryProbe estimate_result_;
     cyxwiz::JobEstimateState estimate_state_ = cyxwiz::JobEstimateState::NotStarted;
-    std::size_t estimate_key_ = 0;
-    std::string estimate_device_;
+    std::string estimate_root_;
+    int estimate_device_type_ = -1;
+    int estimate_device_id_ = -1;
     std::string last_rejection_reason_;  // the node's words for the last refusal
     bool fit_details_open_ = false;
 

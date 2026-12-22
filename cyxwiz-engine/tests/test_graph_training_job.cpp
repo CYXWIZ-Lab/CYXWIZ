@@ -267,8 +267,28 @@ int main() {
         callbacks.should_cancel = [&batches] { return batches.load() > 0; };
         const auto result = cyxwiz::RunGraphTrainingJob(request, callbacks);
         Check(result.cancelled && !result.ok, "reported as cancelled");
+        Check(batches.load() == 1 && result.timing.batches_trained == 1,
+              "stop at the first requested boundary even with fast batches");
         Check(result.failure == cyxwiz::TrainingFailureKind::Cancelled, "cancel is its own category");
         Check(result.model != nullptr, "a cancelled run returns its partially trained model");
+    }
+
+    {
+        cyxwiz::GraphTrainingJobRequest request;
+        request.graph_json = LoadTokenWindowGraph(root).dump();
+        request.dataset_files["tiny_causal_lm_tokens"] = parquet.string();
+        request.checkpoint_dir_override = (work / "callback_error").string();
+        cyxwiz::GraphTrainingJobCallbacks callbacks;
+        callbacks.should_cancel = [] { return false; };
+        callbacks.on_start = [](int, int) { throw std::runtime_error("start callback failed"); };
+        const auto start_error = cyxwiz::RunGraphTrainingJob(request, callbacks);
+        Check(!start_error.ok && Contains(start_error.error, "start callback failed"),
+              "a start exception returns a failure with no orphan watcher");
+        callbacks.on_start = {};
+        callbacks.should_cancel = []() -> bool { throw std::runtime_error("control callback failed"); };
+        const auto control_error = cyxwiz::RunGraphTrainingJob(request, callbacks);
+        Check(!control_error.ok && Contains(control_error.error, "control callback failed"),
+              "a control exception stops the executor and reaches the caller");
     }
 
     std::cout << "pauses between batches and resumes\n";
@@ -637,7 +657,10 @@ int main() {
         cyxwiz::GraphTrainingJobRequest request;
         request.graph_json = graph.dump();
         request.dataset_files["tiny_causal_lm_tokens"] = parquet.string();
+        request.resume_checkpoint_root = (work / "probe_resume").string();
+        request.resume_from = "latest";
         const auto probe = cyxwiz::ProbeGraphJobMemory(request);
+        Check(!fs::exists(request.resume_checkpoint_root), "probe does not touch the job's resume folder");
         Check(probe.ok, "probe measured the job" + (probe.error.empty() ? "" : " (" + probe.error + ")"));
         Check(probe.training_bytes > 0, "one step allocates device memory (" + std::to_string(probe.training_bytes) +
                                             " bytes)");

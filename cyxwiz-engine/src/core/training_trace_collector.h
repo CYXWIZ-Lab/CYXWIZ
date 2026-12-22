@@ -302,7 +302,7 @@ public:
     TrainingTraceCollector(const TrainingTraceCollector&) = delete;
     TrainingTraceCollector& operator=(const TrainingTraceCollector&) = delete;
 
-    void StartRun(const std::string& run_id);
+    long long StartRun(const std::string& run_id);
     // Rebind an active preparation trace to the runtime's canonical run ID
     // without discarding already-recorded materialization evidence.
     bool ContinueRun(const std::string& run_id);
@@ -380,7 +380,10 @@ public:
                             uint64_t process_private_memory_bytes = 0,
                             uint64_t process_resident_growth_bytes = 0,
                             const std::string& process_private_memory_name = "",
-                            const std::string& process_memory_source = "");
+                            const std::string& process_memory_source = "",
+                            std::optional<long long> trace_start = {});
+    void RecordTaskEvent(TrainingTraceEvent event, std::optional<long long> trace_start,
+                         bool ends_preparation = false);
     void RecordValidationMetrics(int epoch,
                                  float train_loss,
                                  float train_accuracy,
@@ -406,7 +409,8 @@ public:
                              const std::string& terminal_reason,
                              int epoch,
                              float loss,
-                             float accuracy);
+                             float accuracy,
+                             std::optional<long long> finish_if_active = {});
     void FinishRun(const std::string& status);
 
     void Configure(const TrainingTraceSettings& settings);

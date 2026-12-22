@@ -99,16 +99,14 @@ task_list::Input TaskProgressPanel::ReadTasks() {
     for (auto& info : tasks.finished) in.finished.push_back(FactsOf(std::move(info), steady_now, wall_now));
     in.finished_total = tasks.finished_total;
 
-    if (steady_now - trace_read_at_ > std::chrono::milliseconds(500)) {
-        auto trace = TrainingTraceCollector::LatestDeviceTrace();
-        last_run_.reset();
-        if (trace.available)
-            last_run_ = task_list::RunFacts{std::move(trace.status), std::move(trace.effective_backend),
-                                            std::move(trace.effective_device_name), std::move(trace.latest_timestamp), false};
-        trace_read_at_ = steady_now;
+    // Read the compact view directly. A half-second panel cache could show
+    // the previous run's device or a running status after completion.
+    auto trace = TrainingTraceCollector::LatestDeviceTrace();
+    if (trace.available) {
+        in.last_run = task_list::RunFacts{std::move(trace.status), std::move(trace.effective_backend),
+                                          std::move(trace.effective_device_name), std::move(trace.latest_timestamp),
+                                          TrainingManager::Instance().IsTrainingActive()};
     }
-    in.last_run = last_run_;
-    if (in.last_run) in.last_run->training_now = TrainingManager::Instance().IsTrainingActive();
     return in;
 }
 
