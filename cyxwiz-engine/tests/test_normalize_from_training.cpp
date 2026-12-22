@@ -20,6 +20,8 @@
 #include <arrow/api.h>
 #include <arrow/io/file.h>
 #include <parquet/arrow/writer.h>
+#include <parquet/column_page.h>
+#include <parquet/column_reader.h>
 #include <parquet/file_reader.h>
 #include <parquet/properties.h>
 #include <arrow/util/float16.h>
@@ -833,6 +835,52 @@ void CheckWideParquetSample() {
               std::to_string(sample ? sample->columns[0].mean : 0.0) + " (its first rows alone give about 7,800)");
 }
 
+// The pages no slice is in are passed over: one row group of 100,000 rows of
+// a whole-number column with every 7th row missing, in small pages (4 KB, no
+// dictionary). The values read are exactly the slices' rows that are not
+// missing, in order, slices starting inside a page and running over into the
+// next.
+void CheckSpreadPagesPassedOver() {
+    constexpr int kRows = 100000;
+    arrow::Int64Builder builder;
+    for (int row = 0; row < kRows; ++row) (void)(row % 7 == 0 ? builder.AppendNull() : builder.Append(row));
+    std::shared_ptr<arrow::Array> array;
+    (void)builder.Finish(&array);
+    const auto table = arrow::Table::Make(arrow::schema({arrow::field("n", arrow::int64())}), {array});
+    const auto path = std::filesystem::temp_directory_path() / "normalize_sample_pages.parquet";
+    {
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        parquet::WriterProperties::Builder writer;
+        const auto properties = writer.disable_dictionary()->data_pagesize(4096)->write_batch_size(256)->build();
+        Check(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, kRows, properties).ok() &&
+                  out->Close().ok(),
+              "the small-page table is written");
+    }
+    int pages = 0;
+    {
+        const auto reader = parquet::ParquetFileReader::OpenFile(path.string());
+        Check(reader->metadata()->num_row_groups() == 1, "the small-page table is one row group");
+        const auto pager = reader->RowGroup(0)->GetColumnPageReader(0);
+        while (const auto page = pager->NextPage())
+            if (page->type() == parquet::PageType::DATA_PAGE || page->type() == parquet::PageType::DATA_PAGE_V2)
+                ++pages;
+    }
+    Check(pages > 50, "the small-page table has many pages: " + std::to_string(pages));
+    const auto file = ParquetBackedDataset::Open(path.string(), "pages_on_disk");
+    // 4,500 rows in 3 slices: rows 0, 49,250 and 98,500 on, 1,500 each.
+    std::vector<double> seen;
+    const int64_t rows = file ? file->ReadSpreadValues({"n"}, 4500, 3, int64_t{1} << 30,
+                                                       [&seen](size_t, double value) { seen.push_back(value); })
+                              : -1;
+    std::vector<double> expected;
+    for (const int start : {0, 49250, 98500})
+        for (int row = start; row < start + 1500; ++row)
+            if (row % 7 != 0) expected.push_back(row);
+    Check(rows == 4500 && seen == expected,
+          "only the slices' rows are read, their missing values skipped: " + std::to_string(rows) + " rows, " +
+              std::to_string(seen.size()) + " values of " + std::to_string(expected.size()));
+}
+
 // A table on disk's column ranges from its row-group statistics: unsigned
 // integers, NaN values, a group where a column is empty in every row, a file
 // written without statistics, and a nested schema.
@@ -1165,6 +1213,7 @@ int main() {
         CheckColumnsOfOneKind();
         CheckParquetSample();
         CheckWideParquetSample();
+        CheckSpreadPagesPassedOver();
         CheckColumnRanges();
         CheckProfiledColumns();
         CheckMissingAndFarValues();
