@@ -1,6 +1,7 @@
 #pragma once
 
-#include "../../core/graph_job_memory_probe.h"
+#include "../../core/job_estimate.h"
+#include "../../core/graph_training_job.h"
 #include "../../core/remote_job_presentation.h"
 #include "../../core/reservation_presentation.h"
 #include <atomic>
@@ -123,7 +124,7 @@ private:
     // measure the job once per graph and batch size, then draw the card.
     void UpdateJobEstimate();
     cyxwiz::JobFitCard CurrentJobFitCard() const;
-    void RenderJobFitCard();
+    void RenderJobFitCard(const cyxwiz::JobFitCard& card);
 
     // Reconnection support (after Engine restart)
     void CheckForActiveReservations();  // lists them in the reconnect prompt
@@ -177,9 +178,8 @@ private:
     int reservation_duration_minutes_ = 60;
     // The open graph and what its Data Loader node says, re-read once a
     // second (serializing the graph every frame is wasteful).
-    void RefreshGraph();
+    void RefreshGraph(bool force = false);
     void RenderTrainingLoopLine() const;
-    std::string graph_json_;
     cyxwiz::GraphLoopSettings graph_loop_;
     bool graph_known_ = false;
     double graph_next_check_ = 0.0;
@@ -197,13 +197,8 @@ private:
     std::vector<ActiveReservationListing> found_reservations_;  // reconnect prompt
     network::NodeDisplayInfo reserved_node_;  // the listing the reservation was made from
 
-    // Job memory estimate (ProbeGraphJobMemory on a worker), keyed by the
-    // graph and batch size it measured.
-    std::future<cyxwiz::GraphJobMemoryProbe> estimate_future_;
-    cyxwiz::GraphJobMemoryProbe estimate_result_;
-    cyxwiz::JobEstimateState estimate_state_ = cyxwiz::JobEstimateState::NotStarted;
-    std::size_t estimate_key_ = 0;
-    std::string estimate_device_;
+    // Invalidate the job estimate when the graph, project or selected route changes.
+    cyxwiz::JobEstimate estimate_;
     std::string last_rejection_reason_;  // the node's words for the last refusal
     bool fit_details_open_ = false;
 

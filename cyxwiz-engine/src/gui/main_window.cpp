@@ -152,6 +152,7 @@
 #include "../core/debug_memory_ownership_tracer.h"
 #include "../core/debug_node_inspector.h"
 #include "../core/training_trace_collector.h"
+#include "../core/training_activity.h"
 #include "../core/debug_run_store.h"
 #include "../core/layer_capture_settings.h"
 #include "../core/layer_capture_store.h"
@@ -3503,7 +3504,7 @@ bool MainWindow::StartTrainingPipelineRun(const std::vector<MLNode>& nodes, cons
     }
     const int feeder = cyxwiz::TrainingInputFeeder(nodes, links);
     if (feeder < 0 || !node_editor_->ExecuteDataPipelineThrough(feeder, /*with_checks=*/false)) return false;
-    training_pipeline_run_ = TrainingPipelineRun{node_editor_->GetDataPipelineTaskId(), feeder,
+    training_pipeline_run_ = TrainingPipelineRun{node_editor_->GetDataPipelineTask(), feeder,
                                                  cyxwiz::ProjectManager::Instance().GetProjectRoot()};
     spdlog::info("Train: running the data steps before the Data Split first; training starts when they end");
     if (training_plot_panel_) {
@@ -3516,27 +3517,44 @@ bool MainWindow::StartTrainingPipelineRun(const std::vector<MLNode>& nodes, cons
 // The run Train started: when it ends, train on its result, or say why not.
 void MainWindow::PollTrainingPipelineRun() {
     if (!training_pipeline_run_) return;
-    if (!node_editor_) {
+    const auto abandon = [this](const std::string& reason) {
         training_pipeline_run_.reset();
+        if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+            training_plot_panel_->SetPreparationFailed(reason);
+        EndTrainLaunch(reason);
+    };
+    if (!node_editor_) {
+        abandon("Not started: the canvas closed while the data steps ran.");
         return;
     }
-    const auto task = cyxwiz::AsyncTaskManager::Instance().GetTask(training_pipeline_run_->task_id);
-    std::optional<cyxwiz::TaskInfo> info;
-    if (task) info = task->GetInfo();
-    if (info && (info->state == cyxwiz::TaskState::Pending || info->state == cyxwiz::TaskState::Running)) return;
-    const TrainingPipelineRun run = *training_pipeline_run_;
+    const auto& task = training_pipeline_run_->task;
+    const auto state = task ? task->GetState() : cyxwiz::TaskState::Failed;
+    if (state == cyxwiz::TaskState::Pending || state == cyxwiz::TaskState::Running) return;
+    const auto run = std::move(*training_pipeline_run_);
     training_pipeline_run_.reset();
     if (cyxwiz::ProjectManager::Instance().GetProjectRoot() != run.project) {
         spdlog::info("Train: the project changed while the data steps ran; not training");
-        EndTrainLaunch("Not started: the project changed while the data steps ran.");
+        abandon("Not started: the project changed while the data steps ran.");
+        return;
+    }
+    // LastRunResult belongs to the current canvas run. A replacement may
+    // reuse the same feeder ID, even in the same project.
+    if (!run.task || run.task != node_editor_->GetDataPipelineTask()) {
+        abandon("Not started: the data pipeline changed while the data steps ran.");
         return;
     }
     std::optional<std::string> result;
-    if (info && info->state == cyxwiz::TaskState::Completed) result = node_editor_->LastRunResult(run.feeder);
+    if (state == cyxwiz::TaskState::Completed) {
+        if (cyxwiz::TrainingInputFeeder(node_editor_->GetNodes(), node_editor_->GetLinks()) != run.feeder ||
+            node_editor_->NodeRunOutOfDate(run.feeder)) {
+            abandon("Not started: the training input changed while the data steps ran. Run Train again.");
+            return;
+        }
+        result = node_editor_->LastRunResult(run.feeder);
+    }
     if (!result) {
-        std::string why = "the run left no table";
-        if (info && !info->error_message.empty()) why = info->error_message;
-        else if (info && info->state == cyxwiz::TaskState::Cancelled) why = "the run was cancelled";
+        std::string why = run.task->GetErrorMessage();
+        if (why.empty()) why = state == cyxwiz::TaskState::Cancelled ? "the run was cancelled" : "the run left no table";
         spdlog::error("Train: the data steps before the Data Split failed: {}", why);
         compile_result_success_ = false;
         compile_result_issues_.clear();
@@ -3549,8 +3567,8 @@ void MainWindow::PollTrainingPipelineRun() {
         return;
     }
     spdlog::info("Train: the data steps ended; training reads '{}'", *result);
-    training_pipeline_result_ = *result;
-    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+    // A refusal before compilation finishes must not leave this table for a later Train.
+    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks(), std::move(*result));
 }
 
 // The loads Train or a Studio Debugger run started: when all have ended,
@@ -3586,7 +3604,12 @@ void MainWindow::PollDataInputLoads() {
     };
     if (!node_editor_ || cyxwiz::ProjectManager::Instance().GetProjectRoot() != data_input_loads_project_) {
         spdlog::info("The project changed while its data loaded; not starting");
-        if (train) EndTrainLaunch("Not started: the project changed while its data loaded.");
+        if (train) {
+            const std::string reason = "Not started: the project changed while its data loaded.";
+            if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+                training_plot_panel_->SetPreparationFailed(reason);
+            EndTrainLaunch(reason);
+        }
         debugger_not_started("the project changed while its data loaded.");
         return;
     }
@@ -3891,7 +3914,8 @@ void MainWindow::TrainCanvasGraph() {
     }
 }
 
-void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                        std::string canvas_dataset) {
     // A launch Results > Cross-validation / Learning curve marked: Train's own
     // checks and preparation, then its own dispatch. A stop on the way ends it
     // with a word in the view, except while the data loads, the data steps run
@@ -4105,7 +4129,6 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // The canvas already prepared this data: training reads that table and
         // prepares nothing, so it needs no memory plan for a preparation either.
         // A Train that just ran the steps itself reads that run's result.
-        std::string canvas_dataset = std::exchange(training_pipeline_result_, std::string());
         if (canvas_dataset.empty()) canvas_dataset = CanvasPreparedTrainingInput(node_editor_.get(), nodes, links);
         // The same table kept on disk by an earlier session (TOFIX178 S0-e2):
         // training loads it and nothing runs.
@@ -4258,7 +4281,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 spdlog::info("Missing values: the graph changed during the check; no report");
                 return;
             }
-            ShowMissingValuesReport(blocks, sources, source_dataset);
+            ShowMissingValuesReport(std::move(blocks), sources, source_dataset);
         };
 
         auto launch_result = StartGraphTrainingFromCompiledConfig(
@@ -4584,13 +4607,12 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     // that training is live. A finished run is shown as historical and does
     // not feed this run's execution summary, analyzers or recommendations
     // (Runtime Trace inspects it on purpose, so it may analyze it).
-    const auto training_trace =
-        cyxwiz::TrainingTraceCollector::LatestTrace();
+    auto training_trace = cyxwiz::TrainingTraceCollector::LatestTrace();
     if (training_trace.available) {
-        session.training_trace = training_trace;
+        session.training_trace = std::move(training_trace);
         const bool live = cyxwiz::IsTrainingTraceLive(
-            training_trace,
-            cyxwiz::TrainingManager::Instance().IsTrainingActive());
+            session.training_trace,
+            cyxwiz::TrainingManager::Instance().IsTrainingActive() || cyxwiz::TrainingActivity::RLActive());
         session.training_trace_historical = !live;
         if (live) {
             session.execution =

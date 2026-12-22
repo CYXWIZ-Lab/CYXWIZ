@@ -93,7 +93,12 @@ public:
     bool HasOwner() const { return owned_; }
 
     // Get task info for UI
-    TaskInfo GetInfo() const;
+    virtual TaskInfo GetInfo() const;
+
+    // A graph preparation task starts its trace after checking the source.
+    // Other tasks keep the trace identity captured at submission.
+    void BeginTrainingTrace(const std::string& run_id);
+    long long TraceStart() const { return trace_start_.load(); }
 
 protected:
     // Call from Execute() with overall task progress in [0, 1]. Values are
@@ -113,6 +118,10 @@ protected:
 
 private:
     friend class AsyncTaskManager;
+    void Trace(const char* stage, float progress, const std::string& message,
+               const std::string& status, bool unsuccessful = false) const;
+    std::atomic<long long> trace_start_{0};
+    bool owns_preparation_ = false;  // only read on worker failure/cancellation
 
     // Runs after execution, skipped dispatch or rejection, outside manager locks.
     virtual void ReleaseWork() {}
@@ -191,6 +200,7 @@ public:
     std::shared_ptr<AsyncTask> GetTask(uint64_t task_id);
     // Running and pending tasks, oldest first (a steady order on screen).
     std::vector<TaskInfo> GetActiveTasks() const;
+    uint64_t FindActiveTaskId(const std::string& name) const;
     // Capture list membership once so a task cannot appear on both sides
     // when it finishes during a frame.
     struct TaskListSnapshot {

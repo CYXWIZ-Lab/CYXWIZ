@@ -1,5 +1,6 @@
 #include "training_progress_estimate.h"
 #include <chrono>
+#include <condition_variable>
 #include "training_manager.h"
 #include "resume_run_presentation.h"
 #include "training_recipe.h"
@@ -13,6 +14,7 @@
 #include "crash_run_recorder.h"
 #include "training_report_window.h"
 #include "training_trace_collector.h"
+#include "training_activity.h"
 #include "training_run_comparison.h"
 #include "../gui/panels/training_plot_panel.h"
 #include <spdlog/spdlog.h>
@@ -86,6 +88,84 @@ std::string BuildTrainingTaskTerminalMessage(
 }
 
 } // namespace
+
+// The task worker may start after another run has replaced cached_metrics_.
+// Keep the terminal outcome per run. GUI readers use the latest callback
+// counters even between the worker's sampled progress and trace reports.
+struct TrainingManager::ProgressTask final : AsyncTask {
+    explicit ProgressTask(const std::string& name) : AsyncTask(name) {}
+
+    std::condition_variable ready;
+    bool done = false;
+    std::string status;
+    std::string message;
+    std::optional<double> remaining;
+    const std::chrono::steady_clock::time_point launched = std::chrono::steady_clock::now();
+
+    static TrainingTaskProgress ReadLocked(const TrainingMetrics& run) {
+        return {run.current_epoch, run.total_epochs, run.current_batch,
+                run.total_batches, run.train_loss, run.waiting_for_gpu};
+    }
+
+    static float Fraction(const TrainingTaskProgress& p) {
+        return static_cast<float>(TrainingFractionComplete(
+            p.current_epoch, p.current_batch, p.total_batches, p.total_epochs));
+    }
+
+    TaskInfo GetInfo() const override {
+        auto info = AsyncTask::GetInfo();
+        if (info.state != TaskState::Running && info.state != TaskState::Pending) return info;
+        auto& mgr = TrainingManager::Instance();
+        TrainingTaskProgress current;
+        std::optional<double> eta;
+        {
+            std::lock_guard<std::mutex> lock(mgr.metrics_mutex_);
+            if (done || mgr.GetCurrentTaskId() != GetId()) return info;
+            current = ReadLocked(mgr.cached_metrics_);
+            eta = remaining;
+        }
+        // The tracker may be queued behind another worker while the
+        // independent training thread is already executing batches.
+        info.state = TaskState::Running;
+        info.start_time = launched;
+        info.progress = std::max(info.progress, Fraction(current));
+        info.status_message = current.Message(eta);
+        return info;
+    }
+
+    void Execute() override {
+        auto& mgr = TrainingManager::Instance();
+        TrainingEtaEstimator eta;
+        std::string last_report;
+        float last_progress = -1.0f;
+        std::unique_lock<std::mutex> lock(mgr.metrics_mutex_);
+        while (!done) {
+            const auto current = ReadLocked(mgr.cached_metrics_);
+            lock.unlock();
+            const double now = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - launched).count();
+            eta.Observe(now, current.current_epoch, current.current_batch,
+                        current.total_batches, current.total_epochs);
+            const auto estimate = eta.RemainingSeconds();
+            const float progress = Fraction(current);
+            auto report = current.Message(estimate);
+            // Pauses, GPU waits and long batches need no duplicate trace writes.
+            if (progress != last_progress || report != last_report) {
+                ReportProgress(progress, report);
+                last_progress = progress;
+                last_report = std::move(report);
+            }
+            lock.lock();
+            remaining = estimate;
+            ready.wait_for(lock, std::chrono::milliseconds(100), [&] { return done; });
+        }
+        lock.unlock();
+        if (status == "early_stopped") MarkCompleted(message, "early_stopped");
+        else if (status == "cancelled") MarkCancelled(message);
+        else if (status == "failed") MarkFailed(message);
+        else MarkCompleted(message, "completed");
+    }
+};
 
 TrainingManager& TrainingManager::Instance() {
     static TrainingManager instance;
@@ -168,9 +248,13 @@ bool TrainingManager::StartTrainingCommon(
 {
     // Caller has already verified !is_training_.load() and acquired
     // mutex_.
+    TrainingActivity activity;
+    if (!activity) {
+        spdlog::warn("TrainingManager: an RL run or memory estimate is active");
+        return false;
+    }
     const std::string& task_name = recipe.task_name;
     const std::string& start_msg = recipe.start_message;
-    is_training_.store(true);
     stop_requested_.store(false);
     {
         std::lock_guard<std::mutex> lock(metrics_mutex_);
@@ -215,84 +299,35 @@ bool TrainingManager::StartTrainingCommon(
     const auto now = std::chrono::system_clock::now().time_since_epoch();
     const auto run_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-    if (!TrainingTraceCollector::Instance().IsRunning()) {
-        TrainingTraceCollector::Instance().StartRun(
-            "train-" + std::to_string(run_ms));
+    auto& trace = TrainingTraceCollector::Instance();
+    if (!trace.IsRunning()) {
+        trace_started_ns_ = trace.StartRun("train-" + std::to_string(run_ms));
     } else {
-        TrainingTraceCollector::Instance().RecordRuntimeEvent(
-            "TrainingSetup",
-            "Training manager attached to existing preparation trace");
+        trace_started_ns_ = trace.RunStartedNs();
+        trace.RecordRuntimeEvent("TrainingSetup", "Training manager attached to existing preparation trace");
     }
-    trace_started_ns_ = TrainingTraceCollector::Instance().RunStartedNs();
-    TrainingTraceCollector::Instance().RecordTaskProgress(
-        0,
-        task_name,
-        "TrainingSetup",
-        0.0f,
-        start_msg,
-        "running");
+    TrainingTraceEvent setup;
+    setup.task_name = task_name;
+    setup.task_stage = setup.stage = "TrainingSetup";
+    setup.metric_scope = "task";
+    setup.status = "running";
+    setup.message = start_msg;
+    trace.RecordTaskEvent(std::move(setup), trace_started_ns_);
 
     // Tasks-panel progress tracker. Poll loop reads TrainingManager
     // state — the actual training work lives in TrainingThreadFunc.
     spdlog::info("TrainingManager: submitting task '{}'", task_name);
-    current_task_id_.store(AsyncTaskManager::Instance().RunAsync(
-        task_name,
-        [](LambdaTask& task) {
-            auto& mgr = TrainingManager::Instance();
-            bool stop_forwarded = false;
-            TrainingEtaEstimator eta;
-            const auto clock_start = std::chrono::steady_clock::now();
-            while (mgr.IsTrainingActive()) {
-                if (task.ShouldStop() && !stop_forwarded) {
-                    // Task-panel cancellation is a request to stop the
-                    // training run. Keep observing until the training thread
-                    // publishes its authoritative terminal metrics.
-                    mgr.StopTraining();
-                    stop_forwarded = true;
-                }
-                if (!mgr.IsTrainingActive()) {
-                    break;
-                }
-                const auto metrics = mgr.GetLiveMetrics();
-                // Progress counts the batches of the epoch in progress; the
-                // epoch counter alone reads 1/1 = 100% for a whole 1-epoch run.
-                const double now_seconds = std::chrono::duration<double>(
-                    std::chrono::steady_clock::now() - clock_start).count();
-                eta.Observe(now_seconds, metrics.current_epoch, metrics.current_batch,
-                            metrics.total_batches, metrics.total_epochs);
-                const float progress = static_cast<float>(TrainingFractionComplete(
-                    metrics.current_epoch, metrics.current_batch,
-                    metrics.total_batches, metrics.total_epochs));
-                std::string message = "Epoch " + std::to_string(metrics.current_epoch) + "/" +
-                    std::to_string(metrics.total_epochs);
-                if (metrics.total_batches > 0) {
-                    message += " - batch " + std::to_string(metrics.current_batch) + "/" +
-                        std::to_string(metrics.total_batches);
-                }
-                message += " - Loss: " + std::to_string(metrics.train_loss).substr(0, 6);
-                if (const auto remaining = eta.RemainingSeconds()) {
-                    message += " - ETA " + FormatTrainingDuration(*remaining);
-                }
-                task.ReportProgress(progress, message);
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-            const auto final_metrics =
-                TrainingManager::Instance().GetCurrentMetrics();
-            const std::string message =
-                BuildTrainingTaskTerminalMessage(final_metrics);
-            if (final_metrics.terminal_status == "early_stopped") {
-                task.MarkCompleted(message, "early_stopped");
-            } else if (final_metrics.terminal_status == "cancelled") {
-                task.MarkCancelled(message);
-            } else if (final_metrics.terminal_status == "failed") {
-                task.MarkFailed(message);
-            } else {
-                task.MarkCompleted(message, "completed");
-            }
-        },
-        nullptr,
-        nullptr
-    ));
+    auto tracker = std::make_shared<ProgressTask>(task_name);
+    // Pending tasks are skipped on cancellation, but the training thread runs
+    // independently. Forward cancellation even if no worker has polled yet.
+    tracker->SetCancellationCallback([this, id = tracker->GetId()] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_task_id_.load() != id || stop_requested_.exchange(true)) return;
+        if (current_executor_) current_executor_->Stop();
+    });
+    current_task_id_.store(tracker->GetId());
+    is_training_.store(true);
+    AsyncTaskManager::Instance().Submit(tracker);
     spdlog::info("TrainingManager: task '{}' submitted with id {}",
                  task_name, current_task_id_.load());
 
@@ -311,11 +346,13 @@ bool TrainingManager::StartTrainingCommon(
 
     spdlog::info("TrainingManager: creating training thread for '{}'", task_name);
     training_thread_ = std::make_unique<std::thread>(
-        &TrainingManager::TrainingThreadFunc, this,
-        recipe, std::move(config), std::move(layer_snapshots), std::move(run_checkpoints), epochs, batch_size,
-        plot_panel,
-        node_editor_callback
-    );
+        [this, activity = std::move(activity), tracker, recipe, config = std::move(config),
+         snapshots = std::move(layer_snapshots), checkpoints = std::move(run_checkpoints),
+         epochs, batch_size, plot_panel, callback = std::move(node_editor_callback)]() mutable {
+            TrainingThreadFunc(std::move(tracker), std::move(recipe), std::move(config),
+                               std::move(snapshots), std::move(checkpoints), epochs, batch_size,
+                               plot_panel, std::move(callback));
+        });
 
     spdlog::info("TrainingManager: Started {} ({} epochs, batch_size={})",
                  task_name, epochs, batch_size);
@@ -642,42 +679,31 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
     return result;
 }
 void TrainingManager::StopTraining() {
-    if (!is_training_.load()) {
-        return;
-    }
-
-    spdlog::info("TrainingManager: Stopping training...");
-    stop_requested_.store(true);
-
-    // Stop the executor - this is critical!
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (current_executor_) {
-            current_executor_->Stop();
-        }
-    }
-
-    // Cancel the async task
-    uint64_t task_id = current_task_id_.load();
-    if (task_id != 0) {
-        AsyncTaskManager::Instance().Cancel(task_id);
-    }
+    RequestTrainingStop(false);
 }
 
 void TrainingManager::StopTrainingWithCheckpoint() {
+    RequestTrainingStop(true);
+}
+
+void TrainingManager::RequestTrainingStop(bool keep_checkpoint) {
     if (!is_training_.load()) return;
-    if (!run_keeps_checkpoints_.load()) {
-        StopTraining();
-        return;
-    }
-    spdlog::info("TrainingManager: Stopping training, keeping a resume checkpoint...");
-    stop_with_checkpoint_requested_.store(true);
-    stop_requested_.store(true);
+    const auto id = current_task_id_.load();
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (current_executor_) current_executor_->StopWithCheckpoint();
+        if (!is_training_.load() || current_task_id_.load() != id) return;
+        const bool keep = keep_checkpoint && run_keeps_checkpoints_.load();
+        spdlog::info("TrainingManager: Stopping training (keep checkpoint: {})", keep);
+        stop_with_checkpoint_requested_.store(keep);
+        stop_requested_.store(true);
+        if (current_executor_) {
+            if (keep) current_executor_->StopWithCheckpoint();
+            else current_executor_->Stop();
+        }
     }
-    if (const uint64_t task_id = current_task_id_.load(); task_id != 0) AsyncTaskManager::Instance().Cancel(task_id);
+    // Cancel calls the tracker's interrupt synchronously. Use the original
+    // id outside mutex_ even if another run starts in the meantime.
+    if (id != 0) AsyncTaskManager::Instance().Cancel(id);
 }
 
 void TrainingManager::WaitForTrainingStop() {
@@ -720,6 +746,7 @@ bool TrainingManager::IsPaused() const {
 }
 
 void TrainingManager::TrainingThreadFunc(
+    std::shared_ptr<ProgressTask> result,
     TrainingRecipe recipe,
     TrainingConfiguration config,
     std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots,
@@ -1260,6 +1287,13 @@ void TrainingManager::TrainingThreadFunc(
         cached_metrics_ = final_metrics;
     }
 
+    // Make errors and stops before Train have no executor to close the trace.
+    // The collector checks identity and active state under the same lock.
+    TrainingTraceCollector::Instance().RecordTerminalEvent(
+        final_metrics.terminal_status, final_metrics.terminal_reason,
+        final_metrics.current_epoch, final_metrics.train_loss, final_metrics.train_accuracy,
+        trace_started_ns_);
+
     // A range test leaves the Dashboard's runs and the trained model alone;
     // one whose run could not be made still records its outcome (the failure).
     const bool range_test = (exec ? exec->GetConfig() : config).learning_rate_range.enabled;
@@ -1300,7 +1334,7 @@ void TrainingManager::TrainingThreadFunc(
             std::strftime(hhmm, sizeof(hhmm), "%H:%M", &local);
             record.finished_at = hhmm;
             // Another run (an RL run) may have started its own trace since.
-            const auto trace = TrainingTraceCollector::Instance().Snapshot();
+            const auto trace = TrainingTraceCollector::LatestDeviceTrace();
             if (trace_started_ns_ != 0 && TrainingTraceCollector::Instance().RunStartedNs() == trace_started_ns_) {
                 record.device_backend = trace.effective_backend;
                 record.device_name = trace.effective_device_name;
@@ -1392,10 +1426,17 @@ void TrainingManager::TrainingThreadFunc(
         spdlog::info("TrainingManager: Training stopped");
     }
 
-    current_task_id_.store(0);
-    // The next start may join us while holding mutex_. No callbacks, manager
-    // access or cleanup requiring that mutex may follow this publication.
-    is_training_.store(false);
+    result->status = final_metrics.terminal_status;
+    result->message = BuildTrainingTaskTerminalMessage(final_metrics);
+    {
+        std::lock_guard<std::mutex> lock(metrics_mutex_);
+        result->done = true;
+        current_task_id_.store(0);
+        // The next start may join us while holding mutex_. No callbacks, manager
+        // access or cleanup requiring that mutex may follow this publication.
+        is_training_.store(false);
+    }
+    result->ready.notify_one();
 }
 
 std::string TrainingManager::SetActiveModelDecision(const ModelDecision& decision) {

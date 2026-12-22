@@ -4820,9 +4820,9 @@ bool NodeEditor::ExecuteDataPipeline() {
         return false;
     }
 
-    if (cyxwiz::IsPipelineExecutionTaskActive(pipeline_task_id_)) {
+    if (cyxwiz::IsPipelineExecutionTaskActive(GetDataPipelineTaskId())) {
         spdlog::warn("Data transformation pipeline is already running (task ID: {})",
-                     pipeline_task_id_);
+                     GetDataPipelineTaskId());
         return false;
     }
 
@@ -4882,9 +4882,9 @@ std::optional<std::string> NodeEditor::LastRunResult(int node_id) const {
 }
 
 bool NodeEditor::ExecuteDataPipelineThrough(const std::vector<int>& node_ids, bool with_checks, bool include_step) {
-    if (cyxwiz::IsPipelineExecutionTaskActive(pipeline_task_id_)) {
+    if (cyxwiz::IsPipelineExecutionTaskActive(GetDataPipelineTaskId())) {
         spdlog::warn("Data transformation pipeline is already running (task ID: {})",
-                     pipeline_task_id_);
+                     GetDataPipelineTaskId());
         return false;
     }
     nlohmann::json pipeline_json;
@@ -5193,7 +5193,7 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
     auto submission = cyxwiz::SubmitPipelineExecutionTask(
         "Execute Data Pipeline", std::move(pipeline_str),
         std::move(executor), task_owner_token_);
-    pipeline_task_id_ = submission.task_id;
+    pipeline_task_ = std::move(submission.task);
     pipeline_execution_tracker_ = std::move(submission.tracker);
     pipeline_executor_ = std::move(submission.executor);
     pipeline_facts_final_ = false;
@@ -5201,7 +5201,7 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
     figures_node_ = -1;
     figures_node_name_.clear();
     figures_ended_ = false;
-    pipeline_execution_active_ = pipeline_task_id_ != 0;
+    pipeline_execution_active_ = pipeline_task_ != nullptr;
     ClearExecutionStates();
     if (pipeline_execution_active_) {
         for (const auto& node : nodes_) {
@@ -5211,8 +5211,12 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
         }
     }
     spdlog::debug("Data transformation pipeline queued as task ID: {}",
-                 pipeline_task_id_);
-    return pipeline_task_id_ != 0;
+                 GetDataPipelineTaskId());
+    return pipeline_execution_active_;
+}
+
+uint64_t NodeEditor::GetDataPipelineTaskId() const {
+    return pipeline_task_ ? pipeline_task_->GetId() : 0;
 }
 
 // Helper to get node type name as string for PipelineExecutor
@@ -5227,18 +5231,12 @@ void NodeEditor::SyncPipelineExecutionVisualization() {
     ApplyPendingRunRelease();  // releases asked for during a run
     // Consume the final snapshot once. Replaying it every frame can also
     // restore badges for nodes that have since been removed and replaced.
-    if (pipeline_facts_final_ || pipeline_task_id_ == 0 || !pipeline_execution_tracker_) {
+    if (pipeline_facts_final_ || !pipeline_task_ || !pipeline_execution_tracker_) {
         pipeline_execution_active_ = false;
         return;
     }
 
-    const auto task = cyxwiz::AsyncTaskManager::Instance().GetTask(pipeline_task_id_);
-    if (!task) {
-        pipeline_execution_active_ = false;
-        return;
-    }
-
-    const auto task_info = task->GetInfo();
+    const auto task_info = pipeline_task_->GetInfo();
     pipeline_execution_active_ =
         task_info.state == cyxwiz::TaskState::Pending ||
         task_info.state == cyxwiz::TaskState::Running;

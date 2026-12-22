@@ -40,6 +40,27 @@ AsyncTask::AsyncTask(const std::string& name, bool cancellable)
     : id_(next_id_++), name_(name), cancellable_(cancellable) {
 }
 
+void AsyncTask::BeginTrainingTrace(const std::string& run_id) {
+    trace_start_.store(TrainingTraceCollector::Instance().StartRun(run_id));
+    owns_preparation_ = true;
+}
+
+void AsyncTask::Trace(const char* stage, float progress, const std::string& message,
+                      const std::string& status, bool unsuccessful) const {
+    const auto start = TraceStart();
+    if (!start || start != TrainingTraceCollector::Instance().RunStartedNs()) return;
+    TrainingTraceEvent event;
+    event.task_id = id_;
+    event.task_name = name_;
+    event.task_stage = event.stage = stage;
+    event.task_progress = progress;
+    event.metric_scope = "task";
+    event.message = message;
+    event.status = status;
+    TrainingTraceCollector::Instance().RecordTaskEvent(
+        std::move(event), start, unsuccessful && owns_preparation_);
+}
+
 std::string AsyncTask::GetStatusMessage() const {
     std::lock_guard<std::mutex> lock(message_mutex_);
     return status_message_;
@@ -60,13 +81,7 @@ void AsyncTask::RequestCancel() {
             cancellation_delivered_ = static_cast<bool>(interrupt);
         }
         if (interrupt) interrupt();
-        TrainingTraceCollector::Instance().RecordTaskProgress(
-            id_,
-            name_,
-            "TaskCancelRequested",
-            progress_.load(),
-            "cancel requested",
-            "cancel_requested");
+        Trace("TaskCancelRequested", progress_.load(), "cancel requested", "cancel_requested");
         spdlog::debug("Cancel requested for task '{}' (ID: {})", name_, id_);
     }
 }
@@ -146,13 +161,7 @@ void AsyncTask::ReportProgress(float progress, const std::string& message) {
     }
     if (notify && *notify) (*notify)(progress_.load(), message);
 
-    TrainingTraceCollector::Instance().RecordTaskProgress(
-        id_,
-        name_,
-        "TaskProgress",
-        progress_.load(),
-        message,
-        "running");
+    Trace("TaskProgress", progress_.load(), message, "running");
 }
 
 void AsyncTask::MarkCompleted(
@@ -166,13 +175,7 @@ void AsyncTask::MarkCompleted(
         state_.store(TaskState::Completed);
     }
 
-    TrainingTraceCollector::Instance().RecordTaskProgress(
-        id_,
-        name_,
-        "TaskCompleted",
-        1.0f,
-        message,
-        status);
+    Trace("TaskCompleted", 1.0f, message, status);
     spdlog::info("Task '{}' (ID: {}) completed: {}", name_, id_, message);
 }
 
@@ -185,13 +188,7 @@ void AsyncTask::MarkCancelled(const std::string& message) {
         state_.store(TaskState::Cancelled);
     }
 
-    TrainingTraceCollector::Instance().RecordTaskProgress(
-        id_,
-        name_,
-        "TaskCancelled",
-        progress_.load(),
-        message,
-        "cancelled");
+    Trace("TaskCancelled", progress_.load(), message, "cancelled", true);
     // A task cancelled before it ran did no work (a dashboard's superseded
     // query, a filter changed again): not worth a line in the Console.
     if (message.rfind("Cancelled before execution", 0) == 0 && message.find("shutting down") == std::string::npos)
@@ -209,13 +206,7 @@ void AsyncTask::MarkFailed(const std::string& error) {
         state_.store(TaskState::Failed);
     }
 
-    TrainingTraceCollector::Instance().RecordTaskProgress(
-        id_,
-        name_,
-        "TaskFailed",
-        progress_.load(),
-        error,
-        "failed");
+    Trace("TaskFailed", progress_.load(), error, "failed", true);
     spdlog::error("Task '{}' (ID: {}) failed: {}", name_, id_, error);
 }
 
@@ -436,6 +427,7 @@ void AsyncTaskManager::EnqueueMainThread(MainThreadCallback callback,
 }
 
 uint64_t AsyncTaskManager::Submit(std::shared_ptr<AsyncTask> task, TaskPriority priority) {
+    task->trace_start_.store(TrainingTraceCollector::Instance().RunStartedNs());
     uint64_t task_id = task->GetId();
     const auto reject = [this, &task, task_id] {
         // Nothing submitted while Shutdown runs is executed; the task is kept
@@ -562,6 +554,15 @@ std::shared_ptr<AsyncTask> AsyncTaskManager::GetTask(uint64_t task_id) {
     return nullptr;
 }
 
+uint64_t AsyncTaskManager::FindActiveTaskId(const std::string& name) const {
+    std::lock_guard<std::mutex> lock(tasks_mutex_);
+    uint64_t first = 0;
+    for (const auto& [id, task] : active_tasks_) {
+        if ((first == 0 || id < first) && task->GetName() == name) first = id;
+    }
+    return first;
+}
+
 std::vector<TaskInfo> AsyncTaskManager::GetActiveTasks() const {
     return GetTaskList(0).active;
 }
@@ -590,12 +591,15 @@ AsyncTaskManager::TaskListSnapshot AsyncTaskManager::GetTaskList(size_t finished
 }
 
 std::vector<TaskInfo> AsyncTaskManager::GetFinishedTasks(size_t count) const {
-    std::lock_guard<std::mutex> lock(tasks_mutex_);
-
+    std::vector<std::shared_ptr<AsyncTask>> finished;
+    {
+        std::lock_guard<std::mutex> lock(tasks_mutex_);
+        count = std::min(count, completed_tasks_.size());
+        finished.assign(completed_tasks_.rbegin(), completed_tasks_.rbegin() + count);
+    }
     std::vector<TaskInfo> infos;
-    infos.reserve(std::min(count, completed_tasks_.size()));
-    for (size_t i = 0; i < count && i < completed_tasks_.size(); ++i)
-        infos.push_back(completed_tasks_[completed_tasks_.size() - 1 - i]->GetInfo());
+    infos.reserve(finished.size());
+    for (const auto& task : finished) infos.push_back(task->GetInfo());
     return infos;
 }
 
@@ -676,13 +680,7 @@ void AsyncTaskManager::ExecuteTask(const std::shared_ptr<AsyncTask>& task,
         task->state_.store(TaskState::Running);
     }
 
-    TrainingTraceCollector::Instance().RecordTaskProgress(
-        task_id,
-        task->GetName(),
-        "TaskStarted",
-        task->GetProgress(),
-        "started",
-        "running");
+    task->Trace("TaskStarted", task->GetProgress(), "started", "running");
     spdlog::debug("Starting task '{}' (ID: {})", task->GetName(), task_id);
 
     try {
@@ -705,6 +703,7 @@ TaskState AsyncTaskManager::RunHere(const std::string& name, LambdaTask::TaskFun
         f(t);
         if (!t.IsCancelRequested() && t.GetState() == TaskState::Running) t.MarkCompleted();
     }, cancellable);
+    task->trace_start_.store(TrainingTraceCollector::Instance().RunStartedNs());
     if (shutting_down_.load()) {
         task->MarkCancelled("Rejected: task manager is shutting down");
         RetireTask(task);

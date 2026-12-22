@@ -226,7 +226,7 @@ void NodeEditor::ResetGraphContents() {
     ReleaseAllRunData();  // their run facts too: the next graph's ids start at 1
     // A completed task can remain in the task manager after its graph is
     // gone. Its tracker and canvas badges belong only to that graph.
-    pipeline_task_id_ = 0;
+    pipeline_task_.reset();
     pipeline_execution_tracker_.reset();
     pipeline_execution_active_ = false;
     pipeline_facts_final_ = true;

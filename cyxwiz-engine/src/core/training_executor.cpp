@@ -33,6 +33,8 @@
 #include "compute_path_record.h"
 #include "execution_placement_plan.h"
 #include "training_trace_collector.h"
+#include "probe_diagnostics.h"
+#include "training_activity.h"
 #include "backend_placement_capabilities.h"
 #include "model_builder.h"
 #include "run_execution_device.h"
@@ -618,6 +620,11 @@ void TrainingExecutor::Train(
     EpochCallback epoch_cb,
     TrainingCompleteCallback complete_cb)
 {
+    // The one-step estimate already holds exclusive access on this thread.
+    std::optional<TrainingActivity> activity;
+    if (!ScopedProbeDiagnostics::Current() && !activity.emplace()) {
+        throw std::runtime_error("An RL run or memory estimate is active. Try again when it finishes.");
+    }
     // One run per executor (TOFIX242 2.6a): a second Train, while the first
     // runs or after it ended, is refused; callers make a new executor.
     // A group session's rounds (TrainRound) are the exception: each is a Train
