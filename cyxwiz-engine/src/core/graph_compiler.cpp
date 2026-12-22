@@ -8154,7 +8154,7 @@ bool TextTokenizerOnTrainingPath(const std::vector<gui::MLNode>& nodes, const st
 
 std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<gui::MLNode>& nodes,
                                                              const std::vector<gui::NodeLink>& links,
-                                                             const gui::MLNode& data_input) {
+                                                             const gui::MLNode& data_input, bool read_files) {
     // A Data Input with no or an unknown file_category reads as a table, as
     // Compile's domain does.
     const DatasetModality modality = DatasetModalityFromNode(data_input);
@@ -8201,7 +8201,8 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
          RoleKeptOutColumns(data_input, label_index >= 0 ? schema->field(label_index)->name() : std::string(), nullptr))
         excluded.push_back(kept_out.first);
     const auto features = NumericBatchFeatureColumnNames(schema, targets, kSplitPartitionColumn, excluded);
-    return table ? SampleTableColumns(name, table, features) : SampleParquetColumns(name, file, features);
+    return table ? SampleTableColumns(name, table, features)
+                 : SampleParquetColumns(name, file, features, read_files);
 }
 
 const gui::MLNode* FindTrainingDataInput(

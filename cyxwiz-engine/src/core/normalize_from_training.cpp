@@ -385,7 +385,8 @@ std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& d
 
 std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string& dataset,
                                                               const std::shared_ptr<ParquetBackedDataset>& file,
-                                                              const std::vector<std::string>& features) {
+                                                              const std::vector<std::string>& features,
+                                                              bool read_file) {
     if (!file || !file->GetSchema() || features.empty() || file->GetNumRows() <= 0) return nullptr;
     for (const auto& name : features) {
         const auto field = file->GetSchema()->GetFieldByName(name);
@@ -393,6 +394,7 @@ std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string&
     }
     if (auto profiled = ProfiledSample(dataset, file.get(), features)) return profiled;
     if (auto kept = KeptSample(dataset, file.get(), features)) return kept;
+    if (!read_file) return nullptr;
     auto sample = std::make_shared<TableColumnSample>();
     sample->names = features;
     sample->of = static_cast<size_t>(file->GetNumRows());
@@ -405,14 +407,16 @@ std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string&
                                [&spreads](size_t column, double value) { spreads[column].Add(value); });
     if (rows <= 0) return nullptr;
     sample->rows = static_cast<size_t>(rows);
+    // The lowest and highest value over the whole file, when its statistics
+    // hold them: a rare value outside the rows read still counts.
+    std::vector<double> low, high;
+    std::vector<uint8_t> known;
+    file->ColumnRanges(features, low, high, known);
     for (size_t c = 0; c < features.size(); ++c) {
         ColumnSpread spread = spreads[c].Spread();
-        // The lowest and highest value over the whole file, when its
-        // statistics hold them: a rare value outside the rows read still counts.
-        double low = 0.0, high = 0.0;
-        if (file->ColumnRange(features[c], low, high)) {
-            spread.low = low;
-            spread.high = high;
+        if (known[c]) {
+            spread.low = low[c];
+            spread.high = high[c];
         }
         sample->columns.push_back(spread);
     }

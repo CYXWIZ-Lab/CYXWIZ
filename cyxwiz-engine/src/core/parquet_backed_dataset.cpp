@@ -575,73 +575,81 @@ int64_t ParquetBackedDataset::ReadSpreadValues(const std::vector<std::string>& c
     return rows;
 }
 
-bool ParquetBackedDataset::ColumnRange(const std::string& column, double& low, double& high) const {
-    if (!reader_ || !schema_) return false;
-    const int index = schema_->GetFieldIndex(column);
-    if (index < 0) return false;
-    std::lock_guard<std::mutex> lock(reader_mutex_);
-    const auto file = reader_->parquet_reader();
-    const auto metadata = file ? file->metadata() : nullptr;
-    if (!metadata || index >= metadata->num_columns()) return false;
-    const parquet::ColumnDescriptor* descriptor = metadata->schema()->Column(index);
-    if (!descriptor || descriptor->name() != column || descriptor->max_repetition_level() > 0) return false;
-    const auto logical = descriptor->logical_type();
-    if (logical && logical->is_decimal()) return false;
-    // Unsigned integers are ordered as unsigned in their statistics.
-    const auto* integer = logical && logical->is_int() ? static_cast<const parquet::IntLogicalType*>(logical.get())
-                                                       : nullptr;
-    const bool is_unsigned = integer && !integer->is_signed();
-    low = std::numeric_limits<double>::infinity();
-    high = -std::numeric_limits<double>::infinity();
-    for (int group = 0; group < metadata->num_row_groups(); ++group) {
-        const auto row_group = metadata->RowGroup(group);
-        if (!row_group || row_group->num_rows() == 0) continue;
-        const auto chunk = row_group->ColumnChunk(index);
-        const auto stats = chunk ? chunk->statistics() : nullptr;
-        // A group where the column is empty in every row has no min / max
-        // and nothing to add.
-        if (stats && stats->HasNullCount() && stats->null_count() == chunk->num_values()) continue;
-        if (!stats || !stats->HasMinMax()) return false;
-        double lo = 0.0, hi = 0.0;
-        switch (descriptor->physical_type()) {
-            case parquet::Type::INT32: {
-                const auto& s = static_cast<const parquet::Int32Statistics&>(*stats);
-                lo = is_unsigned ? static_cast<double>(static_cast<uint32_t>(s.min())) : s.min();
-                hi = is_unsigned ? static_cast<double>(static_cast<uint32_t>(s.max())) : s.max();
-                break;
-            }
-            case parquet::Type::INT64: {
-                const auto& s = static_cast<const parquet::Int64Statistics&>(*stats);
-                lo = is_unsigned ? static_cast<double>(static_cast<uint64_t>(s.min())) : static_cast<double>(s.min());
-                hi = is_unsigned ? static_cast<double>(static_cast<uint64_t>(s.max())) : static_cast<double>(s.max());
-                break;
-            }
-            case parquet::Type::FLOAT: {
-                const auto& s = static_cast<const parquet::FloatStatistics&>(*stats);
-                lo = s.min();
-                hi = s.max();
-                break;
-            }
-            case parquet::Type::DOUBLE: {
-                const auto& s = static_cast<const parquet::DoubleStatistics&>(*stats);
-                lo = s.min();
-                hi = s.max();
-                break;
-            }
-            case parquet::Type::BOOLEAN: {
-                const auto& s = static_cast<const parquet::BoolStatistics&>(*stats);
-                lo = s.min() ? 1.0 : 0.0;
-                hi = s.max() ? 1.0 : 0.0;
-                break;
-            }
-            default:
-                return false;
-        }
-        if (!std::isfinite(lo) || !std::isfinite(hi)) return false;
-        low = std::min(low, lo);
-        high = std::max(high, hi);
+void ParquetBackedDataset::ColumnRanges(const std::vector<std::string>& columns, std::vector<double>& low,
+                                        std::vector<double>& high, std::vector<uint8_t>& known) const {
+    low.assign(columns.size(), std::numeric_limits<double>::infinity());
+    high.assign(columns.size(), -std::numeric_limits<double>::infinity());
+    known.assign(columns.size(), 0);
+    if (!metadata_) return;
+    std::vector<int> leaves(columns.size(), -1);
+    std::vector<uint8_t> is_unsigned(columns.size(), 0);
+    for (size_t c = 0; c < columns.size(); ++c) {
+        leaves[c] = PlainNumberLeaf(*metadata_, columns[c]);
+        if (leaves[c] < 0) continue;
+        known[c] = 1;
+        is_unsigned[c] = UnsignedLeaf(*metadata_->schema()->Column(leaves[c]));
     }
-    return std::isfinite(low) && std::isfinite(high);
+    for (int group = 0; group < metadata_->num_row_groups(); ++group) {
+        const auto row_group = metadata_->RowGroup(group);
+        if (!row_group || row_group->num_rows() == 0) continue;
+        for (size_t c = 0; c < columns.size(); ++c) {
+            if (!known[c]) continue;
+            const auto chunk = row_group->ColumnChunk(leaves[c]);
+            const auto stats = chunk ? chunk->statistics() : nullptr;
+            // A group where the column is empty in every row has no min /
+            // max and nothing to add.
+            if (stats && stats->HasNullCount() && stats->null_count() == chunk->num_values()) continue;
+            if (!stats || !stats->HasMinMax()) {
+                known[c] = 0;
+                continue;
+            }
+            const bool u = is_unsigned[c] != 0;
+            double lo = 0.0, hi = 0.0;
+            switch (stats->physical_type()) {
+                case parquet::Type::INT32: {
+                    const auto& t = static_cast<const parquet::Int32Statistics&>(*stats);
+                    lo = u ? static_cast<double>(static_cast<uint32_t>(t.min())) : t.min();
+                    hi = u ? static_cast<double>(static_cast<uint32_t>(t.max())) : t.max();
+                    break;
+                }
+                case parquet::Type::INT64: {
+                    const auto& t = static_cast<const parquet::Int64Statistics&>(*stats);
+                    lo = u ? static_cast<double>(static_cast<uint64_t>(t.min())) : static_cast<double>(t.min());
+                    hi = u ? static_cast<double>(static_cast<uint64_t>(t.max())) : static_cast<double>(t.max());
+                    break;
+                }
+                case parquet::Type::FLOAT: {
+                    const auto& t = static_cast<const parquet::FloatStatistics&>(*stats);
+                    lo = t.min();
+                    hi = t.max();
+                    break;
+                }
+                case parquet::Type::DOUBLE: {
+                    const auto& t = static_cast<const parquet::DoubleStatistics&>(*stats);
+                    lo = t.min();
+                    hi = t.max();
+                    break;
+                }
+                case parquet::Type::BOOLEAN: {
+                    const auto& t = static_cast<const parquet::BoolStatistics&>(*stats);
+                    lo = t.min() ? 1.0 : 0.0;
+                    hi = t.max() ? 1.0 : 0.0;
+                    break;
+                }
+                default:
+                    known[c] = 0;
+                    continue;
+            }
+            if (!std::isfinite(lo) || !std::isfinite(hi)) {
+                known[c] = 0;
+                continue;
+            }
+            low[c] = std::min(low[c], lo);
+            high[c] = std::max(high[c], hi);
+        }
+    }
+    for (size_t c = 0; c < columns.size(); ++c)
+        if (known[c] && !(std::isfinite(low[c]) && std::isfinite(high[c]))) known[c] = 0;
 }
 
 int64_t ParquetBackedDataset::NullCount(const std::string& column) const {

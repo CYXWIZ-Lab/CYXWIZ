@@ -163,11 +163,15 @@ public:
     int64_t ReadSpreadValues(const std::vector<std::string>& columns, int64_t max_rows, int max_slices,
                              int64_t max_bytes, const std::function<void(size_t, double)>& visit) const;
 
-    // A number column's lowest and highest value over the whole file, from
-    // the row-group statistics the writer stored (no data is read). False
-    // when a row group with rows has no min / max for it, or the column is
-    // not stored as plain numbers (decimals, texts, nested).
-    bool ColumnRange(const std::string& column, double& low, double& high) const;
+    // Each of `columns`' lowest and highest value over the whole file, from
+    // the row-group statistics the writer stored: no data is read, in one
+    // pass over the metadata read at Open, without the reader's lock.
+    // known[c] is 0 when a row group where the column has values holds no
+    // finite min / max for it, or the column is not a top-level column of
+    // plain numbers (decimals, texts, nested); a group where it is empty in
+    // every row adds nothing.
+    void ColumnRanges(const std::vector<std::string>& columns, std::vector<double>& low, std::vector<double>& high,
+                      std::vector<uint8_t>& known) const;
 
     // Write the selected columns of a Parquet file to another Parquet file,
     // one row group at a time (Data Input's column selection on a file that

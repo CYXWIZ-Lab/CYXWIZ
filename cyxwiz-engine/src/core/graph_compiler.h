@@ -1100,11 +1100,12 @@ std::string DatasetNameFromNode(const gui::MLNode& node);
 // run of them made while it is still current (HeldTrainingInputTable,
 // held_training_input.h); nullptr when none is held. Compile takes it for
 // the training Data Input; the new Normalize default reads it
-// (TableColumnsOfOneKind).
+// (TableColumnsOfOneKind) with read_files false: on the GUI thread a table
+// on disk gives only a profile or a sample kept before, no file is read.
 struct TableColumnSample;
 std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<gui::MLNode>& nodes,
                                                              const std::vector<gui::NodeLink>& links,
-                                                             const gui::MLNode& data_input);
+                                                             const gui::MLNode& data_input, bool read_files = true);
 
 // A Data Input's data kind from its file_category (Unknown without one).
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);

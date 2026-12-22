@@ -45,9 +45,12 @@ const gui::MLNode* NewNormalizeTableSource(const std::vector<gui::MLNode>& nodes
 // Whether the Data Input's table holds feature columns of one kind
 // (ColumnsOfOneKind, normalize_from_training.h), from the bounded, kept
 // sample Compile also reads (TableColumnSampleOf, graph_compiler.h; taken
-// here when Compile has not yet). False when nothing can be known (the table
-// not loaded, or made by steps before the Data Split): such a Normalize
-// starts at Each column, and the run start's note says if One value fits.
+// here when Compile has not yet for a table in memory). A table on disk is
+// never read here (the GUI thread): only its profile or the sample the
+// canvas's background compile kept. False when nothing can be known (the
+// table not loaded, on disk and not looked at yet, or made by steps before
+// the Data Split with no current run of them held): such a Normalize starts
+// at Each column, and the run start's note says if One value fits.
 bool TableColumnsOfOneKind(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                            const gui::MLNode& data_input);
 

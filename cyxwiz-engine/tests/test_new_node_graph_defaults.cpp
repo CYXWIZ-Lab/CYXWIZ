@@ -440,7 +440,10 @@ int main() {
     }
 
     // A table on disk (Parquet): the same defaults and Compile notes, from a
-    // bounded read of the file.
+    // bounded read of the file. A new Normalize reads no file (the GUI
+    // thread): before Compile has looked at the table it starts at Each
+    // column; once Compile (the canvas's background compile) has, the
+    // default follows the table.
     for (const bool pixels : {true, false}) {
         const auto catalog = cyxwiz::GetGraphDatasetCatalog();
         const auto file = OnDisk(RowsTable(pixels), pixels ? "normalize_default_pixels" : "normalize_default_mixed");
@@ -451,11 +454,16 @@ int main() {
             return name == "normalize_default_rows" ? file : std::shared_ptr<cyxwiz::ParquetBackedDataset>();
         };
         cyxwiz::SetGraphDatasetCatalog(installed);
+        const PinnedGraph unread = TableGraph(false);
+        const std::string per_unread = unread.Find(unread.normalize).parameters.at("per");
+        Check(per_unread == "column", "a table on disk not looked at yet is not read for a new Normalize: " +
+                                          per_unread);
+        (void)cyxwiz::GraphCompiler{}.Compile(unread.nodes, unread.links, true);
         PinnedGraph table = TableGraph(false);
         const std::string per = table.Find(table.normalize).parameters.at("per");
         Check(per == (pixels ? "one" : "column"),
               std::string("a new Normalize on ") + (pixels ? "pixels" : "columns in other units") +
-                  " on disk starts at " + per);
+                  " on disk, after Compile looked at it, starts at " + per);
         for (auto& node : table.nodes)
             if (node.id == table.normalize) node.parameters["per"] = pixels ? "column" : "one";
         const auto notes =

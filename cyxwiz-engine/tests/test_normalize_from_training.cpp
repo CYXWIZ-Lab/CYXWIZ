@@ -688,9 +688,18 @@ void CheckParquetSample() {
     Check(rare_sample && rare_sample->columns[7].high == 300.0 &&
               ColumnsOfOneKind(rare_sample->columns) == ColumnsKind::Mixed,
           "a value past 255 outside the rows read is found in the statistics: the table is not pixels");
-    double low = 0.0, high = 0.0;
-    Check(rare->ColumnRange("p7", low, high) && low == 0.0 && high == 300.0,
-          "the column's range over the whole file comes from its row-group statistics");
+    std::vector<double> low, high;
+    std::vector<uint8_t> known;
+    rare->ColumnRanges({"p7", "p3"}, low, high, known);
+    Check(known[0] && low[0] == 0.0 && high[0] == 300.0 && known[1] && high[1] == 255.0,
+          "the columns' ranges over the whole file come from its row-group statistics");
+    // Asked not to read the file (the GUI thread): a table never looked at
+    // gives nothing, one looked at before gives its kept sample.
+    const auto unread = write(false, "normalize_sample_unread.parquet");
+    Check(SampleParquetColumns("unread_on_disk", unread, PixelNames(), false) == nullptr,
+          "a table on disk not looked at yet is not read when reading is not allowed");
+    Check(SampleParquetColumns("plain_on_disk", plain, PixelNames(), false) == sample,
+          "a table on disk looked at before gives its kept sample without a read");
     Check(SampleParquetColumns("rare_on_disk", rare, {"p0", "no_such_column"}) == nullptr,
           "a column the file lacks: no sample");
 

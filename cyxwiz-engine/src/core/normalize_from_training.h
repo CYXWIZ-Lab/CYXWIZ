@@ -146,10 +146,12 @@ std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& d
 // hold a slice are decompressed); each column's lowest and highest value
 // from the file's row-group statistics when it has them, so a rare value
 // outside the rows read still counts. Kept as SampleTableColumns keeps its
-// samples.
+// samples. With read_file false (the GUI thread), only a profile or a sample
+// kept before: nullptr rather than reading the file.
 std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string& dataset,
                                                               const std::shared_ptr<ParquetBackedDataset>& file,
-                                                              const std::vector<std::string>& features);
+                                                              const std::vector<std::string>& features,
+                                                              bool read_file = true);
 
 // Whether the data can be measured from its training rows: the one check
 // Compile and the run start share. Images and tables (in memory or on disk)
