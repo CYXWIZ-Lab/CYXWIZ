@@ -15,10 +15,21 @@
 // A learning curve trains each fold on shares of its training rows (a seeded
 // random subset) and scores both those rows and the fold.
 //
+// Each fold's rows are marked by the fold plan (cross_validation_folds.h):
+// 0 its training rows, 2 the rows it holds out. When the graph has data
+// steps before its Data Split, each fold runs them again with its own marks
+// (PrepareStepResult with a StepRunOverride), so the steps that learn
+// (scalers, Missing Value, encoders, the Cox Model, ...) learn from the
+// fold's training rows only (TOFIX272 272.1); otherwise the prepared table in
+// memory is marked. The fold's training table goes to training marked (its
+// Train batcher reads every row marked 0), the held-out table is scored
+// whole.
+//
 // It never touches TrainingManager: the trained model in use, the Training
 // Dashboard's runs and the checkpoints stay as they are.
 
 #include "graph_compiler.h"
+#include "training_input_preparation.h"
 
 #include <cstdint>
 #include <functional>
@@ -102,13 +113,24 @@ struct CrossValidationOutcome {
     double seconds = 0.0;
 };
 
+// The graph as it was launched, captured on the UI thread: each fold runs its
+// data steps before the Data Split from it, with the project's folders.
+struct CrossValidationGraph {
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
+    StepRunRoots roots;
+};
+
 // `config` is the compiled graph as Train's launcher hands it on (dataset roles
-// and label set), `dataset` the prepared table it trains from. Blocking: run it
-// on a task.
+// and label set), `dataset` the prepared table it trains from, `graph` the
+// graph it was compiled from (null: the table is folded as it is, for a
+// graph without data steps before its Data Split). Blocking: run it on a
+// task.
 CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
                                          const std::string& label_column, int epochs, int batch_size,
                                          const CrossValidationSettings& settings,
-                                         const CrossValidationCallbacks& callbacks = {});
+                                         const CrossValidationCallbacks& callbacks = {},
+                                         const CrossValidationGraph* graph = nullptr);
 
 // The outcome as a table, one row per training: fold, share, train_rows,
 // val_rows, the validation scores (classes: val_accuracy, val_macro_f1,

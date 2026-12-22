@@ -305,31 +305,6 @@ limits of a feature are described on the feature's page.
   `(a)-[]->(b)-[]->(c)`.
 - **Status:** open.
 
-## Evaluation
-
-### Cross-validation: data steps learn from every fold
-
-- **Affects:** [Cross-validation and learning curves](user-guide/evaluation/cross-validation-and-learning-curves.md)
-  (**Train > Evaluate**) on a graph with data steps before its Data Split,
-  such as Missing Value, a scaler, an encoder or a Cox Model.
-- **What happens:** the steps learn once (a mean, a scale, a model) from
-  the graph's own training rows, and every fold reuses what they learned.
-  The rows a fold scores have shaped its data, so the fold scores can look
-  better than the model is.
-- **What to do:** read the scores as an upper bound, or cross-validate a
-  copy of the graph whose steps learn nothing from the data.
-- **Status:** open.
-
-### Cross-validation: each fold trains and scores on only part of its rows
-
-- **Affects:** the same runs.
-- **What happens:** the rows keep the graph's own split marks, so a fold
-  trains only on its rows that were in the graph's training part, and is
-  scored only on those too. The fold table's `train_rows` and `val_rows`
-  show the full counts.
-- **What to do:** none; the scores come from fewer rows than shown.
-- **Status:** open.
-
 ## Report a new issue
 
 Open an issue with:

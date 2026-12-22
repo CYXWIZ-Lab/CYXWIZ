@@ -235,6 +235,9 @@ private:
         std::shared_ptr<cyxwiz::FoldsView> view;
         cyxwiz::CrossValidationSettings settings;
         std::string results_table;  // where the finished run's table is published
+        // The graph launched, captured on the UI thread: each fold runs its
+        // data steps before the Data Split from it.
+        cyxwiz::CrossValidationGraph graph;
     };
     // The graph's Cross-Validation / Learning Curves node (the first one), read.
     struct FoldsNode {

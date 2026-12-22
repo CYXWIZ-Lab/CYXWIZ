@@ -338,8 +338,22 @@ int main() {
             std::vector<cyxwiz::CrossValidationFoldData> folds;
             cyxwiz::CrossValidationCallbacks callbacks;
             callbacks.on_fold_data = [&folds](const cyxwiz::CrossValidationFoldData& data) { folds.push_back(data); };
-            const auto r = cyxwiz::RunCrossValidation(launched.config, launched.prepared, launched.label, 2, 16, settings, callbacks);
+            const cyxwiz::CrossValidationGraph cv_graph{launched.graph.nodes, launched.graph.links, roots};
+            const auto canvas_table = launched.prepared->GetArrowTable();
+            const auto r = cyxwiz::RunCrossValidation(launched.config, launched.prepared, launched.label, 2, 16, settings,
+                                                      callbacks, &cv_graph);
             Check(r.ok && folds.size() == 4, "four folds trained" + (r.error.empty() ? "" : ": " + r.error));
+            const auto still = cyxwiz::DataRegistry::Instance().GetArrowDataset(launched.config.dataset_name);
+            Check(still && still->GetArrowTable() == canvas_table,
+                  "the launch's prepared table is still the one registered under its name (the folds use names of their own)");
+
+            // A Data Split with a separate Validation input is refused in words.
+            cyxwiz::TrainingConfiguration with_validation = launched.config;
+            with_validation.dataset_roles.dev.dataset_name = launched.config.dataset_name;
+            const auto refused = cyxwiz::RunCrossValidation(with_validation, launched.prepared, launched.label, 2, 16,
+                                                            settings, {}, &cv_graph);
+            Check(!refused.ok && refused.error.find("separate Validation input") != std::string::npos,
+                  "a separate Validation input is refused: " + refused.error);
 
             const std::set<int64_t> test_ids = GraphTestIds(table);
             std::set<int64_t> pool;
@@ -428,7 +442,9 @@ int main() {
             std::vector<cyxwiz::CrossValidationFoldData> folds;
             cyxwiz::CrossValidationCallbacks callbacks;
             callbacks.on_fold_data = [&folds](const cyxwiz::CrossValidationFoldData& data) { folds.push_back(data); };
-            const auto r = cyxwiz::RunCrossValidation(launched.config, launched.prepared, launched.label, 2, 16, settings, callbacks);
+            const cyxwiz::CrossValidationGraph cv_graph{launched.graph.nodes, launched.graph.links, roots};
+            const auto r = cyxwiz::RunCrossValidation(launched.config, launched.prepared, launched.label, 2, 16, settings,
+                                                      callbacks, &cv_graph);
             Check(r.ok && folds.size() == 3, "three folds trained" + (r.error.empty() ? "" : ": " + r.error));
             // The risk of the same row, in the launch's table and in each fold.
             const auto launch_ids = Ids(launched.prepared->GetArrowTable());

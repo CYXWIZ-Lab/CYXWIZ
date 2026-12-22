@@ -17,7 +17,7 @@ related:
 
 Train on shares of the rows: does more data help?
 
-Holds the settings of Train > Learning curve: the graph is trained on shares of each fold's training rows and scored on those rows and on the fold. Data passes through unchanged, so Train trains as usual; Results' table is the second output after a run.
+Holds the settings of Train > Learning curve: the graph is trained on shares of each fold's training rows and scored on those rows and on the fold. The data steps before the Data Split run again in each fold and learn from its training rows only. Data passes through unchanged, so Train trains as usual; Results' table is the second output after a run.
 
 | | |
 | --- | --- |

@@ -3901,10 +3901,14 @@ void MainWindow::StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, co
     const auto node = FindFoldsNode(view->IsLearningCurve());
     const std::string results_table = node ? node->results_table
                                            : cyxwiz::TrainingEvaluationOperator::DefaultResultsTable(view->IsLearningCurve());
+    auto& project = cyxwiz::ProjectManager::Instance();
+    cyxwiz::CrossValidationGraph graph{node_editor_->GetNodes(), node_editor_->GetLinks(),
+                                       {project.GetProjectRoot(), project.GetArtifactsPath(), project.GetExportsPath(),
+                                        project.GetIngestionCachePath()}};
     marked_launch_ = MarkedLaunch{view->IsLearningCurve() ? "Learning curve" : "Cross-validation",
-                                  MakeFoldsDispatch(FoldsLaunch{view, settings, results_table}), stop_view};
+                                  MakeFoldsDispatch(FoldsLaunch{view, settings, results_table, graph}), stop_view};
     view->Started();
-    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+    StartTrainingFromGraph(graph.nodes, graph.links);
 }
 
 std::optional<MainWindow::FoldsNode> MainWindow::FindFoldsNode(bool learning_curve) const {
@@ -4003,7 +4007,8 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
         const std::string name = settings.train_shares.empty() ? "Cross-validation" : "Learning curve";
         folds_task_ = cyxwiz::AsyncTaskManager::Instance().RunAsync(
             name,
-            [view, settings, config, dataset, label_column, epochs, batch_size, name, results_table](cyxwiz::LambdaTask& task) {
+            [view, settings, config, dataset, label_column, epochs, batch_size, name, results_table,
+             graph = launch.graph](cyxwiz::LambdaTask& task) {
                 cyxwiz::CrossValidationCallbacks callbacks;
                 callbacks.should_cancel = [&task] { return task.ShouldStop(); };
                 callbacks.on_progress = [&task, view, name](const cyxwiz::CrossValidationProgress& p) {
@@ -4015,7 +4020,7 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
                 };
                 callbacks.on_run = [view](const cyxwiz::CrossValidationRun& run) { view->FoldDone(run); };
                 cyxwiz::CrossValidationOutcome outcome =
-                    cyxwiz::RunCrossValidation(config, dataset, label_column, epochs, batch_size, settings, callbacks);
+                    cyxwiz::RunCrossValidation(config, dataset, label_column, epochs, batch_size, settings, callbacks, &graph);
                 if (!outcome.ok && !outcome.cancelled) task.MarkFailed(outcome.error);
                 // The run's table, for the node's second pin and any reader (as test_predictions is).
                 if (outcome.ok) {

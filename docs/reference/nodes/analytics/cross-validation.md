@@ -17,7 +17,7 @@ related:
 
 Train once per fold; score each fold once.
 
-Holds the settings of Train > Cross-validate: the graph is trained once per fold with fresh weights and scored on the fold it did not see. Data passes through unchanged, so Train trains as usual; the fold table is the second output after a run.
+Holds the settings of Train > Cross-validate: the graph is trained once per fold with fresh weights and scored on the fold it did not see. The data steps before the Data Split run again in each fold and learn from its training rows only, so the fold never shapes them. Data passes through unchanged, so Train trains as usual; the fold table is the second output after a run.
 
 | | |
 | --- | --- |

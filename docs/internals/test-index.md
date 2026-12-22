@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 499 | 357 |
+| Engine tests | 501 | 359 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
@@ -614,6 +614,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
 | `test_class_weights` | Class weights in the run's label policy. | yes |
 | `test_conv1d_branches` | Conv1D sections in graphs that branch. | yes |
+| `test_cross_validation_folds` | The fold plan of a cross-validation and the pipeline run's marks made with it. | yes |
+| `test_cross_validation_refit` | Cross-validation of a graph with data steps before its Data Split. | yes |
 | `test_decision_boundary` | The decision boundary model. | yes |
 | `test_decision_boundary_source` | The decision boundary of the Engine's fitted classic models. | yes |
 | `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |
