@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-22
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -303,6 +303,31 @@ limits of a feature are described on the feature's page.
   finds nothing in a graph with layers between its input and its output.
 - **What to do:** write the path one link at a time, for example
   `(a)-[]->(b)-[]->(c)`.
+- **Status:** open.
+
+## Evaluation
+
+### Cross-validation: data steps learn from every fold
+
+- **Affects:** [Cross-validation and learning curves](user-guide/evaluation/cross-validation-and-learning-curves.md)
+  (**Train > Evaluate**) on a graph with data steps before its Data Split,
+  such as Missing Value, a scaler, an encoder or a Cox Model.
+- **What happens:** the steps learn once (a mean, a scale, a model) from
+  the graph's own training rows, and every fold reuses what they learned.
+  The rows a fold scores have shaped its data, so the fold scores can look
+  better than the model is.
+- **What to do:** read the scores as an upper bound, or cross-validate a
+  copy of the graph whose steps learn nothing from the data.
+- **Status:** open.
+
+### Cross-validation: each fold trains and scores on only part of its rows
+
+- **Affects:** the same runs.
+- **What happens:** the rows keep the graph's own split marks, so a fold
+  trains only on its rows that were in the graph's training part, and is
+  scored only on those too. The fold table's `train_rows` and `val_rows`
+  show the full counts.
+- **What to do:** none; the scores come from fewer rows than shown.
 - **Status:** open.
 
 ## Report a new issue

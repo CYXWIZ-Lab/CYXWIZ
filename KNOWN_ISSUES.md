@@ -5,7 +5,7 @@ CyxWiz documentation: `docs/known-issues.md` in the source repository
 (https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
 release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-12-10.
+Last updated: 2026-12-22.
 
 ## GPU runtimes
 
@@ -60,6 +60,16 @@ Last updated: 2026-12-10.
   builds made with Visual Studio 2022, MSVC toolset 14.44 or older). Affects Tools > Utilities > Regex
   Tester, the Regex Tester node and `pycyxwiz.utilities`. To match only the start or end of the whole
   text, do not rely on `^` / `$`, or use Python's `re` without `re.M`.
+
+## Evaluation
+
+- **Cross-validation: data steps learn from every fold** (Train > Evaluate > Cross-validate and
+  Learning Curve, graphs with steps such as Missing Value or a scaler before the Data Split). The
+  steps learn once, from the graph's own training rows, and every fold reuses what they learned, so
+  the rows a fold scores have shaped its data and the scores can look better than they are.
+- **Cross-validation: each fold trains and scores on only part of its rows** (the same graphs).
+  The rows keep the graph's own split marks, so a fold trains only on its rows that were in the
+  graph's training part and is scored only on those too. The fold table shows the full counts.
 
 ## Reporting a new issue
 
