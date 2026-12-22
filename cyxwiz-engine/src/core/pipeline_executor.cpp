@@ -3580,14 +3580,9 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
 
     for (auto& node : nodes) {
         // A run that keeps its files under its roots: the step's own output
-        // path is not used, so the default below (under the roots) is.
+        // path is not used, so the default (under the roots) is. The model
+        // and vectors writers below take their default the same way.
         if (keep_writes_under_roots_) {
-            static const std::set<std::string> model_writers = {
-                "LinearRegressionNode", "PolynomialRegressionNode", "DecisionTreeClassifier",
-                "RandomForestClassifier", "GradientBoostingClassifier", "NaiveBayesClassifier", "KNNClassifier",
-                "LogisticRegressionNode", "SVMClassifier", "SVMRegressor", "CoxModel"};
-            if (model_writers.count(node.type)) node.parameters.erase("model_path");
-            if (node.type == "WordEmbeddings") node.parameters.erase("vectors_path");
             if (node.type == "DataOutput" || node.type == "ExportCSV" || node.type == "ExportJSON" ||
                 node.type == "ExportParquet") {
                 node.parameters.erase("file_path");
@@ -3603,7 +3598,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             node.type == "PolynomialRegressionNode") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "regression" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -3624,7 +3619,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             node.type == "GradientBoostingClassifier") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "tree_model" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -3637,7 +3632,8 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
         // default at one place per node in the artifacts, where an Embedding
         // layer can load them run after run.
         if (node.type == "WordEmbeddings") {
-            if (TrimString(ParameterOrDefault(node.parameters, "vectors_path", "")).empty()) {
+            if (keep_writes_under_roots_ ||
+                TrimString(ParameterOrDefault(node.parameters, "vectors_path", "")).empty()) {
                 const auto path = artifact_root / WordEmbeddingsOperator::DefaultVectorsFile(node.id, node.name);
                 node.parameters["vectors_path"] = path.string();
             }
@@ -3653,7 +3649,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             node.type == "CoxModel") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "classic_model" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
