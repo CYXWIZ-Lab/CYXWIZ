@@ -4203,6 +4203,25 @@ void NodeEditor::EnsureRLDashboard() {
     rl_dashboard_->SetGraphRules([this](bool opened) -> const cyxwiz::rl_rules::Page& {
         return GraphRules(nodes_, links_, rl_rules_node_, opened);
     });
+    rl_dashboard_->SetPythonPage([this] {
+        cyxwiz::rl_python::Inputs in;
+        const auto& rules = GraphRules(nodes_, links_, rl_rules_node_, false);
+        in.empty = !rules.empty.empty() ? "Add an Environment node to the graph to see its scripts here." : rules.problem;
+        in.environment_key = rules.target.key;
+        in.environment = rules.title;
+        in.settings = rules.target.settings;
+        if (const size_t colon = in.environment_key.find(':'); colon != std::string::npos)
+            if (const auto* plugin =
+                    cyxwiz::plugin::PluginManager::Instance().GetLoadedPlugin(in.environment_key.substr(0, colon)))
+                in.plugin_folder = cyxwiz::rl_python::PathText(plugin->plugin_dir);
+        if (!current_file_path_.empty())
+            in.graph_file = cyxwiz::rl_python::PathText(std::filesystem::absolute(current_file_path_));
+        in.unsaved = HasUnsavedGraph();
+        const auto shown = cyxwiz::rl_graph::EnvironmentToShow(nodes_, links_, rl_rules_node_);
+        if (cyxwiz::IsRLLearnerNode(shown.learner))
+            in.learner = cyxwiz::RLAlgorithmName(cyxwiz::RLAlgorithmOf(shown.learner));
+        return cyxwiz::rl_python::BuildPage(in);
+    });
 }
 
 void NodeEditor::ShowRLDashboard() {

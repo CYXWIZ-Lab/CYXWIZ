@@ -354,8 +354,9 @@ It opens with **Train** on an RL graph, and from **Train > RL Training
 Dashboard** at any time (with no run it says how to start one). It uses the
 same parts and words as the [Training Dashboard](../main-window/training-dashboard.md).
 
-The dashboard has two tabs. **Task rules** says what the task is; **Train**
+The dashboard has three tabs. **Task rules** says what the task is. **Train**
 has the run, its figures and its charts, and is selected whenever a run starts.
+**Python SDK** has the scripts for the open graph.
 
 ### The Task rules tab
 
@@ -516,6 +517,20 @@ A script can report to the same window with `pycyxwiz.rl_update_metric`
 (see [Plotting](../user-guide/evaluation/plots-from-python.md#report-reinforcement-learning-metrics-from-a-script)): the pill reads
 **Reporting** while values arrive, then **From a script**; the cards show the
 last episode reward (best, mean), episode length and policy loss.
+
+### The Python SDK tab
+
+- **Train this graph** is a script that [trains the graph from
+  Python](#train-from-python): it loads the environment's plugin, reads the
+  saved graph file, prints each update and saves the policy. The tab says when
+  the graph has never been saved or holds unsaved changes, and when a task has
+  Python terms, which run in the Engine only.
+- **Step the environment** is a script that makes one copy of the environment
+  with the graph's settings and sends it one random action.
+- **Copy** puts a script on the clipboard, for the Script Editor or a `.py`
+  file.
+- The topics under the scripts say what a script needs and how to pause,
+  change values and step many copies.
 
 ## Play, save and load the trained policy
 

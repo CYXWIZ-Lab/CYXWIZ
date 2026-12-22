@@ -8,6 +8,7 @@
 #include "../editor_fonts.h"
 #include "../icons.h"
 #include "../rl_check_card.h"
+#include "../rl_python_view.h"
 #include "../rl_rules_view.h"
 #include "../ui_buttons.h"
 #include "../ui_fonts.h"
@@ -407,6 +408,10 @@ void TrainingDashboardPanel::Render() {
         }
         if (ImGui::BeginTabItem("Train", nullptr, flags(Tab::Train))) {
             RenderTrain();
+            ImGui::EndTabItem();
+        }
+        if (python_page_ && ImGui::BeginTabItem("Python SDK", nullptr, flags(Tab::Python))) {
+            ::gui::RenderPython(python_page_());
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();

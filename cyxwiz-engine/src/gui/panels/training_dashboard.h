@@ -18,6 +18,7 @@
 #include "../../core/rl/ppo_trainer.h"
 #include "../../core/rl/rl_reference.h"
 #include "../../core/rl_dashboard_presentation.h"
+#include "../../core/rl_python_presentation.h"
 #include "../../core/rl_rules_presentation.h"
 
 #include <imgui.h>
@@ -114,6 +115,10 @@ public:
     // it was just opened
     using GraphRules = std::function<const rl_rules::Page&(bool opened)>;
     void SetGraphRules(GraphRules rules) { graph_rules_ = std::move(rules); }
+    // The scripts for the graph's environment and file, which the Python SDK
+    // tab shows: asked every frame the tab is drawn
+    using PythonPage = std::function<rl_python::Page()>;
+    void SetPythonPage(PythonPage page) { python_page_ = std::move(page); }
     // Shows the window at its Task rules tab, with the graph's rules even while
     // a run trains (the user asked for a node's)
     void ShowRules();
@@ -202,9 +207,10 @@ private:
     int watch_ = 0;
     int watch_every_ = 20;
 
-    enum class Tab { Rules, Train };
+    enum class Tab { Rules, Train, Python };
     std::optional<Tab> select_tab_ = Tab::Train;  // to select in the next frame
     GraphRules graph_rules_;
+    PythonPage python_page_;
     std::unique_ptr<::gui::RLCheckCard> check_card_;  // the Task rules tab's Check task
     bool rules_of_graph_ = false;  // asked for by ShowRules, until the next run
     int rules_frame_ = -1;  // the last frame the Task rules tab was drawn in

@@ -503,6 +503,7 @@ set(ENGINE_SOURCES
     src/gui/rl_task_view.cpp
     src/gui/rl_check_card.cpp
     src/gui/rl_rules_view.cpp
+    src/gui/rl_python_view.cpp
     src/gui/node_editor_add_search.cpp
     src/gui/node_editor_icons.cpp
     src/gui/node_documentation.cpp
@@ -8595,6 +8596,11 @@ if(WIN32)
     target_compile_definitions(test_rl_dashboard_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 add_test(NAME rl_dashboard_presentation COMMAND test_rl_dashboard_presentation)
+
+# ===== Test: the Python SDK tab's scripts (TOFIX273 4n) =====
+add_executable(test_rl_python_presentation tests/test_rl_python_presentation.cpp)
+target_link_libraries(test_rl_python_presentation PRIVATE cyxwiz-training-core)
+add_test(NAME rl_python_presentation COMMAND test_rl_python_presentation)
 
 # ===== Test: reopening the last project (TOFIX129 B9-3) =====
 add_executable(test_project_session
