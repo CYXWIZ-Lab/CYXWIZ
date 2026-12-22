@@ -20,6 +20,7 @@
 #include <arrow/api.h>
 #include <arrow/io/file.h>
 #include <parquet/arrow/writer.h>
+#include <parquet/properties.h>
 #include <arrow/util/float16.h>
 
 #include <chrono>
@@ -775,6 +776,112 @@ void CheckParquetSample() {
     }
 }
 
+// A table on disk's column ranges from its row-group statistics: unsigned
+// integers, NaN values, a group where a column is empty in every row, a file
+// written without statistics, and a nested schema.
+void CheckColumnRanges() {
+    constexpr int kRows = 400;  // four row groups of 100
+    const auto write = [](const std::shared_ptr<arrow::Table>& table, const std::string& file_name,
+                          bool statistics) {
+        const auto path = std::filesystem::temp_directory_path() / file_name;
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        parquet::WriterProperties::Builder properties;
+        if (!statistics) properties.disable_statistics();
+        const bool written = parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 100,
+                                                        properties.build())
+                                 .ok() &&
+                             out->Close().ok();
+        Check(written, "the ranges table is written: " + file_name);
+        return ParquetBackedDataset::Open(path.string(), file_name);
+    };
+    arrow::UInt8Builder small;
+    arrow::UInt32Builder wide;
+    arrow::UInt64Builder widest;
+    arrow::DoubleBuilder with_nan, empty_group;
+    for (int row = 0; row < kRows; ++row) {
+        (void)small.Append(static_cast<uint8_t>(row % 251));
+        (void)wide.Append(row == 7 ? 4000000000u : static_cast<uint32_t>(row));
+        (void)widest.Append(row == 9 ? (uint64_t{1} << 63) + 4096 : static_cast<uint64_t>(row));
+        if (row % 5 == 0) (void)with_nan.Append(std::numeric_limits<double>::quiet_NaN());
+        else (void)with_nan.Append(row * 0.5);
+        if (row >= 200 && row < 300) (void)empty_group.AppendNull();  // the third group: empty
+        else (void)empty_group.Append(row - 150.0);
+    }
+    std::vector<std::shared_ptr<arrow::Array>> arrays(5);
+    (void)small.Finish(&arrays[0]);
+    (void)wide.Finish(&arrays[1]);
+    (void)widest.Finish(&arrays[2]);
+    (void)with_nan.Finish(&arrays[3]);
+    (void)empty_group.Finish(&arrays[4]);
+    const auto schema = arrow::schema({arrow::field("small", arrow::uint8()), arrow::field("wide", arrow::uint32()),
+                                       arrow::field("widest", arrow::uint64()),
+                                       arrow::field("with_nan", arrow::float64()),
+                                       arrow::field("empty_group", arrow::float64())});
+    const auto table = arrow::Table::Make(schema, arrays);
+    const std::vector<std::string> names = {"small", "wide", "widest", "with_nan", "empty_group"};
+    std::vector<double> low, high;
+    std::vector<uint8_t> known;
+
+    const auto stats = write(table, "normalize_ranges.parquet", true);
+    Check(stats && stats->GetNumRowGroups() == 4, "the ranges table has four row groups");
+    stats->ColumnRanges(names, low, high, known);
+    Check(known[0] && low[0] == 0.0 && high[0] == 250.0, "an unsigned byte column's range");
+    Check(known[1] && high[1] == 4000000000.0, "an unsigned 32-bit value past 2^31 reads as unsigned: " +
+                                                   std::to_string(high[1]));
+    Check(known[2] && high[2] == static_cast<double>((uint64_t{1} << 63) + 4096),
+          "an unsigned 64-bit value past 2^63 reads as unsigned: " + std::to_string(high[2]));
+    Check(known[3] && std::isfinite(low[3]) && high[3] == (kRows - 1) * 0.5,
+          "NaN values leave the range of the other values: " + std::to_string(high[3]));
+    Check(known[4] && low[4] == -150.0 && high[4] == kRows - 1 - 150.0,
+          "a group where the column is empty in every row adds nothing and drops nothing");
+
+    // Every value of a group NaN: that group has no min / max, the range is
+    // not known, and the sample's own range stands.
+    {
+        arrow::DoubleBuilder nan_group;
+        for (int row = 0; row < kRows; ++row)
+            (void)nan_group.Append(row < 100 ? std::numeric_limits<double>::quiet_NaN() : row * 1.0);
+        std::shared_ptr<arrow::Array> array;
+        (void)nan_group.Finish(&array);
+        const auto nan_file = write(arrow::Table::Make(arrow::schema({arrow::field("x", arrow::float64())}), {array}),
+                                    "normalize_ranges_nan.parquet", true);
+        nan_file->ColumnRanges({"x"}, low, high, known);
+        Check(!known[0] || (low[0] == 100.0 && high[0] == kRows - 1.0),
+              "a group of NaN values gives no wrong range: known " + std::to_string(known[0]));
+    }
+
+    const auto bare = write(table, "normalize_ranges_bare.parquet", false);
+    bare->ColumnRanges(names, low, high, known);
+    Check(std::none_of(known.begin(), known.end(), [](uint8_t k) { return k != 0; }),
+          "a file written without statistics knows no range");
+    const auto bare_sample = SampleParquetColumns("bare_ranges", bare, {"small", "wide"});
+    Check(bare_sample && bare_sample->columns[0].high == 250.0 && bare_sample->columns[1].high == 4000000000.0,
+          "without statistics the sample's own range stands (every row is read here)");
+
+    // Nested: a struct column first; its leaves are not the features, and it
+    // is no column of plain numbers itself.
+    {
+        const auto numbers = [](int64_t base) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < kRows; ++row) (void)builder.Append(base + row);
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            return array;
+        };
+        const auto inner = std::vector<std::shared_ptr<arrow::Field>>{arrow::field("a", arrow::int64()),
+                                                                     arrow::field("b", arrow::int64())};
+        const auto nested_table = arrow::Table::Make(
+            arrow::schema({arrow::field("meta", arrow::struct_(inner)), arrow::field("small", arrow::uint8())}),
+            {arrow::StructArray::Make({numbers(1000), numbers(9000)}, inner).ValueOrDie(), arrays[0]});
+        const auto nested = write(nested_table, "normalize_ranges_nested.parquet", true);
+        nested->ColumnRanges({"small", "meta", "meta.a", "a"}, low, high, known);
+        Check(known[0] && high[0] == 250.0, "a column after a struct keeps its own range");
+        Check(!known[1] && !known[2] && !known[3], "a struct and its leaves are not plain number columns");
+        Check(nested->ReadSpreadValues({"meta"}, 10, 4, kColumnSampleBytes, [](size_t, double) {}) < 0,
+              "a struct column is not read as numbers");
+    }
+}
+
 // A profile of the whole table kept for it (Data Studio's Profile) is used
 // in place of reading the rows while that table is loaded, and only when it
 // settles the check.
@@ -1000,6 +1107,7 @@ int main() {
         CheckEachColumn();
         CheckColumnsOfOneKind();
         CheckParquetSample();
+        CheckColumnRanges();
         CheckProfiledColumns();
         CheckMissingAndFarValues();
         CheckWhatCanBeMeasured();
