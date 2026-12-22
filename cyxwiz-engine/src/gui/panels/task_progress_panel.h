@@ -3,9 +3,9 @@
 #include "gui/panel.h"
 #include "core/async_task_manager.h"
 #include "core/task_list_presentation.h"
-#include "core/training_trace_collector.h"
 #include <chrono>
 #include <functional>
+#include <optional>
 
 namespace cyxwiz {
 
@@ -29,8 +29,8 @@ private:
 
     bool show_finished_ = true;
     std::function<void()> open_training_dashboard_;
-    // LatestTrace copies the whole trace and may read it from disk: at most every 500 ms
-    TrainingTraceSummary trace_;
+    // Only the last-run line is needed between trace refreshes.
+    std::optional<task_list::RunFacts> last_run_;
     std::chrono::steady_clock::time_point trace_read_at_{};
 };
 

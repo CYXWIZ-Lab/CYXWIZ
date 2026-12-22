@@ -40,6 +40,7 @@ class TrainingDashboardPanel;
 class PolicyPlaybackPanel;
 class PipelineExecutor;
 class PipelineExecutionTracker;
+class AsyncTask;
 struct TaskInfo;
 struct TrainingNodeProgress;
 namespace guided { struct CheckNode; }
@@ -555,7 +556,8 @@ public:
     bool IsDataPipelineRunning() const { return pipeline_execution_active_; }
     // The Background Tasks task of the latest data run (0: none), for a dialog that
     // shows its progress or stops it.
-    uint64_t GetDataPipelineTaskId() const { return pipeline_task_id_; }
+    uint64_t GetDataPipelineTaskId() const;
+    const std::shared_ptr<cyxwiz::AsyncTask>& GetDataPipelineTask() const { return pipeline_task_; }
 
     // A data step's neighbours in the executable graph (recipes lowered to
     // their steps): what feeds each input pin and the Check nodes that
@@ -1715,7 +1717,7 @@ private:
     std::unique_ptr<cyxwiz::PolicyPlaybackPanel> rl_playback_;
 
     // ===== Unified Canvas Phase 2: Data Pipeline Execution =====
-    uint64_t pipeline_task_id_ = 0;
+    std::shared_ptr<cyxwiz::AsyncTask> pipeline_task_;
     std::shared_ptr<cyxwiz::PipelineExecutionTracker> pipeline_execution_tracker_;
     // The executor of the run in flight or last run; its facts are copied
     // into node_run_facts_ while it runs and once when it ends.

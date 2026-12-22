@@ -3516,6 +3516,22 @@ int main(int argc, char** argv) {
     }
     Check(async_task && async_task->GetState() == cyxwiz::TaskState::Completed,
           "task-backed pipeline execution should complete successfully");
+    // Simulate a hidden editor. Other work can fill the entire history before
+    // it next polls for its pipeline's result.
+    auto& history = cyxwiz::AsyncTaskManager::Instance();
+    Check(async_submission.task == async_task, "submission holds the dispatched task");
+    for (int i = 0; i < 1000 && history.HasActiveTasks(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    Check(!history.HasActiveTasks(), "pipeline retired before history churn");
+    async_task.reset();
+    for (int i = 0; i < 101; ++i)
+        history.RunHere("background work", [](cyxwiz::LambdaTask&) {});
+    Check(history.GetFinishedTaskCount() == 100 && !history.GetTask(async_submission.task_id),
+          "pipeline aged out of bounded history");
+    async_task = async_submission.task;
+    Check(async_task && async_task->GetState() == cyxwiz::TaskState::Completed &&
+              async_task->GetId() == async_submission.task_id,
+          "consumer still sees its completed pipeline after eviction");
     const auto async_snapshot = async_submission.tracker->GetSnapshot();
     Check(async_snapshot.node_states.at(6001) ==
               cyxwiz::PipelineNodeExecutionEvent::Completed &&

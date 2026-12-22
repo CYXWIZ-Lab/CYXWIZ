@@ -116,6 +116,7 @@ PipelineExecutionSubmission SubmitPipelineExecutionTask(
     submission.executor = std::move(executor);
     submission.tracker = std::move(tracker);
     submission.task_id = AsyncTaskManager::Instance().Submit(task);
+    submission.task = std::move(task);
     return submission;
 }
 
