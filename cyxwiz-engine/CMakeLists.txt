@@ -4185,6 +4185,20 @@ set_target_properties(test_model_state_layout PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: a layer stack cut into stages trains as the model unsplit (pipeline model parallelism) =====
+add_executable(test_model_stage_split
+    tests/test_model_stage_split.cpp
+)
+target_link_libraries(test_model_stage_split PRIVATE cyxwiz-training-core)
+target_include_directories(test_model_stage_split PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src
+)
+set_target_properties(test_model_stage_split PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_model_stage_split COMMAND test_model_stage_split)
+
 # ===== Test: Round Update Codec (PyTorch reference fixtures) =====
 add_executable(test_round_update_codec
     tests/test_round_update_codec.cpp

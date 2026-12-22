@@ -65,10 +65,14 @@ size_t StateLength(const ModelStateLayout& layout, bool include_frozen) {
 }  // namespace
 
 bool DescribeModelState(IExecutableModel& model, ModelStateLayout& layout, std::string& error) {
+    return DescribeModelState(model.GetState(), layout, error);
+}
+
+bool DescribeModelState(const std::vector<ModelStateEntry>& entries, ModelStateLayout& layout, std::string& error) {
     layout = {};
     error.clear();
     Sha256Hasher hasher;
-    for (const ModelStateEntry& entry : model.GetState()) {
+    for (const ModelStateEntry& entry : entries) {
         if (entry.value.GetDataType() != DataType::Float32) {
             error = entry.name + " is not float32; only float32 models can be exchanged";
             return false;

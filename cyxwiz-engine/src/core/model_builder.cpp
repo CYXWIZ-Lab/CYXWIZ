@@ -431,7 +431,8 @@ size_t SequenceInputFeatures(const CompiledLayer& layer, size_t running_width) {
 bool BuildSequential(
     SequentialModel& model,
     const TrainingConfiguration& config,
-    std::vector<BuiltModuleProvenance>* provenance) {
+    std::vector<BuiltModuleProvenance>* provenance,
+    const ModelStageRange* stage = nullptr) {
     CYXWIZ_BUILDER_INFO("TrainingExecutor: Building model from {} layer configs", config.layers.size());
 
     if (provenance) {
@@ -459,6 +460,13 @@ bool BuildSequential(
     }
 
     for (size_t i = 0; i < config.layers.size(); ++i) {
+        // A stage (BuildSequentialFromConfig): each layer before it is built,
+        // for its shapes and its random draws, then dropped here; the layers
+        // after it are not built.
+        if (stage) {
+            if (i == stage->end_layer) break;
+            if (i <= stage->first_layer) model.DropModules();
+        }
         const auto& layer_cfg = config.layers[i];
         const size_t module_count_before = model.Size();
 
@@ -1937,7 +1945,7 @@ bool BuildSequential(
             if (frozen_modules) CYXWIZ_BUILDER_INFO("  [{}] {} is frozen", i, layer_cfg.name);
         }
 
-        if (provenance) {
+        if (provenance && !(stage && i < stage->first_layer)) {
             const size_t module_count_after = model.Size();
             if (module_count_after == module_count_before) {
                 provenance->push_back({
@@ -1958,7 +1966,7 @@ bool BuildSequential(
                     Module* module = model.GetModule(module_index);
                     provenance->push_back({
                         i,
-                        module_index,
+                        model.FirstModuleIndex() + module_index,
                         layer_cfg.node_id,
                         layer_cfg.name,
                         layer_cfg.type,
@@ -2499,12 +2507,21 @@ std::map<size_t, size_t> CompiledLayerOfModule(const std::vector<BuiltModuleProv
     return layer_of_module;
 }
 
-BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
+BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels,
+                                     const std::optional<ModelStageRange>& stage) {
     BuiltModel out;
+
+    if (stage && (stage->first_layer >= stage->end_layer || stage->end_layer > config.layers.size())) {
+        out.error_message = errors::FormatError(
+            errors::Training::ModelBuildFailed, "ModelBuilder cannot build the stage",
+            "layers " + std::to_string(stage->first_layer) + " to " + std::to_string(stage->end_layer) +
+                " are not a range of the model's " + std::to_string(config.layers.size()) + " layers");
+        return out;
+    }
 
     try {
         out.model = std::make_unique<SequentialModel>();
-        if (!BuildSequential(*out.model, config, &out.module_provenance)) {
+        if (!BuildSequential(*out.model, config, &out.module_provenance, stage ? &*stage : nullptr)) {
             out.error_message = errors::FormatError(
                 errors::Compiler::UnsupportedTrainingNode,
                 "ModelBuilder could not add any supported trainable layers");

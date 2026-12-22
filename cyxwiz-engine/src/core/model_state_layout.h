@@ -35,6 +35,10 @@ struct ModelStateLayout {
 
 // The layout of `model`. Fails for a value that is not float32.
 bool DescribeModelState(IExecutableModel& model, ModelStateLayout& layout, std::string& error);
+// The layout of stored values as GetState gives them: the stages of a model
+// cut into consecutive stages (model_stage.h), their states one after the
+// other in stage order, have the whole model's layout and hash.
+bool DescribeModelState(const std::vector<ModelStateEntry>& entries, ModelStateLayout& layout, std::string& error);
 
 // The model's values in layout order: the full state, or without the frozen
 // segments. Fails when the model no longer has this layout.

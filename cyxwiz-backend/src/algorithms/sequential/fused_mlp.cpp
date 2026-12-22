@@ -134,8 +134,8 @@ std::unique_ptr<FusedMlp::Impl> FusedMlp::ChainOf(SequentialModel& model, size_t
             r.mlp_widths[layers + 1] = shape[0];
             r.mlp_activations[layers] = NeuralActivation::None;
             impl->linears.push_back(linear);
-            impl->weight_names.push_back("layer" + std::to_string(i) + ".weight");
-            impl->bias_names.push_back("layer" + std::to_string(i) + ".bias");
+            impl->weight_names.push_back("layer" + std::to_string(model.FirstModuleIndex() + i) + ".weight");
+            impl->bias_names.push_back("layer" + std::to_string(model.FirstModuleIndex() + i) + ".bias");
             impl->weight_shapes.push_back(shape);
             impl->bias_shapes.push_back(b->second.Shape());
             ++layers;

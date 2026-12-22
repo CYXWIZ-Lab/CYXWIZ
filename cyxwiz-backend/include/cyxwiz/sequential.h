@@ -2248,6 +2248,21 @@ public:
      */
     size_t Size() const { return modules_.size(); }
 
+    // A model that is one stage of a bigger one, cut between consecutive
+    // modules (pipeline training): it holds that model's modules
+    // [FirstModuleIndex(), FirstModuleIndex() + Size()), and its parameter
+    // names keep that model's index ("layer<FirstModuleIndex() + i>"), so
+    // the stages' states put together are the whole model's. GetModule and
+    // Size count this model's own modules. 0 for a whole model.
+    size_t FirstModuleIndex() const { return first_module_index_; }
+    // Drops every module, counting them in FirstModuleIndex(): the builder
+    // of a stage builds each layer before the stage (for its shapes and its
+    // random draws, in the whole model's order) and drops it.
+    void DropModules() {
+        first_module_index_ += modules_.size();
+        modules_.clear();
+    }
+
     /**
      * @brief Get module at index
      */
@@ -2337,7 +2352,11 @@ public:
     bool IsLayerTrainable(size_t layer_idx) const;
 
 private:
+    // The "layerN" of module i's parameters
+    std::string ParameterPrefix(size_t i) const { return "layer" + std::to_string(first_module_index_ + i) + "."; }
+
     std::vector<std::unique_ptr<Module>> modules_;
+    size_t first_module_index_ = 0;
     ForwardObserver forward_observer_;
     std::string model_name_;
     std::string model_description_;

@@ -21,6 +21,9 @@ struct LabelPolicy;  // label_policy.h
 // module. The builder owns this mapping so callers do not infer it again.
 struct BuiltModuleProvenance {
     size_t compiled_layer_index = 0;
+    // The module's index in the whole model, as its parameters' names give it
+    // (a stage's model holds modules from SequentialModel::FirstModuleIndex()
+    // on; 0 for a whole model).
     std::optional<size_t> module_index;
     int node_id = -1;
     std::string node_name;
@@ -99,12 +102,27 @@ struct ResolvedOptimizerConfiguration {
     std::optional<bool> nesterov;  // SGD
 };
 
+// The compiled layers [first_layer, end_layer) of a layer stack: one stage of
+// a model cut into consecutive stages (model_stage.h).
+struct ModelStageRange {
+    size_t first_layer = 0;
+    size_t end_layer = 0;
+};
+
 // Build SequentialModel + Loss + Optimizer from a TrainingConfiguration.
 // Pure function — no side effects beyond logging. Shared between
 // TrainingExecutor (real training) and DebugExecutor (one-step local
 // debug sanity check). `labels`: the run's label policy, whose class weights
 // the loss takes (BuildLossFromConfig).
-BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels = nullptr);
+// `stage`: only that stage's layers. Each layer before it is still built,
+// for its shapes and its random draws in the whole model's order, and
+// dropped before the next one (SequentialModel::DropModules), so the stage
+// starts as the whole model would on the same seed; the layers after it are
+// not built. Parameter names keep the whole model's module index, and the
+// provenance lists the stage's layers only, each module_index the whole
+// model's (the stage's model holds modules from FirstModuleIndex() on).
+BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels = nullptr,
+                                     const std::optional<ModelStageRange>& stage = std::nullopt);
 
 // The shape (rows x values per row) of an Embedding layer's weights file, as
 // the layer reads it: a matrix of numbers, or word vectors as text (a word
