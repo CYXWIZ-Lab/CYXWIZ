@@ -47,6 +47,7 @@
 #include "../core/pipeline_runtime_capabilities.h"
 #include "panels/training_dashboard.h"
 #include "rl_rules_view.h"
+#include "../core/rl/registry_environment_lookup.h"
 #include "../core/rl/rl_training_run.h"
 #include "../core/rl/training_watch.h"
 #include "../core/rl/trained_policy.h"
@@ -274,24 +275,7 @@ NodeEditor::NodeEditor()
 
     // An RL graph's Environment names an environment of the plugin
     // environment registry: the compiler finds it there (TOFIX195 S4.3)
-    cyxwiz::SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>& settings,
-                                      cyxwiz::plugin::PluginEnvironmentInfo& info, std::string& error) {
-        auto& registry = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
-        cyxwiz::plugin::PluginEnvironmentRegistry::Environment environment;
-        if (!registry.Find(key, environment)) return false;
-        // As the node's settings make it (an extra observation switched on)
-        if (!registry.Describe(key, settings, environment, error)) return false;
-        info = environment.info;
-        return true;
-    });
-    // An environment that takes its task from the graph's task nodes says so
-    // where it is listed
-    cyxwiz::SetRLTaskSettingLookup([](const std::string& key) {
-        cyxwiz::plugin::PluginEnvironmentRegistry::Environment environment;
-        return cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Find(key, environment)
-                   ? environment.info.task_setting
-                   : std::string();
-    });
+    cyxwiz::rl::UseRegistryEnvironments();
 }
 
 NodeEditor::~NodeEditor() {

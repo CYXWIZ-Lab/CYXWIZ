@@ -1,11 +1,11 @@
-"""Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md."""
+"""Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. load_graph(file) trains a graph with the Engine's own learners, and load_policy(file) plays what one learned. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md."""
 
 # Compiled into pycyxwiz and installed as the submodule pycyxwiz.rl when
 # pycyxwiz is imported.
 
 import importlib as _importlib
 
-__all__ = ["load_plugin", "environments", "Env", "VectorEnv"]
+__all__ = ["load_plugin", "environments", "Env", "VectorEnv", "load_graph", "load_policy"]
 
 _classes = {}
 
@@ -56,6 +56,28 @@ def environments():
     empty.
     """
     return _native().environments()
+
+
+def load_graph(file, changes=None):
+    """Reads a reinforcement learning graph (.cyxgraph) and compiles it as the Engine does.
+
+    changes: {node name: {parameter: value}}, used for this graph object and
+    kept in the policy it trains; the file is not changed. The result has
+    valid, problems, learner, environment, settings and observation_size.
+    train() starts the run on the device chosen in the Engine's Preferences >
+    Devices: iterate it for each update's numbers, or wait() for its end;
+    pause(), resume(), stop(), state, message, device and, after its end,
+    policy(). Load the plugin of the graph's environment first.
+    """
+    return _native().Graph(file, changes or {})
+
+
+def load_policy(file):
+    """Loads a saved policy (.cyxmodel): act(observations), save(file), environment, settings, steps, mean_return.
+
+    The plugin of its environment must be loaded.
+    """
+    return _native().load_policy(file)
 
 
 def _settings(settings, extra):

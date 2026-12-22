@@ -32,5 +32,8 @@ When the run finishes:
 - **Save policy...** writes it as a `.cyxmodel`.
 - **File > Open Model File...** on that file plays it again later.
 
+From Python, with the Engine's own learners: `examples/python/train_rl_graph.py`
+loads `ppo_cartpole.cyxgraph`, trains it, saves the policy and plays it.
+
 The same graphs as a Python script (Stable-Baselines3 on the Engine's own
 environments through pycyxwiz.rl): Code Gen mode, Generate.

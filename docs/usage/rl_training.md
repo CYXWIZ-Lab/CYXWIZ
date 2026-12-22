@@ -573,6 +573,76 @@ Preferences > Simulation > Policy playback sets how the panel starts:
 Preferences > Simulation > Replay buffer size sets the buffer a new SAC, TD3
 or DQN node starts with (Tuned for sets the task's own).
 
+## Train from Python
+
+A script trains the same `.cyxgraph` file with the Engine's own learners. The
+compiler, the training run, the choice of device and the saved policy are the
+Engine's, so the same graph and seed on the same device give the same numbers
+as **Train**.
+
+```python
+from pycyxwiz import rl
+
+# rl.load_plugin("plugins/simulation/mujoco")   # when the environment is a plugin's
+
+graph = rl.load_graph("ppo_cartpole.cyxgraph", {"PPO": {"seed": 3}})
+print(graph.valid, graph.problems)                # what Compile says
+
+run = graph.train()
+for update in run:                                # each update's numbers, as they come
+    print(update["steps"], update["mean_return"])
+
+policy = run.policy()
+policy.save("cartpole.cyxmodel")                  # opens in Policy Playback
+```
+
+Before the first run, verify this computer's devices once in the Engine
+(**Preferences > Devices**). The script trains on the device chosen there.
+
+**The graph.** `load_graph(file, changes)` reads a saved graph or one of the
+example patterns. `changes` is `{node name: {parameter: value}}`, with the
+names the graph file uses. An environment's own setting is
+`setting.<name>`, for example `{"Environment": {"setting.max_episode_steps": 200}}`.
+A node, parameter or setting that does not exist is an error. The file stays
+as it is, and the policy keeps the changed graph. `graph.problems` lists each
+message with its `level` (`error`, `warning` or `info`) and `node`.
+
+**The run.** Training goes on in the background, and one run trains at a time.
+
+| `run.` | What it does |
+|---|---|
+| `for update in run` | gives each update's numbers and ends with the run; raises the reason when the run fails |
+| `wait()` | returns `"finished"` or `"stopped"` when the run has ended; raises the reason when it failed |
+| `pause()`, `resume()`, `stop()` | as on the dashboard; `stop()` ends after the current update and keeps the policy |
+| `state`, `message` | `running`, `paused`, `finished`, `stopped` or `failed`, and why |
+| `device` | the device it trains on, and why another than the chosen one when it had to change (`fallback_reason`) |
+| `policy()` | the trained policy, once the run has ended |
+
+An update holds `update`, `steps`, `episodes`, `mean_return` and `mean_length`
+(of the last 100 episodes, `None` before one ends), `steps_per_second`,
+`reward_terms`, `endings`, `environment` (such as a curriculum's difficulty),
+`compute_path` and the learner's own numbers: `policy_loss`, `value_loss`,
+`approx_kl` and others for PPO; `critic_loss`, `mean_q`, `buffer_size` and
+others for SAC, TD3 and DQN.
+
+**The policy.** `rl.load_policy(file)` loads a saved one. `policy.act(observations)`
+takes one observation or a row for each copy and gives the best actions;
+`best=False, seed=1` samples them. `rl.Env(policy.environment, policy.settings)`
+makes the environment it was trained in.
+
+What a script cannot do:
+
+- Train a task that has [Python terms](rl_task_nodes.md): those run in the
+  Engine only, and `graph.problems` says so.
+- Show its run on the RL Training Dashboard. A script is a process of its own.
+- Train a graph that learns from a dataset.
+
+A template you open in the Engine also takes the node defaults you saved
+there; the script uses the template's own values. A saved graph is the same in
+both.
+
+Runnable example: `examples/python/train_rl_graph.py`.
+
 ## Code Gen
 
 With **Code Gen** selected, **Generate** writes the same run as a Python

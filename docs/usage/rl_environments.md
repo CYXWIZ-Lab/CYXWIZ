@@ -105,6 +105,9 @@ When it does not load, the error says which file is at fault:
 | `... is built for another Python` | Run the Python version the Engine was built with: 3.12 for the released packages. |
 | `... did not load` | A library is missing. Keep the module in the Engine's folder. If ArrayFire is installed elsewhere, call `os.add_dll_directory` with its `lib` folder before the import (Windows). |
 
+To train with the Engine's own learners from a graph file, see
+[Train from Python](rl_training.md#train-from-python).
+
 Stable-Baselines3 trains on it as on any Gymnasium environment:
 
 ```python
