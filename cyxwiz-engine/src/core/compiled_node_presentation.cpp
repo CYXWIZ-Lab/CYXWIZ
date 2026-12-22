@@ -435,6 +435,17 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.details.emplace_back("Target", "'" + target->name + "' of '" +
                                                     (source ? source->name : std::string("the Data Input")) + "'" +
                                                     (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
+        } else if (loss->target_made_by && config->HasFields()) {
+            // Its target made inside the model (TOFIX251 251.16a): a Monotonic
+            // Alignment's Durations, one per character, over the text's lengths.
+            const std::string reduction = Param(node->parameters, "reduction");
+            card.details.emplace_back("Reduction", (reduction.empty() ? std::string("mean") : reduction) +
+                                                       " over real " + PaddedPartStepsWord("text") +
+                                                       " (the text lengths)");
+            const gui::MLNode* maker = NodeById(nodes, loss->target_made_by.node_id);
+            card.details.emplace_back("Target", "Durations of '" + (maker ? maker->name : std::string("the aligner")) +
+                                                    "', found while training" +
+                                                    (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
         }
         // With several losses: the head whose output it reads, and its shape.
         if (several) {

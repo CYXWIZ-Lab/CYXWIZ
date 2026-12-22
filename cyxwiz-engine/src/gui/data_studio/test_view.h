@@ -23,6 +23,7 @@
 #include "test_errors_by_value.h"
 #include "test_table_selection.h"
 #include "../../core/test_executor.h"
+#include "../../core/test_results_export.h"
 #include "../../core/test_predictions_metrics.h"
 #include "../../core/test_results_presentation.h"
 #include "../../core/threshold_calibration.h"
@@ -119,6 +120,10 @@ private:
     void RenderComparison();
     void RenderFooter(const TestingMetrics& m);
     void Export(bool json);
+    void RenderExportPredictions(const TestingMetrics& m);
+    void ExportPredictions(const TestingMetrics& m);
+    // Forgets the read IDs, so the next frame reads them again.
+    void ResetExportIds();
 
     mutable std::mutex mutex_;  // results_ / previous_ / failure_ (SetResults may come from another thread)
     TestingMetrics results_;
@@ -178,6 +183,21 @@ private:
 
     std::string note_;
     bool note_failed_ = false;
+
+    // Export predictions (TOFIX269 269.4): one "<id>,prediction" line per
+    // test row; the IDs are read from the tested table by a task.
+    struct RowIds {
+        std::string error;
+        bool ok() const { return error.empty(); }
+        std::vector<std::string> ids;
+        size_t missing = 0;  // ids with no value, counted once when read
+    };
+    uint64_t export_version_ = UINT64_MAX;  // the shown run the choices below are for
+    std::vector<std::string> export_columns_;
+    std::string export_id_column_;           // "": the dataset row (from 1)
+    RowPrediction export_kind_ = RowPrediction::Value;
+    ExploreJob<RowIds> export_ids_;
+    std::string export_ids_key_;             // the key export_ids_ was last asked for ("" after a Reset)
 
     // Errors.
     int errors_pair_ = -1;                  // a (true, predicted) pair picked, or -1 for all

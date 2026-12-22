@@ -102,6 +102,15 @@ TEST_CASE("Length Regulator is a supported model layer on the graph runtime",
     REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(gui::NodeType::LengthRegulator));
 }
 
+TEST_CASE("Monotonic Alignment is a supported model layer on the graph runtime",
+          "[pipeline_runtime_capabilities][speech]") {
+    const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::MonotonicAlignment);
+    REQUIRE(support.mode == cyxwiz::PipelineTrainingBackendSupportMode::Allowed);
+    REQUIRE(support.compile_supported);
+    REQUIRE(support.training_supported);
+    REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(gui::NodeType::MonotonicAlignment));
+}
+
 TEST_CASE("Simple RNN is a supported trainable model layer after the Studio wiring",
           "[pipeline_runtime_capabilities][recurrent]") {
     const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::RNN);

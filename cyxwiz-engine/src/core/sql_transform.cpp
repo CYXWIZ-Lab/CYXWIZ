@@ -87,10 +87,18 @@ SqlTransformResult SqlTransform::Run(const std::string& query,
                                      const std::vector<SqlTransformInput>& inputs,
                                      SqlRunMode mode) {
     SqlTransformResult result;
-    const auto fail = [&result](std::string message) {
-        result.error = "SQL: " + std::move(message);
+    const auto stopped = [this] {
+        std::lock_guard<std::mutex> lock(interrupt_mutex_);
+        return interrupted_;
+    };
+    const auto fail = [&](std::string message) {
+        // Interrupting registration or binding can also surface as a DuckDB
+        // error. Report the stop consistently across all phases and modes.
+        result.cancelled = stopped();
+        result.error = result.cancelled ? "SQL: the query was cancelled" : "SQL: " + std::move(message);
         return result;
     };
+    if (stopped()) return fail({});
     {
         // The folders DuckDB may touch: its file inputs' and its result's.
         std::vector<std::string> folders;
@@ -104,10 +112,12 @@ SqlTransformResult SqlTransform::Run(const std::string& query,
             if (!input.parquet_path.empty()) folder_of(input.parquet_path);
         if (!output_path_.empty()) folder_of(output_path_);
         auto connector = std::make_unique<DuckDBConnector>(std::move(folders));
-        std::lock_guard<std::mutex> lock(interrupt_mutex_);
-        connector_ = std::move(connector);
-        if (interrupted_ && connector_) connector_->Interrupt();
+        {
+            std::lock_guard<std::mutex> lock(interrupt_mutex_);
+            connector_.swap(connector);
+        }  // Close any previous database outside the interrupt lock.
     }
+    if (stopped()) return fail({});
     if (!connector_ || !connector_->IsReady()) {
         return fail("the restricted DuckDB connection could not be opened: " +
                     (connector_ ? connector_->GetLastError() : std::string()));
@@ -138,6 +148,7 @@ SqlTransformResult SqlTransform::Run(const std::string& query,
     }
 
     for (const auto& input : inputs) {
+        if (stopped()) return fail({});
         const bool registered = input.parquet_path.empty() ? connector_->RegisterTable(input.alias, input.table)
                                 : input.load_file ? connector_->RegisterParquetTable(input.alias, input.parquet_path)
                                                   : connector_->RegisterParquetView(input.alias, input.parquet_path);
@@ -146,6 +157,7 @@ SqlTransformResult SqlTransform::Run(const std::string& query,
         }
     }
 
+    if (stopped()) return fail({});
     // Bind before running: unknown tables/columns and unsupported result
     // types are reported without executing the query.
     if (const auto why = exact_types_ ? connector_->UnsupportedResultColumns(query)
@@ -153,6 +165,7 @@ SqlTransformResult SqlTransform::Run(const std::string& query,
         !why.empty()) {
         return fail(why);
     }
+    if (stopped()) return fail({});
     if (mode == SqlRunMode::Check) {
         result.ok = true;
         return result;
@@ -173,15 +186,10 @@ SqlTransformResult SqlTransform::Run(const std::string& query,
             return true;
         };
         const char* json_prefix = mode == SqlRunMode::Profile ? "EXPLAIN (ANALYZE, FORMAT JSON) " : "EXPLAIN (FORMAT JSON) ";
-        if (!plan_value(json_prefix, result.plan)) {
-            std::lock_guard<std::mutex> lock(interrupt_mutex_);
-            if (interrupted_) {
-                result.cancelled = true;
-                return fail("the query was cancelled");
-            }
-            return fail(connector_->GetLastError());
-        }
+        if (!plan_value(json_prefix, result.plan)) return fail(connector_->GetLastError());
+        if (stopped()) return fail({});
         if (!plan_value("EXPLAIN ", result.plan_text)) return fail(connector_->GetLastError());
+        if (stopped()) return fail({});
         result.ok = true;
         return result;
     }
@@ -202,27 +210,16 @@ SqlTransformResult SqlTransform::Run(const std::string& query,
         // A file needs unique column names: the pipeline's own SQL (a join's
         // SELECT *) gets DuckDB's renaming of a subquery's repeated names.
         const std::string written = repeated ? "SELECT * FROM (" + query + ")" : query;
+        if (stopped()) return fail({});
         result.rows_written = connector_->CopyQueryToParquet(written, output_path_);
-        {
-            std::lock_guard<std::mutex> lock(interrupt_mutex_);
-            if (interrupted_) {
-                result.cancelled = true;
-                return fail("the query was cancelled");
-            }
-        }
+        if (stopped()) return fail({});
         if (result.rows_written < 0) return fail(connector_->GetLastError());
         result.ok = true;
         return result;
     }
 
     auto table = connector_->Query(query);
-    {
-        std::lock_guard<std::mutex> lock(interrupt_mutex_);
-        if (interrupted_) {
-            result.cancelled = true;
-            return fail("the query was cancelled");
-        }
-    }
+    if (stopped()) return fail({});
     if (!table) {
         return fail(connector_->GetLastError());
     }

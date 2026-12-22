@@ -130,7 +130,11 @@ std::vector<std::string> SessionQueryEngine::Attached() const {
 }
 
 bool SessionQueryEngine::AttachArrow(const std::string& name, uint64_t version, const std::shared_ptr<arrow::Table>& table,
-                                     std::string* error) {
+                                     std::string* error, std::stop_token stop) {
+    if (stop.stop_requested()) {
+        if (error) *error = "Cancelled.";
+        return false;
+    }
     if (!table) {
         if (error) *error = "'" + name + "' has no table";
         return false;
@@ -155,14 +159,32 @@ bool SessionQueryEngine::AttachArrow(const std::string& name, uint64_t version, 
         if (error) *error = "could not write the copy of '" + name + "': " + out.status().ToString();
         return false;
     }
-    const arrow::Status st = parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, 128 * 1024);
+    // A Workbench close can arrive while profiling is still staging the
+    // input. Check between row groups. Arrow slices share the source buffers.
+    constexpr int64_t group_size = 128 * 1024;
+    const auto write = [&]() -> arrow::Status {
+        if (!stop.stop_possible() || table->num_rows() <= group_size)
+            return parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, group_size);
+        ARROW_ASSIGN_OR_RAISE(auto writer, parquet::arrow::FileWriter::Open(
+            *table->schema(), arrow::default_memory_pool(), *out));
+        for (int64_t row = 0; row < table->num_rows() && !stop.stop_requested(); row += group_size) {
+            ARROW_RETURN_NOT_OK(writer->WriteTable(*table->Slice(row, group_size), group_size));
+        }
+        return writer->Close();
+    };
+    const arrow::Status st = write();
     const arrow::Status closed = (*out)->Close();
-    if (!st.ok() || !closed.ok()) {
-        if (error) *error = "could not write the copy of '" + name + "': " + (st.ok() ? closed : st).ToString();
+    std::error_code ec;
+    if (!st.ok() || !closed.ok() || stop.stop_requested()) {
+        if (error) *error = stop.stop_requested() ? "Cancelled." :
+            "could not write the copy of '" + name + "': " + (st.ok() ? closed : st).ToString();
+        fs::remove(path, ec);
         return false;
     }
-    if (!CreateView(name, path, error)) return false;
-    std::error_code ec;
+    if (!CreateView(name, path, error)) {
+        fs::remove(path, ec);
+        return false;
+    }
     if (it != attached_.end() && it->second.owned_file) fs::remove(it->second.path, ec);
     attached_[name] = Attachment{version, path, static_cast<size_t>(table->num_rows()), true};
     return true;

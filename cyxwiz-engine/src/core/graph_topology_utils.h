@@ -3,6 +3,7 @@
 #include "graph_model.h"
 
 #include <functional>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -27,6 +28,15 @@ std::unordered_set<int> CollectAncestorNodeIds(
     int sink_node_id,
     const IncomingNodeMap& incoming);
 
+// Walk the union once even when several losses or loaders share a long prefix.
+std::unordered_set<int> CollectAncestorsOf(
+    const std::vector<int>& sink_ids,
+    const IncomingNodeMap& incoming);
+
+// Follow only an unbranched chain. A cycle invalidates the whole chain.
+bool CollectRowCountChecks(int start, const std::map<int, std::vector<int>>& downstream,
+                           const std::function<bool(int)>& is_check, std::vector<int>& checks);
+
 bool HasOutgoingLink(
     int node_id,
     const std::vector<gui::NodeLink>& links);
@@ -39,8 +49,7 @@ const gui::MLNode* FindFirstReachableNodeOfType(
 // Data Input nodes Train loads before it compiles (a reopened project keeps
 // the settings, not the loaded data): they name a file or folder, feed a
 // Data Loader, and `is_loaded` says their dataset_name is not loaded (an
-// empty name is not loaded). HDF5 sources are left out; Apply does not load
-// them.
+// empty name is not loaded). HDF5 file sources follow the same rule.
 std::vector<int> CollectDataInputsToLoad(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,

@@ -304,7 +304,10 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::GRU:
             case NodeType::TimeDistributed:
                 return ICON_TI_ROTATE;
-            case NodeType::LengthRegulator:  // token vectors repeated by their frames
+            case NodeType::LengthRegulator:  // token vectors stretched over their frames
+                return ICON_TI_ARROW_AUTOFIT_WIDTH;
+            case NodeType::MonotonicAlignment:  // the best path of characters over frames
+                return ICON_TI_ROUTE;
             case NodeType::Embedding:
                 return ICON_TI_TYPOGRAPHY;
 
@@ -377,6 +380,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::BCEWithLogits:
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
+            case NodeType::CoxLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -636,6 +640,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NaiveBayesClassifier:
                 return ICON_TI_CHART_PIE;
             case NodeType::LogisticRegressionNode:
+            case NodeType::CoxModel:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_TI_CHART_LINE;
@@ -759,7 +764,10 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::GRU:
             case NodeType::TimeDistributed:
                 return ICON_RI_REFRESH;
-            case NodeType::LengthRegulator:  // token vectors repeated by their frames
+            case NodeType::LengthRegulator:  // token vectors stretched over their frames
+                return ICON_RI_EXPAND_WIDTH;
+            case NodeType::MonotonicAlignment:  // the best path of characters over frames
+                return ICON_RI_ROUTE;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -845,6 +853,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::PRCurveNode:
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
+            case NodeType::CoxModel:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_RI_LINE_CHART;
@@ -871,6 +880,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::BCEWithLogits:
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
+            case NodeType::CoxLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1141,7 +1151,10 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::GRU:
             case NodeType::TimeDistributed:
                 return ICON_LU_REPEAT;
-            case NodeType::LengthRegulator:  // token vectors repeated by their frames
+            case NodeType::LengthRegulator:  // token vectors stretched over their frames
+                return ICON_LU_STRETCH_HORIZONTAL;
+            case NodeType::MonotonicAlignment:  // the best path of characters over frames
+                return ICON_LU_ROUTE;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1218,6 +1231,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::PRCurveNode:
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
+            case NodeType::CoxModel:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_LU_LINE_CHART;
@@ -1244,6 +1258,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::BCEWithLogits:
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
+            case NodeType::CoxLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1474,7 +1489,10 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::GRU:
             case NodeType::TimeDistributed:
                 return ICON_IO_REFRESH;
-            case NodeType::LengthRegulator:  // token vectors repeated by their frames
+            case NodeType::LengthRegulator:  // token vectors stretched over their frames
+                return ICON_IO_ARROW_SEPARATE;
+            case NodeType::MonotonicAlignment:  // the best path of characters over frames
+                return ICON_IO_PATH_ARROW;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1551,6 +1569,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::PRCurveNode:
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
+            case NodeType::CoxModel:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_IO_GRAPH_UP;
@@ -1577,6 +1596,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::BCEWithLogits:
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
+            case NodeType::CoxLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1807,7 +1827,10 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::GRU:
             case NodeType::TimeDistributed:
                 return ICON_PH_REPEAT;
-            case NodeType::LengthRegulator:  // token vectors repeated by their frames
+            case NodeType::LengthRegulator:  // token vectors stretched over their frames
+                return ICON_PH_ARROWS_HORIZONTAL;
+            case NodeType::MonotonicAlignment:  // the best path of characters over frames
+                return ICON_PH_PATH;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1884,6 +1907,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::PRCurveNode:
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
+            case NodeType::CoxModel:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_PH_CHART_LINE;
@@ -1910,6 +1934,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::BCEWithLogits:
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
+            case NodeType::CoxLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -2099,7 +2124,10 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         case NodeType::GRU:
         case NodeType::TimeDistributed:
             return ICON_FA_ROTATE;
-        case NodeType::LengthRegulator:  // token vectors repeated by their frames
+        case NodeType::LengthRegulator:  // token vectors stretched over their frames
+            return ICON_FA_ARROWS_LEFT_RIGHT;
+        case NodeType::MonotonicAlignment:  // the best path of characters over frames
+            return ICON_FA_ROUTE;
         case NodeType::Embedding:
             return ICON_FA_FONT;
 
@@ -2172,6 +2200,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         case NodeType::BCEWithLogits:
         case NodeType::NLLLoss:
         case NodeType::PreferencePairLoss:
+        case NodeType::CoxLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -2465,6 +2494,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         case NodeType::NaiveBayesClassifier:
             return ICON_FA_CHART_PIE;
         case NodeType::LogisticRegressionNode:
+        case NodeType::CoxModel:
         case NodeType::LinearRegressionNode:
         case NodeType::PolynomialRegressionNode:
             return ICON_FA_CHART_LINE;

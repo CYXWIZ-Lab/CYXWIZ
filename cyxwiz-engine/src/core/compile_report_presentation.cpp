@@ -230,9 +230,11 @@ void AddConfig(Report& r, const ConfigFacts& c) {
     learning.rows.emplace_back("Loss", c.loss);
     learning.rows.emplace_back("Optimizer", c.optimizer + ", learning rate " + Short(c.learning_rate));
     if (c.normalize && c.norm_at_run) {
-        learning.rows.emplace_back("Normalize", c.norm_per_channel
-                                                    ? "from the training rows, each channel, measured when the run starts"
-                                                    : "from the training rows, measured when the run starts");
+        const char* measured = c.norm_per_channel
+                                   ? "from the training rows, each channel, measured when the run starts"
+                               : c.norm_per_column ? "from the training rows, each column, measured when the run starts"
+                                                   : "from the training rows, measured when the run starts";
+        learning.rows.emplace_back("Normalize", measured);
     } else if (c.normalize && !c.norm_channel_mean.empty()) {
         learning.rows.emplace_back("Normalize", ChannelSummary(c.norm_imagenet ? "ImageNet" : "per channel",
                                                                c.norm_channel_mean, c.norm_channel_std));

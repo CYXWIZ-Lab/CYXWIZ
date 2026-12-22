@@ -2,7 +2,7 @@
 #include <cyxwiz/neural_provider_dispatch.h>
 #include "atomic_json_file.h"
 #include "debug_run_paths.h"
-#include "studio_replay_scope.h"
+#include "probe_diagnostics.h"
 #include "algorithms/arrayfire_backend_utils.h"
 #include "execution_device_context.h"
 #include "process_memory_snapshot.h"
@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -37,6 +38,7 @@ namespace cyxwiz {
 namespace {
 
 std::filesystem::path TraceDir() {
+    if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->root;
     return GetDebugRunRoot();
 }
 
@@ -678,10 +680,7 @@ void PopulateRunLevelTraceSummary(TrainingTraceSummary& summary) {
 } // namespace
 
 TrainingTraceCollector& TrainingTraceCollector::Instance() {
-    if (StudioReplayScope::Current()) {
-        static TrainingTraceCollector verification;
-        return verification;
-    }
+    if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->trace;
     static TrainingTraceCollector collector;
     return collector;
 }
@@ -693,12 +692,13 @@ double TrainingTraceCollector::RunMsLocked() const {
     return std::chrono::duration<double, std::milli>(Ticks(now - started)).count();
 }
 
-void TrainingTraceCollector::StartRun(const std::string& run_id) {
+long long TrainingTraceCollector::StartRun(const std::string& run_id) {
     std::lock_guard<std::mutex> lock(mutex_);
-    run_started_ns_.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    const long long now = std::chrono::steady_clock::now().time_since_epoch().count();
+    run_started_ns_.store(std::max(now, RunStartedNs() + 1), std::memory_order_relaxed);
     // The host-tensor peak shown with the run is this run's, not the highest
     // since the Engine started.
-    if (!StudioReplayScope::Current()) MemoryManager::ResetPeak();
+    if (!ScopedProbeDiagnostics::Current()) MemoryManager::ResetPeak();
     run_id_ = run_id;
     randomness_ = TrainingRandomness{};
     status_ = "running";
@@ -731,17 +731,20 @@ void TrainingTraceCollector::StartRun(const std::string& run_id) {
     declared_output_boundary_count_ = 0;
     events_since_write_ = 0;
     MaybePersistLocked(true);
+    return RunStartedNs();
 }
 
 void TrainingTraceCollector::ResetTimings() {
     std::lock_guard<std::mutex> lock(mutex_);
     stage_timings_.clear();
+    ++revision_;
 }
 
 void TrainingTraceCollector::RecordNamedTiming(const std::string& name, float duration_ms) {
     if (!(duration_ms >= 0.0f)) return;
     std::lock_guard<std::mutex> lock(mutex_);
     if (run_id_.empty()) return;
+    ++revision_;
     auto& timing = stage_timings_[name];
     timing.stage = name;
     ++timing.count;
@@ -753,6 +756,7 @@ void TrainingTraceCollector::RecordStageTiming(TrainingTraceStage stage, float d
     if (!(duration_ms > 0.0f)) return;
     std::lock_guard<std::mutex> lock(mutex_);
     if (run_id_.empty()) return;
+    ++revision_;
     auto& timing = stage_timings_[CrashRunRecorder::StageName(stage)];
     timing.stage = CrashRunRecorder::StageName(stage);
     ++timing.count;
@@ -1044,6 +1048,7 @@ void TrainingTraceCollector::RecordHostUpload(
     }
     // Counted, not logged as events: a batcher uploads every batch and the
     // recent-events window would hold nothing else.
+    ++revision_;
     host_upload_count_ += upload.event_count;
     host_upload_bytes_ += upload.bytes;
     AddHostSyncGroup(host_upload_groups_, upload);
@@ -1063,6 +1068,7 @@ void TrainingTraceCollector::RecordProviderDispatch(
         // (an RL run, thousands a second), so one key and no copy for a known group.
         // An op no provider serves is reported once per run, not per call:
         // it is no dispatch a provider answered
+        ++revision_;
         if (!not_served) provider_dispatch_count_ += dispatch.event_count;
         const std::string key = HostSyncGroupKey(dispatch);
         const auto known = provider_groups_.find(key);
@@ -1168,6 +1174,7 @@ void TrainingTraceCollector::RecordComputePathRecord(const std::string& stage, c
         std::lock_guard<std::mutex> lock(mutex_);
         if (run_id_.empty() || line.empty()) return;
         if (line == compute_path_summary_ && off_expected_path == compute_path_off_expected_) return;
+        ++revision_;
         compute_path_summary_ = line;
         compute_path_off_expected_ = off_expected_path;
     }
@@ -1228,18 +1235,10 @@ void TrainingTraceCollector::RecordTaskProgress(
     uint64_t process_private_memory_bytes,
     uint64_t process_resident_growth_bytes,
     const std::string& process_private_memory_name,
-    const std::string& process_memory_source) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (run_id_.empty()) {
-        return;
-    }
-
+    const std::string& process_memory_source,
+    std::optional<long long> trace_start) {
     TrainingTraceEvent event;
-    event.timestamp = TraceUtcSecondStamp();
-    event.run_ms = RunMsLocked();
-    event.run_id = run_id_;
     event.stage = task_stage.empty() ? "TaskProgress" : task_stage;
-    event.thread_id = TraceThreadIdText();
     event.status = status.empty() ? "running" : status;
     event.message = message;
     event.metric_scope = "task";
@@ -1261,6 +1260,21 @@ void TrainingTraceCollector::RecordTaskProgress(
     event.process_memory_source = process_memory_source;
     event.processed_items = processed_items;
     event.total_items = total_items;
+    RecordTaskEvent(std::move(event), trace_start);
+}
+
+void TrainingTraceCollector::RecordTaskEvent(TrainingTraceEvent event,
+                                              std::optional<long long> trace_start,
+                                              bool ends_preparation) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // A delayed callback must not change a finished trace or the next run.
+    // ContinueRun renames a preparation trace without changing its start.
+    if (run_id_.empty() || status_ != "running" ||
+        (trace_start && *trace_start != RunStartedNs())) return;
+    event.timestamp = TraceUtcSecondStamp();
+    event.run_ms = RunMsLocked();
+    event.run_id = run_id_;
+    event.thread_id = TraceThreadIdText();
     if (!events_.empty()) {
         const auto& latest = events_.back();
         event.epoch = latest.epoch;
@@ -1274,10 +1288,6 @@ void TrainingTraceCollector::RecordTaskProgress(
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
     event.sequence = ++next_sequence_;
-    events_.push_back(event);
-    while (events_.size() > settings_.max_recent_events) {
-        events_.pop_front();
-    }
 
     if (event.node_id >= 0) {
         materialization_events_.push_back(event);
@@ -1288,13 +1298,17 @@ void TrainingTraceCollector::RecordTaskProgress(
 
     if (IsTrainingTaskAttentionStatus(event.status) &&
         !event.message.empty()) {
-        warnings_.push_back(task_name + ": " + event.message);
+        warnings_.push_back(event.task_name + ": " + event.message);
         if (warnings_.size() > 50) {
             warnings_.erase(warnings_.begin());
         }
     }
 
-    MaybePersistLocked(event.status != "running");
+    if (ends_preparation) status_ = event.status;
+    const bool force = event.status != "running";
+    events_.push_back(std::move(event));
+    while (events_.size() > settings_.max_recent_events) events_.pop_front();
+    MaybePersistLocked(force);
 }
 
 void TrainingTraceCollector::RecordValidationMetrics(
@@ -1441,10 +1455,14 @@ void TrainingTraceCollector::RecordTerminalEvent(
     const std::string& terminal_reason,
     int epoch,
     float loss,
-    float accuracy) {
+    float accuracy,
+    std::optional<long long> finish_if_active) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (run_id_.empty()) {
-        return;
+    if (run_id_.empty()) return;
+    if (finish_if_active) {
+        // Setup can fail before an executor exists to publish the outcome.
+        if (*finish_if_active != RunStartedNs() || status_ != "running") return;
+        status_ = terminal_status;
     }
 
     TrainingTraceEvent event;
@@ -1527,6 +1545,20 @@ TrainingTraceSummary TrainingTraceCollector::Snapshot() const {
         summary = SnapshotLocked();
     }
     PopulateRunLevelTraceSummary(summary);
+    return summary;
+}
+
+std::optional<TrainingTraceSummary> TrainingTraceCollector::SnapshotIfChanged(uint64_t& cursor) const {
+    std::optional<TrainingTraceSummary> summary;
+    uint64_t observed;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (cursor == revision_) return std::nullopt;
+        observed = revision_;
+        summary.emplace(SnapshotLocked());
+    }
+    PopulateRunLevelTraceSummary(*summary);
+    cursor = observed;
     return summary;
 }
 
@@ -1641,7 +1673,7 @@ struct PersistedTraceCache {
     std::filesystem::path path;
     std::optional<std::filesystem::file_time_type> write_time;
     uintmax_t file_size = 0;
-    std::optional<TrainingTraceSummary> summary;
+    std::shared_ptr<const TrainingTraceSummary> summary;
     std::chrono::steady_clock::time_point next_validation{};
     bool initialized = false;
 };
@@ -1744,7 +1776,7 @@ nlohmann::json TraceFileDocument(TrainingTraceSummary summary) {
         {"residency_reason", summary.residency_reason}};
 }
 
-std::optional<TrainingTraceSummary> LoadCachedLastTrace() {
+std::shared_ptr<const TrainingTraceSummary> LoadCachedLastTrace() {
     const auto path = CurrentTracePath();
     const auto now = std::chrono::steady_clock::now();
     auto& cache = GetPersistedTraceCache();
@@ -1764,12 +1796,12 @@ std::optional<TrainingTraceSummary> LoadCachedLastTrace() {
         cache.summary.reset();
         cache.next_validation = now + kPersistedTraceValidationInterval;
         cache.initialized = true;
-        return std::nullopt;
+        return {};
     }
 
     const auto file_size = std::filesystem::file_size(path, error);
     if (error) {
-        return std::nullopt;
+        return {};
     }
 
     if (cache.initialized && cache.path == path &&
@@ -1781,16 +1813,47 @@ std::optional<TrainingTraceSummary> LoadCachedLastTrace() {
 
     auto summary = TrainingTraceCollector::LoadLastTrace();
     if (!summary.has_value()) {
-        return std::nullopt;
+        return {};
     }
 
     cache.path = path;
     cache.write_time = write_time;
     cache.file_size = file_size;
-    cache.summary = summary;
+    cache.summary = std::make_shared<const TrainingTraceSummary>(std::move(*summary));
     cache.next_validation = now + kPersistedTraceValidationInterval;
     cache.initialized = true;
-    return summary;
+    return cache.summary;
+}
+
+template <typename Source>
+TrainingDeviceTrace DeviceTrace(const std::string& run_id, const std::string& status,
+                                const std::string& timestamp, const Source& device,
+                                const Source& placement) {
+    TrainingDeviceTrace view;
+    view.available = !run_id.empty();
+    view.run_id = run_id;
+    view.status = status;
+    view.latest_timestamp = timestamp;
+    view.placement_fingerprint = placement.placement_fingerprint;
+    view.placement_entry_count = placement.placement_entry_count;
+    view.requested_backend = device.requested_backend;
+    view.requested_device_id = device.requested_device_id;
+    view.effective_backend = device.effective_backend;
+    view.effective_device_id = device.effective_device_id;
+    view.effective_device_name = device.effective_device_name;
+    view.physical_fingerprint = device.physical_fingerprint;
+    view.identity_confidence = device.identity_confidence;
+    view.requested_qualification_evidence_available = device.requested_qualification_evidence_available;
+    view.requested_route_qualified = device.requested_route_qualified;
+    view.requested_qualification_matrix_id = device.requested_qualification_matrix_id;
+    view.effective_qualification_evidence_available = device.effective_qualification_evidence_available;
+    view.effective_route_qualified = device.effective_route_qualified;
+    view.effective_qualification_matrix_id = device.effective_qualification_matrix_id;
+    view.execution_validated = device.execution_validated;
+    view.selection_fallback_applied = device.selection_fallback_applied;
+    view.preflight_stage = device.preflight_stage;
+    view.execution_policy = device.execution_policy;
+    return view;
 }
 
 } // namespace
@@ -1801,9 +1864,26 @@ TrainingTraceSummary TrainingTraceCollector::LatestTrace() {
         return live;
     }
     if (auto persisted = LoadCachedLastTrace()) {
-        return std::move(*persisted);
+        return *persisted;
     }
     return live;
+}
+
+TrainingDeviceTrace TrainingTraceCollector::LatestDeviceTrace() {
+    auto& live = Instance();
+    {
+        std::lock_guard<std::mutex> lock(live.mutex_);
+        if (!live.run_id_.empty()) {
+            // StartRun clears both records. They survive event history eviction.
+            return DeviceTrace(live.run_id_, live.status_,
+                               live.events_.empty() ? "" : live.events_.back().timestamp,
+                               live.execution_context_event_, live.placement_plan_event_);
+        }
+    }
+    if (auto saved = LoadCachedLastTrace()) {
+        return DeviceTrace(saved->run_id, saved->status, saved->latest_timestamp, *saved, *saved);
+    }
+    return {};
 }
 
 std::optional<TrainingTraceSummary> TrainingTraceCollector::LoadLastTrace() {
@@ -2080,7 +2160,9 @@ void TrainingTraceCollector::FlushPersistedTrace() {
 }
 
 void TrainingTraceCollector::MaybePersistLocked(bool force) {
-    if (StudioReplayScope::Current() || !settings_.persist_enabled) {
+    // Even without disk persistence, live readers need committed changes.
+    ++revision_;
+    if (!settings_.persist_enabled) {
         return;
     }
 

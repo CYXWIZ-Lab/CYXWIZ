@@ -206,7 +206,7 @@ bool TestExecutor::Initialize(int /*batch_size*/) {
 
     // Classification-only detail structures. Continuous targets use
     // MAE/RMSE across every output value instead of class decisions.
-    if (regression_mode || config_.sequence_batch.create_causal_lm_targets) {
+    if (regression_mode || UsesTimeToEventTargets(config_) || config_.sequence_batch.create_causal_lm_targets) {
         return true;
     }
 
@@ -372,13 +372,17 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     }
 
     // Setup metrics
+    // A time-to-event model is scored by its C-index, never by classes.
+    const bool time_to_event = UsesTimeToEventTargets(config_);
     const bool regression_mode = UsesContinuousTargetMetrics(config_);
+    const bool value_mode = regression_mode || time_to_event;
     const std::string& source_dataset = role.source_dataset;
     const std::vector<size_t> kept_shape = UsesSpatialSequentialInput(config_) ? config_.input_shape : std::vector<size_t>{};
-    const bool classifier_decision = !config_.decision.Empty() && !regression_mode && config_.metric_sampling == MetricSampling::None;
+    const bool classifier_decision = !config_.decision.Empty() && !value_mode && config_.metric_sampling == MetricSampling::None;
     const std::string applied = classifier_decision ? DescribeModelDecision(config_.decision, {}) : std::string();
     const bool calibrated = classifier_decision && config_.decision.calibration != ModelDecision::Calibration::None;
-    UpdateMetrics([regression_mode, &source_dataset, &kept_shape, &applied, calibrated](TestingMetrics& m) {
+    UpdateMetrics([regression_mode, time_to_event, &source_dataset, &kept_shape, &applied, calibrated](TestingMetrics& m) {
+        m.time_to_event_mode = time_to_event;
         m.current_batch = 0;
         m.total_batches = 0;
         m.total_samples = 0;
@@ -404,6 +408,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         m.rows_note.clear();
         m.row_ids.clear();
         m.row_files.clear();
+        m.risks.clear();
         m.source_dataset = source_dataset;
         m.class_probabilities.clear();
         m.probability_classes = 0;
@@ -489,7 +494,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 TestExecutor* executor;
                 ~StopWatching() { executor->WatchLayerFeatures(false); }
             } stop_watching{this};
-            const Tensor predictions = EvaluateStep(*model_, config_, step, pass);
+            const Tensor predictions = EvaluateStep(*model_, config_, batches, step, pass);
             KeepRowResults(*step.batch, predictions);
 
             const bool report = ReportsTestBatch(config_, batch_num, total, step.last);
@@ -497,13 +502,13 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
             std::optional<float> running_loss;
             if (report) {
                 read_sums();
-                if (!regression_mode) running_accuracy = metrics.Accuracy();
+                if (!value_mode) running_accuracy = metrics.Accuracy();
                 running_loss = pass.Total();
             }
             UpdateMetrics([&](TestingMetrics& m) {
                 m.current_batch = batch_num;
                 if (running_loss) m.test_loss = *running_loss;
-                if (!regression_mode) m.test_accuracy = running_accuracy;
+                if (!value_mode) m.test_accuracy = running_accuracy;
                 m.status_message = "Testing batch " + std::to_string(batch_num) + "...";
             });
             if (batch_cb) batch_cb(batch_num, total, running_accuracy);
@@ -529,11 +534,23 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
             const float mae = metrics.Mae();
             const float rmse = metrics.Rmse();
             const uint64_t values = metrics.totals.regression_values;
+            std::optional<PassConcordance> concordance;
+            if (metrics.TimeToEvent())
+                concordance = ReadPassConcordance(metrics, config_, batches.Batcher(), "TestExecutor::ReadTestConcordance",
+                                                  "the test rows");
             UpdateMetrics([&](TestingMetrics& m) {
                 m.test_loss = loss;
                 m.loss_parts = parts;
                 m.loss_parts_note = parts_note;
-                if (regression_mode) {
+                if (concordance) {
+                    m.test_c_index = static_cast<float>(concordance->result.index.value_or(-1.0));
+                    m.test_c_index_text = DescribeConcordance(concordance->result);
+                    m.c_index_note = concordance->note;
+                    m.batches_without_event = concordance->batches_without_event;
+                    // The rows the C-index read, in its order (the same batches as row_ids).
+                    if (concordance->row_ids.size() == concordance->risks.size()) m.row_ids = concordance->row_ids;
+                    m.risks = std::move(concordance->risks);
+                } else if (regression_mode) {
                     m.test_mae = mae;
                     m.test_rmse = rmse;
                     m.total_target_values = static_cast<size_t>(values);
@@ -550,7 +567,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     // Compute final metrics: per class from the per-row confusion matrix.
     // Its accuracy is the decided classes' (the model's kept threshold or
     // calibration); without a kept decision the pass's own accuracy stands.
-    if (!regression_mode) {
+    if (!value_mode) {
         const float pass_accuracy = GetMetrics().test_accuracy;
         const bool keep_pass_accuracy = config_.decision.Empty() && config_.metric_sampling == MetricSampling::None;
         UpdateMetrics([pass_accuracy, keep_pass_accuracy](TestingMetrics& m) {
@@ -579,7 +596,9 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     final_metrics = GetMetrics();
     spdlog::info("TestExecutor: Testing complete");
     spdlog::info("  Loss: {:.4f}", final_metrics.test_loss);
-    if (final_metrics.regression_mode) {
+    if (final_metrics.time_to_event_mode) {
+        spdlog::info("  C-index: {}", final_metrics.test_c_index_text);
+    } else if (final_metrics.regression_mode) {
         spdlog::info("  MAE: {:.4f}", final_metrics.test_mae);
         spdlog::info("  RMSE: {:.4f}", final_metrics.test_rmse);
     } else {
@@ -690,6 +709,12 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
             m.row_files.insert(m.row_files.end(), std::make_move_iterator(files.begin()),
                                std::make_move_iterator(files.end()));
         });
+    }
+    // A time-to-event model's rows are scored together (the C-index, read
+    // at the pass's end); none is kept here.
+    if (UsesTimeToEventTargets(config_)) {
+        UpdateMetrics([&batch](TestingMetrics& m) { m.total_samples += static_cast<int64_t>(batch.size); });
+        return;
     }
     if (UsesContinuousTargetMetrics(config_)) {
         // MAE / RMSE are the pass's device sums; the rows are read only
@@ -826,7 +851,7 @@ void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
     while (!ShouldStop() && !batches.Complete()) {
         if (batch_limit_ > 0 && loss_batches >= batch_limit_) break;
         if (!batches.Next(step)) break;
-        EvaluateStep(*model_, config_, step, pass);
+        EvaluateStep(*model_, config_, batches, step, pass);
         ++loss_batches;
     }
     float test_loss = 0.0f;

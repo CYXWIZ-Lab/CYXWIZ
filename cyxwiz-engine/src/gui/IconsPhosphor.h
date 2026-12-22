@@ -61,3 +61,5 @@
 #define ICON_PH_LINK             "\xef\x92\x8f"  // U+F48F link
 #define ICON_PH_TARGET           "\xef\x97\x8e"  // U+F5CE target
 #define ICON_PH_LIGHTNING        "\xef\x92\x8b"  // U+F48B lightning
+#define ICON_PH_ARROWS_HORIZONTAL "\xef\x8a\xa4"  // U+F2A4 arrows-horizontal
+#define ICON_PH_PATH "\xef\x94\x88"  // U+F508 path

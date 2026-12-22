@@ -51,7 +51,11 @@ struct RoleTransform {
     size_t classes = 0;
     // Float on a table: the continuous target's columns, the label and
     // <label>_1 ... <label>_{W-1}; 0 for a binary target (the label alone).
+    // A time-to-event target: 2, the label (the time) and `event_column`.
     size_t target_width = 0;
+    // A time-to-event target (TOFIX269 269.1): the event column, read as the
+    // target's second column; empty for every other target.
+    std::string event_column;
     // Float on images or audio: the number of each class (its name); empty:
     // the class number (a binary loss's 0 / 1).
     std::vector<float> class_values;
@@ -62,13 +66,21 @@ struct RoleTransform {
     std::vector<double> target_scales;
     // The Normalize node: (x - mean) / std, or one pair per image channel.
     // Audio features also "per_bin" (the run's fitted statistics, a
-    // FittedStep) and "per_clip" (each clip's own real frames).
+    // FittedStep) and "per_clip" (each clip's own real frames). `per_column`:
+    // From the training rows, Per: Each column (TOFIX270 gap 20), the pairs
+    // in channel_mean / channel_std one per feature column of a table; only
+    // then does a table batcher read them, so typed channel values never
+    // reach a table.
     bool normalize = false;
     std::string statistics = "same";
     float norm_mean = 0.0f;
     float norm_std = 1.0f;
     std::vector<float> channel_mean;
     std::vector<float> channel_std;
+    bool per_column = false;
+    // Each column: the feature columns the pairs were measured on, in order
+    // (empty when not known); a table batcher refuses other names.
+    std::vector<std::string> norm_columns;
     // Columns the Data Input's roles keep out of the features (ID, Group,
     // Weight, Ignore ...).
     std::vector<std::string> excluded_columns;

@@ -307,6 +307,12 @@ void AddChips(JobView& view, const std::vector<const GraphNode*>& nodes) {
 
 }  // namespace
 
+std::string PinTableName(const gui::MLNode& node, int pin) {
+    if (pin >= 0 && static_cast<size_t>(pin) < node.outputs.size() && !node.outputs[static_cast<size_t>(pin)].name.empty())
+        return node.outputs[static_cast<size_t>(pin)].name;
+    return "output " + std::to_string(pin + 1);
+}
+
 std::vector<StepRow> StepRows(const std::vector<GraphNode>& steps) {
     std::vector<StepRow> rows;
     for (const auto& n : steps) {
@@ -533,6 +539,7 @@ View Build(const Input& in) {
             item.tip = n.outcome;
         } else if (n.rows >= 0) {
             item.meta = Thousands(n.rows);
+            item.tip = n.outcome;  // a fitting node's summary (a Cox Model's C-index), "" for most
         } else {
             continue;  // ran, but made no table
         }
@@ -543,6 +550,21 @@ View Build(const Input& in) {
         if (item.training)
             item.tip += (item.tip.empty() ? "" : "\n") + std::string("Training reads this table: the steps before it have run on the data.");
         results.items.push_back(std::move(item));
+        // Its other output tables (a Cox Model's Coefficients), under it.
+        if (!n.error.empty()) continue;
+        for (const auto& [pin, table] : n.pin_tables) {
+            const Dataset* d = DatasetNamed(in, table);
+            if (!d) continue;
+            RailItem extra;
+            extra.kind = RailItem::Kind::NodeResult;
+            extra.label = n.name + " \xC2\xB7 " + pin;
+            extra.node_id = n.id;
+            extra.meta = Thousands(static_cast<int64_t>(d->rows));
+            extra.dataset = table;
+            extra.tip = "The '" + pin + "' output of " + n.name;
+            shown.insert(table);
+            results.items.push_back(std::move(extra));
+        }
     }
     RailSection published{"Published", {}};
     for (const auto& n : in.nodes) {
@@ -638,11 +660,18 @@ View Build(const Input& in) {
     const GraphNode* last = nullptr;
     for (const auto& n : in.nodes) {
         if (!n.ran || n.finished_at.empty() || IsCheck(n) || (IsExport(n) && n.error.empty())) continue;
+        if (n.error.empty() && n.rows < 0) continue;
+        if (n.completion_id || (last && last->completion_id)) {
+            // Cached results keep the original completion. A prior error
+            // cannot eclipse a later run, even at midnight or in one second.
+            if (!last || n.completion_id > last->completion_id) last = &n;
+            continue;
+        }
         if (!n.error.empty()) {
             if (!last || last->error.empty() || n.finished_at >= last->finished_at) last = &n;
             continue;
         }
-        if (n.rows < 0 || (last && !last->error.empty())) continue;
+        if (last && !last->error.empty()) continue;
         if (!last || n.finished_at > last->finished_at || (n.finished_at == last->finished_at && n.type == NodeType::SQLQuery))
             last = &n;
     }

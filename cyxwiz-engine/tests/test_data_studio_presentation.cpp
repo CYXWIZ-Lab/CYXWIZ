@@ -43,6 +43,21 @@ const JobView& JobOfView(const View& v, Job job) { return v.jobs[static_cast<siz
 }  // namespace
 
 int main() {
+    {
+        Input history;
+        auto earlier = Ran(Node(1, NodeType::SQLQuery, "Old"), 1, 1, 0.1, "23:59:59", "rows");
+        auto newer = Ran(Node(2, NodeType::SQLQuery, "New"), 2, 1, 0.1, "23:59:59", "rows");
+        earlier.completion_id = 17;
+        newer.completion_id = 18;
+        Check(earlier.ResultStamp() != newer.ResultStamp(), "two results in one second have distinct preview keys");
+        history.nodes = {newer, earlier};
+        Check(Build(history).last_run.starts_with("New"), "completion order wins over node order on a clock tie");
+        history.nodes[0].finished_at = "00:00:00";
+        history.nodes[1].error = "old failure";
+        Check(Build(history).last_run.starts_with("New"), "an earlier error does not hide a result after midnight");
+        history.nodes[1].completion_id = 19;
+        Check(Build(history).last_run_tone == Tone::Error, "a new error is still shown");
+    }
     Input in;
     in.graph_name = "berean_v3_tier1_paragraphs";
 
@@ -206,6 +221,33 @@ int main() {
     Check(v.last_run == "tier1_paragraphs \xC2\xB7 15,349 rows \xC2\xB7 4/4 checks \xC2\xB7 3.1 s \xC2\xB7 at 12:39:04",
           "last run: " + v.last_run);
     Check(v.last_run_tone == Tone::Ok, "last run fine");
+
+    {
+        // A fitting node's summary on hover, and its other output tables
+        // listed under it (a Cox Model's Coefficients), not under Other.
+        Input fitted = in;
+        auto cox = Ran(Node(500, NodeType::CoxModel, "Cox Model"), 1500, 9, 0.2, "12:40:00", "ds_operator_cox",
+                       "Train C-index 0.732 (1,050 rows) \xC2\xB7 validation 0.735 (225 rows)");
+        cox.pin_tables = {{"Coefficients", "ds_operator_cox_pin2"}, {"Gone", "not_in_the_registry"}};
+        fitted.nodes.push_back(cox);
+        fitted.datasets.push_back({"ds_operator_cox", "", 1500, 9, true});
+        fitted.datasets.push_back({"ds_operator_cox_pin2", "", 3, 6, true});
+        const View fv = Build(fitted);
+        const auto& items = fv.rail[1].items;
+        Check(items.size() == 7 && items[5].label == "Cox Model" &&
+                  items[5].tip.rfind("Train C-index 0.732", 0) == 0 && items[6].label == "Cox Model \xC2\xB7 Coefficients" &&
+                  items[6].dataset == "ds_operator_cox_pin2" && items[6].meta == "3" && items[6].node_id == 500,
+              "a fitting node: its summary on hover, its Coefficients table under it");
+        for (const auto& item : fv.rail.back().items)
+            Check(item.dataset != "ds_operator_cox_pin2", "the Coefficients table is not listed again under Other");
+        gui::MLNode editor_node{};
+        editor_node.outputs.resize(3);
+        editor_node.outputs[2].name = "Coefficients";
+        Check(cyxwiz::studio::PinTableName(editor_node, 2) == "Coefficients" &&
+                  cyxwiz::studio::PinTableName(editor_node, 1) == "output 2" &&
+                  cyxwiz::studio::PinTableName(editor_node, 7) == "output 8",
+              "a pin table's name: the pin's, else output N");
+    }
 
     // A failing check and a failing step.
     in.nodes[3].outcome = "";

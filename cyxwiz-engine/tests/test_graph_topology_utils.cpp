@@ -70,6 +70,21 @@ int main() {
     Check(loss_ancestors.count(7) == 0,
           "stale connected branch should not reach loss");
 
+    const auto incoming = cyxwiz::BuildIncomingNodeMap(links);
+    Check(cyxwiz::CollectAncestorsOf({6, 7, 6}, incoming) == std::unordered_set<int>{2, 3, 4, 5, 6, 7},
+          "overlapping paths to several sinks are combined once");
+    Check(cyxwiz::CollectAncestorsOf({}, incoming).empty(), "no sinks means no ancestors");
+    std::map<int, std::vector<int>> after{{1, {2}}, {2, {3}}, {3, {4, 5}}};
+    const auto check_node = [](int id) { return id >= 2; };
+    std::vector<int> checks;
+    Check(cyxwiz::CollectRowCountChecks(1, after, check_node, checks) && checks == std::vector<int>{2, 3},
+          "row checks follow a chain and stop at a fork");
+    after[3] = {2};
+    Check(!cyxwiz::CollectRowCountChecks(1, after, check_node, checks) && checks.empty(),
+          "a cycle among checks cannot publish partial results");
+    after[2] = {2};
+    Check(!cyxwiz::CollectRowCountChecks(2, after, check_node, checks) && checks.empty(), "self check cycle");
+
     auto* split = cyxwiz::FindFirstReachableNodeOfType(
         nodes, reachable, gui::NodeType::DataSplit);
     auto* loader = cyxwiz::FindFirstReachableNodeOfType(

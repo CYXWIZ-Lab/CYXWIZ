@@ -501,8 +501,14 @@ int main() {
     g.locked = "training is active (including pause or cleanup)";
     gm = GraphMenuFor(g, 2);
     Check(!gm.load.enabled && gm.load.reason == "Not while training is active (including pause or cleanup)." &&
-              !gm.clear.enabled && gm.clear.reason == gm.load.reason && gm.remove.enabled && gm.export_graph.enabled,
-          "a locked graph: no Load or Clear (they replace the graph); Delete and Export as with the keys");
+              !gm.clear.enabled && gm.clear.reason == gm.load.reason && !gm.remove.enabled &&
+              gm.remove.reason == gm.load.reason && gm.export_graph.enabled,
+          "Delete shows the graph lock reason while Export stays available");
+    g.locked = "a data pipeline is active";
+    gm = GraphMenuFor(g, 1);
+    Check(!gm.remove.enabled && gm.remove.reason == gm.load.reason, "pipeline guards Delete even with a selection");
+    g.locked.clear();
+    Check(GraphMenuFor(g, 1).remove.enabled, "Delete returns after the run");
     g = {};
     gm = GraphMenuFor(g, 0);
     Check(!gm.clear.enabled && gm.clear.reason == "The canvas is already empty." && !gm.export_graph.enabled,

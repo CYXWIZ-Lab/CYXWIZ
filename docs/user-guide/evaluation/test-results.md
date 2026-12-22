@@ -115,11 +115,42 @@ The summary reads, for example, "20 of the 1,007 test rows are wrong (98.01
 
 | Button | Does |
 | --- | --- |
-| **Export CSV...**, **Export JSON...** | Save what is shown: the metrics, every class with its name, the confusion matrix, each prediction with its dataset row, a regression's rows, the tested table's name. JSON adds the curves and the quick-test flag. The save dialog starts in the project's `exports` folder. |
+| **Export CSV...**, **Export JSON...** | Save what is shown: the metrics, every class with its name, the confusion matrix, each prediction with its dataset row, a regression's rows, a time-to-event model's C-index and each row's risk, the tested table's name. JSON adds the curves and the quick-test flag. The save dialog starts in the project's `exports` folder. |
 | **Keep as node...** | Keeps the latest test for later (next section). |
 | **Clear** | Asks first, then forgets the latest test and the one before. Kept tests stay. |
 | **Decision boundary** | Opens the Model window on Decision boundary: the trained network's classes over two of its input columns, this test's rows on top (classifiers; see [The Model window](../../main-window/model-window.md#decision-boundary)). |
 | **Run test again** | Tests the current graph's trained model again. |
+
+## Export predictions with an ID
+
+The **Export predictions** tab writes one `<id>,prediction` line per test row,
+for any model: the file a scoring site or another tool reads.
+
+1. In **Results > Test**, open **Export predictions**.
+2. Check **ID column**: it starts on the tested table's column with the ID
+   role (set in Data Studio's **Profile**), else on one named `id` or ending
+   in `_id`. **(dataset row)** writes each row's number in the table, from 1.
+3. For a classifier, pick **Prediction**: **Class** (the predicted class, by
+   name) or **Probability** (P(class 1) for two classes, one column per class
+   for more).
+4. Check the first lines in the preview, then click **Export CSV...**.
+
+| Model | The prediction |
+| --- | --- |
+| Time to event (Cox Loss) | The risk: the model's log risk, higher = the event expected sooner |
+| Regression | The predicted value; with several targets, `prediction_1`, `prediction_2`, ... |
+| Classifier | The class, or the probabilities |
+
+The tested table must be loaded to read its ID column; the list fills when it
+is. An ID column with empty values is counted under the preview and the
+export is refused (a line with no ID cannot be matched to its row): fill the
+column, or pick another ID column or **(dataset row)**. Integer IDs are
+written exactly, however long. The tab says why it cannot export when the test
+kept no per-row results (a graph that reads several inputs, a regression too
+large to keep) or did not record each row's table row, and when a
+classifier's probabilities were not kept. A time-to-event model's risks come
+from its C-index pass, so they export from a graph that reads several inputs
+too.
 
 ## The test_predictions table
 

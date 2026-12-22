@@ -42,13 +42,21 @@ the canvas, and runs go through the Data Pipeline executor.
 | List | Entries |
 | --- | --- |
 | **Data Inputs** | The graph's Data Input nodes with their rows, or *not loaded* (open the node's dialog and **Apply**, or run the graph) |
-| **Node results** | What the last run made: a step's rows, a Row Count Check's *pass* or *fail*, *failed* with the error on hover |
+| **Node results** | What the last run made: a step's rows (a fitting step's summary, such as a Cox Model's C-index, on hover), its other output tables under it (a Cox Model's *Coefficients*), a Row Count Check's *pass* or *fail*, *failed* with the error on hover |
 | **Published** | The files the export nodes write, with the rows written or *not written* |
 | **Other datasets** | Loaded tables no node of this graph made (a query saved as a dataset, another graph's results) |
 
 Click an entry to show it in Explore; double-click it to show its node on
 the canvas. The rail marks the table training reads with a cap (see
 [What reaches training](explore.md#what-reaches-training)).
+
+On the canvas, select a step and open **Last run** in Properties. If the
+figures are dimmed after a settings change, run the step again. This also
+applies when you change the file path on a supplied validation or test
+input. Steps on the training path transform those rows too.
+
+If the editor reports a loop in the Row Count Checks, remove the link
+that leads back to a previous check and run the step again.
 
 ## The jobs
 

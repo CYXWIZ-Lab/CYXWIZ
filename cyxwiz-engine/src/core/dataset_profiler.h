@@ -27,6 +27,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <stop_token>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -84,6 +85,7 @@ struct ProfileOptions {
     std::map<std::string, std::vector<std::string>> missing_text;
     std::function<bool()> should_stop;            // cancellation
     std::function<void(float, const std::string&)> progress;
+    std::stop_token stop;  // Also interrupts the private ProfileArrow connection.
 };
 
 // Runs a query (the session query service's RunNow, or an engine in tests).

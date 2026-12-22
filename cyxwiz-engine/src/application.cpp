@@ -412,8 +412,17 @@ bool CyxWizApp::Initialize() {
     glfwFocusWindow(window_);
 #ifdef _WIN32
     if (HWND hwnd = glfwGetWin32Window(window_)) {
-        ShowWindow(hwnd, SW_RESTORE);
-        SetWindowPos(hwnd, HWND_TOP, 100, 100, 1280, 720, SWP_SHOWWINDOW);
+        // GLFW may have already shown the window. Respect a maximized
+        // shortcut or launcher instead of immediately restoring it to 1280x720.
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        GetStartupInfoW(&startup);
+        if ((startup.dwFlags & STARTF_USESHOWWINDOW) && startup.wShowWindow == SW_SHOWMAXIMIZED) {
+            ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+        } else {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetWindowPos(hwnd, HWND_TOP, 100, 100, 1280, 720, SWP_SHOWWINDOW);
+        }
         SetForegroundWindow(hwnd);
         spdlog::debug("Native Windows window shown: HWND={}", reinterpret_cast<void*>(hwnd));
     } else {

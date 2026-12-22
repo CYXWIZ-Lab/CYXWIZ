@@ -61,6 +61,7 @@ flowchart LR
 - [Find missing values and outliers](missing-values-and-outliers.md)
 - [Correlation and distribution](correlation-and-distribution.md)
 - [Statistics](statistics.md): hypothesis tests and regression.
+- [Time to event](time-to-event.md): Kaplan-Meier curves and the log-rank test.
 - [Clustering](clustering.md)
 - [Dimensionality reduction](dimensionality-reduction.md)
 - [Time series](time-series.md): decomposition and forecasting.

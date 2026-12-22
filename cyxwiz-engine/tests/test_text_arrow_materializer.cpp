@@ -99,6 +99,38 @@ gui::MLNode MakeNode(int id, gui::NodeType type, const std::string& name) {
     return WithPins(node);
 }
 
+void TestPipelineDocument(const fs::path& csv) {
+    auto source = MakeDataInputNode(csv);
+    auto tokenizer = MakeTokenizerNode();
+    auto split = MakeNode(3, gui::NodeType::DataSplit, "Split");
+    auto plot = MakeNode(4, gui::NodeType::Plot, "Plot");
+    source.outputs.front().id = 41;
+    tokenizer.inputs.front().id = 72;
+    const gui::NodeLink input{1, 1, 41, 2, 72, gui::LinkType::TensorFlow};
+    const gui::NodeLink train{2, 2, 0, 3, 0, gui::LinkType::TensorFlow};
+    const gui::NodeLink preview{3, 2, 0, 4, 0, gui::LinkType::TensorFlow};
+    nlohmann::json pipeline = {{"graph", "test.cyxgraph"}};
+    std::string error;
+    Check(cyxwiz::PipelineJsonFromGraph({source, tokenizer, split, plot}, {input, train, preview}, pipeline, error),
+          "build a document with a split and a visualization");
+    Check(pipeline.contains("training_split") && pipeline.at("nodes").size() == 3 && pipeline.at("links").size() == 2,
+          "the pipeline carries its split and skips plot links");
+    Check(pipeline.at("links").at(0).at("start_pin_index") == 0 &&
+              pipeline.at("links").at(0).at("end_pin_index") == 0, "pin positions replace non-contiguous IDs");
+    const auto previous = pipeline;
+    auto broken = input;
+    broken.to_pin = 11;
+    Check(!cyxwiz::PipelineJsonFromGraph({source, tokenizer}, {input, broken}, pipeline, error) &&
+              error.find("missing pin") != std::string::npos && pipeline == previous,
+          "a bad link does not publish a partial document");
+    Check(!cyxwiz::PipelineJsonFromGraph({source}, {input}, pipeline, error) &&
+              error.find("missing node") != std::string::npos && pipeline == previous,
+          "a missing endpoint leaves the document intact");
+    Check(cyxwiz::PipelineJsonFromGraph({source, tokenizer}, {input}, pipeline, error) && error.empty() &&
+              !pipeline.contains("training_split") && pipeline.at("graph") == "test.cyxgraph",
+          "reusing the document keeps lineage and removes stale partition settings");
+}
+
 std::string RunJson(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     nlohmann::json pipeline;
     std::string error;
@@ -238,6 +270,7 @@ int main() {
     fs::create_directories(WorkDir());
     const auto csv = WriteTextCsv();
 
+    TestPipelineDocument(csv);
     const auto table = TestTokenizerStep(csv);
     TestGraphShape(csv);
     TestPreparedStepCache(csv);

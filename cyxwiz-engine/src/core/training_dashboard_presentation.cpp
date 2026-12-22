@@ -264,8 +264,10 @@ std::vector<Card> BuildCards(const RunFacts& facts) {
         card.line2 = LossScopeWords(loss.scope);
         card.line2_tone = Tone::Faint;
     }
-    TrainingCard(cards, facts, facts.train_accuracy_epochs, facts.latest_accuracy_point, "##kpi_acc", "Accuracy", 2,
-                 false, true);
+    // Time to event: no accuracy (the C-index cards below judge the run).
+    if (!facts.time_to_event)
+        TrainingCard(cards, facts, facts.train_accuracy_epochs, facts.latest_accuracy_point, "##kpi_acc", "Accuracy", 2,
+                     false, true);
 
     if (!facts.val_loss.Empty()) {
         const Series& v = facts.val_loss;
@@ -279,12 +281,67 @@ std::vector<Card> BuildCards(const RunFacts& facts) {
                        "\n" + Best(v, true, "%.4f");
         Change(v, true, false, card);
         // The gap at the same epoch (the card compared with the last batch window).
-        if (const auto train = At(facts.train_loss_epochs, epoch)) {
+        if (facts.time_to_event) {
+            // The best epoch is chosen by the C-index: the loss's lowest is a fact beside it.
+            const size_t best = BestIndex(v, true);
+            card.line2 = "lowest " + Format("%.4f", v.y[best]) + " at epoch " + EpochText(v.x[best]);
+        } else if (const auto train = At(facts.train_loss_epochs, epoch)) {
             card.line2 = GapWords(v.y[v.Size() - 1] - *train, card.line2_tone);
         } else {
             card.line2 = Best(v, true, "%.4f");
         }
         cards.push_back(std::move(card));
+    }
+    // Time to event: the C-index judges the run, the best epoch with it.
+    if (facts.time_to_event) {
+        const RunFacts::TimeToEvent& tte = *facts.time_to_event;
+        const Series& v = tte.val_c_index;
+        if (!v.Empty()) {
+            Card card;
+            card.id = "##kpi_val_c_index";
+            card.label = tte.strata > 0 ? "Validation C-index (mean of " + std::to_string(tte.strata) + " strata)"
+                                        : "Validation C-index";
+            card.series = 3;
+            const double latest = v.y[v.Size() - 1];
+            card.value = latest >= 0.0 ? Format("%.3f", latest) : std::string("no pairs");
+            card.tooltip = "Harrell's C-index of the validation rows after epoch " + EpochText(v.x[v.Size() - 1]) +
+                           ": the share of comparable pairs of rows the model orders right (0.5 is chance, 1 a "
+                           "perfect ranking)." +
+                           (tte.val_text.empty() ? std::string() : "\n" + tte.val_text) +
+                           "\nThe best checkpoint is the epoch with the highest validation C-index.";
+            if (latest >= 0.0) Change(v, false, false, card);
+            if (tte.best_epoch > 0) {
+                card.line2 = "best, epoch " + std::to_string(tte.best_epoch);
+                if (tte.best_c_index >= 0.0) card.line2 = Format("%.3f", tte.best_c_index) + " " + card.line2;
+                card.line2_tone = Tone::Good;
+            }
+            cards.push_back(std::move(card));
+        }
+        if (!tte.train_c_index.Empty()) {
+            const Series& t = tte.train_c_index;
+            Card card;
+            card.id = "##kpi_train_c_index";
+            card.label = "Train C-index";
+            card.series = 2;
+            const double latest = t.y[t.Size() - 1];
+            card.value = latest >= 0.0 ? Format("%.3f", latest) : std::string("no pairs");
+            card.tooltip = "Harrell's C-index of the training rows in epoch " + EpochText(t.x[t.Size() - 1]) +
+                           ", each row scored as its batch trained (as train accuracy is).";
+            if (latest >= 0.0) Change(t, false, false, card);
+            cards.push_back(std::move(card));
+        }
+        if (tte.batches > 0) {
+            Card card;
+            card.id = "##kpi_no_event";
+            card.label = "Batches with no event";
+            card.value = std::to_string(tte.batches_without_event) + " of " + std::to_string(tte.batches);
+            card.tooltip = "Risk sets are the batch: each row is compared only with rows in its own batch. A batch "
+                           "with no event adds nothing to the loss. Use large batches (the whole training set for a "
+                           "few thousand rows).";
+            card.line2 = "per epoch";
+            card.line2_tone = tte.batches_without_event > 0 ? Tone::Bad : Tone::Faint;
+            cards.push_back(std::move(card));
+        }
     }
     if (!facts.val_accuracy.Empty()) {
         const Series& v = facts.val_accuracy;
@@ -528,6 +585,11 @@ std::string Rows(const HeaderFacts& h) {
 
 }  // namespace
 
+bool ShowsRunTrace(const RunFacts& run, const HeaderFacts& h) {
+    const RunState state = StateOf(run, h);
+    return state == RunState::Training || state == RunState::Paused || Ended(state);
+}
+
 Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
     Header out;
     out.state = StateOf(run, h);
@@ -603,7 +665,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
     }
 
     // Where it ran and on what data (not while waiting: the route is not known yet).
-    if ((running && out.state != RunState::WaitingForGpu) || ended) {
+    if (ShowsRunTrace(run, h)) {
         if (h.route && !h.route->effective_backend.empty()) {
             const Route& r = *h.route;
             out.where = std::string(running ? "Runs on " : "Ran on ") + Place(r);
@@ -645,7 +707,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         const auto fresh = [&](const std::optional<Point>& p) { return p && p->x > finished + 1e-9; };
         if (fresh(run.latest_loss_point)) {
             out.now = "Latest batches: loss " + Format("%.4f", run.latest_loss_point->y);
-            if (fresh(run.latest_accuracy_point))
+            if (fresh(run.latest_accuracy_point) && !run.time_to_event)
                 out.now += kDot + std::string("accuracy ") + Format("%.2f%%", run.latest_accuracy_point->y);
             // The batch is on the status line; the speed here.
             if (run.batches_per_second > 0.0)
@@ -673,12 +735,16 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         }
         if ((loaded || restored) && h.checkpoint_epoch > 0 && h.has_checkpoint_validation) {
             out.active_model_detail = "(validation loss " + Format("%.4f", h.checkpoint_val_loss);
-            if (h.classification) out.active_model_detail += ", accuracy " + Format("%.2f%%", h.checkpoint_val_accuracy * 100.0);
+            if (h.classification && !h.time_to_event) out.active_model_detail += ", accuracy " + Format("%.2f%%", h.checkpoint_val_accuracy * 100.0);
             out.active_model_detail += ")";
         }
     }
     if (ended && h.has_test) {
-        if (h.classification) {
+        if (h.time_to_event) {
+            out.test = "Held-out test: C-index " +
+                       (h.test_c_index_text.empty() ? std::string("(no comparable pair)") : h.test_c_index_text) +
+                       ", loss " + Format("%.4f", h.test_loss);
+        } else if (h.classification) {
             out.test = "Held-out test: accuracy " + Format("%.2f%%", h.test_accuracy * 100.0) + ", loss " +
                        Format("%.4f", h.test_loss);
         } else {

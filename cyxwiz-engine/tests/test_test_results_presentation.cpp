@@ -2,8 +2,11 @@
 // real test (1 epoch, 5,311 samples, 61.04%): headline, classes with names,
 // best and worst classes, the largest confusion, mistakes, sorting, the
 // comparison (a failed run never compared against), and the CSV / JSON
-// exports of the shown results.
+// exports of the shown results. The <id>,prediction export of any model
+// (TOFIX269 269.4): a time-to-event model's risk, a regression's value, a
+// classifier's class or probabilities, the ID column picked, and the refusals.
 
+#include "../src/core/data_studio_results.h"
 #include "../src/core/test_evaluation_tables.h"
 #include <cyxwiz/model_evaluation.h>
 #include "../src/core/test_predictions_metrics.h"
@@ -117,6 +120,26 @@ void CheckOverview() {
 }
 
 // The Test Evaluation node's tables (TOFIX157): the panel's figures and order.
+// A time-to-event test (Cox Loss): the headline is the C-index, the chips
+// the Cox loss; no accuracy.
+void CheckTimeToEvent() {
+    TestingMetrics m;
+    m.is_complete = true;
+    m.time_to_event_mode = true;
+    m.total_samples = 300;
+    m.test_loss = 4.4761f;
+    m.test_c_index = 0.718f;
+    m.test_c_index_text = "0.718 (A 0.733, B 0.703)";
+    const View v = BuildView(m, nullptr);
+    bool accuracy = v.headline.find("ccuracy") != std::string::npos;
+    for (const auto& chip : v.chips) accuracy = accuracy || chip.text.find("ccuracy") != std::string::npos;
+    Check(v.headline == "Test C-index 0.718 (A 0.733, B 0.703)" && !accuracy,
+          "time to event: the headline is the test C-index, no accuracy: " + v.headline);
+    m.test_c_index_text.clear();
+    Check(BuildView(m, nullptr).headline == "Test C-index no comparable pairs",
+          "time to event without a comparable pair: " + BuildView(m, nullptr).headline);
+}
+
 void CheckEvaluationTables() {
     TestingMetrics m = SentimentRun(true);
     m.row_ids = {106, 319, 410, 6};
@@ -591,6 +614,181 @@ void CheckExports() {
     std::filesystem::remove_all(dir);
 }
 
+std::string Slurp(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+// One "<id>,prediction" line per test row, for any model.
+void CheckRowPredictions() {
+    // A time-to-event model: the risk, in the C-index's row order.
+    TestingMetrics tte;
+    tte.is_complete = true;
+    tte.time_to_event_mode = true;
+    tte.risks = {0.5, -1.25, 2.0, 0.1};
+    tte.row_ids = {4, 0, 9, 2};
+    tte.test_c_index = 0.75f;
+    tte.test_c_index_text = "0.750";
+    const std::vector<std::string> ids = {"r0005", "r0001", "r0010", "r0003"};
+    Check(RowPredictionChoices(tte) == std::vector<RowPrediction>({RowPrediction::Value}) &&
+              std::string(RowPredictionLabel(tte, RowPrediction::Value)) == "Risk",
+          "time to event: the risk is the one choice");
+    Check(RowPredictionsProblem(tte, RowPrediction::Value).empty() && RowPredictionRows(tte, RowPrediction::Value) == 4,
+          "time to event: four rows to write");
+    Check(RowPredictionsCsv(tte, RowPrediction::Value, "id", ids) == "id,prediction\nr0005,0.5\nr0001,-1.25\nr0010,2\nr0003,0.1\n",
+          "time to event: id,prediction with the risk: " + RowPredictionsCsv(tte, RowPrediction::Value, "id", ids));
+    Check(RowPredictionsCsv(tte, RowPrediction::Value, "id", ids, 2) == "id,prediction\nr0005,0.5\nr0001,-1.25\n",
+          "the preview keeps the first lines");
+    Check(RowPredictionsCsv(tte, RowPrediction::Value, "id", {"a", "b"}).empty(), "an ID per row, or nothing");
+    {
+        // The risk is a 32-bit number: its shortest float text, not the double's.
+        TestingMetrics noisy = tte;
+        noisy.risks = {static_cast<double>(0.29340887f), 0.5, 2.0, 0.1};
+        Check(RowPredictionsCsv(noisy, RowPrediction::Value, "id", ids, 1) == "id,prediction\nr0005,0.29340887\n",
+              "a float risk as float text: " + RowPredictionsCsv(noisy, RowPrediction::Value, "id", ids, 1));
+    }
+    Check(RowPredictionsCsv(tte, RowPrediction::Value, "row", {"5", "1"}, 2) == "row,prediction\n5,0.5\n1,-1.25\n" &&
+              RowPredictionsCsv(tte, RowPrediction::Value, "row", {"5"}, 2).empty(),
+          "a preview needs only its shown rows' IDs");
+    Check(!RowPredictionsProblem(tte, RowPrediction::Class).empty(), "a time-to-event model has no class");
+    const auto dir = std::filesystem::temp_directory_path() / "cyxwiz_row_predictions";
+    std::filesystem::create_directories(dir);
+    std::string error;
+    Check(WriteRowPredictionsCsv(tte, RowPrediction::Value, "id", ids, (dir / "p.csv").string(), &error) &&
+              Slurp(dir / "p.csv") == RowPredictionsCsv(tte, RowPrediction::Value, "id", ids),
+          "the file is the text: " + error);
+    Check(!WriteRowPredictionsCsv(tte, RowPrediction::Value, "id", {"a"}, (dir / "q.csv").string(), &error) &&
+              Contains(error, "1 values for 4 test rows"),
+          "too few IDs are refused in words: " + error);
+    TestingMetrics no_rows = tte;
+    no_rows.row_ids.clear();
+    Check(Contains(RowPredictionsProblem(no_rows, RowPrediction::Value), "table row"), "rows not known: no ID");
+    TestingMetrics not_kept = tte;
+    not_kept.risks.clear();
+    not_kept.row_ids.clear();
+    Check(Contains(RowPredictionsProblem(not_kept, RowPrediction::Value), "test again"), "risks not kept: test again");
+    // The full results export names the objective, the C-index and each risk.
+    Check(WriteTestResultsCsv(tte, (dir / "tte.csv").string(), &error), "time-to-event csv: " + error);
+    const std::string tte_csv = Slurp(dir / "tte.csv");
+    Check(Contains(tte_csv, "Objective,time_to_event") && Contains(tte_csv, "C-index,0.75") &&
+              Contains(tte_csv, "Index,Dataset row,Risk") && Contains(tte_csv, "1,1,-1.25") && !Contains(tte_csv, "Accuracy"),
+          "time-to-event results csv: objective, C-index and risks, no accuracy");
+    Check(WriteTestResultsJson(tte, (dir / "tte.json").string(), &error), "time-to-event json: " + error);
+    {
+        std::ifstream in(dir / "tte.json");
+        const auto j = nlohmann::json::parse(in);
+        Check(j["objective"] == "time_to_event" && j["rows"].size() == 4 && j["rows"][2]["risk"] == 2.0 &&
+                  j["rows"][2]["dataset_row"] == 10 && !j.contains("accuracy"),
+              "time-to-event results json");
+        TestingMetrics noisy = tte;
+        noisy.risks[0] = static_cast<double>(0.29340887f);
+        Check(WriteTestResultsCsv(noisy, (dir / "noisy.csv").string(), &error) &&
+                  WriteTestResultsJson(noisy, (dir / "noisy.json").string(), &error),
+              "float risks export: " + error);
+        Check(Contains(Slurp(dir / "noisy.csv"), "0,5,0.29340887\n") && Contains(Slurp(dir / "noisy.json"), "0.29340887") &&
+                  !Contains(Slurp(dir / "noisy.json"), "0.2934088706970215"),
+              "results csv and json write a float risk as float text");
+    }
+
+    // A regression: the value; several targets, one column each.
+    TestingMetrics regression;
+    regression.is_complete = true;
+    regression.regression_mode = true;
+    regression.regression_width = 1;
+    regression.regression_truth = {1.0f, 2.0f};
+    regression.regression_predictions = {1.5f, 0.25f};
+    regression.row_ids = {7, 3};
+    Check(RowPredictionsCsv(regression, RowPrediction::Value, "key", {"7", "3"}) == "key,prediction\n7,1.5\n3,0.25\n",
+          "regression: the value");
+    regression.regression_width = 2;
+    regression.regression_truth = {1.0f, 2.0f, 3.0f, 4.0f};
+    regression.regression_predictions = {1.5f, 2.5f, 3.5f, 4.5f};
+    Check(RowPredictionsCsv(regression, RowPrediction::Value, "key", {"7", "3"}) ==
+              "key,prediction_1,prediction_2\n7,1.5,2.5\n3,3.5,4.5\n",
+          "regression with two targets: a column each");
+
+    // A classifier: the class by name (by number without names), or the probabilities.
+    TestingMetrics classes = SentimentRun(true);
+    classes.row_ids = {0, 1, 2, 3};
+    const std::vector<std::string> four = {"a", "b", "c", "d,e"};
+    Check(RowPredictionChoices(classes) == std::vector<RowPrediction>({RowPrediction::Class, RowPrediction::Probability}),
+          "classifier: class or probability");
+    Check(RowPredictionsCsv(classes, RowPrediction::Class, "id", four) ==
+              "id,prediction\na,Normal\nb,Depression\nc,Anxiety\n\"d,e\",Normal\n",
+          "classifier: the class name, IDs quoted when needed: " + RowPredictionsCsv(classes, RowPrediction::Class, "id", four));
+    TestingMetrics unnamed = SentimentRun(false);
+    unnamed.row_ids = {0, 1, 2, 3};
+    Check(RowPredictionsCsv(unnamed, RowPrediction::Class, "id", four).find("\na,1\n") != std::string::npos,
+          "classifier without names: the class number, not 'Class 1'");
+    Check(Contains(RowPredictionsProblem(classes, RowPrediction::Probability), "probabilities"),
+          "probabilities not kept: said so");
+    TestingMetrics binary;
+    binary.is_complete = true;
+    binary.predictions = {1, 0};
+    binary.ground_truth = {1, 1};
+    binary.probability_classes = 2;
+    binary.class_probabilities = {0.25f, 0.75f, 0.875f, 0.125f};
+    binary.row_ids = {10, 11};
+    Check(RowPredictionsCsv(binary, RowPrediction::Probability, "id", {"x", "y"}) == "id,prediction\nx,0.75\ny,0.125\n",
+          "two classes: P(class 1)");
+    binary.probability_classes = 4;
+    binary.class_probabilities = {0.25f, 0.25f, 0.25f, 0.25f, 0.5f, 0.5f, 0.0f, 0.0f};
+    Check(RowPredictionsCsv(binary, RowPrediction::Probability, "id", {"x", "y"}) ==
+              "id,0,1,2,3\nx,0.25,0.25,0.25,0.25\ny,0.5,0.5,0,0\n",
+          "more classes: one column per class");
+
+    // A graph that reads several inputs keeps no per-row results, but a
+    // time-to-event model's risks come from its C-index pass: still exported.
+    {
+        TestingMetrics several = tte;
+        several.rows_note = kTestRowsNotKept;
+        Check(RowPredictionsProblem(several, RowPrediction::Value).empty(), "time to event with several inputs: exported");
+        TestingMetrics regression_several;
+        regression_several.is_complete = true;
+        regression_several.regression_mode = true;
+        regression_several.regression_width = 1;
+        regression_several.regression_predictions = {1.0f};
+        regression_several.row_ids = {0};
+        regression_several.rows_note = kTestRowsNotKept;
+        Check(RowPredictionsProblem(regression_several, RowPrediction::Value) == kTestRowsNotKept,
+              "a regression with several inputs: refused with the note");
+    }
+
+    // A missing ID is counted and refused: its line could not be matched.
+    {
+        const std::vector<std::string> gappy = {"r0005", "", "r0010", ""};
+        Check(MissingRowIds(gappy) == 2 && MissingRowIds(ids) == 0, "missing IDs counted");
+        Check(MissingRowIdsText(2, "id") == MissingRowIdsProblem(gappy, "id") && MissingRowIdsText(0, "id").empty(),
+              "the refusal from a count kept with the read IDs");
+        Check(Contains(MissingRowIdsProblem(gappy, "id"), "2 test rows have no value in 'id'") &&
+                  MissingRowIdsProblem(ids, "id").empty(),
+              "missing IDs in words: " + MissingRowIdsProblem(gappy, "id"));
+        Check(!WriteRowPredictionsCsv(tte, RowPrediction::Value, "id", gappy, (dir / "gappy.csv").string(), &error) &&
+                  Contains(error, "no value in 'id'") && !std::filesystem::exists(dir / "gappy.csv"),
+              "an export with missing IDs is refused: " + error);
+    }
+
+    // The ID column to start with: the ID role, else a name like an ID.
+    const std::vector<std::string> columns = {"x1", "row_key", "customer_id", "id"};
+    Check(DefaultRowIdColumn(columns, {}) == "customer_id", "a name ending in _id");
+    Check(DefaultRowIdColumn(columns, {{"row_key", ColumnRole::Id}}) == "row_key", "the ID role first");
+    Check(DefaultRowIdColumn({"x1", "x2"}, {}).empty(), "none: the dataset row");
+
+    // IDs read from the table as text.
+    studio::GatheredColumn numbers;
+    numbers.numeric = true;
+    numbers.numbers = {1042.0, 1.5, 0.0, -7.0};
+    numbers.valid = {1, 1, 0, 1};
+    Check(studio::GatheredTexts(numbers) == std::vector<std::string>({"1042", "1.5", "", "-7"}), "numeric IDs as text");
+    studio::GatheredColumn labels;
+    labels.labels = {"r1", "r2"};
+    labels.valid = {1, 1};
+    Check(studio::GatheredTexts(labels) == std::vector<std::string>({"r1", "r2"}), "text IDs as they are");
+    std::filesystem::remove_all(dir);
+}
+
 // Export Model: the formats of this build, the default file and its renaming.
 void CheckExportModel() {
     using namespace cyxwiz::model_export;
@@ -733,6 +931,7 @@ void CheckErrors() {
 }
 
 int main() {
+    CheckTimeToEvent();
     CheckErrors();
     CheckExportModel();
     CheckOpenModel();
@@ -748,6 +947,7 @@ int main() {
     CheckEvaluationTables();
     CheckComparison();
     CheckExports();
+    CheckRowPredictions();
     std::cout << "test results presentation: overview, classes, sorting, regression rows, thresholds and tables against scikit-learn, evaluation tables, comparison, exports, export model, open "
                  "model. OK\n";
     return 0;

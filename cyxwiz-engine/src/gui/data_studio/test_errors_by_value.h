@@ -20,6 +20,20 @@ class Table;
 
 namespace cyxwiz {
 
+class LambdaTask;
+
+// The tested table's columns that can be read at the test rows (not lists or
+// bytes); empty when `source` is not loaded.
+std::vector<std::string> TestedTableColumns(const std::string& source);
+
+// Reads `column` of the tested table `source` at `row_ids` (the table in
+// memory at once, a Parquet-backed table a row group at a time, reporting the
+// task's progress); false with `error` when it cannot ("Cancelled." when the
+// task was asked to stop). Also used by the Test view's Export predictions,
+// with `exact_integers` (ColumnGatherer: integer IDs keep their digits).
+bool GatherTestedColumn(const std::string& source, const std::string& column, const std::vector<int64_t>& row_ids,
+                        LambdaTask& task, studio::GatheredColumn& out, std::string& error, bool exact_integers = false);
+
 class ErrorsByValueView {
 public:
     ~ErrorsByValueView();

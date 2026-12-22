@@ -1061,11 +1061,13 @@ void PlotView::DrawPlot(ImVec2 size) {
                     ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 2.5f, c, 0.0f);
                     ImPlot::PlotStems(label, s.x.data(), s.y.data(), n(s.x));
                 } else if (s.dashed && kind == Kind::Line) {
-                    // The legend's entry in the line's colour; the line itself
-                    // clear (its points fit the axes and carry the markers),
-                    // its dashes drawn over it.
+                    // The legend's entry a faded tone of the line's colour
+                    // (ImPlot's legend draws a solid square, so a dashed line
+                    // would show the same square as its solid twin); the line
+                    // itself clear (its points fit the axes and carry the
+                    // markers), its dashes drawn over it.
                     const ImVec4 line = smoothed ? ui::WithAlpha(c, 0.55f) : c;
-                    ImPlot::SetNextLineStyle(line, smoothed ? 1.2f : 1.8f);
+                    ImPlot::SetNextLineStyle(ui::WithAlpha(c, 0.4f), smoothed ? 1.2f : 1.8f);
                     ImPlot::PlotDummy(label);
                     // Hidden by a click on its legend entry: no dashes either.
                     if (const ImPlotItem* entry = ImPlot::GetItem(label); !entry || entry->Show) {

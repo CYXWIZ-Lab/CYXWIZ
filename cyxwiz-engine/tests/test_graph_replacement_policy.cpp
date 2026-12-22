@@ -31,7 +31,10 @@ int main() {
         Check(gui::GraphReplacementBlockReason(state) == "a Data Input is loading its data",
               "a dialog's load owns the node it will register for");
         state.loading_node_data = false;
-        state.simulation = state.pipeline = state.reinforcement_learning = true;
+        state.pipeline = true;
+        Check(gui::GraphReplacementBlockReason(state) == "a data pipeline is active",
+              "a pipeline alone blocks replacement and destructive node edits");
+        state.simulation = state.reinforcement_learning = true;
         state.simulation = false;
         Check(!allowed(), "pipeline remains active after simulation stops");
         state.pipeline = false;

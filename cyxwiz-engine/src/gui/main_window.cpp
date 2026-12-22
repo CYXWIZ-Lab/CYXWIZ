@@ -32,6 +32,7 @@
 #include "node_config_dialog.h"
 #include "../core/graph_topology_utils.h"
 #include "graph_training_launcher.h"
+#include "graph_training_inputs.h"
 #include "../core/training_input_preparation.h"
 #include "engine_graph_training_dispatch.h"
 #include "node_editor.h"
@@ -155,6 +156,7 @@
 #include "../core/debug_memory_ownership_tracer.h"
 #include "../core/debug_node_inspector.h"
 #include "../core/training_trace_collector.h"
+#include "../core/training_activity.h"
 #include "../core/debug_run_store.h"
 #include "../core/layer_capture_settings.h"
 #include "../core/layer_capture_store.h"
@@ -2768,10 +2770,9 @@ bool MainWindow::OpenGraphInNodeEditor(const std::string& path) {
         return false;
     }
 
-    if (!node_editor_->LoadGraph(path)) {
-        spdlog::error("Failed to open graph file: {}", path);
-        return false;
-    }
+    // LoadGraph reports the reason itself. A busy editor can decline the
+    // switch before opening the file, which is not a file error.
+    if (!node_editor_->LoadGraph(path)) return false;
 
     node_editor_->Show();
     // The graph just opened is what the user looks at next, even when another
@@ -3379,10 +3380,10 @@ void MainWindow::UpdateLiveCompile() {
     // A new compile colours the pins; so does the last one when the canvas
     // cleared its colours (an undo that only moved nodes) and that compile is
     // of the graph as it is now.
+    if (!live_compile_->UpToDate()) return;
     const bool new_result = live_compile_->ResultSerial() != live_compile_serial_seen_;
-    const bool colours_cleared =
-        node_editor_->ValidationClears() != live_compile_clears_seen_ && live_compile_->UpToDate();
-    if ((!new_result && !colours_cleared) || !live_compile_->Config()) return;
+    const bool colours_cleared = node_editor_->ValidationClears() != live_compile_clears_seen_;
+    if (!new_result && !colours_cleared) return;
     live_compile_serial_seen_ = live_compile_->ResultSerial();
     live_compile_clears_seen_ = node_editor_->ValidationClears();
     // Pins and links show this compile, as the Compile button does.
@@ -3739,7 +3740,7 @@ bool MainWindow::StartTrainingPipelineRun(const std::vector<MLNode>& nodes, cons
     }
     const int feeder = cyxwiz::TrainingInputFeeder(nodes, links);
     if (feeder < 0 || !node_editor_->ExecuteDataPipelineThrough(feeder, /*with_checks=*/false)) return false;
-    training_pipeline_run_ = TrainingPipelineRun{node_editor_->GetDataPipelineTaskId(), feeder,
+    training_pipeline_run_ = TrainingPipelineRun{node_editor_->GetDataPipelineTask(), feeder,
                                                  cyxwiz::ProjectManager::Instance().GetProjectRoot()};
     spdlog::info("Train: running the data steps before the Data Split first; training starts when they end");
     if (training_plot_panel_) {
@@ -3752,27 +3753,44 @@ bool MainWindow::StartTrainingPipelineRun(const std::vector<MLNode>& nodes, cons
 // The run Train started: when it ends, train on its result, or say why not.
 void MainWindow::PollTrainingPipelineRun() {
     if (!training_pipeline_run_) return;
-    if (!node_editor_) {
+    const auto abandon = [this](const std::string& reason) {
         training_pipeline_run_.reset();
+        if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+            training_plot_panel_->SetPreparationFailed(reason);
+        EndTrainLaunch(reason);
+    };
+    if (!node_editor_) {
+        abandon("Not started: the canvas closed while the data steps ran.");
         return;
     }
-    const auto task = cyxwiz::AsyncTaskManager::Instance().GetTask(training_pipeline_run_->task_id);
-    std::optional<cyxwiz::TaskInfo> info;
-    if (task) info = task->GetInfo();
-    if (info && (info->state == cyxwiz::TaskState::Pending || info->state == cyxwiz::TaskState::Running)) return;
-    const TrainingPipelineRun run = *training_pipeline_run_;
+    const auto& task = training_pipeline_run_->task;
+    const auto state = task ? task->GetState() : cyxwiz::TaskState::Failed;
+    if (state == cyxwiz::TaskState::Pending || state == cyxwiz::TaskState::Running) return;
+    const auto run = std::move(*training_pipeline_run_);
     training_pipeline_run_.reset();
     if (cyxwiz::ProjectManager::Instance().GetProjectRoot() != run.project) {
         spdlog::info("Train: the project changed while the data steps ran; not training");
-        EndTrainLaunch("Not started: the project changed while the data steps ran.");
+        abandon("Not started: the project changed while the data steps ran.");
+        return;
+    }
+    // LastRunResult belongs to the current canvas run. A replacement may
+    // reuse the same feeder ID, even in the same project.
+    if (!run.task || run.task != node_editor_->GetDataPipelineTask()) {
+        abandon("Not started: the data pipeline changed while the data steps ran.");
         return;
     }
     std::optional<std::string> result;
-    if (info && info->state == cyxwiz::TaskState::Completed) result = node_editor_->LastRunResult(run.feeder);
+    if (state == cyxwiz::TaskState::Completed) {
+        if (cyxwiz::TrainingInputFeeder(node_editor_->GetNodes(), node_editor_->GetLinks()) != run.feeder ||
+            node_editor_->NodeRunOutOfDate(run.feeder)) {
+            abandon("Not started: the training input changed while the data steps ran. Run Train again.");
+            return;
+        }
+        result = node_editor_->LastRunResult(run.feeder);
+    }
     if (!result) {
-        std::string why = "the run left no table";
-        if (info && !info->error_message.empty()) why = info->error_message;
-        else if (info && info->state == cyxwiz::TaskState::Cancelled) why = "the run was cancelled";
+        std::string why = run.task->GetErrorMessage();
+        if (why.empty()) why = state == cyxwiz::TaskState::Cancelled ? "the run was cancelled" : "the run left no table";
         spdlog::error("Train: the data steps before the Data Split failed: {}", why);
         compile_result_success_ = false;
         compile_result_issues_.clear();
@@ -3785,8 +3803,8 @@ void MainWindow::PollTrainingPipelineRun() {
         return;
     }
     spdlog::info("Train: the data steps ended; training reads '{}'", *result);
-    training_pipeline_result_ = *result;
-    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+    // A refusal before compilation finishes must not leave this table for a later Train.
+    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks(), std::move(*result));
 }
 
 // The loads Train or a Studio Debugger run started: when all have ended,
@@ -3828,7 +3846,12 @@ void MainWindow::PollDataInputLoads() {
     };
     if (!node_editor_ || cyxwiz::ProjectManager::Instance().GetProjectRoot() != data_input_loads_project_) {
         spdlog::info("The project changed while its data loaded; not starting");
-        if (train) EndTrainLaunch("Not started: the project changed while its data loaded.");
+        if (train) {
+            const std::string reason = "Not started: the project changed while its data loaded.";
+            if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+                training_plot_panel_->SetPreparationFailed(reason);
+            EndTrainLaunch(reason);
+        }
         debugger_not_started("the project changed while its data loaded.");
         return;
     }
@@ -4133,7 +4156,8 @@ void MainWindow::TrainCanvasGraph() {
     }
 }
 
-void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                        std::string canvas_dataset) {
     // A launch Results > Cross-validation / Learning curve marked: Train's own
     // checks and preparation, then its own dispatch. A stop on the way ends it
     // with a word in the view, except while the data loads, the data steps run
@@ -4366,7 +4390,6 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // The canvas already prepared this data: training reads that table and
         // prepares nothing, so it needs no memory plan for a preparation either.
         // A Train that just ran the steps itself reads that run's result.
-        std::string canvas_dataset = std::exchange(training_pipeline_result_, std::string());
         if (canvas_dataset.empty()) canvas_dataset = CanvasPreparedTrainingInput(node_editor_.get(), nodes, links);
         // The same table kept on disk by an earlier session (TOFIX178 S0-e2):
         // training loads it and nothing runs.
@@ -4504,7 +4527,8 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // The report is for this graph only: one opened or cleared during
         // the check gets no card for these columns and node ids.
         const uint64_t launch_graph = node_editor_ ? node_editor_->GraphGeneration() : 0;
-        auto on_missing_values = [this, nodes, source_dataset, launch_graph, held = static_cast<bool>(node_editor_callback),
+        auto on_missing_values = [this, sources = detail::MissingValueSources(nodes, config), source_dataset,
+                                  launch_graph, held = static_cast<bool>(node_editor_callback),
                                   not_started = marked ? marked->not_started : nullptr](
                                      std::vector<MissingValuesBlock> blocks) {
             const std::string why = "Not started: the data has missing values (the report says where).";
@@ -4518,12 +4542,12 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 spdlog::info("Missing values: the graph changed during the check; no report");
                 return;
             }
-            ShowMissingValuesReport(blocks, nodes, source_dataset);
+            ShowMissingValuesReport(std::move(blocks), sources, source_dataset);
         };
 
         auto launch_result = StartGraphTrainingFromCompiledConfig(
             nodes, links, std::move(config), registry, plot_panel,
-            node_editor_callback, dispatch_training,
+            std::move(node_editor_callback), std::move(dispatch_training),
             memory_preflight.estimate_available
                 ? std::make_optional(memory_preflight.evidence)
                 : std::nullopt,
@@ -4854,13 +4878,12 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     // that training is live. A finished run is shown as historical and does
     // not feed this run's execution summary, analyzers or recommendations
     // (Runtime Trace inspects it on purpose, so it may analyze it).
-    const auto training_trace =
-        cyxwiz::TrainingTraceCollector::LatestTrace();
+    auto training_trace = cyxwiz::TrainingTraceCollector::LatestTrace();
     if (training_trace.available) {
-        session.training_trace = training_trace;
+        session.training_trace = std::move(training_trace);
         const bool live = cyxwiz::IsTrainingTraceLive(
-            training_trace,
-            cyxwiz::TrainingManager::Instance().IsTrainingActive());
+            session.training_trace,
+            cyxwiz::TrainingManager::Instance().IsTrainingActive() || cyxwiz::TrainingActivity::RLActive());
         session.training_trace_historical = !live;
         if (live) {
             session.execution =
@@ -6134,6 +6157,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.norm_imagenet = config.preprocessing.norm_statistics == "imagenet";
         facts.norm_at_run = config.preprocessing.NormalizeMeasuresAtRunStart();
         facts.norm_per_channel = config.preprocessing.norm_per_channel;
+        facts.norm_per_column = config.preprocessing.norm_per_column;
         facts.one_hot = config.preprocessing.has_onehot;
         facts.num_classes = static_cast<int>(config.preprocessing.num_classes);
 
@@ -6196,8 +6220,10 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
     }
     const auto fingerprint = cyxwiz::ModelGraphHash(nodes, links);
     const std::weak_ptr<int> lifetime = test_callback_lifetime_;
-    test_preparation_task_ = cyxwiz::SubmitGraphCompileTask(nodes, links,
-        [this, lifetime, nodes, links, model, fingerprint](bool success,
+    auto graph = std::make_shared<const cyxwiz::GraphCompileSnapshot>(
+        cyxwiz::GraphCompileSnapshot{nodes, links});
+    test_preparation_task_ = cyxwiz::SubmitGraphCompileSnapshot(graph,
+        [this, lifetime, graph, model, fingerprint](bool success,
             const std::string& error, cyxwiz::TrainingConfiguration config) {
             if (lifetime.expired()) return;
             test_preparation_task_.reset();
@@ -6215,7 +6241,7 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
                 ShowOperationError("Cannot run test", busy + ". Run Test again when it has finished.");
                 return;
             }
-            try { StartTestingWithConfig(nodes, links, std::move(config)); }
+            try { StartTestingWithConfig(graph->nodes, graph->links, std::move(config)); }
             catch (const std::exception& error) { spdlog::error("Run Test launch failed: {}", error.what()); }
         });
 }
@@ -6765,7 +6791,7 @@ void MainWindow::RenderStatusBar() {
 
         // Reserve the task control before showing a menu hint. The menu
         // tooltip always carries the full text, even on narrow windows.
-        const auto running_tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTasks();
+        const auto running_tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTaskCount();
         const float tasks_width = cyxwiz::TaskStatusIndicator::Width(running_tasks);
         const bool has_tasks = tasks_width > 0.0f && task_progress_panel_;
         const float right_width = has_tasks ? tasks_width : ImGui::CalcTextSize(ICON_FA_CIRCLE_CHECK " Ready").x;

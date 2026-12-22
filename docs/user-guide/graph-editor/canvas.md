@@ -116,10 +116,14 @@ its run state (Executing..., Completed, Error or Pending...).
 - Press **Delete** to remove the selected nodes and their links, or
   right-click a node and choose **Delete**. **Delete** does not remove a
   link; see [Connect nodes](connect-nodes.md#remove-a-link).
-- **Ctrl+D** duplicates the selection; **Ctrl+C**, **Ctrl+X** and
-  **Ctrl+V** copy, cut and paste it. The copies land at a fixed spot near
-  the top-left of the graph area, not beside the originals; press **F** if
-  you cannot see them.
+- **Ctrl+D** duplicates the selection. To duplicate just one node, right-click
+  it and choose **Duplicate**. **Ctrl+C**, **Ctrl+X** and **Ctrl+V** copy, cut
+  and paste the selection. The editor looks for free space near the centre
+  of the view for a single node. Multiple nodes keep their relative positions.
+  Press **F** to bring the selection into view.
+- Deleting or cutting a selection takes one undo step. A Data Input that
+  shares a loaded dataset with another input keeps access when you delete
+  the other input.
 - Right-click empty canvas and choose **Actions > Align / Distribute** to
   line up two or more selected nodes, or **Auto Layout (Grid)** to tidy
   them.
@@ -154,7 +158,7 @@ Right-click empty canvas for the canvas menu (add nodes, **Actions**).
   of its own. **Ctrl+Z** goes back to the graph as it was before the last
   canvas change, so it also takes back every setting you changed since
   then. Check your settings after an undo.
-- Groups and frames are not part of undo; see
+- You can also undo group edits and frame moves or resizes. See
   [Organise a graph](groups-frames-and-names.md).
 
 ## Save the graph

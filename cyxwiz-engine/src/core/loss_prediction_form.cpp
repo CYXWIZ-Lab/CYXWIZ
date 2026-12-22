@@ -111,6 +111,7 @@ PredictionForm PredictionFormOfNode(gui::NodeType type) {
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::CrossAttention:
         case gui::NodeType::LengthRegulator:
+        case gui::NodeType::MonotonicAlignment:
         case gui::NodeType::LinearAttention:
         case gui::NodeType::TransformerEncoder:
         case gui::NodeType::TransformerDecoder:
@@ -158,6 +159,7 @@ std::string LossDisplayName(gui::NodeType loss_type) {
         case gui::NodeType::BCEWithLogits: return "BCE with Logits";
         case gui::NodeType::NLLLoss: return "NLL Loss";
         case gui::NodeType::PreferencePairLoss: return "Preference Loss (DPO)";
+        case gui::NodeType::CoxLoss: return "Cox Loss";
         case gui::NodeType::MSELoss: return "MSE Loss";
         case gui::NodeType::L1Loss: return "L1 Loss";
         case gui::NodeType::SmoothL1Loss: return "Smooth L1 Loss";
@@ -205,7 +207,8 @@ LossFormCheck CheckLossPredictionForm(gui::NodeType loss_type,
     const bool checked = loss_type == gui::NodeType::CrossEntropyLoss || loss_type == gui::NodeType::FocalLoss ||
                          loss_type == gui::NodeType::BCELoss || loss_type == gui::NodeType::BCEWithLogits ||
                          loss_type == gui::NodeType::NLLLoss || loss_type == gui::NodeType::PreferencePairLoss ||
-                         IsContinuousLoss(loss_type) || IsProbabilityMaskLoss(loss_type);
+                         loss_type == gui::NodeType::CoxLoss || IsContinuousLoss(loss_type) ||
+                         IsProbabilityMaskLoss(loss_type);
     if (!checked) {
         out.verdict = LossFormVerdict::NoCheck;
         return out;
@@ -248,6 +251,14 @@ LossFormCheck CheckLossPredictionForm(gui::NodeType loss_type,
                 out.verdict = LossFormVerdict::Error;
                 out.message = "BCE Loss takes probabilities 0..1, and Softmax then Tensor Log gives "
                               "log-probabilities (0 or less): put a Sigmoid right before the loss instead";
+            }
+            return out;
+        // A log risk: any real number, no activation.
+        case gui::NodeType::CoxLoss:
+            if (last_op.form == PredictionForm::Probability || last_op.form == PredictionForm::LogSoftmax) {
+                out.verdict = LossFormVerdict::Warning;
+                out.message = "Cox Loss reads a log risk (any number, no activation), and " + op +
+                              " bounds it: remove it, so the model can rank the rows freely";
             }
             return out;
         case gui::NodeType::NLLLoss:

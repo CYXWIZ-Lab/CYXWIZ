@@ -32,6 +32,49 @@ void Wrapped(const ImVec4& colour, const std::string& text) {
 
 }  // namespace
 
+std::vector<std::string> TestedTableColumns(const std::string& source) {
+    std::shared_ptr<arrow::Schema> schema;
+    if (const auto memory = DataRegistry::Instance().GetArrowDataset(source)) {
+        if (const auto table = memory->GetArrowTable()) schema = table->schema();
+    } else if (const auto disk = DataRegistry::Instance().GetParquetBackedDataset(source)) {
+        schema = disk->GetSchema();
+    }
+    std::vector<std::string> columns;
+    if (schema)
+        for (const auto& field : schema->fields())
+            if (!arrow::is_nested(field->type()->id()) && field->type()->id() != arrow::Type::BINARY &&
+                field->type()->id() != arrow::Type::LARGE_BINARY)
+                columns.push_back(field->name());
+    return columns;
+}
+
+bool GatherTestedColumn(const std::string& source, const std::string& column, const std::vector<int64_t>& row_ids,
+                        LambdaTask& task, studio::GatheredColumn& out, std::string& error, bool exact_integers) {
+    studio::ColumnGatherer gatherer(row_ids, exact_integers);
+    bool ok = true;
+    if (const auto memory = DataRegistry::Instance().GetArrowDataset(source)) {
+        const auto table = memory->GetArrowTable();
+        ok = table && gatherer.Add(table->GetColumnByName(column), error);
+    } else if (const auto disk = DataRegistry::Instance().GetParquetBackedDataset(source)) {
+        const int groups = disk->GetNumRowGroups();
+        for (int g = 0; ok && g < groups; ++g) {
+            if (task.ShouldStop()) {
+                error = "Cancelled.";
+                return false;
+            }
+            task.ReportProgress(static_cast<float>(g) / static_cast<float>(std::max(1, groups)),
+                                "row group " + std::to_string(g + 1) + " of " + std::to_string(groups));
+            ok = gatherer.Add(disk->ReadRowGroupColumn(g, column), error);
+        }
+    } else {
+        error = "'" + source + "' is no longer loaded; load it again to read its columns";
+        return false;
+    }
+    if (ok) ok = gatherer.Finish(out, error);
+    if (!ok && error.empty()) error = "the column could not be read";
+    return ok;
+}
+
 ErrorsByValueView::~ErrorsByValueView() { CancelTask(); }
 
 void ErrorsByValueView::CancelTask() {
@@ -67,31 +110,10 @@ void ErrorsByValueView::SliceBy(const std::string& column) {
     task_ = AsyncTaskManager::Instance().RunAsync(
         "Error by " + column,
         [source, column, row_ids, errors, outcome](LambdaTask& task) {
-            studio::ColumnGatherer gatherer(row_ids);
-            std::string error;
-            bool ok = true;
-            if (const auto memory = DataRegistry::Instance().GetArrowDataset(source)) {
-                const auto table = memory->GetArrowTable();
-                ok = table && gatherer.Add(table->GetColumnByName(column), error);
-            } else if (const auto disk = DataRegistry::Instance().GetParquetBackedDataset(source)) {
-                const int groups = disk->GetNumRowGroups();
-                for (int g = 0; ok && g < groups; ++g) {
-                    if (task.ShouldStop()) {
-                        task.MarkFailed("Cancelled.");
-                        return;
-                    }
-                    task.ReportProgress(static_cast<float>(g) / static_cast<float>(std::max(1, groups)),
-                                        "row group " + std::to_string(g + 1) + " of " + std::to_string(groups));
-                    ok = gatherer.Add(disk->ReadRowGroupColumn(g, column), error);
-                }
-            } else {
-                ok = false;
-                error = "'" + source + "' is no longer loaded; load it again to slice by its columns";
-            }
             studio::GatheredColumn values;
-            if (ok) ok = gatherer.Finish(values, error);
-            if (!ok) {
-                outcome->error = error.empty() ? "the column could not be read" : error;
+            std::string error;
+            if (!GatherTestedColumn(source, column, row_ids, task, values, error)) {
+                outcome->error = error;
                 task.MarkFailed(outcome->error);
                 return;
             }
@@ -115,19 +137,7 @@ void ErrorsByValueView::Render() {
     }
     // The tested table's columns that can be sliced (not lists or bytes), read
     // while it is loaded; the list fills in when it is loaded again.
-    if (columns_.empty()) {
-        std::shared_ptr<arrow::Schema> schema;
-        if (const auto memory = DataRegistry::Instance().GetArrowDataset(row_errors_.source_dataset)) {
-            if (const auto table = memory->GetArrowTable()) schema = table->schema();
-        } else if (const auto disk = DataRegistry::Instance().GetParquetBackedDataset(row_errors_.source_dataset)) {
-            schema = disk->GetSchema();
-        }
-        if (schema)
-            for (const auto& field : schema->fields())
-                if (!arrow::is_nested(field->type()->id()) && field->type()->id() != arrow::Type::BINARY &&
-                    field->type()->id() != arrow::Type::LARGE_BINARY)
-                    columns_.push_back(field->name());
-    }
+    if (columns_.empty()) columns_ = TestedTableColumns(row_errors_.source_dataset);
     if (columns_.empty()) {
         Wrapped(t.text_dim, "The tested table '" + row_errors_.source_dataset +
                                 "' is not loaded; load it (its Data Input) to slice the error by its columns.");

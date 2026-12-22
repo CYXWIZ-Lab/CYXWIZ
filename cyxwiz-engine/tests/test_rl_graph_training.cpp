@@ -25,6 +25,7 @@
 #include "../src/core/graph_compiler.h"
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/training_trace_collector.h"
+#include "../src/core/training_activity.h"
 #include <cyxwiz/neural_provider.h>
 #include "../src/core/rl/policy_playback.h"
 #include "../src/core/rl/policy_stress_test.h"
@@ -769,7 +770,15 @@ void CheckStopAndFailure() {
     cyxwiz::rl::RLTrainingRun run;
     std::string error;
     SelectCpu();
+    {
+        cyxwiz::TrainingActivity supervised;
+        Check(!run.Start(config, "", error) && !run.Active(), "RL cannot replace a supervised trace");
+    }
     Check(run.Start(config, "", error), "a long run starts: " + error);
+    Check(cyxwiz::rl::RLTrainingRun::AnyActive(), "RL owns the trace before Start returns");
+    cyxwiz::rl::RLTrainingRun second;
+    Check(!second.Start(config, "", error), "another RL worker cannot replace the first trace");
+    Check(!cyxwiz::TrainingActivity{}, "a supervised launch cannot attach to RL");
     run.Pause();
     Check(run.Paused(), "it pauses");
     run.Resume();
@@ -786,6 +795,8 @@ void CheckStopAndFailure() {
     Wait(run, 30.0);
     Check(run.GetState() == cyxwiz::rl::RLTrainingRun::State::Failed && !run.Message().empty(),
           "it fails with the reason: " + run.Message());
+    run.StopAndWait();
+    Check(!cyxwiz::TrainingActivity::Busy(), "failed RL worker releases the trace");
 }
 
 // The run's device is the chosen route, reported as such; Strict refuses a

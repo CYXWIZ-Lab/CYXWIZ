@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
@@ -78,7 +79,45 @@ TestRowErrors RowErrorsFromPredictions(const std::shared_ptr<arrow::Table>& tabl
 
 // ---- ColumnGatherer ---------------------------------------------------------
 
-ColumnGatherer::ColumnGatherer(const std::vector<int64_t>& row_ids) : row_ids_(row_ids), order_(row_ids.size()) {
+namespace {
+
+bool IsArrowInteger(arrow::Type::type id) {
+    switch (id) {
+        case arrow::Type::INT8: case arrow::Type::INT16: case arrow::Type::INT32: case arrow::Type::INT64:
+        case arrow::Type::UINT8: case arrow::Type::UINT16: case arrow::Type::UINT32: case arrow::Type::UINT64:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// An integer array's value at `i` as its exact digits (a double holds integers
+// exactly only up to 2^53).
+template <typename ArrayType>
+std::string DigitsOf(const arrow::Array& array, int64_t i) {
+    char buf[24];
+    const auto end = std::to_chars(buf, buf + sizeof(buf), static_cast<const ArrayType&>(array).Value(i));
+    return std::string(buf, end.ptr);
+}
+
+std::string IntegerDigits(const arrow::Array& array, int64_t i) {
+    switch (array.type_id()) {
+        case arrow::Type::INT8: return DigitsOf<arrow::Int8Array>(array, i);
+        case arrow::Type::INT16: return DigitsOf<arrow::Int16Array>(array, i);
+        case arrow::Type::INT32: return DigitsOf<arrow::Int32Array>(array, i);
+        case arrow::Type::INT64: return DigitsOf<arrow::Int64Array>(array, i);
+        case arrow::Type::UINT8: return DigitsOf<arrow::UInt8Array>(array, i);
+        case arrow::Type::UINT16: return DigitsOf<arrow::UInt16Array>(array, i);
+        case arrow::Type::UINT32: return DigitsOf<arrow::UInt32Array>(array, i);
+        case arrow::Type::UINT64: return DigitsOf<arrow::UInt64Array>(array, i);
+        default: return std::string();
+    }
+}
+
+}  // namespace
+
+ColumnGatherer::ColumnGatherer(const std::vector<int64_t>& row_ids, bool exact_integers)
+    : row_ids_(row_ids), order_(row_ids.size()), exact_integers_(exact_integers) {
     for (size_t i = 0; i < order_.size(); ++i) order_[i] = i;
     std::stable_sort(order_.begin(), order_.end(), [&](size_t a, size_t b) { return row_ids_[a] < row_ids_[b]; });
     column_.valid.assign(row_ids_.size(), 0);
@@ -96,8 +135,9 @@ bool ColumnGatherer::Add(const std::shared_ptr<arrow::ChunkedArray>& piece, std:
             return false;
         }
         column_.numeric = IsArrowNumber(type->id());
+        column_.integer = exact_integers_ && column_.numeric && IsArrowInteger(type->id());
         if (column_.numeric) column_.numbers.assign(row_ids_.size(), 0.0);
-        else column_.labels.assign(row_ids_.size(), std::string());
+        if (!column_.numeric || column_.integer) column_.labels.assign(row_ids_.size(), std::string());
         typed_ = true;
     }
     int64_t chunk_start = offset_;
@@ -116,6 +156,7 @@ bool ColumnGatherer::Add(const std::shared_ptr<arrow::ChunkedArray>& piece, std:
                 const double v = ArrowNumberAt(*chunk, local);
                 if (std::isnan(v)) continue;
                 column_.numbers[at] = v;
+                if (column_.integer) column_.labels[at] = IntegerDigits(*chunk, local);
             } else {
                 const auto scalar = chunk->GetScalar(local);
                 if (!scalar.ok()) continue;
@@ -140,6 +181,29 @@ bool ColumnGatherer::Finish(GatheredColumn& out, std::string& error) {
 }
 
 // ---- SliceErrors ------------------------------------------------------------
+
+std::vector<std::string> GatheredTexts(const GatheredColumn& column) {
+    const size_t rows = column.numeric ? column.numbers.size() : column.labels.size();
+    std::vector<std::string> out(rows);
+    for (size_t i = 0; i < rows; ++i) {
+        if (i < column.valid.size() && !column.valid[i]) continue;
+        if (!column.numeric || column.integer) {
+            out[i] = column.labels[i];
+            continue;
+        }
+        const double v = column.numbers[i];
+        if (!std::isfinite(v)) continue;
+        char buf[40];
+        if (v == std::floor(v) && std::abs(v) < 9.0e15) {
+            std::snprintf(buf, sizeof(buf), "%.0f", v);
+            out[i] = buf;
+        } else {
+            const auto end = std::to_chars(buf, buf + sizeof(buf), v);
+            out[i] = std::string(buf, end.ptr);
+        }
+    }
+    return out;
+}
 
 ErrorSlices SliceErrors(const GatheredColumn& column, const std::vector<double>& errors, size_t max_values, size_t bins) {
     ErrorSlices out;

@@ -69,11 +69,14 @@ void ShutdownRetiresQueuedAndStopsRunning() {
     manager.Initialize(1);
     Blocker running(manager, /*cancellable=*/true);
     std::atomic<int> bodies = 0, completions = 0, cancel_callbacks = 0;
-    auto queued = std::make_shared<LambdaTask>("queued at shutdown", [&](auto& self) {
+    auto token = std::make_shared<int>(0);
+    std::weak_ptr<int> retained = token;
+    auto queued = std::make_shared<LambdaTask>("queued at shutdown", [&, token](auto& self) {
         ++bodies; self.MarkCompleted();
     });
     queued->SetCancellationCallback([&] { ++cancel_callbacks; });
-    queued->SetCompletionCallback([&](bool, const std::string&) { ++completions; });
+    queued->SetCompletionCallback([&, token](bool, const std::string&) { ++completions; });
+    token.reset();
     running.task->SetCompletionCallback([&](bool, const std::string&) { ++completions; });
     manager.Submit(queued);
 
@@ -82,6 +85,7 @@ void ShutdownRetiresQueuedAndStopsRunning() {
     Check(report.running_cancel_requested == 1, "shutdown asks the running task to stop");
     Check(report.drained && report.unfinished_tasks.empty(), "cooperative task drains in time");
     Check(bodies == 0, "queued body never runs during shutdown");
+    Check(retained.expired(), "shutdown releases skipped work and undeliverable completion");
     Check(queued->GetState() == TaskState::Cancelled, "queued task retires Cancelled");
     Check(queued->GetStatusMessage().find("shutting down") != std::string::npos,
           "queued cancellation names the shutdown");
@@ -118,9 +122,13 @@ void SubmitDuringShutdownIsRejected() {
     Blocker running(manager, /*cancellable=*/true);
     std::atomic<int> late_bodies = 0;
     std::shared_ptr<LambdaTask> late;
+    std::weak_ptr<int> rejected_data;
     running.task->SetCancellationCallback([&] {
+        auto data = std::make_shared<int>(3);
+        rejected_data = data;
         late = std::make_shared<LambdaTask>("submitted during shutdown",
-            [&](auto&) { ++late_bodies; });
+            [&, data](auto&) { ++late_bodies; });
+        late->SetCompletionCallback([data](bool, const std::string&) {});
         manager.Submit(late);
     });
     const auto report = manager.Shutdown(2s);
@@ -130,6 +138,7 @@ void SubmitDuringShutdownIsRejected() {
     Check(late->GetStatusMessage().find("Rejected") != std::string::npos,
           "late submission states the rejection");
     Check(late_bodies == 0, "late submission never runs");
+    Check(rejected_data.expired(), "rejected task releases body and completion before history eviction");
 }
 
 // 5: a task that ignores cancellation cannot hold shutdown hostage, and its
@@ -228,6 +237,15 @@ void RetiredTaskExplicitPostsAreDiscarded() {
             self.MarkCompleted();
             state->posted.set_value();
         });
+    auto cleaned = std::make_shared<std::promise<void>>();
+    auto cleanup = cleaned->get_future();
+    auto token = std::shared_ptr<int>(new int(1), [owner, old, cleaned, &manager](int* p) {
+        delete p;
+        PostBoth(manager, owner, old);
+        cleaned->set_value();
+    });
+    task->SetProgressCallback([token](float, const std::string&) {});
+    token.reset();
     manager.Submit(task);
     Check(entered.wait_for(5s) == std::future_status::ready, "old explicit-post task entered");
     Check(!manager.Shutdown(50ms).drained, "old explicit-post task outlives bounded shutdown");
@@ -235,6 +253,7 @@ void RetiredTaskExplicitPostsAreDiscarded() {
     release.Release();
     Check(posted.wait_for(5s) == std::future_status::ready, "old task finished explicit and nested posts");
     Check(WaitFor([&] { return manager.GetActiveTaskCount() == 0; }), "old posting task retired");
+    Check(cleanup.wait_for(5s) == std::future_status::ready, "progress capture released by the retired worker");
     Check(state->nested == TaskState::Completed && state->throwing == TaskState::Failed,
           "nested old-generation tasks preserve their normal and failure outcomes");
     Pump(manager);
@@ -453,8 +472,157 @@ void FinishedTaskReleasesItsCaptures() {
     }), "task completed");
     Check(WaitFor([&] { return manager.GetActiveTaskCount() == 0; }), "task retired");
     Check(watch.expired(), "the finished task released what it captured");
+
+    auto result = std::make_shared<int>(42);
+    std::weak_ptr<int> retained = result;
+    bool delivered = false;
+    const auto callback_id = manager.RunAsync("delivers captured data", [](auto&) {}, nullptr,
+        [result, &delivered](bool ok, const std::string&) { delivered = ok && *result == 42; });
+    result.reset();
+    Check(WaitFor([&] { manager.ProcessCompletedCallbacks(); return delivered; }), "completion received data");
+    Check(manager.GetTask(callback_id) != nullptr && retained.expired(),
+          "completed task remains listed without holding the callback payload");
     Check(manager.Shutdown(2s).drained, "shutdown after the capture check");
 }
+// Captures can own GUI resources whose cleanup posts work or looks up history.
+void CleanupCanReenterManager() {
+    auto& manager = AsyncTaskManager::Instance();
+    manager.Initialize(1);
+    auto owner = std::make_shared<int>(0);
+    std::vector<int> order;
+    const auto post_on_release = [&] {
+        return std::shared_ptr<int>(new int(0), [&](int* p) {
+            delete p;
+            manager.PostToMainThread([&] { order.push_back(3); });
+        });
+    };
+    manager.PostToMainThread([&] { order.push_back(1); });
+    manager.PostToMainThread(owner, [&, token = post_on_release()] { order.push_back(0); });
+    manager.PostToMainThread([&] { order.push_back(2); });
+    manager.CancelOwnedBy(owner);
+    manager.ProcessCompletedCallbacks();
+    Check(order == std::vector<int>({1, 2, 3}), "discard cleanup posts after surviving callbacks");
+
+    std::vector<size_t> counts;
+    // A history observer must be owned by the task itself. Its handlers
+    // are released on retirement, well before the history entry is evicted.
+    struct Observer : LambdaTask {
+        explicit Observer(std::vector<size_t>& sink)
+            : LambdaTask("history observer", [](auto& self) { self.MarkCompleted(); }), counts(sink) {}
+        ~Observer() override { counts.push_back(AsyncTaskManager::Instance().GetFinishedTaskCount()); }
+        std::vector<size_t>& counts;
+    };
+    const auto add_task = [&] {
+        auto observer = std::make_shared<Observer>(counts);
+        manager.Submit(observer);
+        Check(WaitFor([&] { return manager.GetActiveTaskCount() == 0 && observer.use_count() == 2; }),
+              "history alone keeps the observer after worker release");
+    };
+    add_task();
+    for (int i = 0; i < 100; ++i) manager.RunHere("fill history", [](LambdaTask&) {});
+    Check(counts == std::vector<size_t>({100}), "eviction cleanup reads the bounded history");
+    add_task();
+
+    manager.PostToMainThread([token = post_on_release()] {});
+    const auto report = manager.Shutdown(2s);
+    Check(report.drained && report.callbacks_discarded == 1, "shutdown discards pending delivery");
+    Check(counts == std::vector<size_t>({100, 0}), "shutdown cleanup sees emptied task history");
+    manager.ProcessCompletedCallbacks();
+    Check(order.size() == 3, "shutdown rejects a cleanup post");
+}
+
+// Cancel can win between the worker dispatch gate and installation of a
+// query interrupt. Neither ordering should lose the interrupt or call it twice.
+void LateInterruptAndStatusCopies() {
+    auto& manager = AsyncTaskManager::Instance();
+    manager.Initialize(1);
+    std::atomic<int> interrupts = 0;
+    std::promise<void> entered, resume;
+    auto ready = entered.get_future();
+    auto gate = resume.get_future().share();
+    auto task = std::make_shared<LambdaTask>("install interrupt", [&](LambdaTask& self) {
+        self.ReportProgress(0.25f, "installing");
+        entered.set_value();
+        if (gate.wait_for(5s) != std::future_status::ready) return;
+        self.SetCancellationCallback([&] {
+            if (self.GetStatusMessage() == "installing" && manager.GetTask(self.GetId())) ++interrupts;
+        });
+        self.SetCancellationCallback([&] { ++interrupts; });
+    });
+    manager.Submit(task);
+    Check(ready.wait_for(5s) == std::future_status::ready, "worker is about to install the interrupt");
+    const auto& original = task->GetStatusMessage();
+    manager.Cancel(task->GetId());
+    resume.set_value();
+    Check(WaitFor([&] { return manager.GetActiveTaskCount() == 0; }), "late interrupt task retired");
+    Check(interrupts == 1 && task->GetState() == TaskState::Cancelled, "late interrupt delivered once outside locks");
+    Check(original == "installing" && task->GetStatusMessage() != original, "status text survives worker updates");
+    Check(manager.Shutdown(2s).drained, "shutdown after late registration");
+}
+
+void SkippedTasksReleasePayloads() {
+    auto& manager = AsyncTaskManager::Instance();
+    manager.Initialize(1);
+    Blocker running(manager);
+    auto payload = std::make_shared<std::vector<char>>(1024 * 1024);
+    std::weak_ptr<std::vector<char>> watch = payload;
+    std::atomic<int> bodies = 0;
+    int deliveries = 0;
+    const auto id = manager.RunAsync("cancel before dispatch", [payload, &bodies](auto&) { ++bodies; },
+        [payload](float, const std::string&) {},
+        [&](bool ok, const std::string&) { if (!ok) ++deliveries; });
+    payload.reset();
+    Check(manager.Cancel(id) && !watch.expired(), "queue owns skipped payload until retirement");
+    const auto pending = manager.GetTaskList(0);
+    Check(pending.active.size() == 2 && pending.active.front().id == running.task->GetId() &&
+              pending.active.back().id == id && pending.finished.empty(), "active list has stable ID order");
+    running.Release();
+    Check(WaitFor([&] { manager.ProcessCompletedCallbacks(); return deliveries == 1; }), "cancelled delivery arrives");
+    const auto history = manager.GetTaskList(1);
+    Check(history.active.empty() && history.finished_total == 2 && history.finished.size() == 1 &&
+              history.finished.front().id == id, "history limit and total use one registry snapshot");
+    Check(bodies == 0 && watch.expired() && manager.GetTask(id), "history keeps no skipped body or progress payload");
+
+    auto token = std::make_shared<int>(1);
+    std::weak_ptr<int> interrupt = token;
+    manager.RunHere("finished query", [&](LambdaTask& self) { self.SetCancellationCallback([token] {}); });
+    token.reset();
+    Check(interrupt.expired(), "finished query releases unused interrupt");
+    auto owner = std::make_shared<int>(0);
+    std::weak_ptr<const void> expired = owner;
+    owner.reset();
+    auto bound = std::make_shared<LambdaTask>("explicit stale binding", [](auto& self) { self.MarkCompleted(); });
+    bound->BindOwner(expired);
+    bound->SetCompletionCallback([&](bool, const std::string&) { ++deliveries; });
+    const auto stale = manager.Submit(bound);
+    Check(WaitFor([&] { return manager.GetActiveTaskCount() == 0; }), "expired-owner task retired");
+    Pump(manager);
+    Check(manager.GetTask(stale)->HasOwner() && deliveries == 1, "explicit binding drops expired delivery");
+    Check(manager.Shutdown(2s).drained, "shutdown after skipped captures");
+}
+
+void TaskSnapshotOwnsItsStatus() {
+    auto& manager = AsyncTaskManager::Instance();
+    manager.Initialize(1);
+    auto task = std::make_shared<LambdaTask>("plot status", [](LambdaTask& self) {
+        self.ReportProgress(0.5f, "preparing plot");
+        self.MarkFailed("plot unavailable");
+    });
+    manager.Submit(task);
+    Check(WaitFor([&] { return task->GetState() == TaskState::Failed; }), "failure published");
+    auto info = task->GetInfo();
+    Check(info.state == TaskState::Failed && info.progress == 0.5f && info.error_message == "plot unavailable" &&
+              info.status_message == "Failed: plot unavailable" && info.start_time != decltype(info.start_time){} &&
+              info.end_time >= info.start_time, "failure snapshot includes times, status and error");
+    Check(WaitFor([&] { return manager.GetActiveTasks().empty(); }), "failed task retired");
+    for (int i = 0; i < 101; ++i) manager.RunHere("newer task", [](LambdaTask&) {});
+    Check(!manager.GetTask(task->GetId()) && task->GetState() == TaskState::Failed &&
+              task->GetErrorMessage() == "plot unavailable" && task->GetProgress() == 0.5f &&
+              task->GetStatusMessage() == "Failed: plot unavailable",
+          "a retained task still explains a failure after history eviction");
+    Check(manager.Shutdown(2s).drained, "shutdown after status snapshot");
+}
+
 // 11: RunHere runs on the calling thread, is listed as active while it runs
 // and in the history after (the Python worker's variable reads).
 void RunHereIsListedOnTheCallingThread() {
@@ -496,6 +664,10 @@ int main() {
         SubmitAfterShutdownRestarts();
         FinishedTaskReleasesItsCaptures();
         RunHereIsListedOnTheCallingThread();
+        CleanupCanReenterManager();
+        TaskSnapshotOwnsItsStatus();
+        LateInterruptAndStatusCopies();
+        SkippedTasksReleasePayloads();
         std::cout << "PASS: " << checks << " task lifecycle checks\n";
         return 0;
     } catch (const std::exception& e) {

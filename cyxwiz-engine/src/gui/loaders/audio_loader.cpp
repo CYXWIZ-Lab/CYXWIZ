@@ -203,7 +203,8 @@ std::vector<ParamSchema> AudioLoader::NodeParams() const {
         // Paired speech (a table file of recordings with their text).
         {"audio_text_col",      "",      "Paired speech: the text column (found by name if empty)"},
         {"audio_speaker_col",   "",      "Paired speech: the speaker column (found by name if empty)"},
-        {"audio_durations",     "align", "Paired speech: align (found while training) or column"},
+        {"audio_durations",     "align",
+         "Paired speech: align (a Monotonic Alignment node finds them while training) or column"},
         {"audio_durations_col", "",      "Paired speech: the durations column (mode column)"},
         {"audio_lowercase",     "true",  "Paired speech: read the texts in lower case"},
     };

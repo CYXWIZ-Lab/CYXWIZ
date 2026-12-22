@@ -43,6 +43,7 @@ class TrainingDashboardPanel;
 class PolicyPlaybackPanel;
 class PipelineExecutor;
 class PipelineExecutionTracker;
+class AsyncTask;
 struct TaskInfo;
 struct TrainingNodeProgress;
 namespace studio_hover { struct Evidence; }
@@ -562,7 +563,8 @@ public:
     bool IsDataPipelineRunning() const { return pipeline_execution_active_; }
     // The Background Tasks task of the latest data run (0: none), for a dialog that
     // shows its progress or stops it.
-    uint64_t GetDataPipelineTaskId() const { return pipeline_task_id_; }
+    uint64_t GetDataPipelineTaskId() const;
+    const std::shared_ptr<cyxwiz::AsyncTask>& GetDataPipelineTask() const { return pipeline_task_; }
 
     // A data step's neighbours in the executable graph (recipes lowered to
     // their steps): what feeds each input pin and the Check nodes that
@@ -595,6 +597,9 @@ public:
     // Each node's latest run facts (rows, columns, time, outcome), kept
     // across runs in this session.
     const std::map<int, cyxwiz::PipelineNodeRunFacts>& GetNodeRunFacts() const { return node_run_facts_; }
+    // The node, its inputs or a Data Split changed since its last run was
+    // asked (NodeRunSettingsHash): its run facts describe older settings.
+    bool NodeRunOutOfDate(int node_id) const;
 
     // Unified Canvas Phase 6: Execution visualization
     void SetNodeExecutionState(int node_id, NodeExecutionState state);
@@ -1072,7 +1077,8 @@ private:
     // For NodeType::PluginCustom, `name` is the extension type id: the node can
     // be added while its extension is registered.
     bool CanAddNodeToGraph(NodeType type, const std::string& name = {}) const;
-    void DeleteNode(int node_id);
+    // Compound edits (cut frame, move or replace step) already saved their own undo entry.
+    void DeleteNodes(const std::set<int>& selected, bool save_undo);
     void ClearGraph();
 
     // Link management
@@ -1149,10 +1155,12 @@ private:
     // Undo/Redo system
     void SaveUndoState();
     GraphSnapshot CaptureSnapshot() const;
+    void CaptureGraphContents(GraphSnapshot& snapshot) const;
+    void ExchangeHistory(std::vector<GraphSnapshot>& from, std::vector<GraphSnapshot>& to);
     void PushUndoSnapshot(GraphSnapshot snapshot);
     // Undo / Redo: put back a snapshot's frames and groups, and end any
     // frame drag, resize or edit that pointed at the replaced ones.
-    void RestoreFramesAndGroups(const GraphSnapshot& snapshot);
+    void SwapFramesAndGroups(GraphSnapshot& snapshot);
     // A loaded graph starts its own history: undo never brings back the graph
     // that was on the canvas before, under the new graph's file name.
     void ForgetUndoHistory() {
@@ -1178,7 +1186,7 @@ private:
     void CopyFrame(int frame_id);
     void CutFrame(int frame_id);
     std::vector<int> NodesInsideFrame(const CanvasFrame& frame) const;
-    void DuplicateSelection();
+    void DuplicateSelection(int context_node = -1);
 
     // The free spot nearest the middle of the view for something of `size`
     // (grid units); the default is a node's box with its labels and pins.
@@ -1372,8 +1380,7 @@ private:
     // reports no hovered node in the press frame (the press activates an
     // item), so a double-click is matched against this one.
     int node_under_press_ = -1;
-    // The graph as a left press on the canvas found it: an undo step when the
-    // press moved nodes (a node, a selection, a frame with its nodes).
+    // Only the layout is captured on press. Fill the graph contents on a move.
     std::optional<GraphSnapshot> press_snapshot_;
     uint64_t press_snapshot_generation_ = 0;
     // The last frame the canvas was drawn: after a gap a press begun before
@@ -1581,9 +1588,7 @@ private:
     int hovered_note_id_ = -1;   // the note under the mouse this frame (RenderAnnotations)
     int note_menu_id_ = -1;      // the note a right-click opened the note menu on
     bool open_note_menu_ = false;
-    // A note's move is one undo step: the graph as it was when the title
-    // was pressed, pushed on release if the note moved.
-    std::optional<GraphSnapshot> note_press_snapshot_;
+    void FinishNotePress();
     ImVec2 note_press_position_{0.0f, 0.0f};
     int dragging_annotation_id_ = -1;
     ImVec2 annotation_drag_offset_ = ImVec2(0, 0);
@@ -1727,7 +1732,7 @@ private:
     std::unique_ptr<cyxwiz::PolicyPlaybackPanel> rl_playback_;
 
     // ===== Unified Canvas Phase 2: Data Pipeline Execution =====
-    uint64_t pipeline_task_id_ = 0;
+    std::shared_ptr<cyxwiz::AsyncTask> pipeline_task_;
     std::shared_ptr<cyxwiz::PipelineExecutionTracker> pipeline_execution_tracker_;
     // The executor of the run in flight or last run; its facts are copied
     // into node_run_facts_ while it runs and once when it ends.
@@ -1739,7 +1744,7 @@ private:
     // After undo / redo swapped the graph (TOFIX160 P3): datasets no Data
     // Input names any more are unregistered (with their run data), and a
     // restored Data Input whose data is gone reads Not loaded.
-    void SyncDataAfterSwap(const std::vector<MLNode>& before);
+    void SyncDataAfterSwap(const std::vector<MLNode>& before, const std::vector<SubgraphData>& collapsed = {});
     std::set<int> pending_run_release_;
     bool pending_run_release_all_ = false;
     // Executors replaced while their run was in flight (a new run started):
@@ -1755,6 +1760,7 @@ private:
     bool figures_ended_ = false;
     void FeedWordVectorRuns(const cyxwiz::TaskInfo& task_info);
     std::map<int, cyxwiz::PipelineNodeRunFacts> node_run_facts_;
+    std::map<int, uint64_t> run_settings_hash_;  // each run node's NodeRunSettingsHash when its run was asked
     // Lifetime token for background work this editor owns; destroying the
     // editor cancels that work and discards its pending UI delivery.
     std::shared_ptr<const void> task_owner_token_ = std::make_shared<int>(0);

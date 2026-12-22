@@ -1,8 +1,13 @@
 // Classic ML node operators (TOFIX145 Group C): text and numeric labels in
 // scikit-learn's sorted class order, the prediction column, the saved
 // cyxwiz_classic_model artifact, and the Classic Model Predictor reading it back.
+// The Cox Model (TOFIX269 269.2): fitted on the Train rows only, every row's
+// risk, the coefficients, the C-index of each part, the predictor's risk and
+// its refusals in words.
 
 #include "../src/core/node_executors/classic_model_predictor_operator.h"
+#include "../src/core/node_executors/cox_model_operator.h"
+#include "../src/core/split_partitioning.h"
 #include "../src/core/node_executors/knn_operator.h"
 #include "../src/core/node_executors/logistic_regression_operator.h"
 #include "../src/core/node_executors/naive_bayes_operator.h"
@@ -15,6 +20,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <algorithm>
+#include <cstdint>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -367,6 +375,200 @@ void CheckPredictorRefusals(const fs::path& dir) {
           "predictor names the missing feature column: " + result.status().ToString());
 }
 
+// A time-to-event table: x1 shortens the time, x2 lengthens it, x3 is noise;
+// rows 0-29 Train, 30-39 Validation, 40-49 Test when `partition`.
+std::shared_ptr<arrow::Table> TimeToEventTable(bool partition, double event_code = 1.0) {
+    std::vector<double> x1, x2, x3, duration, event;
+    uint32_t state = 269;
+    auto uniform = [&state]() {
+        state = state * 1664525u + 1013904223u;
+        return (static_cast<double>(state) + 0.5) / 4294967296.0;
+    };
+    for (int i = 0; i < 50; ++i) {
+        const double a = uniform() * 2.0 - 1.0, b = uniform() * 2.0 - 1.0, c = uniform() * 2.0 - 1.0;
+        const double rate = 0.1 * std::exp(1.2 * a - 0.7 * b);
+        const double t = -std::log(uniform()) / rate;
+        const double follow_up = 5.0 + 20.0 * uniform();
+        x1.push_back(a);
+        x2.push_back(b);
+        x3.push_back(c);
+        duration.push_back(std::round(std::min(t, follow_up) * 10.0) / 10.0 + 0.1);
+        event.push_back(t <= follow_up ? event_code : 0.0);
+    }
+    std::vector<std::shared_ptr<arrow::Field>> fields = {
+        arrow::field("x1", arrow::float64()), arrow::field("x2", arrow::float64()), arrow::field("x3", arrow::float64()),
+        arrow::field("duration", arrow::float64()), arrow::field("event", arrow::float64())};
+    std::vector<std::shared_ptr<arrow::Array>> columns = {Doubles(x1), Doubles(x2), Doubles(x3), Doubles(duration),
+                                                          Doubles(event)};
+    if (partition) {
+        arrow::Int8Builder parts;
+        for (int i = 0; i < 50; ++i) Check(parts.Append(static_cast<int8_t>(i < 30 ? 0 : i < 40 ? 1 : 2)).ok(), "part");
+        std::shared_ptr<arrow::Array> array;
+        Check(parts.Finish(&array).ok(), "finish parts");
+        fields.push_back(arrow::field(cyxwiz::kSplitPartitionColumn, arrow::int8()));
+        columns.push_back(array);
+    }
+    return arrow::Table::Make(arrow::schema(fields), columns);
+}
+
+double At(const std::shared_ptr<arrow::Table>& table, const std::string& column, int64_t row) {
+    const auto chunked = table->GetColumnByName(column);
+    Check(chunked != nullptr, "column " + column);
+    auto scalar = chunked->GetScalar(row);
+    Check(scalar.ok(), "scalar " + column);
+    return std::static_pointer_cast<arrow::DoubleScalar>(*scalar)->value;
+}
+
+void CheckCoxModel(const fs::path& dir) {
+    const fs::path model_path = dir / "cox.cyxclassic.json";
+    const auto table = TimeToEventTable(true);
+    cyxwiz::CoxModelOperator op;
+    std::string error;
+    Check(op.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"penalizer", "0.05"},
+                        {"model_path", model_path.string()}},
+                       error),
+          "Cox configures: " + error);
+    auto result = op.Apply(table);
+    Check(result.ok(), "Cox fits: " + result.status().ToString());
+    const auto out = *result;
+
+    // The same fit as FitCoxModel on the Train rows alone (features x1, x2, x3:
+    // the partition column is the run's own), the features read as 32-bit
+    // numbers as every classic model node reads them (ReadFeatureMatrix).
+    const auto f32 = [&](const char* column, int64_t i) { return static_cast<double>(static_cast<float>(At(table, column, i))); };
+    std::vector<std::vector<double>> x;
+    std::vector<double> t, e;
+    for (int64_t i = 0; i < 30; ++i) {
+        x.push_back({f32("x1", i), f32("x2", i), f32("x3", i)});
+        t.push_back(At(table, "duration", i));
+        e.push_back(At(table, "event", i));
+    }
+    cyxwiz::CoxFitOptions options;
+    options.penalizer = 0.05;
+    const cyxwiz::CoxFit fit = cyxwiz::FitCoxModel(x, t, e, options);
+    Check(fit.success && fit.converged, "the Train rows fit alone: " + fit.error);
+    Check(fit.coef[0] > 0.0 && fit.coef[1] < 0.0, "x1 raises the risk and x2 lowers it");
+    for (int64_t i = 0; i < 50; ++i) {
+        const double expected = (f32("x1", i) - fit.mean[0]) * fit.coef[0] + (f32("x2", i) - fit.mean[1]) * fit.coef[1] +
+                                (f32("x3", i) - fit.mean[2]) * fit.coef[2];
+        Check(std::abs(At(out, "risk", i) - expected) < 1e-12,
+              "every row's risk is the Train fit's log partial hazard (row " + std::to_string(i) + ": " +
+                  std::to_string(At(out, "risk", i)) + " vs " + std::to_string(expected) + ")");
+    }
+    const auto extra = op.ExtraOutputs();
+    Check(extra.size() == 2 && !extra[0] && extra[1] && extra[1]->num_rows() == 3 &&
+              std::abs(At(extra[1], "coefficient", 0) - fit.coef[0]) < 1e-12 &&
+              std::abs(At(extra[1], "hazard_ratio", 1) - std::exp(fit.coef[1])) < 1e-12 &&
+              std::abs(At(extra[1], "standard_error", 2) - fit.standard_error[2]) < 1e-12,
+          "Coefficients: one row per feature, as fitted");
+    const std::string outcome = op.OutcomeSummary();
+    Check(outcome.find("Train C-index") != std::string::npos && outcome.find("validation") != std::string::npos &&
+              outcome.find("test") != std::string::npos && outcome.find("(30 rows)") != std::string::npos,
+          "the outcome gives the C-index of each part: " + outcome);
+    const auto artifact = ReadJson(model_path);
+    Check(artifact.value("model_type", "") == "CoxModel" &&
+              artifact["model"]["parameters"]["c_index"].contains("train") &&
+              artifact["model"]["feature_names"].size() == 3,
+          "the saved Cox model has its features and the Train C-index");
+
+    // The predictor gives the same risk from the saved model, with no time or event.
+    cyxwiz::ClassicModelPredictorOperator predictor;
+    Check(predictor.Configure({{"model_path", model_path.string()}, {"prediction_col", "scored"}}, error),
+          "predictor configures for Cox: " + error);
+    auto scored = predictor.Apply(arrow::Table::Make(
+        arrow::schema({table->schema()->field(0), table->schema()->field(1), table->schema()->field(2)}),
+        {table->column(0), table->column(1), table->column(2)}));
+    Check(scored.ok(), "predictor applies the Cox model: " + scored.status().ToString());
+    for (int64_t i = 0; i < 50; ++i)
+        Check(std::abs(At(*scored, "scored", i) - At(out, "risk", i)) < 1e-12, "the predictor's risk is the node's");
+    cyxwiz::ClassicModelPredictorOperator probabilities;
+    Check(probabilities.Configure({{"model_path", model_path.string()}, {"probability_columns", "true"}}, error),
+          "predictor configures with probability columns");
+    auto refused = probabilities.Apply(table);
+    Check(!refused.ok() && refused.status().ToString().find("gives a risk") != std::string::npos,
+          "a Cox model has no class probabilities: " + refused.status().ToString());
+
+    // Refusals, in words.
+    auto apply = [](const std::map<std::string, std::string>& params, const std::shared_ptr<arrow::Table>& input) {
+        cyxwiz::CoxModelOperator cox;
+        std::string configure_error;
+        Check(cox.Configure(params, configure_error), "Cox configures: " + configure_error);
+        auto r = cox.Apply(input);
+        return r.ok() ? std::string() : r.status().ToString();
+    };
+    const std::map<std::string, std::string> plain = {{"target_col", "duration"}, {"event_column", "event"}};
+    std::string message = apply(plain, TimeToEventTable(false, 2.0));
+    Check(message.find("other than 0 and 1") != std::string::npos, "an event coded 2 is refused: " + message);
+    message = apply(plain, TimeToEventTable(false, 0.0));
+    Check(message.find("holds no event") != std::string::npos, "rows without an event are refused: " + message);
+    message = apply({{"target_col", "duration"}, {"event_column", "event"}, {"feature_cols", "x1,x2,x3,x1"}},
+                    TimeToEventTable(false));
+    Check(message.find("collinear") != std::string::npos, "a repeated feature is refused: " + message);
+    auto with_constant = TimeToEventTable(false);
+    with_constant = *with_constant->AddColumn(0, arrow::field("one", arrow::float64()),
+                                              std::make_shared<arrow::ChunkedArray>(Doubles(std::vector<double>(50, 1.0))));
+    message = apply(plain, with_constant);
+    Check(message.find("'one' has the same value in every row") != std::string::npos,
+          "a constant feature is refused by name: " + message);
+    message = apply({{"target_col", "duration"}, {"event_column", "event"}, {"prediction_col", "x3"}},
+                    TimeToEventTable(false));
+    Check(message.find("already in the table") != std::string::npos, "a risk column name in use is refused: " + message);
+}
+
+// A feature that separates the rows: at every event the row whose event
+// happens has the largest value of those at risk, so the likelihood keeps
+// rising as the coefficient grows and Newton-Raphson never settles. The fit
+// is given, marked not converged, and says why in words.
+void CheckCoxNotConverged() {
+    std::vector<std::vector<double>> x;
+    std::vector<double> times, events;
+    for (int i = 1; i <= 20; ++i) {
+        x.push_back({-static_cast<double>(i)});
+        times.push_back(i);
+        events.push_back(1.0);
+    }
+    cyxwiz::CoxFitOptions options;
+    options.max_iter = 5;
+    const auto few = cyxwiz::FitCoxModel(x, times, events, options, {"x"});
+    Check(few.success && !few.converged && few.iterations == 5 &&
+              few.not_converged.find("did not converge in 5 iterations") != std::string::npos &&
+              few.not_converged.find("separates") != std::string::npos,
+          "separated rows: not converged, in words: " + few.error + few.not_converged);
+    // With the default 100 steps: still not converged (or refused, naming the
+    // separation, if the Hessian vanishes first); never marked converged.
+    const auto many = cyxwiz::FitCoxModel(x, times, events, cyxwiz::CoxFitOptions{}, {"x"});
+    Check(many.success ? !many.converged && !many.not_converged.empty() : many.error.find("separates") != std::string::npos,
+          "separated rows with 100 steps: never converged: " + many.error + many.not_converged);
+    Check(cyxwiz::CoxIterations(1) == "1 iteration" && cyxwiz::CoxIterations(5) == "5 iterations", "iteration counts in words");
+    cyxwiz::CoxFitOptions one;
+    one.max_iter = 1;
+    const auto single = cyxwiz::FitCoxModel(x, times, events, one, {"x"});
+    Check(single.not_converged.find("in 1 iteration:") != std::string::npos, "one iteration, not '1 iterations': " + single.not_converged);
+    // A fit that does converge says nothing.
+    std::vector<double> mixed_events(events);
+    for (size_t i = 0; i < mixed_events.size(); i += 3) mixed_events[i] = 0.0;
+    std::vector<std::vector<double>> noisy = x;
+    for (size_t i = 0; i < noisy.size(); ++i) noisy[i][0] = static_cast<double>((i * 7) % 11);
+    const auto fine = cyxwiz::FitCoxModel(noisy, times, mixed_events, cyxwiz::CoxFitOptions{}, {"x"});
+    Check(fine.success && fine.converged && fine.not_converged.empty(), "a fit that converges: " + fine.error);
+
+    // The node's outcome line says it too.
+    std::vector<double> feature;
+    for (const auto& row : x) feature.push_back(row[0]);
+    const auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("duration", arrow::float64()),
+                                       arrow::field("event", arrow::float64())});
+    const auto table = arrow::Table::Make(schema, {Doubles(feature), Doubles(times), Doubles(events)});
+    cyxwiz::CoxModelOperator op;
+    std::string error;
+    Check(op.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"feature_cols", "x"}, {"max_iter", "5"}},
+                       error),
+          "Cox configures with max_iter 5: " + error);
+    const auto out = op.Apply(table);
+    Check(out.ok() && op.OutcomeSummary().find("did not converge in 5 iterations") != std::string::npos &&
+              op.OutcomeSummary().find("5 iterations \xC2\xB7") == std::string::npos,
+          "the outcome says the fit did not converge: " + (out.ok() ? op.OutcomeSummary() : out.status().ToString()));
+}
+
 void CheckRefusals() {
     cyxwiz::NaiveBayesClassifierOperator op;
     std::string error;
@@ -394,6 +596,8 @@ int main() {
     CheckPredictorRefusals(dir);
     CheckProbabilityColumns(dir);
     CheckRefusals();
+    CheckCoxModel(dir);
+    CheckCoxNotConverged();
     fs::remove_all(dir);
     std::cout << "classic ML operator tests passed\n";
     return 0;

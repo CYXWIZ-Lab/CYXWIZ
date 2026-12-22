@@ -931,7 +931,7 @@ void NodeEditor::MoveOrRemoveStep(const PendingStepMove& move) {
             link.from_pin = source_pin;
         }
     if (remove) {
-        DeleteNode(step_id);
+        DeleteNodes({step_id}, false);
     } else {
         // Put it back after `after`: it takes over what read after's result.
         const MLNode* target = FindNodeById(move.after);
@@ -1002,7 +1002,7 @@ void NodeEditor::ReplaceStep(const PendingReplacement& request) {
     }
     const int step_id = step.id;
     nodes_.push_back(std::move(step));
-    DeleteNode(old_id);  // `old` is gone from here
+    DeleteNodes({old_id}, false);  // `old` is gone from here
     replaced_by_[old_id] = step_id;
     pending_positions_[step_id] = position;
     pending_positions_frames_ = 3;

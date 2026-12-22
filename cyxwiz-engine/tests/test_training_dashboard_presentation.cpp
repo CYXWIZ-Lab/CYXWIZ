@@ -187,6 +187,7 @@ int main() {
     h.test_accuracy = 0.9415;
     td::Header head = td::BuildHeader(done, h);
     Check(head.state == td::RunState::Completed && head.pill == "Completed", "completed");
+    Check(td::ShowsRunTrace(done, h), "completed run shows trace");
     Check(head.status == "All 10 epochs in 2.2s", "status: " + head.status);
     Check(head.show_progress && head.progress == 1.0, "a full bar");
     Check(head.where == "Ran on the CPU (ArrayFire CPU) \xC2\xB7 compatibility policy", "where: " + head.where);
@@ -240,6 +241,7 @@ int main() {
           "three engine tasks and the rest counted");
     live.paused = true;
     Check(td::BuildHeader(running, live).pill == "Paused", "paused");
+    Check(td::ShowsRunTrace(running, live), "paused run shows trace");
     live.paused = false;
     live.waiting_for_gpu = "Another run holds the GPU (Cats vs dogs)";
     head = td::BuildHeader(running, live);
@@ -247,6 +249,7 @@ int main() {
               head.where.empty(),
           "waiting for the GPU: no route yet");
     Check(!head.pause_offered && td::BuildHeader(running, h).pause_offered, "waiting for the GPU: Stop only");
+    Check(!td::ShowsRunTrace(running, live), "waiting run does not poll a previous trace");
     live.paused = true;
     Check(td::BuildHeader(running, live).pause_offered, "paused before the wait keeps Resume");
     live.paused = false;
@@ -339,17 +342,17 @@ int main() {
     cyxwiz::MissingColumn x1;
     x1.name = "x1";
     x1.rows = 2;
-    e.missing_columns = {x1};
+    e.missing_columns = std::span<const cyxwiz::MissingColumn>(&x1, 1);
     head = td::BuildHeader(early, e);
     Check(head.outcome == "Failed: the data has missing values (empty cells or NaN), which training does not use." &&
               head.missing_values && row(head, "Stop code") == "missing_values",
           "missing values: " + head.outcome);
-    e.missing_columns.front().at_least = true;
+    x1.at_least = true;  // the next frame reads the same column without copying it
     head = td::BuildHeader(early, e);
     Check(head.outcome == "Failed: the data has missing values the check before training could not see (NaN in a "
                           "file on disk).",
           "NaN read from disk: " + head.outcome);
-    e.missing_columns.clear();
+    e.missing_columns = {};
 
     // A regression run: no accuracy anywhere.
     td::HeaderFacts reg = h;
@@ -376,6 +379,33 @@ int main() {
     Check(head.test == "Held-out test: accuracy 94.15%, loss 0.2220, margin 1.2500, reward accuracy 75.00%",
           "preference: " + head.test);
 
+    // A time-to-event run (Cox Loss): the held-out test's C-index, no
+    // accuracy in the test line, the active model or the cards.
+    td::HeaderFacts tte = h;
+    tte.time_to_event = true;
+    tte.test_c_index_text = "0.718 (A 0.733, B 0.703)";
+    tte.test_loss = 4.4761;  // a Cox loss: about the log of the risk sets' size
+    tte.checkpoint_val_loss = 4.3125;
+    head = td::BuildHeader(done, tte);
+    Check(head.test == "Held-out test: C-index 0.718 (A 0.733, B 0.703), loss 4.4761" &&
+              head.active_model_detail == "(validation loss 4.3125)",
+          "time to event: " + head.test + " " + head.active_model_detail);
+    tte.test_c_index_text.clear();
+    head = td::BuildHeader(done, tte);
+    Check(head.test == "Held-out test: C-index (no comparable pair), loss 4.4761", "time to event, no pair: " + head.test);
+    {
+        // The latest batches of the first epoch (a time-to-event run's batches report accuracy 0).
+        td::RunFacts plain_run;
+        plain_run.training = true;
+        plain_run.latest_accuracy_point = td::Point{0.5, 0.0};
+        Check(Find(td::BuildCards(plain_run), "##kpi_acc") != nullptr,
+              "before an epoch finishes a run shows its Accuracy card");
+        td::RunFacts tte_run = plain_run;
+        tte_run.time_to_event = td::RunFacts::TimeToEvent{};
+        Check(Find(td::BuildCards(tte_run), "##kpi_acc") == nullptr,
+              "a time-to-event run shows no Accuracy card, even before an epoch finishes");
+    }
+
     // A GPU that failed its check: the run fell back to the CPU.
     td::HeaderFacts fb = h;
     fb.route = td::Route{"arrayfire_cuda", "arrayfire_cpu", 0, "", "compatibility", true};
@@ -396,7 +426,12 @@ int main() {
     td::HeaderFacts idle;
     head = td::BuildHeader(none, idle);
     Check(head.pill == "Idle" && head.status == "No training run yet" && !head.show_progress, "idle");
+    Check(!td::ShowsRunTrace(none, idle), "idle dashboard does not poll traces");
+    idle.preparing = true;
+    Check(!td::ShowsRunTrace(done, idle), "preparation hides a previous trace");
+    idle.preparing = false;
     idle.checkpoint_loaded = true;
+    Check(!td::ShowsRunTrace(done, idle), "checkpoint does not inherit training trace");
     idle.checkpoint_epoch = 4;
     idle.checkpoint_path = "best";
     idle.has_checkpoint_validation = true;

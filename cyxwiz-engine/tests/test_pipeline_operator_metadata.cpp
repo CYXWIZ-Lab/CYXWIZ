@@ -793,6 +793,7 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
         gui::NodeType::HuberLoss,
         gui::NodeType::NLLLoss,
         gui::NodeType::PreferencePairLoss,
+        gui::NodeType::CoxLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -1761,6 +1762,24 @@ void CheckLengthRegulatorContract(cyxwiz::NodeMetadataRegistry& metadata) {
     Check(regulator->parameters.size() == 2 && ParameterMatches(regulator, "predicted_form", "enum", "log1p") &&
               ParameterMatches(regulator, "duration_scale", "float", "1.0"),
           "Length Regulator settings: predicted_form (log1p), duration_scale (1.0)");
+}
+
+// Monotonic Alignment (TOFIX251 251.16a): two required inputs, Durations out
+// (not required: unread, Compile warns), no settings; it compiles and trains.
+void CheckMonotonicAlignmentContract(cyxwiz::NodeMetadataRegistry& metadata) {
+    const auto* aligner = metadata.GetMetadata(gui::NodeType::MonotonicAlignment);
+    Check(aligner && aligner->status == cyxwiz::NodeImplementationStatus::Implemented && aligner->badge.empty() &&
+              cyxwiz::CanAddNodeToGraph(*aligner),
+          "Monotonic Alignment is implemented and can be added");
+    if (!aligner) return;
+    Check(aligner->category == cyxwiz::NodeCategory::Layers, "Monotonic Alignment is a layer (a model node)");
+    CheckSupportAxis(aligner, "Compile", "supported", true, TypeId(gui::NodeType::MonotonicAlignment));
+    Check(aligner->inputs.size() == 2 && aligner->inputs[0].name == "Means" && aligner->inputs[0].required &&
+              aligner->inputs[1].name == "Frames" && aligner->inputs[1].required,
+          "Monotonic Alignment inputs: Means, Frames");
+    Check(aligner->outputs.size() == 1 && aligner->outputs[0].name == "Durations" && !aligner->outputs[0].required,
+          "Monotonic Alignment output: Durations (not required)");
+    Check(aligner->parameters.empty(), "Monotonic Alignment has no settings");
 }
 
 void CheckAttentionFamilyContract(
@@ -2749,6 +2768,32 @@ void CheckClassicalRegressionFamilyContract(
     Check(svr_op && svr_op->Configure({{"target_col", "y"}}, svr_error) &&
               !svr_op->Configure({{"target_col", "y"}, {"epsilon", "-0.1"}}, svr_error),
           "SVMRegressor configures from defaults and refuses a negative epsilon");
+
+    // The classic Cox model (TOFIX269 269.2): a time and an event column in,
+    // the risk, the Model and the coefficients out.
+    const auto* cox = metadata.GetMetadata(gui::NodeType::CoxModel);
+    Check(cox != nullptr && cox->status == cyxwiz::NodeImplementationStatus::Implemented &&
+              cox->category == gui::NodeCategory::Analytics && cox->inputs.size() == 1 &&
+              HasInputType(cox, "Data", gui::PinType::Dataset) && cox->outputs.size() == 3 &&
+              HasOutputType(cox, "Predictions", gui::PinType::Dataset) &&
+              HasOutputType(cox, "Model", gui::PinType::Parameters) &&
+              HasOutputType(cox, "Coefficients", gui::PinType::Dataset) && cox->parameters.size() == 9 &&
+              ParameterMatches(cox, "target_col", "column", "") && ParameterMatches(cox, "event_column", "column", "") &&
+              ParameterMatches(cox, "penalizer", "float", "0.0") && ParameterMatches(cox, "ties", "enum", "efron") &&
+              ParameterMatches(cox, "prediction_col", "string", "risk"),
+          "CoxModel should expose the table contract and every consumed field");
+    CheckRuntimeOwnerContract(
+        cyxwiz::ResolvePipelineRuntimeSupport(gui::NodeType::CoxModel),
+        cyxwiz::PipelineRuntimeSupportMode::OperatorBacked,
+        cyxwiz::PipelineRuntimeImplementationOwner::PipelineOperatorFactory,
+        "CoxModel");
+    auto cox_op = cyxwiz::PipelineOperatorFactory::Instance().Create(gui::NodeType::CoxModel);
+    std::string cox_error;
+    Check(cox_op && cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}}, cox_error) &&
+              !cox_op->Configure({{"target_col", "t"}}, cox_error) &&
+              !cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"penalizer", "-1"}}, cox_error) &&
+              !cox_op->Configure({{"target_col", "t"}, {"event_column", "e"}, {"ties", "exact"}}, cox_error),
+          "CoxModel configures from defaults and refuses no event column, a negative penalizer and unknown ties");
 }
 
 // TOFIX145 Group C: the classic ML classifiers are table-path operators like
@@ -2768,7 +2813,7 @@ void CheckModelOutputsOptional(cyxwiz::NodeMetadataRegistry& metadata) {
                             gui::NodeType::GradientBoostingClassifier, gui::NodeType::NaiveBayesClassifier,
                             gui::NodeType::KNNClassifier, gui::NodeType::LogisticRegressionNode,
                             gui::NodeType::SVMClassifier, gui::NodeType::SVMRegressor,
-                            gui::NodeType::LinearRegressionNode,
+                            gui::NodeType::CoxModel, gui::NodeType::LinearRegressionNode,
                             gui::NodeType::PolynomialRegressionNode}) {
         Check(ModelOutputOptional(metadata.GetMetadata(type)),
               "a fitted model output should be optional: " + TypeId(type));
@@ -3681,6 +3726,7 @@ int main() {
     CheckBlockedNormalizationFamilyContract(metadata);
     CheckAttentionFamilyContract(metadata);
     CheckLengthRegulatorContract(metadata);
+    CheckMonotonicAlignmentContract(metadata);
     CheckImplementedRecurrentConfigurationContract(metadata);
     CheckDataValidatorReferenceContract(metadata);
     CheckDataValidatorOutputMigrationGuard();
@@ -5278,6 +5324,7 @@ int main() {
         gui::NodeType::HuberLoss,
         gui::NodeType::NLLLoss,
         gui::NodeType::PreferencePairLoss,
+        gui::NodeType::CoxLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -5404,6 +5451,7 @@ int main() {
         gui::NodeType::HuberLoss,
         gui::NodeType::NLLLoss,
         gui::NodeType::PreferencePairLoss,
+        gui::NodeType::CoxLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -5783,6 +5831,7 @@ int main() {
         {gui::NodeType::HuberLoss, "loss"},
         {gui::NodeType::NLLLoss, "loss"},
         {gui::NodeType::PreferencePairLoss, "loss"},
+        {gui::NodeType::CoxLoss, "loss"},
         {gui::NodeType::SoftDiceLoss, "loss"},
         {gui::NodeType::TverskyLoss, "loss"},
         {gui::NodeType::JaccardLoss, "loss"},

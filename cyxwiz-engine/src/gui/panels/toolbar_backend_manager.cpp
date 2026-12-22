@@ -153,11 +153,7 @@ bool SameRuntimeIdentity(
 
 bool ToolbarPanel::RenderBackendManagerSection(bool training_active) {
     const ui::Tokens& t = ui::CurrentTokens();
-    const auto qualification_task =
-        route_qualification_task_id_ == 0
-            ? std::shared_ptr<AsyncTask>{}
-            : AsyncTaskManager::Instance().GetTask(
-                  route_qualification_task_id_);
+    const auto& qualification_task = route_qualification_task_;
     const bool qualification_running =
         qualification_task &&
         (qualification_task->GetState() == TaskState::Pending ||

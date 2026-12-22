@@ -90,6 +90,14 @@ public:
     virtual Tensor Prediction(size_t /*head*/) const {
         throw std::runtime_error("this model has one prediction: the forward's output");
     }
+    // What left output pin `pin_id` of node `node_id` in the last forward
+    // (TOFIX251 251.16a: a loss target made inside the model, a Monotonic
+    // Alignment's Durations, read after the forward). A model that keeps no
+    // node's output refuses it.
+    virtual Tensor OutputOf(int /*node_id*/, int /*pin_id*/) const {
+        throw std::runtime_error("this model keeps no node's output: a target made inside the model needs a graph "
+                                 "model");
+    }
     // One gradient per head (fewer: the heads after them get none; an empty
     // tensor: that head gets none). Returns the input gradient.
     virtual Tensor BackwardHeads(const std::vector<Tensor>& head_gradients) {

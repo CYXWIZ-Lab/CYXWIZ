@@ -43,6 +43,7 @@ picked.
 | **Distribution** | How one number column is spread, and which distribution fits it | [Correlation and distribution](correlation-and-distribution.md#see-how-a-column-is-spread) |
 | **Tests** | Hypothesis tests | [Statistics](statistics.md) |
 | **Regression** | Linear and polynomial regression | [Statistics](statistics.md) |
+| **Time to event** | Kaplan-Meier curves by group, median time to event, number at risk and the log-rank test | [Compare time to event in Explore](time-to-event.md) |
 | **Groups** | Clustering (K-Means, DBSCAN, hierarchical, Gaussian mixture) | [Clustering](clustering.md) |
 | **Projection** | PCA, t-SNE and UMAP | [Dimensionality reduction](dimensionality-reduction.md) |
 | **Series** | Decomposition, ACF / PACF, stationarity and seasonality | [Time series](time-series.md) |

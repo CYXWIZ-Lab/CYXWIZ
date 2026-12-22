@@ -10,9 +10,12 @@
 //
 //   images  - from the prepared images (Resize and the fixed steps done), as
 //             Data Studio's Channel statistics measure them: one value or one
-//             per channel;
+//             per channel (never per column: Compile refuses it);
 //   tables  - from the Train rows as validation sees them before Normalize:
-//             one value over every feature value.
+//             one value over every feature value, or one per feature column
+//             (Each column, gap 20 of TOFIX270: columns in other units do not
+//             share one scale; a constant column keeps std 1, as
+//             scikit-learn's StandardScaler does).
 // Audio has its own Train statistics (Per bin, fitted_step.h): Compile
 // refuses this choice on audio, whose padding would count.
 
@@ -20,10 +23,16 @@
 #include "graph_compiler.h"
 
 #include <array>
+#include <cstddef>
+#include <memory>
 #include <optional>
 #include <functional>
 #include <string>
 #include <vector>
+
+namespace arrow {
+class Table;
+}  // namespace arrow
 
 namespace cyxwiz {
 
@@ -36,6 +45,67 @@ extern const char* const kNormalizeFromTrainingNote;
 // real frames (Per bin); measured here, every clip's padding would count.
 extern const char* const kNormalizeTrainingNotForAudio;
 
+// Compile's refusal of Per: Each column on data that is not a table (`data`:
+// "images", "text", ...); `images` adds Each channel to what to choose.
+std::string NormalizeEachColumnNeedsTableWords(const std::string& data, bool images);
+
+// One value on a table whose columns' spreads differ more than this (the
+// largest column std over the smallest, constant columns left out: two orders
+// of magnitude) gets a note that points to Each column
+// (GraphPreprocessingConfig::norm_scale_note).
+inline constexpr double kNormalizeColumnSpreadRatio = 100.0;
+
+// One feature column of a table over the values read: their mean and
+// population std, the smallest and largest, whether every one is a whole
+// number, and how many there were.
+struct ColumnSpread {
+    double mean = 0.0, std = 0.0, low = 0.0, high = 0.0;
+    bool whole = true;
+    double count = 0.0;
+};
+
+// Columns of one kind (owner 2026-12-19, TOFIX270 gap 20 A): feature
+// columns that share one range, such as an image kept as a table, one
+// column per pixel. At least kOneKindMinColumns feature columns, and every
+// one lies within 0..1, or every one holds whole numbers from 0 to 255. One
+// mean and std fits them all; Each column would give a column that is almost
+// always the same (a border pixel) a tiny std, so a rare value there becomes
+// very large. A new Normalize on such a table stays at One value, and the
+// spread note stays quiet. All or nothing: one other column (an id without
+// a role) makes the table Mixed. Fewer columns are never one kind: a small
+// table of whole numbers (an age beside 0/1 flags) is columns in other
+// units.
+enum class ColumnsKind { Mixed, UnitRange, Bytes };
+inline constexpr size_t kOneKindMinColumns = 16;
+ColumnsKind ColumnsOfOneKind(const std::vector<ColumnSpread>& columns);
+
+// What to say about a table's feature columns, the same at the run start
+// (the Train rows) and at Compile (a sample of the table): with One value,
+// that the spreads differ past kNormalizeColumnSpreadRatio (constant columns
+// left out; never on columns of one kind); with Each column (`per_column`),
+// on columns of one kind, that One value fits them. "" when there is nothing
+// to say. `names` name the columns ("column N" past them).
+std::string NormalizeColumnsNote(const std::vector<ColumnSpread>& columns, const std::vector<std::string>& names,
+                                 bool per_column);
+
+// Compile's look at a table's feature columns before training (owner
+// 2026-12-19, TOFIX270 gap 20 B): at most kColumnSampleValues values, rows
+// spread evenly over the table (every k-th row), missing values skipped.
+// Kept per dataset and feature columns while the table is loaded (a few at
+// most): the same table and columns are not read again (by Compile, or by
+// the new-node default: TableColumnSampleOf).
+inline constexpr size_t kColumnSampleValues = 1000000;
+struct TableColumnSample {
+    std::vector<std::string> names;
+    std::vector<ColumnSpread> columns;
+    size_t rows = 0;  // rows read
+    size_t of = 0;    // rows in the table
+};
+// nullptr without a table, without columns, or when a column is not numbers.
+std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
+                                                            const std::shared_ptr<arrow::Table>& table,
+                                                            const std::vector<std::string>& features);
+
 // Whether the data can be measured from its training rows: the one check
 // Compile and the run start share. Images and tables (in memory or on disk)
 // can; audio, sparse features and sequence (token) batches cannot. "" when
@@ -46,15 +116,20 @@ std::string NormalizeMeasureRefusal(DatasetStorageKind train_storage, bool seque
 std::string NormalizeCannotMeasureWords(const std::string& why);
 
 // Measures the statistics on the Train part of `train` into `pre`
-// (norm_mean / norm_std, or norm_channel_mean / norm_channel_std per channel)
-// and records what they were measured on. False with `error` when the
-// batcher cannot reach its Train items or the values do not vary.
+// (norm_mean / norm_std, or norm_channel_mean / norm_channel_std per channel
+// or per column, the columns' names in norm_channel_names) and records what
+// they were measured on; One value on a table whose columns' spreads differ
+// past kNormalizeColumnSpreadRatio also sets norm_scale_note. False with
+// `error` when the batcher cannot reach its Train items, the values do not
+// vary (one value, each channel), or Each column meets batches that are not
+// rows of feature columns.
 bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre, std::string& error);
 
 // Gives a batcher the statistics in `pre` through its role transform (the one
 // it reads with, Normalize's values replaced; set again before its first
-// batch): one per channel to an image batcher when there are, else the one
-// pair. Throws when the batcher has no role transform yet.
+// batch): one per channel to an image batcher, or one per column to a table
+// batcher, when there are, else the one pair. Throws when the batcher has no
+// role transform yet, or (a table batcher) the columns do not match its own.
 void ApplyNormalization(const GraphPreprocessingConfig& pre, IBatcher& batcher);
 
 // The measured statistics as kept with the model (checkpoint metadata,
@@ -79,10 +154,15 @@ std::string TakeTrainedNormalization(const GraphPreprocessingConfig& trained, Gr
 
 // What Properties shows for a Normalize node that measures from the training
 // rows: the values the last run used, or the card before the first run.
+// Properties lists this many of the last run's rows; a table with more
+// columns says how many more and opens the rest in a scrolled list.
+inline constexpr size_t kNormalizeRunRowsShown = 12;
 struct NormalizeRunView {
     bool measured = false;
-    std::vector<std::array<std::string, 3>> rows;  // channel, mean, std ("All values" for one pair)
+    std::vector<std::array<std::string, 3>> rows;  // channel or column, mean, std ("All values" for one pair)
+    std::string more;    // "and 772 more columns" past kNormalizeRunRowsShown rows; "" when all are listed
     std::string footer;  // "from 20,000 training images of 25,000 · run of 2026-12-10 14:02"
+    std::string note;    // the run's norm_scale_note (One value on columns of other spreads)
     std::string card;    // before the first run
 };
 // `last_run`: the active model's preprocessing (null when none); `node_id`:

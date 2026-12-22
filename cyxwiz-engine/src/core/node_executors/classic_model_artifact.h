@@ -4,6 +4,8 @@
 // classic_model_common.h) back into the backend model it was fitted as, for the
 // Classic Model Predictor node (TOFIX145).
 
+#include "../cox_model.h"
+
 #include <cyxwiz/classic_ml.h>
 
 #include <string>
@@ -12,8 +14,8 @@
 namespace cyxwiz {
 
 struct ClassicModelArtifact {
-    // NaiveBayesClassifier, KNNClassifier, LogisticRegressionNode, SVMClassifier
-    // or SVMRegressor: the node that fitted it.
+    // NaiveBayesClassifier, KNNClassifier, LogisticRegressionNode, SVMClassifier,
+    // SVMRegressor or CoxModel: the node that fitted it.
     std::string model_type;
     std::vector<std::string> feature_names;  // the training feature columns, in order
     std::vector<std::string> class_labels;   // classifiers: class text in class order
@@ -25,8 +27,14 @@ struct ClassicModelArtifact {
     KNNModel knn;
     LogisticModel logistic;
     SVMModel svm;
+    // CoxModel (TOFIX269 269.2): the coefficients and the fitted rows' means;
+    // a row's risk is (x - mean) . coef.
+    std::vector<double> cox_coef;
+    std::vector<double> cox_mean;
 
-    bool IsRegressor() const { return model_type == "SVMRegressor"; }
+    // It gives a number per row, not a class: SVMRegressor (a value) or
+    // CoxModel (a risk, the log partial hazard).
+    bool IsRegressor() const { return model_type == "SVMRegressor" || model_type == "CoxModel"; }
 };
 
 // Loads and checks the artifact at `path`; false with `error` set when it is

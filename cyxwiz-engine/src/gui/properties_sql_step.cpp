@@ -52,20 +52,6 @@ std::string SpacedType(const std::string& type) {
     return out;
 }
 
-// The dataset's columns (no rows; cheap enough for every frame), in memory
-// or on disk (TOFIX154); null when it is not registered.
-std::shared_ptr<arrow::Table> RegisteredTable(const std::string& dataset) {
-    if (dataset.empty()) return nullptr;
-    return cyxwiz::DataRegistry::Instance().ReadTablePreview(dataset, 0);
-}
-
-const cyxwiz::PipelineNodeRunFacts* FactsFor(const NodeEditor* editor, int node_id) {
-    if (!editor) return nullptr;
-    const auto& facts = editor->GetNodeRunFacts();
-    const auto it = facts.find(node_id);
-    return it == facts.end() ? nullptr : &it->second;
-}
-
 // The count a Check found, from its outcome "passed: <n> ...".
 std::string CheckCount(const std::string& outcome) {
     const std::string prefix = "passed: ";
@@ -323,7 +309,7 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
         std::string columns_key;
         for (const auto& input : view.context.inputs) {
             const auto* input_facts = FactsFor(node_editor_, input.id);
-            if (input_facts) columns_key += input_facts->output_dataset + "@" + input_facts->finished_at + ";";
+            if (input_facts) columns_key += input_facts->output_dataset + "@" + input_facts->ResultStamp() + ";";
         }
         if (columns_key != view.input_columns_key) {
             view.input_columns_key = columns_key;
@@ -513,7 +499,7 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
             if (ui::LinkButton("Open in Table Viewer", static_cast<bool>(open_table_))) {
                 open_table_(facts->output_dataset, node.name);
             }
-            const std::string key = facts->output_dataset + "@" + facts->finished_at;
+            const std::string key = facts->output_dataset + "@" + facts->ResultStamp();
             if (key != view.preview_key) {
                 view.preview_key = key;
                 const auto rows = cyxwiz::DataRegistry::Instance().ReadTablePreview(facts->output_dataset, kPreviewRows);
@@ -629,6 +615,18 @@ void Properties::RenderSqlStepDetails(MLNode& node, const cyxwiz::NodeMetadata* 
     // fusion, Advanced and executor.
     ImGui::Dummy(ImVec2(0.0f, t.space_sm));
     RenderGenericSections(node);
+}
+
+const cyxwiz::PipelineNodeRunFacts* FactsFor(const NodeEditor* editor, int node_id) {
+    if (!editor) return nullptr;
+    const auto& facts = editor->GetNodeRunFacts();
+    const auto it = facts.find(node_id);
+    return it == facts.end() ? nullptr : &it->second;
+}
+
+std::shared_ptr<arrow::Table> RegisteredTable(const std::string& dataset) {
+    if (dataset.empty()) return nullptr;
+    return cyxwiz::DataRegistry::Instance().ReadTablePreview(dataset, 0);
 }
 
 }  // namespace gui

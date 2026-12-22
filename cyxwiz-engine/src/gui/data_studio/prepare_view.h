@@ -31,6 +31,8 @@ class NodeEditor;
 
 namespace cyxwiz {
 
+class SqlPreviewWorker;
+
 class PrepareView {
 public:
     PrepareView();
@@ -71,13 +73,12 @@ private:
     void RenderEmpty();                   // no steps yet: what to do, Add a step after a Data Input
     void PickWhenAdded(bool compare);     // picks the next step the canvas adds
     void StartPartCounts(const studio::GraphNode& node);
-    // The step's inputs by the names its query uses, with their tables when in memory.
-    std::vector<::gui::GuidedEditor::Input> StepInputs(int step_id) const;
     void OnGuidedChanged();  // the operations' SQL into the editor (read-only)
     const studio::GraphNode* NodeById(int id) const;
     int RecipeOf(int step_id) const;  // the recipe holding a step (-1: none)
 
     ::gui::NodeEditor* editor_ = nullptr;
+    uint64_t graph_generation_ = 0;
     std::vector<studio::GraphNode> nodes_;
     std::vector<int> recipes_;       // Preparation Recipe nodes
     std::vector<int> loose_;         // Prepare's nodes outside any recipe
@@ -103,8 +104,9 @@ private:
     TransformStepView transform_;    // a scale, power or log step (TOFIX129 D2)
     ImageRecipeView image_recipe_;   // an image graph's steps (TOFIX178 1.6)
     TableGrid grid_;
-    std::string grid_key_;           // dataset + finish time shown
+    std::string grid_key_;           // node, dataset and completion shown
     std::shared_ptr<PartCounts> parts_;
+    std::unique_ptr<SqlPreviewWorker> count_worker_;
 };
 
 }  // namespace cyxwiz

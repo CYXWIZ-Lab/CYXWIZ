@@ -12,6 +12,7 @@
 
 namespace cyxwiz {
 
+class AsyncTask;
 class PipelineExecutor;
 enum class PipelineNodeExecutionEvent : uint8_t;
 
@@ -26,6 +27,8 @@ public:
                 PipelineNodeExecutionEvent event,
                 const std::string& status);
     PipelineExecutionSnapshot GetSnapshot() const;
+    // One editor consumes changes. Other readers can still inspect GetSnapshot.
+    bool ReadEditorSnapshot(PipelineExecutionSnapshot& out, bool force);
     // Figures steps reported about their own runs, in order; `from` skips
     // the ones already read.
     void RecordFigures(const OperatorFigures& figures);
@@ -34,6 +37,7 @@ public:
 private:
     mutable std::mutex mutex_;
     PipelineExecutionSnapshot snapshot_;
+    bool editor_dirty_ = false;
     std::vector<OperatorFigures> figures_;
 };
 
@@ -41,6 +45,8 @@ struct PipelineExecutionSubmission {
     uint64_t task_id = 0;
     std::shared_ptr<PipelineExecutor> executor;
     std::shared_ptr<PipelineExecutionTracker> tracker;
+    // Keep the result observable even after the 100-entry task history rolls over.
+    std::shared_ptr<AsyncTask> task;
 };
 
 // Submit one pipeline snapshot to the shared background task system. The

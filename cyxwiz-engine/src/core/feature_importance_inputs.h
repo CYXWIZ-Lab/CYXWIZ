@@ -27,14 +27,17 @@ std::string ImportanceInputsRefusal(const TrainingConfiguration& trained, const 
 // The analyzer's forward pass: its rows hold the `scored` model inputs (in
 // that order, raw); each row's other inputs come from `inputs` (raw rows,
 // [rows][model inputs], the same rows in the same order); then the model's
-// Normalize and the model. With `classes` (Accuracy scoring) each row's output
+// Normalize and the model (`names`: the table columns of `inputs`, in order,
+// so Each column's values are checked against them). With `classes` (Accuracy
+// scoring) each row's output
 // is the class Run Test would give it, one-hot, so the analyzer's argmax is
 // that class; else the model's outputs. Blocking; call it on the model's
 // device.
 FeatureImportanceAnalyzer::ModelForward ImportanceForward(std::shared_ptr<IExecutableModel> model,
                                                           const TrainingConfiguration& trained,
                                                           std::vector<std::vector<double>> inputs,
-                                                          std::vector<size_t> scored, bool classes);
+                                                          std::vector<size_t> scored, bool classes,
+                                                          std::vector<std::string> names = {});
 
 // What the panel's model inputs were worked out for: the active model
 // (ActiveModelInfo::serial, new at each training run and checkpoint load), its

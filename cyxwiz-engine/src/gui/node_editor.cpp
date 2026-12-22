@@ -1,8 +1,11 @@
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
+#include "../core/graph_fingerprint.h"
+#include "../core/graph_topology_utils.h"
 #include "../core/pipeline_type_names.h"
 #include "node_editor.h"
+#include "graph_edit_state.h"
 #include "node_editor_task_nodes.h"
 #include "studio_canvas_cards.h"
 #include "studio_geometry.h"
@@ -24,6 +27,7 @@
 #include "icons.h"
 #include "../core/audio_input_presentation.h"
 #include "../core/data_registry.h"
+#include "../core/training_input_graph.h"
 #include "../core/training_input_preparation.h"
 #include "../core/training_manager.h"
 #include "../core/training_trace_collector.h"
@@ -680,16 +684,17 @@ void NodeEditor::Render() {
             node_under_press_ = is_node_hovered && !is_pin_hovered && !on_action ? hovered_node_id : -1;
         }
 
-        // Moving nodes is one undo step per drag: the graph as the press found
-        // it goes on the undo stack when, on release, a node is elsewhere (and
-        // the graph is still the same one: a load during the press is not undone).
+        // Keep the pre-drag layout. A click without a move needs no copy of the graph.
         const bool press_on_canvas =
             ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&  // a node's drag button
             ImGui::IsMouseHoveringRect(canvas_origin_, ImVec2(canvas_origin_.x + canvas_size_.x,
                                                               canvas_origin_.y + canvas_size_.y));
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && press_on_canvas && !on_action) {
-            press_snapshot_ = CaptureSnapshot();
+            auto& press = press_snapshot_.emplace();
+            press.positions = cached_node_positions_;
+            for (const auto& [id, pos] : pending_positions_) press.positions[id] = pos;
+            press.frames = frames_;
             press_snapshot_generation_ = graph_generation_;
         }
         if (press_snapshot_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) FinishCanvasPress();
@@ -971,38 +976,11 @@ void NodeEditor::Render() {
             ImNodes::SelectNode(target);
         }
 
-        // Update properties panel with selected node
-        const int num_selected = ImNodes::NumSelectedNodes();
-
-        // Sync selected_node_ids_ with ImNodes' selection state
-        if (num_selected > 0) {
-            std::vector<int> imnodes_selection(num_selected);
-            ImNodes::GetSelectedNodes(imnodes_selection.data());
-
-            // Only update if selection changed
-            bool selection_changed = (selected_node_ids_.size() != static_cast<size_t>(num_selected));
-            if (!selection_changed) {
-                for (int i = 0; i < num_selected; ++i) {
-                    if (std::find(selected_node_ids_.begin(), selected_node_ids_.end(),
-                                  imnodes_selection[i]) == selected_node_ids_.end()) {
-                        selection_changed = true;
-                        break;
-                    }
-                }
-            }
-
-            if (selection_changed) {
-                selected_node_ids_ = std::move(imnodes_selection);
-            }
-        } else {
-            selected_node_ids_.clear();
-        }
-
+        detail::ReadCanvasSelection(selected_node_ids_);
+        const int num_selected = static_cast<int>(selected_node_ids_.size());
         if (properties_panel_) {
             if (num_selected == 1 && !nodes_.empty()) {
-                int selected_nodes[1];
-                ImNodes::GetSelectedNodes(selected_nodes);
-                int new_selected_id = selected_nodes[0];
+                const int new_selected_id = selected_node_ids_.front();
 
                 // Validate the node ID - skip if invalid (stale data after ClearGraph)
                 if (new_selected_id <= 0) {
@@ -1099,19 +1077,27 @@ void NodeEditor::Render() {
 
 void NodeEditor::FinishCanvasPress() {
     if (!press_snapshot_) return;
-    bool moved = false;
-    for (const auto& [id, pos] : cached_node_positions_) {
-        const auto before = press_snapshot_->positions.find(id);
-        if (before != press_snapshot_->positions.end() &&
-            (std::abs(before->second.x - pos.x) > 0.5f || std::abs(before->second.y - pos.y) > 0.5f)) {
-            moved = true;
-            break;
-        }
-    }
-    if (moved && press_snapshot_generation_ == graph_generation_) {
+    if (press_snapshot_generation_ == graph_generation_ &&
+        detail::CanvasLayoutMoved(*press_snapshot_, cached_node_positions_, frames_)) {
+        CaptureGraphContents(*press_snapshot_);
         PushUndoSnapshot(std::move(*press_snapshot_));
     }
     press_snapshot_.reset();
+}
+
+void NodeEditor::FinishNotePress() {
+    const int id = std::exchange(dragging_annotation_id_, -1);
+    if (id < 0) return;
+    for (size_t i = 0; i < annotations_.size(); ++i) {
+        const auto& note = annotations_[i];
+        if (note.id != id) continue;
+        if (note.position.x != note_press_position_.x || note.position.y != note_press_position_.y) {
+            auto snapshot = CaptureSnapshot();
+            snapshot.annotations[i].position = note_press_position_;
+            PushUndoSnapshot(std::move(snapshot));
+        }
+        break;
+    }
 }
 
 void NodeEditor::EndPressCanvasMissed() {
@@ -1121,17 +1107,7 @@ void NodeEditor::EndPressCanvasMissed() {
     dragging_knime_node_id_ = -1;
     dragging_frame_id_ = -1;
     resizing_frame_id_ = -1;
-    if (dragging_annotation_id_ >= 0) {
-        for (const auto& annotation : annotations_) {
-            if (annotation.id != dragging_annotation_id_) continue;
-            if (note_press_snapshot_ && (annotation.position.x != note_press_position_.x ||
-                                         annotation.position.y != note_press_position_.y))
-                PushUndoSnapshot(std::move(*note_press_snapshot_));
-            break;
-        }
-        dragging_annotation_id_ = -1;
-        note_press_snapshot_.reset();
-    }
+    FinishNotePress();
     // Where the nodes were when the canvas was last drawn is where the
     // press left them: a move before it hid is one undo step.
     FinishCanvasPress();
@@ -2204,7 +2180,7 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
 
             // The output pins' labels: against the box's right edge, each on
             // its pin's row, in the icon's colour: readable on the node's own
-            // (paler for a pin nothing gives in this build; the theme's dim
+            // (paler for a pin that gives nothing in the chosen mode; the theme's dim
             // text cannot be read on it). The dots keep the node's colour.
             const ImVec4 label_color = ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color));
             for (size_t i = 0; !speech_overview && i < pin_labels.size() && i < node.outputs.size(); ++i) {
@@ -3238,7 +3214,6 @@ void NodeEditor::RenderAnnotations() {
             selected_annotation_id_ = annotation.id;
             if (mouse_in_title && !mouse_on_min_btn) {
                 dragging_annotation_id_ = annotation.id;
-                note_press_snapshot_ = CaptureSnapshot();
                 note_press_position_ = annotation.position;
                 annotation_drag_offset_ = ImVec2(mouse_pos.x - screen_pos.x, mouse_pos.y - screen_pos.y);
             }
@@ -3256,11 +3231,7 @@ void NodeEditor::RenderAnnotations() {
         }
 
         if (dragging_annotation_id_ == annotation.id && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-            dragging_annotation_id_ = -1;
-            if (note_press_snapshot_ && (annotation.position.x != note_press_position_.x ||
-                                         annotation.position.y != note_press_position_.y))
-                PushUndoSnapshot(std::move(*note_press_snapshot_));
-            note_press_snapshot_.reset();
+            FinishNotePress();
         }
 
         // Colors
@@ -3704,6 +3675,8 @@ void NodeEditor::RenderFrames() {
         // Start resizing (resize handle)
         if (resize_clicked && resizing_frame_id_ == -1 && dragging_frame_id_ == -1) {
             resizing_frame_id_ = frame.id;
+            // Header moves and corner resizes are mutually exclusive.
+            frame_drag_offset_ = frame.size;
         }
 
         // Double-click header to edit
@@ -3781,16 +3754,10 @@ void NodeEditor::RenderFrames() {
     // Handle resizing (bottom-right corner only)
     if (resizing_frame_id_ != -1) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            ImVec2 mouse_pos = ImGui::GetMousePos();
+            const ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f);
             for (auto& frame : frames_) {
                 if (frame.id == resizing_frame_id_) {
-                    ImVec2 screen_min = ImVec2(
-                        origin.x + frame.position.x * zoom_ + panning.x,
-                        origin.y + frame.position.y * zoom_ + panning.y);
-                    float new_w = (mouse_pos.x - screen_min.x) / zoom_;
-                    float new_h = (mouse_pos.y - screen_min.y) / zoom_;
-                    frame.size.x = std::max(100.0f, new_w);
-                    frame.size.y = std::max(80.0f, new_h);
+                    frame.size = detail::ResizedFrame(frame_drag_offset_, drag, zoom_);
                     break;
                 }
             }
@@ -4448,9 +4415,9 @@ bool NodeEditor::ExecuteDataPipeline() {
         return false;
     }
 
-    if (cyxwiz::IsPipelineExecutionTaskActive(pipeline_task_id_)) {
+    if (cyxwiz::IsPipelineExecutionTaskActive(GetDataPipelineTaskId())) {
         spdlog::warn("Data transformation pipeline is already running (task ID: {})",
-                     pipeline_task_id_);
+                     GetDataPipelineTaskId());
         return false;
     }
 
@@ -4510,9 +4477,9 @@ std::optional<std::string> NodeEditor::LastRunResult(int node_id) const {
 }
 
 bool NodeEditor::ExecuteDataPipelineThrough(const std::vector<int>& node_ids, bool with_checks, bool include_step) {
-    if (cyxwiz::IsPipelineExecutionTaskActive(pipeline_task_id_)) {
+    if (cyxwiz::IsPipelineExecutionTaskActive(GetDataPipelineTaskId())) {
         spdlog::warn("Data transformation pipeline is already running (task ID: {})",
-                     pipeline_task_id_);
+                     GetDataPipelineTaskId());
         return false;
     }
     nlohmann::json pipeline_json;
@@ -4568,13 +4535,17 @@ bool NodeEditor::ExecuteDataPipelineThrough(const std::vector<int>& node_ids, bo
         }
     }
     if (with_checks && include_step) {
-        for (int at : node_ids) {
-            for (;;) {
-                const auto& next = downstream[at];
-                if (next.size() != 1 || types[next.front()] != "RowCountCheck") break;
-                at = next.front();
-                keep.insert(at);
+        const auto is_check = [&](int id) {
+            const auto found = types.find(id);
+            return found != types.end() && found->second == "RowCountCheck";
+        };
+        std::vector<int> checks;
+        for (int id : node_ids) {
+            if (!cyxwiz::CollectRowCountChecks(id, downstream, is_check, checks)) {
+                ShowPipelineNotice("The step was not run.\n\nRemove the loop in the Row Count Checks.");
+                return false;
             }
+            keep.insert(checks.begin(), checks.end());
         }
     }
     nlohmann::json nodes = nlohmann::json::array();
@@ -4623,12 +4594,12 @@ bool NodeEditor::BuildDataPipelineJson(nlohmann::json& pipeline_json,
             if (recipe_steps) (*recipe_steps)[recipe_id.get<int>()].push_back(std::stoi(step_id));
             if (const MLNode* recipe = FindNodeById(recipe_id.get<int>())) recipe_of_step[std::stoi(step_id)] = recipe->name;
         }
-        for (const auto& node : lowered.at("nodes")) {
+        for (auto& node : lowered.at("nodes")) {
             nlohmann::json node_json;
             node_json["id"] = node.at("id");
             node_json["type"] = GetNodeTypeName(static_cast<NodeType>(node.at("type").get<int>()));
-            node_json["name"] = node.at("name");
-            node_json["parameters"] = node.at("parameters");
+            node_json["name"] = std::move(node.at("name"));
+            node_json["parameters"] = std::move(node.at("parameters"));
             if (const auto it = recipe_of_step.find(node.at("id").get<int>()); it != recipe_of_step.end()) node_json["recipe"] = it->second;
             pipeline_json["nodes"].push_back(std::move(node_json));
         }
@@ -4653,6 +4624,17 @@ std::vector<NodeEditor::DataLink> NodeEditor::GetDataPipelineLinks(std::string* 
     nlohmann::json pipeline_json;
     std::string why;
     if (error) error->clear();
+    if (subgraphs_.empty()) {
+        links.reserve(links_.size());
+        const auto append = [&](const MLNode& from, const MLNode& to, int, int input) {
+            links.push_back({from.id, to.id, input});
+        };
+        if (!cyxwiz::training_input::NodeIndex(nodes_).VisitLinks(links_, append, why)) {
+            if (error) *error = why;
+            return {};
+        }
+        return links;
+    }
     if (!BuildDataPipelineJson(pipeline_json, nullptr, why)) {
         if (error) *error = why;
         return links;
@@ -4664,6 +4646,33 @@ std::vector<NodeEditor::DataLink> NodeEditor::GetDataPipelineLinks(std::string* 
 
 NodeEditor::DataStepContext NodeEditor::GetDataStepContext(int node_id) const {
     DataStepContext context;
+    if (subgraphs_.empty()) {
+        // A plain canvas already has typed nodes. Read pins directly instead
+        // of serializing the whole graph for a single inspector or preview.
+        const cyxwiz::training_input::NodeIndex index(nodes_);
+        std::map<int, std::vector<int>> downstream;
+        const auto neighbour = [](const MLNode& node, int pin) {
+            return DataStepNeighbour{node.id, pin, node.name, cyxwiz::PipelineTypeName(node.type), node.parameters};
+        };
+        const auto collect = [&](const MLNode& from, const MLNode& to, int, int input) {
+            downstream[from.id].push_back(to.id);
+            if (to.id == node_id) context.inputs.push_back(neighbour(from, input));
+        };
+        if (!index.VisitLinks(links_, collect, context.error)) {
+            context.inputs.clear();
+            return context;
+        }
+        std::sort(context.inputs.begin(), context.inputs.end(),
+                  [](const DataStepNeighbour& a, const DataStepNeighbour& b) { return a.pin < b.pin; });
+        std::vector<int> checks;
+        const auto is_check = [&](int id) { return index.Find(id)->type == NodeType::RowCountCheck; };
+        if (!cyxwiz::CollectRowCountChecks(node_id, downstream, is_check, checks)) {
+            context.error = "Remove the loop in the Row Count Checks.";
+            return context;
+        }
+        for (int id : checks) context.checks.push_back(neighbour(*index.Find(id), 0));
+        return context;
+    }
     nlohmann::json pipeline_json;
     std::map<int, std::vector<int>> recipe_steps;
     if (!BuildDataPipelineJson(pipeline_json, &recipe_steps, context.error)) return context;
@@ -4697,16 +4706,22 @@ NodeEditor::DataStepContext NodeEditor::GetDataStepContext(int node_id) const {
     }
     std::sort(context.inputs.begin(), context.inputs.end(),
               [](const DataStepNeighbour& a, const DataStepNeighbour& b) { return a.pin < b.pin; });
-    int at = node_id;
-    for (;;) {
-        const auto& next = downstream[at];
-        if (next.size() != 1) break;
-        auto check = neighbour(next.front(), 0);
-        if (check.type != "RowCountCheck") break;
-        at = check.id;
-        context.checks.push_back(std::move(check));
+    const auto is_check = [&](int id) {
+        const auto it = by_id.find(id);
+        return it != by_id.end() && it->second->value("type", std::string()) == "RowCountCheck";
+    };
+    std::vector<int> checks;
+    if (!cyxwiz::CollectRowCountChecks(node_id, downstream, is_check, checks)) {
+        context.error = "Remove the loop in the Row Count Checks.";
+        return context;
     }
+    for (int id : checks) context.checks.push_back(neighbour(id, 0));
     return context;
+}
+
+bool NodeEditor::NodeRunOutOfDate(int node_id) const {
+    const auto it = run_settings_hash_.find(node_id);
+    return it != run_settings_hash_.end() && it->second != cyxwiz::NodeRunSettingsHash(nodes_, links_, node_id);
 }
 
 bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std::set<int>* only) {
@@ -4748,11 +4763,16 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
             spdlog::info("Pipeline: the data steps run; {} training node(s) are left to training", training_only.size());
         }
     }
-    for (const auto& node : pipeline_json.at("nodes")) node_run_facts_.erase(node.at("id").get<int>());
-    std::string pipeline_str = pipeline_json.dump(2);
-    // One line: Debug is recorded in every build, and the indented form was
-    // about 140 lines per run.
-    spdlog::debug("Pipeline JSON: {}", pipeline_json.dump());
+    std::vector<int> submitted;
+    submitted.reserve(pipeline_json.at("nodes").size());
+    for (const auto& node : pipeline_json.at("nodes")) {
+        const int id = node.at("id").get<int>();
+        node_run_facts_.erase(id);
+        submitted.push_back(id);
+    }
+    cyxwiz::SnapshotNodeRunSettings(nodes_, links_, submitted, run_settings_hash_);
+    std::string pipeline_str = pipeline_json.dump();
+    spdlog::debug("Pipeline JSON: {}", pipeline_str);
     if (pipeline_executor_ && pipeline_executor_->IsExecuting()) retired_executors_.push_back(pipeline_executor_);
     auto executor = pipeline_executor_ && !pipeline_executor_->IsExecuting()
         ? pipeline_executor_
@@ -4768,7 +4788,7 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
     auto submission = cyxwiz::SubmitPipelineExecutionTask(
         "Execute Data Pipeline", std::move(pipeline_str),
         std::move(executor), task_owner_token_);
-    pipeline_task_id_ = submission.task_id;
+    pipeline_task_ = std::move(submission.task);
     pipeline_execution_tracker_ = std::move(submission.tracker);
     pipeline_executor_ = std::move(submission.executor);
     pipeline_facts_final_ = false;
@@ -4776,7 +4796,7 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
     figures_node_ = -1;
     figures_node_name_.clear();
     figures_ended_ = false;
-    pipeline_execution_active_ = pipeline_task_id_ != 0;
+    pipeline_execution_active_ = pipeline_task_ != nullptr;
     ClearExecutionStates();
     if (pipeline_execution_active_) {
         for (const auto& node : nodes_) {
@@ -4786,8 +4806,12 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
         }
     }
     spdlog::debug("Data transformation pipeline queued as task ID: {}",
-                 pipeline_task_id_);
-    return pipeline_task_id_ != 0;
+                 GetDataPipelineTaskId());
+    return pipeline_execution_active_;
+}
+
+uint64_t NodeEditor::GetDataPipelineTaskId() const {
+    return pipeline_task_ ? pipeline_task_->GetId() : 0;
 }
 
 // Helper to get node type name as string for PipelineExecutor
@@ -4800,28 +4824,29 @@ std::string NodeEditor::GetNodeTypeName(NodeType type) const {
 
 void NodeEditor::SyncPipelineExecutionVisualization() {
     ApplyPendingRunRelease();  // releases asked for during a run
-    if (pipeline_task_id_ == 0 || !pipeline_execution_tracker_) {
+    // Consume the final snapshot once. Replaying it every frame can also
+    // restore badges for nodes that have since been removed and replaced.
+    if (pipeline_facts_final_ || !pipeline_task_ || !pipeline_execution_tracker_) {
         pipeline_execution_active_ = false;
         return;
     }
 
-    const auto task = cyxwiz::AsyncTaskManager::Instance().GetTask(pipeline_task_id_);
-    if (!task) {
-        pipeline_execution_active_ = false;
-        return;
-    }
-
-    const auto task_info = task->GetInfo();
+    const auto task_info = pipeline_task_->GetInfo();
     pipeline_execution_active_ =
         task_info.state == cyxwiz::TaskState::Pending ||
         task_info.state == cyxwiz::TaskState::Running;
-    const auto snapshot = pipeline_execution_tracker_->GetSnapshot();
+    cyxwiz::PipelineExecutionSnapshot snapshot;
+    if (!pipeline_execution_tracker_->ReadEditorSnapshot(snapshot, !pipeline_execution_active_)) {
+        // Figures and progress can advance without a node state change.
+        FeedWordVectorRuns(task_info);
+        return;
+    }
     // Run facts for Properties (TOFIX146): copied while the run is live and
     // once more when it ends; earlier runs' facts stay for nodes not rerun.
     // A node this run meant to run but never reached (a step before it
     // failed) is still pending at the end: its earlier facts go, so it
     // reads "not run" instead of an old "pass".
-    if (pipeline_executor_ && !pipeline_facts_final_) {
+    if (pipeline_executor_) {
         for (auto& [id, facts] : pipeline_executor_->GetNodeRunFacts()) node_run_facts_[id] = std::move(facts);
         pipeline_facts_final_ = !pipeline_execution_active_;
         if (pipeline_facts_final_) {

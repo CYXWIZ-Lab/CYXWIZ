@@ -553,6 +553,8 @@ private:
     void SelectGraphNode(int node_id);
     std::string canvas_node_title_;
     bool inspector_pending_ = false;
+    uint64_t training_trace_revision_ = 0;
+    bool trace_was_active_ = false;
 };
 
 } // namespace cyxwiz

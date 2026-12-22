@@ -738,8 +738,10 @@ void ConnectionDialog::StartP2PTraining() {
     }
 
     // Get the model definition from NodeEditor
-    std::string graph_json = node_editor_->GetGraphJson();
-    if (graph_json.empty() || graph_json == "{}") {
+    // An edit inside the one-second refresh interval invalidates the estimate.
+    RefreshGraph(true);
+    const auto& graph_json = estimate_.Graph();
+    if (!graph_known_) {
         reservation_error_ = "No model defined. Please create a model in CyxWiz Studio.";
         return;
     }
@@ -747,7 +749,7 @@ void ConnectionDialog::StartP2PTraining() {
     spdlog::info("Starting P2P training (direct to Server Node)...");
     spdlog::info("  Model definition: {} chars", graph_json.size());
     spdlog::info("  Dataset URI: {}", dataset_uri_);
-    const cyxwiz::GraphLoopSettings loop = cyxwiz::GraphJobLoopSettings(graph_json);
+    const auto loop = graph_loop_;
     spdlog::info("  Epochs: {} (from the graph)", loop.epochs);
     spdlog::info("  Batch Size: {} (from the graph)", loop.batch_size);
 
@@ -957,8 +959,10 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
     }
 
     // Get the model definition from NodeEditor
-    std::string graph_json = node_editor_->GetGraphJson();
-    if (graph_json.empty() || graph_json == "{}") {
+    // An edit inside the one-second refresh interval invalidates the estimate.
+    RefreshGraph(true);
+    const auto& graph_json = estimate_.Graph();
+    if (!graph_known_) {
         reservation_error_ = "No model defined. Please create a model in CyxWiz Studio.";
         return;
     }
@@ -966,7 +970,7 @@ void ConnectionDialog::StartNewP2PTraining(const std::string& resume_job_id) {
     spdlog::info("Starting NEW P2P training within existing reservation...");
     spdlog::info("  Model definition: {} chars", graph_json.size());
     spdlog::info("  Dataset URI: {}", dataset_uri_);
-    const cyxwiz::GraphLoopSettings loop = cyxwiz::GraphJobLoopSettings(graph_json);
+    const auto loop = graph_loop_;
     spdlog::info("  Epochs: {} (from the graph)", loop.epochs);
     spdlog::info("  Batch Size: {} (from the graph)", loop.batch_size);
 

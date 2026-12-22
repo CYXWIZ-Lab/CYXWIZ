@@ -4,6 +4,7 @@
 // Studio > Results and a test's per-row table read back (TOFIX157).
 
 #include <arrow/api.h>
+#include <arrow/util/float16.h>
 
 #include <cmath>
 #include <cstdint>
@@ -37,6 +38,9 @@ inline double ArrowNumberAt(const arrow::Array& a, int64_t i) {
         case arrow::Type::UINT16: return static_cast<const arrow::UInt16Array&>(a).Value(i);
         case arrow::Type::UINT32: return static_cast<const arrow::UInt32Array&>(a).Value(i);
         case arrow::Type::UINT64: return static_cast<double>(static_cast<const arrow::UInt64Array&>(a).Value(i));
+        case arrow::Type::HALF_FLOAT:
+            // Read from its bits: no scalar made and cast for each value.
+            return arrow::util::Float16::FromBits(static_cast<const arrow::HalfFloatArray&>(a).Value(i)).ToDouble();
         case arrow::Type::FLOAT: return static_cast<const arrow::FloatArray&>(a).Value(i);
         case arrow::Type::DOUBLE: return static_cast<const arrow::DoubleArray&>(a).Value(i);
         case arrow::Type::BOOL: return static_cast<const arrow::BooleanArray&>(a).Value(i) ? 1.0 : 0.0;

@@ -843,6 +843,15 @@ Tensor GraphExecutableModel::Prediction(size_t head) const {
     return prediction->Clone();
 }
 
+Tensor GraphExecutableModel::OutputOf(int node_id, int pin_id) const {
+    const CachedTensor output = FindSharedTensor(node_id, pin_id);
+    if (!output) {
+        throw std::runtime_error("GraphExecutableModel has no output of node " + std::to_string(node_id) + " (pin " +
+                                 std::to_string(pin_id) + ") from the last forward");
+    }
+    return output->Clone();
+}
+
 Tensor GraphExecutableModel::Backward(const Tensor& grad_output) {
     return BackwardHeads({grad_output});
 }
@@ -869,6 +878,8 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
         if (!like) like = &head_gradients[i];
     }
     if (!like) throw std::invalid_argument("GraphExecutableModel backward was given no gradient");
+    backward_ran_ = true;
+    backward_reached_.clear();
 
     for (size_t pos = plan_.nodes.size(); pos > 0; --pos) {
         const auto& node = plan_.nodes[pos - 1];
@@ -946,6 +957,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                                          std::to_string(node.node_id));
             }
             if (layer_backward_observer_) layer_backward_observer_(module_index, grad);
+            backward_reached_.insert(module_index);
             if (module->InputCount() > 1) {
                 // One gradient per input pin; inputs fed from the same output
                 // (Key = Value) sum in the pin gradients.
@@ -1035,7 +1047,23 @@ std::vector<ModelStateEntry> GraphExecutableModel::GetState() {
 }
 
 std::map<std::string, Tensor> GraphExecutableModel::GetGradients() {
-    return model_->GetGradients();
+    std::map<std::string, Tensor> gradients = model_->GetGradients();
+    if (!backward_ran_) return gradients;
+    // SequentialModel names a module's gradients "layer<index>.<name>": the
+    // modules the last backward did not reach have none this step.
+    for (auto it = gradients.begin(); it != gradients.end();) {
+        const std::string& key = it->first;
+        const size_t dot = key.find('.');
+        size_t index = 0;
+        bool named = key.rfind("layer", 0) == 0 && dot != std::string::npos && dot > 5;
+        for (size_t i = 5; named && i < dot; ++i) {
+            if (key[i] < '0' || key[i] > '9') named = false;
+            else index = index * 10 + static_cast<size_t>(key[i] - '0');
+        }
+        if (named && backward_reached_.count(index) == 0) it = gradients.erase(it);
+        else ++it;
+    }
+    return gradients;
 }
 
 void GraphExecutableModel::UpdateParameters(Optimizer* optimizer) {

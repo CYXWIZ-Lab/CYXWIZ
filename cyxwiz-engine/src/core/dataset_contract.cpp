@@ -91,6 +91,11 @@ const char* RoleSourceLabel(RoleSource source) {
     return "inferred";
 }
 
+bool IdColumnName(const std::string& name) {
+    const std::string lname = Lower(name);
+    return lname == "id" || EndsWith(lname, "_id") || EndsWith(lname, " id");
+}
+
 bool IsFeatureRole(ColumnRole role) {
     return role != ColumnRole::Id && role != ColumnRole::Group && role != ColumnRole::Target && role != ColumnRole::Weight && role != ColumnRole::Ignore;
 }
@@ -143,7 +148,7 @@ ColumnRole InferRole(const ColumnFacts& f, std::string* reason) {
         if (reason) *reason = why;
     };
     const std::string lname = Lower(f.name);
-    const bool id_name = lname == "id" || EndsWith(lname, "_id") || EndsWith(lname, " id");
+    const bool id_name = IdColumnName(f.name);
     const bool text = f.type == ColumnFacts::Type::Text;
     const bool unique = f.non_null > 1 && f.distinct == f.non_null;
     if (f.type == ColumnFacts::Type::Temporal) {

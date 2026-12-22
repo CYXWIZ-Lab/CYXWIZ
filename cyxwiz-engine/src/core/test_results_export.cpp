@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <fstream>
@@ -16,8 +17,11 @@ namespace cyxwiz {
 namespace {
 
 const char* Objective(const TestingMetrics& m) {
-    return m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression" : m.metric_learning_mode ? "metric_learning"
-                                                                                                    : "classification";
+    return m.causal_lm_mode         ? "causal_lm"
+           : m.regression_mode      ? "regression"
+           : m.time_to_event_mode   ? "time_to_event"
+           : m.metric_learning_mode ? "metric_learning"
+                                    : "classification";
 }
 
 // A CSV field: quoted when it holds a comma, quote or line break.
@@ -43,7 +47,28 @@ bool WriteFile(const std::string& path, const std::string& content, std::string*
 }
 
 bool Classification(const TestingMetrics& m) {
-    return !m.regression_mode && !m.causal_lm_mode;
+    return !m.regression_mode && !m.causal_lm_mode && !m.time_to_event_mode;
+}
+
+// The shortest text that reads back as the same number.
+template <typename T>
+std::string Shortest(T value) {
+    if (!std::isfinite(value)) return std::isnan(value) ? "nan" : value > 0 ? "inf" : "-inf";
+    char buf[40];
+    const auto end = std::to_chars(buf, buf + sizeof(buf), value);
+    return std::string(buf, end.ptr);
+}
+
+// A risk as written: the model computes it in 32-bit, so its shortest float
+// text ("0.29340887", not the double's "0.2934088706970215").
+std::string RiskText(double risk) { return Shortest(static_cast<float>(risk)); }
+
+// The same for JSON, whose numbers are doubles: the double nearest that text.
+double RiskNumber(double risk) {
+    const std::string text = RiskText(risk);
+    double value = risk;
+    std::from_chars(text.data(), text.data() + text.size(), value);
+    return value;
 }
 
 }  // namespace
@@ -60,6 +85,10 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
     if (m.causal_lm_mode) {
         out << "Valid target tokens," << m.total_target_values << "\n";
         out << "Token accuracy," << m.test_accuracy << "\n";
+    } else if (m.time_to_event_mode) {
+        if (m.test_c_index >= 0.0f) out << "C-index," << m.test_c_index << "\n";
+        if (!m.test_c_index_text.empty()) out << "C-index (text)," << Field(m.test_c_index_text) << "\n";
+        if (!m.c_index_note.empty()) out << "C-index note," << Field(m.c_index_note) << "\n";
     } else if (m.regression_mode) {
         out << "Target values," << m.total_target_values << "\n";
         out << "MAE," << m.test_mae << "\n";
@@ -129,6 +158,16 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
             out << "\n";
         }
     }
+    // A time-to-event model's rows: each row's risk.
+    if (m.time_to_event_mode && !m.risks.empty()) {
+        const bool by_dataset = m.row_ids.size() == m.risks.size();
+        out << "\nRows\nIndex" << (by_dataset ? ",Dataset row" : "") << ",Risk\n";
+        for (size_t i = 0; i < m.risks.size(); ++i) {
+            out << i;
+            if (by_dataset) out << "," << m.row_ids[i] + 1;
+            out << "," << RiskText(m.risks[i]) << "\n";
+        }
+    }
     return WriteFile(path, out.str(), error);
 }
 
@@ -153,6 +192,17 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
             j["margin"] = m.test_margin;
             j["reward_accuracy"] = m.test_reward_accuracy;
         }
+    } else if (m.time_to_event_mode) {
+        if (m.test_c_index >= 0.0f) j["c_index"] = m.test_c_index;
+        j["c_index_text"] = m.test_c_index_text;
+        if (!m.c_index_note.empty()) j["c_index_note"] = m.c_index_note;
+        nlohmann::json out_rows = nlohmann::json::array();
+        for (size_t i = 0; i < m.risks.size(); ++i) {
+            nlohmann::json row = {{"risk", RiskNumber(m.risks[i])}};
+            if (m.row_ids.size() == m.risks.size()) row["dataset_row"] = m.row_ids[i] + 1;
+            out_rows.push_back(std::move(row));
+        }
+        j["rows"] = out_rows;
     } else if (m.regression_mode) {
         j["total_target_values"] = m.total_target_values;
         j["mae"] = m.test_mae;
@@ -237,6 +287,143 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
         if (!m.curves_note.empty()) j["curves_note"] = m.curves_note;
     }
     return WriteFile(path, j.dump(2) + "\n", error);
+}
+
+// ---- Per-row predictions with an ID ------------------------------------------
+
+namespace {
+
+// A class as the export writes it: its name, or its number when it has none
+// (never "Class 3": a reader of the file wants the label value).
+std::string ClassLabel(const TestingMetrics& m, int index) {
+    const std::string name = test_report::ClassName(m, index);
+    return name == "Class " + std::to_string(index) ? std::to_string(index) : name;
+}
+
+}  // namespace
+
+std::vector<RowPrediction> RowPredictionChoices(const TestingMetrics& m) {
+    if (m.causal_lm_mode || m.metric_learning_mode) return {};
+    if (m.time_to_event_mode || m.regression_mode) return {RowPrediction::Value};
+    return {RowPrediction::Class, RowPrediction::Probability};
+}
+
+const char* RowPredictionLabel(const TestingMetrics& m, RowPrediction kind) {
+    switch (kind) {
+        case RowPrediction::Value: return m.time_to_event_mode ? "Risk" : "Value";
+        case RowPrediction::Class: return "Class";
+        case RowPrediction::Probability: return "Probability";
+    }
+    return "";
+}
+
+size_t RowPredictionRows(const TestingMetrics& m, RowPrediction kind) {
+    switch (kind) {
+        case RowPrediction::Value:
+            if (m.time_to_event_mode) return m.risks.size();
+            if (m.regression_mode && m.regression_width > 0)
+                return m.regression_predictions.size() / static_cast<size_t>(m.regression_width);
+            return 0;
+        case RowPrediction::Class: return Classification(m) ? m.predictions.size() : 0;
+        case RowPrediction::Probability:
+            return Classification(m) && m.probability_classes > 0
+                       ? m.class_probabilities.size() / static_cast<size_t>(m.probability_classes)
+                       : 0;
+    }
+    return 0;
+}
+
+std::string RowPredictionsProblem(const TestingMetrics& m, RowPrediction kind) {
+    const auto choices = RowPredictionChoices(m);
+    if (std::find(choices.begin(), choices.end(), kind) == choices.end())
+        return m.causal_lm_mode || m.metric_learning_mode
+                   ? "this model gives no one prediction per row"
+                   : std::string("a ") + (m.time_to_event_mode ? "time-to-event model" : m.regression_mode ? "regression" : "classifier") +
+                         " has no " + RowPredictionLabel(m, kind) + " prediction";
+    // A graph that reads several inputs keeps no per-row results, but a
+    // time-to-event model's risks and rows come from its C-index pass.
+    if (!m.rows_note.empty() && !m.time_to_event_mode) return m.rows_note;
+    const size_t rows = RowPredictionRows(m, kind);
+    if (rows == 0) {
+        if (kind == RowPrediction::Probability)
+            return m.curves_note.empty() ? std::string("the class probabilities were not kept") : m.curves_note;
+        if (m.regression_mode && !m.regression_note.empty()) return m.regression_note;
+        return "the test kept no per-row predictions; test again";
+    }
+    if (m.row_ids.size() != rows)
+        return "the test does not know each prediction's table row (its batches did not report them), so no ID can be added";
+    return {};
+}
+
+std::string DefaultRowIdColumn(const std::vector<std::string>& columns, const std::map<std::string, ColumnRole>& user_roles) {
+    for (const auto& c : columns)
+        if (const auto role = user_roles.find(c); role != user_roles.end() && role->second == ColumnRole::Id) return c;
+    for (const auto& c : columns)
+        if (IdColumnName(c)) return c;
+    return {};
+}
+
+std::string RowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const std::string& id_column,
+                              const std::vector<std::string>& ids, size_t max_rows) {
+    if (!RowPredictionsProblem(m, kind).empty()) return {};
+    const size_t rows = RowPredictionRows(m, kind);
+    const size_t shown = max_rows == 0 ? rows : std::min(rows, max_rows);
+    // Every row's ID, or (a preview) at least the shown rows'.
+    if (max_rows == 0 ? ids.size() != rows : ids.size() < shown) return {};
+    std::string out = Field(id_column.empty() ? std::string("id") : id_column);
+    const size_t width = kind == RowPrediction::Value && m.regression_mode ? static_cast<size_t>(m.regression_width) : 1;
+    const size_t classes = static_cast<size_t>(std::max(m.probability_classes, 0));
+    if (kind == RowPrediction::Probability && classes > 2) {
+        for (size_t k = 0; k < classes; ++k) out += "," + Field(ClassLabel(m, static_cast<int>(k)));
+    } else if (width > 1) {
+        for (size_t k = 0; k < width; ++k) out += ",prediction_" + std::to_string(k + 1);
+    } else {
+        out += ",prediction";
+    }
+    out += "\n";
+    for (size_t i = 0; i < shown; ++i) {
+        out += Field(ids[i]);
+        switch (kind) {
+            case RowPrediction::Value:
+                if (m.time_to_event_mode) out += "," + RiskText(m.risks[i]);
+                else
+                    for (size_t k = 0; k < width; ++k) out += "," + Shortest(m.regression_predictions[i * width + k]);
+                break;
+            case RowPrediction::Class: out += "," + Field(ClassLabel(m, m.predictions[i])); break;
+            case RowPrediction::Probability:
+                if (classes == 2) out += "," + Shortest(m.class_probabilities[i * 2 + 1]);
+                else
+                    for (size_t k = 0; k < classes; ++k) out += "," + Shortest(m.class_probabilities[i * classes + k]);
+                break;
+        }
+        out += "\n";
+    }
+    return out;
+}
+
+size_t MissingRowIds(const std::vector<std::string>& ids) {
+    return static_cast<size_t>(std::count_if(ids.begin(), ids.end(), [](const std::string& id) { return id.empty(); }));
+}
+
+std::string MissingRowIdsProblem(const std::vector<std::string>& ids, const std::string& id_column) {
+    return MissingRowIdsText(MissingRowIds(ids), id_column);
+}
+
+std::string MissingRowIdsText(size_t missing, const std::string& id_column) {
+    if (missing == 0) return {};
+    return std::to_string(missing) + (missing == 1 ? " test row has" : " test rows have") + " no value in '" + id_column +
+           "': a line with no ID cannot be matched to its row. Fill the column, or pick another ID column or the "
+           "dataset row";
+}
+
+bool WriteRowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const std::string& id_column,
+                            const std::vector<std::string>& ids, const std::string& path, std::string* error) {
+    if (std::string problem = RowPredictionsProblem(m, kind); !problem.empty()) return Fail(error, problem);
+    if (ids.size() != RowPredictionRows(m, kind))
+        return Fail(error, "the ID column gave " + std::to_string(ids.size()) + " values for " +
+                               std::to_string(RowPredictionRows(m, kind)) + " test rows");
+    if (std::string problem = MissingRowIdsProblem(ids, id_column); !problem.empty()) return Fail(error, problem);
+    return WriteFile(path, RowPredictionsCsv(m, kind, id_column, ids), error);
 }
 
 }  // namespace cyxwiz

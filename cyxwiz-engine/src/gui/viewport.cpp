@@ -73,11 +73,11 @@ const CachedDeviceInfo* FindDevice(
     return nullptr;
 }
 
-bool HasRunBoundDevice(const cyxwiz::TrainingTraceSummary& trace) {
+bool HasRunBoundDevice(const cyxwiz::TrainingDeviceTrace& trace) {
     return !trace.run_id.empty() && !trace.effective_backend.empty();
 }
 
-bool IsTrainingTraceActive(const cyxwiz::TrainingTraceSummary& trace) {
+bool IsTrainingTraceActive(const cyxwiz::TrainingDeviceTrace& trace) {
     return trace.status == "running";
 }
 
@@ -202,7 +202,7 @@ void Viewport::Render() {
                 }
 
                 const auto trace =
-                    cyxwiz::TrainingTraceCollector::LatestTrace();
+                    cyxwiz::TrainingTraceCollector::LatestDeviceTrace();
                 const bool has_run_bound_device = HasRunBoundDevice(trace);
                 const auto pending_selection =
                     cyxwiz::GetPendingExecutionDeviceSelection();

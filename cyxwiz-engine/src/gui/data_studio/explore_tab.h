@@ -24,6 +24,10 @@ struct ExploreContext {
     std::shared_ptr<const DatasetProfile> profile;    // null while profiling or failed
     std::map<std::string, std::vector<std::string>> missing_texts;  // column -> texts marked as missing
     std::string time_column;                          // the Data Input's time column (Series and Forecast take it first)
+    // The Data Input's time-to-event target (TOFIX269 269.3): its Label column
+    // (the time) and Event column, empty when it has none (Time to event takes them first).
+    std::string target_time;
+    std::string target_event;
     bool profiling = false;
     std::string error;                                // why there is no profile
 };
@@ -95,9 +99,8 @@ public:
         if (task_id_ == 0) return 0.0f;
         const auto task = AsyncTaskManager::Instance().GetTask(task_id_);
         if (!task) return 0.0f;
-        const TaskInfo info = task->GetInfo();
-        if (message) *message = info.status_message;
-        return info.progress;
+        if (message) *message = task->GetStatusMessage();
+        return task->GetProgress();
     }
     // The answer for `key`, or null.
     const T* Answer(const std::string& key) const { return key == key_ ? answer_.get() : nullptr; }

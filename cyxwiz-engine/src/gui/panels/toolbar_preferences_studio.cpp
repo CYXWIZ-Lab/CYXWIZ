@@ -122,6 +122,22 @@ void ToolbarPanel::RenderStudioPreferences() {
     ImGui::TextDisabled("What a Plot node's Decision boundary draws when opened. Each node's Plot window can change its own.");
     ImGui::PopTextWrapPos();
 
+    // Data Studio > Explore > Time to event (TOFIX269 269.3).
+    ImGui::Spacing();
+    ImGui::Text("Explore time to event");
+    ImGui::Separator();
+    ImGui::Spacing();
+    number("Number groups", "##time_to_event_quantile_groups", &studio.time_to_event_quantile_groups, 2, 10, 1,
+           "A number column with more than 12 values, compared by group, is cut into this many groups of about equal rows");
+    ImGui::NewLine();
+    ImGui::SameLine(200.0f);
+    ImGui::Checkbox("Tick censored rows##time_to_event_censor_ticks", &studio.time_to_event_censor_ticks);
+    if (ImGui::IsItemHovered())
+        ui::Tooltip("A short upright tick on the Kaplan-Meier curves at each time with rows whose follow-up ended without the event");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("What Data Studio's Explore > Time to event starts with. The view can change them for the session.");
+    ImGui::PopTextWrapPos();
+
     ImGui::Spacing();
     ImGui::Text("Canvas node detail");
     ImGui::Separator();
