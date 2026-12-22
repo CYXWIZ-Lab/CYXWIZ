@@ -409,8 +409,9 @@ int64_t ReadKeptSlices(parquet::ColumnReader& column, const std::vector<KeptPage
     int64_t at = 0;        // the row the reader reads next
     int64_t rows_read = 0;
     // On to the next kept page, once the current one is read to its end.
+    // HasNext loads the next page the filter keeps, which adds it to `kept`.
     const auto next_page = [&]() -> bool {
-        if (current + 1 >= static_cast<int64_t>(kept.size()) && !reader.HasNext()) return false;
+        if (current + 1 >= static_cast<int64_t>(kept.size())) reader.HasNext();
         if (current + 1 >= static_cast<int64_t>(kept.size())) return false;
         ++current;
         at = kept[static_cast<size_t>(current)].start;
