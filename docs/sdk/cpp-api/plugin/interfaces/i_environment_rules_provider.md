@@ -25,13 +25,14 @@ Plugin SDK header; [every header](../../index.md).
 
 `enum class cyxwiz::plugin::PluginRuleKind`
 
-What a rule is about. Start how an episode starts (what is set, what is random) Observation numbers the policy sees Action numbers the policy gives Reward a part of a step's reward Ending a terminal state: a reason an episode ends early The step limit is not an ending: the Engine shows it from PluginEnvironmentInfo::max_episode_steps.
+What a rule is about. Start how an episode starts (what is set, what is random) Observation numbers the policy sees Action numbers the policy gives Reward a part of a step's reward Ending a terminal state: a reason an episode ends early During what else happens while an episode runs (pushes, sensor noise, a delayed action); the Engine shows it only when given The step limit is not an ending: the Engine shows it from PluginEnvironmentInfo::max_episode_steps.
 
 - `Start = 0`
 - `Observation = 1`
 - `Action = 2`
 - `Reward = 3`
 - `Ending = 4`
+- `During = 5`
 
 ## PluginEnvironmentRule
 
@@ -42,7 +43,7 @@ One rule, for people (UTF-8).
 - `PluginRuleKind kind = PluginRuleKind::Start`
 - `std::string name`: "Pole angle"; never empty
 - `std::string text {}`: one sentence: "How far the pole leans from upright"; may be empty
-- `std::string unit {}`: of its numbers, as SI text: "rad", "m/s"; empty when they have none or you do not know it
+- `std::string unit {}`: of an Observation's or an Action's numbers, as SI text: "rad", "m/s"; empty when they have none or you do not know it. The other kinds say their units in the text.
 - `int size = 1`: how many numbers it covers, 1 or more ("Joint positions": 6)
 
 ## PluginEnvironmentRules

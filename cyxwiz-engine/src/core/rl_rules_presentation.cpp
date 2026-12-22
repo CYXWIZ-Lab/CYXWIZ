@@ -106,6 +106,9 @@ std::vector<Row> Rows(const Inputs& in) {
         action.lines.push_back({Plural(info.action_size, "value", "values"), Joined({bounds, kNotDescribed})});
     }
 
+    // Not every environment has any, so none is not missing
+    Row during{"During the episode", Described(in, PluginRuleKind::During)};
+
     Row reward{"Reward", Described(in, PluginRuleKind::Reward)};
     if (reward.lines.empty())
         for (const auto& term : info.reward_terms) reward.lines.push_back({term.name, term.note});
@@ -123,7 +126,11 @@ std::vector<Row> Rows(const Inputs& in) {
     end.lines.push_back(info.max_episode_steps > 0
                             ? Line{"Step limit", "Cut after " + Plural(info.max_episode_steps, "action", "actions")}
                             : Line{"Step limit", "None"});
-    return {std::move(start), std::move(observations), std::move(action), std::move(reward), std::move(end)};
+    std::vector<Row> rows{std::move(start), std::move(observations), std::move(action)};
+    if (!during.lines.empty()) rows.push_back(std::move(during));
+    rows.push_back(std::move(reward));
+    rows.push_back(std::move(end));
+    return rows;
 }
 
 // What the learner does with an environment, as its trainer does it (core/rl): an episode that

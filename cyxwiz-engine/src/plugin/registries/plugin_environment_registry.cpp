@@ -97,7 +97,7 @@ std::string RulesProblem(const PluginEnvironmentRules& rules, const PluginEnviro
     int64_t observed = 0, acted = 0;
     for (const auto& rule : rules.rules) {
         if (rule.name.empty()) return "a rule has no name";
-        if (rule.kind < PluginRuleKind::Start || rule.kind > PluginRuleKind::Ending)
+        if (rule.kind < PluginRuleKind::Start || rule.kind > PluginRuleKind::During)
             return "the rule '" + rule.name + "' is of no kind the Engine knows";
         if (rule.size < 1) return "the rule '" + rule.name + "' covers no numbers (its size must be 1 or more)";
         if (rule.kind == PluginRuleKind::Observation) observed += rule.size;

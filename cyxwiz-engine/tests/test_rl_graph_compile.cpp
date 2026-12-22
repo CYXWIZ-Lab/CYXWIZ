@@ -1481,7 +1481,7 @@ void CheckRulesPage() {
     Check(page.flow[0].value == "17 observations" && page.flow[1].value == "6 actions" &&
               page.flow[2].value == "Reward + state",
           "what goes round");
-    Check(page.rows.size() == 5, "a row for each kind");
+    Check(page.rows.size() == 5, "a row for each kind, and none for disturbances it does not have");
     row(page, "Start", "At rest: Hanging down");
     row(page, "Observations", "Joints (16 values, rad): Each joint's angle | Height: ");
     row(page, "Action", "Lift (2 values, N m): -1 to 1" + dot + "The shoulder | Turn (2 values): each value has its own bounds | "
@@ -1489,6 +1489,10 @@ void CheckRulesPage() {
     row(page, "Reward", "Reach: Nearer is better");
     row(page, "Episode end", "Fallen: Below 0.2 m | Step limit: Cut after 1000 actions");
     Check(page.source.size() == 2 && page.source[0].value == "sim:Arm" && page.source[1].value == "arm.xml", "its source");
+    in.rules->rules.push_back({PluginRuleKind::During, "Pushes", "Every 2 to 6 s"});
+    page = BuildPage(in);
+    Check(page.rows.size() == 6 && page.rows[3].label == "During the episode", "what disturbs an episode has its own row");
+    row(page, "During the episode", "Pushes: Every 2 to 6 s");
     const std::string of_graph = page.from;
     in.from = From::Run;
     Check(BuildPage(in).from != of_graph, "a run's rules are told from the graph's");

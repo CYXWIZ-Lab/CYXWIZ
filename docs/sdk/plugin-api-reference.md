@@ -749,10 +749,10 @@ know the interface never asks for it.
 | `PluginEnvironmentRules::physics` | What simulates it, with its version. Empty: not told |
 | `PluginEnvironmentRules::source` | Where the rules are written, for a reader who wants to change them. Empty: not told |
 | `PluginEnvironmentRules::rules` | One `PluginEnvironmentRule` per rule, in the order to show them |
-| `PluginEnvironmentRule::kind` | `Start` (how an episode starts), `Observation`, `Action`, `Reward`, or `Ending` (a terminal state) |
+| `PluginEnvironmentRule::kind` | `Start` (how an episode starts), `Observation`, `Action`, `Reward`, `Ending` (a terminal state), or `During` (what else happens while an episode runs: pushes, sensor noise, a delayed action) |
 | `PluginEnvironmentRule::name` | Its name for people. Never empty |
 | `PluginEnvironmentRule::text` | One sentence. May be empty |
-| `PluginEnvironmentRule::unit` | The unit of its numbers, as SI text (`m`, `rad/s`). Empty: they have none, or you do not know it |
+| `PluginEnvironmentRule::unit` | The unit of an `Observation`'s or an `Action`'s numbers, as SI text (`m`, `rad/s`). Empty: they have none, or you do not know it. The other kinds say their units in the text |
 | `PluginEnvironmentRule::size` | How many numbers it covers, 1 or more ("Joint positions": 6) |
 
 - **Sizes.** The `Observation` rules together cover the observation, in its

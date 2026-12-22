@@ -369,8 +369,9 @@ dashboard, or with **Task rules** in the Environment node's Properties.
   action, then how many observations go to the policy, how many actions come
   back, and the reward and the new state that follow.
 - **What the environment controls**: how an episode starts, each observation
-  and action with its unit and bounds, what is rewarded, and what ends an
-  episode, with the step limit. A task's Python terms are marked as terms the
+  and action with its unit and bounds, what else happens during an episode
+  (pushes, sensor noise), what is rewarded, and what ends an episode, with the
+  step limit. A task's Python terms are marked as terms the
   Engine runs.
 - **What the Engine learns**: what the graph's learner (PPO, SAC, TD3 or DQN)
   does with them. A terminal state ends the return; an episode that is only cut

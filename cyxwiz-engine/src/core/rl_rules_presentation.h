@@ -45,7 +45,7 @@ struct Line {
     std::string name, text;
 };
 struct Row {
-    std::string label;  // "Start", "Observations", "Action", "Reward", "Episode end"
+    std::string label;  // "Start", "Observations", "Action", "During the episode", "Reward", "Episode end"
     std::vector<Line> lines;
 };
 
