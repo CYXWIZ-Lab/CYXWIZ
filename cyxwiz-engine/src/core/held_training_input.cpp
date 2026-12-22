@@ -43,6 +43,23 @@ std::pair<uint64_t, std::vector<std::string>> StepsOf(const std::vector<gui::MLN
     return {NodeRunSettingsHash(nodes, links, feeder), std::move(sources)};
 }
 
+// A kept table whose own table or a Data Input's table is no longer held.
+bool Gone(const HeldTable& held) {
+    if (held.table.expired()) return true;
+    for (const auto& source : held.sources)
+        if (source.second.expired()) return true;
+    return false;
+}
+
+bool SameHeld(const HeldTable& a, const HeldTable& b) {
+    if (a.dataset != b.dataset || a.table.lock() != b.table.lock() || a.sources.size() != b.sources.size())
+        return false;
+    for (size_t i = 0; i < a.sources.size(); ++i)
+        if (a.sources[i].first != b.sources[i].first || a.sources[i].second.lock() != b.sources[i].second.lock())
+            return false;
+    return true;
+}
+
 }  // namespace
 
 TrainingInputRunStart TrainingInputRunStartOf(const std::vector<gui::MLNode>& nodes,
@@ -58,13 +75,24 @@ void KeepTrainingInputTable(const TrainingInputRunStart& start, const std::strin
     const auto table = GraphTableIdentity(dataset);
     if (start.settings == 0 || !table) return;
     HeldTable held{dataset, table, start.sources};
+    if (Gone(held)) return;  // a Data Input before the step held no table: never current
+    bool changed = false;
     {
         std::lock_guard<std::mutex> lock(g_held_mutex);
-        std::erase_if(g_held, [](const auto& entry) { return entry.second.table.expired(); });
-        if (g_held.size() >= kHeldTables && g_held.count(start.settings) == 0) g_held.clear();
-        g_held[start.settings] = std::move(held);
+        changed = std::erase_if(g_held, [](const auto& entry) { return Gone(entry.second); }) > 0;
+        const auto it = g_held.find(start.settings);
+        if (it == g_held.end() || !SameHeld(it->second, held)) {
+            if (g_held.size() >= kHeldTables && it == g_held.end()) g_held.clear();
+            g_held[start.settings] = std::move(held);
+            changed = true;
+        }
     }
-    ColumnCheckSourcesChanged();
+    if (changed) ColumnCheckSourcesChanged();
+}
+
+bool DropGoneTrainingInputTables() {
+    std::lock_guard<std::mutex> lock(g_held_mutex);
+    return std::erase_if(g_held, [](const auto& entry) { return Gone(entry.second); }) > 0;
 }
 
 std::string HeldTrainingInputTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {

@@ -3,6 +3,7 @@
 #include "arrow_number.h"
 #include "count_text.h"
 #include "dataset_batcher.h"
+#include "held_training_input.h"
 #include "normalize_statistics.h"
 #include "parquet_backed_dataset.h"
 
@@ -271,9 +272,13 @@ void KeepSample(const std::string& dataset, std::weak_ptr<const void> source,
     // The samples of tables no longer loaded go: a dataset unloaded or
     // renamed leaves no sample behind. Past kKeptSamples the rest go too and
     // are taken again when asked for.
-    std::erase_if(g_samples, [](const auto& entry) { return entry.second.source.expired(); });
+    // A sample of a table gone is a change the canvas's notes follow
+    // (ColumnCheckSourcesGeneration); dropping samples past kKeptSamples is
+    // not: they are taken again, the same.
+    const bool gone = std::erase_if(g_samples, [](const auto& entry) { return entry.second.source.expired(); }) > 0;
     if (g_samples.size() >= kKeptSamples) g_samples.clear();
     g_samples[SampleKey{dataset, sample->names}] = SampleEntry{std::move(source), sample};
+    if (gone) ColumnCheckSourcesChanged();
 }
 
 // Profiles kept by dataset, with the table each was taken of. At most
@@ -329,20 +334,48 @@ void KeepProfiledColumns(const std::string& dataset, const std::weak_ptr<const v
     if (dataset.empty() || table.expired()) return;
     ProfileEntry entry{table, {}, rows};
     for (auto& column : columns) entry.columns[column.name] = std::move(column);
+    const auto same_facts = [](const ProfiledColumnFacts& a, const ProfiledColumnFacts& b) {
+        return a.numeric == b.numeric && a.integer == b.integer && a.low == b.low && a.high == b.high &&
+               a.mean == b.mean && a.std == b.std && a.count == b.count;
+    };
+    bool changed = false;
     {
         std::lock_guard<std::mutex> lock(g_sample_mutex);
-        std::erase_if(g_profiles, [](const auto& kept) { return kept.second.table.expired(); });
-        if (g_profiles.size() >= kKeptSamples && g_profiles.count(dataset) == 0) g_profiles.clear();
-        g_profiles[dataset] = std::move(entry);
+        changed = std::erase_if(g_profiles, [](const auto& kept) { return kept.second.table.expired(); }) > 0;
+        const auto it = g_profiles.find(dataset);
+        // The same table profiled again to the same facts changes nothing.
+        const bool same = it != g_profiles.end() && it->second.table.lock() == entry.table.lock() &&
+                          it->second.rows == entry.rows &&
+                          std::equal(it->second.columns.begin(), it->second.columns.end(), entry.columns.begin(),
+                                     entry.columns.end(), [&](const auto& a, const auto& b) {
+                                         return a.first == b.first && same_facts(a.second, b.second);
+                                     });
+        if (!same) {
+            if (g_profiles.size() >= kKeptSamples && it == g_profiles.end()) g_profiles.clear();
+            g_profiles[dataset] = std::move(entry);
+            changed = true;
+        }
     }
-    ColumnCheckSourcesChanged();
+    if (changed) ColumnCheckSourcesChanged();
 }
 
 namespace {
 std::atomic<uint64_t> g_column_check_sources{0};
 }  // namespace
 
-uint64_t ColumnCheckSourcesGeneration() { return g_column_check_sources.load(std::memory_order_acquire); }
+uint64_t ColumnCheckSourcesGeneration() {
+    // What was kept of a table no longer held anywhere (unloaded, or replaced
+    // by applying its Data Input again) goes, and that is a change: the notes
+    // made from it no longer hold.
+    bool gone = DropGoneTrainingInputTables();
+    {
+        std::lock_guard<std::mutex> lock(g_sample_mutex);
+        gone = std::erase_if(g_samples, [](const auto& entry) { return entry.second.source.expired(); }) > 0 || gone;
+        gone = std::erase_if(g_profiles, [](const auto& kept) { return kept.second.table.expired(); }) > 0 || gone;
+    }
+    if (gone) ColumnCheckSourcesChanged();
+    return g_column_check_sources.load(std::memory_order_acquire);
+}
 
 void ColumnCheckSourcesChanged() { g_column_check_sources.fetch_add(1, std::memory_order_acq_rel); }
 

@@ -131,7 +131,10 @@ void KeepProfiledColumns(const std::string& dataset, const std::weak_ptr<const v
 
 // Counts what the column check can read without a graph edit: a profile
 // kept (KeepProfiledColumns) or a table a run of the steps before the Data
-// Split made (KeepTrainingInputTable, held_training_input.h). The canvas's
+// Split made (KeepTrainingInputTable, held_training_input.h), each when it
+// changes; and the samples, profiles and run tables of tables no longer
+// held anywhere, which the generation drops when asked for (a table
+// unloaded, or replaced by applying its Data Input again). The canvas's
 // background compile mixes it into its revision, so its notes follow.
 uint64_t ColumnCheckSourcesGeneration();
 void ColumnCheckSourcesChanged();

@@ -38,8 +38,17 @@ TrainingInputRunStart TrainingInputRunStartOf(const std::vector<::gui::MLNode>& 
                                               const std::vector<::gui::NodeLink>& links);
 
 // After a run that started from `start` made `dataset`. Nothing is kept when
-// the graph had no such step or `dataset` is not a loaded table.
+// the graph had no such step, `dataset` is not a loaded table or a Data
+// Input before the step held none. Counts as a change of what the column
+// check reads (ColumnCheckSourcesChanged) only when what is kept changes:
+// the same run's table kept again by the next preview or plot does not.
 void KeepTrainingInputTable(const TrainingInputRunStart& start, const std::string& dataset);
+
+// Drops the tables kept for runs whose table or Data Input tables are no
+// longer held anywhere (released, unloaded, or replaced by applying the Data
+// Input again); true when one was dropped. ColumnCheckSourcesGeneration
+// calls it.
+bool DropGoneTrainingInputTables();
 
 // The table kept for this graph's steps when it is still current; "" when
 // none is.

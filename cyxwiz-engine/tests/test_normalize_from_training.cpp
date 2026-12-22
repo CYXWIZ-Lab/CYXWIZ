@@ -1114,6 +1114,22 @@ void CheckProfiledColumns() {
     const auto on_disk = SampleParquetColumns("profiled_file", file, PixelNames());
     Check(uses_profile(on_disk, 255.0) && on_disk->columns[7].high == 300.0,
           "a profile kept for a table on disk is used in place of reading the file");
+
+    // What the canvas's notes follow: the same profile kept again is no
+    // change, other facts are; a profile of a table no longer held anywhere
+    // is dropped, a change once.
+    auto held = pixels(600);
+    KeepProfiledColumns("generation_profile", held, profile_of(true, 255.0, ""), 600);
+    const uint64_t kept = ColumnCheckSourcesGeneration();
+    KeepProfiledColumns("generation_profile", held, profile_of(true, 255.0, ""), 600);
+    Check(ColumnCheckSourcesGeneration() == kept, "the same profile kept again is no change");
+    KeepProfiledColumns("generation_profile", held, profile_of(true, 200.0, ""), 600);
+    const uint64_t other_facts = ColumnCheckSourcesGeneration();
+    Check(other_facts != kept, "a profile of other facts is a change");
+    held.reset();
+    const uint64_t dropped = ColumnCheckSourcesGeneration();
+    Check(dropped != other_facts && ColumnCheckSourcesGeneration() == dropped,
+          "a profile of a table no longer held anywhere is dropped: a change, once");
 }
 
 void CheckWhatCanBeMeasured() {

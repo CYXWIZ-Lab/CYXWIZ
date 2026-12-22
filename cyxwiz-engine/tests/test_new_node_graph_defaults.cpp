@@ -507,6 +507,10 @@ int main() {
         cyxwiz::KeepTrainingInputTable(cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links), "filter_result");
         Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links) == "filter_result",
               "the table the run made is held for the graph");
+        const uint64_t kept_generation = cyxwiz::ColumnCheckSourcesGeneration();
+        cyxwiz::KeepTrainingInputTable(cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links), "filter_result");
+        Check(cyxwiz::ColumnCheckSourcesGeneration() == kept_generation,
+              "the same run's table kept again (the next preview or plot) is no change for the canvas's notes");
         const std::string per_ran = per_of(TableGraph(false, {}, "y", true, true));
         Check(per_ran == "one", "a new Normalize on pixels the steps made starts at One value: " + per_ran);
         Check(AnyHas(each_column_notes(ran), "whole numbers from 0 to 255"),
@@ -527,9 +531,14 @@ int main() {
               "a Data Input reloaded since the run makes its table stale: not read");
 
         cyxwiz::KeepTrainingInputTable(cyxwiz::TrainingInputRunStartOf(ran.nodes, ran.links), "filter_result");
+        const uint64_t held_generation = cyxwiz::ColumnCheckSourcesGeneration();
         (*tables)["filter_result"] = RowsTable(true);
         Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links).empty(),
               "a result replaced since the run is not the table it made");
+        const uint64_t released_generation = cyxwiz::ColumnCheckSourcesGeneration();
+        Check(released_generation != held_generation &&
+                  cyxwiz::ColumnCheckSourcesGeneration() == released_generation,
+              "the table a run made, no longer held anywhere, is dropped: a change for the canvas's notes, once");
         tables->erase("filter_result");
         Check(cyxwiz::HeldTrainingInputTable(ran.nodes, ran.links).empty(), "a released result is not read");
 
