@@ -2013,8 +2013,8 @@ add_test(NAME debug_executor COMMAND test_debug_executor)
 # ArrayFire's measured allocation over one training step.
 add_executable(test_model_memory_estimate
     tests/test_model_memory_estimate.cpp
+    src/core/synthetic_batch.cpp
 )
-target_link_libraries(test_model_memory_estimate PRIVATE cyxwiz-engine-lib)
 target_compile_definitions(test_model_memory_estimate PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
 target_include_directories(test_model_memory_estimate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_model_memory_estimate PRIVATE
