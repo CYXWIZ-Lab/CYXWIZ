@@ -1,9 +1,9 @@
 // The training run the Engine makes of a graph file, as numbers for
 // test_python_rl_training.py: pycyxwiz.rl must give the same. It also writes,
-// in this user's compute folder (the test points it at an empty one), the
-// device verification and the choice of the CPU that Preferences would leave.
+// in the compute folder of the user profile <home>, the device verification
+// and the choice of the CPU that Preferences would leave.
 //
-// Usage: tool_rl_run_reference <graph.cyxgraph>
+// Usage: tool_rl_run_reference <graph.cyxgraph> <home>
 // Prints one JSON object per update, then {"state": ...}.
 #include "../src/core/compute_runtime_config.h"
 #include "../src/core/compute_runtime_paths.h"
@@ -11,6 +11,7 @@
 #include "../src/core/machine_compute_preference.h"
 #include "../src/core/rl/registry_environment_lookup.h"
 #include "../src/core/rl/rl_training_run.h"
+#include "../src/core/user_folders.h"
 #include "../src/gui/graph_file.h"
 #include "route_qualification_test_fixture.h"
 
@@ -35,7 +36,8 @@ nlohmann::json Number(float value) { return std::isnan(value) ? nlohmann::json()
 
 int main(int argc, char** argv) {
     using namespace cyxwiz;
-    if (argc != 2) return Fail("give one graph file");
+    if (argc != 3) return Fail("give a graph file and a user profile folder");
+    const ScopedUserFoldersOverrideForTesting home(argv[2]);
     std::string error;
 
     const auto devices = Device::GetAvailableDevices();

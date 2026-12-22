@@ -9646,6 +9646,11 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         add_test(NAME classic_control_gymnasium
                  COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_classic_control_gymnasium.py
                          $<TARGET_FILE_DIR:_cyxwiz_envs>)
+        # With numpy it also checks what the trained policy does
+        add_test(NAME pycyxwiz_python_rl_training_numpy
+                 COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_training.py
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs> $<TARGET_FILE:tool_rl_run_reference>
+                         ${CMAKE_SOURCE_DIR}/examples/cyxgraph/rl)
     endif()
 endif()
 

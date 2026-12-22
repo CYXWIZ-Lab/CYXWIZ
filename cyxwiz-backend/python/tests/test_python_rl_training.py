@@ -4,8 +4,9 @@
 A CartPole graph trains from Python to the very numbers the Engine's run gives
 (tool_rl_run_reference); its policy saves, loads and acts the same; a run is
 paused, resumed and stopped; and what cannot train says why. Trains on the CPU
-with an empty user folder of its own. Needs numpy. Run with the Python
-pycyxwiz was built for:
+with an empty user folder of its own. What the policy does needs numpy: without
+it those checks are left out, and that is said. Run with the Python pycyxwiz
+was built for:
 
     python test_python_rl_training.py <folder holding pycyxwiz> <folder holding _cyxwiz_envs> <tool_rl_run_reference> <examples/cyxgraph/rl>
 
@@ -18,8 +19,9 @@ import sys
 import tempfile
 
 user = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-for name in ("LOCALAPPDATA", "XDG_STATE_HOME", "HOME"):  # this machine's own choices are neither read nor changed
-    os.environ[name] = user.name
+os.environ["LOCALAPPDATA"] = os.path.join(user.name, "AppData", "Local")  # this machine's own choices are neither read nor changed
+os.environ["HOME"] = user.name
+os.environ.pop("XDG_STATE_HOME", None)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pycyxwiz_test_env import Checks, import_pycyxwiz  # noqa: E402
@@ -30,7 +32,10 @@ sys.path.append(os.path.abspath(sys.argv[2]))
 reference_tool, examples = sys.argv[3], sys.argv[4]
 rl = cyx.rl
 
-import numpy as np  # noqa: E402
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 
 def refusal(call):
@@ -50,7 +55,7 @@ for node in pattern["template"]["nodes"]:
 short = os.path.join(user.name, "short.cyxgraph")
 with open(short, "w", encoding="utf-8") as f:
     json.dump(pattern, f)
-told = subprocess.run([reference_tool, short], capture_output=True, text=True)
+told = subprocess.run([reference_tool, short, user.name], capture_output=True, text=True)
 lines = [json.loads(line) for line in told.stdout.splitlines() if line.startswith("{")]
 check(told.returncode == 0 and len(lines) > 2, "the Engine's run trains the graph: " + told.stderr[-400:])
 
@@ -74,18 +79,28 @@ check([u["policy_loss"] for u in again] == [u["policy_loss"] for u in updates], 
 
 # ---- The policy
 policy = run.policy()
-rows = np.random.default_rng(0).normal(size=(64, 4)).astype(np.float32)
-actions = policy.act(rows)
-check(actions.shape == (64,) and set(np.unique(actions)) <= {0, 1}, "an action for each row: %s" % actions[:8])
-check(policy.act(rows[0]) == actions[0], "one observation gives one action")
-check((policy.act(rows, best=False, seed=3) == policy.act(rows, best=False, seed=3)).all(), "a seed samples the same")
-check("4 numbers" in refusal(lambda: policy.act(np.zeros(3))), "an observation of another size is refused")
 saved = os.path.join(user.name, "cartpole.cyxmodel")
 policy.save(saved)
 loaded = rl.load_policy(saved)
-check((loaded.act(rows) == actions).all() and loaded.steps == policy.steps == updates[-1]["steps"] and
-      loaded.learner == "PPO" and loaded.environment == graph.environment, "a saved policy loads and acts the same")
+check(loaded.steps == policy.steps == updates[-1]["steps"] and loaded.mean_return == policy.mean_return and
+      loaded.learner == "PPO" and loaded.environment == graph.environment, "a saved policy loads with its record")
 check(refusal(lambda: rl.load_policy(short)) != "", "a file that is no policy is refused")
+
+
+def check_actions():
+    rows = np.random.default_rng(0).normal(size=(64, 4)).astype(np.float32)
+    actions = policy.act(rows)
+    check(actions.shape == (64,) and set(np.unique(actions)) <= {0, 1}, "an action for each row: %s" % actions[:8])
+    check(policy.act(rows[0]) == actions[0], "one observation gives one action")
+    check((policy.act(rows, best=False, seed=3) == policy.act(rows, best=False, seed=3)).all(), "a seed samples the same")
+    check("4 numbers" in refusal(lambda: policy.act(np.zeros(3))), "an observation of another size is refused")
+    check((loaded.act(rows) == actions).all(), "a saved policy acts the same")
+
+
+if np is None:
+    print("NOT CHECKED: the policy's actions (this Python has no numpy)")
+else:
+    check_actions()
 
 # ---- Pause, resume and stop; one run at a time
 long = rl.load_graph(short, {"PPO": {"total_timesteps": 50_000_000}}).train()
