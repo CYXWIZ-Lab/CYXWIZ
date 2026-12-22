@@ -156,9 +156,10 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
             result->revision = revision;
             result->parameters_requested = count_parameters;
             // allow_unloaded_data: the canvas view compiles from the saved
-            // data contract; data readiness is reported as issues.
+            // data contract; data readiness is reported as issues. Off the
+            // GUI thread, so a table on disk may be read for its notes.
             const QuietModelBuildScope quiet;  // no Console lines per edit
-            result->config = GraphCompiler{}.Compile(nodes, links, true);
+            result->config = GraphCompiler{}.ReadTableFiles(true).Compile(nodes, links, true);
             if (!count_parameters || result->config.layers.empty()) return result;
             try {
                 TrainingConfiguration buildable = result->config;

@@ -147,9 +147,11 @@ column with texts marked as missing is left to the sample too.
   cannot look (the Data Input not loaded yet, a Label column the table
   lacks), nothing is known: the Normalize starts at **Each column** like
   any table, and the run start's note says that **One value** fits. A new
-  Normalize never reads a file itself: a table on disk is known once
-  **Compile** has looked at it (the canvas compiles in the background a
-  moment after each change) or Data Studio's **Profile** has profiled it.
+  Normalize never reads a file itself: a table on disk is known once the
+  canvas's background compile (a moment after each change) has looked at
+  it or Data Studio's **Profile** has profiled it. **Compile** from the
+  menu, a training start and the Debugger do not read the file for this
+  either: they use what those two found.
 - **One value** on such a table gets no spread note.
 - **Each column** on such a table gets a note, at the run start and in
   **Compile**, that **One value** scales them all by one mean and std.

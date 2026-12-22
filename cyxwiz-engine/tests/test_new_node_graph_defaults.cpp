@@ -441,9 +441,10 @@ int main() {
 
     // A table on disk (Parquet): the same defaults and Compile notes, from a
     // bounded read of the file. A new Normalize reads no file (the GUI
-    // thread): before Compile has looked at the table it starts at Each
-    // column; once Compile (the canvas's background compile) has, the
-    // default follows the table.
+    // thread), nor does a Compile on it (ReadTableFiles off): before the
+    // canvas's background compile (ReadTableFiles on) has looked at the
+    // table, a new Normalize starts at Each column and Compile notes nothing;
+    // once it has, both follow the table.
     for (const bool pixels : {true, false}) {
         const auto catalog = cyxwiz::GetGraphDatasetCatalog();
         const auto file = OnDisk(RowsTable(pixels), pixels ? "normalize_default_pixels" : "normalize_default_mixed");
@@ -458,7 +459,14 @@ int main() {
         const std::string per_unread = unread.Find(unread.normalize).parameters.at("per");
         Check(per_unread == "column", "a table on disk not looked at yet is not read for a new Normalize: " +
                                           per_unread);
-        (void)cyxwiz::GraphCompiler{}.Compile(unread.nodes, unread.links, true);
+        PinnedGraph noted = unread;
+        for (auto& node : noted.nodes)
+            if (node.id == noted.normalize) node.parameters["per"] = pixels ? "column" : "one";
+        const auto unread_notes =
+            NormalizeWarnings(cyxwiz::GraphCompiler{}.Compile(noted.nodes, noted.links, true), noted.normalize);
+        Check(!AnyHas(unread_notes, "whole numbers from 0 to 255") && !AnyHas(unread_notes, "spreads differ"),
+              "a Compile on the GUI thread reads no table on disk: no note before the background compile looked");
+        (void)cyxwiz::GraphCompiler{}.ReadTableFiles(true).Compile(unread.nodes, unread.links, true);
         PinnedGraph table = TableGraph(false);
         const std::string per = table.Find(table.normalize).parameters.at("per");
         Check(per == (pixels ? "one" : "column"),

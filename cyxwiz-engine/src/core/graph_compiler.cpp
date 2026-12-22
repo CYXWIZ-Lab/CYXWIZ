@@ -7901,11 +7901,13 @@ TrainingConfiguration GraphCompiler::Compile(
     // spreads, or on columns of one kind with Each column. When the steps
     // before the Split make the training table, the table a run of them made
     // while it is still current. Nothing when no such table is held or it is
-    // not loaded: the run start still says it. Said beside the graph's other issues: it is about the
+    // not loaded: the run start still says it. A table on disk is read only
+    // when ReadTableFiles is on (the canvas's background compile); otherwise
+    // only its profile or a sample kept before counts. Said beside the graph's other issues: it is about the
     // table's columns, so a graph still being built (a reconstruction graph
     // with no label, say) gets it too.
     if (dataset_node && config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series) {
-        const auto sample = TableColumnSampleOf(nodes, links, *dataset_node);
+        const auto sample = TableColumnSampleOf(nodes, links, *dataset_node, read_table_files_);
         if (sample && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
             const std::string note =
                 NormalizeColumnsNote(sample->columns, sample->names, config.preprocessing.norm_per_column);

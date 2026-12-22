@@ -1098,14 +1098,15 @@ std::string DatasetNameFromNode(const gui::MLNode& node);
 // file_category another kind of data), or names a label the table lacks.
 // When the steps before the Data Split make the training table, the table a
 // run of them made while it is still current (HeldTrainingInputTable,
-// held_training_input.h); nullptr when none is held. Compile takes it for
-// the training Data Input; the new Normalize default reads it
-// (TableColumnsOfOneKind) with read_files false: on the GUI thread a table
-// on disk gives only a profile or a sample kept before, no file is read.
+// held_training_input.h); nullptr when none is held. With read_files false
+// (the GUI thread) a table on disk gives only a profile or a sample kept
+// before, no file is read. Compile takes it for the training Data Input,
+// reading a file only when asked to (GraphCompiler::ReadTableFiles); the new
+// Normalize default reads it (TableColumnsOfOneKind) with read_files false.
 struct TableColumnSample;
 std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<gui::MLNode>& nodes,
                                                              const std::vector<gui::NodeLink>& links,
-                                                             const gui::MLNode& data_input, bool read_files = true);
+                                                             const gui::MLNode& data_input, bool read_files);
 
 // A Data Input's data kind from its file_category (Unknown without one).
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
@@ -1129,6 +1130,15 @@ class GraphCompiler {
 public:
     GraphCompiler() = default;
     enum class Purpose { Training, ModelImport };
+
+    // Whether Compile may read a table kept on disk (Parquet) for the note on
+    // its columns' spreads (TableColumnSampleOf). Off by default: a compile on
+    // the GUI thread (Compile, Train, the Debugger) uses only a profile or a
+    // sample kept before. The canvas's background compile turns it on.
+    GraphCompiler& ReadTableFiles(bool read) {
+        read_table_files_ = read;
+        return *this;
+    }
 
     /**
      * Compile the node graph into a training configuration
@@ -1337,6 +1347,8 @@ private:
         const std::vector<gui::NodeLink>& links,
         TrainingConfiguration& config
     ) const;
+
+    bool read_table_files_ = false;
 };
 
 } // namespace cyxwiz
