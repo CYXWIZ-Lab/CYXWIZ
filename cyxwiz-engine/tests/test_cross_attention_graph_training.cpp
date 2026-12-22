@@ -13,6 +13,9 @@
 #include "../src/core/graph_executable_model.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/model_builder.h"
+#include "../src/core/layer_capture.h"
+
+#include <algorithm>
 #include "../src/gui/loaders/data_loader.h"
 
 #include <nlohmann/json.hpp>
@@ -253,16 +256,43 @@ void RunCase(const json& c) {
     model->SetTraining(true);
 
     const json& tolerance = c.at("tolerance");
-    const cyxwiz::Tensor output = model->Forward(ReadTensor(c.at("input")));
+    cyxwiz::LayerCapture capture({}, built.module_provenance);
+    const auto input = ReadTensor(c.at("input"));
+    const cyxwiz::Tensor output = capture.Forward(*model, input);
+    const auto& layers = capture.Layers();
+    auto attention = std::find_if(layers.begin(), layers.end(), [](const auto& l) { return l.node_id == 5; });
+    Check(attention != layers.end() && attention->ports.size() == 4, name + ": Q, K, V and output recorded");
+    const size_t steps = input.Shape().at(1);
+    const bool separate = c.at("kv_separate").get<bool>();
+    const size_t context = (steps - query_length) / (separate ? 2 : 1);
+    for (size_t i = 0; i < 3; ++i) {
+        const auto& port = attention->ports[i];
+        const auto* held = attention->Find(cyxwiz::CapturedTensorRole::Input, port.tensor_name);
+        const size_t length = i == 0 ? query_length : context;
+        const size_t offset = i == 0 ? 0 : query_length + (i == 2 && separate ? context : 0);
+        Check(port.pin_id == 501 + static_cast<int>(i) && held &&
+                  held->tensor.Shape() == std::vector<size_t>{input.Shape()[0], length, embed_dim},
+              name + ": input shape and pin in declared order");
+        for (size_t b = 0; b < input.Shape()[0]; ++b) {
+            const float* first = input.ReadData<float>() + (b * steps + offset) * embed_dim;
+            Check(std::equal(first, first + length * embed_dim, held->tensor.ReadData<float>() + b * length * embed_dim),
+                  name + ": capture matches the source slice for pin " + std::to_string(port.pin_id));
+        }
+    }
     CheckClose(output, c.at("output"), tolerance, name + " forward");
     const cyxwiz::Tensor grad_input = model->Backward(ReadTensor(c.at("grad_output")));
     CheckClose(grad_input, c.at("grad_input"), tolerance, name + " input gradient (Query and Key / Value parts)");
 
+    const size_t call = static_cast<size_t>(attention - layers.begin());
+    capture.RecordModuleTensors(*model);
     const auto gradients = model->GetGradients();
     for (const auto& [key, value] : c.at("attention_grad").items()) {
         const auto found = gradients.find(attention_prefix + key);
         Check(found != gradients.end(), name + ": gradient of " + key);
         CheckClose(found->second, value, tolerance, name + " " + key + " gradient");
+        const auto* held = layers[call].Find(cyxwiz::CapturedTensorRole::Gradient, key);
+        Check(held != nullptr, name + ": recorded gradient " + key);
+        CheckClose(held->tensor, value, tolerance, name + " recorded " + key + " gradient");
     }
     CheckClose(gradients.at(head_prefix + "weight"), c.at("head").at("grad_weight"), tolerance, name + " head weight gradient");
     CheckClose(gradients.at(head_prefix + "bias"), c.at("head").at("grad_bias"), tolerance, name + " head bias gradient");

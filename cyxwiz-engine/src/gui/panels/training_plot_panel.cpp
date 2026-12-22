@@ -721,7 +721,9 @@ void TrainingPlotPanel::RenderEmptyState() {
             const float text_width = ImGui::CalcTextSize(text).x;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
                                  std::max(0.0f, (width - text_width) * 0.5f));
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(color, "%s", text);
+            ImGui::PopTextWrapPos();
         };
         ImGui::Dummy(ImVec2(0.0f, 48.0f));
         {
@@ -3192,8 +3194,9 @@ const TrainingPlotPanel::DrawnCache& TrainingPlotPanel::Drawn() {
     return drawn_;
 }
 
-TrainingStatusSnapshot TrainingPlotPanel::GetStatusSnapshot() const {
+TrainingStatusSnapshot TrainingPlotPanel::GetStatusSnapshot(training_dashboard::HeaderFacts* run) const {
     std::lock_guard<std::mutex> lock(data_mutex_);
+    if (run) *run = HeaderFactsNow();
 
     TrainingStatusSnapshot snapshot;
     snapshot.has_data = !train_loss_.values.empty();

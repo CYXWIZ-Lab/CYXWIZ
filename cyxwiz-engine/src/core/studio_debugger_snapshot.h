@@ -120,6 +120,7 @@ struct StudioDebuggerSnapshot {
     bool training_trace_historical = false;
 
     uint64_t graph_hash = 0;
+    std::string studio_graph;
     size_t node_count = 0;
     size_t link_count = 0;
 

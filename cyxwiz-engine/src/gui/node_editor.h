@@ -1,6 +1,9 @@
 #pragma once
 
 #include "starter_graphs.h"
+#include "../core/studio_canvas_detail.h"
+#include "studio_node_buttons.h"
+#include "studio_navigation.h"
 
 #include <vector>
 #include <string>
@@ -44,6 +47,7 @@ class PipelineExecutionTracker;
 class AsyncTask;
 struct TaskInfo;
 struct TrainingNodeProgress;
+namespace studio_hover { struct Evidence; }
 namespace guided { struct CheckNode; }
 }
 
@@ -305,6 +309,9 @@ public:
 
     NodeEditor();
     ~NodeEditor();
+    StudioNavigation& Navigation() { return navigation_; }
+    using HoverEvidence = std::function<void(const MLNode&, const NodePin*, cyxwiz::studio_hover::Evidence&)>;
+    void SetHoverEvidence(HoverEvidence read) { hover_evidence_ = std::move(read); }
 
     // Cancels background work this editor owns (the data pipeline run) and
     // drops its pending UI delivery. Called on project close and destruction.
@@ -493,7 +500,7 @@ public:
 
     // A node newly selected on the canvas (the Info panel shows it), or
     // nullptr when the node last sent is gone (deleted, undone, another graph).
-    using NodeSelectedCallback = std::function<void(const MLNode*)>;
+    using NodeSelectedCallback = std::function<void(const MLNode*, studio_cards::PanelAction)>;
     void SetNodeSelectedCallback(NodeSelectedCallback callback) { node_selected_callback_ = std::move(callback); }
 
     // The table node `node_id` holds from the canvas runs when it and every step
@@ -992,13 +999,21 @@ private:
     bool unsaved_ = false;
     uint64_t graph_generation_ = 0;
     bool clear_confirm_requested_ = false;
-    void RenderNodes(const cyxwiz::TrainingNodeProgress* active);
-    void RenderHoveredNodeTooltip(int hovered_node_id, const cyxwiz::TrainingNodeProgress* active);
+    void RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::TrainingNodeProgress* active);
+    HoverEvidence hover_evidence_;
+    void RenderCanvasTooltip(const MLNode&, const NodePin*, const cyxwiz::TrainingNodeProgress*);
     void SyncPipelineExecutionVisualization();
     void RenderMinimap();
     // The strip along the canvas bottom: the counts, the selection and what
     // the canvas is doing (graph locked, the mode); TOFIX178 UI-1.
-    void RenderCanvasFooter();
+    struct CanvasFooter {
+        std::string counts, selection, frozen, status;
+        float height = 0.0f;
+        bool stacked = false;
+        bool locked = false;
+    };
+    CanvasFooter MeasureCanvasFooter(ImVec2 room) const;
+    void RenderCanvasFooter(const CanvasFooter& footer);
     void FreezeSelectedNodes(bool freeze);
     void FreezeAllButLastLayers(size_t keep);
     void FreezeLayersLoadedFromFile();
@@ -1011,7 +1026,6 @@ private:
     bool freeze_last_popup_ = false;
     int freeze_keep_layers_ = 1;
     std::string freeze_message_;
-    static constexpr float kCanvasFooterHeight = 26.0f;
     int toolbar_fold_level_ = -1;  // the bar's last fold, logged when it changes
     void CarryDockFromOldName();
     bool dock_carried_ = false;
@@ -1020,9 +1034,9 @@ private:
     // notice on the canvas after a save.
     void OpenSavePatternDialog();
     void DrawSavePatternDialog();
-    void RenderSavedPatternNotice();
+    void RenderSavedPatternNotice(float footer_height);
     // An empty canvas says how to start (TOFIX129 A3-3).
-    void RenderEmptyCanvas();
+    void RenderEmptyCanvas(float footer_height);
     std::function<void()> open_nodes_panel_callback_;
     std::vector<StarterGraph> starter_graphs_;  // found once, on the first empty canvas
     // An example picked on the empty canvas, opened at the start of the next
@@ -1204,7 +1218,7 @@ private:
     ImVec2 GridAt(ImVec2 screen) const;
 
     // Node add search (top-right search box for quick node creation)
-    void ShowNodeAddSearch();
+    void ShowNodeAddSearch(float canvas_footer_height);
     void InitializeSearchableNodes();
     void UpdateNodeAddSearchResults();
     static int FuzzyMatch(const std::string& pattern, const std::string& str);  // Returns match score (0 = no match)
@@ -1349,6 +1363,7 @@ private:
 
     // Explain selected node in Studio Debugger.
     ExplainNodeCallback explain_node_callback_;
+    void PublishNodeSelection(const MLNode* node, studio_cards::PanelAction action);
     NodeSelectedCallback node_selected_callback_;
     int info_node_id_ = -1;   // the selection last seen
     int info_shown_id_ = -1;  // the node last sent to node_selected_callback_
@@ -1789,6 +1804,10 @@ public:
     bool ChooseRLPolicyForGraph(std::string& error);
 
 private:
+    studio_cards::PanelButtons node_buttons_;
+    friend class StudioNavigation;
+    StudioNavigation navigation_;
+
     // Keeps a loaded policy as the one to play and save, and says so
     void KeepLoadedRLPolicy(std::unique_ptr<cyxwiz::rl::TrainedPolicy> policy, const std::string& path);
 };

@@ -91,6 +91,9 @@ struct TrainingRecipe {
     TestRoleBuilder make_test;  // the run's test role (Run Test)
     std::string error;  // why there is no recipe (make is empty)
 
+    // Present only for a single in-memory table. Used to identify the exact
+    // prepared input the recipe captured, independently of the file stamp.
+    std::shared_ptr<ArrowDataset> replay_table;
     explicit operator bool() const { return static_cast<bool>(make); }
 };
 

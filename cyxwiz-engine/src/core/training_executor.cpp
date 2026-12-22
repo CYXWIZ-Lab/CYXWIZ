@@ -1,4 +1,6 @@
 #include "training_executor.h"
+#include "studio_live_debug.h"
+#include "backward_history.h"
 #include "user_folders.h"
 #include "training_report_window.h"
 #include "metric_accumulator.h"
@@ -171,10 +173,10 @@ bool ShouldReportTrainingBatch(const TrainingConfiguration& config,
 // are read. Every batch built one, with two memory queries.
 void TraceBatchStage(bool full_event, TrainingTraceStage stage, int epoch, int batch, int total_batches,
                      float loss = 0.0f, float accuracy = 0.0f, float duration_ms = 0.0f,
-                     const std::string& status = "ok") {
+                     const std::string& status = "ok", const LoaderSample* loader = nullptr) {
     auto& trace = TrainingTraceCollector::Instance();
     if (full_event) {
-        trace.RecordStage(stage, epoch, batch, total_batches, loss, accuracy, duration_ms, status, "");
+        trace.RecordStage(stage, epoch, batch, total_batches, loss, accuracy, duration_ms, status, "", loader);
     } else {
         trace.RecordStageTiming(stage, duration_ms);
     }
@@ -635,6 +637,10 @@ void TrainingExecutor::Train(
     }
 
     is_training_.store(true);
+    struct FinishLive {
+        std::shared_ptr<StudioLiveDebug> live;
+        ~FinishLive() { if (live) live->Finish(); }
+    } finish_live{studio_live_};
     training_epochs_ = std::max(1, epochs);
     if (config_.learning_rate_range.enabled) {
         // A range test: no validation, early stop, best checkpoint or previews.
@@ -916,6 +922,7 @@ void TrainingExecutor::Train(
             fail_run("initialization_failed");
             return;
         }
+        if (studio_live_) studio_live_->Bind(training_run_id, module_provenance_);
         LogTrainingBackendPlacementPlan(config_);
         // A sequential model's chains of Dense layers, fused as the placement
         // plan placed them (the same plan, from the same configuration)
@@ -1325,14 +1332,8 @@ void TrainingExecutor::Train(
 
     // Layer snapshots on items by number (6.1c): from the batchers built
     // here, before any metric sampler wraps them.
-    if (layer_snapshot_schedule_) snapshot_run_record_ = {};
-    // A graph on named parts (a paired speech set, TOFIX251 251.13) has no one
-    // input to snapshot the layers on.
-    if (layer_snapshot_schedule_ && config_.HasFields()) {
-        spdlog::info("TrainingExecutor: layer snapshots are off: this graph reads several inputs, and snapshots "
-                     "follow one");
-        layer_snapshot_schedule_.reset();
-    }
+    snapshot_run_record_ = {};
+    snapshot_run_record_.run_id = training_run_id;
     if (layer_snapshot_schedule_ && layer_snapshot_schedule_->source_count > 0) {
         auto& schedule = *layer_snapshot_schedule_;
         std::string off;
@@ -1343,12 +1344,20 @@ void TrainingExecutor::Train(
                 size_t taken = 0;
                 auto items = GetSourceSampleRange(*source, schedule.source_index, schedule.source_count, &taken);
                 if (!items) continue;
-                if (!TensorHasValues(items->data)) {
-                    off = "this data's batches carry sparse (CSR) features";
-                    break;
+                if (config_.HasFields()) {
+                    if (!items->HasFields()) {
+                        off = "the selected sample has no named inputs";
+                        break;
+                    }
+                    schedule.named_sample = std::make_shared<const Batch>(std::move(*items));
+                } else {
+                    if (!TensorHasValues(items->data)) {
+                        off = "this data's batches carry sparse (CSR) features";
+                        break;
+                    }
+                    schedule.features = std::move(items->data);
+                    schedule.labels = std::move(items->labels);
                 }
-                schedule.features = std::move(items->data);
-                schedule.labels = std::move(items->labels);
                 // Use only the rows returned, and the source that actually supplied them.
                 auto& names = snapshot_run_record_.item_names;
                 for (size_t i = 0; i < taken; ++i)
@@ -1605,6 +1614,13 @@ void TrainingExecutor::Train(
                       checkpoint_run_id;
     }
     resume_identity_.run_id = checkpoint_run_id;
+    snapshot_run_record_.studio_graph = studio_graph_;
+    snapshot_run_record_.checkpoint_id = checkpoint_run_id;
+    snapshot_run_record_.module_nodes.resize(module_provenance_.size(), -1);
+    for (const auto& p : module_provenance_)
+        if (p.module_index && *p.module_index < snapshot_run_record_.module_nodes.size())
+            snapshot_run_record_.module_nodes[*p.module_index] = p.node_id;
+    snapshot_run_record_.checkpoint_folder = run_folder_.string();
     if (roles.folder_fingerprints && !resume_identity_.dataset_manifest_json.empty() &&
         (resume_enabled_ || !resume_from_.empty())) {
         try {
@@ -2334,7 +2350,7 @@ void TrainingExecutor::Train(
             }
         }
 
-        if (layer_snapshot_schedule_) {
+        if (layer_snapshot_schedule_ || !studio_graph_.empty()) {
             const TrainingRunLive m = GetLiveMetrics();
             TrainingEpochRecord record;
             record.epoch = epoch;
@@ -2345,13 +2361,19 @@ void TrainingExecutor::Train(
                 record.val_metric = regression_metrics ? m.val_mae : m.val_accuracy;
             }
             snapshot_run_record_.run_id = training_run_id;
-            snapshot_run_record_.graph_name = layer_snapshot_schedule_->graph_name;
+            if (layer_snapshot_schedule_) snapshot_run_record_.graph_name = layer_snapshot_schedule_->graph_name;
             snapshot_run_record_.total_epochs = epochs;
             snapshot_run_record_.regression = regression_metrics;
             snapshot_run_record_.epochs.push_back(record);
-            if (epoch % std::max(1, layer_snapshot_schedule_->every_epochs) == 0 || epoch == epochs ||
-                stop_after_epoch)
+            if (layer_snapshot_schedule_ &&
+                (epoch % std::max(1, layer_snapshot_schedule_->every_epochs) == 0 || epoch == epochs || stop_after_epoch))
                 TakeLayerSnapshot(epoch, training_run_id);
+            if ((!layer_snapshot_schedule_ || layer_snapshot_schedule_->save) &&
+                (epoch == epochs || stop_after_epoch || layer_snapshot_schedule_)) {
+                std::string error;
+                if (!SaveTrainingRunRecord(snapshot_run_record_, &error))
+                    spdlog::warn("TrainingExecutor: could not save the recorded curve: {}", error);
+            }
         }
 
         // Notify plugin hooks: epoch end
@@ -3037,7 +3059,8 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
     const auto& schedule = *layer_snapshot_schedule_;
     try {
         std::optional<Tensor> spatial;
-        if (UsesSpatialSequentialInput(config_)) spatial = SpatialBatchFromRows(schedule.features, config_.input_shape);
+        if (!schedule.named_sample && UsesSpatialSequentialInput(config_))
+            spatial = SpatialBatchFromRows(schedule.features, config_.input_shape);
         const Tensor& input = spatial ? *spatial : schedule.features;
         LayerCaptureOptions options = schedule.options;
         options.images_batch_first = !spatial;  // TOFIX207
@@ -3046,7 +3069,14 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
         // One backward here is one loss's: with several the step's gradients
         // are not these, so none are kept.
         if (objective_->Count() > 1) options.gradients = false;
-        auto capture = CaptureStep(*model_, *loss_, input, schedule.labels, options, module_provenance_);
+        std::shared_ptr<LayerCapture> capture;
+        if (schedule.named_sample) {
+            Tensor storage;
+            auto step = TrainingPassBatches::SampleStep(*schedule.named_sample, config_, storage);
+            capture = CaptureStep(*model_, *loss_, config_, step, options, module_provenance_);
+        } else {
+            capture = CaptureStep(*model_, *loss_, input, schedule.labels, options, module_provenance_);
+        }
         spdlog::info("TrainingExecutor: layer snapshot after epoch {} ({} layers, {:.1f} MB{})", epoch,
                      capture->Layers().size(), capture->BytesHeld() / 1048576.0,
                      capture->Truncated() ? ", over the budget: some tensors left out" : "");
@@ -3060,8 +3090,6 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
                 // It is on disk now: holding every epoch's tensors on the device
                 // would grow with the run.
                 snapshot.capture.reset();
-                if (!SaveTrainingRunRecord(snapshot_run_record_, &error))
-                    spdlog::warn("TrainingExecutor: the run's epochs were not saved with the snapshot: {}", error);
                 PruneLayerCaptures(schedule.keep_runs);
             } else {
                 spdlog::warn("TrainingExecutor: the layer snapshot after epoch {} was not saved: {}", epoch, error);
@@ -3444,6 +3472,7 @@ void TrainingExecutor::ApplySchedulerAdvance(
 
 void TrainingExecutor::Stop() {
     stop_requested_.store(true);
+    if (studio_live_) studio_live_->Release(false);
     is_paused_.store(false);  // Unpause so thread can exit
 }
 
@@ -3461,6 +3490,7 @@ void TrainingExecutor::Pause() {
 }
 
 void TrainingExecutor::Resume() {
+    if (studio_live_ && studio_live_->Read().paused) studio_live_->Release(false);
     is_paused_.store(false);
     UpdateMetrics([](TrainingMetrics& m) {
         m.is_paused = false;
@@ -3531,9 +3561,41 @@ void TrainingExecutor::UpdateMetrics(const std::function<void(TrainingMetrics&)>
 }
 
 bool TrainingExecutor::WaitWhilePaused() {
+    if (!is_paused_.load()) return !stop_requested_.load();
+    // Only deterministic, stateless evaluation paths. The next batch is reseeded.
+    const bool sample_ok = studio_live_ && layer_snapshot_schedule_ && !gradient_accumulated_batches_ &&
+        resume_model_seed_ >= 0 && model_->AsSequentialModel() &&
+        std::all_of(config_.layers.begin(), config_.layers.end(), [](const auto& layer) {
+            using T = gui::NodeType;
+            switch (layer.type) {
+                case T::Dense: case T::Conv2D: case T::MaxPool2D: case T::AvgPool2D:
+                case T::Flatten: case T::ReLU: case T::Sigmoid: case T::Softmax: case T::Tanh: return true;
+                default: return false;
+            }
+        });
+    if (studio_live_) studio_live_->Boundary(true, sample_ok);
     while (is_paused_.load() && !stop_requested_.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (sample_ok && studio_live_->TakeRequest()) {
+            const int epoch = GetLiveMetrics().current_epoch, update = OptimizerSteps();
+            std::string error;
+            try {
+                const auto& sample = layer_snapshot_schedule_->features;
+                auto previous = model_->ExchangeForwardObserver([&](size_t i, const Tensor& in, const Tensor& out, float) {
+                    studio_live_->Sample(i, in, out, epoch, update);
+                });
+                struct Restore {
+                    IExecutableModel& model;
+                    IExecutableModel::LayerForwardObserver prior;
+                    ~Restore() { model.SetLayerForwardObserver(std::move(prior)); model.SetTraining(true); }
+                } restore{*model_, std::move(previous)};
+                model_->SetTraining(false);
+                model_->Forward(UsesSpatialSequentialInput(config_) ? SpatialBatchFromRows(sample, config_.input_shape) : sample);
+            } catch (const std::exception& e) { error = e.what(); }
+            studio_live_->FinishSample(error);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+    if (studio_live_) studio_live_->Boundary(false, false);
     return !stop_requested_.load();
 }
 
@@ -3743,8 +3805,12 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         const double fetch_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fetch_start).count();
         const bool should_report = ShouldReportTrainingBatch(config_, batch_num + 1, total, step.last);
+        auto loader = step.batch ? step.batch->loader : LoaderSample{};
+        loader.node = config_.pin_memory_transfer.node_id;
+        loader.requested = config_.loader_workers_requested < 0 ? config_.num_workers : config_.loader_workers_requested;
+        loader.prefetch = config_.prefetch_factor;
         TraceBatchStage(should_report, TrainingTraceStage::GetNextBatch, epoch, batch_num + 1, total, 0.0f, 0.0f,
-                        static_cast<float>(fetch_ms));
+                        static_cast<float>(fetch_ms), "ok", &loader);
         ++batch_num;
         sample_count += step.size;
         pass_samples += step.size;
@@ -3767,6 +3833,45 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Forward, epoch, batch_num, total);
             const auto forward_start = std::chrono::steady_clock::now();
             Tensor predictions;
+            // Install before forward so a fused dense chain cannot hide a backward call.
+            StudioRecording history_graph;
+            std::optional<backward_history::Recorder> history;
+            if (studio_live_ && studio_live_->record_history && batch_num == 1 &&
+                epoch >= 1 && epoch <= backward_history::kEpochs && !preference_reference_ &&
+                step.batch && !step.batch->HasSparseFeatures() && !studio_graph_.empty() &&
+                (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save)) {
+                history_graph = StudioRecording::Decode(studio_graph_);
+                backward_history::Pass record;
+                record.run = snapshot_run_record_.run_id;
+                record.epoch = epoch;
+                record.batch = batch_num;
+                record.update = OptimizerSteps();
+                record.accumulation = gradient_accumulated_batches_;
+                record.window = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
+                record.dataset = resume_identity_.dataset_fingerprint;
+                record.partition = resume_identity_.partition_fingerprint;
+                record.device = GetLiveMetrics().randomness.execution_device;
+                if (step.batch->row_ids.size() <= 65536) record.rows = step.batch->row_ids;
+                history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
+            }
+            // Preserve existing instrumentation through the entire observed step.
+            struct ReverseScope {
+                IExecutableModel* model = nullptr;
+                IExecutableModel::LayerBackwardObserver prior;
+                ~ReverseScope() {
+                    if (model) model->SetLayerBackwardObserver(std::move(prior));
+                }
+            } reverse;
+            if (studio_live_ && studio_live_->Armed() && !preference_reference_)
+                studio_live_->BeginBatch(OptimizerSteps(), step.size, UsesSpatialSequentialInput(config_));
+            if (studio_live_ && studio_live_->Watching(true) && !preference_reference_) {
+                reverse.model = model_.get();
+                reverse.prior = model_->ExchangeBackwardObserver({});
+                model_->SetLayerBackwardObserver([&](size_t i, const Tensor& gradient) {
+                    if (reverse.prior) reverse.prior(i, gradient);
+                    if (!ShouldStop()) studio_live_->ObserveBackward(i, gradient, epoch, batch_num);
+                });
+            }
             if (preference_reference_) {
                 const auto reseed_chosen = [&] {
                     SeedCurrentArrayFireRandomEngine(
@@ -3781,6 +3886,27 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     for (auto& [name, gradient] : pair_step->gradients) gradient = gradient * weight;
                 predictions = last_predictions_ = pair_step->chosen_logits;
                 pair_margins.Add(pair_step->margins);
+            } else if (studio_live_ && studio_live_->Watching(false)) {
+                // The observer lives only for this training forward. Restore it before
+                // backward, validation or a scheduled evaluation capture can start.
+                struct Restore {
+                    IExecutableModel& model;
+                    IExecutableModel::LayerForwardObserver prior;
+                    ~Restore() { model.SetLayerForwardObserver(std::move(prior)); }
+                } restore{*model_, model_->ExchangeForwardObserver({})};
+                model_->SetLayerForwardObserver([&](size_t i, const Tensor& in, const Tensor& out, float ms) {
+                    if (restore.prior) restore.prior(i, in, out, ms);
+                    if (!ShouldStop()) studio_live_->Observe(i, in, out, epoch, batch_num);
+                });
+                predictions = StepForward(step);
+                studio_live_->EndPass();
+                if (ShouldStop()) {
+                    --batch_num;
+                    sample_count -= step.size;
+                    pass_samples -= step.size;
+                    stopped = true;
+                    break;
+                }
             } else {
                 predictions = StepForward(step);
                 // A loss target the model makes (a Monotonic Alignment's
@@ -3815,9 +3941,31 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             TraceBatchStage(should_report, TrainingTraceStage::ComputeLoss, epoch, batch_num, total, current_loss, 0.0f,
                             0.0f, "device_resident");
             TrainingProfileStageFence();
-            metrics_start = std::chrono::steady_clock::now();
             TrainingTraceCollector::Instance().RecordStageTiming(
-                TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(metrics_start - loss_start).count());
+                TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(
+                    std::chrono::steady_clock::now() - loss_start).count());
+            const auto backward = [&] {
+                CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Backward, epoch, batch_num, total, current_loss);
+                const auto start = std::chrono::steady_clock::now();
+                if (!pair_step) StepBackward(heads, step);
+                TrainingProfileStageFence();
+                const auto ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+                TraceBatchStage(should_report, TrainingTraceStage::Backward, epoch, batch_num, total, current_loss, 0.0f, ms);
+            };
+            // A stopped reverse pass must never enter the metric sums, optimizer
+            // window or resume cursor. Keep normal training's original order.
+            if (reverse.model) {
+                backward();
+                studio_live_->EndPass(true);
+                if (ShouldStop()) {
+                    --batch_num;
+                    sample_count -= step.size;
+                    pass_samples -= step.size;
+                    stopped = true;
+                    break;
+                }
+            }
+            metrics_start = std::chrono::steady_clock::now();
             // The batch's loss and metric sums, and below the report interval's
             // reads: the batch's metric work (timing only).
             if (pair_step) {
@@ -3835,14 +3983,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             metrics_ms =
                 std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - metrics_start).count();
 
-            CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Backward, epoch, batch_num, total, current_loss);
-            const auto backward_start = std::chrono::steady_clock::now();
-            if (!pair_step) StepBackward(heads, step);
-            TrainingProfileStageFence();
-            const auto backward_ms =
-                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - backward_start).count();
-            TraceBatchStage(should_report, TrainingTraceStage::Backward, epoch, batch_num, total, current_loss, 0.0f,
-                            backward_ms);
+            if (!reverse.model) backward();
+            if (history && !ShouldStop()) history->Finish();
         } catch (...) {
             RethrowNamingBatch("Batch " + std::to_string(batch_num) + " of epoch " + std::to_string(epoch), *step.batch);
         }

@@ -31,6 +31,7 @@
 #include "../src/core/arrow_dataset.h"
 #include "oracle/training_oracle_test.h"
 #include "../src/core/checkpoint_manifest.h"
+#include "../src/core/checkpoint_payload_io.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/model_builder.h"
@@ -41,6 +42,8 @@
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_trace_collector.h"
+#include "../src/core/studio_replay_scope.h"
+#include "../src/core/crash_run_recorder.h"
 #include "format_one_checkpoint_fixture.h"
 #include "route_qualification_test_fixture.h"
 
@@ -444,6 +447,29 @@ void TestRunCheckpoint(const fs::path& work) {
 
     std::string manifest_error;
     const auto manifest = cyxwiz::LoadCheckpointManifestV2(*latest, manifest_error);
+    if (manifest) {
+        cyxwiz::CheckpointPreview preview;
+        std::string problem;
+        const bool inspected = cyxwiz::ReadCheckpointPreview(*latest, *manifest, preview, problem);
+        Check(inspected && preview.step == view->Runtime().optimizer_step_count && !preview.model.empty(),
+              "checkpoint inspection agrees with the saved runtime: " + problem);
+        for (const auto& [key, slice] : preview.model)
+            Check(!slice.values.empty() && slice.values.size() <= 8, "bounded model preview for " + key);
+        for (const auto& [key, slice] : preview.state)
+            Check(slice.values.size() <= 8, "bounded optimizer preview for " + key);
+        for (const auto& [key, slice] : preview.model) {
+            cyxwiz::CheckpointPreview page;
+            Check(cyxwiz::ReadCheckpointPreview(*latest, *manifest, page, problem, key, slice.elements-1) &&
+                  page.model.at(key).values.size() == 1 && page.model.at(key).start == slice.elements-1,
+                  "read final parameter scalar");
+            Check(!cyxwiz::ReadCheckpointPreview(*latest, *manifest, page, problem, key, slice.elements),
+                  "reject one-past-end page");
+        }
+        auto wrong = *manifest;
+        ++wrong.optimizer_step;
+        Check(!cyxwiz::ReadCheckpointPreview(*latest, wrong, preview, problem),
+              "reject optimizer step mismatch");
+    }
     const auto validation = manifest ? cyxwiz::ValidateCheckpointManifestV2(*manifest) : cyxwiz::CheckpointManifestValidation{};
     std::string missing;
     for (const auto& item : validation.missing_exact_resume_state) missing += " " + item;
@@ -1326,6 +1352,25 @@ int main(int, char** argv) {
     TestPreparationRoundTrip();
     TestSchedulerJson();
     TestRunCheckpoint(work);
+    {
+        auto& trace = cyxwiz::TrainingTraceCollector::Instance();
+        auto& crash = cyxwiz::CrashRunRecorder::Instance();
+        trace.FlushPersistedTrace();
+        const auto id = trace.Snapshot().run_id;
+        const auto before = cyxwiz::CrashRunRecorder::LoadLastRun();
+        const auto folder = work / "private_replay";
+        {
+            cyxwiz::StudioReplayScope scope(folder);
+            Check(&trace != &cyxwiz::TrainingTraceCollector::Instance() &&
+                      &crash != &cyxwiz::CrashRunRecorder::Instance(), "private replay recorders");
+            cyxwiz::TrainingTraceCollector::Instance().StartRun("verification");
+            cyxwiz::CrashRunRecorder::Instance().StartTrainingRun(cyxwiz::TrainingConfiguration{}, 1, 1, 1);
+            Check(fs::exists(folder / "current_run.json"), "private replay diagnostics");
+        }
+        const auto after = cyxwiz::CrashRunRecorder::LoadLastRun();
+        Check(cyxwiz::TrainingTraceCollector::Instance().Snapshot().run_id == id &&
+                  before && after && before->run_id == after->run_id, "verification preserves the previous run");
+    }
     TestFormatOne(work);
     TestBestAcrossResume(work);
     TestResumePlan(work);

@@ -1,4 +1,5 @@
 #pragma once
+#include "loader_sample.h"
 
 #include "crash_run_recorder.h"
 #include "training_randomness.h"
@@ -44,6 +45,8 @@ struct TrainingNodeProgress {
 };
 
 struct TrainingTraceEvent {
+    uint64_t sequence = 0;
+    std::optional<LoaderSample> loader;
     std::string timestamp;
     std::string run_id;
     std::string stage;
@@ -194,7 +197,7 @@ struct TrainingTraceSummary {
     int latest_total_batches = 0;
     float latest_loss = 0.0f;
     float latest_accuracy = 0.0f;
-    std::vector<TrainingTraceEvent> recent_events;
+    std::vector<TrainingTraceEvent> recent_events, loader_events;
     std::vector<TrainingTraceEvent> materialization_events;
     std::vector<std::string> warnings;
     uint64_t transfer_event_count = 0;
@@ -317,7 +320,8 @@ public:
                      float accuracy = 0.0f,
                      float duration_ms = 0.0f,
                      const std::string& status = "ok",
-                     const std::string& message = "");
+                     const std::string& message = "",
+                     const LoaderSample* loader = nullptr);
     // Adds a stage duration to the run's totals without recording an event.
     void RecordStageTiming(TrainingTraceStage stage, float duration_ms);
     // Same totals for a named span, e.g. "ModelForward 03 TransformerDecoder".
@@ -449,7 +453,8 @@ private:
     TrainingRandomness randomness_;
     std::string run_id_;
     std::string status_ = "idle";
-    std::deque<TrainingTraceEvent> events_;
+    uint64_t next_sequence_ = 0;
+    std::deque<TrainingTraceEvent> events_, loader_events_;
     std::deque<TrainingTraceEvent> materialization_events_;
     std::vector<std::string> warnings_;
     TrainingTraceEvent execution_context_event_;

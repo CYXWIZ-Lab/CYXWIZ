@@ -11,6 +11,7 @@
 #include "graph_compiler.h"
 #include "layer_capture.h"
 
+#include <cyxwiz/device.h>
 #include <cyxwiz/tensor.h>
 
 #include <memory>
@@ -27,6 +28,10 @@ public:
     // capture budget).
     static std::unique_ptr<DebugModelSession> FromCapture(const TrainingConfiguration& config,
                                                           const LayerCapture& capture, std::string* error);
+
+    // Call once at worker entry, before slicing input or running the model.
+    // A session can outlive its builder thread and serve several pool threads.
+    void BindWorker() const;
 
     // The model's output for `input`, in the capture's layout (the
     // capture's first layer input; any number of samples), in eval mode.
@@ -78,7 +83,9 @@ public:
     [[nodiscard]] SequenceLengthsHold HoldSequenceLengths(const Tensor& item);
 
 private:
-    DebugModelSession(std::unique_ptr<IExecutableModel> model, bool images_batch_first);
+    DebugModelSession(std::unique_ptr<IExecutableModel> model, bool images_batch_first,
+                      ProcessDeviceSelection device);
+    const ProcessDeviceSelection device_;
 
     // The model's own layout for a debugger tensor, and the debugger's for a
     // model tensor (TOFIX207).

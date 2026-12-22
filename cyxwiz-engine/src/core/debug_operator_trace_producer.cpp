@@ -2,6 +2,7 @@
 
 #include "debug_graph_trace_executor.h"
 #include "debug_operator_trace_adapter.h"
+#include "debug_sample_source.h"
 #include "error_codes.h"
 #include "node_executors/text_tokenizer_operator.h"
 
@@ -41,7 +42,7 @@ bool IsFoldedTextConfigNode(gui::NodeType type) {
 }
 
 bool IsSupportedTraceOperator(gui::NodeType type) {
-    return type == gui::NodeType::TextTokenizer;
+    return type == gui::NodeType::TextTokenizer || type == gui::NodeType::DataSplit;
 }
 
 std::string NodeTypeName(gui::NodeType type) {
@@ -50,6 +51,8 @@ std::string NodeTypeName(gui::NodeType type) {
             return "Dense";
         case gui::NodeType::DataInput:
             return "DataInput";
+        case gui::NodeType::DataSplit:
+            return "DataSplit";
         case gui::NodeType::TextTokenizer:
             return "TextTokenizer";
         case gui::NodeType::TextVocabulary:
@@ -233,7 +236,7 @@ bool ValidateLinearTraceOperatorPath(
                 node ? node->name : std::to_string(node_id);
             error = "DebugOperatorTraceProducer: branched operator trace paths from node '" +
                     node_name +
-                    "' are not supported by the first TextTokenizer trace slice";
+                    "' are not supported by linear preprocessing tracing";
             return false;
         }
     }
@@ -506,7 +509,8 @@ DebugOperatorTraceProducer::TracePreprocessingGraph(
     const std::shared_ptr<arrow::Table>& source_table,
     const std::string& source_dataset_name,
     size_t selected_sample_index,
-    size_t max_debug_rows) const {
+    size_t max_debug_rows,
+    const DebugTableSplit* split) const {
     std::vector<DebugTraceRecord> traces;
     const DebugTableWindow debug_window = BuildDebugTableWindow(
         source_table, selected_sample_index, max_debug_rows);
@@ -577,6 +581,40 @@ DebugOperatorTraceProducer::TracePreprocessingGraph(
                 continue;
             }
 
+            if (child->type == gui::NodeType::DataSplit) {
+                // A split routes rows to three partitions. Re-splitting the bounded
+                // preview would give the wrong counts and often the wrong part.
+                DebugTraceRecord trace;
+                if (split && split->node_id == child->id && split->source_node_id == data_input->id &&
+                    split->selected_index == selected_sample_index && !split->selected_part.empty()) {
+                    trace = DebugNodeTraceContract::Make(
+                        run_id, child->id, child->name, "DataSplit", "DataSplit",
+                        DebugTraceRole::PreprocessingOutput, {}, {}, "rows", "ArrowDatasetBatcher", "ok");
+                    trace.payload["trace_producer"] = "DebugOperatorTraceProducer";
+                    trace.payload["operator_backed"] = false;
+                    trace.payload["success"] = true;
+                    trace.payload["train_rows"] = split->train;
+                    trace.payload["validation_rows"] = split->validation;
+                    trace.payload["test_rows"] = split->test;
+                    trace.payload["selected_part"] = split->selected_part;
+                    trace.payload["message"] =
+                        "Train " + std::to_string(split->train) + "   Validation " +
+                        std::to_string(split->validation) + "   Test " + std::to_string(split->test) +
+                        "\nRow " + std::to_string(split->selected_index) + " in " + split->selected_part;
+                    DebugNodeTraceContract::AttachDiagnosticContext(
+                        trace, "data_split", "DebugOperatorTraceProducer",
+                        "cyxwiz-engine/src/core/debug_sample_source.cpp", "cyxwiz::MakeDebugSample");
+                } else {
+                    trace = BuildWarningTrace(run_id, *child, input_table,
+                        "No matching partition evidence for this row. Run Local Debug with the loaded table.");
+                    trace.payload["diagnostic_phase"] = "data_split";
+                }
+                AnnotateTraceWindow(trace, debug_window, source_dataset_name, data_input);
+                traces.push_back(std::move(trace));
+                // The loader consumes separate roles, not a transformed preview table.
+                continue;
+            }
+
             if (child->type == gui::NodeType::TextTokenizer) {
                 std::shared_ptr<arrow::Table> output_table;
                 auto child_traces = TraceTextTokenizer(
@@ -599,7 +637,7 @@ DebugOperatorTraceProducer::TracePreprocessingGraph(
                     run_id,
                     *child,
                     input_table,
-                    "Operator-backed debugger tracing currently supports TextTokenizer only.",
+                    "No preprocessing trace is available for this operator.",
                     errors::Runtime::UnsupportedNode);
                 warning.payload["diagnostic_phase"] = "unsupported_operator";
                 AnnotateTraceWindow(warning, debug_window, source_dataset_name, data_input);

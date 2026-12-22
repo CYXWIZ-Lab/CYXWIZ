@@ -75,7 +75,7 @@ Body Measure(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& link
 }
 
 void Draw(ImDrawList* draw_list, const ImVec2& pos, const Body& body, const MLNode& node, ImU32 colour,
-          int selected_term, bool node_selected, float zoom) {
+          int selected_term, bool node_selected, float zoom, ImFont* icons, const char* glyph) {
     const cyxwiz::ui::Tokens& t = cyxwiz::ui::CurrentTokens();
     ImFont* font = ImGui::GetFont();
     const float title_size = ImGui::GetFontSize();
@@ -96,11 +96,16 @@ void Draw(ImDrawList* draw_list, const ImVec2& pos, const Body& body, const MLNo
     // Header: the node's name, and the group's line at the right. The name keeps at least a third
     // of the header: a line too long for the rest is cut, never the name dropped for it.
     const float header_y = pos.y + (body.header_height - title_size) * 0.5f;
-    const float inner = body.size.x - 2.0f * pad;
+    const float icon_size = std::min(title_size, body.header_height * .75f);
+    const float icon_width = icons->CalcTextSizeA(icon_size, FLT_MAX, 0, glyph).x;
+    draw_list->AddText(icons, icon_size, ImVec2(pos.x + pad, pos.y + (body.header_height - icon_size) * .5f),
+                       cyxwiz::ui::ToU32(t.text_bright), glyph);
+    const float inner = body.size.x - 2.0f * pad - icon_width - gap;
     const std::string line = Fit(font, title_size, body.rows.line, inner * (2.0f / 3.0f) - gap);
     const float line_width = TextWidth(font, title_size, line);
     const std::string title = Fit(font, title_size, node.name, inner - (line_width > 0.0f ? line_width + gap : 0.0f));
-    draw_list->AddText(font, title_size, ImVec2(pos.x + pad, header_y), cyxwiz::ui::ToU32(t.text_bright), title.c_str());
+    draw_list->AddText(font, title_size, ImVec2(pos.x + pad + icon_width + gap, header_y),
+                       cyxwiz::ui::ToU32(t.text_bright), title.c_str());
     if (line_width > 0.0f)
         draw_list->AddText(font, title_size, ImVec2(max.x - pad - line_width, header_y), cyxwiz::ui::ToU32(t.text_dim),
                            line.c_str());

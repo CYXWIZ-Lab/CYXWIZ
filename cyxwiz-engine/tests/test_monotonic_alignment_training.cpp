@@ -311,6 +311,18 @@ Alignment AlignTrainRows(cyxwiz::IExecutableModel& model, const cyxwiz::Training
             for (size_t b = 0; same && b < n; ++b)
                 same = lengths[b] == static_cast<int32_t>(batcher.Rows()[first_row + b].ids.size());
         }
+        if (same && first_row == 0) {
+            auto debug = config;
+            debug.losses = {config.losses.at(duration)};
+            cyxwiz::Tensor storage;
+            auto sample = cyxwiz::TrainingPassBatches::SampleStep(*step.batch, debug, storage);
+            Check(!sample.targets, "a debug sample defers its model-generated target");
+            cyxwiz::TrainingPassBatches::ResolveSampleTarget(model, debug, sample, storage);
+            Check(sample.targets == &storage && sample.target_lengths &&
+                      Ints(sample.target_lengths->Lengths()) == Ints(made.target_lengths->Lengths()) &&
+                      Floats(storage) == Floats(*made.targets),
+                  "debug and training read identical transformed durations and lengths");
+        }
         out.targets_read = out.targets_read && same;
 
         for (size_t b = 0; b < n; ++b) {
