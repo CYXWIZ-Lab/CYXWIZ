@@ -35,7 +35,7 @@ Python, an optional library).
 | Engine tests | 499 | 357 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
-| Python: pycyxwiz (the Python library) | 10 modules | see below |
+| Python: pycyxwiz (the Python library) | 11 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
 
@@ -748,6 +748,7 @@ In `cyxwiz-backend/python/tests/`. Run with `python -m pytest cyxwiz-backend/pyt
 | `test_python_modules` | Python subclasses of pycyxwiz.Module. |
 | `test_python_nodes` | Pycyxwiz.nodes: Softsign as a tier 1 activation (f and df only) and Snake as a tier 2 node with a setting, both written only in Python. |
 | `test_python_optimize` | Pycyxwiz.optimize and pycyxwiz.calculus against the Python truth. |
+| `test_python_rl_host` | Pycyxwiz.rl's plugin host, _cyxwiz_envs: it loads, and says what does not fit. |
 | `test_python_system` | Pycyxwiz.system: the Engine's memory figures. |
 | `test_python_terms` | Reward terms of a reinforcement-learning task (pycyxwiz.nodes.reward_term). |
 | `test_python_text` | Pycyxwiz.text against the Python truth. |
