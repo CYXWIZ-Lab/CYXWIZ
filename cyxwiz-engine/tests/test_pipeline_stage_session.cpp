@@ -9,9 +9,11 @@
 //    per-step losses and the final values match bit for bit on the CPU;
 //  - against the round trainer itself (RoundTrainingSession, the
 //    TrainingExecutor's own loop) on the same rows and seed;
-//  - a stage's state saved after 10 steps and loaded into stages built anew
-//    goes on as the run that was not stopped (the checkpoint a pipeline job
-//    resumes from);
+//  - a stage's state saved after 10 steps goes on as the run that was not
+//    stopped, loaded into stages built anew and into stages that trained past
+//    it (the checkpoint a pipeline job resumes from);
+//  - a state that stops, is damaged or does not fit is never trained on, and
+//    one loaded after it is;
 //  - a stage's state goes out a tensor at a time and can be stopped anywhere;
 //  - a memory cap refuses a stage that needs more, whole model or not, and
 //    changes nothing for one that fits;
@@ -21,11 +23,13 @@
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/pipeline_stage_session.h"
 #include "../src/core/round_training_session.h"
+#include "../src/core/sha256_digest.h"
 #include "../src/core/training_checkpoint.h"
 #include "pipeline_rows_fixture.h"
 #include "route_qualification_test_fixture.h"
 #include "support/test_device_switch.h"
 
+#include <cyxwiz/cyxwiz.h>
 #include <cyxwiz/device.h>
 
 #include <algorithm>
@@ -55,6 +59,13 @@ void Check(bool ok, const std::string& what) {
 constexpr size_t kSteps = 20;
 constexpr size_t kBatch = 8;
 constexpr int kGraphSeed = 7;
+
+std::string Sha256Of(const std::string& bytes) {
+    cyxwiz::Sha256Hasher hasher;
+    std::string digest, error;
+    Check(hasher.Update(bytes, error) && hasher.Finish(digest, error), "the test hashes: " + error);
+    return digest;
+}
 
 // The run's device as the test device switch names it (unset: the CPU)
 void SelectTestDevice() {
@@ -306,56 +317,202 @@ void CompareWithRoundTrainer(const std::string& graph, const fs::path& file, con
     Check(value <= 1e-6, "the pipeline's final values are the round trainer's (worst " + std::to_string(value) + ")");
 }
 
-// Saved after 10 steps, loaded into stages built anew (with other weights),
-// the run goes on as the one that was not stopped.
+// A state as SendState gave it, given back in pieces that end anywhere, until
+// `stop` bytes.
+struct StoredState {
+    std::string values, optimizer;
+
+    cyxwiz::StageStateSource Source(size_t stop = SIZE_MAX) const {
+        cyxwiz::StageStateSource source;
+        source.state_bytes = values.size();
+        source.optimizer_bytes = optimizer.size();
+        source.state_sha256 = Sha256Of(values);
+        source.optimizer_sha256 = Sha256Of(optimizer);
+        source.read = [bytes = values + optimizer, stop, at = size_t{0}](char* to, size_t count) mutable {
+            if (count > std::min(stop, bytes.size()) - at) return false;
+            std::memcpy(to, bytes.data() + at, count);
+            at += count;
+            return true;
+        };
+        return source;
+    }
+};
+
+StoredState Store(cyxwiz::PipelineStageSession& stage, const std::string& what) {
+    std::vector<float> values;
+    StoredState stored;
+    std::string error;
+    Check(SaveState(stage, values, stored.optimizer, error), what + ": saved: " + error);
+    stored.values.assign(reinterpret_cast<const char*>(values.data()), values.size() * sizeof(float));
+    return stored;
+}
+
+// The state of step 10, loaded into stages that go on from there: they end as
+// the run that was not stopped.
 void CheckResume(const std::string& graph, const fs::path& file, const std::vector<size_t>& cuts, size_t layers,
                  uint64_t seed, const Run& uninterrupted) {
-    const std::string what = "resumed at step 10";
-    Stages first = OpenStages(graph, file, cuts, layers, seed, what);
-    if (first.empty()) return;
+    using cyxwiz::StageLoad;
     cyxwiz::RoundFailure failure;
-    Check(first.front()->AddRows(Rows(file, 0, kSteps / 2), failure), what + ": rows: " + failure.text);
-    std::vector<double> losses;
+    std::vector<StoredState> stored;
+    std::vector<double> before;
+    // Trains the stages from step 10 to the end and compares.
+    const auto go_on = [&](Stages& stages, const std::string& what) {
+        for (size_t k = 0; k < stages.size(); ++k) {
+            Check(stages[k]->LoadState(stored[k].Source(), failure) == StageLoad::Loaded, what + ": loaded: " + failure.text);
+            Check(!stages[k]->AsBuilt(), what + ": a loaded stage is not as it was built");
+        }
+        Check(stages.front()->StepsReady() == 0, what + ": the rows given before are gone");
+        Check(stages.front()->AddRows(Rows(file, kSteps / 2, kSteps / 2), failure), what + ": rows: " + failure.text);
+        Run run;
+        run.losses = before;
+        for (size_t step = kSteps / 2; step < kSteps; ++step) {
+            double loss = 0.0;
+            if (!TrainStep(stages, loss, what)) return;
+            run.losses.push_back(loss);
+        }
+        Merge(stages, run, what);
+        CompareSplit(uninterrupted, run, what, false);
+    };
+
+    Stages first = OpenStages(graph, file, cuts, layers, seed, "stopped at step 10");
+    if (first.empty()) return;
+    for (const auto& stage : first) Check(stage->AsBuilt(), "a stage that did nothing is as it was built");
+    Check(first.front()->AddRows(Rows(file, 0, kSteps), failure), "rows: " + failure.text);
     for (size_t step = 0; step < kSteps / 2; ++step) {
         double loss = 0.0;
-        if (!TrainStep(first, loss, what)) return;
-        losses.push_back(loss);
+        if (!TrainStep(first, loss, "up to step 10")) return;
+        before.push_back(loss);
     }
-    std::vector<std::vector<float>> values(first.size());
-    std::vector<std::string> optimizers(first.size());
-    for (size_t k = 0; k < first.size(); ++k) {
-        std::string error;
-        Check(SaveState(*first[k], values[k], optimizers[k], error), what + ": saved: " + error);
-    }
-    first.clear();
-
-    Stages resumed = OpenStages(graph, file, cuts, layers, seed + 1, what);
-    if (resumed.empty()) return;
-    for (size_t k = 0; k < resumed.size(); ++k) {
-        std::string error;
-        Check(resumed[k]->LoadState(values[k], optimizers[k], error), what + ": loaded: " + error);
-    }
-    Check(resumed.front()->AddRows(Rows(file, kSteps / 2, kSteps / 2), failure), what + ": rows: " + failure.text);
-    for (size_t step = kSteps / 2; step < kSteps; ++step) {
+    for (auto& stage : first) stored.push_back(Store(*stage, "at step 10"));
+    // Three steps past it, and half of one more: a drop finds a stage so.
+    for (int step = 0; step < 3; ++step) {
         double loss = 0.0;
-        if (!TrainStep(resumed, loss, what)) return;
-        losses.push_back(loss);
+        if (!TrainStep(first, loss, "past step 10")) return;
     }
-    Run run;
-    run.losses = losses;
-    Merge(resumed, run, what);
-    CompareSplit(uninterrupted, run, what, false);
+    cyxwiz::StageTensorBytes activation, targets;
+    Check(first.front()->ForwardNext(activation, targets, failure), "half a step: " + failure.text);
+    go_on(first, "taken back to step 10");
 
-    // A state that does not fit is refused, and the stage is left as it was.
-    std::string error;
-    std::vector<float> short_values(values[0].begin(), values[0].end() - 1);
-    Check(!resumed[0]->LoadState(short_values, optimizers[0], error) && error.find("values") != std::string::npos,
-          "a state of another length is refused (" + error + ")");
-    std::vector<float> not_finite = values[0];
-    not_finite[3] = std::numeric_limits<float>::quiet_NaN();
-    Check(!resumed[0]->LoadState(not_finite, optimizers[0], error) && error.find("finite") != std::string::npos,
-          "a state that is not finite is refused (" + error + ")");
-    Check(!resumed[0]->LoadState(values[0], "not an optimizer state", error), "a damaged optimizer state is refused (" + error + ")");
+    Stages anew = OpenStages(graph, file, cuts, layers, seed + 1, "built anew");
+    if (anew.empty()) return;
+    go_on(anew, "built anew and resumed at step 10");
+}
+
+// Whatever goes wrong while a state comes in, nothing trains on what is there.
+void CheckBrokenLoads(const std::string& graph, const fs::path& file, size_t layers, uint64_t seed) {
+    using cyxwiz::StageLoad;
+    Stages stages = OpenStages(graph, file, {}, layers, seed, "broken loads");
+    if (stages.empty()) return;
+    auto& stage = *stages[0];
+    cyxwiz::RoundFailure failure;
+    double loss = 0.0;
+    Check(stage.AddRows(Rows(file, 0, 2), failure), "rows: " + failure.text);
+    if (!TrainStep(stages, loss, "broken loads")) return;
+    const StoredState good = Store(stage, "broken loads");
+    const auto unusable = [&](const std::string& what) {
+        cyxwiz::StageTensorBytes output, targets;
+        std::vector<float> values;
+        std::string optimizer, error;
+        Check(!stage.AddRows(Rows(file, 0, 2), failure) && !stage.ForwardNext(output, targets, failure) && !stage.Step(failure) &&
+                  failure.text.find("part of a state") != std::string::npos,
+              what + ": the stage does not train (" + failure.text + ")");
+        cyxwiz::StageStateSink sink;
+        sink.begin = [](uint64_t, uint64_t) { return true; };
+        sink.state = sink.optimizer = [](std::string_view) { return true; };
+        Check(!stage.SendState(sink, error) && !error.empty(), what + ": nor is its state a checkpoint");
+    };
+    const size_t whole = good.values.size() + good.optimizer.size();
+    for (const size_t stop : {size_t{0}, size_t{5}, good.values.size() / 2, good.values.size(), good.values.size() + 4, whole - 1}) {
+        const std::string what = "a state that stops at byte " + std::to_string(stop);
+        Check(stage.LoadState(good.Source(stop), failure) == StageLoad::Stopped, what);
+        unusable(what);
+    }
+    // Damaged on the way: a value, one that is no number any more, the
+    // optimizer's header (nothing after it can be read) and its last tensor.
+    for (const size_t at : {size_t{1}, size_t{3}, good.values.size() + 2, good.values.size() + 30, whole - 2}) {
+        StoredState bad = good;
+        std::string& part = at < good.values.size() ? bad.values : bad.optimizer;
+        char& byte = part[at < good.values.size() ? at : at - good.values.size()];
+        byte = at == 3 ? '\x7f' : static_cast<char>(byte ^ 1);
+        if (at == 3) bad.values[2] = '\xc0';
+        cyxwiz::StageStateSource source = bad.Source();
+        source.state_sha256 = Sha256Of(good.values);
+        source.optimizer_sha256 = Sha256Of(good.optimizer);
+        const std::string what = "a state damaged at byte " + std::to_string(at);
+        Check(stage.LoadState(source, failure) == StageLoad::Damaged, what);
+        unusable(what);
+    }
+    // What it was sent as, and not this stage's.
+    const auto refused = [&](const StoredState& bad, const std::string& what, const std::string& why) {
+        Check(stage.LoadState(bad.Source(), failure) == StageLoad::Failed && failure.text.find(why) != std::string::npos,
+              what + " is refused (" + failure.text + ")");
+    };
+    StoredState bad = good;
+    bad.values.resize(bad.values.size() - 4);
+    refused(bad, "a state of another length", "bytes of values");
+    bad = good;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    std::memcpy(bad.values.data() + 12, &nan, sizeof(nan));
+    refused(bad, "a state that is not finite", "finite");
+    bad = good;
+    bad.optimizer = "not an optimizer state";
+    refused(bad, "what is not an optimizer's state", "header is invalid");
+    bad.optimizer.clear();
+    refused(bad, "no optimizer's state", "header is invalid");
+    unusable("a state that does not fit");
+
+    // The whole of it after all that: the stage goes on, as one that had no trouble.
+    Check(stage.LoadState(good.Source(), failure) == StageLoad::Loaded, "loaded after the broken ones: " + failure.text);
+    const StoredState again = Store(stage, "loaded after the broken ones");
+    Check(again.values == good.values && again.optimizer == good.optimizer, "a loaded state is given back as it was");
+    Check(stage.AddRows(Rows(file, 1, 1), failure) && TrainStep(stages, loss, "after the broken loads"), "the stage trains on: " + failure.text);
+}
+
+// A stage of a few megabytes under a cap: taking a state back holds less than
+// training did, and one that finds the memory gone stops and says so.
+void CheckLoadMemory(const fs::path& file, uint64_t seed) {
+    const std::string graph = PipelineGraph(kBatch, kGraphSeed, false, 1024);
+    SelectTestDevice();
+    cyxwiz::PreparedGroupJob job;
+    cyxwiz::RoundFailure failure;
+    Check(cyxwiz::PrepareGroupJob(Request(graph, file), job, failure), "the wide job prepares: " + failure.text);
+    const size_t layers = job.config.layers.size();
+    constexpr uint64_t kCap = 512ull << 20;
+    const auto open = [&] {
+        SelectTestDevice();
+        return cyxwiz::PipelineStageSession::Open(Request(graph, file), {{0, layers}, seed, kCap}, failure);
+    };
+    Stages trained;
+    trained.push_back(open());
+    Check(trained[0] != nullptr, "the wide stage opens: " + failure.text);
+    if (!trained[0]) return;
+    Check(trained[0]->AddRows(Rows(file, 0, 2), failure), "rows: " + failure.text);
+    double loss = 0.0;
+    if (!TrainStep(trained, loss, "the wide stage") || !TrainStep(trained, loss, "the wide stage")) return;
+    const StoredState stored = Store(*trained[0], "the wide stage");
+    const uint64_t training_peak = trained[0]->PeakMemoryBytes();
+    // Into the stage that trained: its gradients are still there.
+    Check(trained[0]->LoadState(stored.Source(), failure) == cyxwiz::StageLoad::Loaded, "the wide state loads: " + failure.text);
+    const uint64_t after = trained[0]->PeakMemoryBytes();
+    trained.clear();
+    auto anew = open();
+    if (!anew) return;
+    const uint64_t built = anew->PeakMemoryBytes();
+    Check(anew->LoadState(stored.Source(), failure) == cyxwiz::StageLoad::Loaded, "the wide state loads into a new stage: " + failure.text);
+    std::printf("  the wide stage: state %llu bytes, estimate %llu, most held: training %llu, then loading %llu; a new one: built %llu, loading %llu\n",
+                static_cast<unsigned long long>(stored.values.size() + stored.optimizer.size()),
+                static_cast<unsigned long long>(anew->EstimatedMemoryBytes()), static_cast<unsigned long long>(training_peak),
+                static_cast<unsigned long long>(after), static_cast<unsigned long long>(built),
+                static_cast<unsigned long long>(anew->PeakMemoryBytes()));
+    Check(after <= std::max(training_peak, anew->EstimatedMemoryBytes()), "taking a state back holds no more than training may");
+    // The weights and two moments, and no second copy of them.
+    Check(anew->PeakMemoryBytes() < stored.values.size() * 3 + (16ull << 20), "a state on its way in is not held beside itself");
+
+    const cyxwiz::Tensor other = cyxwiz::Tensor(std::vector<size_t>{kCap / sizeof(float)});
+    Check(other.ReadData<float>() != nullptr, "the other memory is taken");
+    Check(anew->LoadState(stored.Source(), failure) == cyxwiz::StageLoad::Failed &&
+              failure.kind == cyxwiz::TrainingFailureKind::OutOfMemory,
+          "a state over the cap stops (" + failure.text + ")");
 }
 
 // Any sink call that returns false stops a state being sent, without an error;
@@ -513,6 +670,11 @@ void CheckRefusals(const std::string& graph, const fs::path& file, size_t layers
 }  // namespace
 
 int main() {
+    // What a stage holds on its device is read only from a backend that was started.
+    if (!cyxwiz::Initialize()) {
+        std::printf("FAIL: the backend did not start\n");
+        return 1;
+    }
     const fs::path work = fs::temp_directory_path() / "cyxwiz_pipeline_stage_session_test";
     std::error_code ec;
     fs::remove_all(work, ec);
@@ -551,6 +713,8 @@ int main() {
         CheckResume(graph, file, {2}, layers, seed, whole);
     }
     CheckStoppedState(graph, file, layers, seed);
+    CheckBrokenLoads(graph, file, layers, seed);
+    CheckLoadMemory(file, seed);
     CheckMemoryCap(graph, file, layers, seed);
     CheckRefusals(graph, file, layers, seed);
 

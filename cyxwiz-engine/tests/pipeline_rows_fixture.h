@@ -58,8 +58,9 @@ inline bool WritePipelineRows(const std::filesystem::path& path, size_t rows) {
 }
 
 // The graph over `dataset_name` ("stage_rows"), with the Loader's batch size
-// and model seed; `step_schedule` adds a StepLR schedule to the optimizer.
-inline std::string PipelineGraph(size_t batch, int model_seed, bool step_schedule = false,
+// and model seed; `step_schedule` adds a StepLR schedule to the optimizer;
+// `units`, above 0, is the width of both inner Dense layers.
+inline std::string PipelineGraph(size_t batch, int model_seed, bool step_schedule = false, size_t units = 0,
                                  const std::string& dataset_name = "stage_rows") {
     using gui::NodeType;
     using nlohmann::json;
@@ -74,9 +75,9 @@ inline std::string PipelineGraph(size_t batch, int model_seed, bool step_schedul
     add(3, NodeType::DataLoader, "Loader",
         {{"batch_size", std::to_string(batch)}, {"epochs", "1"}, {"shuffle", "true"}, {"seed", "11"},
          {"model_seed", std::to_string(model_seed)}});
-    add(4, NodeType::Dense, "Dense A", {{"units", "32"}});
+    add(4, NodeType::Dense, "Dense A", {{"units", std::to_string(units ? units : 32)}});
     add(5, NodeType::ReLU, "ReLU A", json::object());
-    add(6, NodeType::Dense, "Dense B", {{"units", "16"}});
+    add(6, NodeType::Dense, "Dense B", {{"units", std::to_string(units ? units : 16)}});
     add(7, NodeType::ReLU, "ReLU B", json::object());
     add(8, NodeType::Dense, "Classes", {{"units", "4"}});
     add(9, NodeType::CrossEntropyLoss, "Cross entropy", json::object());

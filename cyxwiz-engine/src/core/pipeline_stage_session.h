@@ -28,7 +28,6 @@
 #include <deque>
 #include <functional>
 #include <memory>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -60,6 +59,24 @@ struct StageStateSink {
     std::function<bool(uint64_t state_bytes, uint64_t optimizer_bytes)> begin;
     std::function<bool(std::string_view)> state;      // the values, a tensor at a time
     std::function<bool(std::string_view)> optimizer;  // then the optimizer's state
+};
+
+// Where a stage's state comes from (LoadState): the bytes SendState gave, the
+// values and then the optimizer's state, and the hash each must have.
+struct StageStateSource {
+    uint64_t state_bytes = 0;
+    uint64_t optimizer_bytes = 0;
+    std::string state_sha256;
+    std::string optimizer_sha256;
+    // Fills the buffer with the next bytes; false: no more will come.
+    std::function<bool(char*, size_t)> read;
+};
+
+enum class StageLoad {
+    Loaded,
+    Stopped,  // the source gave no more
+    Damaged,  // the whole of it was read, and it does not have its hashes
+    Failed,   // the state does not fit this stage, or its memory
 };
 
 // A tensor as it travels between stages: little-endian, row-major, the batch
@@ -135,9 +152,15 @@ public:
     // tensor at a time is in the host's memory. False with an empty `error`
     // when the sink stopped it.
     bool SendState(const StageStateSink& sink, std::string& error);
-    // Puts a state SendState gave back into the stage (a job resumed from a
-    // checkpoint). Nothing is written unless both parts fit the stage.
-    bool LoadState(std::span<const float> values, const std::string& optimizer_bytes, std::string& error);
+    // Puts a state SendState gave into the stage in place of what it holds: its
+    // values, its optimizer's state and the rows it was given. A tensor at a
+    // time goes from the source to the device, and the optimizer's old state is
+    // let go first, so this holds less than a step does. Unless it is Loaded the
+    // stage holds a part of a state: it refuses every forward, step and
+    // SendState until a state is Loaded. `failure` says why it Failed.
+    StageLoad LoadState(const StageStateSource& source, RoundFailure& failure);
+    // Nothing was trained or loaded: the stage is what Open built on the seed.
+    bool AsBuilt() const { return as_built_; }
 
     // The most the stage was estimated to hold (0 without a cap: not
     // estimated), and the most it was seen to hold.
@@ -149,6 +172,8 @@ private:
     static bool ToBytes(const Tensor& tensor, StageTensorBytes& out, std::string& error);
     static Tensor FromBytes(const StageTensorBytes& tensor);
     bool FitsMemoryCap(const PipelineStageOptions& options, RoundFailure& failure);
+    // False after a LoadState that did not finish.
+    bool HoldsState(RoundFailure& failure) const;
     // Notes what the stage holds after `what`; false when it is over the cap.
     bool WithinMemoryCap(const char* what, RoundFailure& failure);
 
@@ -160,6 +185,8 @@ private:
     std::unique_ptr<ModelStage> stage_;
     ModelStateLayout layout_;
     int batch_size_ = 1;
+    bool as_built_ = true;
+    bool holds_state_ = true;
     uint64_t memory_cap_ = 0;
     uint64_t estimated_memory_ = 0;
     uint64_t peak_memory_ = 0;

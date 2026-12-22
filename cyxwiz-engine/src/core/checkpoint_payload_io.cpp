@@ -225,42 +225,40 @@ bool WriteArchiveAtomic(
     }
 }
 
+using ByteSource = std::function<bool(char*, std::size_t)>;
+using TensorTaker = std::function<bool(Tensor&, std::string&)>;
+
+// Reads an archive of `archive_bytes` bytes, each tensor through `take` when
+// there is one. False with an empty `error` when `read` gave no more.
 bool ReadArchive(
-    const fs::path& checkpoint_directory,
-    const CheckpointPayloadDescriptor& descriptor,
+    std::uint64_t archive_bytes,
+    const ByteSource& read,
+    const TensorTaker& take,
     const std::string& expected_payload_type,
     LoadedArchive& archive,
     std::string& error)
 {
-    if (!VerifyCheckpointPayloadFile(checkpoint_directory, descriptor, error)) {
-        return false;
-    }
-    fs::path path;
-    if (!ResolvePayloadPath(checkpoint_directory, descriptor.relative_path,
-                            path, error)) {
-        return false;
-    }
-
+    error.clear();
     try {
-        std::ifstream input(path, std::ios::binary);
         std::array<char, 8> magic{};
         std::uint64_t header_size = 0;
-        input.read(magic.data(), magic.size());
-        input.read(reinterpret_cast<char*>(&header_size), sizeof(header_size));
-        if (!input.good() || magic != kArchiveMagic || header_size == 0 ||
+        constexpr std::uint64_t kPrefixBytes = sizeof(magic) + sizeof(header_size);
+        if (archive_bytes < kPrefixBytes) {
+            error = "checkpoint payload archive header is invalid";
+            return false;
+        }
+        if (!read(magic.data(), magic.size()) ||
+            !read(reinterpret_cast<char*>(&header_size), sizeof(header_size))) {
+            return false;
+        }
+        if (magic != kArchiveMagic || header_size == 0 ||
             header_size > kMaxArchiveHeaderBytes ||
-            header_size + magic.size() + sizeof(header_size) >
-                descriptor.byte_size) {
+            header_size > archive_bytes - kPrefixBytes) {
             error = "checkpoint payload archive header is invalid";
             return false;
         }
         std::string header_bytes(static_cast<std::size_t>(header_size), '\0');
-        input.read(header_bytes.data(),
-                   static_cast<std::streamsize>(header_bytes.size()));
-        if (!input.good()) {
-            error = "checkpoint payload archive header is truncated";
-            return false;
-        }
+        if (!read(header_bytes.data(), header_bytes.size())) return false;
         const json header = json::parse(header_bytes);
         if (header.at("archive_schema_version").get<std::uint32_t>() !=
             kArchiveSchemaVersion) {
@@ -282,7 +280,7 @@ bool ReadArchive(
             return false;
         }
 
-        std::uint64_t expected_data_bytes = 0;
+        std::uint64_t left = archive_bytes - kPrefixBytes - header_size;
         for (const auto& item : inventory) {
             const std::string name = item.at("name").get<std::string>();
             const int type_value = item.at("data_type").get<int>();
@@ -316,29 +314,84 @@ bool ReadArchive(
                 elements > std::numeric_limits<std::size_t>::max() /
                                element_bytes ||
                 declared_bytes != elements * element_bytes ||
-                declared_bytes > descriptor.byte_size - expected_data_bytes) {
+                declared_bytes > left) {
                 error = "checkpoint payload tensor byte size is invalid";
                 return false;
             }
             Tensor tensor(shape, type);
-            input.read(static_cast<char*>(tensor.MutableData()),
-                       static_cast<std::streamsize>(declared_bytes));
-            if (!input.good() || !archive.tensors.emplace(name, std::move(tensor)).second) {
-                error = "checkpoint payload tensor data is truncated or duplicated";
+            if (!read(static_cast<char*>(tensor.MutableData()),
+                      static_cast<std::size_t>(declared_bytes))) {
                 return false;
             }
-            expected_data_bytes += declared_bytes;
+            if (take && !take(tensor, error)) return false;
+            if (!archive.tensors.emplace(name, std::move(tensor)).second) {
+                error = "checkpoint payload holds a tensor twice: " + name;
+                return false;
+            }
+            left -= declared_bytes;
         }
-        const std::uint64_t archive_overhead =
-            magic.size() + sizeof(header_size) + header_size;
-        if (archive_overhead + expected_data_bytes != descriptor.byte_size ||
-            input.peek() != std::ifstream::traits_type::eof()) {
+        if (left != 0) {
             error = "checkpoint payload archive size does not match its inventory";
             return false;
         }
         return true;
+    } catch (const json::exception& exception) {
+        error = std::string("checkpoint payload archive is invalid: ") +
+                exception.what();
+        return false;
+    }
+}
+
+bool ReadArchiveFile(
+    const fs::path& checkpoint_directory,
+    const CheckpointPayloadDescriptor& descriptor,
+    const std::string& expected_payload_type,
+    LoadedArchive& archive,
+    std::string& error)
+{
+    fs::path path;
+    if (!VerifyCheckpointPayloadFile(checkpoint_directory, descriptor, error) ||
+        !ResolvePayloadPath(checkpoint_directory, descriptor.relative_path,
+                            path, error)) {
+        return false;
+    }
+    try {
+        std::ifstream input(path, std::ios::binary);
+        const auto read = [&input](char* to, std::size_t bytes) {
+            input.read(to, static_cast<std::streamsize>(bytes));
+            return input.good();
+        };
+        if (ReadArchive(descriptor.byte_size, read, {}, expected_payload_type,
+                        archive, error)) {
+            return true;
+        }
+        if (error.empty()) error = "checkpoint payload archive is truncated";
     } catch (const std::exception& exception) {
         error = std::string("checkpoint payload archive is invalid: ") +
+                exception.what();
+    }
+    return false;
+}
+
+// An optimizer-state archive into the optimizer, which checks it whole first.
+bool ImportOptimizerArchive(LoadedArchive archive, Optimizer& optimizer, std::string& error)
+{
+    try {
+        OptimizerState state;
+        state.schema_version =
+            archive.metadata.at("optimizer_state_schema_version").get<int>();
+        state.optimizer_type =
+            archive.metadata.at("optimizer_type").get<std::string>();
+        state.learning_rate =
+            archive.metadata.at("learning_rate").get<double>();
+        state.step_count = archive.metadata.at("step_count").get<int>();
+        state.hyperparameters =
+            archive.metadata.at("hyperparameters")
+                .get<std::map<std::string, double>>();
+        state.tensors = std::move(archive.tensors);
+        return optimizer.ImportState(state, error);
+    } catch (const std::exception& exception) {
+        error = std::string("checkpoint optimizer metadata is invalid: ") +
                 exception.what();
         return false;
     }
@@ -405,7 +458,7 @@ bool LoadModelParameters(const fs::path& checkpoint_directory, const CheckpointP
         return false;
     }
     LoadedArchive archive;
-    if (!ReadArchive(checkpoint_directory, descriptor, "model_parameters",
+    if (!ReadArchiveFile(checkpoint_directory, descriptor, "model_parameters",
                      archive, error)) {
         return false;
     }
@@ -517,6 +570,18 @@ bool StreamOptimizerPayloadV2(
            begin(bytes) && write(head) && WriteArchiveTensors(std::move(state.tensors), write);
 }
 
+bool ReadOptimizerPayloadV2(
+    std::uint64_t bytes,
+    const std::function<bool(char*, std::size_t)>& read,
+    const std::function<bool(Tensor&, std::string&)>& take,
+    Optimizer& optimizer,
+    std::string& error)
+{
+    LoadedArchive archive;
+    return ReadArchive(bytes, read, take, "optimizer_state", archive, error) &&
+           ImportOptimizerArchive(std::move(archive), optimizer, error);
+}
+
 bool LoadOptimizerPayloadV2(
     const fs::path& checkpoint_directory,
     const CheckpointPayloadDescriptor& descriptor,
@@ -528,29 +593,9 @@ bool LoadOptimizerPayloadV2(
         return false;
     }
     LoadedArchive archive;
-    if (!ReadArchive(checkpoint_directory, descriptor, "optimizer_state",
-                     archive, error)) {
-        return false;
-    }
-    try {
-        OptimizerState state;
-        state.schema_version =
-            archive.metadata.at("optimizer_state_schema_version").get<int>();
-        state.optimizer_type =
-            archive.metadata.at("optimizer_type").get<std::string>();
-        state.learning_rate =
-            archive.metadata.at("learning_rate").get<double>();
-        state.step_count = archive.metadata.at("step_count").get<int>();
-        state.hyperparameters =
-            archive.metadata.at("hyperparameters")
-                .get<std::map<std::string, double>>();
-        state.tensors = std::move(archive.tensors);
-        return optimizer.ImportState(state, error);
-    } catch (const std::exception& exception) {
-        error = std::string("checkpoint optimizer metadata is invalid: ") +
-                exception.what();
-        return false;
-    }
+    return ReadArchiveFile(checkpoint_directory, descriptor, "optimizer_state",
+                           archive, error) &&
+           ImportOptimizerArchive(std::move(archive), optimizer, error);
 }
 
 } // namespace cyxwiz

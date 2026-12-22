@@ -59,4 +59,14 @@ bool StreamModelState(IExecutableModel& model, const ModelStateLayout& layout, b
 bool WriteModelState(IExecutableModel& model, const ModelStateLayout& layout, std::span<const float> values,
                      bool include_frozen, std::string& error);
 
+// Puts the full state StreamModelState gave into the model as it is read, so
+// it is never held whole: `read` fills the buffer it is given with the next
+// bytes. `take` gets each tensor as soon as it is read, to move it to the
+// device; it may refuse it with an error. A layer is written once its tensors
+// are read: after a failure the model holds a part of the state, and must not
+// be used. When `read` returns false this does too, with an empty `error`.
+bool LoadModelState(IExecutableModel& model, const ModelStateLayout& layout,
+                    const std::function<bool(char*, size_t)>& read,
+                    const std::function<bool(Tensor&, std::string&)>& take, std::string& error);
+
 }  // namespace cyxwiz

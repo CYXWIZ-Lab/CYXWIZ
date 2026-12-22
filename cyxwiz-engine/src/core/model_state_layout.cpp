@@ -3,6 +3,7 @@
 #include "executable_model.h"
 #include "sha256_digest.h"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <utility>
@@ -56,6 +57,12 @@ bool MatchingState(IExecutableModel& model, const ModelStateLayout& layout, std:
         }
     }
     return true;
+}
+
+bool AllFinite(const StateSegment& segment, const float* values, std::string& error) {
+    if (std::all_of(values, values + segment.count, [](float value) { return std::isfinite(value); })) return true;
+    error = segment.name + " holds a value that is not a finite number";
+    return false;
 }
 
 size_t StateLength(const ModelStateLayout& layout, bool include_frozen) {
@@ -139,15 +146,38 @@ bool WriteModelState(IExecutableModel& model, const ModelStateLayout& layout, st
     for (const StateSegment& segment : layout.segments) {
         if (segment.role == ModelStateRole::Frozen && !include_frozen) continue;
         const float* first = values.data() + (include_frozen ? segment.offset : segment.exchanged_offset);
-        for (size_t i = 0; i < segment.count; ++i) {
-            if (!std::isfinite(first[i])) {
-                error = segment.name + " holds a value that is not a finite number";
-                return false;
-            }
-        }
+        if (!AllFinite(segment, first, error)) return false;
         tensors.emplace(segment.name, Tensor(segment.shape, first, DataType::Float32));
     }
     model.SetParameters(tensors);
+    return true;
+}
+
+bool LoadModelState(IExecutableModel& model, const ModelStateLayout& layout,
+                    const std::function<bool(char*, size_t)>& read,
+                    const std::function<bool(Tensor&, std::string&)>& take, std::string& error) {
+    error.clear();
+    {
+        // Only to check: the entries keep the values about to be replaced alive.
+        std::vector<ModelStateEntry> entries;
+        if (!MatchingState(model, layout, entries, error)) return false;
+    }
+    const auto layer_of = [](const StateSegment& segment) { return segment.name.substr(0, segment.name.find('.')); };
+    std::map<std::string, Tensor> tensors;  // one layer's
+    for (size_t i = 0; i < layout.segments.size(); ++i) {
+        const StateSegment& segment = layout.segments[i];
+        Tensor value(segment.shape, DataType::Float32);
+        if (segment.count > 0) {
+            float* values = value.MutableData<float>();
+            if (!read(reinterpret_cast<char*>(values), segment.count * sizeof(float))) return false;
+            if (!AllFinite(segment, values, error) || !take(value, error)) return false;
+        }
+        tensors.emplace(segment.name, std::move(value));
+        if (i + 1 == layout.segments.size() || layer_of(layout.segments[i + 1]) != layer_of(segment)) {
+            model.SetParameters(tensors);
+            tensors.clear();
+        }
+    }
     return true;
 }
 

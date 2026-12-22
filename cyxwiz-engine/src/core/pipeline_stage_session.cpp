@@ -18,22 +18,15 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <limits>
+#include <span>
 #include <stdexcept>
 
 namespace cyxwiz {
 
 namespace {
-
-namespace fs = std::filesystem;
-
-constexpr const char* kOptimizerPayload = "optimizer/state.bin";
 
 RoundFailure Failure(TrainingFailureKind kind, std::string text) {
     spdlog::error("Pipeline stage: {}", text);
@@ -65,23 +58,6 @@ std::string PipelineRefusal(const PreparedGroupJob& job) {
     return {};
 }
 
-// A folder of its own for one checkpoint payload, removed when it ends.
-struct ScratchFolder {
-    ScratchFolder() {
-        static std::atomic<uint64_t> next{0};
-        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = fs::temp_directory_path() /
-               ("cyxwiz_stage_" + std::to_string(now) + "_" + std::to_string(next.fetch_add(1)));
-        std::error_code ignored;
-        fs::create_directories(path / "optimizer", ignored);
-    }
-    ~ScratchFolder() {
-        std::error_code ignored;
-        fs::remove_all(path, ignored);
-    }
-    fs::path path;
-};
-
 // Whole megabytes, as a cap is given (up, so that a figure over the cap reads
 // so), and gigabytes for people: two near figures must not read the same.
 std::string MemoryText(uint64_t bytes) {
@@ -91,13 +67,46 @@ std::string MemoryText(uint64_t bytes) {
     return bytes < 1024 * kMb ? text : text + " (" + FormatDataBytes(bytes) + ")";
 }
 
-std::string Sha256Of(const std::string& bytes) {
-    Sha256Hasher hasher;
-    std::string digest;
-    std::string error;
-    if (!hasher.Update(bytes, error) || !hasher.Finish(digest, error)) return {};
-    return digest;
+// A loaded tensor to the compute device, in the layout its layer uses, its
+// host copy let go. The small ones stay in the host's memory until they are
+// used: they add up to little.
+void KeepOnDevice(Tensor& tensor) {
+    constexpr size_t kLarge = 1ull << 20;
+    if (tensor.NumBytes() < kLarge || tensor.GetDataType() != DataType::Float32 || tensor.Shape().size() > 4) return;
+    tensor.SetFromRowMajorFlatArray(tensor.GetRowMajorFlatArray(), tensor.Shape());
+    tensor.GetSemanticArray();
 }
+
+// One part of a state on its way in: its bytes counted and hashed.
+class HashedPart {
+public:
+    HashedPart(const StageStateSource& source, uint64_t bytes) : source_(source), left_(bytes) {}
+
+    bool Read(char* to, size_t bytes) {
+        std::string error;
+        if (bytes > left_ || !source_.read(to, bytes)) return false;
+        if (!hasher_.Update({to, bytes}, error)) throw std::runtime_error("the state cannot be hashed: " + error);
+        left_ -= bytes;
+        return true;
+    }
+    // Reads what is left; false when the source gave no more.
+    bool ReadRest() {
+        std::string unused(static_cast<size_t>(std::min<uint64_t>(left_, 1ull << 20)), '\0');
+        while (left_ > 0) {
+            if (!Read(unused.data(), static_cast<size_t>(std::min<uint64_t>(left_, unused.size())))) return false;
+        }
+        return true;
+    }
+    bool HasHash(const std::string& sha256) {
+        std::string digest, error;
+        return hasher_.Finish(digest, error) && digest == sha256;
+    }
+
+private:
+    const StageStateSource& source_;
+    uint64_t left_;
+    Sha256Hasher hasher_;
+};
 
 }  // namespace
 
@@ -218,6 +227,12 @@ bool PipelineStageSession::FitsMemoryCap(const PipelineStageOptions& options, Ro
     return estimated_memory_ <= memory_cap_ || refuse("about " + MemoryText(estimated_memory_));
 }
 
+bool PipelineStageSession::HoldsState(RoundFailure& failure) const {
+    if (holds_state_) return true;
+    failure = Failure(TrainingFailureKind::Internal, "the stage holds a part of a state it was sent: it must be loaded whole first");
+    return false;
+}
+
 bool PipelineStageSession::WithinMemoryCap(const char* what, RoundFailure& failure) {
     // The buffers ArrayFire keeps for reuse count: this process holds them,
     // and with them the reading after a phase shows the most it held in it.
@@ -324,6 +339,8 @@ bool PipelineStageSession::AddRows(const RoundData& data, RoundFailure& failure)
         failure = Failure(TrainingFailureKind::Internal, "only the first stage reads rows");
         return false;
     }
+    if (!HoldsState(failure)) return false;
+    as_built_ = false;
     std::vector<uint64_t> lease_rows;
     auto rows = std::make_unique<Rows>();
     rows->dataset = rows_->Read(data, lease_rows, failure);
@@ -356,6 +373,7 @@ bool PipelineStageSession::ForwardNext(StageTensorBytes& output, StageTensorByte
         failure = Failure(TrainingFailureKind::Internal, "only the first stage reads rows");
         return false;
     }
+    if (!HoldsState(failure)) return false;
     // The rows of the step before are done with now.
     while (!pending_.empty() && pending_.front()->left == 0) pending_.pop_front();
     if (pending_.empty()) {
@@ -389,6 +407,8 @@ bool PipelineStageSession::Forward(const StageTensorBytes& input, StageTensorByt
         failure = Failure(TrainingFailureKind::Internal, problem.empty() ? "the last stage's forward comes with its loss" : problem);
         return false;
     }
+    if (!HoldsState(failure)) return false;
+    as_built_ = false;
     try {
         last_output_ = stage_->Forward(FromBytes(input));
         if (!WithinMemoryCap("a forward", failure)) return false;
@@ -410,6 +430,8 @@ bool PipelineStageSession::LossAndBackward(const StageTensorBytes* input, const 
         failure = Failure(TrainingFailureKind::Internal, "only the last stage owns the loss");
         return false;
     }
+    if (!HoldsState(failure)) return false;
+    as_built_ = false;
     try {
         if (!IsFirst()) {
             if (!input || !targets) {
@@ -479,6 +501,7 @@ bool PipelineStageSession::Backward(const StageTensorBytes& output_gradient, Sta
 }
 
 bool PipelineStageSession::Step(RoundFailure& failure) {
+    if (!HoldsState(failure)) return false;
     try {
         stage_->Step();
     } catch (const std::exception& e) {
@@ -489,6 +512,10 @@ bool PipelineStageSession::Step(RoundFailure& failure) {
 }
 
 bool PipelineStageSession::SendState(const StageStateSink& sink, std::string& error) {
+    if (RoundFailure failure; !HoldsState(failure)) {
+        error = failure.text;
+        return false;
+    }
     // What the step kept for reuse makes room for the copies.
     FreeUnusedDeviceMemory();
     // The optimizer's size is known before any of the state is read; its
@@ -505,32 +532,66 @@ bool PipelineStageSession::SendState(const StageStateSink& sink, std::string& er
     return sent;
 }
 
-bool PipelineStageSession::LoadState(std::span<const float> values, const std::string& optimizer_bytes, std::string& error) {
-    if (values.size() != layout_.total_count) {
-        error = "the state has " + std::to_string(values.size()) + " values, the stage has " + std::to_string(layout_.total_count);
-        return false;
+StageLoad PipelineStageSession::LoadState(const StageStateSource& source, RoundFailure& failure) {
+    if (source.state_bytes != layout_.total_count * sizeof(float)) {
+        failure = Failure(TrainingFailureKind::Internal, "the state has " + std::to_string(source.state_bytes) + " bytes of values, the stage has " +
+                                                             std::to_string(layout_.total_count * sizeof(float)));
+        return StageLoad::Failed;
     }
-    if (!std::all_of(values.begin(), values.end(), [](float value) { return std::isfinite(value); })) {
-        error = "the state holds a value that is not a finite number";
-        return false;
-    }
-    const ScratchFolder folder;
-    {
-        std::ofstream out(folder.path / kOptimizerPayload, std::ios::binary | std::ios::trunc);
-        out.write(optimizer_bytes.data(), static_cast<std::streamsize>(optimizer_bytes.size()));
-        if (!out.good()) {
-            error = "the optimizer's state could not be written for reading";
-            return false;
+    // Nothing of the run before stays: its rows, the step in flight and, first
+    // of all, what the optimizer holds.
+    holds_state_ = false;
+    as_built_ = false;
+    pending_.clear();
+    batch_.reset();
+    step_ = TrainingStepInput{};
+    last_output_ = Tensor();
+    bool over_cap = false;
+    const auto take = [&](Tensor& tensor, std::string& error) {
+        FreeUnusedDeviceMemory();  // the tensor this one's neighbour replaced
+        KeepOnDevice(tensor);
+        over_cap = !WithinMemoryCap("taking a tensor of its state", failure);
+        if (over_cap) error = failure.text;
+        return !over_cap;
+    };
+    const auto reader = [](HashedPart& part) { return [&part](char* to, size_t bytes) { return part.Read(to, bytes); }; };
+    try {
+        std::string error;
+        Optimizer& optimizer = stage_->StageOptimizer();
+        {
+            OptimizerState empty;
+            bool dropped = optimizer.ExportState(empty, error);
+            empty.tensors.clear();
+            empty.step_count = 0;
+            if (!dropped || !optimizer.ImportState(empty, error)) {
+                failure = Failure(TrainingFailureKind::Internal, "the optimizer's state cannot be replaced: " + error);
+                return StageLoad::Failed;
+            }
         }
+        FreeUnusedDeviceMemory();
+        HashedPart values(source, source.state_bytes);
+        HashedPart optimizer_state(source, source.optimizer_bytes);
+        const bool fits = LoadModelState(stage_->Model(), layout_, reader(values), take, error) &&
+                          ReadOptimizerPayloadV2(source.optimizer_bytes, reader(optimizer_state), take, optimizer, error);
+        if (over_cap) return StageLoad::Failed;
+        if (!fits && error.empty()) return StageLoad::Stopped;
+        // A state that does not fit may only be damaged: its hashes say.
+        if (!values.ReadRest() || !optimizer_state.ReadRest()) return StageLoad::Stopped;
+        if (!values.HasHash(source.state_sha256) || !optimizer_state.HasHash(source.optimizer_sha256)) {
+            spdlog::error("Pipeline stage: the state arrived damaged: it does not have the hashes it was sent with");
+            return StageLoad::Damaged;
+        }
+        if (!fits) {
+            failure = Failure(TrainingFailureKind::Internal, "the state does not fit this stage: " + error);
+            return StageLoad::Failed;
+        }
+    } catch (const std::exception& e) {
+        failure = Failure(ClassifyTrainingFailure(e.what()), std::string("the state could not be loaded: ") + e.what());
+        return StageLoad::Failed;
     }
-    CheckpointPayloadDescriptor descriptor;
-    descriptor.kind = CheckpointPayloadKind::OptimizerState;
-    descriptor.relative_path = kOptimizerPayload;
-    descriptor.byte_size = optimizer_bytes.size();
-    descriptor.sha256 = Sha256Of(optimizer_bytes);
-    // The optimizer first: it checks its own state, and the values cannot fail after it.
-    if (!LoadOptimizerPayloadV2(folder.path, descriptor, stage_->StageOptimizer(), error)) return false;
-    return WriteModelState(stage_->Model(), layout_, values, true, error);
+    FreeUnusedDeviceMemory();
+    holds_state_ = true;
+    return StageLoad::Loaded;
 }
 
 }  // namespace cyxwiz

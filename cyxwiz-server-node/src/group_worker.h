@@ -12,7 +12,10 @@
 // worker builds only its stage and, over one stream to the coordinator for
 // the whole job, takes each step's activation (or rows, the first stage),
 // sends its output on, takes the gradient back and sends its input's
-// gradient back, and sends its whole state when a checkpoint is due.
+// gradient back, and sends its whole state when a checkpoint is due. When the
+// stream breaks, or the coordinator ends it because another stage dropped, the
+// worker keeps its stage built, joins again and is restored to the job's last
+// checkpoint, with every other stage.
 //
 // Every call is opened by this node. The worker runs on a thread of its own,
 // which is the only thread that touches the model.
@@ -59,7 +62,8 @@ enum class GroupWorkerState {
     Joining,
     BuildingModel,   // building the model and timing a few steps
     MeasuringLink,   // the coordinator measures this node's link
-    GettingModel,    // sending or fetching the group's starting state
+    GettingModel,    // sending or fetching the group's starting state; a pipeline
+                     // stage: waiting for the state to start from, and taking it
     WaitingForRound,
     ReceivingState,
     Training,
@@ -86,10 +90,11 @@ struct GroupWorkerStatus {
     uint64_t bytes_fetched = 0;
     uint64_t state_values = 0;   // values exchanged each round (a pipeline stage: its values)
     // A pipeline job: this worker's stage (0, 1, ...) of `stages`, and the
-    // steps it has trained. 0 stages: a job in rounds.
+    // last step it trained or was restored to. 0 stages: a job in rounds.
     uint32_t stage = 0;
     uint32_t stages = 0;
     uint64_t stage_steps = 0;
+    uint64_t stage_restores = 0;  // times it was put back to a checkpoint, or to the start
     // The stage's memory: the estimate it was let in on (0: this node has no
     // cap) and the most it held so far.
     uint64_t stage_memory_estimate = 0;

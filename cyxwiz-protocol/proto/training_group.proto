@@ -89,8 +89,9 @@ enum GroupRefusal {
 message JoinRequest {
   bytes ticket = 1;
   string node_version = 2;
-  // 1: rounds only; 2: rounds and pipeline jobs (StageLink). A pipeline job
-  // takes 2 only.
+  // 1: rounds only; 2: pipeline jobs too, without a way back after a drop;
+  // 3: a pipeline job's stages are restored and go on (StageRestore). A job in
+  // rounds takes any of them, a pipeline job 3 only.
   uint32 protocol_version = 3;
 }
 
@@ -137,6 +138,9 @@ message PipelineStage {
   uint32 first_layer = 3;
   uint32 end_layer = 4;
   uint64 model_seed = 5;
+  // How long the job waits for a stage that is away. A worker that lost its
+  // link tries that long to come back, then gives up.
+  double rejoin_seconds = 6;
 }
 
 message JoinResponse {
@@ -384,6 +388,10 @@ message LeaveResponse {}
 // One long-lived StageLink stream per stage worker carries the job, one
 // micro-batch at a time:
 //   worker:      start
+//   coordinator: when every stage has its link, restore: the state to start
+//                from (the last checkpoint's, in data; or step 0: the stage as
+//                it is built)
+//   worker:      restored; the first step waits until every stage has said so
 //   coordinator: to the first stage, work (the rows of the steps that follow)
 //   first stage: forward (step 1: its output and the batch's targets), data
 //   coordinator: the same to the next stage, ... to the last stage
@@ -398,7 +406,12 @@ message LeaveResponse {}
 // coordinator answers with a backward that carries only the step's flags.
 // Each stage checks what arrives against its own shapes before it allocates,
 // and so does the coordinator before it passes a message on.
-// A stream that breaks stops the job at the last checkpoint every stage sent.
+// A stream that breaks ends every stage's stream (end, with the refusal
+// STALE), not the job: each worker keeps its stage built, joins again and opens
+// a new stream, and once every stage is back all of them are restored to the
+// last checkpoint they sent together. The rows trained after it are trained
+// again. A worker that leaves for a reason that would come again (its memory
+// cap, a state that does not fit) ends the job.
 
 // A tensor's type and shape; its bytes are little-endian and row-major, the
 // batch first. Float32 and Int32 only.
@@ -466,6 +479,29 @@ message StageCheckpointEnd {
   string optimizer_sha256 = 2;
 }
 
+// The state a stage goes on from, in place of whatever it holds: laid out as in
+// StageCheckpoint, in data pieces, with the hashes the bytes must have.
+// Step 0: no bytes follow, and the stage starts as it is built on the job's
+// seed; a stage that has trained is built again.
+message StageRestore {
+  uint64 step = 1;               // the last step the state holds; the next is trained first
+  string layout_hash = 2;        // the stage's
+  uint64 state_bytes = 3;
+  uint64 optimizer_bytes = 4;
+  string state_sha256 = 5;
+  string optimizer_sha256 = 6;
+}
+
+// The stage holds the state it was sent, or what arrived was damaged (its
+// hashes differ): then it trains on nothing until it is restored again.
+message StageRestored {
+  uint64 step = 1;
+  bool damaged = 2;
+}
+
+// The end of this stream. The refusal says of what else: JOB_ENDED, the job;
+// STALE, only this link (a stage dropped): join again; any other, this
+// worker's place in the group.
 message StageEnd {
   string text = 1;
   bool removed = 2;              // this worker is out of the group (see refusal)
@@ -482,5 +518,7 @@ message StageMessage {
     bytes data = 6;
     StageEnd end = 7;
     StageCheckpointEnd checkpoint_end = 8;
+    StageRestore restore = 9;
+    StageRestored restored = 10;
   }
 }

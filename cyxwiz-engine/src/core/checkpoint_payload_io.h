@@ -65,6 +65,19 @@ bool StreamOptimizerPayloadV2(
     const std::function<bool(std::string_view)>& write,
     std::string& error);
 
+// The same bytes (`bytes` in all) taken back into `optimizer`, read in order:
+// `read` fills the buffer it is given. One tensor at a time is in the host's
+// memory when `take`, which gets each as soon as it is read, moves it to the
+// device; it may refuse one with an error. Nothing is imported unless all of it
+// was read and fits. When `read` returns false this does too, with an empty
+// `error`.
+bool ReadOptimizerPayloadV2(
+    std::uint64_t bytes,
+    const std::function<bool(char*, std::size_t)>& read,
+    const std::function<bool(Tensor&, std::string&)>& take,
+    Optimizer& optimizer,
+    std::string& error);
+
 bool LoadOptimizerPayloadV2(
     const std::filesystem::path& checkpoint_directory,
     const CheckpointPayloadDescriptor& descriptor,

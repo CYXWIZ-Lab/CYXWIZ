@@ -22,11 +22,13 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <map>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz::servernode {
@@ -36,8 +38,8 @@ namespace {
 namespace pb = cyxwiz::protocol;
 using Clock = std::chrono::steady_clock;
 
-// 2: rounds and pipeline jobs (StageLink).
-constexpr uint32_t kProtocolVersion = 2;
+// 3: rounds, and pipeline jobs whose stages can be restored (StageRestore).
+constexpr uint32_t kProtocolVersion = 3;
 constexpr int kCallSeconds = 30;          // a short call (join, describe, report, leave)
 constexpr int kTransferSeconds = 15 * 60; // a state or an update on a slow link
 // The most one step of a pipeline job carries in one tensor message.
@@ -222,8 +224,7 @@ public:
             return step == Step::Rejoin ? Step::Retry : step;
         }
         if (response.refusal() != pb::GROUP_REFUSAL_NONE) {
-            worker_.Set(GroupWorkerState::Failed, "The group did not take this node: " + response.refusal_text());
-            return Step::End;
+            return Refused(response.refusal(), response.refusal_text());
         }
         worker_id_ = response.worker_id();
         token_ = response.session_token();
@@ -236,6 +237,9 @@ public:
         } else if (response.job().group_id() != job_.group_id()) {
             worker_.Set(GroupWorkerState::Failed, "The coordinator now runs another group");
             return Step::End;
+        } else if (Pipeline() && !SameStage(response.job())) {
+            // Not an error of the job: a worker started anew can take this place.
+            return Fail(pb::LeaveRequest::REASON_SHUTDOWN, "the coordinator now gives this node another stage, or the job another graph");
         }
         worker_.Update([&](GroupWorkerStatus& status) { status.group_id = job_.group_id(); });
         spdlog::info("Group worker: joined group {} as worker {}", job_.group_id(), worker_number_);
@@ -330,10 +334,7 @@ public:
                 return step;
             }
             if (response.refusal() == pb::GROUP_REFUSAL_NONE) return Step::Ok;
-            if (response.refusal() != pb::GROUP_REFUSAL_STALE) {
-                worker_.Set(GroupWorkerState::Failed, "The group did not take this node: " + response.refusal_text());
-                return Step::End;
-            }
+            if (response.refusal() != pb::GROUP_REFUSAL_STALE) return Refused(response.refusal(), response.refusal_text());
             if (!worker_.Wait(0.5)) return Step::End;
         }
     }
@@ -499,53 +500,38 @@ public:
         return Step::Ok;
     }
 
-    // A pipeline job's stream: every step's traffic until the job ends.
+    // A pipeline job's stream: every step's traffic, until the job ends or the
+    // stream does (Step::Rejoin: the stage goes on from the job's checkpoint).
     Step StageLink() {
-        worker_.Set(GroupWorkerState::Training);
+        worker_.Set(GroupWorkerState::GettingModel);
         link_finished_ = false;
         Call call(worker_, 0);  // as long as the job
         auto stream = stub_->StageLink(&call.context);
-        pb::StageMessage start;
-        start.mutable_start()->set_worker_id(worker_id_);
-        start.mutable_start()->set_session_token(token_);
-        if (!stream->Write(start)) return FinishLink(*stream, "start the stage link");
-        StageRun run;
-        pb::StageMessage message;
-        // The first stage starts each step itself once it has rows for it.
-        while (true) {
-            if (stage_->IsFirst() && !run.in_flight && !run.finishing && stage_->StepsReady() > 0) {
-                if (const Step step = SendForward(*stream, run); step != Step::Ok) return step;
-                continue;
-            }
-            if (!stream->Read(&message)) return FinishLink(*stream, "the stage link");
-            Step step = Step::Ok;
-            switch (message.kind_case()) {
-                case pb::StageMessage::kWork: step = TakeWork(message.work(), run); break;
-                case pb::StageMessage::kForward: step = TakeForward(*stream, message.forward(), run); break;
-                case pb::StageMessage::kBackward: step = TakeBackward(*stream, message.backward(), run); break;
-                case pb::StageMessage::kEnd: {
-                    const pb::StageEnd& end = message.end();
-                    stream->WritesDone();
-                    stream->Finish();
-                    if (end.removed()) worker_.Set(GroupWorkerState::Removed, end.text());
-                    else worker_.Set(GroupWorkerState::Finished, end.text());
-                    spdlog::info("Group worker: the pipeline job ended after {} steps: {}", run.steps, end.text());
-                    return Step::End;
-                }
-                default:
-                    step = Fail(pb::LeaveRequest::REASON_TRAINING_ERROR,
-                                "the coordinator sent a stage message out of turn (" + std::to_string(static_cast<int>(message.kind_case())) + ")");
-            }
-            if (step != Step::Ok) {
-                // A call is finished once: FinishLink did it when the stream broke.
-                if (!link_finished_) {
-                    call.context.TryCancel();
-                    stream->Finish();
-                }
-                return step;
-            }
+        const Step step = TrainOver(*stream);
+        // A call is finished once: FinishLink and TakeEnd have done it.
+        if (!link_finished_) {
+            call.context.TryCancel();
+            stream->Finish();
         }
+        return step;
     }
+
+    // A pipeline worker without its link gives up once the job no longer waits
+    // for it: the coordinator may be gone for good.
+    bool AwayTooLong() {
+        if (!away_since_) return false;
+        const double limit = job_.pipeline().rejoin_seconds();
+        if (std::chrono::duration<double>(Clock::now() - *away_since_).count() < limit) return false;
+        char seconds[32];
+        std::snprintf(seconds, sizeof(seconds), "%g", limit);
+        const std::string text = std::string("The link to the coordinator was lost, and did not come back within ") + seconds +
+                                 " s; the job's last checkpoint is with the coordinator";
+        spdlog::error("Group worker: {}", text);
+        worker_.Set(GroupWorkerState::Failed, text);
+        return true;
+    }
+    // The coordinator ended the last link itself, and waits for this node.
+    bool ExpectedBack() { return std::exchange(expected_back_, false); }
 
     // One round: wait for it, train, send. Step::Ok means "ask for the next".
     Step Round() {
@@ -760,6 +746,28 @@ private:
         return Step::End;
     }
 
+    // The coordinator refused this node, or said that the job is over.
+    Step Refused(pb::GroupRefusal refusal, const std::string& text) {
+        if (joined_once_ && refusal == pb::GROUP_REFUSAL_JOB_ENDED) {
+            worker_.Set(GroupWorkerState::Finished, text);
+        } else {
+            worker_.Set(GroupWorkerState::Failed, "The group did not take this node: " + text);
+        }
+        return Step::End;
+    }
+
+    // Whether the job this node comes back to is the one its stage was built
+    // for. How long to wait for each other may have changed.
+    bool SameStage(const pb::GroupJobSpec& job) {
+        const pb::PipelineStage& before = job_.pipeline();
+        const pb::PipelineStage& now = job.pipeline();
+        const bool same = job.model_definition() == job_.model_definition() && job.batch_size() == job_.batch_size() &&
+                          now.stage() == before.stage() && now.first_layer() == before.first_layer() &&
+                          now.end_layer() == before.end_layer() && now.model_seed() == before.model_seed();
+        job_.mutable_pipeline()->set_rejoin_seconds(now.rejoin_seconds());
+        return same;
+    }
+
     void SelectDevice() {
         if (worker_.options_.select_device) {
             worker_.options_.select_device();
@@ -779,8 +787,9 @@ private:
 
     using StageStream = grpc::ClientReaderWriter<pb::StageMessage, pb::StageMessage>;
 
-    // Where this stage is in a pipeline job.
+    // Where this stage is over one stage link.
     struct StageRun {
+        bool restored = false;    // it holds the state the steps go on from
         uint64_t next_step = 1;   // the first stage: the step it forwards next
         uint64_t steps = 0;       // steps trained (optimizer steps taken)
         bool in_flight = false;   // a step's forward went out and its backward has not come
@@ -789,30 +798,165 @@ private:
         double backward_seconds = 0.0;  // the first stage: its last backward and optimizer step
     };
 
-    // The stream ended without the coordinator's end: how the call ended says what to do.
-    Step FinishLink(StageStream& stream, const char* what) {
-        const grpc::Status status = stream.Finish();
+    Step TrainOver(StageStream& stream) {
+        pb::StageMessage start;
+        start.mutable_start()->set_worker_id(worker_id_);
+        start.mutable_start()->set_session_token(token_);
+        if (!stream.Write(start)) return FinishLink(stream, "start the stage link");
+        StageRun run;
+        pb::StageMessage message;
+        Step step = Step::Ok;
+        while (step == Step::Ok) {
+            // The first stage starts each step itself once it has rows for it.
+            if (run.restored && stage_->IsFirst() && !run.in_flight && !run.finishing && stage_->StepsReady() > 0) {
+                step = SendForward(stream, run);
+                continue;
+            }
+            step = Receive(stream, message, "the stage link");
+            if (step != Step::Ok) break;
+            const auto kind = message.kind_case();
+            if (kind == pb::StageMessage::kRestore && !run.restored) {
+                step = TakeRestore(stream, message.restore(), run);
+            } else if (kind == pb::StageMessage::kWork && run.restored) {
+                step = TakeWork(message.work(), run);
+            } else if (kind == pb::StageMessage::kForward && run.restored) {
+                step = TakeForward(stream, message.forward(), run);
+            } else if (kind == pb::StageMessage::kBackward && run.restored) {
+                step = TakeBackward(stream, message.backward(), run);
+            } else {
+                step = OutOfTurn(message);
+            }
+        }
+        return step;
+    }
+
+    Step OutOfTurn(const pb::StageMessage& message) {
+        return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR,
+                    "the coordinator sent a stage message out of turn (" + std::to_string(static_cast<int>(message.kind_case())) + ")");
+    }
+
+    // The next message of the stream; the coordinator's end of it and a broken
+    // one are taken care of here.
+    Step Receive(StageStream& stream, pb::StageMessage& message, const char* what) {
+        if (!stream.Read(&message)) return FinishLink(stream, what);
+        away_since_.reset();
+        return message.has_end() ? TakeEnd(stream, message.end()) : Step::Ok;
+    }
+
+    Step TakeEnd(StageStream& stream, const pb::StageEnd& end) {
+        stream.WritesDone();
+        stream.Finish();
         link_finished_ = true;
-        if (worker_.stop_.load()) return Step::End;
-        const std::string text = std::string("the stage link to the coordinator ended (") +
-                                 (status.ok() ? "closed" : status.error_message()) +
-                                 "); the job stops at its last checkpoint";
-        spdlog::error("Group worker: {}: {}", what, text);
-        worker_.Set(GroupWorkerState::Failed, text);
+        if (!end.removed() && end.refusal() == pb::GROUP_REFUSAL_STALE) {
+            spdlog::warn("Group worker: the job goes back to its last checkpoint: {}", end.text());
+            away_since_ = Clock::now();
+            expected_back_ = true;
+            return Step::Rejoin;
+        }
+        worker_.Set(end.removed() ? GroupWorkerState::Removed : GroupWorkerState::Finished, end.text());
+        spdlog::info("Group worker: the pipeline job ended: {}", end.text());
         return Step::End;
     }
 
+    // The stream takes or gives no more. What it still holds is read first: the
+    // coordinator may have said why, and a call with unread messages does not finish.
+    Step FinishLink(StageStream& stream, const char* what) {
+        pb::StageMessage message;
+        while (stream.Read(&message)) {
+            if (message.has_end()) return TakeEnd(stream, message.end());
+        }
+        const grpc::Status status = stream.Finish();
+        link_finished_ = true;
+        if (worker_.stop_.load()) return Step::End;
+        spdlog::warn("Group worker: {}: the link to the coordinator ended ({}); joining again", what,
+                     status.ok() ? "closed" : status.error_message());
+        if (!away_since_) away_since_ = Clock::now();
+        expected_back_ = false;
+        return Step::Rejoin;
+    }
+
     // Reads the data pieces of a message that announced `bytes`.
-    bool ReadPieces(StageStream& stream, uint64_t bytes, std::string& data) {
+    Step ReadPieces(StageStream& stream, uint64_t bytes, std::string& data, const char* what) {
         data.clear();
         data.reserve(static_cast<size_t>(bytes));
         pb::StageMessage piece;
         while (data.size() < bytes) {
-            if (!stream.Read(&piece) || piece.kind_case() != pb::StageMessage::kData) return false;
-            if (piece.data().size() > bytes - data.size()) return false;
+            if (const Step step = Receive(stream, piece, what); step != Step::Ok) return step;
+            if (!piece.has_data() || piece.data().empty() || piece.data().size() > bytes - data.size()) return OutOfTurn(piece);
             data += piece.data();
         }
-        return true;
+        return Step::Ok;
+    }
+
+    // The state the job goes on from, in place of whatever the stage holds. It
+    // goes to the device as it arrives, a tensor at a time.
+    Step TakeRestore(StageStream& stream, const pb::StageRestore& restore, StageRun& run) {
+        const uint64_t step = restore.step();
+        const auto started = Clock::now();
+        bool damaged = false;
+        if (step == 0) {
+            if (!stage_->AsBuilt()) {
+                stage_.reset();  // its memory first
+                if (const Step built = BuildStage(); built != Step::Ok) return built;
+            }
+        } else {
+            if (restore.layout_hash() != stage_->Layout().hash) {
+                return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "the state of step " + std::to_string(step) + " has layout " +
+                                                                         restore.layout_hash() + ", this stage has " + stage_->Layout().hash);
+            }
+            pb::StageMessage piece;
+            size_t used = 0;
+            Step link = Step::Ok;
+            StageStateSource source;
+            source.state_bytes = restore.state_bytes();
+            source.optimizer_bytes = restore.optimizer_bytes();
+            source.state_sha256 = restore.state_sha256();
+            source.optimizer_sha256 = restore.optimizer_sha256();
+            source.read = [&](char* to, size_t bytes) {
+                while (bytes > 0) {
+                    if (used == piece.data().size()) {
+                        used = 0;
+                        link = Receive(stream, piece, "read the stage's state");
+                        if (link == Step::Ok && (!piece.has_data() || piece.data().empty())) link = OutOfTurn(piece);
+                        if (link != Step::Ok) return false;
+                    }
+                    const size_t size = std::min(bytes, piece.data().size() - used);
+                    std::memcpy(to, piece.data().data() + used, size);
+                    used += size;
+                    to += size;
+                    bytes -= size;
+                }
+                return true;
+            };
+            RoundFailure failure;
+            SelectDevice();
+            switch (stage_->LoadState(source, failure)) {
+                case StageLoad::Loaded: break;
+                case StageLoad::Stopped: return link;
+                case StageLoad::Damaged: damaged = true; break;
+                case StageLoad::Failed: return Fail(ReasonOf(failure.kind), failure.text);
+            }
+        }
+        pb::StageMessage message;
+        message.mutable_restored()->set_step(step);
+        message.mutable_restored()->set_damaged(damaged);
+        if (!stream.Write(message)) return FinishLink(stream, "say that the stage is restored");
+        if (damaged) return Step::Ok;  // the coordinator ends this link and sends the state again
+        run.restored = true;
+        run.steps = step;
+        run.next_step = step + 1;
+        worker_.Set(GroupWorkerState::Training);
+        worker_.Update([&](GroupWorkerStatus& status) {
+            status.stage_steps = step;
+            status.stage_memory_peak = stage_->PeakMemoryBytes();
+            if (linked_before_ || step > 0) ++status.stage_restores;
+        });
+        if (linked_before_ || step > 0) {
+            spdlog::info("Group worker: the stage goes on from step {} ({} bytes in {:.1f} s)", step,
+                         restore.state_bytes() + restore.optimizer_bytes(), std::chrono::duration<double>(Clock::now() - started).count());
+        }
+        linked_before_ = true;
+        return Step::Ok;
     }
 
     bool WritePieces(StageStream& stream, std::string_view bytes) {
@@ -918,7 +1062,7 @@ private:
         }
         if (!problem.empty()) return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "step " + std::to_string(forward.step()) + ": " + problem);
         std::string data;
-        if (!ReadPieces(stream, forward.bytes(), data)) return FinishLink(stream, "read the step's activation");
+        if (const Step read = ReadPieces(stream, forward.bytes(), data, "read the step's activation"); read != Step::Ok) return read;
         input.bytes = data.substr(0, static_cast<size_t>(input_bytes));
         targets.bytes = data.substr(static_cast<size_t>(input_bytes));
         run.in_flight = true;
@@ -983,7 +1127,7 @@ private:
             if (problem.empty()) problem = stage_->OutputGradientProblem(gradient.type, gradient.shape);
             if (problem.empty() && backward.bytes() != bytes) problem = "the gradient's bytes do not match its shape";
             if (!problem.empty()) return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "step " + std::to_string(backward.step()) + ": " + problem);
-            if (!ReadPieces(stream, bytes, gradient.bytes)) return FinishLink(stream, "read the step's gradient");
+            if (const Step read = ReadPieces(stream, bytes, gradient.bytes, "read the step's gradient"); read != Step::Ok) return read;
             RoundFailure failure;
             StageTensorBytes before;
             if (!stage_->Backward(gradient, stage_->IsFirst() ? nullptr : &before, failure)) return Fail(ReasonOf(failure.kind), failure.text);
@@ -1110,6 +1254,9 @@ private:
     std::unique_ptr<RoundTrainingSession> session_;
     std::unique_ptr<PipelineStageSession> stage_;  // a pipeline job's stage, in place of session_
     bool link_finished_ = false;                   // the stage link's call was finished
+    bool linked_before_ = false;                   // the stage held a state to train from
+    bool expected_back_ = false;
+    std::optional<Clock::time_point> away_since_;  // the stage link was lost, and nothing came over a new one
     pb::GroupJobSpec job_;
     pb::GroupSettings settings_;
     bool joined_once_ = false;
@@ -1178,11 +1325,11 @@ void GroupWorker::Run() {
                 step = session.Pipeline() ? session.StageLink() : session.Round();
             }
             if (step == Step::End) break;
-            if (step == Step::Rejoin) {
-                in_group = false;
-                continue;
-            }
-            if (step == Step::Retry) {
+            if (step == Step::Rejoin) in_group = false;
+            if (step != Step::Ok && session.AwayTooLong()) break;
+            // Back at once when the group goes on or waits; a stage whose link broke waits too.
+            if (step == Step::Rejoin && (!session.Pipeline() || session.ExpectedBack())) continue;
+            if (step != Step::Ok) {
                 if (!pause()) break;
                 continue;
             }
