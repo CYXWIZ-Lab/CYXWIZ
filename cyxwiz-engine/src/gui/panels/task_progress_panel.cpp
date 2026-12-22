@@ -100,7 +100,7 @@ task_list::Input TaskProgressPanel::ReadTasks() {
     in.finished_total = tasks.finished_total;
 
     if (steady_now - trace_read_at_ > std::chrono::milliseconds(500)) {
-        auto trace = TrainingTraceCollector::LatestTrace();
+        auto trace = TrainingTraceCollector::LatestDeviceTrace();
         last_run_.reset();
         if (trace.available)
             last_run_ = task_list::RunFacts{std::move(trace.status), std::move(trace.effective_backend),

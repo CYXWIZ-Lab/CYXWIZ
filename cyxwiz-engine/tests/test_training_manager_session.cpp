@@ -291,6 +291,70 @@ int main(int argc, char** argv) {
         std::cout << "PASS: the manager's metrics hold the run's series while it trains\n";
     }
 
+    // Neither tracker runs until both recipes have finished. Reading the
+    // manager's current result at that point gives both tasks the second error.
+    {
+        std::atomic<bool> blocked{false}, release{false};
+        tasks.RunAsync("Delay training trackers", [&](cyxwiz::LambdaTask& task) {
+            blocked = true;
+            while (!release.load() && !task.ShouldStop()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+        Check(WaitFor([&] { return blocked.load(); }, std::chrono::seconds(5)),
+              "the single task worker is busy");
+        auto fail_run = [&](const std::string& reason) {
+            const auto recipe = cyxwiz::MakeTrainingRecipe(
+                "Delayed tracker", reason,
+                [reason](cyxwiz::TrainingConfiguration, int, std::string& error)
+                    -> std::unique_ptr<cyxwiz::TrainingExecutor> {
+                    error = reason;
+                    return nullptr;
+                });
+            uint64_t id = 0;
+            manager.SetOnTrainingEnd([&](bool, const cyxwiz::TrainingMetrics&) {
+                id = manager.GetCurrentTaskId();
+            });
+            Check(manager.StartTrainingRecipe(recipe, MakeConfig(work_dir / reason), 1, 2, {}),
+                  "start " + reason);
+            Check(WaitFor([&] { return !manager.IsTrainingActive(); }, std::chrono::seconds(10)),
+                  "finish " + reason);
+            manager.WaitForTrainingStop();
+            manager.SetOnTrainingEnd(nullptr);
+            return id;
+        };
+        const auto first = fail_run("first_recipe_error");
+        const auto second = fail_run("second_recipe_error");
+        // A queued tracker does not run its body when cancelled. The real
+        // executor must still see the stop before processing the first batch.
+        uint64_t pending = 0;
+        const auto cancel_pending = cyxwiz::MakeTrainingRecipe(
+            "Cancel pending tracker", "Cancel pending tracker",
+            [&](cyxwiz::TrainingConfiguration config, int batch_size, std::string& error) {
+                auto made = cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label").make(config, batch_size, error);
+                pending = manager.GetCurrentTaskId();
+                tasks.Cancel(pending);
+                return made;
+            });
+        Check(manager.StartTrainingRecipe(cancel_pending, MakeConfig(work_dir / "pending"), 1, 2, {}),
+              "start run with pending tracker");
+        manager.WaitForTrainingStop();
+        release = true;
+        const auto stopped = manager.GetCurrentMetrics();
+        Check(stopped.terminal_status == "cancelled" && stopped.last_executed_epoch == 0,
+              "task cancellation reaches training before the tracker can start");
+        const auto cancelled = WaitForTerminalTask(manager, tasks, pending, "pending tracker");
+        Check(cancelled && cancelled->GetState() == cyxwiz::TaskState::Cancelled,
+              "the pending task also retires cancelled");
+        manager.ClearTrainedModel();
+        const auto a = WaitForTerminalTask(manager, tasks, first, "first delayed tracker");
+        const auto b = WaitForTerminalTask(manager, tasks, second, "second delayed tracker");
+        Check(a && b && a->GetErrorMessage().find("first_recipe_error") != std::string::npos &&
+                  b->GetErrorMessage().find("second_recipe_error") != std::string::npos,
+              "delayed trackers retain their own terminal reasons");
+        std::cout << "PASS: delayed training tasks report their own run's failure\n";
+    }
+
     // The run is made on the training thread (TOFIX242 2.3d): the caller only
     // hands the recipe over, and a make that fails ends the run as a failed
     // training does (it once failed the start, on the caller's thread).

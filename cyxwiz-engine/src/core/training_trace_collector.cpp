@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -1574,7 +1575,7 @@ struct PersistedTraceCache {
     std::filesystem::path path;
     std::optional<std::filesystem::file_time_type> write_time;
     uintmax_t file_size = 0;
-    std::optional<TrainingTraceSummary> summary;
+    std::shared_ptr<const TrainingTraceSummary> summary;
     std::chrono::steady_clock::time_point next_validation{};
     bool initialized = false;
 };
@@ -1674,7 +1675,7 @@ nlohmann::json TraceFileDocument(TrainingTraceSummary summary) {
         {"residency_reason", summary.residency_reason}};
 }
 
-std::optional<TrainingTraceSummary> LoadCachedLastTrace() {
+std::shared_ptr<const TrainingTraceSummary> LoadCachedLastTrace() {
     const auto path = CurrentTracePath();
     const auto now = std::chrono::steady_clock::now();
     auto& cache = GetPersistedTraceCache();
@@ -1694,12 +1695,12 @@ std::optional<TrainingTraceSummary> LoadCachedLastTrace() {
         cache.summary.reset();
         cache.next_validation = now + kPersistedTraceValidationInterval;
         cache.initialized = true;
-        return std::nullopt;
+        return {};
     }
 
     const auto file_size = std::filesystem::file_size(path, error);
     if (error) {
-        return std::nullopt;
+        return {};
     }
 
     if (cache.initialized && cache.path == path &&
@@ -1711,16 +1712,47 @@ std::optional<TrainingTraceSummary> LoadCachedLastTrace() {
 
     auto summary = TrainingTraceCollector::LoadLastTrace();
     if (!summary.has_value()) {
-        return std::nullopt;
+        return {};
     }
 
     cache.path = path;
     cache.write_time = write_time;
     cache.file_size = file_size;
-    cache.summary = summary;
+    cache.summary = std::make_shared<const TrainingTraceSummary>(std::move(*summary));
     cache.next_validation = now + kPersistedTraceValidationInterval;
     cache.initialized = true;
-    return summary;
+    return cache.summary;
+}
+
+template <typename Source>
+TrainingDeviceTrace DeviceTrace(const std::string& run_id, const std::string& status,
+                                const std::string& timestamp, const Source& device,
+                                const Source& placement) {
+    TrainingDeviceTrace view;
+    view.available = !run_id.empty();
+    view.run_id = run_id;
+    view.status = status;
+    view.latest_timestamp = timestamp;
+    view.placement_fingerprint = placement.placement_fingerprint;
+    view.placement_entry_count = placement.placement_entry_count;
+    view.requested_backend = device.requested_backend;
+    view.requested_device_id = device.requested_device_id;
+    view.effective_backend = device.effective_backend;
+    view.effective_device_id = device.effective_device_id;
+    view.effective_device_name = device.effective_device_name;
+    view.physical_fingerprint = device.physical_fingerprint;
+    view.identity_confidence = device.identity_confidence;
+    view.requested_qualification_evidence_available = device.requested_qualification_evidence_available;
+    view.requested_route_qualified = device.requested_route_qualified;
+    view.requested_qualification_matrix_id = device.requested_qualification_matrix_id;
+    view.effective_qualification_evidence_available = device.effective_qualification_evidence_available;
+    view.effective_route_qualified = device.effective_route_qualified;
+    view.effective_qualification_matrix_id = device.effective_qualification_matrix_id;
+    view.execution_validated = device.execution_validated;
+    view.selection_fallback_applied = device.selection_fallback_applied;
+    view.preflight_stage = device.preflight_stage;
+    view.execution_policy = device.execution_policy;
+    return view;
 }
 
 } // namespace
@@ -1731,9 +1763,26 @@ TrainingTraceSummary TrainingTraceCollector::LatestTrace() {
         return live;
     }
     if (auto persisted = LoadCachedLastTrace()) {
-        return std::move(*persisted);
+        return *persisted;
     }
     return live;
+}
+
+TrainingDeviceTrace TrainingTraceCollector::LatestDeviceTrace() {
+    auto& live = Instance();
+    {
+        std::lock_guard<std::mutex> lock(live.mutex_);
+        if (!live.run_id_.empty()) {
+            // StartRun clears both records. They survive event history eviction.
+            return DeviceTrace(live.run_id_, live.status_,
+                               live.events_.empty() ? "" : live.events_.back().timestamp,
+                               live.execution_context_event_, live.placement_plan_event_);
+        }
+    }
+    if (auto saved = LoadCachedLastTrace()) {
+        return DeviceTrace(saved->run_id, saved->status, saved->latest_timestamp, *saved, *saved);
+    }
+    return {};
 }
 
 std::optional<TrainingTraceSummary> TrainingTraceCollector::LoadLastTrace() {
