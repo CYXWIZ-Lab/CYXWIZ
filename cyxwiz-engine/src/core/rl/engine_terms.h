@@ -235,6 +235,9 @@ private:
     // (the flags given) for a copy that ended the values it ended on
     void ShowQuantities(const uint8_t* terminated, const uint8_t* truncated);
     // A copy's plugin observation, then the terms' numbers, into a wide row
+    // Into the plugin's narrower rows, what the caller's rows hold where the plugin's numbers go: one the
+    // plugin does not write stays as the caller left it, as without terms
+    static void TakeRows(const float* rows, size_t wide, size_t copies, size_t narrow, std::vector<float>& plugin_rows);
     void WriteObservation(const float* plugin_row, size_t copy, float* row) const;
 
     // The endings' part of a step: which copies they end, and their restart

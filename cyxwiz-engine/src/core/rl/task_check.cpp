@@ -274,6 +274,7 @@ private:
             // Not an end: what follows would only repeat this
             return false;
         }
+        ++numbers_seen_;
         bool finite = FiniteObservations(run);
         for (size_t c = 0; c < kCopies; ++c) finite = ExamineEnd(run, c) && finite;
         ExamineEndedBy(run);
@@ -312,6 +313,7 @@ private:
         const float* last = run.final_observations.data() + c * observation_size_;
         const auto written = std::count_if(last, last + observation_size_, [](float v) { return !Unwritten(v); });
         if (static_cast<size_t>(written) < observation_size_) {
+            finals_written_ = false;
             Fail(TaskCheckId::Ends, who + " ended and got " + std::to_string(written) + " of the " +
                                         std::to_string(observation_size_) + " numbers of its final observation.");
             return true;
@@ -349,6 +351,7 @@ private:
     void ExamineTerms(const Run& run) {
         const size_t count = info_.reward_terms.size();
         if (count == 0) return;
+        ++terms_seen_;
         for (size_t i = 0; i < run.terms.size(); ++i) {
             const std::string bad = BadNumber(&run.terms[i], 1, "reward term '" + info_.reward_terms[i % count].name + "'");
             if (bad.empty()) continue;
@@ -410,6 +413,7 @@ private:
         }
         return "the check took no more than " + Count(steps_, "step", "steps") + ".";
     }
+    static int InBoth(int seen) { return seen / static_cast<int>(kRuns); }
     std::string StepsText() const { return Count(steps_, "step", "steps"); }
 
     std::string FirstEndText() const {
@@ -456,9 +460,11 @@ private:
                 return {TaskCheckOutcome::Passed, StepsText() + " of " + Count(kTaskCheckCopies, "copy", "copies") +
                                                       " succeeded, in two runs."};
             case TaskCheckId::Finite:
-                return {TaskCheckOutcome::Passed,
-                        (episodes_ > 0 ? "Every observation, reward and final observation of " : "Every observation and reward of ") +
-                            StepsText() + " is a finite number."};
+                if (InBoth(numbers_seen_) == 0) return not_reached;
+                return {TaskCheckOutcome::Passed, (episodes_ > 0 && finals_written_
+                                                       ? "Every observation, reward and final observation of "
+                                                       : "Every observation and reward of ") +
+                                                      Count(InBoth(numbers_seen_), "step", "steps") + " is a finite number."};
             case TaskCheckId::SameSeed: {
                 const std::string runs = "Two runs of seed " + std::to_string(spec_.seed) + " with the same actions ";
                 if (largest_.size == 0.0) return {TaskCheckOutcome::Passed, runs + "are identical over " + StepsText() + "."};
@@ -468,11 +474,12 @@ private:
             case TaskCheckId::Actions: return TellActions();
             case TaskCheckId::Ends: return TellEnds();
             case TaskCheckId::RewardTerms:
+                if (InBoth(terms_seen_) == 0) return not_reached;
                 return {TaskCheckOutcome::Passed,
                         (info_.reward_terms.size() == 1 ? std::string("The one reward term is")
                                                         : "The " + std::to_string(info_.reward_terms.size()) +
                                                               " reward terms add up to") +
-                            " the reward in each of " + StepsText() + "."};
+                            " the reward in each of " + Count(InBoth(terms_seen_), "step", "steps") + "."};
         }
         return not_reached;
     }
@@ -542,6 +549,8 @@ private:
     int tried_ = 0;
     int unbounded_ = 0;  // actions without a finite range
     int episodes_ = 0;
+    int numbers_seen_ = 0, terms_seen_ = 0;  // steps whose numbers, whose reward terms were looked at, over both runs
+    bool finals_written_ = true;
     bool limit_reached_ = false;
     std::optional<TaskCheckEnd> first_end_;
 

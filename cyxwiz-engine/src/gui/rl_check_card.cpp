@@ -2,6 +2,7 @@
 
 #include "../core/async_task_manager.h"
 #include "../core/rl_check_presentation.h"
+#include "../core/training_activity.h"
 #include "icons.h"
 #include "ui_buttons.h"
 #include "ui_fonts.h"
@@ -12,9 +13,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace gui {
@@ -84,6 +87,13 @@ void RLCheckCard::Stop() {
     if (job_ && job_->Running()) job_->task->RequestCancel();
 }
 
+void RLCheckCard::StopIfUses(const std::function<bool(const std::string& environment_key)>& uses) {
+    if (!job_ || !uses(job_->target.key)) return;
+    Stop();
+    // One still queued never reaches the environment: it is cancelled before its first copy is made
+    while (job_->task->GetState() == TaskState::Running) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+}
+
 void RLCheckCard::Start(const cyxwiz::rl_rules::Page& page) {
     auto job = std::make_shared<Job>();
     job->target = page.target;
@@ -97,9 +107,12 @@ void RLCheckCard::Start(const cyxwiz::rl_rules::Page& page) {
         cyxwiz::rl::TaskCheckSpec spec;
         spec.environment_key = mine->target.key;
         spec.settings = mine->target.settings;
+        int told = 0;
         auto result = cyxwiz::rl::RunTaskCheck(spec, stop.get_token(), [&](int steps) {
             mine->steps.store(steps);
-            task.ReportProgress(static_cast<float>(steps) / static_cast<float>(spec.steps));
+            // In twentieths: each report is an event of a training that is traced meanwhile
+            if (const int part = steps * 20 / spec.steps; part != std::exchange(told, part))
+                task.ReportProgress(static_cast<float>(part) / 20.0f);
         });
         const bool cancelled = result.stopped == cyxwiz::rl::TaskCheckStop::Cancelled;
         mine->result = std::move(result);  // before the task ends: the card reads it from then on
@@ -116,7 +129,7 @@ void RLCheckCard::Draw(const cyxwiz::rl_rules::Page& page, bool training) {
     if (page.target.key.empty() && !training && !running) return;
 
     check::Facts facts;
-    facts.training = training;
+    facts.training = training || cyxwiz::TrainingActivity::Busy();  // of any kind: it needs the processor
     facts.shown = page.target;
     facts.running = running;
     if (job_) {

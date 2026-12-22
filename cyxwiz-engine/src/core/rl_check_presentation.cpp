@@ -13,7 +13,7 @@ using rl::TaskCheckResult;
 using rl::TaskCheckStop;
 using rl::TaskCheckVerdict;
 
-std::string Steps(int n) { return std::to_string(n) + (n == 1 ? " step" : " steps"); }
+std::string Steps(int n) { return rl_graph::Plural(n, "step", "steps"); }
 
 // Failed, then not checked, then passed, then what there was nothing to check of
 int Rank(TaskCheckOutcome outcome) {

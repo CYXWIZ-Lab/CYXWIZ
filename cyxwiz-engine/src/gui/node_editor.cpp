@@ -256,6 +256,7 @@ NodeEditor::NodeEditor()
         }
         // Its playback and its stress test (each steps its own copies)
         rl_playback_->StopIfUses(owned);
+        if (rl_dashboard_) rl_dashboard_->StopCheckIfUses(owned);
     });
 
     // An RL graph's Environment names an environment of the plugin

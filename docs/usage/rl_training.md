@@ -413,8 +413,9 @@ often far less. It is optional: training never waits for it.
   longer shown as this task's: use **Check again**.
 
 **Cancel** stops it between two steps; a simulator that is slow to answer is
-waited for. The check is also listed in the background tasks. While a run
-trains it is not available, and a run that starts stops it.
+waited for. The check is also listed in the background tasks. While anything
+trains it is not available. An RL run that starts stops it, and so does
+unloading the environment's plugin.
 
 ### The Train tab
 

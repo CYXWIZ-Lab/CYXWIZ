@@ -55,6 +55,7 @@ enum class Fault {
     OtherEnd,        // copy 0 of the second batch ends a step later
     TermsOff,
     NanTerm,
+    TermUnwritten,
     EndingBeyond,
     EndingWhileRunning,
     EndingUnwritten,
@@ -139,7 +140,7 @@ public:
             if (fault != Fault::FlagsUnwritten || c == 0) out.truncated[c] = cut ? 1 : 0;
             out.terminated[c] = terminated ? 1 : 0;
             if (out.reward_terms) {
-                out.reward_terms[2 * c] = 1.0f;
+                if (fault != Fault::TermUnwritten || step_ < 4) out.reward_terms[2 * c] = 1.0f;
                 out.reward_terms[2 * c + 1] = static_cast<float>(-0.01 * std::abs(push));
                 if (fault == Fault::TermsOff && step_ == 4) out.reward_terms[2 * c] = 2.0f;
                 if (fault == Fault::NanTerm && step_ == 4) out.reward_terms[2 * c] = kNan;
@@ -246,6 +247,13 @@ void ExpectOnly(const std::string& name, const TaskCheckResult& result, TaskChec
             Check(false, name + ": also failed " + other.checked + ": " + other.text);
 }
 
+// What a check says it saw, or that it did not look
+void ExpectSeen(const std::string& name, const TaskCheckResult& result, TaskCheckId id, TaskCheckOutcome outcome,
+                const std::string& words) {
+    const auto& finding = result.Of(id);
+    Check(finding.outcome == outcome && Has(finding.text, words), name + ": " + finding.checked + ": " + finding.text);
+}
+
 void CheckGood() {
     const auto result = Run("a good environment", Fault::None);
     for (const auto& finding : result.findings)
@@ -291,8 +299,9 @@ void CheckNumbers() {
               nan.Of(TaskCheckId::Actions).outcome == TaskCheckOutcome::NotChecked &&
               nan.Of(TaskCheckId::Ends).outcome == TaskCheckOutcome::NotChecked,
           "nothing goes on from it: " + nan.Of(TaskCheckId::Actions).text);
-    ExpectOnly("an infinite reward", Run("infinite reward", Fault::InfiniteReward), TaskCheckId::Finite,
-               {"At step 6, copy 1's reward is infinite"});
+    const auto infinite = Run("infinite reward", Fault::InfiniteReward);
+    ExpectOnly("an infinite reward", infinite, TaskCheckId::Finite, {"At step 6, copy 1's reward is infinite"});
+    ExpectSeen("an infinite reward", infinite, TaskCheckId::RewardTerms, TaskCheckOutcome::Passed, "in each of 5 steps");
     ExpectOnly("NaN in a final observation", Run("NaN final", Fault::NanFinal), TaskCheckId::Finite,
                {"At step 35, copy 0's final observation[0] is not a number"});
     ExpectOnly("an observation that is not written", Run("unwritten", Fault::UnwrittenObservation), TaskCheckId::Finite,
@@ -324,10 +333,18 @@ void CheckTermsAndEnds() {
                TaskCheckId::Ends, {"At step 4, copy 0 names an ending but did not terminate"});
     ExpectOnly("an ending that is not written", Run("ending unwritten", Fault::EndingUnwritten), TaskCheckId::Ends,
                {"At step 1, Step did not write what ended copy 0"});
-    ExpectOnly("no final observation", Run("no final", Fault::NoFinal), TaskCheckId::Ends,
+    const auto no_final = Run("no final", Fault::NoFinal);
+    ExpectOnly("no final observation", no_final, TaskCheckId::Ends,
                {"At step 35, copy 0 ended and got 0 of the 2 numbers of its final observation"});
-    ExpectOnly("flags that are not written", Run("flags", Fault::FlagsUnwritten), TaskCheckId::Ends,
+    ExpectSeen("no final observation", no_final, TaskCheckId::Finite, TaskCheckOutcome::Passed,
+               "Every observation and reward of 100 steps");
+    ExpectOnly("a reward term that is not written", Run("term unwritten", Fault::TermUnwritten), TaskCheckId::RewardTerms,
+               {"At step 4, copy 0's reward term 'there' was not written"});
+    const auto flags = Run("flags", Fault::FlagsUnwritten);
+    ExpectOnly("flags that are not written", flags, TaskCheckId::Ends,
                {"At step 1, Step did not write whether copy 1's episode was cut"});
+    for (const auto id : {TaskCheckId::Finite, TaskCheckId::RewardTerms})
+        ExpectSeen("flags that are not written", flags, id, TaskCheckOutcome::NotChecked, "Not checked: ");
     ExpectOnly("a step limit that is passed", Run("limit passed", Fault::LimitPassed), TaskCheckId::Ends,
                {"At step 50, copy 1 goes on", "the step limit is 50"});
     ExpectOnly("an episode cut before the limit", Run("cut early", Fault::CutEarly), TaskCheckId::Ends,
@@ -498,6 +515,27 @@ void CheckCartPole() {
     install(false);
     ExpectOnly("a Python term that remembers", rl::RunTaskCheck(spec), TaskCheckId::Steps,
                {"Step 1 failed: Reward 'bonus' failed: it gave two answers"});
+
+    // What an environment does not write is seen beside Python terms too
+    const auto faulty = [&spec](const std::string& name, Fault fault) {
+        Script script;
+        script.fault = fault;
+        return Run(name, std::move(script), spec);
+    };
+    install(true);
+    ExpectOnly("a reward term not written beside a Python one", faulty("term unwritten, Python", Fault::TermUnwritten),
+               TaskCheckId::RewardTerms, {"At step 4, copy 0's reward term 'there' was not written"});
+    kind.group = 0;
+    install(true);
+    document.groups[1].clear();
+    document.groups[0] = {term};
+    spec.settings = {{rl::kEngineTermsSetting, rl::SplitTaskDocument(document).engine_terms}};
+    const auto observing = faulty("a Python observation", Fault::None);
+    Check(observing.Verdict() == TaskCheckVerdict::Passed, "a good environment passes with a Python observation");
+    ExpectOnly("no final observation beside a Python one", faulty("no final, Python", Fault::NoFinal), TaskCheckId::Ends,
+               {"At step 35, copy 0 ended and got 1 of the 3 numbers of its final observation"});
+    ExpectOnly("an observation not written beside a Python one", faulty("unwritten, Python", Fault::UnwrittenObservation),
+               TaskCheckId::Finite, {"At step 4, copy 0's observation[0] was not written"});
     rl::EngineTermRegistry::Instance().Set({}, {});
 }
 

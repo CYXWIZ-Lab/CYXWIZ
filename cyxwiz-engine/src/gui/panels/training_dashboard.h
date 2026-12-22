@@ -117,6 +117,8 @@ public:
     // Shows the window at its Task rules tab, with the graph's rules even while
     // a run trains (the user asked for a node's)
     void ShowRules();
+    // Stops a Check task of an environment `uses` owns, and waits for it (its plugin is stopping)
+    void StopCheckIfUses(const std::function<bool(const std::string& environment_key)>& uses);
     // The device the run trains on, once its preflight is done, and the note
     // under the header (core/rl_device_presentation DashboardNote)
     void SetRunDevice(const rl_device::RunDevice& device, std::string note);

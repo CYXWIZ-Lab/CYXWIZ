@@ -171,6 +171,10 @@ void TrainingDashboardPanel::ResetRLMetrics() {
     last_script_value_ = {};
 }
 
+void TrainingDashboardPanel::StopCheckIfUses(const std::function<bool(const std::string& environment_key)>& uses) {
+    check_card_->StopIfUses(uses);
+}
+
 void TrainingDashboardPanel::BeginRun(RunInfo info, RunControls controls) {
     ResetRLMetrics();
     run_ = std::move(info);

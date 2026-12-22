@@ -540,6 +540,10 @@ void EngineTermRun::ShowQuantities(const uint8_t* terminated, const uint8_t* tru
     }
 }
 
+void EngineTermRun::TakeRows(const float* rows, size_t wide, size_t copies, size_t narrow, std::vector<float>& plugin_rows) {
+    for (size_t c = 0; c < copies; ++c) std::copy_n(rows + c * wide, narrow, plugin_rows.data() + c * narrow);
+}
+
 void EngineTermRun::WriteObservation(const float* plugin_row, size_t copy, float* row) const {
     row = std::copy_n(plugin_row, static_cast<size_t>(observation_size_), row);
     const float* answer = observing_.answers.data();
@@ -588,6 +592,8 @@ bool EngineTermRun::RunReset(float* observations, const Reset& reset, const Read
     if (observing_.terms.empty()) return reset(observations, error);
     const auto n = static_cast<size_t>(copies_);
     const auto obs = static_cast<size_t>(observation_size_);
+    const size_t wide = obs + static_cast<size_t>(observing_.width);
+    TakeRows(observations, wide, n, obs, plugin_observations_);
     if (!reset(plugin_observations_.data(), error)) return false;
     if (quantity_width_ > 0 && !read(quantities_.data(), nullptr, error)) return false;
     ShowQuantities(nullptr, nullptr);
@@ -597,7 +603,6 @@ bool EngineTermRun::RunReset(float* observations, const Reset& reset, const Read
     std::fill(actions_.begin(), actions_.end(), 0.0f);
     shown_.actions = actions_.data();
     if (!Ask(kObservations, error, nullptr, /*reset=*/true)) return false;
-    const size_t wide = obs + static_cast<size_t>(observing_.width);
     for (size_t c = 0; c < n; ++c) WriteObservation(plugin_observations_.data() + c * obs, c, observations + c * wide);
     return true;
 }
@@ -613,8 +618,15 @@ bool EngineTermRun::RunStep(const float* actions, const plugin::PluginEnvironmen
 
     // The plugin's step: its observation and its reward terms in their own narrower rows
     plugin::PluginEnvironmentStepBuffers plugin_out = out;
-    if (observing) plugin_out.observations = plugin_observations_.data();
+    if (observing) {
+        const size_t wide = obs + static_cast<size_t>(observing_.width);
+        TakeRows(out.observations, wide, n, obs, plugin_observations_);
+        if (out.final_observations) TakeRows(out.final_observations, wide, n, obs, final_observations_);
+        plugin_out.observations = plugin_observations_.data();
+    }
     if (observing || !out.final_observations) plugin_out.final_observations = final_observations_.data();
+    if (rewarding && out.reward_terms && own > 0)
+        TakeRows(out.reward_terms, static_cast<size_t>(columns_), n, own, plugin_columns_);
     if (rewarding) plugin_out.reward_terms = out.reward_terms && own > 0 ? plugin_columns_.data() : nullptr;
     if (plugin_endings_ == 0) plugin_out.ended_by = nullptr;
     if (!step(plugin_out, error)) return false;
