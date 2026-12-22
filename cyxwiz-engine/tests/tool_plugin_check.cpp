@@ -417,7 +417,7 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
     for (const auto& finding : result.findings) {
         if (finding.outcome == TaskCheckOutcome::Failed)
             std::cout << "  FAIL " << who << ", " << finding.checked << ": " << finding.text << "\n";
-        else if (finding.outcome == TaskCheckOutcome::NotChecked)
+        else if (finding.outcome == TaskCheckOutcome::NotChecked && result.steps > 0)  // one that never ran says so once
             std::cout << "  note " << who << ", " << finding.checked << ": " << finding.text << "\n";
     }
     if (result.Verdict() == cyxwiz::rl::TaskCheckVerdict::Failed) return false;
