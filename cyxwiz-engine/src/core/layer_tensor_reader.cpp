@@ -77,6 +77,24 @@ std::vector<float> ReadChannelImages(const Tensor& spatial_sample, const std::ve
     return ToHost(af::transpose(picked), "shown feature maps");
 }
 
+std::vector<float> ReadPage(const Tensor& tensor, size_t start, bool activation, size_t sample) {
+    const auto& shape = tensor.Shape();
+    size_t count = tensor.NumElements(), base = 0, stride = 1;
+    if (activation && shape.size() >= 2) {
+        const bool spatial = shape.size() == 4;
+        const size_t batch = spatial ? shape.back() : shape.front();
+        if (sample >= batch) throw std::out_of_range("Sample outside this batch");
+        count /= batch;
+        base = spatial ? sample : sample * count;
+        if (spatial) stride = batch;
+    }
+    if (start >= count) throw std::out_of_range("Page outside this tensor");
+    const size_t first = base + start * stride;
+    const size_t last = first + (std::min<size_t>(64, count - start) - 1) * stride;
+    const af::array flat = tensor.GetRowMajorFlatArray();
+    return ToHost(flat(af::seq(S(first), S(last), S(stride))), "inspected tensor page");
+}
+
 std::vector<float> ReadValues(const Tensor& tensor) {
     return ToHost(tensor.GetRowMajorFlatArray(), "shown values");
 }

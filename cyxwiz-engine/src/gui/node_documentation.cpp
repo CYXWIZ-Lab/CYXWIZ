@@ -1,5 +1,4 @@
 #include "node_documentation.h"
-#include "../core/extension_node_metadata.h"
 #include "../core/node_metadata_registry.h"
 #include "ui_tokens.h"
 #include <imgui.h>
@@ -27,15 +26,6 @@ void NodeDocumentationManager::RenderTooltip(NodeType type) {
     auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
     registry.Initialize();
     RenderTooltip(registry.GetMetadata(type), GetDocumentation(type));
-}
-
-void NodeDocumentationManager::RenderTooltip(const MLNode& node) {
-    if (node.type != NodeType::PluginCustom) {
-        RenderTooltip(node.type);
-        return;
-    }
-    const auto metadata = cyxwiz::ResolveNodeMetadata(node);
-    RenderTooltip(metadata ? &*metadata : nullptr, nullptr);
 }
 
 void NodeDocumentationManager::RenderTooltip(const cyxwiz::NodeMetadata* metadata,

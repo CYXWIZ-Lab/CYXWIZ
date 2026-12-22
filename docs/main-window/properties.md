@@ -54,7 +54,9 @@ dialog.", which applies only to the nodes that have a dialog (below).
 ## Settings
 
 One row per setting: the label, the editor and, at the right, a status mark
-when the Engine's rules know the setting.
+when the Engine's rules know the setting. In a narrow panel the label
+moves above the editor. Hover the label or its required marker to read
+the setting's help.
 
 | Mark | Meaning |
 | --- | --- |

@@ -36,7 +36,7 @@ constexpr float kNarrowPanel = 320.0f;
 // The label column: a share of the panel, never narrower than a short label.
 float LabelWidth() {
     const float avail = ImGui::GetContentRegionAvail().x;
-    if (g_frame.narrow) return std::clamp(avail * 0.30f, 52.0f, 84.0f);
+    if (g_frame.narrow) return cyxwiz::ui::CurrentTokens().space_xs;
     return std::clamp(avail * 0.38f, 84.0f, 220.0f);
 }
 
@@ -155,13 +155,21 @@ void BeginFrame(const cyxwiz::properties_view::View* view, std::set<std::string>
 
 Rows::Rows(const char* id) {
     const auto& t = cyxwiz::ui::CurrentTokens();
-    g_frame.narrow = ImGui::GetContentRegionAvail().x < kNarrowPanel;
+    const float available = ImGui::GetContentRegionAvail().x;
+    // Scale the compact layout with the active UI font as well as the dock.
+    g_frame.narrow = available < std::max(kNarrowPanel, 20.0f * ImGui::GetFontSize());
+    const float label_width = LabelWidth();
+    const float status_width = StatusWidth();
+    // A narrow label share splits ordinary words in the middle. Give all
+    // editors in this group the same left edge and the full remaining width.
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(t.space_sm, t.space_xs));
     ok = ImGui::BeginTable(id, 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX);
     if (ok) {
-        ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthFixed, LabelWidth());
+        // Keep the three column indices used by custom editors. When labels
+        // share the editor column, the first column becomes a small indent.
+        ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthFixed, label_width);
         ImGui::TableSetupColumn("##editor", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("##status", ImGuiTableColumnFlags_WidthFixed, StatusWidth());
+        ImGui::TableSetupColumn("##status", ImGuiTableColumnFlags_WidthFixed, status_width);
     }
 }
 
@@ -177,20 +185,24 @@ namespace {
 void LabelCell(const char* label, bool required, const char* tooltip) {
     const auto& t = cyxwiz::ui::CurrentTokens();
     ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(0);
-    ImGui::AlignTextToFramePadding();
-    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TableSetColumnIndex(g_frame.narrow ? 1 : 0);
+    if (!g_frame.narrow) ImGui::AlignTextToFramePadding();
+    const float marker = required ? 2.0f + ImGui::CalcTextSize("*").x : 0.0f;
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - marker);
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
     ImGui::TextUnformatted(label);
     ImGui::PopTextWrapPos();
     if (required) {
         ImGui::SameLine(0.0f, 2.0f);
         ImGui::TextColored(t.warning, "*");
     }
+    ImGui::EndGroup();
     if (tooltip && tooltip[0]) cyxwiz::ui::Tooltip(tooltip);
 }
 
 void EditorCell() {
-    ImGui::TableSetColumnIndex(1);
+    if (!g_frame.narrow) ImGui::TableSetColumnIndex(1);
     ImGui::SetNextItemWidth(-FLT_MIN);
 }
 

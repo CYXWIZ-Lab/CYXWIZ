@@ -887,7 +887,7 @@ Batch ParquetArrowBatcher::GetNextBatch() {
     if (sources.size() > 1) slot_of.reserve(rows_filled);
     for (const Source& source : sources) {
         FillRows(*source.table, source.rows.data(), source.rows.size(), slot_of.size(), batch_data, batch_labels,
-                 batch_labels_float);
+                 batch_labels_float, &batch.loader);
         if (sources.size() > 1) slot_of.insert(slot_of.end(), source.slots.begin(), source.slots.end());
     }
     // Keep labels attached as each swap puts one row in its final slot.
@@ -921,7 +921,9 @@ Batch ParquetArrowBatcher::GetNextBatch() {
 // from row `dst`: the feature columns, the label, the regression targets.
 void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* rows, size_t n, size_t dst,
                                    std::vector<float>& batch_data, std::vector<int>& batch_labels,
-                                   std::vector<float>& batch_labels_float) const {
+                                   std::vector<float>& batch_labels_float, LoaderSample* sample) const {
+    const auto start = std::chrono::steady_clock::now();
+    int helpers = 0;
     const size_t regression_target_width = std::max<size_t>(1, label_col_indices_.size());
     const int num_cols_in_table = table.num_columns();
     const int64_t num_rows = table.num_rows();
@@ -943,7 +945,7 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
     if (num_workers_ > 1 && feature_cols_.size() > 1) {
         size_t worker_count = std::min(static_cast<size_t>(num_workers_), feature_cols_.size());
         size_t chunk_size = (feature_cols_.size() + worker_count - 1) / worker_count;
-        std::vector<std::thread> workers;
+        std::vector<std::jthread> workers;
         workers.reserve(worker_count);
 
         for (size_t worker = 0; worker < worker_count; ++worker) {
@@ -953,11 +955,20 @@ void ParquetArrowBatcher::FillRows(const arrow::Table& table, const int64_t* row
             workers.emplace_back(process_feature_range, begin, end);
         }
 
+        helpers = static_cast<int>(workers.size());
         for (auto& worker : workers) {
             worker.join();
         }
     } else {
         process_feature_range(0, feature_cols_.size());
+    }
+    if (sample) {
+        sample->parquet = true;
+        sample->columns = static_cast<int>(feature_cols_.size());
+        sample->allowed = num_workers_;
+        sample->helpers = std::max(sample->helpers, helpers);
+        sample->conversion_ms = std::max(0.f, sample->conversion_ms) + std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
     }
 
     // NaN in a float column is a missing value, as on the in-memory path. The

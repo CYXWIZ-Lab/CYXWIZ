@@ -1,4 +1,5 @@
 #pragma once
+#include "loader_sample.h"
 
 #include "data_registry.h"
 #include "arrow_dataset.h"
@@ -114,6 +115,7 @@ struct Batch {
     // so a wrapper that queues batches (PrefetchBatcher) passes it on as it was
     // when the batch was made.
     bool last = false;
+    LoaderSample loader;
     // A source with several named parts (paired speech) puts each here, with
     // its own lengths, and leaves data, labels and lengths empty. Empty for
     // every other batch, whose one input stays `data`.
@@ -504,6 +506,8 @@ public:
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     // The feature columns a batch holds (the model's input width).
     size_t FeatureCount() const { return num_features_; }
+    // Original split membership, before class balancing repeats or drops rows.
+    size_t PartitionRowCount() const { return base_indices_.size(); }
 
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;
@@ -590,9 +594,9 @@ private:
     void SelectFeatureColumns();
     void RebuildBalancedIndices();
     void GatherFeatures(const std::shared_ptr<arrow::Table>& table, const int64_t* rows, size_t count,
-                        float* out) const;
+                        float* out, LoaderSample& sample) const;
     void NormalizeInPlace(std::vector<float>& values) const;
-    bool PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table);
+    bool PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table, LoaderSample& sample);
     void DropResidentFeatures();
 };
 

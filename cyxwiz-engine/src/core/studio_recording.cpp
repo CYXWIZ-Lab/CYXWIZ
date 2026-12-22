@@ -1,0 +1,114 @@
+#include "studio_recording.h"
+#include "graph_model.h"
+#include "sha256_digest.h"
+#include <algorithm>
+#include <cctype>
+#include <iterator>
+#include <set>
+#include <nlohmann/json.hpp>
+
+namespace cyxwiz {
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(RecordedNode, id, type, name, pins, x, y)
+
+std::string StudioProjectKey(const std::filesystem::path& root) {
+    if (!root.is_absolute()) return {};
+    auto path = root.lexically_normal();
+    if (path.filename().empty() && path.has_parent_path()) path = path.parent_path();
+    auto text = path.generic_string();
+#ifdef _WIN32
+    for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
+    Sha256Hasher hash;
+    std::string result, error;
+    return hash.Update(text, error) && hash.Finish(result, error) ? result : std::string{};
+}
+
+const RecordedNode* StudioRecording::Find(int id) const {
+    const auto it = std::find_if(nodes.begin(), nodes.end(), [id](const auto& n) { return n.id == id; });
+    return it == nodes.end() ? nullptr : &*it;
+}
+
+StudioRecording RecordStudioGraph(const std::filesystem::path& root, uint64_t revision,
+                                  const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    StudioRecording graph;
+    graph.project = StudioProjectKey(root);
+    graph.revision = revision;
+    for (const auto& n : nodes) {
+        RecordedNode r;
+        r.id = n.id;
+        r.type = static_cast<int>(n.type);
+        r.name = n.name;
+        r.x = n.initial_pos_x;
+        r.y = n.initial_pos_y;
+        for (const auto& p : n.inputs) r.pins.push_back({0, p.id, static_cast<int>(p.type)});
+        for (const auto& p : n.outputs) r.pins.push_back({1, p.id, static_cast<int>(p.type)});
+        std::sort(r.pins.begin(), r.pins.end());
+        graph.nodes.push_back(std::move(r));
+    }
+    for (const auto& l : links)
+        graph.edges.push_back({l.from_node, l.from_pin, l.to_node, l.to_pin, static_cast<int>(l.type)});
+    std::sort(graph.edges.begin(), graph.edges.end());
+    return graph;
+}
+
+std::string StudioRecording::Encode() const {
+    if (nodes.empty()) return {};
+    return nlohmann::json{{"version", 1}, {"project", project}, {"revision", revision},
+                          {"nodes", nodes}, {"edges", edges}}.dump();
+}
+
+StudioRecording StudioRecording::Decode(const std::string& text) {
+    if (text.empty()) return {};
+    try {
+        const auto j = nlohmann::json::parse(text);
+        if (j.at("version") != 1) return {};
+        StudioRecording graph;
+        j.at("project").get_to(graph.project);
+        j.at("revision").get_to(graph.revision);
+        j.at("nodes").get_to(graph.nodes);
+        j.at("edges").get_to(graph.edges);
+        std::sort(graph.edges.begin(), graph.edges.end());
+        return graph;
+    } catch (const nlohmann::json::exception&) { return {}; }
+}
+
+namespace {
+bool Valid(const StudioRecording& g) {
+    std::set<int> ids;
+    std::set<std::array<int, 3>> pins;
+    for (const auto& node : g.nodes) {
+        if (node.id < 0 || !ids.insert(node.id).second) return false;
+        for (const auto& p : node.pins)
+            if (!pins.insert({node.id, p[0], p[1]}).second) return false;
+    }
+    for (const auto& e : g.edges)
+        if (!pins.count({e[0], 1, e[1]}) || !pins.count({e[2], 0, e[3]})) return false;
+    return !ids.empty();
+}
+} // namespace
+
+StudioMatch MatchStudioGraph(const StudioRecording& saved, const StudioRecording& current, int id) {
+    StudioMatch out;
+    if (saved.project.empty() || current.project.empty()) out.reason = "Project identity unavailable";
+    else if (saved.project != current.project) out.reason = "Different project";
+    else if (!Valid(saved) || !Valid(current)) out.reason = "Invalid or ambiguous node or pin identity";
+    else if (!saved.Find(id) || !current.Find(id)) out.reason = "Node missing from this revision";
+    else {
+        std::set_symmetric_difference(saved.edges.begin(), saved.edges.end(), current.edges.begin(), current.edges.end(),
+                                      std::back_inserter(out.changed));
+        bool same = saved.nodes.size() == current.nodes.size();
+        for (const auto& n : saved.nodes) {
+            const auto* other = current.Find(n.id);
+            if (!other || n.type != other->type || n.name != other->name || n.pins != other->pins) same = false;
+        }
+        out.route_checked = true;
+        if (!out.changed.empty()) out.reason = "Connections changed";
+        else if (!same || !saved.revision || saved.revision != current.revision) out.reason = "Graph revision changed";
+        else {
+            out.reason = "Project, revision and pins match";
+            out.allowed = true;
+        }
+    }
+    return out;
+}
+} // namespace cyxwiz

@@ -6,6 +6,7 @@
 
 #include "studio_debugger_panel.h"
 #include "studio_debugger_colors.h"
+#include "studio_evaluation_notice.h"
 #include "studio_debugger_items_run.h"
 #include "studio_debugger_widgets.h"
 
@@ -92,7 +93,7 @@ void StudioDebuggerPanel::RenderEmbedding() {
     const CapturedTensor* input = layers.front().Find(CapturedTensorRole::Input);
     const std::string unavailable = EvalModelUnavailable();
     if (!unavailable.empty()) {
-        Wrapped(DebuggerMuted(), "Embedding runs the run's model again, and it cannot be rebuilt: " + unavailable + ".");
+        RenderEvaluationNotice("embedding", unavailable);
         return;
     }
     if (!output || output->tensor.Shape().size() != 2) {
@@ -150,6 +151,7 @@ void StudioDebuggerPanel::RenderEmbedding() {
              class_names](LambdaTask&) {
                 ItemsRun& r = *shared_run;
                 try {
+                    session->BindWorker();
                     computed->items = job(kItems, [&r] { return r.cancel->load(); });
                     if (!computed->items.why.empty()) throw std::runtime_error(computed->items.why);
                     const auto& shape = computed->items.features.Shape();
@@ -285,7 +287,7 @@ void StudioDebuggerPanel::RenderEmbedding() {
                          2);
         return;
     }
-    if (!run.error.empty()) Wrapped(DebuggerMuted(), "Not computed: " + run.error + ".");
+    if (!run.error.empty()) RenderEvaluationNotice("embedding", run.error);
     if (s.result_key != key || s.points.x.empty()) {
         ImGui::PushTextWrapPos(std::min(ImGui::GetContentRegionMax().x, ImGui::GetCursorPosX() + 760.0f));
         ImGui::TextColored(DebuggerBright(), "Where do %s land in %s's %s features?", items_word.c_str(),
