@@ -5904,6 +5904,12 @@ target_link_libraries(test_cross_validation_presentation PRIVATE cyxwiz-training
 set_target_properties(test_cross_validation_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cross_validation_presentation COMMAND test_cross_validation_presentation)
 
+# Cross-validation refits the data steps before the Data Split in each fold (TOFIX272 272.1)
+add_executable(test_cross_validation_refit
+    tests/test_cross_validation_refit.cpp)
+target_link_libraries(test_cross_validation_refit PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_refit)
+
 # Cross-validation and learning curves that train the graph, against PyTorch (TOFIX129 D4)
 add_executable(test_computation_truth_cross_validation
     tests/computation_truth/test_computation_truth_cross_validation.cpp)
@@ -9949,6 +9955,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_classic_ml
     test_computation_truth_clustering
     test_computation_truth_cross_validation
+    test_cross_validation_refit
     test_computation_truth_data_transform
     test_computation_truth_dimensionality_reduction
     test_computation_truth_gradient_clipping

@@ -69,10 +69,23 @@ struct CrossValidationProgress {
     std::string waiting{};  // why the fold waits for another training run's GPU, while it does
 };
 
+// What one training read, for a look inside a run (tests, the debugger): the
+// table it trained on and the one it scored, and how many rows its Train
+// batcher served (each epoch) and its scoring read.
+struct CrossValidationFoldData {
+    int fold = 0;  // 1-based
+    double share = 1.0;
+    std::shared_ptr<arrow::Table> train;
+    std::shared_ptr<arrow::Table> held_out;
+    int64_t trained_rows = 0;
+    int64_t scored_rows = 0;
+};
+
 struct CrossValidationCallbacks {
     std::function<bool()> should_cancel;
     std::function<void(const CrossValidationProgress&)> on_progress;
     std::function<void(const CrossValidationRun&)> on_run;  // each training as it finishes
+    std::function<void(const CrossValidationFoldData&)> on_fold_data;  // each training's tables, as it finishes
 };
 
 struct CrossValidationOutcome {

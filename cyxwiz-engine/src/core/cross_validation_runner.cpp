@@ -309,6 +309,7 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
             // not hold (TOFIX242 2.4e).
             const TrainedRun trained_run{executor.GetConfig(), executor.GetLabelPolicy()};
 
+            int64_t scored_rows = 0;
             const auto score = [&](const std::shared_ptr<ArrowDataset>& rows, CrossValidationScores& out) {
                 TestExecutor tester(fold, rows, label_column, TestDatasetScope::EntireProvidedDataset);
                 tester.SetModel(model);
@@ -320,6 +321,7 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                     return false;
                 }
                 out = ScoresFrom(m);
+                scored_rows = m.total_samples;
                 return true;
             };
             CrossValidationRun run;
@@ -328,7 +330,11 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
             run.train_rows = static_cast<int64_t>(training.size());
             run.val_rows = static_cast<int64_t>(validation.size());
             run.epochs = trained.current_epoch > 0 ? trained.current_epoch : epochs;
-            if (!score(val_data, run.val) || (curve && !score(train_data, run.train))) return fail(error);
+            if (!score(val_data, run.val)) return fail(error);
+            if (callbacks.on_fold_data)
+                callbacks.on_fold_data({run.fold, share, train_table, val_table,
+                                        static_cast<int64_t>(trained.train_sample_count), scored_rows});
+            if (curve && !score(train_data, run.train)) return fail(error);
             run.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - run_start).count();
             spdlog::info("Cross-validation fold {} of {} (share {:.2f}): {} training rows, {} validation rows, {} {:.4f}",
                          run.fold, settings.folds, share, run.train_rows, run.val_rows, result.regression ? "MAE" : "accuracy",
