@@ -22,7 +22,9 @@ plugin installed (key `cyxwiz.builtin:CartPole-v1`): observes 4 values (cart
 position and speed, pole angle and speed), takes one of 2 actions (0 pushes
 left, 1 pushes right), +1 each step, ends when the pole leans past 12 degrees
 or the cart leaves [-2.4, 2.4], cut at 500 steps; one step is 0.02 s. Its one
-setting is `max_episode_steps` (0 keeps 500). Each step replayed in Gymnasium
+setting is `max_episode_steps` (0 keeps 500). The **Task rules** tab of the
+[RL Training Dashboard](rl_training.md#the-task-rules-tab) says the same in
+words, as it does for a plugin's environments. Each step replayed in Gymnasium
 gives the same observation, reward and ending to 1e-5.
 
 ## The MuJoCo plugin's environments

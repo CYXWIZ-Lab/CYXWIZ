@@ -41,7 +41,7 @@ graph (choose the hidden width and the activation when you insert it).
 
 | Node | What it does |
 |---|---|
-| **Environment** | Picks an environment (the built-in CartPole-v1, or one a loaded plugin offers, such as the Simulation (MuJoCo) plugin's InvertedPendulum-v5 and HalfCheetah-v5; see [Environments](rl_environments.md)) and how many **Copies** step side by side. Properties lists the environment's facts (observation, actions, episode limit, step time) and its own settings, with the plugin's labels and checks. **Observation** feeds both networks; **Environment** goes to PPO. |
+| **Environment** | Picks an environment (the built-in CartPole-v1, or one a loaded plugin offers, such as the Simulation (MuJoCo) plugin's InvertedPendulum-v5 and HalfCheetah-v5; see [Environments](rl_environments.md)) and how many **Copies** step side by side. Properties lists the environment's facts (observation, actions, episode limit, step time) and its own settings, with the plugin's labels and checks; **Task rules** opens [what the task is](#the-task-rules-tab) in words. **Observation** feeds both networks; **Environment** goes to PPO. |
 | Layers | Ordinary layer nodes, the ones supervised graphs use: Dense, the activations, Layer Norm, Dropout. The policy and the value network are separate chains, as in SB3's MlpPolicy. |
 | **Policy Head** | Ends the policy layers. Adds the output layer sized from the environment: one logit per choice (categorical) for discrete actions, one mean per action (Gaussian, with one learned log standard deviation per action, **Log std at start**) for continuous ones. Properties shows what it adds. Do not put a Softmax before it. |
 | **Value Head** | Ends the value layers: adds the one-output layer (the expected return). |
@@ -352,6 +352,38 @@ Stop ends the wait. See [What runs where on a GPU](../concepts/gpu-providers.md)
 It opens with **Train** on an RL graph, and from **Train > RL Training
 Dashboard** at any time (with no run it says how to start one). It uses the
 same parts and words as the [Training Dashboard](../main-window/training-dashboard.md).
+
+The dashboard has two tabs. **Task rules** says what the task is; **Train**
+has the run, its figures and its charts, and is selected whenever a run starts.
+
+### The Task rules tab
+
+What the policy is asked to do, before and during training. Open it from the
+dashboard, or with **Task rules** in the Environment node's Properties.
+
+- **Whose rules.** While a run trains, its environment's, as they were when it
+  started. Otherwise, and whenever you open the tab from an Environment node,
+  those of the graph's node with its settings: the node you opened it from, else
+  the one the learner trains on. Without an Environment node, a line says to add one.
+- **At the top**: the environment, what simulates it and the time of one
+  action, then how many observations go to the policy, how many actions come
+  back, and the reward and the new state that follow.
+- **What the environment controls**: how an episode starts, each observation
+  and action with its unit and bounds, what is rewarded, and what ends an
+  episode, with the step limit. A task's Python terms are marked as terms the
+  Engine runs.
+- **What the Engine learns**: what the graph's learner (PPO, SAC, TD3 or DQN)
+  does with them. A terminal state ends the return; an episode that is only cut
+  by a step limit could have gone on, so its return is estimated on.
+- **Where the rules come from**: the environment's key and where its plugin
+  says the rules are written.
+- **Review training plan** goes to the **Train** tab.
+
+The words come from the environment's plugin. "Not described by the plugin"
+means it does not tell; the Engine does not guess. If a plugin's rules cannot
+be read or do not fit its environment, the tab says why.
+
+### The Train tab
 
 **Header.** A pill says what is happening: **Starting**, **Training**,
 **Paused**, **Waiting for the GPU**, and after the run **Reached its target**

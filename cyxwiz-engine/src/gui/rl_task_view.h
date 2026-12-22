@@ -13,6 +13,7 @@
 #include "../core/rl_graph_task.h"
 #include "../plugin/interfaces/i_task_provider.h"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -70,6 +71,18 @@ struct TaskView {
 // frame, never makes the plugin work again by itself.
 const TaskView& TaskViewOf(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links, const MLNode& node,
                            bool watched = false);
+
+// An Environment node's settings as the graph makes them: its stored ones and,
+// for an environment that takes its task from the graph (`task_setting` is its
+// PluginEnvironmentInfo::task_setting), the task its task nodes describe: what
+// the plugin's DescribeEnvironment is asked with. As
+// rl_graph::EnvironmentSettings makes them, from the view's reading of the task
+// (a panel asks every frame): the task goes in when the Engine sees nothing
+// wrong with it, else `problem` says what is.
+std::map<std::string, std::string> GraphEnvironmentSettings(const std::vector<MLNode>& nodes,
+                                                            const std::vector<NodeLink>& links, const MLNode& environment,
+                                                            const std::string& task_setting, bool watched,
+                                                            std::string* problem = nullptr);
 
 // A task node's own terms, read from its parameter (kept until the text
 // changes). False with the reason when the text is no list of terms.

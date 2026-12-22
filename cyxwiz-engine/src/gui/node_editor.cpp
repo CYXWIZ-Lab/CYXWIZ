@@ -42,6 +42,7 @@
 #include "subgraph_document.h"
 #include "../core/pipeline_runtime_capabilities.h"
 #include "panels/training_dashboard.h"
+#include "rl_rules_view.h"
 #include "../core/rl/rl_training_run.h"
 #include "../core/rl/training_watch.h"
 #include "../core/rl/trained_policy.h"
@@ -378,7 +379,7 @@ void NodeEditor::Render() {
     if (scripting_engine_) {
         const auto samples = scripting_engine_->TakeRLMetrics();
         if (!samples.empty() && !rl_dashboard_) {
-            rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+            EnsureRLDashboard();
             rl_dashboard_->SetVisible(true);
         }
         for (const auto& sample : samples) rl_dashboard_->UpdateCustomMetric(sample.name, sample.value);
@@ -4473,10 +4474,11 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     rl_compute_path_.clear();
     rl_missing_provider_.clear();
 
-    if (!rl_dashboard_) rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+    EnsureRLDashboard();
     cyxwiz::TrainingDashboardPanel::RunInfo info;
     info.learner = learner;
     info.environment = c.environment.id;
+    info.rules = RunRules(c);
     info.copies = c.copies;
     info.continuous = !c.environment.discrete_actions;
     if (c.algorithm == cyxwiz::RLAlgorithm::DQN) {
@@ -4597,9 +4599,24 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
 
 bool NodeEditor::IsRLTrainingActive() const { return rl_run_ && rl_run_->Active(); }
 
+void NodeEditor::EnsureRLDashboard() {
+    if (rl_dashboard_) return;
+    rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+    rl_dashboard_->SetGraphRules([this](bool opened) -> const cyxwiz::rl_rules::Page& {
+        return GraphRules(nodes_, links_, rl_rules_node_, opened);
+    });
+}
+
 void NodeEditor::ShowRLDashboard() {
-    if (!rl_dashboard_) rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+    EnsureRLDashboard();
+    rl_rules_node_ = -1;
     rl_dashboard_->SetVisible(true);
+}
+
+void NodeEditor::ShowRLTaskRules(int environment_node_id) {
+    EnsureRLDashboard();
+    rl_rules_node_ = environment_node_id;
+    rl_dashboard_->ShowRules();
 }
 
 void NodeEditor::StopRLTraining() {

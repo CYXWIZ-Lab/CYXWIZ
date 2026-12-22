@@ -104,6 +104,7 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/interfaces/i_node_provider.h
     plugin/interfaces/i_simulation_provider.h
     plugin/interfaces/i_environment_provider.h
+    plugin/interfaces/i_environment_rules_provider.h
     plugin/interfaces/i_task_provider.h
     plugin/interfaces/i_panel_provider.h
     plugin/interfaces/i_preferences_provider.h
@@ -503,6 +504,7 @@ set(ENGINE_SOURCES
     src/gui/node_editor_skip.cpp
     src/gui/node_editor_task_nodes.cpp
     src/gui/rl_task_view.cpp
+    src/gui/rl_rules_view.cpp
     src/gui/node_editor_add_search.cpp
     src/gui/node_editor_icons.cpp
     src/gui/node_documentation.cpp
