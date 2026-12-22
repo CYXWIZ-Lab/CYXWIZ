@@ -319,7 +319,6 @@ std::shared_ptr<const TableColumnSample> ProfiledSample(const std::string& datas
     // Whole numbers decide 0..255 only when the columns are not all 0..1.
     if (unknown_whole && !unit) return nullptr;
     sample->names = features;
-    sample->from_profile = true;
     return sample;
 }
 

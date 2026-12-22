@@ -945,9 +945,10 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                         panel.SetMaterializationComplete(prepared_dataset, 0, prepared_origin);
                     });
                 effective_dataset_name = prepared_dataset;
-                // The training table, while it is current, for Compile's look
-                // at its columns (held_training_input.h).
-                cyxwiz::KeepTrainingInputTable(run_start, prepared_dataset);
+                // The training table this start loaded from the prepared data
+                // cache, while it is current, for Compile's look at its columns
+                // (held_training_input.h); the canvas run kept its own.
+                if (prepared_dataset != canvas_dataset) cyxwiz::KeepTrainingInputTable(run_start, prepared_dataset);
                 // The label on the data the steps before the Data Split made
                 // (TOFIX178 S0-e): the column the graph names, or the one a
                 // step declares it wrote the label to. Missing from the

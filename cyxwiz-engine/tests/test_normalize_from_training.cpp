@@ -811,13 +811,17 @@ void CheckProfiledColumns() {
         }
         return columns;
     };
+    // The profile's std (top / 4) is not the rows' (about 74 for 0..255).
+    const auto uses_profile = [](const std::shared_ptr<const TableColumnSample>& sample, double top) {
+        return sample && std::abs(sample->columns[3].std - top / 4.0) < 1e-12;
+    };
     const auto table = pixels(600);
     const auto before = SampleTableColumns("profiled_table", table, PixelNames());
-    Check(before && !before->from_profile && ColumnsOfOneKind(before->columns) == ColumnsKind::Bytes,
+    Check(before && !uses_profile(before, 255.0) && ColumnsOfOneKind(before->columns) == ColumnsKind::Bytes,
           "without a profile the rows are read: pixels");
     KeepProfiledColumns("profiled_table", table, profile_of(true, 255.0, ""), 600);
     const auto profiled = SampleTableColumns("profiled_table", table, PixelNames());
-    Check(profiled && profiled->from_profile && profiled->of == 600 && profiled->columns[7].high == 300.0 &&
+    Check(uses_profile(profiled, 255.0) && profiled->of == 600 && profiled->columns[7].high == 300.0 &&
               ColumnsOfOneKind(profiled->columns) == ColumnsKind::Mixed,
           "a profile kept for the table is used in place of a sample taken before it");
     Check(profiled && std::abs(profiled->columns[3].mean - 127.5) < 1e-12 &&
@@ -825,27 +829,27 @@ void CheckProfiledColumns() {
           "its mean and std are the profile's");
     const auto reloaded = pixels(600);
     const auto other = SampleTableColumns("profiled_table", reloaded, PixelNames());
-    Check(other && !other->from_profile && ColumnsOfOneKind(other->columns) == ColumnsKind::Bytes,
+    Check(other && !uses_profile(other, 255.0) && ColumnsOfOneKind(other->columns) == ColumnsKind::Bytes,
           "a table reloaded since the profile is read, not taken from it");
 
     KeepProfiledColumns("partly_profiled", table, profile_of(true, 255.0, "p3"), 600);
     const auto partly = SampleTableColumns("partly_profiled", table, PixelNames());
-    Check(partly && !partly->from_profile, "a profile without a feature column leaves the rows to be read");
+    Check(partly && !uses_profile(partly, 255.0), "a profile without a feature column leaves the rows to be read");
 
     KeepProfiledColumns("decimal_profile", table, profile_of(false, 255.0, ""), 600);
     const auto decimal = SampleTableColumns("decimal_profile", table, PixelNames());
-    Check(decimal && !decimal->from_profile,
+    Check(decimal && !uses_profile(decimal, 255.0),
           "decimal columns within 0..255 do not say whether they hold whole numbers: the rows are read");
     KeepProfiledColumns("unit_profile", table, profile_of(false, 0.85, ""), 600);
     const auto unit = SampleTableColumns("unit_profile", table, PixelNames());
-    Check(unit && unit->from_profile && ColumnsOfOneKind(unit->columns) == ColumnsKind::UnitRange,
+    Check(uses_profile(unit, 0.85) && ColumnsOfOneKind(unit->columns) == ColumnsKind::UnitRange,
           "decimal columns all within 0..1 need no whole numbers: the profile is used");
 
     auto broken = profile_of(true, 255.0, "");
     broken[5].high = std::numeric_limits<double>::infinity();
     KeepProfiledColumns("broken_profile", table, broken, 600);
     const auto infinite = SampleTableColumns("broken_profile", table, PixelNames());
-    Check(infinite && !infinite->from_profile, "a profile with an infinite range leaves the rows to be read");
+    Check(infinite && !uses_profile(infinite, 255.0), "a profile with an infinite range leaves the rows to be read");
 
     // On disk: the same, tied to the open file.
     const auto path = std::filesystem::temp_directory_path() / "normalize_profiled.parquet";
@@ -856,7 +860,7 @@ void CheckProfiledColumns() {
     Check(file != nullptr, "the profiled table is written to disk");
     KeepProfiledColumns("profiled_file", std::shared_ptr<const void>(file), profile_of(true, 255.0, ""), 600);
     const auto on_disk = SampleParquetColumns("profiled_file", file, PixelNames());
-    Check(on_disk && on_disk->from_profile && on_disk->columns[7].high == 300.0,
+    Check(uses_profile(on_disk, 255.0) && on_disk->columns[7].high == 300.0,
           "a profile kept for a table on disk is used in place of reading the file");
 }
 

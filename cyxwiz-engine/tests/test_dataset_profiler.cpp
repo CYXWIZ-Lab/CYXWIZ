@@ -211,15 +211,18 @@ int main() {
         KeepProfileForColumnCheck("tracks", profiled, p);
         const auto sample = SampleTableColumns("tracks", tracks, features);
         const ProfiledColumn* pop = p.Find("popularity");
-        Check(sample && sample->from_profile && sample->of == 11 && pop &&
-                  sample->columns[0].high == pop->max && sample->columns[0].std == pop->std && sample->columns[0].whole,
+        // The profile's std is the sample std (n - 1); a read of the rows
+        // gives the population std (n): which one came back tells them apart.
+        Check(sample && sample->of == 11 && pop && sample->columns[0].high == pop->max &&
+                  sample->columns[0].std == pop->std && sample->columns[0].whole,
               "the column check reads the profile of the loaded table: its range, std, and whole numbers by type");
 
         ProfileOptions marked;
         marked.missing_text["popularity"] = {"100"};
         KeepProfileForColumnCheck("tracks", profiled, ProfileArrow(tracks, marked));
         const auto left = SampleTableColumns("tracks", tracks, features);
-        Check(left && !left->from_profile, "a column with texts marked missing is left to the rows");
+        Check(left && pop && left->columns[0].std != pop->std,
+              "a column with texts marked missing is left to the rows");
 
         // Reloaded while it was profiled: another table holds the rows now.
         const std::weak_ptr<const void> before = GraphTableIdentity("tracks");
@@ -227,7 +230,8 @@ int main() {
         *loaded = std::make_shared<ArrowDataset>(again, "tracks");
         KeepProfileForColumnCheck("tracks", before, p);
         const auto reread = SampleTableColumns("tracks", again, features);
-        Check(reread && !reread->from_profile, "a profile of a table replaced while it ran is not kept");
+        Check(reread && pop && reread->columns[0].std != pop->std,
+              "a profile of a table replaced while it ran is not kept");
         SetGraphDatasetCatalog(catalog);
     }
     CheckProfileSelection();

@@ -107,7 +107,6 @@ struct TableColumnSample {
     std::vector<ColumnSpread> columns;
     size_t rows = 0;  // rows read
     size_t of = 0;    // rows in the table
-    bool from_profile = false;  // every row, from a profile kept for the table (KeepProfiledColumns)
 };
 
 // What a profile of a whole table measured for one column (Data Studio's
