@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <initializer_list>
 #include <utility>
 
@@ -20,6 +21,13 @@ using rl_graph::Number;
 using rl_graph::Plural;
 
 constexpr const char* kDot = " \xC2\xB7 ";
+
+// "0.04 s per action"; two physics ticks at 60 Hz are "0.0333 s"
+std::string StepText(double seconds) {
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "%.3g s per action", seconds);
+    return buf;
+}
 
 // The parts that say something, with a dot between
 std::string Joined(std::initializer_list<std::string> parts) {
@@ -180,7 +188,7 @@ Page BuildPage(const Inputs& in) {
     page.title = info.name.empty() ? info.id : info.name;
     const std::string physics = in.rules ? in.rules->physics : std::string();
     page.subtitle = Joined({physics.empty() ? "Physics: not described by the plugin" : physics,
-                            info.step_seconds > 0.0 ? Number(info.step_seconds) + " s per action" : std::string()});
+                            info.step_seconds > 0.0 ? StepText(info.step_seconds) : std::string()});
     if (!in.rules) page.description = info.description;
     page.problem = in.rules_problem;
 

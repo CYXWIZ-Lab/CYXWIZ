@@ -52,8 +52,10 @@ void FlowCard(const rules::FlowFact& fact) {
     const ui::Tokens& t = ui::CurrentTokens();
     ui::BeginCard(fact.label.c_str());
     Wrapped(t.text_dim, fact.label);
-    ui::FontScope medium(ui::Font::Medium);
-    Wrapped(t.text, fact.value);
+    {
+        ui::FontScope medium(ui::Font::Medium);  // ends before its card: ImGui wants fonts popped in their window
+        Wrapped(t.text, fact.value);
+    }
     ui::EndCard();
 }
 

@@ -387,7 +387,7 @@ void TrainingDashboardPanel::Render() {
         ImGui::End();
         return;
     }
-    if (ImGui::BeginTabBar("##rl_dashboard_tabs")) {
+    if (ImGui::BeginTabBar("##rl_dashboard_tabs", ImGuiTabBarFlags_DrawSelectedOverline)) {
         const auto wanted = std::exchange(select_tab_, std::nullopt);
         const auto flags = [&wanted](Tab tab) {
             return wanted == tab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;

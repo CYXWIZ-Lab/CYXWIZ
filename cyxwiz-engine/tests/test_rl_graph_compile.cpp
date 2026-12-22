@@ -1514,6 +1514,8 @@ void CheckRulesPage() {
     row(page, "Reward", "alive: +1 | effort: ");
     row(page, "Episode end", "fell:  | Step limit: Cut after 1000 actions");
     Check(page.source[1].value == kNotDescribed, "nor is a source made up");
+    in.info.step_seconds = 2.0 / 60.0;
+    Check(BuildPage(in).subtitle == "Physics: not described by the plugin" + dot + "0.0333 s per action", "a short step time");
     in.info.reward_terms.clear();
     in.info.endings.clear();
     in.info.max_episode_steps = 0;
