@@ -98,8 +98,8 @@ std::string NormalizeColumnsNote(const std::vector<ColumnSpread>& columns, const
 // the new-node default: TableColumnSampleOf).
 inline constexpr size_t kColumnSampleValues = 1000000;
 // A table on disk (SampleParquetColumns): the sample's rows in at most this
-// many slices spread evenly over the whole file, fewer when more would
-// decompress more than kColumnSampleBytes.
+// many slices spread evenly over the whole file, fewer (never under 4) when
+// more would decompress more than kColumnSampleBytes.
 inline constexpr int kColumnSampleSlices = 16;
 inline constexpr int64_t kColumnSampleBytes = int64_t{64} << 20;
 struct TableColumnSample {

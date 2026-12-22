@@ -20,6 +20,7 @@
 #include <arrow/api.h>
 #include <arrow/io/file.h>
 #include <parquet/arrow/writer.h>
+#include <parquet/file_reader.h>
 #include <parquet/properties.h>
 #include <arrow/util/float16.h>
 
@@ -776,6 +777,62 @@ void CheckParquetSample() {
     }
 }
 
+// A wide table on disk: 64 columns of 140,000 rows in one row group, each
+// column chunk two pages of plain doubles (1.1 MB). A slice of rows unpacks
+// a page of every column (36 MB) and the two pages hold the whole file
+// (72 MB, past the 64 MB the sample unpacks): the sample still takes its
+// slices from the whole file, so a sorted column's mean is the file's, not
+// its first rows'.
+void CheckWideParquetSample() {
+    constexpr int kRows = 140000;
+    constexpr int kColumns = 64;
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    std::vector<std::shared_ptr<arrow::Array>> arrays;
+    std::vector<std::string> names;
+    for (int c = 0; c < kColumns; ++c) {
+        arrow::DoubleBuilder builder;
+        (void)builder.Reserve(kRows);
+        for (int row = 0; row < kRows; ++row)
+            builder.UnsafeAppend(c == 0 ? static_cast<double>(row)
+                                        : static_cast<double>((int64_t{row} * 7919 + c * 104729) % 1000003));
+        std::shared_ptr<arrow::Array> array;
+        (void)builder.Finish(&array);
+        names.push_back("f" + std::to_string(c));
+        fields.push_back(arrow::field(names.back(), arrow::float64()));
+        arrays.push_back(array);
+    }
+    const auto path = std::filesystem::temp_directory_path() / "normalize_sample_wide.parquet";
+    {
+        const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        const auto properties = parquet::WriterProperties::Builder().disable_dictionary()->build();
+        Check(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, kRows, properties).ok() &&
+                  out->Close().ok(),
+              "the wide table is written");
+    }
+    arrays.clear();
+    {
+        const auto metadata = parquet::ParquetFileReader::OpenFile(path.string())->metadata();
+        int64_t bytes = 0;
+        for (int c = 0; c < kColumns; ++c) bytes += metadata->RowGroup(0)->ColumnChunk(c)->total_uncompressed_size();
+        Check(metadata->num_row_groups() == 1 &&
+                  metadata->RowGroup(0)->ColumnChunk(0)->total_uncompressed_size() > (int64_t{1} << 20) &&
+                  bytes > kColumnSampleBytes,
+              "the wide table is one row group of column chunks past a page each, past the bytes a sample unpacks");
+    }
+    const auto wide = ParquetBackedDataset::Open(path.string(), "wide_on_disk");
+    const auto started = std::chrono::steady_clock::now();
+    const auto sample = wide ? SampleParquetColumns("wide_on_disk", wide, names) : nullptr;
+    std::printf("  sample of a wide table on disk (140,000 rows x 64 columns, 1 row group): %.1f ms, mean %.1f\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(),
+                sample ? sample->columns[0].mean : 0.0);
+    const size_t budget_rows = kColumnSampleValues / kColumns;
+    Check(sample && sample->rows >= budget_rows && sample->rows < budget_rows + kColumnSampleSlices &&
+              std::abs(sample->columns[0].mean - (kRows - 1) / 2.0) < 0.05 * kRows,
+          "a wide table's slices are spread over the whole file: mean " +
+              std::to_string(sample ? sample->columns[0].mean : 0.0) + " (its first rows alone give about 7,800)");
+}
+
 // A table on disk's column ranges from its row-group statistics: unsigned
 // integers, NaN values, a group where a column is empty in every row, a file
 // written without statistics, and a nested schema.
@@ -1107,6 +1164,7 @@ int main() {
         CheckEachColumn();
         CheckColumnsOfOneKind();
         CheckParquetSample();
+        CheckWideParquetSample();
         CheckColumnRanges();
         CheckProfiledColumns();
         CheckMissingAndFarValues();

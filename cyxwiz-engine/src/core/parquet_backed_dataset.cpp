@@ -505,17 +505,26 @@ int64_t ParquetBackedDataset::ReadSpreadValues(const std::vector<std::string>& c
         }
         return bytes;
     };
-    // As many slices as fit the bytes, or as one slice costs when it alone
-    // does not (a wide file whose column chunks are one page each).
-    std::vector<RowSlice> slices = SpreadSlices(num_rows_, max_rows, 1);
+    // As many slices as fit the bytes, never fewer than kLeastSpread: a wide
+    // file, where every slice unpacks a page of each column, costs what that
+    // many slices cost rather than its sample becoming the file's first rows.
+    constexpr int kLeastSpread = 4;
+    const int most = std::max(1, max_slices);
+    const int least = std::min(most, kLeastSpread);
+    std::vector<RowSlice> slices = SpreadSlices(num_rows_, max_rows, least);
     const int64_t allowed = std::max(max_bytes, estimate(slices));
-    for (int count = std::max(1, max_slices); count > 1; --count) {
+    int chosen = least;
+    for (int count = most; count > least; --count) {
         auto spread = SpreadSlices(num_rows_, max_rows, count);
         if (estimate(spread) <= allowed) {
             slices = std::move(spread);
+            chosen = count;
             break;
         }
     }
+    if (chosen < most && max_rows < num_rows_)
+        spdlog::debug("ParquetBackedDataset::ReadSpreadValues({}): {} slices of rows rather than {}, which would "
+                      "unpack more than {} bytes", name_, chosen, most, allowed);
 
     std::unique_ptr<parquet::ParquetFileReader> file;
     try {

@@ -155,7 +155,8 @@ public:
     // dataset's reader and its lock are not used). A page that holds no
     // slice is passed over without being decompressed. Fewer slices when
     // more would decompress more than max_bytes, estimated from the column
-    // chunks' sizes (pages of at most 1 MiB); one slice costs what it costs.
+    // chunks' sizes (pages of at most 1 MiB), but never fewer than 4 (or
+    // max_slices): a wide file then decompresses what 4 slices cost.
     // visit(column, value) gets every value that is not empty, in file
     // order. Returns the rows read, or -1 when a column is not a top-level
     // column of plain numbers (integers, floats, booleans; not decimals,

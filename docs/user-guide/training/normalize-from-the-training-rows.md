@@ -118,7 +118,8 @@ chosen Label column is in the table. A table kept on disk (Parquet) is
 read in up to 16 slices of rows spread evenly over the whole file, the
 last ending at its last row; only the pages that hold a slice are
 unpacked, and a file where that would mean unpacking more than 64 MB is
-read in fewer slices. Each column's lowest and highest value come from
+read in fewer slices, never fewer than 4 (a wide file then unpacks what 4
+slices take). Each column's lowest and highest value come from
 the file's own statistics, so a rare value in the rows not read still
 counts.
 
