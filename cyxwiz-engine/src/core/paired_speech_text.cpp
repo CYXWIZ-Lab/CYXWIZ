@@ -337,7 +337,7 @@ std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmenta
 
 namespace {
 
-// One unit of `count` in seconds is seconds_of(sum); not asked for Mel frames.
+// `sum` of a row's numbers in seconds; not asked for Mel frames.
 double DurationSeconds(double sum, const AudioDurationsCount& count) {
     switch (count.unit) {
         case AudioDurationsUnit::Frames: return sum * count.hop / count.rate;

@@ -1193,7 +1193,8 @@ std::string PairedReadAgainText(const PairedLoadedSet& loaded, const PairedLoade
         PathFromText(loaded.file).lexically_normal() == PathFromText(now.file).lexically_normal();
     const bool same_durations =
         a.durations == b.durations && (a.durations != AudioDurationsMode::Column ||
-                                         (a.durations_column == b.durations_column && a.durations_count == b.durations_count));
+                                         (a.durations_column == b.durations_column &&
+                                          a.durations_count == b.durations_count));
     const bool same = same_file && loaded.sample_rate == now.sample_rate && a.audio_column == b.audio_column &&
                       a.text_column == b.text_column && a.speaker_column == b.speaker_column &&
                       a.group_column == b.group_column && same_durations && a.lowercase == b.lowercase &&
@@ -1396,8 +1397,8 @@ PairedDurationsView MakePairedDurationsView(const AudioManifest& manifest, const
     const AudioDurationsCount& counted = settings.durations_count;
     const SpeechDurationsCheck check = CheckSpeechDurations(manifest, rows, frames, counted, spec, sample_rate);
     const auto off_text = [&manifest](const SpeechDurationsCheck::Off& off) {
-        return "Line " + std::to_string(manifest.rows[off.row].line) + " adds up to " + Count(static_cast<size_t>(off.sum), "frame", "frames") +
-               " for a recording of " + std::to_string(off.frames);
+        return "Line " + std::to_string(manifest.rows[off.row].line) + " adds up to " +
+               Count(static_cast<size_t>(off.sum), "frame", "frames") + " for a recording of " + std::to_string(off.frames);
     };
     const size_t off = check.off.size();
     view.checks.push_back({label, std::to_string(check.checked - off) + " of " + std::to_string(check.checked),
@@ -1428,7 +1429,8 @@ PairedDurationsView MakePairedDurationsView(const AudioManifest& manifest, const
         const std::string of = " / " + std::to_string(frames[i]);
         view.rows.rows.push_back(
             {row.text, SpeechDurationsText(row.durations), fitted ? SpeechDurationsText(*fitted) : std::string("-"),
-             fitted ? std::to_string(frames[i]) + of + (moved > 0 ? " (moved " + std::to_string(moved) + ")" : std::string())
+             fitted ? std::to_string(frames[i]) + of +
+                          (moved > 0 ? " (moved " + std::to_string(moved) + ")" : std::string())
                     : std::to_string(sum) + of + ", off"});
     }
     return view;
