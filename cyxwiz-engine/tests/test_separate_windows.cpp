@@ -2,6 +2,7 @@
 // against a headless ImGui context with a pretend platform (one monitor; a
 // window of its own is a position, a size and a title).
 #include "../src/gui/separate_windows.h"
+#include "../src/gui/startup_window_bounds.h"
 #include "../src/gui/dock_style.h"
 
 #include <imgui.h>
@@ -188,6 +189,12 @@ void CheckShortSidebar() {
 }  // namespace
 
 int main() {
+    const auto desktop = cyxwiz::gui::RestoreBounds(0, 0, 1920, 1032);
+    Check(desktop.width == 1280 && desktop.height == 720 && desktop.x == 320 && desktop.y == 156,
+          "Restore Down centers the normal frame within the desktop work area");
+    const auto small = cyxwiz::gui::RestoreBounds(-1280, 48, 1280, 672);
+    Check(small.x > -1280 && small.y > 48 && small.x + small.width < 0 && small.y + small.height < 720,
+          "normal frame stays inside a small left monitor with a top taskbar");
     Setup();
     Check(ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable, "the mode is on");
 

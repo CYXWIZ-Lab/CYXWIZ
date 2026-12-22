@@ -428,6 +428,8 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
     const auto line = BuildStudioDebuggerStatusLine(
         session_, has_session_, run_in_progress_, running_step_, running_progress_);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 4.0f));
+    // Moving a long message to its own line still clips it in a narrow dock.
+    ImGui::PushTextWrapPos(0.0f);
     DebuggerStatusPill(line.label.c_str(), line.tone);
     const auto same_line_text = [](const ImVec4& color, const std::string& text) {
         SameLineIfFits(ImGui::CalcTextSize(text.c_str()).x);
@@ -437,10 +439,10 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
     same_line_text(DebuggerText(), line.summary);
 
     if (run_in_progress_) {
-        ImGui::SameLine();
+        SameLineIfFits(140.0f);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 7.0f);
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram, DebuggerInfo());
-        ImGui::ProgressBar(running_progress_, ImVec2(140.0f, 6.0f), "");
+        ImGui::ProgressBar(running_progress_, ImVec2(std::min(140.0f, ImGui::GetContentRegionAvail().x), 6.0f), "");
         ImGui::PopStyleColor();
         const double elapsed = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - run_started_).count();
@@ -513,6 +515,7 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
             ImGui::TextColored(passed ? DebuggerSuccess() : DebuggerMuted(), "Local Debug: %s", headline.c_str());
         }
     }
+    ImGui::PopTextWrapPos();
     if (rebuild_prepared_data_next_run_ && !run_in_progress_) {
         ImGui::TextColored(DebuggerWarning(), ICON_FA_ROTATE " The next run rebuilds the prepared data (no cache).");
     }
