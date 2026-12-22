@@ -428,10 +428,10 @@ DebugResult DebugExecutor::Run() {
         // the loss weighed and summed as a training pass does, the backward
         // and the optimizer step a training run takes on one batch.
         result.reached = DebugStage::Loss;
+        result.loss_prediction_shape = current.Shape();
         TrainingPassBatches::ResolveSampleTarget(*model_, config_, step, target_storage);
         spdlog::info("DebugExecutor: {} items[{}] targets[{}]", result.input_description,
                      step.size, step.targets->NumElements());
-        result.loss_prediction_shape = current.Shape();
         result.loss_target_shape = step.targets->Shape();
         result.loss_target_compatibility = CheckDebugPredictionTargetShapes(
             result.loss_prediction_shape,

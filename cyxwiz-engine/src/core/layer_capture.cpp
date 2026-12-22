@@ -207,10 +207,10 @@ std::shared_ptr<LayerCapture> CaptureStep(IExecutableModel& model, Loss& loss, c
         const Tensor prediction = capture.ObserveForward(model, [&] { return ForwardStep(model, config, step); });
         if (options.gradients) {
             Tensor storage;
-            auto primary = step.ForLoss(0);
-            TrainingPassBatches::ResolveSampleTarget(model, config, primary, storage);
-            StepLossForward(loss, prediction, primary);
-            BackwardStep(model, loss, prediction, primary, options.loss_weight);
+            auto resolved = step;
+            TrainingPassBatches::ResolveSampleTarget(model, config, resolved, storage);
+            StepLossForward(loss, prediction, resolved);
+            BackwardStep(model, loss, prediction, resolved, options.loss_weight);
         }
     });
 }

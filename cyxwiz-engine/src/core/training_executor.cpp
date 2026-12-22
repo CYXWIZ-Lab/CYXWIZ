@@ -36,7 +36,6 @@
 #include "execution_placement_plan.h"
 #include "training_trace_collector.h"
 #include "probe_diagnostics.h"
-#include "studio_replay_scope.h"
 #include "training_activity.h"
 #include "backend_placement_capabilities.h"
 #include "model_builder.h"
@@ -625,8 +624,7 @@ void TrainingExecutor::Train(
 {
     // The one-step estimate already holds exclusive access on this thread.
     std::optional<TrainingActivity> activity;
-    // Replay and estimation already own an exclusive claim on this thread.
-    if (!ScopedProbeDiagnostics::Current() && !StudioReplayScope::Current() && !activity.emplace()) {
+    if (!ScopedProbeDiagnostics::Current() && !activity.emplace()) {
         throw std::runtime_error("An RL run or memory estimate is active. Try again when it finishes.");
     }
     // One run per executor (TOFIX242 2.6a): a second Train, while the first

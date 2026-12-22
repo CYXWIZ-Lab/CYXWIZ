@@ -98,8 +98,7 @@ void NodeEditor::ExchangeHistory(std::vector<GraphSnapshot>& from, std::vector<G
     pending_positions_ = cached_node_positions_;
     pending_positions_frames_ = 3;
     pending_context_reset_ = true;
-    // An empty canvas has no useful graph transform. Let the normal
-    // opening Fit measure the restored cards after rebuilding ImNodes.
+    // Let Fit measure restored cards when leaving an empty canvas.
     pending_context_keep_view_ = !to.back().nodes.empty();
     selected_annotation_id_ = dragging_annotation_id_ = -1;
     editing_annotation_ = false;
@@ -364,7 +363,7 @@ void NodeEditor::HandleKeyboardShortcuts() {
 
     // Share Edit > Delete selected, including its single undo snapshot.
     if (!ctrl && !shift && !ImGui::GetIO().KeyAlt && !ImGui::GetIO().KeySuper &&
-        ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+        detail::CanvasDeletePressed()) {
         if (ImNodes::NumSelectedNodes() > 0) DeleteSelected();
         else if (selected_annotation_id_ >= 0) DeleteNote(selected_annotation_id_);
         return;

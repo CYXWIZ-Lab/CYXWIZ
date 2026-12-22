@@ -1,7 +1,6 @@
 #include "crash_run_recorder.h"
 #include "debug_run_paths.h"
 #include "probe_diagnostics.h"
-#include "studio_replay_scope.h"
 #include "atomic_json_file.h"
 #include "trace_stamp.h"
 
@@ -24,7 +23,6 @@ namespace {
 
 std::filesystem::path DebugRunDir() {
     if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->root;
-    if (const auto* folder = StudioReplayScope::Current()) return *folder;
     return GetDebugRunRoot();
 }
 
@@ -160,10 +158,6 @@ void AttachLatestWerReport(CrashRunSummary& summary) {
 
 CrashRunRecorder& CrashRunRecorder::Instance() {
     if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->recorder;
-    if (StudioReplayScope::Current()) {
-        static CrashRunRecorder verification;
-        return verification;
-    }
     static CrashRunRecorder recorder;
     return recorder;
 }

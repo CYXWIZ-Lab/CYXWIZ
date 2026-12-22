@@ -74,8 +74,7 @@ const Tensor* TrainingPassBatches::AsLossReads(const Tensor& values, TargetRead&
     return &values;
 }
 
-const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& read,
-                                               std::shared_ptr<const SequenceLengths>& lengths) {
+const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths) {
     lengths = nullptr;
     // A target made inside the model (251.16a): one count per character, 0
     // on the padded ones, so its lengths are the text's. Its values come
@@ -143,10 +142,11 @@ void TrainingPassBatches::ResolveSampleTarget(const IExecutableModel& model, con
                                                TrainingStepInput& step, Tensor& storage) {
     if (step.targets) return;
     TrainingPassBatches binding(config);
-    auto& read = binding.reads_.at(0);
-    if (!read.made) throw std::runtime_error("the debug sample has no primary loss target");
-    read.made_value = model.OutputOf(read.made.node_id, read.made.pin_id);
-    storage = AsLossReads(read.made_value, read) == &read.cast ? std::move(read.cast) : std::move(read.made_value);
+    binding.reads_.resize(1);  // Debug samples evaluate only the primary loss.
+    binding.ReadMadeTargets(model, step);
+    if (!step.targets) throw std::runtime_error("The debug sample has no primary target after forward");
+    auto& read = binding.reads_.front();
+    storage = step.targets == &read.cast ? std::move(read.cast) : std::move(read.made_value);
     step.targets = &storage;
 }
 

@@ -3,7 +3,6 @@
 #include "atomic_json_file.h"
 #include "debug_run_paths.h"
 #include "probe_diagnostics.h"
-#include "studio_replay_scope.h"
 #include "algorithms/arrayfire_backend_utils.h"
 #include "execution_device_context.h"
 #include "process_memory_snapshot.h"
@@ -40,7 +39,6 @@ namespace {
 
 std::filesystem::path TraceDir() {
     if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->root;
-    if (const auto* folder = StudioReplayScope::Current()) return *folder;
     return GetDebugRunRoot();
 }
 
@@ -683,10 +681,6 @@ void PopulateRunLevelTraceSummary(TrainingTraceSummary& summary) {
 
 TrainingTraceCollector& TrainingTraceCollector::Instance() {
     if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->trace;
-    if (StudioReplayScope::Current()) {
-        static TrainingTraceCollector verification;
-        return verification;
-    }
     static TrainingTraceCollector collector;
     return collector;
 }
@@ -704,7 +698,7 @@ long long TrainingTraceCollector::StartRun(const std::string& run_id) {
     run_started_ns_.store(std::max(now, RunStartedNs() + 1), std::memory_order_relaxed);
     // The host-tensor peak shown with the run is this run's, not the highest
     // since the Engine started.
-    if (!ScopedProbeDiagnostics::Current() && !StudioReplayScope::Current()) MemoryManager::ResetPeak();
+    if (!ScopedProbeDiagnostics::Current()) MemoryManager::ResetPeak();
     run_id_ = run_id;
     randomness_ = TrainingRandomness{};
     status_ = "running";
@@ -2168,7 +2162,7 @@ void TrainingTraceCollector::FlushPersistedTrace() {
 void TrainingTraceCollector::MaybePersistLocked(bool force) {
     // Even without disk persistence, live readers need committed changes.
     ++revision_;
-    if (StudioReplayScope::Current() || !settings_.persist_enabled) {
+    if (!settings_.persist_enabled) {
         return;
     }
 
