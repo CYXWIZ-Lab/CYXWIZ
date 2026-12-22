@@ -121,6 +121,7 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"Constant", NodeType::Constant},
         {"Parameter", NodeType::Parameter},
         {"DataInput", NodeType::DataInput},
+        {"SQLQuery", NodeType::SQLQuery},
         {"DataOutput", NodeType::DataOutput},
         {"DataLoader", NodeType::DataLoader},
         {"DataSplit", NodeType::DataSplit},

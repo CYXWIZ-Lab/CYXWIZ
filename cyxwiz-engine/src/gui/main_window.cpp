@@ -3603,7 +3603,12 @@ void MainWindow::PollDataInputLoads() {
     };
     if (!node_editor_ || cyxwiz::ProjectManager::Instance().GetProjectRoot() != data_input_loads_project_) {
         spdlog::info("The project changed while its data loaded; not starting");
-        if (train) EndTrainLaunch("Not started: the project changed while its data loaded.");
+        if (train) {
+            const std::string reason = "Not started: the project changed while its data loaded.";
+            if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+                training_plot_panel_->SetPreparationFailed(reason);
+            EndTrainLaunch(reason);
+        }
         debugger_not_started("the project changed while its data loaded.");
         return;
     }
