@@ -427,7 +427,8 @@ bool RenderEnvironment(MLNode& node, NodeEditor* editor) {
     }
     properties_rows::Status("copies");
     if (!env) {
-        properties_rows::Note("No loaded plugin offers this environment: load its plugin in Plugin Manager.");
+        properties_rows::Note("No loaded plugin offers this environment: load its plugin in Plugin Manager, or pick another "
+                              "environment.");
         return edited;
     }
     {

@@ -208,7 +208,8 @@ run.
 The compile (F7, and the live check while you edit) says what is wrong, on
 the node it concerns:
 
-- an environment whose plugin is not loaded (load it in Plugin Manager);
+- an environment whose plugin is not loaded (load it in Plugin Manager) or does
+  not offer it, such as a task that was never saved;
 - a head nothing reaches from the Environment's Observation, or a broken chain;
 - a minibatch larger than one rollout (Copies x Steps per copy); for SAC, a
   batch larger than the replay buffer;

@@ -39,7 +39,7 @@ struct ListedEnvironment {
     plugin::PluginEnvironmentInfo info;
 };
 
-// Sorted by id; an unknown key (plugin not loaded) is added as "<key> · not loaded"
+// Sorted by id; an unknown key (plugin not loaded, or not one it offers) is added as "<key> · not available"
 std::vector<EnvironmentChoice> EnvironmentChoices(const std::vector<ListedEnvironment>& environments,
                                                   const std::string& current_key);
 

@@ -47,7 +47,7 @@ std::vector<EnvironmentChoice> EnvironmentChoices(const std::vector<ListedEnviro
         current_listed = current_listed || e.key == current_key;
     }
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.label < b.label; });
-    if (!current_listed) out.insert(out.begin(), {current_key, current_key + " · not loaded"});
+    if (!current_listed) out.insert(out.begin(), {current_key, current_key + " · not available"});
     return out;
 }
 

@@ -168,7 +168,7 @@ void CheckErrors() {
         const auto config = Compile(g);
         Check(!config.is_valid && !config.rl &&
                   HasIssue(config, cyxwiz::IssueLevel::Error,
-                           "HalfCheetah-v5 comes from the plugin com.cyxwiz.simulation.mujoco, which is not loaded"),
+                           "HalfCheetah-v5 comes from the plugin com.cyxwiz.simulation.mujoco, which is not loaded or does not offer it"),
               "an environment of a plugin that is not loaded is refused:" + Issues(config));
     }
     {
@@ -258,7 +258,7 @@ void CheckPresentation() {
 
     const std::vector<ListedEnvironment> listed = {{"cyxwiz.builtin:CartPole-v1", "CyxWiz (built in)", CartPole()}};
     const auto choices = EnvironmentChoices(listed, "com.cyxwiz.simulation.mujoco:HalfCheetah-v5");
-    Check(choices.size() == 2 && choices[0].label == "com.cyxwiz.simulation.mujoco:HalfCheetah-v5 · not loaded" &&
+    Check(choices.size() == 2 && choices[0].label == "com.cyxwiz.simulation.mujoco:HalfCheetah-v5 · not available" &&
               choices[1].label == "CartPole-v1 · CyxWiz (built in)",
           "a saved environment whose plugin is not loaded stays listed, marked");
     {

@@ -423,7 +423,8 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
             const std::string provider = colon == std::string::npos ? "" : rl->environment_key.substr(0, colon);
             error(rl->environment_key.empty()
                       ? std::string("Pick an environment")
-                      : id + " comes from the plugin " + provider + ", which is not loaded: load it in Plugin Manager",
+                      : id + " comes from the plugin " + provider + ", which is not loaded or does not offer it: load the plugin in Plugin "
+                        "Manager, or pick another environment",
                   env, errors::Compiler::MissingTrainingPathNode);
             env = nullptr;
         } else if (twin_q && rl->environment.discrete_actions) {
