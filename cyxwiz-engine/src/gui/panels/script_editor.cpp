@@ -493,10 +493,9 @@ void ScriptEditorPanel::RenderEditor() {
     if (tab->is_loading) {
         if (tab->load_task_id != 0) {
             if (const auto task = AsyncTaskManager::Instance().GetTask(tab->load_task_id)) {
-                const auto info = task->GetInfo();
-                tab->load_progress = info.progress;
-                if (!info.status_message.empty()) {
-                    tab->load_status = info.status_message;
+                tab->load_progress = task->GetProgress();
+                if (auto status = task->GetStatusMessage(); !status.empty()) {
+                    tab->load_status = std::move(status);
                 }
             }
         }

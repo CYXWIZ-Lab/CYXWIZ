@@ -184,17 +184,29 @@ int main() try {
         {
             cyxwiz::PipelineExecutor one_shot;
             one_shot.SetIngestionCacheRoot((work_dir / "ingestion").string());
-            Check(one_shot.ExecutePipeline(graph_json), "one-shot run: " + one_shot.GetLastError());
+            // Export passes through the convert result but is never cached.
+            auto graph = nlohmann::json::parse(graph_json);
+            graph["nodes"].push_back({{"id", 4}, {"type", "ExportCSV"}, {"name", "Export"},
+                                      {"parameters", {{"file_path", (work_dir / "export.csv").string()}}}});
+            graph["links"].push_back({{"start_node", 2}, {"end_node", 4}});
+            Check(one_shot.ExecutePipeline(graph.dump()), "one-shot run: " + one_shot.GetLastError());
             owner.AdoptOwnership(one_shot);
             Check(one_shot.OwnedNames().empty(), "the one-shot run owns nothing after handing over");
+            Check(one_shot.NodeResults().at(4) == "ds_dataconvert_2", "uncached export shares its input result");
+            one_shot.ReleaseAll();
+            Check(one_shot.NodeResults().empty() && one_shot.NodePinResults().empty(),
+                  "a reset after handoff forgets uncached results too");
         }
         Check(Held("ds_datainput_1") && Held("ds_dataconvert_2"), "its names outlive the one-shot executor");
         const auto adopted = owner.OwnedNames();
         Check(adopted.count("ds_datainput_1") && adopted.count("ds_dataconvert_2") && !adopted.count("kept_output"),
               "the owner holds the run's names, not the Save output");
-        owner.ReleaseNodes({1});
+        owner.ReleaseNodes({1, 3, 99});
+        Check(Held("kept_output"), "bulk release preserves a named Save output");
         Check(!Held("ds_datainput_1"), "releasing the deleted input frees its run copy");
         Check(Held("ds_dataconvert_2"), "another node's result stays");
+        owner.ReleaseNodes({2});
+        Check(Held("ds_dataconvert_2"), "the surviving export still owns the pass-through table");
         owner.ReleaseAll();
         Check(!Held("ds_dataconvert_2") && Held("kept_output"), "ReleaseAll frees the rest, the Save output stays");
         registry.ClearAllTabularDatasets();

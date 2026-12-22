@@ -20,6 +20,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <exception>
 #include <thread>
 #include <cctype>
 #include <cstdlib>
@@ -329,67 +331,93 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
         }
     }
 
-    // Cancellation: a watcher asks the executor to stop cooperatively.
     GraphTrainingJobResult result;
     result.timing.tokens_per_sample = tokens_per_sample;
     std::atomic<long long> batches{0};
-    const BatchCallback on_batch = [&](int epoch, int batch, int total, float loss, float accuracy) {
-        ++batches;
-        if (callbacks.on_batch) callbacks.on_batch(epoch, batch, total, loss, accuracy);
-        // A pause asked for now holds the next batch: the executor waits at
-        // the top of each batch. The watcher's 200 ms poll alone let batches
-        // run on after the request.
-        if (callbacks.should_pause && !executor->IsPaused() && callbacks.should_pause()) executor->Pause();
-    };
     const auto seconds_since = [](std::chrono::steady_clock::time_point start) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     };
-    std::atomic<bool> finished{false};
-    std::thread watcher;
-    if (callbacks.should_cancel || callbacks.should_pause || callbacks.should_stop_with_checkpoint) {
-        // Cancel and pause reach the executor from here; it honours both
-        // between batches (Stop, and Pause/Resume via WaitWhilePaused). The
-        // batch callback can pause too, so the watcher follows the
-        // executor's state rather than its own.
-        watcher = std::thread([&] {
-            while (!finished.load()) {
-                if (callbacks.should_cancel && callbacks.should_cancel()) {
-                    result.cancelled = true;
-                    executor->Stop();
-                    return;
-                }
-                if (callbacks.should_stop_with_checkpoint && callbacks.should_stop_with_checkpoint()) {
-                    result.cancelled = true;
-                    executor->StopWithCheckpoint();
-                    return;
-                }
-                const bool pause = callbacks.should_pause && callbacks.should_pause();
-                if (pause && !executor->IsPaused()) {
-                    executor->Pause();
-                } else if (!pause && executor->IsPaused()) {
-                    executor->Resume();
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // Check at the batch boundary so a one-step probe really stops after
+    // one step. Keep a watcher for long batches and paused executors. Only
+    // one thread may invoke the control callbacks at a time.
+    const bool controlled = callbacks.should_cancel || callbacks.should_pause || callbacks.should_stop_with_checkpoint;
+    std::mutex control;
+    std::condition_variable wake;
+    bool finished = false;
+    std::exception_ptr control_error;
+    const auto poll_locked = [&] {
+        if (result.cancelled || control_error) return;
+        try {
+            if (callbacks.should_cancel && callbacks.should_cancel()) {
+                result.cancelled = true;
+                executor->Stop();
+            } else if (callbacks.should_stop_with_checkpoint && callbacks.should_stop_with_checkpoint()) {
+                result.cancelled = true;
+                executor->StopWithCheckpoint();
+            } else if (callbacks.should_pause) {
+                const bool pause = callbacks.should_pause();
+                if (pause && !executor->IsPaused()) executor->Pause();
+                else if (!pause && executor->IsPaused()) executor->Resume();
             }
-        });
-    }
+        } catch (...) {
+            control_error = std::current_exception();
+            executor->Stop();
+        }
+    };
+    const BatchCallback on_batch = [&](int epoch, int batch, int total, float loss, float accuracy) {
+        ++batches;
+        if (callbacks.on_batch) callbacks.on_batch(epoch, batch, total, loss, accuracy);
+        if (controlled) {
+            std::lock_guard<std::mutex> lock(control);
+            poll_locked();
+        }
+    };
+
     result.timing.prepare_seconds = seconds_since(job_start);
-    if (callbacks.on_start) callbacks.on_start(epochs, batch_size);
-    const auto train_start = std::chrono::steady_clock::now();
+    auto train_start = std::chrono::steady_clock::now();
+    std::thread watcher;
+    std::exception_ptr failure;
     try {
+        if (callbacks.on_start) callbacks.on_start(epochs, batch_size);
+        if (controlled) {
+            watcher = std::thread([&] {
+                std::unique_lock<std::mutex> lock(control);
+                while (!finished) {
+                    poll_locked();
+                    if (result.cancelled || control_error) return;
+                    wake.wait_for(lock, std::chrono::milliseconds(200), [&] { return finished; });
+                }
+            });
+        }
+        train_start = std::chrono::steady_clock::now();
         executor->Train(epochs, batch_size, on_batch, callbacks.on_epoch);
-    } catch (const std::exception& e) {
-        finished.store(true);
-        if (watcher.joinable()) watcher.join();
-        auto failed = Fail(ClassifyTrainingFailure(e.what()), std::string("training failed: ") + e.what());
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    if (watcher.joinable()) {
+        {
+            std::lock_guard<std::mutex> lock(control);
+            finished = true;
+        }
+        wake.notify_one();
+        watcher.join();
+    }
+    if (control_error || failure) {
+        std::string reason = "unknown callback failure";
+        try {
+            std::rethrow_exception(control_error ? control_error : failure);
+        } catch (const std::exception& e) {
+            reason = e.what();
+        } catch (...) {
+        }
+        auto failed = Fail(ClassifyTrainingFailure(reason), "training failed: " + reason);
         failed.timing = result.timing;
         failed.timing.train_seconds = seconds_since(train_start);
         failed.timing.batches_trained = batches.load();
         failed.timing.samples_trained = executor->GetLiveMetrics().samples_trained;
         return failed;
     }
-    finished.store(true);
-    if (watcher.joinable()) watcher.join();
     result.timing.train_seconds = seconds_since(train_start);
     result.timing.batches_trained = batches.load();
     // The batches' sizes summed (TOFIX242 2.2e): batches x batch size

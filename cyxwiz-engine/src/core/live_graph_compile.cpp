@@ -114,7 +114,9 @@ void LiveGraphCompile::Collect() {
         return;
     }
     try {
-        result_ = pending_.get();
+        auto completed = pending_.get();
+        if (completed->revision != seen_revision_) return;
+        result_ = std::move(completed);
         ++result_serial_;
     } catch (const std::exception& error) {
         spdlog::warn("Live graph compile failed: {}", error.what());
@@ -126,20 +128,24 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                               const std::vector<gui::NodeLink>& links,
                               bool count_parameters,
                               Clock::time_point now) {
-    Collect();
     canvas_empty_ = nodes.empty();
     // An extension (or a task's Python term) registered, removed or approved changes what the graph
     // compiles to, without a graph edit; so does a table or a profile the Normalize column check can
     // now read (its notes).
-    const uint64_t revision =
+    uint64_t revision =
         HashGraph(nodes, links) ^ (ExtensionNodeRegistry::Instance().Generation() * 0x9E3779B97F4A7C15ULL) ^
         (rl::EngineTermRegistry::Instance().Changes() * 0xD6E8FEB86659FD93ULL) ^
         (invalidations_ * 0xC2B2AE3D27D4EB4FULL) ^ (ColumnCheckSourcesGeneration() * 0x165667B19E3779F9ULL);
+    // A different project can resolve the same relative weights to a different file.
+    Mix(revision, project_root);
     if (!seen_any_ || revision != seen_revision_) {
         seen_any_ = true;
         seen_revision_ = revision;
         last_change_ = now;
     }
+    // Compare a finished worker against this frame, including a change made
+    // while the worker was running or waiting for collection.
+    Collect();
     const bool up_to_date = result_ && result_->revision == revision &&
                             (result_->parameters_requested || !count_parameters);
     const bool running = pending_.valid();

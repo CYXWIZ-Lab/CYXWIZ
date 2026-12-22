@@ -194,7 +194,8 @@ private:
     void HandleGlobalShortcuts();
 
     // Training from node graph
-    void StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    void StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                std::string canvas_dataset = {});
     // Trains the canvas graph and shows the Training Dashboard (an RL graph has its own).
     void TrainCanvasGraph();
 
@@ -273,7 +274,7 @@ private:
     // the state below, the steps each action adds and removes, and the
     // training "Fix and train" starts once its steps are on the canvas.
     struct MissingValuesEntry;
-    void ShowMissingValuesReport(const std::vector<MissingValuesBlock>& blocks, const std::vector<MLNode>& nodes,
+    void ShowMissingValuesReport(std::vector<MissingValuesBlock> blocks, const std::vector<MLNode>& nodes,
                                  const std::string& source_dataset);
     void RefreshMissingValuesReport();
     void RenderMissingValuesCards();
@@ -414,12 +415,11 @@ private:
     bool StartTrainingPipelineRun(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
     void PollTrainingPipelineRun();
     struct TrainingPipelineRun {
-        uint64_t task_id = 0;
+        std::shared_ptr<cyxwiz::AsyncTask> task;
         int feeder = -1;
         std::string project;
     };
     std::optional<TrainingPipelineRun> training_pipeline_run_;
-    std::string training_pipeline_result_;  // read by the next StartTrainingFromGraph
     void PollDataInputLoads();
 
     // The last Local Debug run (TOFIX178 UI-1): passed or failed, when, why,

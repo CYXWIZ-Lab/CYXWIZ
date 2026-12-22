@@ -3,9 +3,9 @@
 #include "gui/panel.h"
 #include "core/async_task_manager.h"
 #include "core/task_list_presentation.h"
-#include "core/training_trace_collector.h"
 #include <chrono>
 #include <functional>
+#include <optional>
 
 namespace cyxwiz {
 
@@ -29,19 +29,16 @@ private:
 
     bool show_finished_ = true;
     std::function<void()> open_training_dashboard_;
-    // LatestTrace copies the whole trace and may read it from disk: at most every 500 ms
-    TrainingTraceSummary trace_;
-    std::chrono::steady_clock::time_point trace_read_at_{};
 };
 
 // The status bar's task indicator: a spinner and "N tasks running" while
 // tasks run, the task list on hover. Returns true when clicked.
 class TaskStatusIndicator {
 public:
-    // `tasks`: AsyncTaskManager::GetActiveTasks(), read once for the frame.
-    static bool Render(const std::vector<TaskInfo>& tasks);
+    // Read the count once per frame. Only the tooltip needs task details.
+    static bool Render(size_t count);
     // Its width, to place it at the right of the status bar (0: nothing runs).
-    static float Width(const std::vector<TaskInfo>& tasks);
+    static float Width(size_t count);
 };
 
 }  // namespace cyxwiz

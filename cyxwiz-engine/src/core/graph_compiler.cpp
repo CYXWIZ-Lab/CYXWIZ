@@ -3234,13 +3234,12 @@ std::unordered_set<int> TrainingPathIds(const gui::MLNode* dataset_node,
                                         const std::unordered_set<int>& dataset_reachable,
                                         const std::vector<const gui::MLNode*>& loss_nodes,
                                         const std::vector<gui::NodeLink>& links) {
-    std::unordered_set<int> path;
-    if (!dataset_node) return path;
-    for (const gui::MLNode* loss : loss_nodes) {
-        const auto loss_ancestors = CollectAncestorNodeIds(loss->id, links);
-        for (const int node_id : dataset_reachable)
-            if (loss_ancestors.count(node_id) > 0) path.insert(node_id);
-    }
+    if (!dataset_node || loss_nodes.empty()) return {};
+    std::vector<int> sinks;
+    sinks.reserve(loss_nodes.size());
+    for (const auto* loss : loss_nodes) sinks.push_back(loss->id);
+    auto path = CollectAncestorsOf(sinks, BuildIncomingNodeMap(links));
+    std::erase_if(path, [&](int id) { return !dataset_reachable.count(id); });
     return path;
 }
 

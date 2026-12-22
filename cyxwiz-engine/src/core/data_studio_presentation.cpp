@@ -660,11 +660,18 @@ View Build(const Input& in) {
     const GraphNode* last = nullptr;
     for (const auto& n : in.nodes) {
         if (!n.ran || n.finished_at.empty() || IsCheck(n) || (IsExport(n) && n.error.empty())) continue;
+        if (n.error.empty() && n.rows < 0) continue;
+        if (n.completion_id || (last && last->completion_id)) {
+            // Cached results keep the original completion. A prior error
+            // cannot eclipse a later run, even at midnight or in one second.
+            if (!last || n.completion_id > last->completion_id) last = &n;
+            continue;
+        }
         if (!n.error.empty()) {
             if (!last || last->error.empty() || n.finished_at >= last->finished_at) last = &n;
             continue;
         }
-        if (n.rows < 0 || (last && !last->error.empty())) continue;
+        if (last && !last->error.empty()) continue;
         if (!last || n.finished_at > last->finished_at || (n.finished_at == last->finished_at && n.type == NodeType::SQLQuery))
             last = &n;
     }

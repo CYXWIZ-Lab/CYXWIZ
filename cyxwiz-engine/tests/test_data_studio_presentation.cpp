@@ -43,6 +43,21 @@ const JobView& JobOfView(const View& v, Job job) { return v.jobs[static_cast<siz
 }  // namespace
 
 int main() {
+    {
+        Input history;
+        auto earlier = Ran(Node(1, NodeType::SQLQuery, "Old"), 1, 1, 0.1, "23:59:59", "rows");
+        auto newer = Ran(Node(2, NodeType::SQLQuery, "New"), 2, 1, 0.1, "23:59:59", "rows");
+        earlier.completion_id = 17;
+        newer.completion_id = 18;
+        Check(earlier.ResultStamp() != newer.ResultStamp(), "two results in one second have distinct preview keys");
+        history.nodes = {newer, earlier};
+        Check(Build(history).last_run.starts_with("New"), "completion order wins over node order on a clock tie");
+        history.nodes[0].finished_at = "00:00:00";
+        history.nodes[1].error = "old failure";
+        Check(Build(history).last_run.starts_with("New"), "an earlier error does not hide a result after midnight");
+        history.nodes[1].completion_id = 19;
+        Check(Build(history).last_run_tone == Tone::Error, "a new error is still shown");
+    }
     Input in;
     in.graph_name = "berean_v3_tier1_paragraphs";
 

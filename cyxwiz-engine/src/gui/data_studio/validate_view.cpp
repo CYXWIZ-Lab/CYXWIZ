@@ -128,7 +128,7 @@ void ValidateView::LoadColumns() {
     for (const auto& n : nodes_)
         if (n.id == id) node = &n;
     const std::string dataset = !node ? std::string() : !node->output_dataset.empty() ? node->output_dataset : node->dataset_name;
-    const std::string key = std::to_string(id) + "@" + dataset + "@" + (node ? node->finished_at : std::string());
+    const std::string key = std::to_string(id) + "@" + dataset + "@" + (node ? node->ResultStamp() : std::string());
     if (key == columns_key_) return;
     columns_key_ = key;
     columns_.clear();

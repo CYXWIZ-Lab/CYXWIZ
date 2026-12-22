@@ -159,7 +159,27 @@ int main() {
         // Cancelled before it starts counting.
         ProfileOptions stopped;
         stopped.should_stop = [] { return true; };
-        Check(ProfileTable("Spotify", run, stopped).error == "Cancelled.", "cancellation");
+        int calls = 0;
+        Check(ProfileTable("Spotify", [&](const QueryRequest& r) { ++calls; return run(r); }, stopped).error ==
+                  "Cancelled." && calls == 0, "pre-cancel skips even the schema query");
+        Check(ProfileArrow(nullptr, stopped).error == "Cancelled.", "pre-cancel skips Arrow attachment");
+
+        std::stop_source stop;
+        ProfileOptions late;
+        late.stop = stop.get_token();
+        bool finished = false;
+        late.progress = [&](float f, const std::string&) {
+            if (f == 1.0f) finished = true;
+            if (f > 0.9f) stop.request_stop();
+        };
+        int after_stop = 0;
+        auto partial = ProfileTable("Spotify", [&](const QueryRequest& r) {
+            if (late.stop.stop_requested()) ++after_stop;
+            return run(r);
+        }, late);
+        Check(stop.stop_requested() && partial.error == "Cancelled." && !finished && !after_stop,
+              "late stop cannot start another query or publish a completed profile");
+        Check(ProfileArrow(Tracks(), late).error == "Cancelled.", "a stopped Workbench token skips profile setup");
         Check(!ProfileTable("Nope", run).ok(), "an unknown table is an error");
 
         // Exact counts hold every value (DuckDB cannot spill them all): over a

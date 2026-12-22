@@ -24,6 +24,7 @@ class Table;
 }
 
 namespace cyxwiz {
+class AsyncTask;
 class PipelineExecutor;
 }
 
@@ -122,7 +123,7 @@ private:
         NodeResultPlan plan;
         std::string result_fingerprint;  // plan fingerprint the table came from
         std::string run_fingerprint;     // of the running run
-        uint64_t task_id = 0;
+        std::shared_ptr<AsyncTask> task;
         std::shared_ptr<PipelineExecutor> executor;
         std::shared_ptr<std::string> sparse_result;  // the sparse dataset's name, when its task finishes
         std::string model_table;  // the ds_plot_model_<feeder> it registered (a trainer's model as a table)

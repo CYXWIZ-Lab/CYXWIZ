@@ -457,7 +457,7 @@ void TransformStepView::RenderFit(const std::map<std::string, std::string>& para
 
 void TransformStepView::AskFigures(const studio::GraphNode& node, const studio::GraphNode* input,
                                    const std::map<std::string, std::string>& params) {
-    std::string key = node.output_dataset + "@" + node.finished_at + "|" + ResultOf(input) + "@" + input->finished_at;
+    std::string key = node.output_dataset + "@" + node.ResultStamp() + "|" + ResultOf(input) + "@" + input->ResultStamp();
     for (const char* k : {"columns", "label_col", "exclude_columns", "family", "lambda_mode", "lambda", "operation_mode", "state_path"})
         key += "|" + P(params, k);
     figures_key_ = key;
@@ -629,7 +629,7 @@ void TransformStepView::RenderCompare(const studio::GraphNode& node, const studi
             if (ImGui::Selectable(name.c_str(), name == compare_column_)) compare_column_ = name;
         ImGui::EndCombo();
     }
-    const std::string key = ResultOf(input) + "@" + input->finished_at + "|" + compare_column_;
+    const std::string key = ResultOf(input) + "@" + input->ResultStamp() + "|" + compare_column_;
     const std::string dataset = ResultOf(input), column = compare_column_;
     compare_.Ask("Prepare: compare methods", key, [dataset, column](LambdaTask&) {
         const auto table = DataRegistry::Instance().ReadTablePreview(dataset, ts::kFigureRows);

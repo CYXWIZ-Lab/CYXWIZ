@@ -280,11 +280,15 @@ private:
     TrainingManager(const TrainingManager&) = delete;
     TrainingManager& operator=(const TrainingManager&) = delete;
 
+    void RequestTrainingStop(bool keep_checkpoint);
+    struct ProgressTask;
+
     // The training thread: makes the run from the recipe (its batchers built
     // here, TOFIX242 2.3d), then trains it. A make that fails ends the run as
     // a failed training does (terminal status, Tasks panel, Dashboard, end
     // callback).
     void TrainingThreadFunc(
+        std::shared_ptr<ProgressTask> result,
         TrainingRecipe recipe,
         TrainingConfiguration config,
         std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots,

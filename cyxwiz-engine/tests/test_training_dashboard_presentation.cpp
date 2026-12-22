@@ -187,6 +187,7 @@ int main() {
     h.test_accuracy = 0.9415;
     td::Header head = td::BuildHeader(done, h);
     Check(head.state == td::RunState::Completed && head.pill == "Completed", "completed");
+    Check(td::ShowsRunTrace(done, h), "completed run shows trace");
     Check(head.status == "All 10 epochs in 2.2s", "status: " + head.status);
     Check(head.show_progress && head.progress == 1.0, "a full bar");
     Check(head.where == "Ran on the CPU (ArrayFire CPU) \xC2\xB7 compatibility policy", "where: " + head.where);
@@ -240,6 +241,7 @@ int main() {
           "three engine tasks and the rest counted");
     live.paused = true;
     Check(td::BuildHeader(running, live).pill == "Paused", "paused");
+    Check(td::ShowsRunTrace(running, live), "paused run shows trace");
     live.paused = false;
     live.waiting_for_gpu = "Another run holds the GPU (Cats vs dogs)";
     head = td::BuildHeader(running, live);
@@ -247,6 +249,7 @@ int main() {
               head.where.empty(),
           "waiting for the GPU: no route yet");
     Check(!head.pause_offered && td::BuildHeader(running, h).pause_offered, "waiting for the GPU: Stop only");
+    Check(!td::ShowsRunTrace(running, live), "waiting run does not poll a previous trace");
     live.paused = true;
     Check(td::BuildHeader(running, live).pause_offered, "paused before the wait keeps Resume");
     live.paused = false;
@@ -339,17 +342,17 @@ int main() {
     cyxwiz::MissingColumn x1;
     x1.name = "x1";
     x1.rows = 2;
-    e.missing_columns = {x1};
+    e.missing_columns = std::span<const cyxwiz::MissingColumn>(&x1, 1);
     head = td::BuildHeader(early, e);
     Check(head.outcome == "Failed: the data has missing values (empty cells or NaN), which training does not use." &&
               head.missing_values && row(head, "Stop code") == "missing_values",
           "missing values: " + head.outcome);
-    e.missing_columns.front().at_least = true;
+    x1.at_least = true;  // the next frame reads the same column without copying it
     head = td::BuildHeader(early, e);
     Check(head.outcome == "Failed: the data has missing values the check before training could not see (NaN in a "
                           "file on disk).",
           "NaN read from disk: " + head.outcome);
-    e.missing_columns.clear();
+    e.missing_columns = {};
 
     // A regression run: no accuracy anywhere.
     td::HeaderFacts reg = h;
@@ -423,7 +426,12 @@ int main() {
     td::HeaderFacts idle;
     head = td::BuildHeader(none, idle);
     Check(head.pill == "Idle" && head.status == "No training run yet" && !head.show_progress, "idle");
+    Check(!td::ShowsRunTrace(none, idle), "idle dashboard does not poll traces");
+    idle.preparing = true;
+    Check(!td::ShowsRunTrace(done, idle), "preparation hides a previous trace");
+    idle.preparing = false;
     idle.checkpoint_loaded = true;
+    Check(!td::ShowsRunTrace(done, idle), "checkpoint does not inherit training trace");
     idle.checkpoint_epoch = 4;
     idle.checkpoint_path = "best";
     idle.has_checkpoint_validation = true;

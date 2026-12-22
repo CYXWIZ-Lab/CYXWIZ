@@ -585,6 +585,11 @@ std::string Rows(const HeaderFacts& h) {
 
 }  // namespace
 
+bool ShowsRunTrace(const RunFacts& run, const HeaderFacts& h) {
+    const RunState state = StateOf(run, h);
+    return state == RunState::Training || state == RunState::Paused || Ended(state);
+}
+
 Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
     Header out;
     out.state = StateOf(run, h);
@@ -660,7 +665,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
     }
 
     // Where it ran and on what data (not while waiting: the route is not known yet).
-    if ((running && out.state != RunState::WaitingForGpu) || ended) {
+    if (ShowsRunTrace(run, h)) {
         if (h.route && !h.route->effective_backend.empty()) {
             const Route& r = *h.route;
             out.where = std::string(running ? "Runs on " : "Ran on ") + Place(r);

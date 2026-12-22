@@ -110,6 +110,37 @@ int main() {
         Check(key == LiveGraphCompile::HashGraph({changed}, {}), "visual edits leave compile results current");
     }
 
+    // The first worker must not publish pin colours for a different canvas.
+    {
+        cyxwiz::LiveGraphCompile changing;
+        auto tick = Clock::now();
+        changing.Update(nodes, links, false, tick);
+        tick += changing.debounce + std::chrono::milliseconds(1);
+        changing.Update(nodes, links, false, tick);
+        Check(changing.ParametersCounting(), "first revision in flight");
+        auto edited = nodes;
+        edited.front().parameters["units"] = "19";
+        for (int i = 0; i < 600 && changing.ParametersCounting(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            changing.Update(edited, links, false, tick);  // hold the debounce clock still
+        }
+        Check(!changing.ParametersCounting() && changing.ResultSerial() == 0 && !changing.Config(),
+              "a late completion cannot reach the edited canvas");
+        tick += changing.debounce + std::chrono::milliseconds(1);
+        changing.Update(edited, links, false, tick);
+        Finish(changing, edited, links, false, tick);
+        Check(changing.UpToDate() && changing.ResultSerial() == 1, "the new graph publishes normally");
+        changing.project_root = "other-project";
+        changing.Update(edited, links, false, tick);
+        Check(!changing.UpToDate(), "changing the project invalidates relative paths");
+        tick += changing.debounce + std::chrono::milliseconds(1);
+        changing.Update(edited, links, false, tick);
+        Finish(changing, edited, links, false, tick);
+        changing.Update(edited, links, false, tick);
+        Check(changing.UpToDate() && changing.ResultSerial() == 2 && !changing.ParametersCounting(),
+              "the new project recompiles once");
+    }
+
     cyxwiz::LiveGraphCompile live;
     Clock::time_point now = Clock::now();
 

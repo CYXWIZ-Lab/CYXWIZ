@@ -33,6 +33,8 @@
 #include "compute_path_record.h"
 #include "execution_placement_plan.h"
 #include "training_trace_collector.h"
+#include "probe_diagnostics.h"
+#include "training_activity.h"
 #include "backend_placement_capabilities.h"
 #include "model_builder.h"
 #include "run_execution_device.h"
@@ -618,6 +620,11 @@ void TrainingExecutor::Train(
     EpochCallback epoch_cb,
     TrainingCompleteCallback complete_cb)
 {
+    // The one-step estimate already holds exclusive access on this thread.
+    std::optional<TrainingActivity> activity;
+    if (!ScopedProbeDiagnostics::Current() && !activity.emplace()) {
+        throw std::runtime_error("An RL run or memory estimate is active. Try again when it finishes.");
+    }
     // One run per executor (TOFIX242 2.6a): a second Train, while the first
     // runs or after it ended, is refused; callers make a new executor.
     // A group session's rounds (TrainRound) are the exception: each is a Train
@@ -944,6 +951,10 @@ void TrainingExecutor::Train(
         m.accuracy_history.clear();
         m.val_loss_history.clear();
         m.val_accuracy_history.clear();
+        m.mae_history.clear();
+        m.rmse_history.clear();
+        m.val_mae_history.clear();
+        m.val_rmse_history.clear();
         m.loss_histories.clear();
         m.train_loss_parts.clear();
         m.report_loss_parts.clear();
@@ -960,6 +971,7 @@ void TrainingExecutor::Train(
         m.val_c_index_text.clear();
         m.test_c_index_text.clear();
         m.c_index_note.clear();
+        m.val_strata = 0;
         m.train_batches = 0;
         m.train_batches_without_event = 0;
         m.val_batches_without_event = 0;
@@ -1741,7 +1753,7 @@ void TrainingExecutor::Train(
         }
         checkpoint.reset();
         for (const auto& note : plan_check.notes) spdlog::info("TrainingExecutor: the resumed run's plan changed: {}", note);
-        const TrainingResumeRuntime& restored = resumed_state.runtime;
+        TrainingResumeRuntime& restored = resumed_state.runtime;
         // The run's best (TRN-06): the very checkpoint the first part saved,
         // verified by its manifest's SHA-256; without it the resumed run
         // could not end on the first part's best.
@@ -1847,22 +1859,22 @@ void TrainingExecutor::Train(
         // A run whose first epochs were not order-exact stays so after a resume
         data_order_exact_ = data_order_exact_ && restored.data_order_exact;
         UpdateMetrics([&](TrainingMetrics& m) {
-            m.loss_history = restored.loss_history;
-            m.accuracy_history = restored.accuracy_history;
-            m.mae_history = restored.mae_history;
-            m.rmse_history = restored.rmse_history;
-            m.val_loss_history = restored.val_loss_history;
-            m.val_accuracy_history = restored.val_accuracy_history;
-            m.val_mae_history = restored.val_mae_history;
-            m.val_rmse_history = restored.val_rmse_history;
-            m.learning_rate_history = restored.learning_rate_history;
-            m.loss_histories = restored.loss_histories;
-            m.margin_history = restored.margin_history;
-            m.reward_accuracy_history = restored.reward_accuracy_history;
-            m.val_margin_history = restored.val_margin_history;
-            m.val_reward_accuracy_history = restored.val_reward_accuracy_history;
-            m.c_index_history = restored.c_index_history;
-            m.val_c_index_history = restored.val_c_index_history;
+            m.loss_history = std::move(restored.loss_history);
+            m.accuracy_history = std::move(restored.accuracy_history);
+            m.mae_history = std::move(restored.mae_history);
+            m.rmse_history = std::move(restored.rmse_history);
+            m.val_loss_history = std::move(restored.val_loss_history);
+            m.val_accuracy_history = std::move(restored.val_accuracy_history);
+            m.val_mae_history = std::move(restored.val_mae_history);
+            m.val_rmse_history = std::move(restored.val_rmse_history);
+            m.learning_rate_history = std::move(restored.learning_rate_history);
+            m.loss_histories = std::move(restored.loss_histories);
+            m.margin_history = std::move(restored.margin_history);
+            m.reward_accuracy_history = std::move(restored.reward_accuracy_history);
+            m.val_margin_history = std::move(restored.val_margin_history);
+            m.val_reward_accuracy_history = std::move(restored.val_reward_accuracy_history);
+            m.c_index_history = std::move(restored.c_index_history);
+            m.val_c_index_history = std::move(restored.val_c_index_history);
             if (best_val_c_index) {
                 m.best_val_c_index = *best_val_c_index;
                 if (restored.best) m.best_c_index_epoch = restored.best->epoch;
@@ -2236,13 +2248,8 @@ void TrainingExecutor::Train(
                 const float recorded_best_val_loss = best_val_loss;
                 const std::optional<float> recorded_best_val_c_index = best_val_c_index;
                 best_val_loss = current.val_loss;
-                if (best_by_c_index) {
-                    best_val_c_index = current.val_c_index;
-                    UpdateMetrics([&](TrainingMetrics& m) {
-                        m.best_val_c_index = current.val_c_index;
-                        m.best_c_index_epoch = epoch;
-                    });
-                }
+                if (best_by_c_index) best_val_c_index = current.val_c_index;
+                bool kept = true;
                 epochs_without_improvement = 0;
                 if (save_best_checkpoint) {
                     // A checkpoint v2 (TRN-20): the weights with the optimizer
@@ -2252,6 +2259,7 @@ void TrainingExecutor::Train(
                     resume_best_val_c_index_ = best_val_c_index;
                     resume_epochs_without_improvement_ = 0;
                     if (!SaveBestCheckpoint(epoch, current.val_loss)) {
+                        kept = false;
                         // Not recorded: the best stays the one on disk, and a
                         // later epoch is compared with it, so the end of the
                         // run restores the best that was really kept.
@@ -2272,6 +2280,13 @@ void TrainingExecutor::Train(
                             epoch,
                             current.val_loss);
                     }
+                }
+                // Publish the same best epoch that can be restored after the run.
+                if (best_by_c_index && kept) {
+                    UpdateMetrics([&](TrainingMetrics& m) {
+                        m.best_val_c_index = current.val_c_index;
+                        m.best_c_index_epoch = epoch;
+                    });
                 }
             } else {
                 ++epochs_without_improvement;
@@ -2540,7 +2555,7 @@ void TrainingExecutor::Train(
             model_->SetTraining(false);
             TrainingPassBatches test_batches(*active_sequence_batcher, *label_policy_);
             const auto test_evaluation = evaluate_test(test_batches);
-            UpdateMetrics([test_evaluation](TrainingMetrics& m) {
+            UpdateMetrics([&test_evaluation](TrainingMetrics& m) {
                 m.test_loss = test_evaluation.loss;
                 m.test_accuracy = test_evaluation.accuracy;
                 m.test_token_accuracy = test_evaluation.accuracy;
@@ -3210,13 +3225,10 @@ void TrainingExecutor::FillRunPlan(int epochs, int batch_size) {
 
 TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch,
                                                             const std::optional<TrainingEpochProgress>& in_epoch) {
-    const TrainingMetrics snapshot = GetMetrics();
     TrainingCheckpointState state;
     TrainingResumeRuntime& runtime = state.runtime;
     runtime.plan = run_plan_;
     runtime.completed_epoch = completed_epoch;
-    runtime.optimizer_step_count = snapshot.optimizer_step_count;
-    runtime.scheduler_step_count = snapshot.scheduler_step_count;
     runtime.best_val_loss_set = std::isfinite(resume_best_val_loss_);
     runtime.best_val_loss = resume_best_val_loss_;
     runtime.best_val_c_index_set = resume_best_val_c_index_.has_value();
@@ -3224,27 +3236,33 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     runtime.epochs_without_improvement = resume_epochs_without_improvement_;
     runtime.model_seed = resume_model_seed_;
     runtime.dataloader_seed = config_.dataloader_seed;
-    runtime.model_seed_drawn = snapshot.randomness.model_seed_drawn;
-    runtime.dataloader_seed_drawn = snapshot.randomness.dataloader_seed_drawn;
     runtime.data_order_exact = data_order_exact_;
-    runtime.initialized_from = snapshot.initialized_from;
+    {
+        // Copy only the fields the checkpoint owns, once under the metrics lock.
+        std::lock_guard<std::mutex> lock(metrics_mutex_);
+        runtime.optimizer_step_count = metrics_.optimizer_step_count;
+        runtime.scheduler_step_count = metrics_.scheduler_step_count;
+        runtime.model_seed_drawn = metrics_.randomness.model_seed_drawn;
+        runtime.dataloader_seed_drawn = metrics_.randomness.dataloader_seed_drawn;
+        runtime.initialized_from = metrics_.initialized_from;
+        runtime.loss_history = metrics_.loss_history;
+        runtime.accuracy_history = metrics_.accuracy_history;
+        runtime.mae_history = metrics_.mae_history;
+        runtime.rmse_history = metrics_.rmse_history;
+        runtime.val_loss_history = metrics_.val_loss_history;
+        runtime.val_accuracy_history = metrics_.val_accuracy_history;
+        runtime.loss_histories = metrics_.loss_histories;
+        runtime.val_mae_history = metrics_.val_mae_history;
+        runtime.val_rmse_history = metrics_.val_rmse_history;
+        runtime.learning_rate_history = metrics_.learning_rate_history;
+        runtime.margin_history = metrics_.margin_history;
+        runtime.reward_accuracy_history = metrics_.reward_accuracy_history;
+        runtime.val_margin_history = metrics_.val_margin_history;
+        runtime.val_reward_accuracy_history = metrics_.val_reward_accuracy_history;
+        runtime.c_index_history = metrics_.c_index_history;
+        runtime.val_c_index_history = metrics_.val_c_index_history;
+    }
     if (compute_path_now_) runtime.compute_path_json = compute_path_now_();
-    runtime.loss_history = snapshot.loss_history;
-    runtime.accuracy_history = snapshot.accuracy_history;
-    runtime.mae_history = snapshot.mae_history;
-    runtime.rmse_history = snapshot.rmse_history;
-    runtime.val_loss_history = snapshot.val_loss_history;
-    runtime.val_accuracy_history = snapshot.val_accuracy_history;
-    runtime.loss_histories = snapshot.loss_histories;
-    runtime.val_mae_history = snapshot.val_mae_history;
-    runtime.val_rmse_history = snapshot.val_rmse_history;
-    runtime.learning_rate_history = snapshot.learning_rate_history;
-    runtime.margin_history = snapshot.margin_history;
-    runtime.reward_accuracy_history = snapshot.reward_accuracy_history;
-    runtime.val_margin_history = snapshot.val_margin_history;
-    runtime.val_reward_accuracy_history = snapshot.val_reward_accuracy_history;
-    runtime.c_index_history = snapshot.c_index_history;
-    runtime.val_c_index_history = snapshot.val_c_index_history;
     runtime.in_epoch = in_epoch;
     runtime.best = best_record_;
     if (scheduler_controller_) {

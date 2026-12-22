@@ -7,6 +7,7 @@
 #include "../../core/debug_loss_metric_explainer.h"
 #include "../../core/debug_training_graph_diff.h"
 #include "../../core/training_manager.h"
+#include "../../core/training_activity.h"
 #include "../../core/node_metadata_registry.h"
 #include <algorithm>
 #include <cctype>
@@ -774,6 +775,7 @@ void StudioDebuggerPanel::SetSession(StudioDebuggerSnapshot session) {
     // The run already carries its evidence (loaded on the worker); the panel
     // does no disk I/O here and never replaces the run's training truth with
     // whatever trace is newest (tofix96). One copy is kept.
+    training_trace_revision_ = 0;
     session_ = std::move(session);
     parked_latest_.reset();
     current_run_id_ = session_.run_id;
@@ -965,6 +967,7 @@ void StudioDebuggerPanel::Clear() {
     if (run_in_progress_) {
         return;
     }
+    training_trace_revision_ = 0;
     session_ = StudioDebuggerSnapshot{};
     parked_latest_.reset();
     has_session_ = false;
@@ -1038,13 +1041,9 @@ std::string StudioDebuggerPanel::BuildAssistantDebuggerContextJson() const {
 }
 
 std::string StudioDebuggerPanel::BuildAssistantTrainingContextJson() const {
-    TrainingTraceSummary trace = session_.training_trace;
-    if (!trace.available) {
-        const auto latest = TrainingTraceCollector::LatestTrace();
-        if (latest.available) {
-            trace = latest;
-        }
-    }
+    std::optional<TrainingTraceSummary> latest;
+    if (!session_.training_trace.available) latest = TrainingTraceCollector::LatestTrace();
+    const auto& trace = latest && latest->available ? *latest : session_.training_trace;
 
     nlohmann::json context;
     context["schema"] = "cyxwiz.assistant.training_context.v1";
@@ -1581,7 +1580,11 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
         return;
     }
     next_training_trace_refresh_ = now + std::chrono::milliseconds(250);
-    const bool training_active = TrainingManager::Instance().IsTrainingActive();
+    const bool training_active = TrainingManager::Instance().IsTrainingActive() || TrainingActivity::RLActive();
+    if (training_active != trace_was_active_) {
+        training_trace_revision_ = 0;
+        trace_was_active_ = training_active;
+    }
     const auto awaiting_terminal = [this](const StudioDebuggerSnapshot& snapshot) {
         return (snapshot.run_id.empty() || snapshot.run_id == current_run_id_) &&
             IsTrainingTraceLive(snapshot.training_trace, true);
@@ -1592,11 +1595,13 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
         !(parked_latest_ && awaiting_terminal(*parked_latest_))) {
         return;
     }
-    const auto trace = TrainingTraceCollector::Instance().Snapshot();
-    if (parked_latest_) {
-        UpdateStudioDebuggerTrainingTrace(*parked_latest_, current_run_id_, trace, training_active);
+    // When viewing history the current session lives in parked_latest_.
+    // Do not duplicate the trace or replace a saved session's evidence.
+    auto& current = parked_latest_ ? *parked_latest_ : session_;
+    if (!current.run_id.empty() && current.run_id != current_run_id_) return;
+    if (auto trace = TrainingTraceCollector::Instance().SnapshotIfChanged(training_trace_revision_)) {
+        UpdateStudioDebuggerTrainingTrace(current, current_run_id_, std::move(*trace), training_active);
     }
-    UpdateStudioDebuggerTrainingTrace(session_, current_run_id_, trace, training_active);
 }
 
 void StudioDebuggerPanel::RenderLiveTrainingStatus() {

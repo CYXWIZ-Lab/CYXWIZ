@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <set>
+#include <unordered_map>
 
 namespace cyxwiz {
 
@@ -427,6 +428,7 @@ void DataStudioPanel::RefreshView() {
                 n.error = f->second.error;
                 n.output_dataset = f->second.output_dataset;
                 n.finished_at = f->second.finished_at;
+                n.completion_id = f->second.completion_id;
                 n.written_path = f->second.written_path;
                 n.fitted_state = f->second.fitted_state;
                 const auto& editor_nodes = node_editor_->GetNodes();
@@ -491,21 +493,21 @@ void DataStudioPanel::RefreshView() {
         }
         in.datasets.push_back(std::move(d));
     }
-    // What feeds each check, in the graph as it runs (recipes lowered): read
-    // only while Validate shows, since it builds the pipeline document.
+    // Validate and Publish use the first connected input in pin order.
     std::string pipeline_error;
     if (node_editor_ && (job_ == studio::Job::Validate || job_ == studio::Job::Publish)) {
         const auto links = node_editor_->GetDataPipelineLinks(&pipeline_error);
+        std::unordered_map<int, ::gui::NodeEditor::DataLink> first;
+        first.reserve(links.size());
+        for (const auto& link : links) {
+            auto [it, inserted] = first.emplace(link.to, link);
+            if (!inserted && link.pin < it->second.pin) it->second = link;
+        }
         for (auto& n : in.nodes) {
-            if (n.type != ::gui::NodeType::RowCountCheck && n.type != ::gui::NodeType::DataValidator && !studio::IsOutputNode(n.type))
-                continue;
+            if (n.type != ::gui::NodeType::RowCountCheck && n.type != ::gui::NodeType::DataValidator &&
+                !studio::IsOutputNode(n.type)) continue;
             n.input_from.clear();
-            int pin = -1;
-            for (const auto& link : links)
-                if (link.to == n.id && (pin < 0 || link.pin < pin)) {
-                    pin = link.pin;
-                    n.input_from = {link.from};
-                }
+            if (const auto it = first.find(n.id); it != first.end()) n.input_from.push_back(it->second.from);
         }
     }
     if (results_) {
@@ -514,8 +516,8 @@ void DataStudioPanel::RefreshView() {
         results_->graph_name = in.graph_name;
         results_->graph_open = node_editor_ != nullptr;
     }
-    graph_nodes_ = in.nodes;
     view_ = studio::Build(in);
+    graph_nodes_ = std::move(in.nodes);
     // Nothing picked yet: Explore opens on what training reads (TOFIX129 D7a),
     // so the plots show the data the model sees, not the raw input.
     if (active_dataset_.empty() && !view_.training.dataset.empty()) SetActiveDataset(view_.training.dataset);

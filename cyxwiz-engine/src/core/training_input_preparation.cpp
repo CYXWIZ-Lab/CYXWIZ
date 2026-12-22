@@ -18,11 +18,7 @@ using namespace training_input;
 
 std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::MLNode>& nodes,
                                                          const std::vector<gui::NodeLink>& links) {
-    const gui::MLNode* split = nullptr;
-    for (const auto& node : nodes) {
-        if (node.type == gui::NodeType::TimeSeriesWindow || node.type == gui::NodeType::TimeSeriesSplit) return std::nullopt;
-        if (node.type == gui::NodeType::DataSplit && !split) split = &node;
-    }
+    const auto* split = FindTrainingSplit(nodes);
     if (!split) return std::nullopt;
 
     const auto param = [](const gui::MLNode& node, const char* key) -> std::string {
@@ -58,11 +54,16 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
             node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss ||
             node.type == gui::NodeType::CoxLoss)
             policy.continuous_target = true;
-    std::vector<const gui::MLNode*> training_sources;
-    for (const int id : Upstream(links, TrainingInputFeeder(nodes, links)))
-        if (const gui::MLNode* node = FindNode(nodes, id); node && IsSource(*node)) training_sources.push_back(node);
-    if (policy.label_column.empty())
-        for (const gui::MLNode* node : training_sources) policy.label_column = param(*node, "label_column");
+    const auto ancestors = CollectAncestorNodeIds(TrainingInputFeeder(nodes, links), links);
+    const gui::MLNode* last_source = nullptr;
+    size_t source_count = 0;
+    for (const auto& node : nodes) {
+        if (!IsSource(node) || !ancestors.count(node.id)) continue;
+        ++source_count;
+        // Preserve the old sorted walk's choice when several sources feed the split.
+        if (!last_source || node.id > last_source->id) last_source = &node;
+    }
+    if (policy.label_column.empty() && last_source) policy.label_column = param(*last_source, "label_column");
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2
     // (the compiler refuses steps there).
@@ -76,8 +77,8 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         (pin == 1 ? policy.validation_label_column : policy.test_label_column) = param(*source, "label_column");
     }
     if (policy.Supplies()) {
-        if (training_sources.size() != 1) return std::nullopt;
-        policy.training_input = training_sources.front()->id;
+        if (source_count != 1) return std::nullopt;
+        policy.training_input = last_source->id;
         // The compiler's shares: a supplied role takes no share of the training rows.
         if (policy.validation_input >= 0) policy.val = 0.0f;
         if (policy.test_input >= 0) policy.test = 0.0f;

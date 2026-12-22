@@ -2,6 +2,7 @@
 #include "core/async_task_manager.h"
 #include "core/engine_config.h"
 #include "core/training_manager.h"
+#include "core/training_trace_collector.h"
 #include "gui/icons.h"
 #include "gui/ui_buttons.h"
 #include "gui/ui_tokens.h"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace cyxwiz {
 namespace {
@@ -48,13 +50,13 @@ ImVec4 ColourOf(task_list::Mark m) {
     return t.text;
 }
 
-task_list::TaskFacts FactsOf(const TaskInfo& info, std::chrono::steady_clock::time_point steady_now,
+task_list::TaskFacts FactsOf(TaskInfo&& info, std::chrono::steady_clock::time_point steady_now,
                              std::chrono::system_clock::time_point wall_now) {
     task_list::TaskFacts f;
     f.id = info.id;
-    f.name = info.name;
-    f.message = info.status_message;
-    f.error = info.error_message;
+    f.name = std::move(info.name);
+    f.message = std::move(info.status_message);
+    f.error = std::move(info.error_message);
     f.state = StateOf(info.state);
     f.progress = info.progress;
     f.cancellable = info.cancellable;
@@ -90,20 +92,21 @@ task_list::Input TaskProgressPanel::ReadTasks() {
     task_list::Input in;
     in.now = std::chrono::system_clock::to_time_t(wall_now);
     in.show_finished = show_finished_;
-    for (const TaskInfo& info : manager.GetActiveTasks()) in.running.push_back(FactsOf(info, steady_now, wall_now));
-    if (show_finished_)
-        for (const TaskInfo& info : manager.GetFinishedTasks(task_list::kFinishedShown))
-            in.finished.push_back(FactsOf(info, steady_now, wall_now));
-    // Read apart from the list: a task may finish in between, never fewer than listed
-    in.finished_total = std::max(manager.GetFinishedTaskCount(), in.finished.size());
+    auto tasks = manager.GetTaskList(show_finished_ ? task_list::kFinishedShown : 0);
+    in.running.reserve(tasks.active.size());
+    in.finished.reserve(tasks.finished.size());
+    for (auto& info : tasks.active) in.running.push_back(FactsOf(std::move(info), steady_now, wall_now));
+    for (auto& info : tasks.finished) in.finished.push_back(FactsOf(std::move(info), steady_now, wall_now));
+    in.finished_total = tasks.finished_total;
 
-    if (steady_now - trace_read_at_ > std::chrono::milliseconds(500)) {
-        trace_ = TrainingTraceCollector::LatestTrace();
-        trace_read_at_ = steady_now;
+    // Read the compact view directly. A half-second panel cache could show
+    // the previous run's device or a running status after completion.
+    auto trace = TrainingTraceCollector::LatestDeviceTrace();
+    if (trace.available) {
+        in.last_run = task_list::RunFacts{std::move(trace.status), std::move(trace.effective_backend),
+                                          std::move(trace.effective_device_name), std::move(trace.latest_timestamp),
+                                          TrainingManager::Instance().IsTrainingActive()};
     }
-    if (trace_.available)
-        in.last_run = task_list::RunFacts{trace_.status, trace_.effective_backend, trace_.effective_device_name,
-                                          trace_.latest_timestamp, TrainingManager::Instance().IsTrainingActive()};
     return in;
 }
 
@@ -231,25 +234,25 @@ std::string RunningSummary(size_t count) {
 }
 }  // namespace
 
-float TaskStatusIndicator::Width(const std::vector<TaskInfo>& tasks) {
-    if (tasks.empty()) return 0.0f;
+float TaskStatusIndicator::Width(size_t count) {
+    if (count == 0) return 0.0f;
     return ImGui::CalcTextSize(ICON_FA_SPINNER).x + ImGui::GetStyle().ItemSpacing.x +
-           ImGui::CalcTextSize(RunningSummary(tasks.size()).c_str()).x;
+           ImGui::CalcTextSize(RunningSummary(count).c_str()).x;
 }
 
-bool TaskStatusIndicator::Render(const std::vector<TaskInfo>& tasks) {
-    if (tasks.empty()) return false;
+bool TaskStatusIndicator::Render(size_t count) {
+    if (count == 0) return false;
     const ui::Tokens& t = ui::CurrentTokens();
     ImGui::BeginGroup();
     ImGui::TextColored(t.running, "%s", ICON_FA_SPINNER);
     ImGui::SameLine();
-    ImGui::TextColored(t.running, "%s", RunningSummary(tasks.size()).c_str());
+    ImGui::TextColored(t.running, "%s", RunningSummary(count).c_str());
     ImGui::EndGroup();
     bool clicked = false;
     if (ImGui::IsItemHovered()) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         ImGui::BeginTooltip();
-        for (const TaskInfo& task : tasks)
+        for (const TaskInfo& task : AsyncTaskManager::Instance().GetActiveTasks())
             ImGui::Text("%s: %.0f%%", task.name.c_str(), task.progress * 100.0f);
         ImGui::TextColored(t.text_dim, "Click to open Background Tasks");
         ImGui::EndTooltip();

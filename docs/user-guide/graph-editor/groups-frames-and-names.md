@@ -24,9 +24,12 @@ parts at a glance. None of these change what the graph computes.
   description.
 - A **note** is free text on the canvas.
 
-Groups and notes are saved with the graph. **Frames are not saved**: they
-are gone when you close and reopen the graph, and **Clear the canvas**
-does not remove them. Use groups or notes for anything you want to keep.
+Save a graph with at least one node to keep its groups, notes and frames.
+When you reopen it, each frame keeps its title, description, position,
+size and colour. Older files without frame records open without frames.
+
+**Clear the canvas** removes the frames too. With the canvas focused,
+press **Ctrl+Z** immediately after clearing to restore the graph and its frames.
 
 ## Make a group
 
@@ -73,7 +76,7 @@ after your groups. In the ResNet example
 1. In the **Nodes** panel, under **Studio Tools**, drag **Frame** onto the
    canvas.
 2. Drag the frame's title bar to move it, and its bottom-right corner to
-   resize it.
+   resize it. Press Ctrl+Z to undo the move or resize.
 3. Optional: double-click the title bar. The **Edit Frame** dialog has
    **Title:** and **Description:** with **Save** and **Cancel**.
 
@@ -96,8 +99,9 @@ for the frame.
 A node inside a frame keeps its own clicks: click it to select it,
 right-click it for its own menu.
 
-Adding, editing, cutting and deleting a frame are each one **Ctrl+Z** step.
-Moving or resizing a frame is not an undo step yet.
+Adding, moving, resizing, editing, cutting and deleting a frame each take
+one **Ctrl+Z** step. Copy and Cut use the latest node positions, including
+nodes you have just pasted.
 
 ## Add a note
 

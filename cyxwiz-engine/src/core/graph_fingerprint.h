@@ -12,6 +12,7 @@
 #include "graph_model.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -32,5 +33,11 @@ std::string ModelGraphFingerprint(const std::vector<gui::MLNode>& nodes, const s
 // when this differs from its value when the run was asked. 0 for a node not in
 // the graph.
 uint64_t NodeRunSettingsHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int node_id);
+
+// Snapshot a submitted group using one ordering and reverse index. Includes
+// supplied validation/test inputs for steps that read the training source.
+// Other entries in settings belong to earlier, partial runs.
+void SnapshotNodeRunSettings(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                             const std::vector<int>& ids, std::map<int, uint64_t>& settings);
 
 }  // namespace cyxwiz

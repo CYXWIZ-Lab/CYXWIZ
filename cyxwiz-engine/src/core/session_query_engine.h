@@ -26,6 +26,7 @@
 #include <arrow/api.h>
 
 #include <cstdint>
+#include <stop_token>
 #include <map>
 #include <memory>
 #include <condition_variable>
@@ -84,7 +85,8 @@ public:
 
     bool Ready() const;
     // Attach `table` as `name` (once per `version`: the same version is a no-op).
-    bool AttachArrow(const std::string& name, uint64_t version, const std::shared_ptr<arrow::Table>& table, std::string* error);
+    bool AttachArrow(const std::string& name, uint64_t version, const std::shared_ptr<arrow::Table>& table,
+                     std::string* error, std::stop_token stop = {});
     // Attach a Parquet file the engine owns (a disk-backed dataset's cache).
     bool AttachParquet(const std::string& name, uint64_t version, const std::string& path, size_t rows, std::string* error);
     void Detach(const std::string& name);

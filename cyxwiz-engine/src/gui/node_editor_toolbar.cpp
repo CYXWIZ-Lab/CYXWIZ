@@ -124,7 +124,12 @@ void NodeEditor::UpdateUnsavedState() {
     // mouse button or key let go (every edit on the canvas, in Properties or
     // in a dialog ends with one), or a new graph revision or generation (an
     // edit a run or a load made). An idle Engine writes nothing.
-    if (UserInputEnded()) unsaved_check_due_ = true;
+    // The toolbar runs before the canvas and its dialogs. A drop or click
+    // can commit later in this same frame, so check on the next quiet frame.
+    if (UserInputEnded()) {
+        unsaved_check_due_ = true;
+        return;
+    }
     const uint64_t revision = live_compile_ ? live_compile_->GraphRevision() : 0;
     if (revision != unsaved_seen_revision_ || graph_generation_ != unsaved_seen_generation_) {
         unsaved_seen_revision_ = revision;
@@ -343,8 +348,9 @@ void NodeEditor::ShowToolbar() {
     auto& training_mgr = cyxwiz::TrainingManager::Instance();
     const bool training_active = training_mgr.IsTrainingActive();
     const bool training_paused = training_active && training_mgr.IsPaused();
-    const auto pipeline_task = pipeline_task_id_ == 0 ? nullptr : cyxwiz::AsyncTaskManager::Instance().GetTask(pipeline_task_id_);
-    const bool pipeline_running = execution_mode_ == ExecutionMode::DuckDBPipeline && pipeline_execution_active_ && pipeline_task;
+    // Keep progress and Cancel tied to the same run across toolbar actions.
+    const auto pipeline_task = pipeline_execution_active_ ? pipeline_task_ : nullptr;
+    const bool pipeline_running = execution_mode_ == ExecutionMode::DuckDBPipeline && pipeline_task;
     const bool sim_graph = HasSimulationNodes();
     const bool rl_active = IsRLTrainingActive();  // the Engine's PPO on an RL graph
     const bool rl_paused = rl_active && rl_run_ && rl_run_->Paused();
@@ -640,7 +646,7 @@ void NodeEditor::ShowToolbar() {
         ImGui::TextColored(t.text_dim, "%.0f%%", info.progress * 100.0f);
         if (ImGui::IsItemHovered() && !info.status_message.empty()) ImGui::SetTooltip("%s", info.status_message.c_str());
         ImGui::SameLine();
-        if (ui::DangerButton(ICON_FA_STOP " Cancel")) cyxwiz::AsyncTaskManager::Instance().Cancel(pipeline_task_id_);
+        if (ui::DangerButton(ICON_FA_STOP " Cancel")) cyxwiz::AsyncTaskManager::Instance().Cancel(pipeline_task->GetId());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cancel the pipeline");
     }
 

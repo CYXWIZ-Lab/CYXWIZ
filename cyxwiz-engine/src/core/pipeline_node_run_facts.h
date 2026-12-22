@@ -21,6 +21,8 @@ struct PipelineNodeRunFacts {
     // The tables of its other output pins, by pin index (a Cox Model's
     // Coefficients on pin 2: "ds_operator_..._pin2").
     std::map<int, std::string> pin_outputs;
+    uint64_t completion_id = 0;  // Process-local, stable across cache hits. The clock is display-only.
+    std::string ResultStamp() const { return completion_id ? std::to_string(completion_id) : finished_at; }
 };
 
 }  // namespace cyxwiz

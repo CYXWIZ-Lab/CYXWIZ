@@ -49,6 +49,8 @@ struct GraphNode {
     // Its other output pins' tables: (pin name, registry table), e.g. a Cox
     // Model's ("Coefficients", "ds_operator_..._pin2").
     std::vector<std::pair<std::string, std::string>> pin_tables;
+    uint64_t completion_id = 0;  // Process-local, stable across cache hits. The clock is display-only.
+    std::string ResultStamp() const { return completion_id ? std::to_string(completion_id) : finished_at; }
 };
 
 // The name of a node's output pin `pin` for its run's table there ("Coefficients"),
