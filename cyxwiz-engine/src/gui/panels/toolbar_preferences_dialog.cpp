@@ -602,7 +602,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         cyxwiz::TrainingManager::Instance().IsTrainingActive() ||
                         cyxwiz::HasActiveExecutionDeviceContext();
                     const auto active_run_trace =
-                        cyxwiz::TrainingTraceCollector::LatestTrace();
+                        cyxwiz::TrainingTraceCollector::LatestDeviceTrace();
                     const bool has_run_bound_device =
                         active_run_trace.available &&
                         !active_run_trace.effective_backend.empty();
@@ -1076,11 +1076,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                             select_candidate(index);
                         };
 
-                        const auto cards_task =
-                            route_qualification_task_id_ == 0
-                                ? std::shared_ptr<cyxwiz::AsyncTask>{}
-                                : cyxwiz::AsyncTaskManager::Instance().GetTask(
-                                      route_qualification_task_id_);
+                        const auto& cards_task = route_qualification_task_;
                         ComputeDeviceCardsContext cards_context;
                         cards_context.training_active = training_active;
                         cards_context.verification_running =
@@ -1233,11 +1229,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     ImGui::Spacing();
                     ImGui::Spacing();
 
-                    const auto qualification_task =
-                        route_qualification_task_id_ == 0
-                            ? std::shared_ptr<cyxwiz::AsyncTask>{}
-                            : cyxwiz::AsyncTaskManager::Instance().GetTask(
-                                  route_qualification_task_id_);
+                    const auto qualification_task = route_qualification_task_;
                     const bool qualification_running =
                         qualification_task &&
                         (qualification_task->GetState() ==
@@ -1282,8 +1274,8 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 compute_path_evidence_pending_;
                             route_qualification_task_refreshed_ = false;
                             device_selection_error_.clear();
-                            route_qualification_task_id_ =
-                                cyxwiz::AsyncTaskManager::Instance().RunAsync(
+                            route_qualification_task_ =
+                                std::make_shared<cyxwiz::LambdaTask>(
                                     verify_all
                                         ? "Verify all compute routes"
                                         : with_recovery
@@ -1338,6 +1330,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                         if (result.status ==
                                             cyxwiz::RouteQualificationRunStatus::
                                                 Cancelled) {
+                                            task.MarkCancelled();
                                             return;
                                         }
                                         if (!result.published) {
@@ -1345,7 +1338,9 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                                 result.message);
                                         }
                                         evidence_pending->store(true);
+                                        task.MarkCompleted();
                                     });
+                            cyxwiz::AsyncTaskManager::Instance().Submit(route_qualification_task_);
                         };
 
                     // A route's Verify checks only that route; a pack's
@@ -1398,7 +1393,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         if (ui::SecondaryButton(ICON_FA_STOP " Cancel verification")) {
                             route_qualification_service_->Cancel();
                             cyxwiz::AsyncTaskManager::Instance().Cancel(
-                                route_qualification_task_id_);
+                                qualification_task->GetId());
                         }
                     } else {
                         if (training_active) ImGui::BeginDisabled();

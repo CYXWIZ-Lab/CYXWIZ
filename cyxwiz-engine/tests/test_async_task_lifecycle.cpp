@@ -614,6 +614,12 @@ void TaskSnapshotOwnsItsStatus() {
     Check(info.state == TaskState::Failed && info.progress == 0.5f && info.error_message == "plot unavailable" &&
               info.status_message == "Failed: plot unavailable" && info.start_time != decltype(info.start_time){} &&
               info.end_time >= info.start_time, "failure snapshot includes times, status and error");
+    Check(WaitFor([&] { return manager.GetActiveTasks().empty(); }), "failed task retired");
+    for (int i = 0; i < 101; ++i) manager.RunHere("newer task", [](LambdaTask&) {});
+    Check(!manager.GetTask(task->GetId()) && task->GetState() == TaskState::Failed &&
+              task->GetErrorMessage() == "plot unavailable" && task->GetProgress() == 0.5f &&
+              task->GetStatusMessage() == "Failed: plot unavailable",
+          "a retained task still explains a failure after history eviction");
     Check(manager.Shutdown(2s).drained, "shutdown after status snapshot");
 }
 

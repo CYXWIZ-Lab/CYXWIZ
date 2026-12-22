@@ -155,6 +155,33 @@ struct TrainingTraceHostSyncGroup {
     uint64_t bytes = 0;
 };
 
+// Device/status widgets do not need the event history or grouped diagnostics.
+struct TrainingDeviceTrace {
+    bool available = false;
+    std::string run_id;
+    std::string status;
+    std::string latest_timestamp;
+    std::string placement_fingerprint;
+    uint64_t placement_entry_count = 0;
+    std::string requested_backend;
+    int requested_device_id = 0;
+    std::string effective_backend;
+    int effective_device_id = 0;
+    std::string effective_device_name;
+    std::string physical_fingerprint;
+    std::string identity_confidence;
+    bool requested_qualification_evidence_available = false;
+    bool requested_route_qualified = false;
+    std::string requested_qualification_matrix_id;
+    bool effective_qualification_evidence_available = false;
+    bool effective_route_qualified = false;
+    std::string effective_qualification_matrix_id;
+    bool execution_validated = false;
+    bool selection_fallback_applied = false;
+    std::string preflight_stage;
+    std::string execution_policy;
+};
+
 struct TrainingTraceSummary {
     TrainingRandomness randomness;
     bool available = false;
@@ -391,6 +418,7 @@ public:
     // thread so far (a routine write still being made included).
     void FlushPersistedTrace();
     static TrainingTraceSummary LatestTrace();
+    static TrainingDeviceTrace LatestDeviceTrace();
     static std::optional<TrainingTraceSummary> LoadLastTrace();
 
 private:

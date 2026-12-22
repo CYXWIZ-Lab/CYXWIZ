@@ -30,6 +30,7 @@
 namespace cyxwiz {
     enum class DeviceType;
     struct DeviceInfo;
+    class AsyncTask;
     class RouteQualificationService;
     struct RouteQualificationProgress;
     namespace runtime {
@@ -650,7 +651,8 @@ private:
     };
     std::vector<CachedDevice> cached_devices_;
     std::shared_ptr<RouteQualificationService> route_qualification_service_;
-    uint64_t route_qualification_task_id_ = 0;
+    // Keep the last verification error visible even after task history rotates.
+    std::shared_ptr<AsyncTask> route_qualification_task_;
     bool route_qualification_task_refreshed_ = true;
     // Set by a Verify that published new evidence; its provider checks are
     // applied on the next frame no run holds a device (a run keeps the

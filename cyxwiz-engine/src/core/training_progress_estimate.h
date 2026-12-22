@@ -47,6 +47,34 @@ inline std::string FormatTrainingDuration(double seconds) {
     return buffer;
 }
 
+struct TrainingTaskProgress {
+    int current_epoch = 0;
+    int total_epochs = 0;
+    int current_batch = 0;
+    int total_batches = 0;
+    float train_loss = 0;
+    std::string waiting_for_gpu;
+
+    std::string Message(std::optional<double> remaining) const {
+        if (!waiting_for_gpu.empty()) return waiting_for_gpu;
+        if (total_epochs <= 0) return "Starting training";
+        // Keep the raw zero counters for fraction and ETA until work starts.
+        std::string message = "Epoch " + std::to_string(std::max(1, current_epoch)) +
+                              "/" + std::to_string(total_epochs);
+        if (current_epoch <= 0 || current_batch <= 0) {
+            return message + " - waiting for first batch";
+        }
+        message += " - batch " + std::to_string(current_batch);
+        if (total_batches > 0) message += "/" + std::to_string(total_batches);
+        char loss[32];
+        std::snprintf(loss, sizeof(loss), "%.6g", static_cast<double>(train_loss));
+        message += " - Loss: ";
+        message += loss;
+        if (remaining) message += " - ETA " + FormatTrainingDuration(*remaining);
+        return message;
+    }
+};
+
 class TrainingEtaEstimator {
 public:
     explicit TrainingEtaEstimator(double window_seconds = 120.0, double minimum_span_seconds = 10.0)
