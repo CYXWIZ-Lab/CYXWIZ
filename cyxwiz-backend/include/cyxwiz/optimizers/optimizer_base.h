@@ -64,6 +64,13 @@ public:
     /** Tensors of a parameter's shape kept per parameter (Adam: m and v), for memory estimates. */
     virtual size_t StateTensorsPerParameter() const { return 0; }
 
+    /**
+     * Bytes a step holds at once, beside the old values and the new parameter,
+     * while it steps a parameter of parameter_bytes: its new state, for memory
+     * estimates.
+     */
+    virtual size_t StepStateBytes(size_t parameter_bytes) const { return StateTensorsPerParameter() * parameter_bytes; }
+
     void SetLearningRate(double lr) { learning_rate_ = lr; }
     double GetLearningRate() const { return learning_rate_; }
     int GetStepCount() const { return step_count_; }

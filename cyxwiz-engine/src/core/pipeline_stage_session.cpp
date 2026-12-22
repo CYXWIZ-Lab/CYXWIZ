@@ -2,13 +2,18 @@
 
 #include "arrow_dataset.h"
 #include "checkpoint_payload_io.h"
+#include "data_budget.h"
 #include "dataset_batcher.h"
 #include "execution_device_context.h"
+#include "model_memory_estimate.h"
 #include "run_execution_device.h"
 #include "sha256_digest.h"
 #include "training_batcher_setup.h"
 #include "training_pass.h"
 #include "algorithms/arrayfire_backend_utils.h"
+
+#include <cyxwiz/device_memory.h>
+#include <cyxwiz/memory_manager.h>
 
 #include <spdlog/spdlog.h>
 
@@ -19,7 +24,6 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <stdexcept>
 
@@ -77,6 +81,15 @@ struct ScratchFolder {
     }
     fs::path path;
 };
+
+// Whole megabytes, as a cap is given (up, so that a figure over the cap reads
+// so), and gigabytes for people: two near figures must not read the same.
+std::string MemoryText(uint64_t bytes) {
+    constexpr uint64_t kMb = 1ull << 20;
+    if (bytes < kMb) return std::to_string((bytes + 1023) / 1024) + " KB";
+    const std::string text = std::to_string((bytes + kMb - 1) / kMb) + " MB";
+    return bytes < 1024 * kMb ? text : text + " (" + FormatDataBytes(bytes) + ")";
+}
 
 std::string Sha256Of(const std::string& bytes) {
     Sha256Hasher hasher;
@@ -136,6 +149,8 @@ std::unique_ptr<PipelineStageSession> PipelineStageSession::Open(const GraphTrai
     });
     session->gpu_lease_ = std::move(lease.lease);
 
+    if (options.memory_cap_bytes > 0 && !session->FitsMemoryCap(options, failure)) return nullptr;
+
     // Every stage on the run's seed: the layers before the stage are built
     // and dropped in the whole model's order, so the stage starts at the
     // whole model's weights.
@@ -147,16 +162,78 @@ std::unique_ptr<PipelineStageSession> PipelineStageSession::Open(const GraphTrai
         return nullptr;
     }
     session->stage_->Model().SetTraining(true);
+    if (session->memory_cap_ > 0) session->stage_->StepPerTensor("it holds less memory, and this stage has a cap");
     if (!DescribeModelState(session->stage_->Model(), session->layout_, error)) {
         failure = Failure(TrainingFailureKind::Internal, "the stage's state cannot be described: " + error);
         return nullptr;
     }
+    // The layers built for their random draws only are gone: so is their memory.
+    FreeUnusedDeviceMemory();
+    if (!session->WithinMemoryCap("building it", failure)) return nullptr;
     if (session->IsFirst()) session->rows_ = std::make_unique<LeasedRowsReader>(config.dataset_name);
     spdlog::info("Pipeline stage: layers {} to {} of {} built ({} values, layout {}), input {}, output {}, on {}",
                  options.range.first_layer, options.range.end_layer, config.layers.size(),
                  session->layout_.total_count, session->layout_.hash, ShapeText(session->InputShape()),
                  ShapeText(session->OutputShape()), session->device_name_);
     return session;
+}
+
+bool PipelineStageSession::FitsMemoryCap(const PipelineStageOptions& options, RoundFailure& failure) {
+    const TrainingConfiguration& config = job_.config;
+    memory_cap_ = options.memory_cap_bytes;
+    const auto refuse = [&](const std::string& needs) {
+        failure = Failure(TrainingFailureKind::OutOfMemory,
+                          "layers " + std::to_string(options.range.first_layer) + " to " + std::to_string(options.range.end_layer) +
+                              " need " + needs + " of memory to train at batch size " + std::to_string(batch_size_) +
+                              "; this node allows " + MemoryText(memory_cap_));
+        return false;
+    };
+    if (const std::string problem = ModelStage::StageProblem(config, options.range); !problem.empty()) {
+        failure = Failure(TrainingFailureKind::Refused, "this stage cannot be built: " + problem);
+        return false;
+    }
+    // The estimate builds each layer alone, and so does the build for the
+    // layers before the stage: a table over the cap by itself is not tried.
+    for (size_t i = 0; i < options.range.end_layer; ++i) {
+        const CompiledLayer& layer = config.layers[i];
+        if (layer.type != gui::NodeType::Dense || layer.input_shape.empty() || layer.units <= 0) continue;
+        if (layer.input_shape.back() > memory_cap_ / sizeof(float) / static_cast<uint64_t>(layer.units)) {
+            return refuse("over " + MemoryText(memory_cap_) + " for the weights of '" + layer.name + "' alone");
+        }
+    }
+    std::string error;
+    const ModelMemoryEstimate estimate = EstimateStageTrainingMemory(config, options.range, batch_size_, error);
+    FreeUnusedDeviceMemory();
+    if (!estimate.available) {
+        failure = Failure(ClassifyTrainingFailure(error), "this stage's memory cannot be estimated: " + error);
+        return false;
+    }
+    estimated_memory_ = estimate.PeakBytes();
+    spdlog::info("Pipeline stage: estimated to need {}: weights {}, gradients {}, optimizer {}, activations {}, "
+                 "and {} for an optimizer step or a checkpoint; the cap is {}",
+                 MemoryText(estimated_memory_), FormatDataBytes(estimate.parameter_bytes + estimate.state_bytes),
+                 FormatDataBytes(estimate.gradient_bytes), FormatDataBytes(estimate.optimizer_bytes),
+                 FormatDataBytes(estimate.activation_bytes), FormatDataBytes(estimated_memory_ - estimate.total_bytes),
+                 MemoryText(memory_cap_));
+    return estimated_memory_ <= memory_cap_ || refuse("about " + MemoryText(estimated_memory_));
+}
+
+bool PipelineStageSession::WithinMemoryCap(const char* what, RoundFailure& failure) {
+    // The buffers ArrayFire keeps for reuse count: this process holds them,
+    // and with them the reading after a phase shows the most it held in it.
+    const uint64_t device = ReadDeviceMemoryHeld().allocated_bytes;
+    const uint64_t host = MemoryManager::GetAllocatedBytes();
+    const uint64_t held = device + host;
+    const std::string text = MemoryText(held) + " of memory after " + what + ", " + MemoryText(device) + " on the device and " +
+                             MemoryText(host) + " in the host's memory";
+    if (held > peak_memory_) {
+        spdlog::info("Pipeline stage: holds {}: the most so far", text);
+        peak_memory_ = held;
+    }
+    if (memory_cap_ == 0 || held <= memory_cap_) return true;
+    failure = Failure(TrainingFailureKind::OutOfMemory, "the stage holds " + text + "; this node allows " + MemoryText(memory_cap_) +
+                                                            " (the estimate was " + MemoryText(estimated_memory_) + ")");
+    return false;
 }
 
 std::string PipelineStageSession::InputProblem(DataType type, const std::vector<size_t>& shape) const {
@@ -293,6 +370,7 @@ bool PipelineStageSession::ForwardNext(StageTensorBytes& output, StageTensorByte
         }
         --rows.left;
         last_output_ = stage_->ForwardBatch(*step_.batch);
+        if (!WithinMemoryCap("a forward", failure)) return false;
         if (IsLast()) return true;  // the whole model: its loss comes next, on its own targets
         std::string error;
         if (!ToBytes(last_output_, output, error) || !ToBytes(*step_.targets, targets, error)) {
@@ -313,6 +391,7 @@ bool PipelineStageSession::Forward(const StageTensorBytes& input, StageTensorByt
     }
     try {
         last_output_ = stage_->Forward(FromBytes(input));
+        if (!WithinMemoryCap("a forward", failure)) return false;
         std::string error;
         if (!ToBytes(last_output_, output, error)) {
             failure = Failure(TrainingFailureKind::Internal, error);
@@ -361,6 +440,7 @@ bool PipelineStageSession::LossAndBackward(const StageTensorBytes* input, const 
             failure = Failure(TrainingFailureKind::Internal, "the loss is not a finite number");
             return false;
         }
+        if (!WithinMemoryCap("a backward", failure)) return false;
         if (!IsFirst() && input_gradient) {
             std::string error;
             if (!ToBytes(result.input_gradient, *input_gradient, error)) {
@@ -383,6 +463,7 @@ bool PipelineStageSession::Backward(const StageTensorBytes& output_gradient, Sta
     }
     try {
         const Tensor gradient = stage_->Backward(FromBytes(output_gradient));
+        if (!WithinMemoryCap("a backward", failure)) return false;
         if (!IsFirst() && input_gradient) {
             std::string error;
             if (!ToBytes(gradient, *input_gradient, error)) {
@@ -397,22 +478,31 @@ bool PipelineStageSession::Backward(const StageTensorBytes& output_gradient, Sta
     return true;
 }
 
-void PipelineStageSession::Step() {
-    stage_->Step();
-}
-
-bool PipelineStageSession::SaveState(std::vector<float>& values, std::string& optimizer_bytes, std::string& error) {
-    if (!ReadModelState(stage_->Model(), layout_, true, values, error)) return false;
-    const ScratchFolder folder;
-    CheckpointPayloadDescriptor descriptor;
-    if (!SaveOptimizerPayloadV2(folder.path, kOptimizerPayload, stage_->StageOptimizer(), descriptor, error)) return false;
-    std::ifstream in(folder.path / kOptimizerPayload, std::ios::binary);
-    optimizer_bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    if (optimizer_bytes.size() != descriptor.byte_size) {
-        error = "the optimizer's state could not be read back";
+bool PipelineStageSession::Step(RoundFailure& failure) {
+    try {
+        stage_->Step();
+    } catch (const std::exception& e) {
+        failure = Failure(ClassifyTrainingFailure(e.what()), std::string("the optimizer step failed: ") + e.what());
         return false;
     }
-    return true;
+    return WithinMemoryCap("an optimizer step", failure);
+}
+
+bool PipelineStageSession::SendState(const StageStateSink& sink, std::string& error) {
+    // What the step kept for reuse makes room for the copies.
+    FreeUnusedDeviceMemory();
+    // The optimizer's size is known before any of the state is read; its
+    // bytes come after the values.
+    const auto values = [&](std::span<const float> tensor) {
+        return sink.state({reinterpret_cast<const char*>(tensor.data()), tensor.size_bytes()});
+    };
+    const auto begin = [&](uint64_t optimizer_bytes) {
+        return sink.begin(layout_.total_count * sizeof(float), optimizer_bytes) &&
+               StreamModelState(stage_->Model(), layout_, true, values, error);
+    };
+    const bool sent = StreamOptimizerPayloadV2(stage_->StageOptimizer(), begin, sink.optimizer, error);
+    FreeUnusedDeviceMemory();
+    return sent;
 }
 
 bool PipelineStageSession::LoadState(std::span<const float> values, const std::string& optimizer_bytes, std::string& error) {

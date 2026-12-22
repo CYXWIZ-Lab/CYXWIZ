@@ -7,6 +7,7 @@
 #include <cyxwiz/sequential.h>
 
 #include <cstddef>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -44,6 +45,13 @@ bool DescribeModelState(const std::vector<ModelStateEntry>& entries, ModelStateL
 // segments. Fails when the model no longer has this layout.
 bool ReadModelState(IExecutableModel& model, const ModelStateLayout& layout, bool include_frozen,
                     std::vector<float>& values, std::string& error);
+
+// The same values given to `write` in order, a tensor at a time: each is copied
+// from the device and released once written, so the state is never held whole.
+// `write` returning false stops it: then this returns false with an empty
+// `error`.
+bool StreamModelState(IExecutableModel& model, const ModelStateLayout& layout, bool include_frozen,
+                      const std::function<bool(std::span<const float>)>& write, std::string& error);
 
 // Puts `values` (as ReadModelState returns them) into the model. Nothing is
 // written unless the model has this layout, `values` has the layout's length

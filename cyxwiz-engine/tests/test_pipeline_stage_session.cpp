@@ -12,6 +12,9 @@
 //  - a stage's state saved after 10 steps and loaded into stages built anew
 //    goes on as the run that was not stopped (the checkpoint a pipeline job
 //    resumes from);
+//  - a stage's state goes out a tensor at a time and can be stopped anywhere;
+//  - a memory cap refuses a stage that needs more, whole model or not, and
+//    changes nothing for one that fits;
 //  - what a stage refuses: an activation, targets or a gradient that do not
 //    fit it, a state that does not fit, and a graph with a schedule.
 
@@ -132,7 +135,45 @@ bool TrainStep(Stages& stages, double& loss, const std::string& what) {
     }
     Check(ok, what + ": a step trains: " + failure.text);
     if (!ok) return false;
-    for (auto& stage : stages) stage->Step();
+    for (auto& stage : stages) {
+        ok = stage->Step(failure);
+        Check(ok, what + ": an optimizer step: " + failure.text);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+// A stage's whole state as SendState gives it, checked against the sizes it
+// announces: every value of its layout, each tensor on its own.
+bool SaveState(cyxwiz::PipelineStageSession& stage, std::vector<float>& values, std::string& optimizer, std::string& error) {
+    std::string state;
+    optimizer.clear();
+    uint64_t state_bytes = 0, optimizer_bytes = 0;
+    int begun = 0;
+    size_t tensors = 0;
+    cyxwiz::StageStateSink sink;
+    sink.begin = [&](uint64_t of_state, uint64_t of_optimizer) {
+        state_bytes = of_state;
+        optimizer_bytes = of_optimizer;
+        ++begun;
+        return true;
+    };
+    sink.state = [&](std::string_view bytes) {
+        Check(begun == 1 && optimizer.empty(), "the values come after the sizes and before the optimizer's state");
+        state += bytes;
+        ++tensors;
+        return true;
+    };
+    sink.optimizer = [&](std::string_view bytes) {
+        optimizer += bytes;
+        return true;
+    };
+    if (!stage.SendState(sink, error)) return false;
+    Check(state.size() == state_bytes && state_bytes == stage.Layout().total_count * sizeof(float) && optimizer.size() == optimizer_bytes,
+          "a stage's state is as long as announced");
+    Check(tensors == stage.Layout().segments.size(), "the values come a tensor at a time");
+    values.resize(state.size() / sizeof(float));
+    std::memcpy(values.data(), state.data(), state.size());
     return true;
 }
 
@@ -149,7 +190,7 @@ void Merge(Stages& stages, Run& run, const std::string& what) {
     for (auto& stage : stages) {
         std::vector<float> values;
         std::string optimizer, error;
-        Check(stage->SaveState(values, optimizer, error), what + ": a stage's state saves: " + error);
+        Check(SaveState(*stage, values, optimizer, error), what + ": a stage's state saves: " + error);
         Check(!optimizer.empty(), what + ": a stage's optimizer state is written");
         run.values.insert(run.values.end(), values.begin(), values.end());
         for (const auto& segment : stage->Layout().segments) {
@@ -284,7 +325,7 @@ void CheckResume(const std::string& graph, const fs::path& file, const std::vect
     std::vector<std::string> optimizers(first.size());
     for (size_t k = 0; k < first.size(); ++k) {
         std::string error;
-        Check(first[k]->SaveState(values[k], optimizers[k], error), what + ": saved: " + error);
+        Check(SaveState(*first[k], values[k], optimizers[k], error), what + ": saved: " + error);
     }
     first.clear();
 
@@ -315,6 +356,104 @@ void CheckResume(const std::string& graph, const fs::path& file, const std::vect
     Check(!resumed[0]->LoadState(not_finite, optimizers[0], error) && error.find("finite") != std::string::npos,
           "a state that is not finite is refused (" + error + ")");
     Check(!resumed[0]->LoadState(values[0], "not an optimizer state", error), "a damaged optimizer state is refused (" + error + ")");
+}
+
+// Any sink call that returns false stops a state being sent, without an error;
+// the stage then sends it whole and trains on.
+void CheckStoppedState(const std::string& graph, const fs::path& file, size_t layers, uint64_t seed) {
+    Stages stages = OpenStages(graph, file, {}, layers, seed, "a stopped state");
+    if (stages.empty()) return;
+    cyxwiz::RoundFailure failure;
+    Check(stages[0]->AddRows(Rows(file, 0, 2), failure), "rows: " + failure.text);
+    double loss = 0.0;
+    if (!TrainStep(stages, loss, "a stopped state")) return;
+    std::vector<float> values, again;
+    std::string optimizer, optimizer_again, error;
+    Check(SaveState(*stages[0], values, optimizer, error), "a state saves: " + error);
+    for (int stop = 0; stop < 12; ++stop) {
+        int calls = 0;
+        const auto go_on = [&] { return calls++ != stop; };
+        cyxwiz::StageStateSink sink;
+        sink.begin = [&](uint64_t, uint64_t) { return go_on(); };
+        sink.state = [&](std::string_view) { return go_on(); };
+        sink.optimizer = [&](std::string_view) { return go_on(); };
+        Check(!stages[0]->SendState(sink, error) && error.empty() && calls == stop + 1,
+              "a state stopped at call " + std::to_string(stop) + " ends there (" + std::to_string(calls) + " calls)");
+    }
+    Check(SaveState(*stages[0], again, optimizer_again, error) && again == values && optimizer_again == optimizer,
+          "the state after a stopped one is the same");
+    Check(TrainStep(stages, loss, "after a stopped state"), "the stage trains on");
+}
+
+// A cap on the stage's memory: one that is not enough refuses the stage before
+// it is built, with both figures; one that is enough changes no value.
+void CheckMemoryCap(const std::string& graph, const fs::path& file, size_t layers, uint64_t seed) {
+    const auto open = [&](cyxwiz::ModelStageRange range, uint64_t cap, cyxwiz::RoundFailure& failure) {
+        SelectTestDevice();
+        return cyxwiz::PipelineStageSession::Open(Request(graph, file), {range, seed, cap}, failure);
+    };
+    cyxwiz::RoundFailure failure;
+    constexpr uint64_t kEnough = 64ull << 20;  // for a model of about a thousand values
+    auto whole = open({0, layers}, kEnough, failure);
+    Check(whole != nullptr, "a stage under its cap opens: " + failure.text);
+    if (!whole) return;
+    const uint64_t estimate = whole->EstimatedMemoryBytes();
+    std::printf("  the whole model's estimate: %llu bytes, held after the build: %llu\n",
+                static_cast<unsigned long long>(estimate), static_cast<unsigned long long>(whole->PeakMemoryBytes()));
+    // Weights, gradients, two moments and the new weights of a step at least.
+    const uint64_t values = whole->Layout().total_count;
+    Check(estimate > values * 4 * 5 && estimate < values * 4 * 20, "the estimate counts weights, gradients, moments and the step");
+    auto free_stage = open({0, layers}, 0, failure);
+    Check(free_stage && free_stage->EstimatedMemoryBytes() == 0, "without a cap nothing is estimated");
+    std::vector<double> capped_losses, free_losses;
+    std::vector<float> capped_values, free_values;
+    std::string capped_optimizer, free_optimizer, error;
+    const auto train = [&](std::unique_ptr<cyxwiz::PipelineStageSession> stage, std::vector<double>& losses,
+                           std::vector<float>& final_values, std::string& optimizer) {
+        Stages alone;
+        alone.push_back(std::move(stage));
+        Check(alone[0]->AddRows(Rows(file, 0, 5), failure), "rows: " + failure.text);
+        for (int step = 0; step < 5; ++step) {
+            double loss = 0.0;
+            if (!TrainStep(alone, loss, "under a cap")) return;
+            losses.push_back(loss);
+        }
+        Check(alone[0]->PeakMemoryBytes() > 0, "what the stage held was read");
+        Check(SaveState(*alone[0], final_values, optimizer, error), "saved: " + error);
+    };
+    train(std::move(whole), capped_losses, capped_values, capped_optimizer);
+    if (free_stage) train(std::move(free_stage), free_losses, free_values, free_optimizer);
+    Check(!capped_losses.empty() && capped_losses == free_losses && capped_values == free_values && capped_optimizer == free_optimizer,
+          "a cap that is not reached changes no value");
+
+    // The estimate held, but the memory is not there: something on this node
+    // takes it. The next phase of a step sees it and stops.
+    if (auto stage = open({0, layers}, kEnough, failure)) {
+        Check(stage->AddRows(Rows(file, 0, 1), failure), "rows: " + failure.text);
+        const cyxwiz::Tensor other = cyxwiz::Tensor(std::vector<size_t>{kEnough / sizeof(float)});
+        Check(other.ReadData<float>() != nullptr, "the other memory is taken");
+        cyxwiz::StageTensorBytes output, targets;
+        Check(!stage->ForwardNext(output, targets, failure) && failure.kind == cyxwiz::TrainingFailureKind::OutOfMemory,
+              "a stage over its cap while training stops");
+        Check(failure.text.find("holds") != std::string::npos && failure.text.find("this node allows 64 MB") != std::string::npos,
+              "with what it holds and what is allowed (" + failure.text + ")");
+        std::printf("  stopped, over the cap while training: %s\n", failure.text.c_str());
+    } else {
+        Check(false, "a stage under its cap opens: " + failure.text);
+    }
+
+    // The same rule for the whole model and for a stage of it.
+    for (const cyxwiz::ModelStageRange range : {cyxwiz::ModelStageRange{0, layers}, cyxwiz::ModelStageRange{2, layers}}) {
+        auto refused = open(range, 8192, failure);
+        Check(!refused && failure.kind == cyxwiz::TrainingFailureKind::OutOfMemory, "a stage over its cap is refused");
+        Check(failure.text.find("need about") != std::string::npos && failure.text.find("this node allows") != std::string::npos,
+              "with what it needs and what is allowed (" + failure.text + ")");
+        std::printf("  refused, over the cap: %s\n", failure.text.c_str());
+    }
+    // One layer's weights alone (32 x 8 float32) over the cap: nothing is built to find out.
+    auto refused = open({0, layers}, 512, failure);
+    Check(!refused && failure.kind == cyxwiz::TrainingFailureKind::OutOfMemory && failure.text.find("alone") != std::string::npos,
+          "a layer over the cap by itself is refused (" + failure.text + ")");
 }
 
 void CheckRefusals(const std::string& graph, const fs::path& file, size_t layers, uint64_t seed) {
@@ -411,6 +550,8 @@ int main() {
         CompareWithRoundTrainer(graph, file, whole, seed);
         CheckResume(graph, file, {2}, layers, seed, whole);
     }
+    CheckStoppedState(graph, file, layers, seed);
+    CheckMemoryCap(graph, file, layers, seed);
     CheckRefusals(graph, file, layers, seed);
 
     fs::remove_all(work, ec);

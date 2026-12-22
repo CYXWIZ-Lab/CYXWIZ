@@ -20,11 +20,13 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace cyxwiz::servernode {
@@ -140,6 +142,15 @@ std::filesystem::path GroupDataDir(const std::string& group_id) {
 
 }  // namespace
 
+bool ParseMemoryCapMb(const char* text, uint64_t& bytes) {
+    const char* end = text + std::strlen(text);
+    uint64_t megabytes = 0;
+    const auto [last, problem] = std::from_chars(text, end, megabytes);
+    if (problem != std::errc() || last != end || megabytes == 0 || megabytes > (UINT64_MAX >> 20)) return false;
+    bytes = megabytes << 20;
+    return true;
+}
+
 const char* GroupWorkerStateName(GroupWorkerState state) {
     switch (state) {
         case GroupWorkerState::NotStarted: return "Not in a group";
@@ -163,7 +174,12 @@ class GroupWorker::Session {
 public:
     explicit Session(GroupWorker& worker) : worker_(worker) {
         grpc::ChannelArguments arguments;
+        // Pings go on while the stage link carries nothing: a stage waits for
+        // minutes while another sends its state, and a router forgets a quiet
+        // connection sooner. An answer can queue behind a state on a slow line.
         arguments.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS, 30'000);
+        arguments.SetInt(GRPC_ARG_KEEPALIVE_TIMEOUT_MS, 60'000);
+        arguments.SetInt(GRPC_ARG_HTTP2_MAX_PINGS_WITHOUT_DATA, 0);
         // gRPC waits up to two minutes between attempts by default: too long for
         // a node whose line is back while the group trains without it.
         arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 10'000);
@@ -230,6 +246,10 @@ public:
     Step BuildModel() {
         if (session_) return Step::Ok;
         worker_.Set(GroupWorkerState::BuildingModel);
+        if (worker_.options_.memory_cap_bytes > 0) {
+            return Fail(pb::LeaveRequest::REASON_OUT_OF_MEMORY,
+                        "this node has a memory cap, which is kept for a stage of a pipeline job only; this job trains in rounds");
+        }
         std::string error;
         std::string sample_path;
         if (!TrainingInputName(job_.model_definition(), dataset_name_, error) || !PartFile(job_.sample(), sample_path, error)) {
@@ -462,6 +482,7 @@ public:
         PipelineStageOptions options;
         options.range = {plan.first_layer(), plan.end_layer()};
         options.model_seed = plan.model_seed();
+        options.memory_cap_bytes = worker_.options_.memory_cap_bytes;
         RoundFailure failure;
         SelectDevice();
         stage_ = PipelineStageSession::Open(request, options, failure);
@@ -470,6 +491,8 @@ public:
             status.state_values = stage_->Layout().total_count;
             status.stage = plan.stage();
             status.stages = plan.stages();
+            status.stage_memory_estimate = stage_->EstimatedMemoryBytes();
+            status.stage_memory_peak = stage_->PeakMemoryBytes();
         });
         spdlog::info("Group worker: stage {} of {} built (layers {} to {}, {} values, layout {})", plan.stage() + 1,
                      plan.stages(), plan.first_layer(), plan.end_layer(), stage_->Layout().total_count, stage_->Layout().hash);
@@ -479,6 +502,7 @@ public:
     // A pipeline job's stream: every step's traffic until the job ends.
     Step StageLink() {
         worker_.Set(GroupWorkerState::Training);
+        link_finished_ = false;
         Call call(worker_, 0);  // as long as the job
         auto stream = stub_->StageLink(&call.context);
         pb::StageMessage start;
@@ -513,8 +537,11 @@ public:
                                 "the coordinator sent a stage message out of turn (" + std::to_string(static_cast<int>(message.kind_case())) + ")");
             }
             if (step != Step::Ok) {
-                call.context.TryCancel();
-                stream->Finish();
+                // A call is finished once: FinishLink did it when the stream broke.
+                if (!link_finished_) {
+                    call.context.TryCancel();
+                    stream->Finish();
+                }
                 return step;
             }
         }
@@ -765,6 +792,7 @@ private:
     // The stream ended without the coordinator's end: how the call ended says what to do.
     Step FinishLink(StageStream& stream, const char* what) {
         const grpc::Status status = stream.Finish();
+        link_finished_ = true;
         if (worker_.stop_.load()) return Step::End;
         const std::string text = std::string("the stage link to the coordinator ended (") +
                                  (status.ok() ? "closed" : status.error_message()) +
@@ -787,10 +815,10 @@ private:
         return true;
     }
 
-    bool WritePieces(StageStream& stream, const std::string& bytes) {
+    bool WritePieces(StageStream& stream, std::string_view bytes) {
         for (size_t offset = 0; offset < bytes.size(); offset += PieceBytes()) {
             pb::StageMessage piece;
-            piece.set_data(bytes.substr(offset, PieceBytes()));
+            piece.set_data(bytes.data() + offset, std::min(PieceBytes(), bytes.size() - offset));
             if (!stream.Write(piece)) return false;
         }
         return true;
@@ -801,6 +829,7 @@ private:
         run.in_flight = false;
         worker_.Update([&](GroupWorkerStatus& status) {
             status.stage_steps = step;
+            status.stage_memory_peak = stage_->PeakMemoryBytes();
             if (has_loss) status.last_loss = loss;
         });
     }
@@ -846,7 +875,7 @@ private:
             const auto loss_started = Clock::now();
             double loss = 0.0;
             if (!stage_->LossAndBackward(nullptr, nullptr, loss, nullptr, failure)) return Fail(ReasonOf(failure.kind), failure.text);
-            stage_->Step();
+            if (!stage_->Step(failure)) return Fail(ReasonOf(failure.kind), failure.text);
             pb::StageMessage message;
             pb::StageBackward* backward = message.mutable_backward();
             backward->set_step(run.step);
@@ -925,7 +954,7 @@ private:
         backward->set_compute_seconds(std::chrono::duration<double>(Clock::now() - started).count());
         if (!stream.Write(message) || !WritePieces(stream, gradient.bytes)) return FinishLink(stream, "send the step's gradient");
         // The optimizer step while the gradient travels back.
-        stage_->Step();
+        if (!stage_->Step(failure)) return Fail(ReasonOf(failure.kind), failure.text);
         Stepped(run, forward.step(), loss, true);
         if (forward.checkpoint()) return SendCheckpoint(stream, forward.step());
         return Step::Ok;
@@ -968,38 +997,54 @@ private:
                 if (!stream.Write(message) || !WritePieces(stream, before.bytes)) return FinishLink(stream, "send the step's gradient");
             }
         }
-        stage_->Step();
+        if (RoundFailure failure; !stage_->Step(failure)) return Fail(ReasonOf(failure.kind), failure.text);
         run.backward_seconds = std::chrono::duration<double>(Clock::now() - started).count();
         Stepped(run, backward.step(), backward.loss(), stage_->IsFirst());
         if (backward.checkpoint()) return SendCheckpoint(stream, backward.step());
         return Step::Ok;
     }
 
-    // The stage's whole state after `step`: its values, then its optimizer's.
+    // The stage's whole state after `step`: its values, then its optimizer's,
+    // sent as they are read from the device, a tensor at a time; then their
+    // hashes.
     Step SendCheckpoint(StageStream& stream, uint64_t step) {
-        std::vector<float> values;
-        std::string optimizer;
+        Sha256Hasher state_hash, optimizer_hash;
+        std::string hash_error;
+        uint64_t sent_bytes = 0;
+        bool open = true;
+        const auto send = [&](Sha256Hasher& hash) {
+            return [&](std::string_view bytes) {
+                if (!hash.Update(bytes, hash_error)) return false;
+                sent_bytes += bytes.size();
+                return open = WritePieces(stream, bytes);
+            };
+        };
+        StageStateSink sink;
+        sink.begin = [&](uint64_t state_bytes, uint64_t optimizer_bytes) {
+            pb::StageMessage message;
+            pb::StageCheckpoint* checkpoint = message.mutable_checkpoint();
+            checkpoint->set_step(step);
+            checkpoint->set_layout_hash(stage_->Layout().hash);
+            checkpoint->set_state_bytes(state_bytes);
+            checkpoint->set_optimizer_bytes(optimizer_bytes);
+            return open = stream.Write(message);
+        };
+        sink.state = send(state_hash);
+        sink.optimizer = send(optimizer_hash);
+        const auto started = Clock::now();
         std::string error;
-        if (!stage_->SaveState(values, optimizer, error)) {
-            return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "the stage's state could not be saved: " + error);
-        }
-        const std::string state = FloatBytes(values);
-        Sha256Hasher hasher;
-        std::string digest;
-        if (!hasher.Update(state, error) || !hasher.Update(optimizer, error) || !hasher.Finish(digest, error)) {
-            return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "the stage's state could not be hashed: " + error);
-        }
+        const bool sent = stage_->SendState(sink, error);
+        if (!open) return FinishLink(stream, "send the stage's state");
         pb::StageMessage message;
-        pb::StageCheckpoint* checkpoint = message.mutable_checkpoint();
-        checkpoint->set_step(step);
-        checkpoint->set_layout_hash(stage_->Layout().hash);
-        checkpoint->set_state_bytes(state.size());
-        checkpoint->set_optimizer_bytes(optimizer.size());
-        checkpoint->set_sha256(digest);
-        if (!stream.Write(message) || !WritePieces(stream, state) || !WritePieces(stream, optimizer)) {
-            return FinishLink(stream, "send the stage's state");
+        pb::StageCheckpointEnd* end = message.mutable_checkpoint_end();
+        if (!sent || !state_hash.Finish(*end->mutable_state_sha256(), hash_error) ||
+            !optimizer_hash.Finish(*end->mutable_optimizer_sha256(), hash_error)) {
+            return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR,
+                        "the stage's state could not be sent: " + (error.empty() ? hash_error : error));
         }
-        spdlog::info("Group worker: step {}: the stage's state sent ({} bytes)", step, state.size() + optimizer.size());
+        if (!stream.Write(message)) return FinishLink(stream, "send the stage's state");
+        spdlog::info("Group worker: step {}: the stage's state sent ({} bytes in {:.1f} s)", step, sent_bytes,
+                     std::chrono::duration<double>(Clock::now() - started).count());
         return Step::Ok;
     }
 
@@ -1064,6 +1109,7 @@ private:
     std::unique_ptr<pb::TrainingGroupService::Stub> stub_;
     std::unique_ptr<RoundTrainingSession> session_;
     std::unique_ptr<PipelineStageSession> stage_;  // a pipeline job's stage, in place of session_
+    bool link_finished_ = false;                   // the stage link's call was finished
     pb::GroupJobSpec job_;
     pb::GroupSettings settings_;
     bool joined_once_ = false;

@@ -72,27 +72,24 @@ bool ResolvePayloadPath(
     return true;
 }
 
-bool WriteArchiveAtomic(
-    const fs::path& checkpoint_directory,
-    const std::string& relative_path,
+using ByteSink = std::function<bool(std::string_view)>;
+
+// What an archive holds before its tensors' bytes (magic, header size,
+// header), and its size with them.
+bool DescribeArchive(
     const std::string& payload_type,
     const json& metadata,
     const TensorMap& tensors,
-    CheckpointPayloadKind kind,
-    CheckpointPayloadDescriptor& descriptor,
+    std::string& head,
+    std::uint64_t& archive_bytes,
     std::string& error)
 {
-    error.clear();
-    fs::path final_path;
-    if (!ResolvePayloadPath(checkpoint_directory, relative_path,
-                            final_path, error)) {
-        return false;
-    }
     if (payload_type == "model_parameters" && tensors.empty()) {
         error = "checkpoint tensor payload cannot be empty";
         return false;
     }
 
+    std::uint64_t tensor_bytes = 0;
     json tensor_inventory = json::array();
     for (const auto& [name, tensor] : tensors) {
         if (name.empty() || tensor.NumBytes() == 0) {
@@ -105,6 +102,7 @@ bool WriteArchiveAtomic(
             {"data_type", static_cast<int>(tensor.GetDataType())},
             {"byte_size", tensor.NumBytes()},
         });
+        tensor_bytes += tensor.NumBytes();
     }
     const json header = {
         {"archive_schema_version", kArchiveSchemaVersion},
@@ -115,6 +113,51 @@ bool WriteArchiveAtomic(
     const std::string header_bytes = header.dump();
     if (header_bytes.size() > kMaxArchiveHeaderBytes) {
         error = "checkpoint payload header is too large";
+        return false;
+    }
+    const std::uint64_t header_size = header_bytes.size();
+    head.assign(kArchiveMagic.data(), kArchiveMagic.size());
+    head.append(reinterpret_cast<const char*>(&header_size),
+                sizeof(header_size));
+    head += header_bytes;
+    archive_bytes = head.size() + tensor_bytes;
+    return true;
+}
+
+// The tensors' bytes, each released once written: a tensor read back from the
+// device keeps its host copy as long as it lives. False when `write` stops it.
+bool WriteArchiveTensors(TensorMap tensors, const ByteSink& write)
+{
+    while (!tensors.empty()) {
+        const auto entry = tensors.extract(tensors.begin());
+        const Tensor& tensor = entry.mapped();
+        if (!write({static_cast<const char*>(tensor.ReadData()),
+                    tensor.NumBytes()})) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool WriteArchiveAtomic(
+    const fs::path& checkpoint_directory,
+    const std::string& relative_path,
+    const std::string& payload_type,
+    const json& metadata,
+    TensorMap tensors,
+    CheckpointPayloadKind kind,
+    CheckpointPayloadDescriptor& descriptor,
+    std::string& error)
+{
+    error.clear();
+    fs::path final_path;
+    if (!ResolvePayloadPath(checkpoint_directory, relative_path,
+                            final_path, error)) {
+        return false;
+    }
+    std::string head;
+    std::uint64_t archive_bytes = 0;
+    if (!DescribeArchive(payload_type, metadata, tensors, head, archive_bytes, error)) {
         return false;
     }
 
@@ -140,17 +183,11 @@ bool WriteArchiveAtomic(
             error = "could not open temporary checkpoint payload";
             return false;
         }
-        const std::uint64_t header_size = header_bytes.size();
-        output.write(kArchiveMagic.data(), kArchiveMagic.size());
-        output.write(reinterpret_cast<const char*>(&header_size),
-                     sizeof(header_size));
-        output.write(header_bytes.data(),
-                     static_cast<std::streamsize>(header_bytes.size()));
-        for (const auto& [name, tensor] : tensors) {
-            (void)name;
-            output.write(static_cast<const char*>(tensor.ReadData()),
-                         static_cast<std::streamsize>(tensor.NumBytes()));
-        }
+        const auto write = [&output](std::string_view bytes) {
+            output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            return output.good();
+        };
+        if (write(head)) WriteArchiveTensors(std::move(tensors), write);
         output.flush();
         if (!output.good()) {
             error = "could not write checkpoint payload";
@@ -166,7 +203,7 @@ bool WriteArchiveAtomic(
             return false;
         }
         const std::uint64_t byte_size = fs::file_size(temporary_path, ec);
-        if (ec || byte_size == 0) {
+        if (ec || byte_size != archive_bytes) {
             error = "could not measure checkpoint payload";
             fs::remove(temporary_path, ec);
             return false;
@@ -355,10 +392,9 @@ bool SaveModelParameters(const fs::path& checkpoint_directory, const std::string
                          CheckpointPayloadDescriptor& descriptor, std::string& error) {
     const ScopedArrayFireHostSyncAttribution attribution(
         ArrayFireHostSyncCategory::CheckpointOutput, "SaveModelPayloadV2");
-    const auto parameters = model.GetParameters();
     return WriteArchiveAtomic(
         checkpoint_directory, relative_path, "model_parameters", json::object(),
-        parameters, CheckpointPayloadKind::ModelParameters, descriptor, error);
+        model.GetParameters(), CheckpointPayloadKind::ModelParameters, descriptor, error);
 }
 
 template <typename Model>
@@ -432,6 +468,21 @@ bool LoadModelPayloadV2(
     return LoadModelParameters(checkpoint_directory, descriptor, model, error);
 }
 
+namespace {
+
+json OptimizerMetadata(const OptimizerState& state)
+{
+    return {
+        {"optimizer_state_schema_version", state.schema_version},
+        {"optimizer_type", state.optimizer_type},
+        {"learning_rate", state.learning_rate},
+        {"step_count", state.step_count},
+        {"hyperparameters", state.hyperparameters},
+    };
+}
+
+}  // namespace
+
 bool SaveOptimizerPayloadV2(
     const fs::path& checkpoint_directory,
     const std::string& relative_path,
@@ -443,16 +494,27 @@ bool SaveOptimizerPayloadV2(
         ArrayFireHostSyncCategory::CheckpointOutput, "SaveOptimizerPayloadV2");
     OptimizerState state;
     if (!optimizer.ExportState(state, error)) return false;
-    const json metadata = {
-        {"optimizer_state_schema_version", state.schema_version},
-        {"optimizer_type", state.optimizer_type},
-        {"learning_rate", state.learning_rate},
-        {"step_count", state.step_count},
-        {"hyperparameters", state.hyperparameters},
-    };
+    const json metadata = OptimizerMetadata(state);
     return WriteArchiveAtomic(
         checkpoint_directory, relative_path, "optimizer_state", metadata,
-        state.tensors, CheckpointPayloadKind::OptimizerState, descriptor, error);
+        std::move(state.tensors), CheckpointPayloadKind::OptimizerState, descriptor, error);
+}
+
+bool StreamOptimizerPayloadV2(
+    const Optimizer& optimizer,
+    const std::function<bool(std::uint64_t)>& begin,
+    const std::function<bool(std::string_view)>& write,
+    std::string& error)
+{
+    error.clear();
+    const ScopedArrayFireHostSyncAttribution attribution(
+        ArrayFireHostSyncCategory::CheckpointOutput, "StreamOptimizerPayloadV2");
+    OptimizerState state;
+    std::string head;
+    std::uint64_t bytes = 0;
+    return optimizer.ExportState(state, error) &&
+           DescribeArchive("optimizer_state", OptimizerMetadata(state), state.tensors, head, bytes, error) &&
+           begin(bytes) && write(head) && WriteArchiveTensors(std::move(state.tensors), write);
 }
 
 bool LoadOptimizerPayloadV2(

@@ -26,9 +26,11 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cyxwiz {
@@ -44,6 +46,20 @@ struct PipelineStageOptions {
     // The run's seed: every stage builds its part of one model from it. It
     // replaces the graph's own model seed.
     uint64_t model_seed = 0;
+    // The most memory the stage may hold for its tensors, on the compute
+    // device and in the host's memory together; 0: no limit. The stage's
+    // training memory is estimated before it is built, and a stage that needs
+    // more is refused; what it holds is checked after every forward, backward
+    // and step.
+    uint64_t memory_cap_bytes = 0;
+};
+
+// Where a stage's state goes (SendState). A call that returns false stops it.
+struct StageStateSink {
+    // First, once: the bytes of the values and of the optimizer's state.
+    std::function<bool(uint64_t state_bytes, uint64_t optimizer_bytes)> begin;
+    std::function<bool(std::string_view)> state;      // the values, a tensor at a time
+    std::function<bool(std::string_view)> optimizer;  // then the optimizer's state
 };
 
 // A tensor as it travels between stages: little-endian, row-major, the batch
@@ -111,20 +127,30 @@ public:
     // last output. Gives the gradient of its input unless it is the first.
     bool Backward(const StageTensorBytes& output_gradient, StageTensorBytes* input_gradient, RoundFailure& failure);
     // The optimizer step of the last backward's gradients.
-    void Step();
+    bool Step(RoundFailure& failure);
 
-    // The stage's whole state: its values in its layout's order (every
-    // tensor), and its optimizer's state as a checkpoint writes it
-    // (optimizer/state.bin, checkpoint_payload_io.h).
-    bool SaveState(std::vector<float>& values, std::string& optimizer_bytes, std::string& error);
-    // Puts a state SaveState gave back into the stage (a job resumed from a
+    // Gives the stage's whole state to `sink`: its values in its layout's
+    // order (every tensor, float32), then its optimizer's state as a
+    // checkpoint writes it (optimizer/state.bin, checkpoint_payload_io.h). One
+    // tensor at a time is in the host's memory. False with an empty `error`
+    // when the sink stopped it.
+    bool SendState(const StageStateSink& sink, std::string& error);
+    // Puts a state SendState gave back into the stage (a job resumed from a
     // checkpoint). Nothing is written unless both parts fit the stage.
     bool LoadState(std::span<const float> values, const std::string& optimizer_bytes, std::string& error);
+
+    // The most the stage was estimated to hold (0 without a cap: not
+    // estimated), and the most it was seen to hold.
+    uint64_t EstimatedMemoryBytes() const { return estimated_memory_; }
+    uint64_t PeakMemoryBytes() const { return peak_memory_; }
 
 private:
     PipelineStageSession();
     static bool ToBytes(const Tensor& tensor, StageTensorBytes& out, std::string& error);
     static Tensor FromBytes(const StageTensorBytes& tensor);
+    bool FitsMemoryCap(const PipelineStageOptions& options, RoundFailure& failure);
+    // Notes what the stage holds after `what`; false when it is over the cap.
+    bool WithinMemoryCap(const char* what, RoundFailure& failure);
 
     PreparedGroupJob job_;
     std::unique_ptr<ExecutionDeviceContext> device_;
@@ -134,6 +160,9 @@ private:
     std::unique_ptr<ModelStage> stage_;
     ModelStateLayout layout_;
     int batch_size_ = 1;
+    uint64_t memory_cap_ = 0;
+    uint64_t estimated_memory_ = 0;
+    uint64_t peak_memory_ = 0;
     std::unique_ptr<LeasedRowsReader> rows_;
     // The first stage's batches, in order: one batcher for each AddRows
     struct Rows;

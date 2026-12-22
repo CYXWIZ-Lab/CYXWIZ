@@ -6,6 +6,7 @@
 #include <cyxwiz/loss.h>
 #include <cyxwiz/optimizer.h>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -123,6 +124,14 @@ struct ModelStageRange {
 // model's (the stage's model holds modules from FirstModuleIndex() on).
 BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels = nullptr,
                                      const std::optional<ModelStageRange>& stage = std::nullopt);
+
+// Builds the layers of `stage` one at a time, on a model that holds only that
+// layer when `visit` gets it (with the layer's provenance), and drops each
+// before the next: a stage larger than memory can be looked at. The random
+// draws are those of a build. False with `error` when a layer does not build.
+using BuiltLayerVisitor = std::function<void(SequentialModel& layer, const std::vector<BuiltModuleProvenance>& provenance)>;
+bool VisitStageLayers(const TrainingConfiguration& config, const ModelStageRange& stage, const BuiltLayerVisitor& visit,
+                      std::string& error);
 
 // The shape (rows x values per row) of an Embedding layer's weights file, as
 // the layer reads it: a matrix of numbers, or word vectors as text (a word

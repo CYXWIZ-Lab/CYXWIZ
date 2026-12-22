@@ -41,7 +41,18 @@ struct GroupWorkerOptions {
     std::function<void()> select_device;
     // The longest wait between two attempts to reach the coordinator.
     double retry_seconds_max = 30.0;
+    // The most memory a pipeline stage may hold on this node for its weights,
+    // gradients, optimizer state and activations (on the device and in the
+    // host's memory; the program itself is not counted). 0: no limit. A stage
+    // that needs more is refused before it is built; one that passes it while
+    // training stops, and the job with it. A job in rounds is refused when
+    // this is set: rounds do not keep a cap yet.
+    uint64_t memory_cap_bytes = 0;
 };
+
+// A memory cap as a command line gives it: whole megabytes (1024 x 1024
+// bytes) above 0. False when `text` is not one.
+bool ParseMemoryCapMb(const char* text, uint64_t& bytes);
 
 enum class GroupWorkerState {
     NotStarted,
@@ -79,6 +90,10 @@ struct GroupWorkerStatus {
     uint32_t stage = 0;
     uint32_t stages = 0;
     uint64_t stage_steps = 0;
+    // The stage's memory: the estimate it was let in on (0: this node has no
+    // cap) and the most it held so far.
+    uint64_t stage_memory_estimate = 0;
+    uint64_t stage_memory_peak = 0;
     // The link as the coordinator measured it (0 until measured).
     double up_mbit = 0.0;
     double down_mbit = 0.0;

@@ -86,6 +86,8 @@ void PrintUsage(const char* program) {
               << "                       https://HOST:PORT); with --group-ticket-file\n"
               << "  --group-ticket-file=PATH File holding this node's ticket for that group; keep it to its\n"
               << "                       owner (chmod 600)\n"
+              << "  --group-memory-cap-mb=N The most memory, in megabytes, a pipeline stage of that\n"
+              << "                       group may hold here; a stage that needs more is refused\n"
               << "  --tls                Enable TLS for gRPC servers\n"
               << "  --tls-cert=PATH      Path to TLS certificate file\n"
               << "  --tls-key=PATH       Path to TLS private key file\n"
@@ -126,6 +128,7 @@ struct DaemonConfig {
     std::string group_coordinator;            // join this coordinator's training group
     std::string group_ticket_file;
     bool group_ticket_on_command_line = false;  // --group-ticket=: refused
+    std::string group_memory_cap_mb;
     std::string p2p_secret_file;
     bool p2p_secret_on_command_line = false;  // --p2p-secret=: refused
     std::string p2p_secret;                   // read from p2p_secret_file
@@ -403,6 +406,8 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             config.group_coordinator = argv[i] + 20;
         } else if (std::strncmp(argv[i], "--group-ticket-file=", 20) == 0) {
             config.group_ticket_file = argv[i] + 20;
+        } else if (std::strncmp(argv[i], "--group-memory-cap-mb=", 22) == 0) {
+            config.group_memory_cap_mb = argv[i][22] ? argv[i] + 22 : "0";  // empty is not a number either
         } else if (std::strncmp(argv[i], "--group-ticket=", 15) == 0) {
             config.group_ticket_on_command_line = true;
         } else if (std::strcmp(argv[i], "--tls") == 0) {
@@ -456,6 +461,14 @@ int main(int argc, char** argv) {
     }
     if (cli_config.group_coordinator.empty() != cli_config.group_ticket_file.empty()) {
         std::cerr << "--group-coordinator and --group-ticket-file go together" << std::endl;
+        return 1;
+    }
+    uint64_t group_memory_cap_bytes = 0;
+    if (!cli_config.group_memory_cap_mb.empty() &&
+        (cli_config.group_coordinator.empty() ||
+         !cyxwiz::servernode::ParseMemoryCapMb(cli_config.group_memory_cap_mb.c_str(), group_memory_cap_bytes))) {
+        std::cerr << "--group-memory-cap-mb takes a whole number of megabytes above 0, and goes with --group-coordinator"
+                  << std::endl;
         return 1;
     }
 
@@ -929,6 +942,7 @@ int main(int argc, char** argv) {
                 group_options.coordinator_address = cli_config.group_coordinator;
                 group_options.ticket = ticket.secret;
                 group_options.node_version = cyxwiz::GetVersionString();
+                group_options.memory_cap_bytes = group_memory_cap_bytes;
                 group_worker = std::make_unique<cyxwiz::servernode::GroupWorker>(std::move(group_options));
                 group_worker->Start();
             }

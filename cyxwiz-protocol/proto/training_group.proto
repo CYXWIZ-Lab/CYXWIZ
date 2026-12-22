@@ -390,7 +390,8 @@ message LeaveResponse {}
 //   last stage:  backward (the gradient of its input, and the step's loss), data
 //   coordinator: the same to the stage before, ... to the first stage
 //   every stage: its optimizer step; then, when the step's relayed forward or
-//                backward said so, checkpoint (its whole state), data
+//                backward said so, checkpoint (its whole state), data,
+//                checkpoint_end (the hashes)
 //   ... the next step, until the coordinator sends end.
 // The whole model as one stage (the unsplit run a pipeline is compared with)
 // steps its optimizer and sends backward with the loss and no gradient; the
@@ -448,13 +449,21 @@ message StageBackward {
 
 // A stage's whole state after a step: its values in its layout's order (every
 // tensor, float32), then its optimizer's state as the Engine writes it in a
-// checkpoint (optimizer/state.bin), in data pieces.
+// checkpoint (optimizer/state.bin), in data pieces, then StageCheckpointEnd.
+// Neither side holds a state: a stage sends tensor by tensor and the
+// coordinator writes the pieces to disk as they arrive, so the hashes, known
+// once the bytes were read, come after them.
 message StageCheckpoint {
   uint64 step = 1;
   string layout_hash = 2;        // the stage's
   uint64 state_bytes = 3;
   uint64 optimizer_bytes = 4;
-  string sha256 = 5;             // of the state's and the optimizer's bytes together
+}
+
+// Follows a checkpoint's last data piece.
+message StageCheckpointEnd {
+  string state_sha256 = 1;
+  string optimizer_sha256 = 2;
 }
 
 message StageEnd {
@@ -472,5 +481,6 @@ message StageMessage {
     StageCheckpoint checkpoint = 5;
     bytes data = 6;
     StageEnd end = 7;
+    StageCheckpointEnd checkpoint_end = 8;
   }
 }

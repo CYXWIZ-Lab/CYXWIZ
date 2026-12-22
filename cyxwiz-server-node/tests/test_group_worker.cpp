@@ -355,6 +355,7 @@ public:
     static constexpr uint64_t kSteps = 3;
     bool first = true;          // the worker is the first stage, else the last
     bool misfit = false;        // the activations sent are one value a row too wide
+    bool break_checkpoint = false;  // the link ends after a checkpoint's first piece
     std::mutex mutex;
     uint32_t protocol_version = 0;
     std::vector<wire::ModelDescription> descriptions;
@@ -406,8 +407,19 @@ private:
                         std::to_string(checkpoint.state_bytes()) + " state bytes");
         }
         std::string data;
+        if (break_checkpoint) {
+            wire::StageMessage piece;
+            if (!stream.Read(&piece) || !piece.has_data()) return Fail("the checkpoint's first piece");
+            return grpc::Status(grpc::StatusCode::UNAVAILABLE, "the line broke");
+        }
         if (!ReadData(stream, checkpoint.state_bytes() + checkpoint.optimizer_bytes(), data)) return Fail("the checkpoint's bytes");
-        if (Sha256Of(data) != checkpoint.sha256()) return Fail("the checkpoint's hash");
+        wire::StageMessage last;
+        if (!stream.Read(&last) || !last.has_checkpoint_end()) return Fail("no hashes after the checkpoint's bytes");
+        const size_t state_bytes = static_cast<size_t>(checkpoint.state_bytes());
+        if (Sha256Of(data.substr(0, state_bytes)) != last.checkpoint_end().state_sha256() ||
+            Sha256Of(data.substr(state_bytes)) != last.checkpoint_end().optimizer_sha256()) {
+            return Fail("the checkpoint's hashes");
+        }
         std::lock_guard<std::mutex> lock(mutex);
         checkpoints.push_back(step);
         return grpc::Status::OK;
@@ -712,6 +724,18 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         CHECK(coordinator.leaves[0].reason() == wire::LeaveRequest::REASON_DATA_ERROR);
     }
 
+    SECTION("a job in rounds is refused on a node with a memory cap") {
+        auto options = Options(port, "the-ticket-of-this-node");
+        options.memory_cap_bytes = 1ull << 30;
+        cyxwiz::servernode::GroupWorker worker(options);
+        worker.Run();
+        CHECK(worker.Status().state == cyxwiz::servernode::GroupWorkerState::Failed);
+        CHECK(worker.Status().text.find("this job trains in rounds") != std::string::npos);
+        std::lock_guard<std::mutex> lock(coordinator.mutex);
+        REQUIRE(coordinator.leaves.size() == 1);
+        CHECK(coordinator.leaves[0].reason() == wire::LeaveRequest::REASON_OUT_OF_MEMORY);
+    }
+
     SECTION("Stop ends a worker that waits for a coordinator that is not there") {
         server->Shutdown();
         cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
@@ -756,6 +780,17 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
 
     server->Shutdown();
     fs::remove_all(work, ec);
+}
+
+TEST_CASE("A memory cap on a command line is whole megabytes above 0", "[group][worker]") {
+    uint64_t bytes = 7;
+    CHECK(cyxwiz::servernode::ParseMemoryCapMb("3072", bytes));
+    CHECK(bytes == 3072ull << 20);
+    for (const char* text : {"", "0", "-1", "3 GB", "3.5", "99999999999999999999", "17592186044416"}) {
+        INFO(text);
+        CHECK_FALSE(cyxwiz::servernode::ParseMemoryCapMb(text, bytes));
+    }
+    CHECK(bytes == 3072ull << 20);
 }
 
 TEST_CASE("A pipeline stage worker trains its stage over the stage link", "[group][worker][pipeline]") {
@@ -832,6 +867,51 @@ TEST_CASE("A pipeline stage worker trains its stage over the stage link", "[grou
         CHECK(status.stage_steps == 0);
         std::lock_guard<std::mutex> lock(coordinator.mutex);
         CHECK(coordinator.leaves.size() == 1);
+    }
+
+    SECTION("a link that breaks in the middle of a checkpoint ends the worker") {
+        coordinator.first = false;
+        coordinator.break_checkpoint = true;
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        worker.Run();
+        const auto status = worker.Status();
+        INFO(status.text);
+        CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Failed);
+        CHECK(status.text.find("the line broke") != std::string::npos);
+        CHECK(status.stage_steps == 2);
+        CHECK(coordinator.checkpoints.empty());
+    }
+
+    SECTION("a memory cap refuses a stage that needs more, before it is built, and says why") {
+        coordinator.first = false;
+        auto options = Options(port, "the-ticket-of-this-node");
+        options.memory_cap_bytes = 8192;
+        cyxwiz::servernode::GroupWorker worker(options);
+        worker.Run();
+        const auto status = worker.Status();
+        INFO(status.text);
+        CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Failed);
+        CHECK(status.text.find("need about") != std::string::npos);
+        CHECK(status.text.find("this node allows") != std::string::npos);
+        std::lock_guard<std::mutex> lock(coordinator.mutex);
+        CHECK(coordinator.descriptions.empty());
+        REQUIRE(coordinator.leaves.size() == 1);
+        CHECK(coordinator.leaves[0].reason() == wire::LeaveRequest::REASON_OUT_OF_MEMORY);
+        CHECK(coordinator.leaves[0].text() == status.text);
+    }
+
+    SECTION("a stage under its memory cap trains, and what it held is known") {
+        coordinator.first = false;
+        auto options = Options(port, "the-ticket-of-this-node");
+        options.memory_cap_bytes = 256ull << 20;
+        cyxwiz::servernode::GroupWorker worker(options);
+        worker.Run();
+        const auto status = worker.Status();
+        INFO(status.text);
+        CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Finished);
+        CHECK(status.stage_memory_estimate > 0);
+        CHECK(status.stage_memory_peak > 0);
+        CHECK(status.stage_memory_peak <= options.memory_cap_bytes);
     }
 
     server->Shutdown();

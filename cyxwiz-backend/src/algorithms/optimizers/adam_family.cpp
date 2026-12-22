@@ -233,8 +233,16 @@ void AdamOptimizer::StepImpl(
         const Tensor& grad = grad_it->second;
 
 
+        // One tensor at a time (kStepInTurnBytes): each new moment replaces the
+        // old one, whose memory is free before the next is worked out.
+        const bool in_turn = param.NumBytes() >= kStepInTurnBytes;
+        const bool first_step = m_.find(name) == m_.end();
+
         // Initialize state only after fallback policy authorizes work.
-        if (m_.find(name) == m_.end()) {
+        if (first_step && in_turn) {
+            // Moments of 0 below, which take no memory
+            parameter_steps_[name] = 0;
+        } else if (first_step) {
             m_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
             v_[name] = Tensor::Zeros(param.Shape(), DataType::Float32);
             parameter_steps_[name] = 0;
@@ -249,18 +257,39 @@ void AdamOptimizer::StepImpl(
         try {
             af::array param_gpu = param.GetSemanticArray();
             af::array grad_gpu = grad.GetSemanticArray();
-            af::array m_gpu = m_[name].GetSemanticArray();
-            af::array v_gpu = v_[name].GetSemanticArray();
+            const auto moment = [&](std::map<std::string, Tensor>& moments) {
+                return first_step && in_turn ? af::constant(0.0f, param_gpu.dims()) : moments[name].GetSemanticArray();
+            };
+            af::array m_gpu = moment(m_);
+            af::array v_gpu = moment(v_);
 
             if (wd > 0.0f) {
                 param_gpu = param_gpu * (1.0f - lr * wd);
             }
 
+            // Waited for: ArrayFire's CPU queue holds a tensor until the work
+            // that reads it has run, so the old one would not be free yet.
+            const auto evaluate_now = [](const af::array& value) {
+                EvalArrays(value);
+                af::sync();
+            };
+            const auto store = [&](std::map<std::string, Tensor>& moments, const af::array& value) {
+                moments[name].SetFromSemanticArray(value, param.Shape());
+            };
+
             // Update biased first moment estimate: m = b1 * m + (1 - b1) * grad
             m_gpu = b1 * m_gpu + (1.0f - b1) * grad_gpu;
+            if (in_turn) {
+                evaluate_now(m_gpu);
+                store(m_, m_gpu);
+            }
 
             // Update biased second moment estimate: v = b2 * v + (1 - b2) * grad^2
             v_gpu = b2 * v_gpu + (1.0f - b2) * grad_gpu * grad_gpu;
+            if (in_turn) {
+                evaluate_now(v_gpu);
+                store(v_, v_gpu);
+            }
 
             // Compute bias-corrected estimates
             const af::array m_hat = m_gpu / bias_correction1;
@@ -268,13 +297,16 @@ void AdamOptimizer::StepImpl(
 
             // Update parameters: param = param - lr * m_hat / (sqrt(v_hat) + eps)
             param_gpu = param_gpu - lr * m_hat / (af::sqrt(v_hat) + eps);
-            // One kernel writes all three: a small network's step is bound by
-            // launches, not arithmetic
-            EvalArrays(m_gpu, v_gpu, param_gpu);
-
+            if (in_turn) {
+                evaluate_now(param_gpu);
+            } else {
+                // One kernel writes all three: a small network's step is bound by
+                // launches, not arithmetic
+                EvalArrays(m_gpu, v_gpu, param_gpu);
+                store(m_, m_gpu);
+                store(v_, v_gpu);
+            }
             param.SetFromSemanticArray(param_gpu, param.Shape());
-            m_[name].SetFromSemanticArray(m_gpu, m_[name].Shape());
-            v_[name].SetFromSemanticArray(v_gpu, v_[name].Shape());
             parameter_steps_[name] = parameter_step;
             continue;
         } catch (const af::exception& e) {

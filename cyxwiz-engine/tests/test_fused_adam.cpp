@@ -11,6 +11,10 @@
 // the joint step gives back is the clip's, and a model graph's run keeps its
 // checkpoint and its learning rate schedule on the joint step.
 //
+// And a parameter large enough to be stepped one tensor at a time
+// (AdamOptimizer::kStepInTurnBytes) gets, bit for bit, the values it gets as
+// two halves that one kernel each steps; its state too.
+//
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND names; without a provider
 // for it (the CPU, oneAPI), StepTogether says so and the comparison is not
 // run. With CYXWIZ_EXPECT_PATH set (computation_truth/expected_compute_path.h),
@@ -28,7 +32,9 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -350,6 +356,44 @@ void CheckNonFiniteAsTorch(bool provider) {
     }
 }
 
+// The rows [first, first + rows) of a matrix of `columns`, values worked out
+// from their place in the whole matrix.
+cyxwiz::Tensor Slab(size_t first, size_t rows, size_t columns, uint64_t salt, float scale) {
+    std::vector<float> v(rows * columns);
+    for (size_t i = 0; i < v.size(); ++i) {
+        uint64_t x = (first * columns + i + 1) * 0x9E3779B97F4A7C15ull + salt;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        v[i] = scale * (static_cast<float>(x >> 40) / static_cast<float>(1u << 23) - 1.0f);
+    }
+    return cyxwiz::Tensor({rows, columns}, v.data(), cyxwiz::DataType::Float32);
+}
+
+template <typename Optimizer>
+void CheckLargeParameter(const std::string& name) {
+    constexpr size_t kRows = 1024, kColumns = 16384;
+    static_assert(kRows * kColumns * sizeof(float) >= cyxwiz::AdamOptimizer::kStepInTurnBytes);
+    static_assert(kRows * kColumns * sizeof(float) / 2 < cyxwiz::AdamOptimizer::kStepInTurnBytes);
+    Optimizer whole(1e-2), halves(1e-2);
+    Params one{{"w", Slab(0, kRows, kColumns, 1, 0.5f)}};
+    Params two{{"a", Slab(0, kRows / 2, kColumns, 1, 0.5f)}, {"b", Slab(kRows / 2, kRows / 2, kColumns, 1, 0.5f)}};
+    for (uint64_t step = 0; step < 3; ++step) {
+        whole.Step(one, {{"w", Slab(0, kRows, kColumns, 7 + step, 0.1f)}});
+        halves.Step(two, {{"a", Slab(0, kRows / 2, kColumns, 7 + step, 0.1f)},
+                          {"b", Slab(kRows / 2, kRows / 2, kColumns, 7 + step, 0.1f)}});
+    }
+    const auto same = [&](const cyxwiz::Tensor& all, const cyxwiz::Tensor& first, const cyxwiz::Tensor& second) {
+        return std::memcmp(all.ReadData<float>(), first.ReadData<float>(), first.NumBytes()) == 0 &&
+               std::memcmp(all.ReadData<float>() + first.NumElements(), second.ReadData<float>(), second.NumBytes()) == 0;
+    };
+    Check(same(one.at("w"), two.at("a"), two.at("b")), name + ": a large parameter steps as its halves do");
+    cyxwiz::OptimizerState all, parts;
+    std::string error;
+    Check(whole.ExportState(all, error) && halves.ExportState(parts, error), name + ": states: " + error);
+    for (const std::string moment : {"first_moment/", "second_moment/"})
+        Check(same(all.tensors.at(moment + "w"), parts.tensors.at(moment + "a"), parts.tensors.at(moment + "b")),
+              name + ": a large parameter's " + moment + " is its halves'");
+}
+
 }  // namespace
 
 int main() {
@@ -368,6 +412,8 @@ int main() {
     Check(provider == served, "StepTogether runs where a provider takes the step: " + why);
     CheckRefusals(provider);
     CheckNonFiniteAsTorch(provider);
+    CheckLargeParameter<cyxwiz::AdamOptimizer>("Adam");
+    CheckLargeParameter<cyxwiz::AdamWOptimizer>("AdamW");
     if (provider) {
         const Layout ppo{"PPO, 13 tensors", {{17, 256, 6}, {17, 256, 1}}, {6}};
         const Layout cartpole{"CartPole, 12 tensors", {{4, 64, 2}, {4, 64, 1}}, {}};

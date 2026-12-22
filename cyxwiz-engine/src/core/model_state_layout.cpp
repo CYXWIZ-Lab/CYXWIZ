@@ -4,8 +4,8 @@
 #include "sha256_digest.h"
 
 #include <cmath>
-#include <cstring>
 #include <map>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -99,16 +99,27 @@ bool DescribeModelState(const std::vector<ModelStateEntry>& entries, ModelStateL
 bool ReadModelState(IExecutableModel& model, const ModelStateLayout& layout, bool include_frozen,
                     std::vector<float>& values, std::string& error) {
     values.clear();
+    values.reserve(StateLength(layout, include_frozen));
+    const auto append = [&values](std::span<const float> tensor) {
+        values.insert(values.end(), tensor.begin(), tensor.end());
+        return true;
+    };
+    return StreamModelState(model, layout, include_frozen, append, error);
+}
+
+bool StreamModelState(IExecutableModel& model, const ModelStateLayout& layout, bool include_frozen,
+                      const std::function<bool(std::span<const float>)>& write, std::string& error) {
     error.clear();
     std::vector<ModelStateEntry> entries;
     if (!MatchingState(model, layout, entries, error)) return false;
-    values.resize(StateLength(layout, include_frozen));
     for (size_t i = 0; i < entries.size(); ++i) {
         const StateSegment& segment = layout.segments[i];
+        // Taken out of the list: a tensor read back from the device keeps its
+        // host copy as long as it lives.
+        const Tensor value = std::move(entries[i].value);
         if (segment.count == 0) continue;
         if (segment.role == ModelStateRole::Frozen && !include_frozen) continue;
-        const size_t offset = include_frozen ? segment.offset : segment.exchanged_offset;
-        std::memcpy(values.data() + offset, entries[i].value.ReadData<float>(), segment.count * sizeof(float));
+        if (!write({value.ReadData<float>(), segment.count})) return false;
     }
     return true;
 }

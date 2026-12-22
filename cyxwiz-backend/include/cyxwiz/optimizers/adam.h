@@ -25,6 +25,15 @@ public:
     void ZeroGrad() override;
     size_t StateTensorsPerParameter() const override { return 2; }  // m, v
 
+    // A parameter of this size or more is stepped one tensor at a time: its
+    // new m replaces the old before v is worked out, and v before the
+    // parameter, so a step never holds the three new tensors beside the old
+    // ones. The values are the same; a small parameter takes one kernel.
+    static constexpr size_t kStepInTurnBytes = size_t{64} << 20;
+    size_t StepStateBytes(size_t parameter_bytes) const override {
+        return parameter_bytes >= kStepInTurnBytes ? 0 : 2 * parameter_bytes;
+    }
+
     bool ExportState(OptimizerState& state, std::string& error) const override;
     bool ImportState(const OptimizerState& state, std::string& error) override;
 

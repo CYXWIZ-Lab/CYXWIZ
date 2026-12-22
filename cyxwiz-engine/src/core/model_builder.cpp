@@ -432,7 +432,8 @@ bool BuildSequential(
     SequentialModel& model,
     const TrainingConfiguration& config,
     std::vector<BuiltModuleProvenance>* provenance,
-    const ModelStageRange* stage = nullptr) {
+    const ModelStageRange* stage = nullptr,
+    const BuiltLayerVisitor* visit = nullptr) {
     CYXWIZ_BUILDER_INFO("TrainingExecutor: Building model from {} layer configs", config.layers.size());
 
     if (provenance) {
@@ -462,10 +463,15 @@ bool BuildSequential(
     for (size_t i = 0; i < config.layers.size(); ++i) {
         // A stage (BuildSequentialFromConfig): each layer before it is built,
         // for its shapes and its random draws, then dropped here; the layers
-        // after it are not built.
+        // after it are not built. A visitor gets each of the stage's layers
+        // on its own (VisitStageLayers).
         if (stage) {
             if (i == stage->end_layer) break;
-            if (i <= stage->first_layer) model.DropModules();
+            if (visit && i > stage->first_layer) {
+                (*visit)(model, *provenance);
+                provenance->clear();
+            }
+            if (visit || i <= stage->first_layer) model.DropModules();
         }
         const auto& layer_cfg = config.layers[i];
         const size_t module_count_before = model.Size();
@@ -1980,6 +1986,11 @@ bool BuildSequential(
         }
     }
 
+    if (visit) {
+        (*visit)(model, *provenance);
+        return true;
+    }
+
     if (model.Size() == 0) {
         spdlog::error("TrainingExecutor: No layers were added to the model!");
         return false;
@@ -2560,6 +2571,18 @@ BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const 
     }
 
     return out;
+}
+
+bool VisitStageLayers(const TrainingConfiguration& config, const ModelStageRange& stage, const BuiltLayerVisitor& visit,
+                      std::string& error) {
+    try {
+        SequentialModel layer;
+        std::vector<BuiltModuleProvenance> provenance;
+        return BuildSequential(layer, config, &provenance, &stage, &visit);
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
 }
 
 QuietModelBuildScope::QuietModelBuildScope() : previous_(g_quiet_build_log) {
