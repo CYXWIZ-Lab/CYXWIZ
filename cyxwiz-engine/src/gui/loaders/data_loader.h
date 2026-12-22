@@ -163,6 +163,7 @@ struct ApplyContext {
     std::string audio_speaker_col;
     std::string audio_durations_col;
     cyxwiz::AudioDurationsMode audio_durations_mode = cyxwiz::AudioDurationsMode::Align;
+    cyxwiz::AudioDurationsCount audio_durations_count;
     bool audio_lowercase = true;
     bool audio_labeled_subdirs = true;
     int audio_target_sr = 16000;

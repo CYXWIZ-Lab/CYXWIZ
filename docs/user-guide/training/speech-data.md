@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-22
 related:
   - audio.md
   - ../../main-window/data-input-dialog.md
@@ -87,7 +87,7 @@ see the first row it left out (*The first: ...*).
 | **Rows that cannot be read** | It is not UTF-8 text, has more or fewer fields than the header, or names no audio file |
 | **No speaker** | A speaker column is read and its cell is empty |
 | **No group** | A group column is picked and its cell is empty |
-| **Durations** | Its durations are not whole numbers of 0 or more, or not one per character |
+| **Durations that cannot be read** | From a column: its durations are not one per character, or not numbers of 0 or more (whole numbers when they are counted in frames) |
 | **Listed again** | An earlier line names the same file with the same cells |
 
 The whole file is refused, with the reason, when it is UTF-16, has no text
@@ -102,11 +102,13 @@ Durations say how many Mel frames each character of the text lasts.
 - **Align in the Engine**: nothing is read from the file. A **Monotonic
   Alignment** node in the graph finds each character's frames while
   training (see [Find the durations while training](#find-the-durations-while-training)).
-- **From a column**: the column holds one whole number per character,
-  separated by spaces. A row's numbers must add up to its recording's Mel
-  frames, within 2: the frames of the feature node on the audio pin, whether
-  the model reads it or not (see
+- **From a column**: the column holds one number per character, separated by
+  spaces. A row's numbers must add up to its recording's Mel frames, within
+  2: the frames of the feature node on the audio pin, whether the model reads
+  it or not (see
   [A model that does not read the audio](#a-model-that-does-not-read-the-audio)).
+  A row 1 or 2 frames off is fitted: its last character takes the
+  difference.
 
 In Align mode the Data Loader's **durations** pin gives nothing: its label
 on the node is greyed, and Compile refuses the pin wired. The dialog says
@@ -115,6 +117,44 @@ while training*. **Properties** names the Monotonic Alignment node in the
 graph, and marks the Durations row unsupported while the pin is wired, or
 while **From a column** is chosen and the graph has a Monotonic Alignment
 node.
+
+### Durations counted in something else
+
+Durations made by another tool often count something other than this graph's
+Mel frames. Under **From a column**, **Counted in** says what the numbers
+are, and the Engine converts them. The file is not changed.
+
+| Counted in | The numbers are |
+| --- | --- |
+| **This Mel's frames** | Whole frames of the Mel node after this input, read as they are |
+| **Other frames** | Whole frames made at another hop or sample rate: type both, for example `256` samples at `22050` Hz |
+| **Seconds** | Lengths in seconds, such as `0.081` |
+| **Milliseconds** | Lengths in milliseconds, such as `81` |
+
+Write seconds with 3 decimals or more. With 2, a long recording can add up
+several frames off.
+
+A character ends at the sum of the numbers up to it, rounded to a Mel frame.
+The rounding does not add up over a long row. When a Mel frame is longer than
+a character, the character can be left with 0 frames.
+
+After **Apply**, with a Mel Spectrogram after the input, **Checked** shows:
+
+| Row | What it counts |
+| --- | --- |
+| **Durations add up to the recording** | Rows within 2 frames of their recording |
+| **Of those, moved by 1 or 2 frames to fit** | Rows whose last characters took a difference |
+| **Characters left with 0 frames** | Characters the file gives a length and the converted row does not |
+
+When a row is further off, training refuses the set. The dialog names the
+first line with both numbers. When one common hop and sample rate makes every
+row add up, it is named with a button, for example **Use 256 at 22050**.
+Select it, then **Apply**. Nothing changes until you do. The table **First
+rows, as the model reads them** shows the file's numbers beside the frames
+they become.
+
+A checkpoint of a run whose durations were counted in something else does not
+resume: its graph is another one.
 
 ## Read LJSpeech
 
@@ -534,8 +574,8 @@ Data Loader's named pins.
 ## Where else it shows
 
 - The data strip above the tabs counts *recordings with text*, no classes.
-- The Data Input's **Properties** lists the columns, the durations and
-  **Lower case** (in Align mode, the Monotonic Alignment node that finds the
+- The Data Input's **Properties** lists the columns, the durations, what
+  they are counted in and **Lower case** (in Align mode, the Monotonic Alignment node that finds the
   durations), and the **Parts** row; the Data Loader's has a row
   per pin: its type, what it is wired to and, after Compile, which layers
   read its lengths.

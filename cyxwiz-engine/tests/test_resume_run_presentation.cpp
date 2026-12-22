@@ -215,6 +215,22 @@ int main() {
         Check(cyxwiz::TrainingGraphFingerprint(ungrouped, links) == graph_a &&
                   cyxwiz::TrainingGraphFingerprint(grouped, links) != graph_a,
               "no group column is the graph saved before the setting; a group column is another graph");
+        auto mel_counted = Graph("3", "4", "8"), other_counted = mel_counted, ms_counted = mel_counted;
+        mel_counted[0].parameters["audio_durations_unit"] = "mel_frames";
+        mel_counted[0].parameters["audio_durations_hop"] = "";
+        mel_counted[0].parameters["audio_durations_rate"] = "";
+        other_counted[0].parameters = mel_counted[0].parameters;
+        other_counted[0].parameters["audio_durations_unit"] = "frames";
+        other_counted[0].parameters["audio_durations_hop"] = "256";
+        other_counted[0].parameters["audio_durations_rate"] = "22050";
+        auto other_hop = other_counted;
+        other_hop[0].parameters["audio_durations_hop"] = "300";
+        ms_counted[0].parameters["audio_durations_unit"] = "milliseconds";
+        Check(cyxwiz::TrainingGraphFingerprint(mel_counted, links) == graph_a &&
+                  cyxwiz::TrainingGraphFingerprint(other_counted, links) != graph_a &&
+                  cyxwiz::TrainingGraphFingerprint(ms_counted, links) != graph_a &&
+                  cyxwiz::TrainingGraphFingerprint(other_hop, links) != cyxwiz::TrainingGraphFingerprint(other_counted, links),
+              "durations in Mel frames are the graph saved before the setting; another unit or hop is another graph");
         auto reordered = Graph("3", "4", "8");
         std::swap(reordered[0], reordered[2]);
         auto reversed_links = links;

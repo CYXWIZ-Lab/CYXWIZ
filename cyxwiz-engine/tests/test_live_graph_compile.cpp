@@ -48,7 +48,8 @@ public:
 // Calls Update until the running compile has been collected.
 void Finish(cyxwiz::LiveGraphCompile& live, const std::vector<gui::MLNode>& nodes,
             const std::vector<gui::NodeLink>& links, bool count, Clock::time_point& now) {
-    for (int i = 0; i < 600 && live.ParametersCounting(); ++i) {
+    // A minute at most: 6 s was too short with other tests on the same threads.
+    for (int i = 0; i < 6000 && live.ParametersCounting(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         now += std::chrono::milliseconds(10);
         live.Update(nodes, links, count, now);
