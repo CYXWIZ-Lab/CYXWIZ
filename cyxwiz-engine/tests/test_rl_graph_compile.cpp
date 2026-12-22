@@ -99,6 +99,10 @@ cyxwiz::plugin::PluginEnvironmentInfo Pendulum() {
     info.action_high = {3.0f};
     info.max_episode_steps = 1000;
     info.step_seconds = 0.04;
+    cyxwiz::plugin::PluginEnvironmentSetting grounds;
+    grounds.key = "grounds";
+    grounds.label = "Grounds";
+    info.settings.push_back(grounds);
     return info;
 }
 
@@ -1259,6 +1263,16 @@ void CheckGraphTask() {
         const auto config = Compile(g);
         Check(HasIssue(config, IssueLevel::Warning, "has a task of its own"),
               "task nodes wired into an environment with its own task are warned about:" + Issues(config));
+    }
+    {   // A setting without its prefix is not read: said, with the name that is
+        Ids id;
+        Graph g = Pattern(id);
+        g.At(id.env).parameters["environment"] = "test.continuous:InvertedPendulum-v5";
+        Check(!IssueWith(Compile(g), "is not used"), "a graph without stray settings has no such warning");
+        g.At(id.env).parameters["grounds"] = "rough";
+        const auto config = Compile(g);
+        Check(HasIssue(config, IssueLevel::Warning, "\"grounds\" is not used: Grounds is read from \"setting.grounds\""),
+              "a setting under the wrong name is warned about:" + Issues(config));
     }
     {   // What the Engine can see is wrong, on the node it is about
         Ids id;
