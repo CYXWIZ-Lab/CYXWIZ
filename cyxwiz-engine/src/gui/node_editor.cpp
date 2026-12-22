@@ -5225,7 +5225,12 @@ void NodeEditor::SyncPipelineExecutionVisualization() {
     pipeline_execution_active_ =
         task_info.state == cyxwiz::TaskState::Pending ||
         task_info.state == cyxwiz::TaskState::Running;
-    const auto snapshot = pipeline_execution_tracker_->GetSnapshot();
+    cyxwiz::PipelineExecutionSnapshot snapshot;
+    if (!pipeline_execution_tracker_->ReadEditorSnapshot(snapshot, !pipeline_execution_active_)) {
+        // Figures and progress can advance without a node state change.
+        FeedWordVectorRuns(task_info);
+        return;
+    }
     // Run facts for Properties (TOFIX146): copied while the run is live and
     // once more when it ends; earlier runs' facts stay for nodes not rerun.
     // A node this run meant to run but never reached (a step before it

@@ -3524,6 +3524,21 @@ int main(int argc, char** argv) {
           "task-backed pipeline should expose completed per-node lifecycle states");
     Check(registry.GetArrowDataset("ds_operator_StandardScaler_6002") != nullptr,
           "task-backed pipeline should publish its runtime output");
+    cyxwiz::PipelineExecutionSnapshot editor_snapshot;
+    const auto& tracker = async_submission.tracker;
+    Check(tracker->ReadEditorSnapshot(editor_snapshot, false) &&
+              editor_snapshot.node_states == async_snapshot.node_states,
+          "first editor read sees all recorded nodes");
+    Check(!tracker->ReadEditorSnapshot(editor_snapshot, false), "unchanged editor frame skips copying maps");
+    Check(tracker->ReadEditorSnapshot(editor_snapshot, true), "terminal frame always gets a snapshot");
+    const auto finished_status = async_task->GetStatusMessage();
+    Check(async_submission.executor->ExecutePipeline(async_pipeline_json), "reuse executor without a task");
+    Check(async_task->GetStatusMessage() == finished_status && !tracker->ReadEditorSnapshot(editor_snapshot, false),
+          "standalone reuse does not report to a finished task or editor");
+    tracker->Record(6002, cyxwiz::PipelineNodeExecutionEvent::Error, "test failure");
+    Check(tracker->ReadEditorSnapshot(editor_snapshot, false) &&
+              editor_snapshot.node_status.at(6002) == "test failure",
+          "next event wakes the editor and carries the diagnostic");
 
     const std::string acf_json =
         R"({"nodes":[)"

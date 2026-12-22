@@ -3278,7 +3278,7 @@ void PipelineExecutor::SetOperatorFiguresCallback(std::function<void(const Opera
 }
 
 void PipelineExecutor::SetProgressCallback(std::function<void(float, const std::string&)> callback) {
-    progress_callback_ = callback;
+    progress_callback_ = std::move(callback);
 }
 
 void PipelineExecutor::SetNodeExecutionCallback(
@@ -7873,8 +7873,6 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
 
             completed.insert(node_id);
             nodes_executed++;
-            NotifyNodeExecution(*node, PipelineNodeExecutionEvent::Completed,
-                                "Completed " + node->name);
             {
                 const auto dataset = result.ctx.node_results.find(node_id);
                 const auto outcome = result.ctx.node_outcomes.find(node_id);
@@ -7889,6 +7887,10 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                                    written == result.ctx.node_written.end() ? "" : written->second,
                                    fitted == result.ctx.fitted_states.end() ? "" : fitted->second, pins);
             }
+
+            // The editor reads facts when the event arrives. Publish them first.
+            NotifyNodeExecution(*node, PipelineNodeExecutionEvent::Completed,
+                                "Completed " + node->name);
 
             // What it registered, released when it leaves the graph.
             {
@@ -7950,8 +7952,8 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 : result.error;
             if (!failed) last_error_ = error;
             failed = true;
-            NotifyNodeExecution(*node, PipelineNodeExecutionEvent::Error, error);
             RecordNodeRunFacts(*node, PipelineNodeExecutionEvent::Error, "", "", error);
+            NotifyNodeExecution(*node, PipelineNodeExecutionEvent::Error, error);
         } else {
             failed = true;
         }

@@ -26,6 +26,8 @@ public:
                 PipelineNodeExecutionEvent event,
                 const std::string& status);
     PipelineExecutionSnapshot GetSnapshot() const;
+    // One editor consumes changes. Other readers can still inspect GetSnapshot.
+    bool ReadEditorSnapshot(PipelineExecutionSnapshot& out, bool force);
     // Figures steps reported about their own runs, in order; `from` skips
     // the ones already read.
     void RecordFigures(const OperatorFigures& figures);
@@ -34,6 +36,7 @@ public:
 private:
     mutable std::mutex mutex_;
     PipelineExecutionSnapshot snapshot_;
+    bool editor_dirty_ = false;
     std::vector<OperatorFigures> figures_;
 };
 
