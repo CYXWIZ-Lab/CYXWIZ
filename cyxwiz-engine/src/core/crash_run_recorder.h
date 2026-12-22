@@ -104,6 +104,7 @@ public:
     static const char* StageName(TrainingTraceStage stage);
 
 private:
+    friend class ScopedProbeDiagnostics;
     CrashRunRecorder() = default;
 
     void WriteLocked();

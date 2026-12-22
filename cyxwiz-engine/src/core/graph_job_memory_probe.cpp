@@ -1,6 +1,7 @@
 #include "graph_job_memory_probe.h"
 
-#include "training_trace_collector.h"
+#include "probe_diagnostics.h"
+#include "training_activity.h"
 #include "training_scratch_directory.h"
 
 #include <arrayfire.h>
@@ -21,12 +22,19 @@ std::uint64_t AllocatedDeviceBytes() {
 
 GraphJobMemoryProbe ProbeGraphJobMemory(GraphTrainingJobRequest request) {
     GraphJobMemoryProbe probe;
+    TrainingActivity activity(TrainingActivity::Kind::Probe);
+    if (!activity) {
+        probe.busy = true;
+        probe.error = "Waiting for local training to finish";
+        return probe;
+    }
     TrainingScratchDirectory scratch;
     if (scratch.path().empty()) {
         probe.error = "cannot create a private job memory probe directory";
         probe.failure = TrainingFailureKind::Internal;
         return probe;
     }
+    ScopedProbeDiagnostics diagnostics(scratch.path());
     request.epochs_override = 1;
     request.checkpoint_dir_override = scratch.path().string();
     request.resume_checkpoint_root.clear();

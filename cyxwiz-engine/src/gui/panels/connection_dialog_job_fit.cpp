@@ -7,6 +7,8 @@
 #include "../icons.h"
 #include "../node_editor.h"
 #include "../../core/project_manager.h"
+#include "../../core/graph_job_memory_probe.h"
+#include "../../core/training_activity.h"
 #include "../ui_buttons.h"
 
 #include <cyxwiz/device.h>
@@ -36,10 +38,10 @@ ImVec4 KindColor(RemoteStatusKind kind) {
 
 }  // namespace
 
-void ConnectionDialog::RefreshGraph() {
+void ConnectionDialog::RefreshGraph(bool force) {
     if (!node_editor_) return;
     const double now = ImGui::GetTime();
-    if (now < graph_next_check_) return;
+    if (!force && now < graph_next_check_) return;
     graph_next_check_ = now + 1.0;
 
     std::string graph_json = node_editor_->GetGraphJson();
@@ -47,19 +49,10 @@ void ConnectionDialog::RefreshGraph() {
     const auto selected = Device::GetProcessDevice();
     const int type = selected ? static_cast<int>(selected->type) : -1;
     const int id = selected ? selected->device_id : -1;
-    if (graph_json == graph_json_ && root == estimate_root_ &&
-        type == estimate_device_type_ && id == estimate_device_id_) return;
-    // A pending measurement still owns its inputs. Drain it before starting
-    // the replacement, and never present it as a result for this graph.
-    estimate_root_ = root;
-    estimate_device_type_ = type;
-    estimate_device_id_ = id;
-    estimate_state_ = JobEstimateState::NotStarted;
-    estimate_result_ = {};
+    if (!estimate_.Select(std::move(graph_json), root, type, id)) return;
     last_rejection_reason_.clear();
-    graph_known_ = !graph_json.empty() && graph_json != "{}";
-    graph_json_ = std::move(graph_json);
-    graph_loop_ = graph_known_ ? cyxwiz::GraphJobLoopSettings(graph_json_) : cyxwiz::GraphLoopSettings{};
+    graph_known_ = estimate_.HasGraph();
+    graph_loop_ = graph_known_ ? cyxwiz::GraphJobLoopSettings(estimate_.Graph()) : cyxwiz::GraphLoopSettings{};
 }
 
 void ConnectionDialog::RenderTrainingLoopLine() const {
@@ -72,51 +65,35 @@ void ConnectionDialog::RenderTrainingLoopLine() const {
 }
 
 void ConnectionDialog::UpdateJobEstimate() {
-    try {
-        if (estimate_future_.valid()) {
-            if (estimate_future_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-            if (estimate_state_ == JobEstimateState::Running) {
-                estimate_result_ = estimate_future_.get();
-                estimate_state_ = estimate_result_.ok ? JobEstimateState::Ready : JobEstimateState::Failed;
-            } else {
-                estimate_future_ = {};  // obsolete and already ready
-            }
-        }
-        if (!graph_known_ || estimate_state_ != JobEstimateState::NotStarted) return;
-
-        estimate_state_ = JobEstimateState::Running;
-        GraphTrainingJobRequest request;
-        request.graph_json = graph_json_;
-        estimate_future_ = std::async(std::launch::async, [request = std::move(request), root = estimate_root_]() mutable {
+    estimate_.Poll(TrainingActivity::Busy(), [](const std::string& graph, const std::string& root) {
+        return std::async(std::launch::async, [graph = std::string(graph), root]() mutable {
             Device::ActivateProcessDeviceOnThisThread();
+            GraphTrainingJobRequest request;
+            request.graph_json = std::move(graph);
             request.dataset_files = DataInputFiles(request.graph_json, root);
-            return ProbeGraphJobMemory(std::move(request));
+            auto probe = ProbeGraphJobMemory(std::move(request));
+            JobFitInputs inputs;
+            inputs.estimate = probe.busy ? JobEstimateState::Waiting :
+                              probe.ok ? JobEstimateState::Ready : JobEstimateState::Failed;
+            inputs.training_bytes = probe.training_bytes;
+            inputs.estimate_backend = std::move(probe.backend);
+            inputs.estimate_device = std::move(probe.device_name);
+            inputs.estimate_error = std::move(probe.error);
+            inputs.estimate_data_error = probe.failure == TrainingFailureKind::DataError;
+            return inputs;
         });
-    } catch (const std::exception& error) {
-        estimate_result_.error = error.what();
-        estimate_state_ = JobEstimateState::Failed;
-    }
+    });
 }
 
 JobFitCard ConnectionDialog::CurrentJobFitCard() const {
-    JobFitInputs inputs;
-    inputs.estimate = estimate_state_;
-    if (estimate_state_ == JobEstimateState::Ready) {
-        inputs.training_bytes = static_cast<std::uint64_t>(std::max<long long>(0, estimate_result_.training_bytes));
-    }
-    inputs.estimate_backend = estimate_result_.backend;
-    inputs.estimate_device = estimate_result_.device_name;
-    inputs.estimate_error = estimate_result_.error;
-    inputs.estimate_data_error =
-        estimate_state_ == JobEstimateState::Failed && estimate_result_.failure == TrainingFailureKind::DataError;
+    auto inputs = estimate_.Result();
     inputs.node_device = reserved_node_.device_type;
     inputs.node_device_bytes = static_cast<std::uint64_t>(std::max<long long>(0, reserved_node_.vram_bytes));
     inputs.rejection_reason = last_rejection_reason_;
     return BuildJobFitCard(inputs);
 }
 
-void ConnectionDialog::RenderJobFitCard() {
-    const JobFitCard card = CurrentJobFitCard();
+void ConnectionDialog::RenderJobFitCard(const JobFitCard& card) {
     ImGui::PushID("job_fit");
     if (ImGui::BeginChild("##card", ImVec2(0.0f, 0.0f),
                           ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |

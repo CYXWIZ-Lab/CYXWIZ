@@ -14,6 +14,7 @@
 #include "crash_run_recorder.h"
 #include "training_report_window.h"
 #include "training_trace_collector.h"
+#include "training_activity.h"
 #include "training_run_comparison.h"
 #include "../gui/panels/training_plot_panel.h"
 #include <spdlog/spdlog.h>
@@ -247,6 +248,11 @@ bool TrainingManager::StartTrainingCommon(
 {
     // Caller has already verified !is_training_.load() and acquired
     // mutex_.
+    TrainingActivity activity;
+    if (!activity) {
+        spdlog::warn("TrainingManager: an RL run or memory estimate is active");
+        return false;
+    }
     const std::string& task_name = recipe.task_name;
     const std::string& start_msg = recipe.start_message;
     stop_requested_.store(false);
@@ -340,11 +346,13 @@ bool TrainingManager::StartTrainingCommon(
 
     spdlog::info("TrainingManager: creating training thread for '{}'", task_name);
     training_thread_ = std::make_unique<std::thread>(
-        &TrainingManager::TrainingThreadFunc, this, tracker,
-        recipe, std::move(config), std::move(layer_snapshots), std::move(run_checkpoints), epochs, batch_size,
-        plot_panel,
-        node_editor_callback
-    );
+        [this, activity = std::move(activity), tracker, recipe, config = std::move(config),
+         snapshots = std::move(layer_snapshots), checkpoints = std::move(run_checkpoints),
+         epochs, batch_size, plot_panel, callback = std::move(node_editor_callback)]() mutable {
+            TrainingThreadFunc(std::move(tracker), std::move(recipe), std::move(config),
+                               std::move(snapshots), std::move(checkpoints), epochs, batch_size,
+                               plot_panel, std::move(callback));
+        });
 
     spdlog::info("TrainingManager: Started {} ({} epochs, batch_size={})",
                  task_name, epochs, batch_size);

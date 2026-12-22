@@ -418,6 +418,8 @@ public:
     bool IsRunning() const;
     std::optional<TrainingNodeProgress> LatestNodeProgress() const;
     TrainingTraceSummary Snapshot() const;
+    // Each reader owns its cursor. Zero requests the first snapshot.
+    std::optional<TrainingTraceSummary> SnapshotIfChanged(uint64_t& cursor) const;
     // Returns when the trace file holds every snapshot handed to the writer
     // thread so far (a routine write still being made included).
     void FlushPersistedTrace();
@@ -429,6 +431,7 @@ private:
     // Writes the trace file (training_trace_collector.cpp).
     class FileWriter;
 
+    friend class ScopedProbeDiagnostics;
     TrainingTraceCollector();
 
     // Snapshot() before the run-level fields derived from its events.
@@ -442,6 +445,7 @@ private:
     std::atomic<long long> run_started_ns_{0};
 
     mutable std::mutex mutex_;
+    uint64_t revision_ = 1;
     TrainingRandomness randomness_;
     std::string run_id_;
     std::string status_ = "idle";

@@ -2,6 +2,8 @@
 // checkpoints, resume and progress, on this machine's real numbers - the
 // Berean T7 probe on the GTX 1050 Ti (557.6 MB) and the Dell full-data run.
 #include "../src/core/job_admission.h"
+#include "../src/core/job_estimate.h"
+#include <stdexcept>
 #include "../src/core/remote_job_presentation.h"
 
 #include <cmath>
@@ -37,6 +39,71 @@ std::string Detail(const cyxwiz::JobFitCard& card, const std::string& key) {
         if (k == key) return v;
     }
     return {};
+}
+
+void CheckEstimateRefresh() {
+    using namespace cyxwiz;
+    JobEstimate estimate;
+    int calls = 0;
+    std::promise<JobFitInputs> pending;
+    std::string measured;
+    auto launch = [&](const std::string& graph, const std::string& root) {
+        ++calls;
+        measured = root + "/" + graph;
+        return pending.get_future();
+    };
+    auto card = [&] { return BuildJobFitCard(estimate.Result()); };
+
+    estimate.Select("{}", "project", 1, 0);
+    estimate.Poll(false, launch);
+    Check(calls == 0, "empty graph launches no probe");
+    estimate.Select("A", "project", 1, 0);
+    estimate.Poll(true, launch);
+    Check(calls == 0 && card().kind == RemoteStatusKind::Pending && card().estimated_memory == 0,
+          "busy training defers the estimate without launching workers");
+    estimate.Poll(false, launch);
+    estimate.Poll(false, launch);
+    Check(calls == 1 && measured == "project/A", "each graph has one in-flight estimate");
+    estimate.Select("B", "project", 1, 0);
+    estimate.Poll(false, launch);
+    Check(calls == 1 && card().estimated_memory == 0, "refresh never blocks or overlaps probes");
+    pending.set_value(Ready(4 * kGiB, "old route"));
+    pending = {};
+    estimate.Poll(false, launch);
+    Check(calls == 2 && measured == "project/B" && card().estimated_memory == 0,
+          "late measurement for the previous graph is discarded");
+    pending.set_value(Ready(4 * kGiB, "new route"));
+    pending = {};
+    estimate.Poll(false, launch);
+    Check(card().estimated_memory == kBereanProbeBytes && !estimate.Select("B", "project", 1, 0),
+          "only a matching completed estimate is sent");
+    Check(estimate.Select("B", "other", 1, 0) && card().estimated_memory == 0,
+          "start sees a project change immediately");
+    estimate.Poll(false, launch);
+    pending.set_exception(std::make_exception_ptr(std::runtime_error("obsolete")));
+    pending = {};
+    estimate.Select("B", "other", 1, 1);
+    estimate.Poll(false, launch);
+    Check(calls == 4 && estimate.Result().estimate == JobEstimateState::Running, "obsolete exceptions ignored");
+    pending.set_exception(std::make_exception_ptr(std::runtime_error("probe failed")));
+    pending = {};
+    estimate.Poll(false, launch);
+    Check(estimate.Result().estimate == JobEstimateState::Failed && estimate.Result().estimate_error == "probe failed",
+          "current worker error is visible");
+    Check(estimate.Select("B", "other", 2, 1), "route change invalidates failure");
+    estimate.Poll(false, launch);
+    JobFitInputs waiting;
+    waiting.estimate = JobEstimateState::Waiting;
+    pending.set_value(waiting);
+    pending = {};
+    estimate.Poll(true, launch);
+    Check(calls == 5, "training starting during launch leaves no retry loop");
+    estimate.Poll(false, launch);
+    Check(calls == 6 && measured == "other/B", "idle again retries on the latest project");
+    pending.set_value(Ready(4 * kGiB, "retry"));
+    estimate.Poll(false, launch);
+    Check(estimate.Select("C", "other", 2, 1) && card().estimated_memory == 0,
+          "an edit before the next periodic refresh clears the old byte count");
 }
 
 void CheckFitCard() {
@@ -157,6 +224,7 @@ void CheckFailureAndProgress() {
 }  // namespace
 
 int main() {
+    CheckEstimateRefresh();
     CheckFitCard();
     CheckFailureAndProgress();
     std::cout << "Remote job presentation passed\n";

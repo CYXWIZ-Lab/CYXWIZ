@@ -316,7 +316,7 @@ bool IsTrainingTraceLive(const TrainingTraceSummary& trace, bool training_active
 
 bool UpdateStudioDebuggerTrainingTrace(
     StudioDebuggerSnapshot& snapshot, const std::string& current_run_id,
-    const TrainingTraceSummary& trace, bool training_active) {
+    TrainingTraceSummary trace, bool training_active) {
     if ((!snapshot.run_id.empty() && snapshot.run_id != current_run_id) ||
         !trace.available || trace.run_id.empty()) {
         return false;
@@ -328,9 +328,9 @@ bool UpdateStudioDebuggerTrainingTrace(
 
     const bool explicitly_selected = snapshot.mode == StudioDebuggerRunMode::RuntimeTrace ||
         (snapshot.execution.correlated && snapshot.execution.training_run_id == trace.run_id);
-    snapshot.training_trace = trace;
-    snapshot.training_trace_historical = !live;
     snapshot.execution = MakeDebugRunExecutionSummary(trace, explicitly_selected);
+    snapshot.training_trace_historical = !live;
+    snapshot.training_trace = std::move(trace);
     return true;
 }
 

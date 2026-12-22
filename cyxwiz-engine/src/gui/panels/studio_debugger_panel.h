@@ -439,6 +439,8 @@ private:
     bool run_in_progress_ = false;
     std::string run_status_message_;
     std::chrono::steady_clock::time_point next_training_trace_refresh_{};
+    uint64_t training_trace_revision_ = 0;
+    bool trace_was_active_ = false;
 };
 
 } // namespace cyxwiz

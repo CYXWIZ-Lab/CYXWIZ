@@ -226,6 +226,13 @@ void TestTrainingTraceCompletion() {
           "empty debugger does not attach unrelated historical evidence");
     Check(UpdateStudioDebuggerTrainingTrace(empty, "", running, true),
           "empty debugger still displays current live training");
+    auto fresh = running;
+    fresh.recent_events.resize(3);
+    const auto* events = fresh.recent_events.data();
+    Check(UpdateStudioDebuggerTrainingTrace(empty, "", std::move(fresh), true) &&
+              empty.training_trace.recent_events.data() == events &&
+              empty.execution.training_run_id == running.run_id,
+          "the current session takes ownership of refreshed events without another history copy");
 }
 
 StudioDebuggerSnapshot OwnerMachineSnapshot() {
