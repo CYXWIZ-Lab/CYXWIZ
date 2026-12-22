@@ -368,6 +368,8 @@ dashboard, or with **Task rules** in the Environment node's Properties.
 - **At the top**: the environment, what simulates it and the time of one
   action, then how many observations go to the policy, how many actions come
   back, and the reward and the new state that follow.
+- **Check task** runs the task for a moment before you train; see
+  [Check a task before training](#check-a-task-before-training).
 - **What the environment controls**: how an episode starts, each observation
   and action with its unit and bounds, what else happens during an episode
   (pushes, sensor noise), what is rewarded, and what ends an episode, with the
@@ -383,6 +385,35 @@ dashboard, or with **Task rules** in the Environment node's Properties.
 The words come from the environment's plugin. "Not described by the plugin"
 means it does not tell; the Engine does not guess. If a plugin's rules cannot
 be read or do not fit its environment, the tab says why.
+
+#### Check a task before training
+
+**Check task** steps the graph's task with a short, fixed series of actions and
+says whether it keeps its rules. It makes four copies of its own: two runs of
+two copies, from the same seed. It takes at most 1,100 steps or about 20 s, and
+often far less. It is optional: training never waits for it.
+
+| It checks | That |
+|---|---|
+| **Starts**, **Steps** | The copies can be made, reset and stepped |
+| **Finite numbers** | Every observation and reward is a number, not missing or infinite |
+| **Same seed, same run** | Both runs give the same values; else results will not repeat |
+| **Range of actions** | The middle, the low and the high bound of each action, or each choice, were tried |
+| **Episode ends** | Episodes end by a reason the task names or at its step limit, with a final observation |
+| **Reward terms** | The named terms add up to the reward |
+
+- **Task checked**: no problems. It also says which copy ended first, at which
+  step and why. Open **What was checked** for each result.
+- **Problem found**: the list opens with the problem first, with the step, the
+  copy and the numbers. You can still train.
+- **No problem found, but not everything was checked**: a slow simulator ran out
+  of time, or no episode ended in the steps it took.
+- After you change a setting, the plugin or a Python term, the old result is no
+  longer shown as this task's: use **Check again**.
+
+**Cancel** stops it between two steps; a simulator that is slow to answer is
+waited for. The check is also listed in the background tasks. While a run
+trains it is not available, and a run that starts stops it.
 
 ### The Train tab
 

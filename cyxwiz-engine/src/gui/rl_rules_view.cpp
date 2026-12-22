@@ -151,6 +151,7 @@ const rules::Page& GraphRules(const std::vector<MLNode>& nodes, const std::vecto
         rules::Inputs in = ToInputs(now.key, std::move(found));
         if (cyxwiz::IsRLLearnerNode(shown.learner)) in.learner = cyxwiz::RLAlgorithmOf(shown.learner);
         page = rules::BuildPage(in);
+        page.target = {now.key, now.settings, now.environments, now.engine_terms};
     }
     asked = std::move(now);
     return page;
@@ -172,7 +173,7 @@ rules::Page RunRules(const cyxwiz::RLTrainingConfiguration& config) {
     return rules::BuildPage(in);
 }
 
-bool RenderRules(const rules::Page& page) {
+bool RenderRules(const rules::Page& page, RLCheckCard& check, bool training) {
     const ui::Tokens& t = ui::CurrentTokens();
     ImGui::Spacing();
     if (!page.empty.empty()) {
@@ -190,6 +191,7 @@ bool RenderRules(const rules::Page& page) {
     if (!page.problem.empty()) ui::NoticeLine(page.problem, t.caution);
     if (!page.rows.empty()) {
         RenderFlow(page);
+        check.Draw(page, training);
         ui::BeginCard("##rl_rules_environment");
         if (Fold("What the environment controls", true)) RenderRows(page.rows);
         ui::EndCard();

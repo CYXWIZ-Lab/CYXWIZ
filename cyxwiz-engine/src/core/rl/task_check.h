@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <stop_token>
@@ -93,8 +94,9 @@ struct TaskCheckResult {
 
 // Blocks until it is done: call it on a worker thread. Its copies are released
 // before it returns, however it ends. `stop` is looked at between the calls into
-// the environment.
-TaskCheckResult RunTaskCheck(const TaskCheckSpec& spec, std::stop_token stop = {});
+// the environment. `on_step` is called on the same thread with the steps done.
+TaskCheckResult RunTaskCheck(const TaskCheckSpec& spec, std::stop_token stop = {},
+                             std::function<void(int steps)> on_step = {});
 
 // The same action for every copy, [copies x action_size]: `which` 0 is the
 // middle, 1 the low and 2 the high bound of each action, with finite values in

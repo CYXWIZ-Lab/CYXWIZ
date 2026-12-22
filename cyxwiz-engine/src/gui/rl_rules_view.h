@@ -8,6 +8,7 @@
 #include "../core/graph_model.h"
 #include "../core/rl_graph_compile.h"
 #include "../core/rl_rules_presentation.h"
+#include "rl_check_card.h"
 
 #include <vector>
 
@@ -25,8 +26,8 @@ const cyxwiz::rl_rules::Page& GraphRules(const std::vector<MLNode>& nodes, const
 // the run when its plugin or the graph changes afterwards.
 cyxwiz::rl_rules::Page RunRules(const cyxwiz::RLTrainingConfiguration& config);
 
-// Draws the page into the current window. True when its button to the Train
-// tab was clicked.
-bool RenderRules(const cyxwiz::rl_rules::Page& page);
+// Draws the page into the current window, with the Check task card under its
+// first line of cards. True when its button to the Train tab was clicked.
+bool RenderRules(const cyxwiz::rl_rules::Page& page, RLCheckCard& check, bool training);
 
 }  // namespace gui

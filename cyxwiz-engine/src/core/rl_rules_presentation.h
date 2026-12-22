@@ -13,6 +13,8 @@
 #include "../plugin/interfaces/i_environment_rules_provider.h"
 
 #include <array>
+#include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -49,7 +51,18 @@ struct Row {
     std::vector<Line> lines;
 };
 
+// What a check of the page's task steps (core/rl/task_check), and what its
+// result holds for: the same settings, plugins and Python terms
+struct Target {
+    std::string key;  // empty: nothing to check
+    std::map<std::string, std::string> settings;
+    uint64_t environments = 0;  // the registries' change counts
+    uint64_t engine_terms = 0;
+    bool operator==(const Target&) const = default;
+};
+
 struct Page {
+    Target target;      // of a graph's page whose environment could be described
     std::string empty;  // no environment to show: what to do about it, and nothing else is filled
     std::string from;   // whose rules these are
     std::string title, subtitle;

@@ -7,6 +7,7 @@
 #include "../../core/rl_playback_presentation.h"
 #include "../editor_fonts.h"
 #include "../icons.h"
+#include "../rl_check_card.h"
 #include "../rl_rules_view.h"
 #include "../ui_buttons.h"
 #include "../ui_fonts.h"
@@ -72,7 +73,10 @@ std::string TargetLabel(float target) {
 
 }  // namespace
 
-TrainingDashboardPanel::TrainingDashboardPanel() : Panel("RL Training Dashboard", true) {
+TrainingDashboardPanel::~TrainingDashboardPanel() = default;
+
+TrainingDashboardPanel::TrainingDashboardPanel()
+    : Panel("RL Training Dashboard", true), check_card_(std::make_unique<::gui::RLCheckCard>()) {
     // Registered up front: values that arrive before the first frame are
     // kept, not dropped as unknown metrics (TOFIX134 P0 item 7). The order
     // gives each its theme series colour.
@@ -174,6 +178,7 @@ void TrainingDashboardPanel::BeginRun(RunInfo info, RunControls controls) {
     visible_ = true;
     select_tab_ = Tab::Train;
     rules_of_graph_ = false;
+    check_card_->Stop();
     const auto& config = core::EngineConfig::Instance();
     watch_ = config.WatchTrainingMode();
     watch_every_ = config.WatchTrainingEvery();
@@ -362,8 +367,8 @@ void TrainingDashboardPanel::RenderRulesTab() {
     const bool opened = frame != rules_frame_ + 1;
     rules_frame_ = frame;
     bool train = false;
-    if (Running() && !rules_of_graph_) train = ::gui::RenderRules(run_->rules);
-    else if (graph_rules_) train = ::gui::RenderRules(graph_rules_(opened));
+    if (Running() && !rules_of_graph_) train = ::gui::RenderRules(run_->rules, *check_card_, true);
+    else if (graph_rules_) train = ::gui::RenderRules(graph_rules_(opened), *check_card_, Running());
     if (train) select_tab_ = Tab::Train;
 }
 

@@ -95,8 +95,8 @@ std::string BadNumber(const float* row, size_t width, const std::string& what) {
 
 class Checker {
 public:
-    Checker(const TaskCheckSpec& spec, std::stop_token stop)
-        : spec_(spec), stop_(std::move(stop)), began_(Clock::now()) {}
+    Checker(const TaskCheckSpec& spec, std::stop_token stop, std::function<void(int)> on_step)
+        : spec_(spec), stop_(std::move(stop)), on_step_(std::move(on_step)), began_(Clock::now()) {}
 
     TaskCheckResult Check() {
         try {
@@ -221,6 +221,7 @@ private:
                 if (Interrupted() || !Step(run, actions)) return;
             }
             ++steps_;
+            if (on_step_) on_step_(steps_);
             tried_ = std::max(tried_, which + 1);
             bool go_on = true;
             for (auto& run : runs_) go_on = Examine(run) && go_on;
@@ -522,6 +523,7 @@ private:
 
     const TaskCheckSpec& spec_;
     std::stop_token stop_;
+    std::function<void(int)> on_step_;
     Clock::time_point began_;
     TaskCheckId phase_ = TaskCheckId::Starts;  // what an exception is about
     std::array<Run, kRuns> runs_;
@@ -566,8 +568,8 @@ std::vector<float> TaskCheckActions(const plugin::PluginEnvironmentInfo& info, i
     return actions;
 }
 
-TaskCheckResult RunTaskCheck(const TaskCheckSpec& spec, std::stop_token stop) {
-    return Checker(spec, std::move(stop)).Check();
+TaskCheckResult RunTaskCheck(const TaskCheckSpec& spec, std::stop_token stop, std::function<void(int)> on_step) {
+    return Checker(spec, std::move(stop), std::move(on_step)).Check();
 }
 
 }  // namespace cyxwiz::rl

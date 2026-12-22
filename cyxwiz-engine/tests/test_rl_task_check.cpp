@@ -221,7 +221,10 @@ public:
 TaskCheckResult Run(const std::string& name, Script script, TaskCheckSpec spec = {}, std::stop_token stop = {}) {
     g_script = std::move(script);
     spec.environment_key = kLine;
-    auto result = rl::RunTaskCheck(spec, std::move(stop));
+    int told = 0;
+    bool in_order = true;
+    auto result = rl::RunTaskCheck(spec, std::move(stop), [&](int steps) { in_order = in_order && steps == ++told; });
+    Check(in_order && told == result.steps, name + ": each step is told as it is done");
     Check(g_script.alive == 0 && result.findings.size() == 7, name + ": every copy is released, every check is told");
     return result;
 }

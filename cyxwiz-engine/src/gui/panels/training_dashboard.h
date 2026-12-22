@@ -30,12 +30,16 @@
 #include <string>
 #include <vector>
 
+namespace gui {
+class RLCheckCard;
+}
+
 namespace cyxwiz {
 
 class TrainingDashboardPanel : public Panel {
 public:
     TrainingDashboardPanel();
-    ~TrainingDashboardPanel() override = default;
+    ~TrainingDashboardPanel() override;
 
     void Render() override;
 
@@ -199,6 +203,7 @@ private:
     enum class Tab { Rules, Train };
     std::optional<Tab> select_tab_ = Tab::Train;  // to select in the next frame
     GraphRules graph_rules_;
+    std::unique_ptr<::gui::RLCheckCard> check_card_;  // the Task rules tab's Check task
     bool rules_of_graph_ = false;  // asked for by ShowRules, until the next run
     int rules_frame_ = -1;  // the last frame the Task rules tab was drawn in
 

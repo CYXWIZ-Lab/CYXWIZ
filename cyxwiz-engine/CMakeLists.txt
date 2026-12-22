@@ -505,6 +505,7 @@ set(ENGINE_SOURCES
     src/gui/node_editor_skip.cpp
     src/gui/node_editor_task_nodes.cpp
     src/gui/rl_task_view.cpp
+    src/gui/rl_check_card.cpp
     src/gui/rl_rules_view.cpp
     src/gui/node_editor_add_search.cpp
     src/gui/node_editor_icons.cpp

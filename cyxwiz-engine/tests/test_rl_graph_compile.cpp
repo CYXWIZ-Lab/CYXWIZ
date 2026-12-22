@@ -21,6 +21,7 @@
 #include "../src/core/pipeline_runtime_capabilities.h"
 #include "../src/core/rl_graph_compile.h"
 #include "../src/core/rl_graph_presentation.h"
+#include "../src/core/rl_check_presentation.h"
 #include "../src/core/rl_rules_presentation.h"
 #include "../src/core/rl_graph_task.h"
 #include "../src/core/rl/replay_buffer.h"
@@ -1592,6 +1593,92 @@ void CheckRulesPage() {
           "an environment that is not here: its key and the reason, no rules");
 }
 
+// The Check task card: each state's words, its button and its rows
+void CheckTaskCard() {
+    using namespace cyxwiz::rl_check;
+    using namespace cyxwiz::rl;
+    Facts facts;
+    facts.shown = {"sim:Hop", {{"speed", "1"}}, 3, 1};
+    Card card = BuildCard(facts);
+    Check(card.headline == "Check task" && card.button == "Check task" && card.action == Action::Check &&
+              card.disabled_reason.empty() && card.rows.empty() && card.progress < 0.0f,
+          "before a check: what it does, and the button");
+
+    facts.checked = facts.shown;
+    facts.checked_name = "Hop";
+    facts.running = true;
+    facts.steps = 550;
+    card = BuildCard(facts);
+    Check(card.text == "Step 550 of at most 1100" && card.progress == 0.5f && card.action == Action::Cancel,
+          "running: how far, and Cancel: " + card.text);
+    facts.stopping = true;
+    card = BuildCard(facts);
+    Check(card.headline == "Stopping..." && !card.disabled_reason.empty(), "asked to stop: it waits for the simulator");
+    facts.stopping = false;
+    facts.shown.key = "sim:Other";
+    Check(BuildCard(facts).headline == "Checking Hop...", "another task on the tab: the one being checked is named");
+    facts.running = false;
+    Check(BuildCard(facts).headline == "Check task", "and its result is not shown for this one");
+    facts.shown.key = "sim:Hop";
+    Check(BuildCard(facts).headline == "Check cancelled", "a check that never began");
+
+    TaskCheckResult result;
+    for (const auto id : {TaskCheckId::Starts, TaskCheckId::Steps, TaskCheckId::Finite, TaskCheckId::SameSeed,
+                          TaskCheckId::Actions, TaskCheckId::Ends})
+        result.findings.push_back({id, "check " + std::to_string(static_cast<int>(id)), TaskCheckOutcome::Passed, "Fine."});
+    result.findings.push_back({TaskCheckId::RewardTerms, "Reward terms", TaskCheckOutcome::NotNeeded, "None."});
+    result.steps = 100;
+    result.first_end_text = "Copy 0 ended first, at step 35: Leaning.";
+    facts.result = result;
+    card = BuildCard(facts);
+    Check(card.tone == Tone::Good && card.headline == "Task checked" && !card.open && card.rows.size() == 7 &&
+              card.text == "No problems in 100 steps. Copy 0 ended first, at step 35: Leaning." && card.button == "Check again",
+          "passed: closed, with how the first episode ended: " + card.text);
+
+    auto partly = result;
+    partly.findings[5] = {TaskCheckId::Ends, "Episode ends", TaskCheckOutcome::NotChecked, "No episode ended."};
+    facts.result = partly;
+    card = BuildCard(facts);
+    Check(card.tone == Tone::Caution && card.open && card.rows[0].checked == "Episode ends" && card.text == "No episode ended.",
+          "partly: what was not checked comes first");
+
+    auto failed = partly;
+    failed.findings[3] = {TaskCheckId::SameSeed, "Same seed, same run", TaskCheckOutcome::Failed, "They differ."};
+    facts.result = failed;
+    card = BuildCard(facts);
+    Check(card.tone == Tone::Bad && card.open && card.headline == "Problem found: Same seed, same run" &&
+              card.text == "They differ. You can still train, but results will not repeat." &&
+              card.rows[0].tone == Tone::Bad && card.rows[1].checked == "Episode ends",
+          "a problem first, then what was not checked: " + card.text);
+    failed.findings[1] = {TaskCheckId::Steps, "Steps", TaskCheckOutcome::Failed, "Step 3 failed."};
+    facts.result = failed;
+    card = BuildCard(facts);
+    Check(card.headline == "2 problems found" && card.text == "Steps: Step 3 failed. You can still train.",
+          "two problems: how many, and the first: " + card.text);
+
+    // A check cut short that had found a problem still tells it
+    failed.stopped = TaskCheckStop::Cancelled;
+    facts.result = failed;
+    Check(BuildCard(facts).tone == Tone::Bad, "cancelled after a problem: the problem");
+    partly.stopped = TaskCheckStop::Cancelled;
+    partly.steps = 12;
+    facts.result = partly;
+    card = BuildCard(facts);
+    Check(card.headline == "Check cancelled" && card.text == "Stopped after 12 steps." && card.rows.empty(), "cancelled");
+
+    facts.result = result;
+    facts.shown.settings["speed"] = "2";
+    card = BuildCard(facts);
+    Check(card.headline == "The settings changed since this check" && card.rows.empty() && card.button == "Check again",
+          "an old result is not shown as this task's");
+    facts.shown = facts.checked;
+    facts.shown.engine_terms = 9;
+    Check(BuildCard(facts).headline.find("Python terms changed") != std::string::npos, "nor after a term's code changed");
+    facts.training = true;
+    card = BuildCard(facts);
+    Check(!card.disabled_reason.empty() && card.text == "Available when training ends.", "not beside a training run");
+}
+
 // Which Environment node the page is about
 void CheckEnvironmentToShow() {
     using cyxwiz::rl_graph::EnvironmentToShow;
@@ -1661,6 +1748,7 @@ int main() {
     CheckGraphTask();
     CheckPresentation();
     CheckRulesPage();
+    CheckTaskCard();
     CheckEnvironmentToShow();
     CheckReference();
     CheckSacReference();
