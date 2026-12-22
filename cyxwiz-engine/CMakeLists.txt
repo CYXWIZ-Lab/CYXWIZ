@@ -149,6 +149,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/plugin_fingerprint.cpp
     src/plugin/plugin_programs.cpp
     src/core/child_process.cpp
+    src/core/rl/task_check.cpp  # holds an environment against its contract
 )
 # The Engine reads the same headers from src/ (never also from the SDK copy).
 target_include_directories(cyxwiz-plugin-host PUBLIC
@@ -8338,6 +8339,14 @@ add_executable(test_rl_engine_terms
 target_link_libraries(test_rl_engine_terms PRIVATE cyxwiz-plugin-host cyxwiz-backend imgui::imgui spdlog::spdlog)
 target_include_directories(test_rl_engine_terms PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME rl_engine_terms COMMAND test_rl_engine_terms)
+
+# ===== Test: an environment held against its contract before a training, on scripted environments =====
+add_executable(test_rl_task_check
+    tests/test_rl_task_check.cpp
+)
+target_link_libraries(test_rl_task_check PRIVATE cyxwiz-plugin-host cyxwiz-backend imgui::imgui spdlog::spdlog)
+target_include_directories(test_rl_task_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rl_task_check COMMAND test_rl_task_check)
 
 add_executable(test_rl_task_document
     tests/test_rl_task_document.cpp

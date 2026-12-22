@@ -176,7 +176,7 @@ private:
 // allow), a copy is ended by an ending the environment names or by none (-1),
 // and only a copy that terminated names one. `terms` is [copies x
 // reward_terms] and `ended_by` [copies]; either may be null when the
-// environment names none. The plugin check tool runs it on every step.
+// environment names none. The task check (core/rl/task_check.h) runs it on every step.
 std::string EnvironmentStepProblem(int copies, int reward_terms, int endings, const float* rewards,
                                    const uint8_t* terminated, const float* terms, const int32_t* ended_by);
 

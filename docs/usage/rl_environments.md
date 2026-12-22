@@ -175,8 +175,9 @@ takes its task from the graph lets you build the task from nodes: see
 
 ## Checks
 
-- `cyxwiz-plugin-check <plugin folder>` creates two copies of each
-  environment a plugin offers, resets them and steps them 20 times.
+- `cyxwiz-plugin-check <plugin folder>` steps each environment a plugin offers
+  and holds it against
+  [the environment rules](../sdk/plugin-api-reference.md#what-the-check-asks-of-an-environment).
 - `test_mujoco_environments` (settings, autoreset, the same runs on 1, 3 and
   4 threads, steps a second); `plugins/simulation/mujoco/tests/mujoco_gymnasium_parity.py`
   replays its trajectories in Gymnasium; `test_mujoco_python_envs.py` checks

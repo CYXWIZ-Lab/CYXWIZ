@@ -583,8 +583,8 @@ your plugin object, because it may outlive your `OnShutdown` (the Engine keeps
 your library loaded until the last batch is released). One thread at a time
 calls a batch; step the copies on your own threads if you like. Every call
 is crash-isolated: a crash comes back as an error instead of ending the Engine.
-`cyxwiz-plugin-check` creates two copies of each environment, resets them and
-steps them 20 times with the middle of each action range.
+`cyxwiz-plugin-check` steps each environment and holds what it does against
+these rules ([What the check asks of an environment](#what-the-check-asks-of-an-environment)).
 
 <!-- not compiled: a sketch; the full provider is plugins/simulation/mujoco -->
 ```cpp
@@ -1116,9 +1116,10 @@ For each folder it:
    prints *ok node ...* or *FAIL node ...* (*refuses every input shape the
    check uses* when it accepts neither);
 6. lists the plugin's dataset formats and analytics (*ok dataset format
-   ...*, *ok analytic ...*); creates two copies of each environment, resets
-   them and steps them with mid-range actions, every value finite (*ok
-   environment ...*); lists its panels (*ok panel &lt;id&gt; (&lt;title&gt;), not
+   ...*, *ok analytic ...*); steps each environment and holds it against its
+   contract ([below](#what-the-check-asks-of-an-environment); *ok environment
+   ...*, *FAIL environment ...*, or *note environment ...* for a part it could
+   not check); lists its panels (*ok panel &lt;id&gt; (&lt;title&gt;), not
    drawn here*: the check has no window) and the programs it brings (*ok
    program &lt;id&gt; (&lt;name&gt;), not started here*, or *FAIL program ...* when its
    file is missing); prints *FAIL not added:
@@ -1138,3 +1139,26 @@ For each folder it:
 The last line is *cyxwiz-plugin-check: all plugins pass* or
 *cyxwiz-plugin-check: FAILED*. Exit code 0 when every folder and file
 passes, 1 otherwise, 2 for no folder or an unknown option. The Engine's log lines are printed too.
+
+### What the check asks of an environment
+
+The check makes two batches of two copies with the default settings, resets
+both with one seed and gives them the same actions. Each action is held for 8
+steps: the middle, the low bound and the high bound of every action in turn, or
+each choice of a discrete one. Where an action has no finite bound, a value near
+0, or near its one bound, stands in. The check takes 100 steps, and more, up to
+1,100, until every action was tried and an episode ended. After 2 minutes it
+stops with what it has.
+
+| Checked | It fails when |
+| --- | --- |
+| Starts | The copies cannot be made or reset |
+| Steps | `Step` returns false, throws or crashes |
+| Finite numbers | An observation, a reward or a final observation is NaN or infinite, or was not written |
+| Same seed, same run | The two batches differ by more than 1e-6 (of the number, for numbers above 1), or an episode ends in one of them only |
+| Range of actions | An action's low bound is above its high bound |
+| Episode ends | A copy goes on past `max_episode_steps` or is cut before it; `terminated`, `truncated` or `ended_by` is not written; an ended copy has no final observation; `ended_by` is out of range or names an ending for a copy that did not terminate |
+| Reward terms | A copy's terms do not add up to its reward |
+
+An environment whose episodes are longer than the trace gets a *note*, not a
+failure. One that takes its task from the graph is not stepped.
