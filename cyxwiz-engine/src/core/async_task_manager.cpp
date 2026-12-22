@@ -40,21 +40,26 @@ AsyncTask::AsyncTask(const std::string& name, bool cancellable)
     : id_(next_id_++), name_(name), cancellable_(cancellable) {
 }
 
-const std::string& AsyncTask::GetStatusMessage() const {
+std::string AsyncTask::GetStatusMessage() const {
     std::lock_guard<std::mutex> lock(message_mutex_);
     return status_message_;
 }
 
-const std::string& AsyncTask::GetErrorMessage() const {
+std::string AsyncTask::GetErrorMessage() const {
     std::lock_guard<std::mutex> lock(message_mutex_);
     return error_message_;
 }
 
 void AsyncTask::RequestCancel() {
-    if (cancellable_ && !cancel_requested_.exchange(true)) {
-        if (cancellation_callback_) {
-            cancellation_callback_();
+    if (cancellable_) {
+        std::function<void()> interrupt;
+        {
+            std::lock_guard<std::mutex> lock(message_mutex_);
+            if (cancel_requested_.exchange(true)) return;
+            interrupt.swap(cancellation_callback_);
+            cancellation_delivered_ = static_cast<bool>(interrupt);
         }
+        if (interrupt) interrupt();
         TrainingTraceCollector::Instance().RecordTaskProgress(
             id_,
             name_,
@@ -67,15 +72,29 @@ void AsyncTask::RequestCancel() {
 }
 
 void AsyncTask::SetCancellationCallback(std::function<void()> callback) {
-    cancellation_callback_ = std::move(callback);
+    // A query can install its interrupt after the UI requested cancellation.
+    // Exactly one side takes the callback, and neither calls it under the lock.
+    {
+        std::lock_guard<std::mutex> lock(message_mutex_);
+        if (!cancel_requested_.load()) {
+            cancellation_callback_.swap(callback);
+            return;
+        }
+        if (!callback || cancellation_delivered_) return;
+        cancellation_delivered_ = true;
+    }
+    callback();
 }
 
 void AsyncTask::SetProgressCallback(ProgressCallback callback) {
-    progress_callback_ = std::move(callback);
+    auto next = callback ? std::make_shared<const ProgressCallback>(std::move(callback)) : nullptr;
+    std::lock_guard<std::mutex> lock(message_mutex_);
+    progress_callback_.swap(next);
 }
 
 void AsyncTask::SetCompletionCallback(CompletionCallback callback) {
-    completion_callback_ = std::move(callback);
+    std::lock_guard<std::mutex> lock(message_mutex_);
+    completion_callback_.swap(callback);
 }
 
 void AsyncTask::BindOwner(std::weak_ptr<const void> owner) {
@@ -119,14 +138,13 @@ void AsyncTask::ReportProgress(float progress, const std::string& message) {
            !progress_.compare_exchange_weak(current, normalized)) {
     }
 
-    if (!message.empty()) {
+    std::shared_ptr<const ProgressCallback> notify;
+    {
         std::lock_guard<std::mutex> lock(message_mutex_);
-        status_message_ = message;
+        if (!message.empty()) status_message_ = message;
+        notify = progress_callback_;
     }
-
-    if (progress_callback_) {
-        progress_callback_(progress_.load(), message);
-    }
+    if (notify && *notify) (*notify)(progress_.load(), message);
 
     TrainingTraceCollector::Instance().RecordTaskProgress(
         id_,
@@ -287,6 +305,8 @@ AsyncTaskManager::ShutdownReport AsyncTaskManager::Shutdown(
         ++report.queued_cancelled;
     }
 
+    queued.clear();
+
     // 2. Running work is asked to stop; it stays cooperative.
     std::vector<std::shared_ptr<AsyncTask>> running;
     {
@@ -300,6 +320,8 @@ AsyncTaskManager::ShutdownReport AsyncTaskManager::Shutdown(
             ++report.running_cancel_requested;
         }
     }
+
+    running.clear();
 
     // 3. Release the workers and wait, bounded, for them to retire.
     shutdown_.store(true);
@@ -369,7 +391,20 @@ AsyncTaskManager::ShutdownReport AsyncTaskManager::Shutdown(
     return report;
 }
 
-void AsyncTaskManager::RetireTask(const std::shared_ptr<AsyncTask>& task) {
+CompletionCallback AsyncTaskManager::RetireTask(const std::shared_ptr<AsyncTask>& task) {
+    // Nothing in history needs the work body or callback captures. A worker
+    // takes the completion for UI delivery. Other retirement paths discard it.
+    CompletionCallback completion;
+    std::shared_ptr<const ProgressCallback> progress;
+    std::function<void()> interrupt;
+    {
+        std::lock_guard<std::mutex> lock(task->message_mutex_);
+        completion.swap(task->completion_callback_);
+        progress.swap(task->progress_callback_);
+        interrupt.swap(task->cancellation_callback_);
+    }
+    task->ReleaseWork();
+
     // Drop the last reference to the oldest task after releasing tasks_mutex_.
     std::shared_ptr<AsyncTask> evicted;
     std::lock_guard<std::mutex> lock(tasks_mutex_);
@@ -381,6 +416,7 @@ void AsyncTaskManager::RetireTask(const std::shared_ptr<AsyncTask>& task) {
         evicted = std::move(completed_tasks_.front());
         completed_tasks_.erase(completed_tasks_.begin());
     }
+    return completion;
 }
 
 void AsyncTaskManager::EnqueueMainThread(MainThreadCallback callback,
@@ -527,18 +563,30 @@ std::shared_ptr<AsyncTask> AsyncTaskManager::GetTask(uint64_t task_id) {
 }
 
 std::vector<TaskInfo> AsyncTaskManager::GetActiveTasks() const {
-    std::lock_guard<std::mutex> lock(tasks_mutex_);
+    return GetTaskList(0).active;
+}
 
-    std::vector<TaskInfo> infos;
-    infos.reserve(active_tasks_.size());
-
-    for (const auto& [id, task] : active_tasks_) {
-        infos.push_back(task->GetInfo());
+AsyncTaskManager::TaskListSnapshot AsyncTaskManager::GetTaskList(size_t finished_limit) const {
+    TaskListSnapshot result;
+    std::vector<std::shared_ptr<AsyncTask>> tasks;
+    {
+        std::lock_guard<std::mutex> lock(tasks_mutex_);
+        result.finished_total = completed_tasks_.size();
+        const size_t count = std::min(finished_limit, result.finished_total);
+        tasks.reserve(active_tasks_.size() + count);
+        for (const auto& [id, task] : active_tasks_) tasks.push_back(task);
+        for (size_t i = 0; i < count; ++i) tasks.push_back(completed_tasks_[result.finished_total - 1 - i]);
     }
-    // Ids grow with every task: by id is the order they were started in
-    std::sort(infos.begin(), infos.end(), [](const TaskInfo& a, const TaskInfo& b) { return a.id < b.id; });
-
-    return infos;
+    // Keep string allocation and ordering outside the registry lock.
+    const size_t count = std::min(finished_limit, result.finished_total);
+    const size_t active = tasks.size() - count;
+    result.active.reserve(active);
+    result.finished.reserve(count);
+    for (size_t i = 0; i < active; ++i) result.active.push_back(tasks[i]->GetInfo());
+    for (size_t i = active; i < tasks.size(); ++i) result.finished.push_back(tasks[i]->GetInfo());
+    std::sort(result.active.begin(), result.active.end(),
+              [](const TaskInfo& a, const TaskInfo& b) { return a.id < b.id; });
+    return result;
 }
 
 std::vector<TaskInfo> AsyncTaskManager::GetFinishedTasks(size_t count) const {
@@ -716,13 +764,11 @@ void AsyncTaskManager::WorkerThread() {
             continue;
         }
 
+        // Cleanup can itself post work. Keep a timed-out worker's generation
+        // through the release of the last local task reference.
+        const ScopedTaskGeneration cleanup_scope(generation);
         ExecuteTask(task, generation);
-
-        // Move from active to completed
-        RetireTask(task);
-
-        // Queue completion callback for main thread
-        if (task->completion_callback_) {
+        if (auto completion = RetireTask(task)) {
             bool success = task->GetState() == TaskState::Completed;
             std::string error = task->GetErrorMessage();
 
@@ -732,11 +778,12 @@ void AsyncTaskManager::WorkerThread() {
             entry.owner_key = task->owned_ ? task->owner_.lock().get() : nullptr;
             // Only the main-thread queue needs the one-shot completion. A
             // copy in task history would retain its graph/model after delivery.
-            entry.callback = [cb = std::move(task->completion_callback_), success, error = std::move(error)]() {
+            entry.callback = [cb = std::move(completion), success, error = std::move(error)]() {
                 cb(success, error);
             };
             EnqueueMainThread(std::move(entry), generation);
         }
+        task.reset();
     }
 }
 

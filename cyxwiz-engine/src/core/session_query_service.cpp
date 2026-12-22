@@ -266,31 +266,38 @@ QueryResult SessionQueryService::RunNow(const QueryRequest& request, QueryToken*
 
 uint64_t SessionQueryService::Submit(QueryRequest request, Done done, std::weak_ptr<const void> owner) {
     const std::string label = request.label.empty() ? std::string("Query") : request.label;
-    const bool owned = !owner.expired();
+    // RunAsync accepts expired tokens as unowned work. SQL callbacks can
+    // reference panel state, so reject a stale owner and pin a live one
+    // through registration. An empty token still requests unowned delivery.
+    const auto live = owner.lock();
+    const std::weak_ptr<const void> empty;
+    if (!live && (owner.owner_before(empty) || empty.owner_before(owner))) return 0;
+    auto result = std::make_shared<QueryResult>();
     return AsyncTaskManager::Instance().RunAsync(
         label,
-        [this, request = std::move(request), done = std::move(done), owner, owned](LambdaTask& task) {
-            // Cancel stops this query alone (the token outlives the task: the callback may run late).
+        [this, request = std::move(request), result](LambdaTask& task) {
             auto token = std::make_shared<QueryToken>();
             task.SetCancellationCallback([this, token] { engine_->Interrupt(*token); });
-            QueryResult result;
-            if (task.ShouldStop()) {
-                result.cancelled = true;
-                result.error = "Cancelled.";
-            } else {
-                task.ReportProgress(0.2f, "Running");
-                result = RunNow(request, token.get());
-            }
-            if (result.cancelled) task.MarkCancelled("Cancelled");
-            else if (!result.ok) task.MarkFailed(result.error);
-            else task.MarkCompleted(std::to_string(result.table ? result.table->num_rows() : 0) + (result.from_cache ? " rows (saved)" : " rows"));
-            const auto deliver = [done, result] {
-                if (done) done(result);
-            };
-            if (owned) AsyncTaskManager::Instance().PostToMainThread(owner, deliver);
-            else AsyncTaskManager::Instance().PostToMainThread(deliver);
+            if (task.ShouldStop()) return;
+            task.ReportProgress(0.2f, "Running");
+            *result = RunNow(request, token.get());
+            if (result->cancelled) task.MarkCancelled("Cancelled");
+            else if (!result->ok) task.MarkFailed(result->error);
+            else task.MarkCompleted(std::to_string(result->table ? result->table->num_rows() : 0) +
+                                    (result->from_cache ? " rows (saved)" : " rows"));
         },
-        nullptr, nullptr, owner);
+        nullptr,
+        // RunAsync delivers even if the worker skipped a cancelled query.
+        // The editor and dataset pickers clear their busy state here.
+        [done = std::move(done), result](bool success, const std::string& error) {
+            if (!done) return;
+            if (!success && !result->cancelled && result->error.empty()) {
+                result->ok = false;
+                result->cancelled = error.empty();
+                result->error = error.empty() ? "Cancelled." : error;
+            }
+            done(*result);
+        }, std::move(owner));
 }
 
 void SessionQueryService::Cancel(uint64_t task_id) {

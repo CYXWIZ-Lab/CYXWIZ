@@ -2,6 +2,7 @@
 // DuckDB, read-only SQL, bound parameters, Arrow and Parquet attachment,
 // row limit, cancellation.
 
+#include "../src/core/async_task_manager.h"
 #include "../src/core/session_query_engine.h"
 #include "../src/core/session_query_service.h"
 
@@ -13,6 +14,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -72,6 +74,67 @@ int64_t IntAt(const std::shared_ptr<arrow::Table>& t, int col, int64_t row) {
 
 // Exercise the real service startup against an exclusively owned temporary
 // root. No service singleton or shared query_sessions directory is touched.
+// QueryEditor and the schema pickers clear their busy state in Done. A
+// cancelled query needs that delivery even when it never got a worker.
+void CheckQueuedQueryDelivery(SessionQueryService& service) {
+    using namespace std::chrono_literals;
+    auto& manager = AsyncTaskManager::Instance();
+    manager.Initialize(1);
+    const auto ui_thread = std::this_thread::get_id();
+    std::promise<void> started, release;
+    auto ready = started.get_future();
+    auto gate = release.get_future().share();
+    manager.RunAsync("hold query worker", [&](LambdaTask&) {
+        started.set_value();
+        gate.wait_for(10s);
+    });
+    Check(ready.wait_for(5s) == std::future_status::ready, "one busy query worker");
+
+    auto owner = std::make_shared<int>(1);
+    std::weak_ptr<const void> expired = owner;
+    owner.reset();
+    owner = std::make_shared<int>(2);
+    QueryRequest request;
+    request.sql = "SELECT 1::BIGINT AS value";
+    int cancelled = 0, completed = 0, failed = 0, stale = 0;
+    const auto id = service.Submit(request, [&](const QueryResult& r) {
+        Check(std::this_thread::get_id() == ui_thread && !r.ok && r.cancelled && !r.error.empty() && !r.table,
+              "one cancelled result on UI thread");
+        ++cancelled;
+    }, owner);
+    service.Cancel(id);
+    Check(service.Submit(request, [&](const QueryResult&) { ++stale; }, expired) == 0,
+          "a stale query owner is refused before dispatch");
+    auto closing = std::make_shared<int>(3);
+    service.Submit(request, [&](const QueryResult&) { ++stale; }, closing);
+    closing.reset();
+    service.Submit(request, [&](const QueryResult& r) {
+        Check(std::this_thread::get_id() == ui_thread && r.ok && r.table && IntAt(r.table, 0, 0) == 1,
+              "next query delivers its table on UI thread");
+        ++completed;
+    });
+    request.sql = "SELECT * FROM no_such_query_table";
+    service.Submit(request, [&](const QueryResult& r) {
+        Check(!r.ok && !r.cancelled && !r.error.empty(), "failed query keeps its diagnostic");
+        ++failed;
+    });
+    release.set_value();
+    const auto end = std::chrono::steady_clock::now() + 10s;
+    while (manager.HasActiveTasks() && std::chrono::steady_clock::now() < end)
+        std::this_thread::sleep_for(1ms);
+    // A worker posts its completion after leaving the active list. A final
+    // barrier proves all four posts are settled before counting deliveries.
+    std::promise<void> settled;
+    auto barrier = settled.get_future();
+    manager.RunAsync("query delivery barrier", [&](LambdaTask&) { settled.set_value(); });
+    Check(barrier.wait_for(5s) == std::future_status::ready, "query deliveries queued");
+    manager.ProcessCompletedCallbacks();
+    Check(manager.Shutdown(5s).drained, "query worker retired");
+    Check(cancelled == 1, "cancelling a queued query clears the editor's busy state exactly once");
+    Check(stale == 0, "an expired owner never receives query results");
+    Check(completed == 1 && failed == 1, "success and failure each deliver once");
+}
+
 void CheckSessionFolderCleanup() {
     const auto require = [](bool ok, const std::string& message) {
         if (!ok) throw std::runtime_error(message);
@@ -137,6 +200,7 @@ void CheckSessionFolderCleanup() {
     {
         auto service = SessionQueryServiceTestAccess::Create(base);
         require(SessionQueryServiceTestAccess::Ready(*service), "query service starts with invalid PID folders");
+        CheckQueuedQueryDelivery(*service);
         QueryRequest request;
         request.sql = "SELECT 1::BIGINT AS value";
         const auto result = service->RunNow(request);

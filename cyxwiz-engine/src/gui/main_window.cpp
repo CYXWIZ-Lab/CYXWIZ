@@ -6497,7 +6497,7 @@ void MainWindow::RenderStatusBar() {
         }
 
         // Right side: the running tasks (a click opens Background Tasks), else Ready
-        const auto running_tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTasks();
+        const auto running_tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTaskCount();
         if (const float tasks_width = cyxwiz::TaskStatusIndicator::Width(running_tasks);
             tasks_width > 0.0f && task_progress_panel_) {
             ImGui::SameLine(ImGui::GetWindowWidth() - tasks_width - 16);

@@ -38,10 +38,10 @@ private:
 // tasks run, the task list on hover. Returns true when clicked.
 class TaskStatusIndicator {
 public:
-    // `tasks`: AsyncTaskManager::GetActiveTasks(), read once for the frame.
-    static bool Render(const std::vector<TaskInfo>& tasks);
+    // Read the count once per frame. Only the tooltip needs task details.
+    static bool Render(size_t count);
     // Its width, to place it at the right of the status bar (0: nothing runs).
-    static float Width(const std::vector<TaskInfo>& tasks);
+    static float Width(size_t count);
 };
 
 }  // namespace cyxwiz
