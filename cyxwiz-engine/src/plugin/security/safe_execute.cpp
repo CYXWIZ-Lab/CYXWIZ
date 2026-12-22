@@ -1,5 +1,6 @@
 #include "safe_execute.h"
 #include <spdlog/spdlog.h>
+#include <exception>
 #include <sstream>
 #include <iomanip>
 
@@ -12,6 +13,22 @@
 #endif
 
 namespace cyxwiz::plugin::security {
+
+// The callback, with what it throws caught here: under the signal handlers an exception must not leave
+// SafeExecute (they would stay installed), and under SEH it would be a fault without its message.
+static void RunCallback(const std::function<void()>& callback, const std::string& plugin_id,
+                        const std::string& operation, SafeExecuteResult& result) {
+    try {
+        callback();
+        result.success = true;
+        return;
+    } catch (const std::exception& e) {
+        result.error_message = std::string("Plugin '") + plugin_id + "' threw during " + operation + ": " + e.what();
+    } catch (...) {
+        result.error_message = std::string("Plugin '") + plugin_id + "' threw unknown exception during " + operation;
+    }
+    spdlog::error("{}", result.error_message);
+}
 
 // ============================================================================
 // Platform-specific crash isolation
@@ -65,7 +82,8 @@ SafeExecuteResult SafeExecute(
     SafeExecuteResult result;
 
     // Trampoline to bridge std::function to plain C function pointer
-    auto* cb_ptr = &callback;
+    std::function<void()> guarded = [&]() { RunCallback(callback, plugin_id, operation, result); };
+    auto* cb_ptr = &guarded;
     auto trampoline_fn = [](void* arg) {
         auto* fn = static_cast<std::function<void()>*>(arg);
         (*fn)();
@@ -76,10 +94,7 @@ SafeExecuteResult SafeExecute(
 
     int seh_ok = InvokeSEH(&trampoline, &exception_code);
 
-    if (seh_ok) {
-        result.success = true;
-    } else {
-        result.crashed = true;
+    if (!seh_ok) {
         result.fault_code = exception_code;
         std::ostringstream hex_code;
         hex_code << "0x" << std::hex << std::uppercase << exception_code;
@@ -136,11 +151,9 @@ SafeExecuteResult SafeExecute(
 
     if (sigsetjmp(safe_execute_jmp_buf, 1) == 0) {
         // Normal path
-        callback();
-        result.success = true;
+        RunCallback(callback, plugin_id, operation, result);
     } else {
         // Signal caught
-        result.crashed = true;
         result.fault_code = safe_execute_signal;
         result.error_message = std::string("Plugin '") + plugin_id +
             "' crashed during " + operation + ": " +
@@ -172,29 +185,10 @@ SafeExecuteResult SafeExecuteBool(
     result_out = false;
     bool temp_result = false;
 
-    // First try C++ exception handling around the SEH wrapper
-    try {
-        auto seh_result = SafeExecute(plugin_id, operation, [&]() {
-            temp_result = callback();
-        });
-        // Only propagate result if execution succeeded (no crash)
-        if (seh_result.success) {
-            result_out = temp_result;
-        }
-        return seh_result;
-    } catch (const std::exception& e) {
-        SafeExecuteResult result;
-        result.error_message = std::string("Plugin '") + plugin_id +
-            "' threw during " + operation + ": " + e.what();
-        spdlog::error("{}", result.error_message);
-        return result;
-    } catch (...) {
-        SafeExecuteResult result;
-        result.error_message = std::string("Plugin '") + plugin_id +
-            "' threw unknown exception during " + operation;
-        spdlog::error("{}", result.error_message);
-        return result;
-    }
+    auto result = SafeExecute(plugin_id, operation, [&]() { temp_result = callback(); });
+    // Only propagate the answer of a call that ended
+    if (result.success) result_out = temp_result;
+    return result;
 }
 
 } // namespace cyxwiz::plugin::security

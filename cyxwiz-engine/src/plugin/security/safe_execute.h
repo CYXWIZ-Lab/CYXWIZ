@@ -7,8 +7,7 @@
 namespace cyxwiz::plugin::security {
 
 struct SafeExecuteResult {
-    bool success = false;
-    bool crashed = false;          // True if SEH/signal caught a hardware fault
+    bool success = false;          // False: it threw, or a hardware fault was caught (then fault_code is set)
     uint32_t fault_code = 0;       // Windows: GetExceptionCode(), Unix: signal number
     std::string error_message;
 };

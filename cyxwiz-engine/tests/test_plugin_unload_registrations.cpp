@@ -8,6 +8,7 @@
 #include "../src/plugin/plugin_manager.h"
 #include "../src/plugin/plugin_session.h"
 #include "../src/plugin/security/permission_store.h"
+#include "../src/plugin/security/safe_execute.h"
 #include "../src/plugin/registries/plugin_panel_registry.h"
 #include "../src/plugin/registries/plugin_command_registry.h"
 #include "../src/plugin/registries/plugin_preferences_registry.h"
@@ -1184,6 +1185,22 @@ int main() {
     }
     spdlog::set_default_logger(previous_logger);
     Check(unloaded, "OnUnload runs after ShutdownAll at the Engine's exit");
+
+    // What a plugin throws ends its call, never the Engine, and is told in its own words
+    {
+        using namespace cyxwiz::plugin::security;
+        const auto threw = SafeExecute("com.example.sim", "Step", [] { throw std::runtime_error("the rail broke"); });
+        Check(!threw.success && threw.error_message == "Plugin 'com.example.sim' threw during Step: the rail broke",
+              "an exception is a failed call: " + threw.error_message);
+        const auto odd = SafeExecute("com.example.sim", "Step", [] { throw 7; });
+        Check(!odd.success && odd.error_message == "Plugin 'com.example.sim' threw unknown exception during Step",
+              "so is anything else thrown: " + odd.error_message);
+        bool answer = true;
+        const auto load = SafeExecuteBool("com.example.sim", "OnLoad", []() -> bool { throw std::runtime_error("no key"); }, answer);
+        Check(!load.success && !answer && load.error_message.find("no key") != std::string::npos,
+              "a start that throws answers false: " + load.error_message);
+        Check(SafeExecute("com.example.sim", "Step", [] {}).success, "the next call runs");
+    }
     Check(manager.GetLoadedPlugin(kPluginId) == nullptr, "UnloadAll unloads the shut-down plugin");
 
     // A plugin whose OnInitialize fails after a successful OnLoad still gets
