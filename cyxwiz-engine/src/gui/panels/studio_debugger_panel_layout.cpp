@@ -1176,7 +1176,7 @@ void StudioDebuggerPanel::RenderInspectorPane() {
         RenderIssueList();
         ImGui::EndTabItem();
     }
-    const std::string fixes = "Fixes (" + std::to_string(session_.recommendations.size()) + ")###Fixes";
+    const std::string fixes = "Fixes (" + std::to_string(CountStudioDebuggerFixes(session_)) + ")###Fixes";
     if (ImGui::BeginTabItem(fixes.c_str())) {
         RenderRecommendations();
         ImGui::EndTabItem();
