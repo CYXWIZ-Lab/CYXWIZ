@@ -607,7 +607,14 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
     spdlog::info("{}: {}split assigned {} train / {} val / {} test rows", options.log_context,
                  !options.stratified ? "" : options.quantile_bins ? "stratified (target quantile bins) " : "stratified ",
                  counts[0], counts[1], counts[2]);
-    return split_partition_detail::AppendPartitionColumn(table, partitions);
+    ARROW_ASSIGN_OR_RAISE(auto result, split_partition_detail::AppendPartitionColumn(table, partitions));
+    // Preserve which policy actually assigned these rows, including across a tokenizer.
+    const int index = result->schema()->GetFieldIndex(kSplitPartitionColumn);
+    const std::string applied = options.stratified ? (options.quantile_bins ? "Quantile bins" : "By class")
+                                                   : (options.shuffle ? "Shuffled" : "Ordered");
+    const auto field = result->field(index)->WithMetadata(arrow::key_value_metadata(
+        {"cyxwiz.partition.method"}, {applied}));
+    return result->SetColumn(index, field, result->column(index));
 }
 
 // The rows a step learns from (TOFIX178 S0-g3): the Train rows (partition
@@ -702,7 +709,7 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> CarryPartition(const std::sh
     if (!column || !output || output->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) return output;
     if (output->num_rows() != input->num_rows())
         return arrow::Status::Invalid(std::string(kSplitPartitionColumn) + ": the output has another row count");
-    return output->AddColumn(output->num_columns(), arrow::field(kSplitPartitionColumn, arrow::int8()), column);
+    return output->AddColumn(output->num_columns(), input->schema()->GetFieldByName(kSplitPartitionColumn), column);
 }
 
 // Each row's partition of a marked table (0 train, 1 validation, 2 test);

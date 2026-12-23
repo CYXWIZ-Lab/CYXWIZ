@@ -1,4 +1,6 @@
 #include "dataset_batcher.h"
+#include "sample_trace_presentation.h"
+#include "sha256_digest.h"
 #include "batch_uploads.h"
 #include "label_vocabulary.h"
 #include "label_policy.h"
@@ -417,6 +419,48 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
                        transform.channel_std, num_features_, transform.norm_columns, feature_names);
     // The resident rows are prepared with the role's normalisation and lengths.
     if (transform.normalize || token_lengths_.Active()) DropResidentFeatures();
+}
+
+void ArrowDatasetBatcher::DescribePartition(sample_trace::Facts& facts) const {
+    const auto table = dataset_ ? dataset_->GetArrowTable() : nullptr;
+    if (!table || table->num_rows() > 4000000) return;
+    const auto field = table->schema()->GetFieldByName(kSplitPartitionColumn);
+    const auto roles = table->GetColumnByName(kSplitPartitionColumn);
+    if (!field || !roles || roles->null_count()) return;
+    const auto parts = PartitionValues(table);
+    if (parts.empty()) return;
+    if (const auto meta = field->metadata()) {
+        const auto policy = meta->Get("cyxwiz.partition.method").ValueOr("");
+        if (policy == "By class" || policy == "Quantile bins" || policy == "Shuffled" || policy == "Ordered")
+            facts.policy = policy;
+    }
+    facts.assigned.assign(3, 0);
+    for (auto part : parts) if (part >= 0 && part < 3) ++facts.assigned[part];
+    // The ordered vector covers the whole prepared source, before rebalancing.
+    Sha256Hasher hash;
+    std::string error;
+    if (hash.Update("cyxwiz.prepared-roles.v1", error) &&
+        hash.Update(std::string_view(reinterpret_cast<const char*>(parts.data()), parts.size()), error))
+        hash.Finish(facts.membership, error);
+    if (!label_policy_ || label_policy_->mode != LabelMode::ClassIndex ||
+        !label_policy_->num_classes || label_policy_->num_classes > 128 || parts.size() > 250000) return;
+    std::vector<std::vector<int64_t>> counts(3, std::vector<int64_t>(label_policy_->num_classes));
+    std::vector<int64_t> rows;
+    std::vector<double> values;
+    for (size_t start = 0; start < parts.size(); start += 4096) {
+        rows.clear();
+        for (size_t i = start; i < std::min(start + 4096, parts.size()); ++i) rows.push_back(static_cast<int64_t>(i));
+        if (!ColumnNumbersAtRows(label_column_, rows, values, error) || values.size() != rows.size()) return;
+        for (size_t j = 0; j < values.size(); ++j) {
+            const auto part = parts[start+j];
+            if (part < 0 || part >= 3) continue;
+            if (!std::isfinite(values[j])) return;
+            const int id = label_policy_->ClassOf(values[j]);
+            if (id < 0 || static_cast<size_t>(id) >= counts[part].size()) return;
+            ++counts[part][id];
+        }
+    }
+    facts.classes = std::move(counts);
 }
 
 std::vector<std::string> ArrowDatasetBatcher::ClassNames() const {

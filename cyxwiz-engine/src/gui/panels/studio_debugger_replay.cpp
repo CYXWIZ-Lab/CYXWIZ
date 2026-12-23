@@ -65,7 +65,7 @@ PreviewTile Thumbnail(const CapturedLayer& layer, size_t item) {
     return tile;
 }
 
-int Curve(const TrainingRunRecord& run, int epoch, bool loss) {
+int Curve(const TrainingRunRecord& run, int epoch, bool loss, int* trace_tab = nullptr) {
     const char* title = loss ? "Loss" : run.regression ? "Mean absolute error" : "Accuracy";
     const bool percent = !loss && !run.regression;
     const auto metric = [percent](float value) {
@@ -92,23 +92,33 @@ int Curve(const TrainingRunRecord& run, int epoch, bool loss) {
         }
     }
     const float width = std::max(60.f, ImGui::GetContentRegionAvail().x);
-    const float height = ImGui::GetTextLineHeight() * 7.f;
+    const float height = ImGui::GetTextLineHeight() * (trace_tab ? 8.f : 7.f);
+    const float margin = trace_tab && width > 220.f ? ImGui::CalcTextSize("-0.00000").x + 10.f : 0.f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##curve", ImVec2(width, height));
     const bool hover = ImGui::IsItemHovered();
-    const int near_epoch = NearestReplayEpoch(epochs, (ImGui::GetIO().MousePos.x - p.x - 9) / (width - 18));
-    const int picked = ImGui::IsItemClicked() ? near_epoch : 0;
+    const int near_epoch = NearestReplayEpoch(epochs, (ImGui::GetIO().MousePos.x - p.x - 9 - margin) / (width - 18 - margin));
+    int picked = ImGui::IsItemClicked() ? near_epoch : 0;
+    const ImGuiID choice = ImGui::GetID("##seriesEpoch");
+    auto* storage = ImGui::GetStateStorage();
     auto* draw = ImGui::GetWindowDrawList();
     const float first = static_cast<float>(epochs.front());
     const float span = static_cast<float>(std::max(1, epochs.back() - epochs.front()));
-    const auto x = [&](int e) { return p.x + 9 + (width - 18) * (e - first) / span; };
+    const auto x = [&](int e) { return p.x + margin + 9 + (width - 18 - margin) * (e - first) / span; };
     const float top = p.y + ImGui::GetTextLineHeight() + 12.f;
-    const float bottom = p.y + height - 11.f;
+    const float bottom = p.y + height - 11.f - (trace_tab ? ImGui::GetTextLineHeight() : 0.f);
     draw->AddRectFilled(p, ImVec2(p.x + width, p.y + height), DebuggerU32(DebuggerPanelBg()), 6.f);
     draw->AddText(ImVec2(p.x + 9, p.y + 5), DebuggerU32(DebuggerBright()), title);
     for (int i = 0; i <= 3; ++i) {
         const float y = top + (bottom - top) * static_cast<float>(i) / 3.f;
-        draw->AddLine(ImVec2(p.x + 8, y), ImVec2(p.x + width - 8, y), ImGui::GetColorU32(ImGuiCol_Text, .09f));
+        draw->AddLine(ImVec2(p.x + 8 + margin, y), ImVec2(p.x + width - 8, y), ImGui::GetColorU32(ImGuiCol_Text, .09f));
+        if (margin > 0.f && high > low) {
+            char tick[32];
+            const float v = i == 3 ? low : high - (high-low)*static_cast<float>(i)/3.f;
+            std::snprintf(tick,sizeof tick,percent ? "%.1f%%" : "%.3g",percent ? 100.f*v : v);
+            if (ImGui::CalcTextSize(tick).x < margin)
+                draw->AddText({p.x+5.f,y-ImGui::GetTextLineHeight()*.5f},DebuggerU32(DebuggerMuted()),tick);
+        }
     }
     for (bool validation : {false, true}) {
         const auto color = DebuggerU32(validation ? DebuggerAccentText() : DebuggerSuccess());
@@ -120,11 +130,50 @@ int Curve(const TrainingRunRecord& run, int epoch, bool loss) {
             const ImVec2 point(x(row.epoch), bottom - (*v - low) * (bottom - top) / std::max(.000001f, high - low));
             if (connected) draw->AddLine(prev, point, color, 2.f);
             draw->AddCircleFilled(point, row.epoch == epoch ? 5.f : 2.5f, color);
-            if (row.epoch == epoch && width > 255.f) {
+            if (row.epoch == epoch && width > ImGui::CalcTextSize(title).x + 182.f) {
                 draw->AddText(ImVec2(p.x + width - (validation ? 76.f : 154.f), p.y + 5.f), color, metric(*v).c_str());
             }
             prev = point;
             connected = true;
+        }
+    }
+    if (trace_tab) {
+        const auto start = "Epoch " + std::to_string(epochs.front());
+        const auto end = "Epoch " + std::to_string(epochs.back());
+        draw->AddText({p.x+margin+4.f,bottom+6.f}, DebuggerU32(DebuggerMuted()),start.c_str());
+        if (epochs.size()>1 && width-margin>ImGui::CalcTextSize(start.c_str()).x+ImGui::CalcTextSize(end.c_str()).x+16.f)
+            draw->AddText({p.x+width-ImGui::CalcTextSize(end.c_str()).x-6.f,bottom+6.f},DebuggerU32(DebuggerMuted()),end.c_str());
+        const auto ordinate = [&](const TrainingEpochRecord& row, bool validation) -> float {
+            const auto v = value(row, validation);
+            if (!v || !std::isfinite(*v)) return NAN;
+            return bottom - (*v - low) * (bottom-top) / std::max(.000001f, high-low);
+        };
+        for (const auto& row : run.epochs) {
+            if (!picked || row.epoch != picked) continue;
+            const auto hit = sample_trace::Point(ImGui::GetIO().MousePos.y, ordinate(row, false),
+                                                  ordinate(row, true), ImGui::GetTextLineHeight());
+            if (hit == sample_trace::Hit::Choose) {
+                storage->SetInt(choice, picked);
+                ImGui::OpenPopup("Select series");
+                picked = 0;
+            } else *trace_tab = hit == sample_trace::Hit::Training ? 0 : 2;
+            break;
+        }
+        if (ImGui::BeginPopup("Select series")) {
+            const int which = storage->GetInt(choice);
+            ImGui::TextDisabled("%s   Epoch %d", title, which);
+            for (const auto& row : run.epochs) if (row.epoch == which) {
+                for (bool validation : {false, true}) {
+                    if (const auto v = value(row, validation)) {
+                        const std::string text = std::string(validation ? "Validation   " : "Training   ") + metric(*v);
+                        if (ImGui::Selectable(text.c_str())) {
+                            picked = which;
+                            *trace_tab = validation ? 2 : 0;
+                        }
+                    }
+                }
+            }
+            ImGui::EndPopup();
         }
     }
     if (epoch > 0) draw->AddLine(ImVec2(x(epoch), top), ImVec2(x(epoch), bottom), DebuggerU32(DebuggerMuted()));
@@ -588,6 +637,10 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
     const auto capture = layer_capture_; // keep this frame valid while an asynchronous seek starts
     const int count = capture ? static_cast<int>(capture->Layers().size()) : 0;
     const bool ready = !cursor.missing && selected_layer_ < static_cast<size_t>(count);
+    if (inspector && training && curves && cursor.samples) {
+        RenderSampleTrace(true);
+        return;
+    }
     if (inspector && !ready) {
         ImGui::TextWrapped("No saved tensor at this selection.");
         if (!training && selected_trace_index_ >= 0) RenderSelectedTraceDetails();
@@ -600,6 +653,19 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
     const bool keys = !inspector && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) &&
                       !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive();
     if (!inspector) {
+        if (training && curves) {
+            const char* const views[] = {"Node replay", "Sample trace"};
+            int view = cursor.samples ? 1 : 0;
+            SubViewSelector("##replayLens", views, 2, &view);
+            if (cursor.samples != (view == 1)) {
+                cursor.samples = view == 1;
+                cursor.playing = false;
+                // Compact layouts already have an inline sample inspector below the curve.
+                inspector_pending_ = !cursor.samples || inspector_beside_workspace_;
+                if (cursor.samples) cursor.scope = 0;
+            }
+            Tip("Sample trace connects an epoch to the retained training rows, evaluation items and split evidence.");
+        }
         const bool events = !training && !session_.traces.empty();
         if ((!training || (shown_training_read_ && !curves)) && cursor.scope == 0) cursor.scope = 1;
         if (training && cursor.scope == 2) cursor.scope = 0;
@@ -623,12 +689,16 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         if (ready && (prev || next || (keys && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ||
                                                  ImGui::IsKeyPressed(ImGuiKey_RightArrow))))) {
             cursor.playing = false;
+            cursor.samples = false;
             step(prev || ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ? -1 : 1);
         }
         SameLineIfFits(115.f);
         if (ui::GhostButton(cursor.detail ? ICON_FA_ARROW_UP " Step Out" : ICON_FA_ARROW_DOWN " Step In",
                             ready, "Select a captured layer first", cursor.detail) ||
-            (keys && ready && ImGui::IsKeyPressed(ImGuiKey_Enter))) cursor.detail = !cursor.detail;
+            (keys && ready && ImGui::IsKeyPressed(ImGuiKey_Enter))) {
+            cursor.samples = false;
+            cursor.detail = !cursor.detail;
+        }
         Tip("Inspect the selected recorded tensors. Step Out returns to the same call.");
         SameLineIfFits(108.f);
         if (ui::PrimaryButton(cursor.playing ? ICON_FA_PAUSE " Pause" : ICON_FA_PLAY " Replay",
@@ -649,7 +719,11 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         if (ImGui::BeginCombo("##scope", modes[cursor.scope])) {
             for (int i = 0; i < 3; ++i) {
                 if ((i == 0 && !curves) || (i == 2 && !events)) continue;
-                if (ImGui::Selectable(modes[i], cursor.scope == i)) { cursor.scope = i; cursor.playing = false; }
+                if (ImGui::Selectable(modes[i], cursor.scope == i)) {
+                    cursor.scope = i;
+                    cursor.playing = false;
+                    if (i != 0) cursor.samples = false;
+                }
             }
             ImGui::EndCombo();
         }
@@ -696,31 +770,51 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                 }
             } else cursor.playing = false;
         }
-        ImGui::TextWrapped("%s  |  %s", training ? (capture ? "Recorded evaluation" : "Training history") : "Local Debug",
-                           layer_capture_run_id_.c_str());
+        ImGui::TextWrapped("%s   %s", cursor.samples ? "Sample trace" :
+                           training ? (capture ? "Recorded evaluation" : "Training history") : "Local Debug",
+                           training ? shown_training_run_.c_str() : layer_capture_run_id_.c_str());
         if (events && selected_trace_index_ >= 0 && selected_trace_index_ < static_cast<int>(session_.traces.size())) {
             const auto& t = session_.traces[selected_trace_index_];
             ImGui::TextDisabled("Event %d / %zu   %s   %s   %.3f ms", selected_trace_index_ + 1,
                                 session_.traces.size(), t.phase.c_str(), t.node_name.c_str(), t.duration_ms);
         }
         if (curves && shown_training_read_) {
+            if (cursor.samples) {
+                const auto& epochs=record->epochs;
+                const auto row=std::find_if(epochs.begin(),epochs.end(),[&](const auto& r){return r.epoch==cursor.epoch;});
+                if (ui::SecondaryButton("Previous epoch",row!=epochs.end() && row!=epochs.begin())) {
+                    cursor.playing=false;
+                    SeekReplayEpoch((row-1)->epoch);
+                }
+                Tip("Keep the selected view and fixed evaluation item when moving back.");
+                SameLineIfFits(130.f);
+                if (ui::SecondaryButton("Next epoch",row!=epochs.end() && row+1!=epochs.end())) {
+                    cursor.playing=false;
+                    SeekReplayEpoch((row+1)->epoch);
+                }
+                Tip("The first training batch can contain different rows in each epoch.");
+            }
             if (cursor.epoch) ImGui::TextColored(DebuggerBright(), "Epoch %d / %d", cursor.epoch, record->epochs.back().epoch);
             else ImGui::TextDisabled("Loading epoch...");
-            ImGui::SameLine();
+            SameLineIfFits(58.f);
             ImGui::TextColored(DebuggerSuccess(), "Train");
-            ImGui::SameLine();
+            SameLineIfFits(96.f);
             ImGui::TextColored(DebuggerAccentText(), "Validation");
             SameLineIfFits(210.f);
-            ImGui::TextDisabled("Click a curve to seek");
+            ImGui::TextDisabled("%s", cursor.samples ? "Choose a point to inspect a pass" : "Click a curve to seek");
             const bool split = ImGui::GetContentRegionAvail().x > 630.f;
             if (ImGui::BeginTable("##curves", split ? 2 : 1, ImGuiTableFlags_SizingStretchSame)) {
                 for (bool loss : {true, false}) {
                     ImGui::TableNextColumn();
-                    const int seek = Curve(*record, cursor.epoch, loss);
+                    const int seek = Curve(*record, cursor.epoch, loss, cursor.samples ? &cursor.trace_tab : nullptr);
                     if (seek > 0) { cursor.playing = false; SeekReplayEpoch(seek); }
                 }
                 ImGui::EndTable();
             }
+        }
+        if (curves && training && cursor.samples) {
+            RenderSampleTrace(false);
+            return;
         }
         if (curves) {
             ImGui::PushID("optimizer");

@@ -7,6 +7,7 @@
 // without it is an unfinished save and is not listed.
 
 #include "layer_capture.h"
+#include "sample_trace_presentation.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -72,6 +73,7 @@ struct TrainingRunRecord {
     std::string studio_graph, checkpoint_id, checkpoint_folder;
     std::vector<int> module_nodes;
     std::string output_rule;               // layer_view::OutputRuleKey; empty when unknown
+    sample_trace::Facts trace;
 };
 bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error = nullptr);
 // nullopt when the run has none (a Local Debug run, or a snapshot saved before 6.3d).

@@ -65,7 +65,15 @@ void Identify(const StudioRecording& graph, Event& e) {
 
 void Save(const Pass& pass) {
     auto file = File(pass.run, pass.epoch);
-    const auto bytes = nlohmann::json::to_cbor(nlohmann::json(pass));
+    nlohmann::json record = pass;
+    if (pass.columns) {
+        record["row_targets"] = pass.targets;
+        record["row_scores"] = pass.scores;
+        record["row_columns"] = pass.columns;
+    }
+    auto bytes = nlohmann::json::to_cbor(record);
+    if (bytes.size() > kFileLimit && pass.columns)
+        bytes = nlohmann::json::to_cbor(nlohmann::json(pass)); // retain the original pin history first
     if (bytes.size() > kFileLimit) throw std::runtime_error("Backward history exceeded its byte limit");
     fs::create_directories(file.parent_path());
     auto tmp = file;
@@ -92,7 +100,19 @@ std::optional<Pass> Load(const std::string& run, int epoch) {
     if (!fs::is_regular_file(file, ec)) return {};
     if (fs::file_size(file, ec) > kFileLimit) throw std::runtime_error("Oversized backward history");
     std::ifstream stream(file, std::ios::binary);
-    auto pass = nlohmann::json::from_cbor(stream).get<Pass>();
+    const auto record = nlohmann::json::from_cbor(stream);
+    auto pass = record.get<Pass>();
+    if (record.contains("row_columns")) {
+        const size_t n = record.at("row_columns").get<size_t>();
+        const auto& scores = record.at("row_scores");
+        const auto& labels = record.at("row_targets");
+        if (n < 2 || n > 4096 || scores.size() > 4096 || scores.size() != pass.rows.size()*n ||
+            (labels.size() != pass.rows.size() && labels.size() != scores.size()))
+            throw std::runtime_error("Invalid sample trace shape");
+        pass.columns = n;
+        pass.targets = labels.get<std::vector<float>>();
+        pass.scores = scores.get<std::vector<float>>();
+    }
     if (pass.version != 1 || pass.run != run || pass.epoch != epoch || pass.batch != 1 ||
         pass.events.size() > kEvents || pass.rows.size() > 65536)
         throw std::runtime_error("Invalid backward history header");
@@ -117,6 +137,22 @@ Recorder::Recorder(IExecutableModel& model, const std::vector<BuiltModuleProvena
 }
 
 Recorder::~Recorder() { model_.ExchangeHistory(prior_); }
+
+void Recorder::CaptureRows(const Tensor& targets, const Tensor& scores) noexcept try {
+    const auto& shape = scores.Shape();
+    const size_t rows = pass_.rows.size();
+    if (!rows || shape.size() != 2 || shape[0] != rows || shape[1] < 2 || scores.NumElements() > 4096 ||
+        targets.Shape().empty() || targets.Shape().front() != rows ||
+        (targets.NumElements() != rows && targets.Shape() != shape)) return;
+    std::vector<float> labels(targets.NumElements()), output(scores.NumElements());
+    ReadDebugValues(targets.GetRowMajorFlatArray(), labels.data(), "StudioSampleTrace", "training targets");
+    ReadDebugValues(scores.GetRowMajorFlatArray(), output.data(), "StudioSampleTrace", "loss input scores");
+    pass_.columns = shape[1];
+    pass_.scores = std::move(output);
+    pass_.targets = std::move(labels);
+} catch (...) {
+    // Optional debugger reads must never prevent the optimizer step.
+}
 
 void Recorder::Finish() noexcept {
     try {

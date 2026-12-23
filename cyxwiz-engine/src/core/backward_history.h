@@ -29,6 +29,9 @@ struct Pass {
     std::vector<int64_t> rows;
     std::vector<float> weights;
     std::vector<Event> events;
+    // Optional bounded, single-head classification evidence for this batch.
+    std::vector<float> targets, scores;
+    size_t columns = 0;
 };
 
 void Save(const Pass& pass);
@@ -45,6 +48,7 @@ public:
     ~Recorder() override;
     Recorder(const Recorder&) = delete;
     Recorder& operator=(const Recorder&) = delete;
+    void CaptureRows(const Tensor& targets, const Tensor& scores) noexcept;
     void Finish() noexcept;
     void LossReturn(size_t head, const Tensor& value) noexcept override;
     void Sequential(size_t module, bool input, const Tensor& value) noexcept override;

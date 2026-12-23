@@ -15,6 +15,10 @@
 #include <utility>
 
 namespace cyxwiz {
+namespace sample_trace {
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Facts, available, stratified, shuffled, seed,
+    policy, membership, objective, counts, assigned, evaluation_rows, evaluation_parts, classes)
+} // namespace sample_trace
 
 namespace fs = std::filesystem;
 
@@ -261,6 +265,7 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
         }
         const nlohmann::json json = {{"schema", kTrainingSchema},
                                      {"graph_name", record.graph_name},
+                                     {"sample_trace", record.trace},
                                      {"studio_graph", record.studio_graph},
                                      {"checkpoint_id", record.checkpoint_id},
                                      {"module_nodes", record.module_nodes},
@@ -303,6 +308,10 @@ std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id
         record.module_nodes = json.value("module_nodes", std::vector<int>{});
         record.checkpoint_folder = json.value("checkpoint_folder", "");
         record.graph_name = json.value("graph_name", std::string{});
+        if (json.contains("sample_trace")) {
+            try { record.trace = json.at("sample_trace").get<sample_trace::Facts>(); }
+            catch (const nlohmann::json::exception&) { record.trace = {}; }
+        }
         record.total_epochs = json.value("total_epochs", 0);
         record.regression = json.value("regression", false);
         for (const auto& row : json.at("epochs")) {

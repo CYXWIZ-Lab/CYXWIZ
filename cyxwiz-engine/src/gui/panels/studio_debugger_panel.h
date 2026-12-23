@@ -223,10 +223,16 @@ private:
     void MatchTraceLayer();
     void SeekReplayEpoch(int epoch);
     void ResetReplay();
+    struct SampleTraceView;
+    void RenderSampleTrace(bool inspector);
     void RenderSnapshotComparison();
     struct ReplayPreviews;
     struct ReplayCursor {
         std::shared_ptr<ReplayPreviews> previews;
+        std::shared_ptr<SampleTraceView> trace;
+        bool samples = false;
+        int trace_tab = 0;
+        size_t trace_item = 0;
         bool playing = false;
         bool detail = false;
         bool values_tab = false;

@@ -635,6 +635,15 @@ int main() {
             a.events.push_back(e);
             bh::Save(a);
             Check(diff::Compare(pins).observed_only, "B without history permits A inspection only");
+            const auto legacy = bh::Load(a.run, 1);
+            Check(legacy && !legacy->columns && legacy->scores.empty(), "old pin capture has no inferred scores");
+            a.columns = 2;
+            a.scores = {-1.f, 2.f, 3.f, 4.f};
+            a.targets = {1.f, 0.f};
+            bh::Save(a);
+            const auto saved = bh::Load(a.run, 1);
+            Check(saved && saved->columns == 2 && saved->scores == a.scores && saved->targets == a.targets &&
+                  saved->rows == a.rows, "opt-in class targets stay aligned with row order");
             auto b = a;
             b.run = q.b;
             std::swap(b.events[0], b.events[1]);

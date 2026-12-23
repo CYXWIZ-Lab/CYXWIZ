@@ -228,7 +228,9 @@ void StudioDebuggerPanel::RenderToolbar() {
         }
         for (const auto& row : training_run_rows_) {
             ImGui::PushID(row.run_id.c_str());
-            const std::string title = "Training  " + row.when;
+            // A project can save several runs in the same minute.
+            const auto suffix = row.run_id.size() > 6 ? row.run_id.substr(row.run_id.size()-6) : row.run_id;
+            const std::string title = "Training  " + row.when + "  #" + suffix;
             if (ImGui::Selectable(title.c_str(), row.run_id == shown_training_run_)) {
                 ShowTrainingRun(row.run_id);
                 if (active_section_ != StudioDebuggerSection::Replay &&

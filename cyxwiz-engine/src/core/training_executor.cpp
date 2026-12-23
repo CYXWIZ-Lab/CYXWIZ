@@ -45,6 +45,7 @@
 #include "runtime_log_run_context.h"
 #include "sequence_tag_metrics.h"
 #include "training_batcher_setup.h"
+#include "prefetch_batcher.h"
 #include "training_parameter_contract.h"
 #include "../plugin/registries/plugin_training_hook_manager.h"
 #include <spdlog/spdlog.h>
@@ -1334,6 +1335,33 @@ void TrainingExecutor::Train(
     // here, before any metric sampler wraps them.
     snapshot_run_record_ = {};
     snapshot_run_record_.run_id = training_run_id;
+    auto& trace_facts = snapshot_run_record_.trace;
+    const auto prepared_arrow = [](const IBatcher* source) {
+        if (const auto* wrapper = dynamic_cast<const PrefetchBatcher*>(source))
+            return wrapper->PreparedArrowSource();
+        return dynamic_cast<const ArrowDatasetBatcher*>(source);
+    };
+    const bool trace_enabled = studio_live_ && studio_live_->record_history &&
+                               (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save);
+    if (trace_enabled) {
+        trace_facts.available = true;
+        trace_facts.seed = config_.split_seed;
+        trace_facts.stratified = config_.stratified;
+        trace_facts.shuffled = config_.shuffle;
+        trace_facts.objective = config_.GetLossName();
+        try {
+            if (active_train_ibatcher) snapshot_run_record_.class_names = active_train_ibatcher->ClassNames();
+            const auto* arrow = prepared_arrow(active_train_ibatcher);
+            const auto shares = [arrow, &prepared_arrow](IBatcher* source) {
+                const auto* other = prepared_arrow(source);
+                return !source || (other && arrow->SharesSource(*other));
+            };
+            if (arrow && shares(active_val_ibatcher) && shares(active_test_ibatcher))
+                arrow->DescribePartition(trace_facts);
+        } catch (const std::exception&) {
+            spdlog::warn("Studio Debugger: incomplete split evidence");
+        }
+    }
     if (layer_snapshot_schedule_ && layer_snapshot_schedule_->source_count > 0) {
         auto& schedule = *layer_snapshot_schedule_;
         std::string off;
@@ -1365,6 +1393,28 @@ void TrainingExecutor::Train(
                 if (std::all_of(names.begin(), names.end(), [](const std::string& n) { return n.empty(); }))
                     names.clear();
                 snapshot_run_record_.class_names = source->ClassNames();
+                if (trace_enabled && taken <= 64) {
+                    for (size_t i = 0; i < taken; ++i) {
+                        const size_t index = schedule.source_index + i;
+                        trace_facts.evaluation_rows.push_back(static_cast<int64_t>(index));
+                        int part = -1;
+                        try {
+                            const auto* arrow = prepared_arrow(source);
+                            IBatcher* trace_sources[] = {active_train_ibatcher, active_val_ibatcher, active_test_ibatcher};
+                            for (int r = 0; r < 3; ++r) {
+                                auto* candidate = trace_sources[r];
+                                const auto* other = prepared_arrow(candidate);
+                                if (!candidate || (candidate != source && !(arrow && other && arrow->SharesSource(*other)))) continue;
+                                const auto role = candidate->SourceSamplePart(index);
+                                if (role) {
+                                    part = arrow ? r : (*role == BatcherPhase::Train ? 0 : *role == BatcherPhase::Val ? 1 : 2);
+                                    break;
+                                }
+                            }
+                        } catch (...) { part = -1; }
+                        trace_facts.evaluation_parts.push_back(part);
+                    }
+                }
                 found = true;
             } catch (const std::exception& e) {
                 off = "could not read item range starting at " + std::to_string(schedule.source_index) +
@@ -1481,6 +1531,8 @@ void TrainingExecutor::Train(
         m.test_sample_count = num_test_samples;
         m.samples_trained = 0;
     });
+    if (trace_enabled) trace_facts.counts = {static_cast<int64_t>(num_train_samples),
+        static_cast<int64_t>(num_val_samples), static_cast<int64_t>(num_test_samples)};
     FinalizePartitionManifest(
         config_.dataset_roles,
         static_cast<int64_t>(num_train_samples),
@@ -3849,7 +3901,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 record.accumulation = gradient_accumulated_batches_;
                 record.window = training_contract::ClampGradientAccumulationSteps(config_.grad_accum_steps);
                 record.dataset = resume_identity_.dataset_fingerprint;
-                record.partition = resume_identity_.partition_fingerprint;
+                record.partition = snapshot_run_record_.trace.membership.empty()
+                    ? resume_identity_.partition_fingerprint : "roles-v1:" + snapshot_run_record_.trace.membership;
                 record.device = GetLiveMetrics().randomness.execution_device;
                 if (step.batch->row_ids.size() <= 65536) record.rows = step.batch->row_ids;
                 history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
@@ -3926,6 +3979,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             const auto loss_start = std::chrono::steady_clock::now();
             // Every loss's prediction (the model's heads) and loss on the device.
             const std::vector<Tensor> heads = objective_->Predictions(*model_, std::move(predictions));
+            if (history && step.Rows() && step.targets && heads.size() == 1 &&
+                config_.loss_type == gui::NodeType::CrossEntropyLoss)
+                history->CaptureRows(*step.targets, heads.front());
             const std::vector<Tensor> batch_losses =
                 pair_step ? std::vector<Tensor>{pair_step->loss} : pass.Forward(heads, step);
             // The batch's own loss (the total): the range test reads every

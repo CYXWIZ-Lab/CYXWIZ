@@ -22,7 +22,7 @@
 #include <string>
 
 namespace cyxwiz {
-
+namespace sample_trace { struct Facts; }
 
 /** Owning, batch-local CSR payload for a first Linear projection. */
 struct SparseFeatureBatch {
@@ -508,6 +508,8 @@ public:
     size_t FeatureCount() const { return num_features_; }
     // Original split membership, before class balancing repeats or drops rows.
     size_t PartitionRowCount() const { return base_indices_.size(); }
+    bool SharesSource(const ArrowDatasetBatcher& other) const { return dataset_ == other.dataset_; }
+    void DescribePartition(sample_trace::Facts& facts) const;
 
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;

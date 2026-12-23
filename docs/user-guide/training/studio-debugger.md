@@ -105,7 +105,7 @@ In narrow panels, use the list and inspector buttons to switch panes.
 | **Training** | **Loss & metrics**, **Gradients**, **Local debug** | Pick an epoch on a saved training curve and inspect its captured parameter gradients. Choose **Local debug** for the single sample’s gradient health and loss calculation. |
 | **Runtime** | **Execution**, **Timeline**, **Data Loader**, **Data preparation**, **Backend**, **Tensors**, **Memory**, **Crash**, **Breakpoints**, **Watches** | Check worker activity, device placement, timing, memory and crash evidence. Pause local training or scan saved outputs. |
 | **Diagnostics** | **Error codes** and **Studio events** | Search messages, nodes and sources. Select a row to see details. |
-| **Replay** | **Nodes**, **Epochs**, **Events** when available | Follow recorded calls and inspect saved tensors. |
+| **Replay** | **Node replay**, **Sample trace** on a saved training run | Follow recorded calls or [inspect a batch and its split evidence](../../tutorials/studio-debugger-sample-trace.md). **Nodes**, **Epochs** and **Events** depend on the recording. |
 
 The right pane follows your selection. In the debug run, **Inspector**
 shows the selected trace, node or item. **Issues** and **Fixes** list

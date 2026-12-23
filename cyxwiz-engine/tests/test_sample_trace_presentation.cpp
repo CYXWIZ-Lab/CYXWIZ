@@ -1,0 +1,30 @@
+#include "core/sample_trace_presentation.h"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+using namespace cyxwiz::sample_trace;
+static void Check(bool ok, const char* name) {
+    if (!ok) { std::fprintf(stderr, "Failed: %s\n", name); std::exit(1); }
+}
+int main() {
+    std::vector<float> g(128, 0.01309f);
+    g[0] = -.06231f;
+    g[10] = 2.533e-7f;
+    Check(Scale(g) == .06231f, "shared absolute scale");
+    Check(Gradient(g,{16,10},16,0).complete(), "complete");
+    Check(Gradient(g,{16,10},16,1).values[0] == g[10], "row-major");
+    Check(Gradient(g,{16,10},16,12).values.size()==8, "partial");
+    Check(Gradient(g,{16,10},16,13).values.empty(), "missing");
+    Check(!Gradient(g,{16,10},15,0).width && !Gradient(g,{16,10},16,16).width, "mismatched axes");
+    Check(!Gradient(g,{16,SIZE_MAX},16,2).width, "overflow");
+    Check(Target({1,0,1},3,1,2)==0 && Target({0,1,1,0},2,0,2)==1, "labels");
+    Check(Target({.3f,.7f},1,0,2)<0 && Target({1,1},1,0,2)<0 && Target({},0,0,2)<0, "unverified");
+    auto prediction=Predict({1000,-1000},"softmax",1);
+    Check(prediction.best==0 && prediction.surprise==2000, "stable cross entropy");
+    Check(Predict({.2f,.8f},"probabilities",1).best==1, "probabilities");
+    Check(Predict({1,2},"value",0).best<0 && Predict({1,2},"probabilities",0).best<0, "unsupported");
+    Check(Point(1,0,2,8)==Hit::Choose && Point(29,0,30,8)==Hit::Validation &&
+          Point(15,15,NAN,8)==Hit::Training, "aligned points");
+    std::puts("Sample trace presentation passed");
+}

@@ -11,6 +11,7 @@ last_reviewed: 2026-12-21
 related:
   - studio-debugger-differences.md
   - studio-debugger-backward.md
+  - studio-debugger-sample-trace.md
   - studio-debugger-watches.md
   - ../user-guide/training/studio-debugger.md
   - ../user-guide/training/layer-capture.md
@@ -130,6 +131,7 @@ two training runs](studio-debugger-differences.md). Save **Activations** and
 **Gradients** to compare both forward outputs and parameter gradients.
 Use the same project, graph, device and seeds for both runs.
 
+To inspect the rows behind a training point, [trace a sample in Replay](studio-debugger-sample-trace.md).
 To see how two loss heads contribute to one gradient, follow the
 [branching classifier tutorial](studio-debugger-backward.md).
 
