@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-22
 related:
   - test-a-trained-model.md
   - test-results.md
@@ -37,16 +37,31 @@ views of Data Studio's **Results** job.
 
 Run goes through Train's own path: the graph is compiled and checked, data
 that is not loaded is loaded, the memory question is asked when it applies,
-and the graph's preparation steps run. Then, instead of one training, the
-prepared table is trained once per fold, with fresh weights each time:
+and the graph's data steps run. Then, instead of one training, the graph is
+trained once per fold, with fresh weights each time:
 
 - the rows are the table less the graph's own **test rows** (the ones
-  **Train > Test** tests on), so those stay unseen;
+  **Train > Test** tests on), so those stay unseen. A separate **Test**
+  input on the Data Split also stays out of every fold;
+- when the graph has data steps before its Data Split (Missing Value,
+  scalers, encoders, a Cox Model, ...), each fold runs them again from the
+  Data Input's rows, and the steps that learn from the data (a mean, a
+  scale, a vocabulary, a model) learn from that fold's training rows only.
+  The fold it scores never shapes them, so the scores are not flattered.
+  These runs keep no files: the project's prepared data, models and
+  exports stay as they are;
+- each fold trains on all of its training rows and is scored on all of the
+  rows it holds out;
 - each fold trains for the graph's epochs with its batch size, optimizer
   and device. Early stopping and the best-epoch restore are off, since they
   would pick the epoch by the fold being scored;
 - each fold is scored by the test code: accuracy, macro F1 and loss
   (numbers: MAE, RMSE, R²).
+
+A Data Split with a separate **Validation** input cannot be
+cross-validated (each fold carves its rows from the training rows): Run
+says so; remove that input first. When the data steps read more than one
+Data Input, join the tables into one input first.
 
 It runs in the background (**Background Tasks** shows *Cross-validation:
 fold 3 of 5*), with the folds listed as they finish; **Cancel** stops it.
@@ -78,7 +93,8 @@ every fold's accuracy and loss fall inside the spread of 8 seeds.
 4. Click **Run**.
 
 The graph is trained on each share and scored both on the rows it trained
-on and on the fold. The plot shows training against validation with
+on and on the fold. As in cross-validation, the data steps before the Data
+Split learn from the fold's training rows only, never from the fold. The plot shows training against validation with
 one-standard-deviation bands; the table has the gap at each size. The
 sentences say where validation levels off (or that it still improves, so
 more rows would help) and what the gap at full size means: memorising, or

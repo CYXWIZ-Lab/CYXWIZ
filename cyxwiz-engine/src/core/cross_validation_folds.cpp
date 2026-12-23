@@ -1,0 +1,199 @@
+#include "cross_validation_folds.h"
+
+#include "datasets/class_order.h"
+#include "split_partitioning.h"
+
+#include <cyxwiz/model_evaluation.h>
+
+#include <arrow/api.h>
+#include <arrow/compute/api.h>
+
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <unordered_map>
+
+namespace cyxwiz {
+
+std::vector<int> FoldOfRows(const std::vector<char>& out, const std::vector<int>& stratum,
+                            const FoldPlanSettings& settings, int repeat, std::string& error) {
+    error.clear();
+    const auto fail = [&error](std::string why) {
+        error = std::move(why);
+        return std::vector<int>{};
+    };
+    if (settings.folds < 2 || settings.folds > 20) return fail("folds must be 2 to 20");
+    if (settings.repeats < 1 || repeat < 0 || repeat >= settings.repeats) return fail("the repeat is not one of the plan's");
+    if (!(settings.validation_share >= 0.0 && settings.validation_share < 1.0))
+        return fail("the validation share must be at least 0 and below 1");
+    if (!stratum.empty() && stratum.size() != out.size()) return fail("the strata do not name every row");
+    std::vector<size_t> pool;
+    pool.reserve(out.size());
+    for (size_t row = 0; row < out.size(); ++row)
+        if (!out[row]) pool.push_back(row);
+    if (pool.size() < static_cast<size_t>(settings.folds) * 2)
+        return fail(std::to_string(pool.size()) + " rows are too few for " + std::to_string(settings.folds) + " folds");
+
+    std::vector<int> fold_of_row(out.size(), kFoldOut);
+    if (!settings.given_folds.empty()) {
+        if (settings.repeats > 1) return fail("given folds cannot be repeated: they are the same in every repeat");
+        if (settings.given_folds.size() != pool.size())
+            return fail("the given folds name " + std::to_string(settings.given_folds.size()) + " rows; " +
+                        std::to_string(pool.size()) + " rows are used");
+        for (size_t i = 0; i < pool.size(); ++i) {
+            const int f = settings.given_folds[i];
+            if (f < 1 || f > settings.folds) return fail("a given fold is not 1 to " + std::to_string(settings.folds));
+            fold_of_row[pool[i]] = f - 1;
+        }
+    } else {
+        const unsigned int seed = settings.seed + static_cast<unsigned int>(repeat);
+        std::vector<std::pair<std::vector<int>, std::vector<int>>> splits;
+        if (!stratum.empty()) {
+            std::vector<int> labels;
+            labels.reserve(pool.size());
+            for (const size_t row : pool) labels.push_back(stratum[row]);
+            splits = ModelEvaluation::StratifiedKFoldSplit(labels, settings.folds, true, seed);
+        } else {
+            splits = ModelEvaluation::KFoldSplit(static_cast<int>(pool.size()), settings.folds, true, seed);
+        }
+        if (splits.size() != static_cast<size_t>(settings.folds)) return fail("the folds could not be drawn");
+        for (size_t k = 0; k < splits.size(); ++k)
+            for (const int i : splits[k].second) fold_of_row[pool[static_cast<size_t>(i)]] = static_cast<int>(k);
+    }
+    std::vector<size_t> sizes(static_cast<size_t>(settings.folds), 0);
+    for (const int f : fold_of_row)
+        if (f >= 0) ++sizes[static_cast<size_t>(f)];
+    for (size_t k = 0; k < sizes.size(); ++k)
+        if (sizes[k] == 0) return fail("fold " + std::to_string(k + 1) + " has no rows");
+    return fold_of_row;
+}
+
+std::vector<int8_t> FoldMarks(const std::vector<int>& fold_of_row, const std::vector<int>& stratum,
+                              const FoldPlanSettings& settings, int repeat, int fold) {
+    std::vector<int8_t> marks(fold_of_row.size(), kFoldOut);
+    std::vector<size_t> training;
+    training.reserve(fold_of_row.size());
+    for (size_t row = 0; row < fold_of_row.size(); ++row) {
+        if (fold_of_row[row] < 0) continue;
+        if (fold_of_row[row] == fold) {
+            marks[row] = kFoldHeldOut;
+        } else {
+            marks[row] = kFoldTrain;
+            training.push_back(row);
+        }
+    }
+    if (settings.validation_share <= 0.0 || training.empty()) return marks;
+    // The validation part by the shared split rule: strata numbered in order
+    // of first appearance, as the rule takes them.
+    std::vector<uint32_t> class_of_row;
+    if (!stratum.empty() && stratum.size() == fold_of_row.size()) {
+        std::unordered_map<int, uint32_t> ids;
+        class_of_row.reserve(training.size());
+        for (const size_t row : training)
+            class_of_row.push_back(ids.emplace(stratum[row], static_cast<uint32_t>(ids.size())).first->second);
+    }
+    const float validation = static_cast<float>(settings.validation_share);
+    const auto parts = AssignSplitPartitions(training.size(), class_of_row, 1.0f - validation, validation, 0.0f, true,
+                                             settings.seed + static_cast<uint32_t>(repeat));
+    for (size_t i = 0; i < training.size(); ++i)
+        if (parts[i] == 1) marks[training[i]] = kFoldValidation;
+    return marks;
+}
+
+arrow::Result<std::vector<int>> StrataOfColumn(const std::shared_ptr<arrow::Table>& table, const std::string& column_name) {
+    const auto column = table ? table->GetColumnByName(column_name) : nullptr;
+    if (!column) return arrow::Status::Invalid("the column '" + column_name + "' is not in the table");
+    std::vector<int> strata;
+    strata.reserve(static_cast<size_t>(column->length()));
+    const auto type = column->type()->id();
+    if (arrow::is_integer(type) || arrow::is_floating(type) || type == arrow::Type::BOOL) {
+        ARROW_ASSIGN_OR_RAISE(auto cast, arrow::compute::Cast(column, arrow::float64()));
+        std::vector<double> values;
+        values.reserve(static_cast<size_t>(column->length()));
+        for (const auto& chunk : cast.chunked_array()->chunks()) {
+            const auto doubles = std::static_pointer_cast<arrow::DoubleArray>(chunk);
+            for (int64_t i = 0; i < doubles->length(); ++i)
+                values.push_back(doubles->IsNull(i) ? NAN : doubles->Value(i));
+        }
+        std::map<double, int> ids;
+        for (const double v : values)
+            if (std::isfinite(v)) ids.emplace(v, 0);
+        int next = 0;
+        for (auto& [value, id] : ids) id = next++;
+        for (const double v : values) strata.push_back(std::isfinite(v) ? ids.at(v) : -1);
+        return strata;
+    }
+    ARROW_ASSIGN_OR_RAISE(auto cast, arrow::compute::Cast(column, arrow::utf8()));
+    std::vector<std::string> texts;
+    std::vector<char> missing;
+    for (const auto& chunk : cast.chunked_array()->chunks()) {
+        const auto strings = std::static_pointer_cast<arrow::StringArray>(chunk);
+        for (int64_t i = 0; i < strings->length(); ++i) {
+            missing.push_back(strings->IsNull(i) ? 1 : 0);
+            texts.push_back(strings->IsNull(i) ? std::string() : strings->GetString(i));
+        }
+    }
+    std::vector<std::string> names;
+    {
+        std::unordered_map<std::string, int> seen;
+        for (size_t i = 0; i < texts.size(); ++i)
+            if (!missing[i] && seen.emplace(texts[i], 0).second) names.push_back(texts[i]);
+    }
+    SortClassNames(names);
+    std::unordered_map<std::string, int> ids;
+    for (size_t i = 0; i < names.size(); ++i) ids.emplace(names[i], static_cast<int>(i));
+    for (size_t i = 0; i < texts.size(); ++i) strata.push_back(missing[i] ? -1 : ids.at(texts[i]));
+    return strata;
+}
+
+arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<arrow::Table>& table,
+                                                         const SplitPartitionOptions& split, const TrainingSplitFold& fold,
+                                                         const std::string& log_context) {
+    if (!table) return arrow::Status::Invalid(log_context + ": no table to mark");
+    ARROW_ASSIGN_OR_RAISE(auto split_marked, AddSplitPartitionColumn(table, split));
+    const std::vector<int8_t> split_parts = PartitionValues(split_marked);
+    std::vector<char> out(split_parts.size(), 0);
+    for (size_t row = 0; row < split_parts.size(); ++row) out[row] = split_parts[row] == 2 ? 1 : 0;
+    std::vector<int> strata;
+    if (!fold.stratify_column.empty()) {
+        if (table->schema()->GetFieldIndex(fold.stratify_column) >= 0) {
+            ARROW_ASSIGN_OR_RAISE(strata, StrataOfColumn(table, fold.stratify_column));
+        } else {
+            spdlog::warn("{}: '{}' is not in the table: the folds are not stratified", log_context, fold.stratify_column);
+        }
+    }
+    FoldPlanSettings settings;
+    settings.folds = fold.folds;
+    settings.repeats = fold.repeat + 1;
+    settings.seed = fold.seed;
+    settings.validation_share = fold.validation_share;
+    settings.given_folds = fold.given_folds;
+    std::string error;
+    const std::vector<int> fold_of_row = FoldOfRows(out, strata, settings, fold.repeat, error);
+    if (fold_of_row.empty()) return arrow::Status::Invalid("cross-validation: " + error);
+    const std::vector<int8_t> marks = FoldMarks(fold_of_row, strata, settings, fold.repeat, fold.fold);
+
+    arrow::BooleanBuilder keep;
+    ARROW_RETURN_NOT_OK(keep.Reserve(static_cast<int64_t>(marks.size())));
+    std::vector<int8_t> kept;
+    kept.reserve(marks.size());
+    size_t counts[3] = {0, 0, 0};
+    for (const int8_t mark : marks) {
+        keep.UnsafeAppend(mark != kFoldOut);
+        if (mark == kFoldOut) continue;
+        kept.push_back(mark);
+        ++counts[static_cast<size_t>(mark)];
+    }
+    std::shared_ptr<arrow::Array> mask;
+    ARROW_RETURN_NOT_OK(keep.Finish(&mask));
+    ARROW_ASSIGN_OR_RAISE(auto filtered, arrow::compute::Filter(table, mask));
+    spdlog::info("{}: cross-validation fold {} of {} (repeat {}): {} training / {} validation / {} held-out rows, "
+                 "{} test rows left out",
+                 log_context, fold.fold + 1, fold.folds, fold.repeat + 1, counts[0], counts[1], counts[2],
+                 marks.size() - kept.size());
+    return split_partition_detail::AppendPartitionColumn(filtered.table(), kept);
+}
+
+}  // namespace cyxwiz

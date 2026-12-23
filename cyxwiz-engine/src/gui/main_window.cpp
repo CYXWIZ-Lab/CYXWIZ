@@ -1816,53 +1816,15 @@ MainWindow::MainWindow()
         [this](const cyxwiz::ProbeResult& probe,
                const std::string& graph_json,
                const std::string& input_path) {
-            bool graph_loaded = false;
-            if (node_editor_ && node_editor_->LoadGraphFromString(graph_json)) {
-                graph_loaded = true;
-                node_editor_->Show();
-                spdlog::info("Opened the graph of {} (weights not loaded)", input_path);
-            } else {
-                spdlog::error("Open Model File: Studio could not load the graph of {}", input_path);
-            }
-
-            uint64_t graph_hash = 0;
-            if (graph_loaded) {
-                graph_hash = cyxwiz::ModelGraphHash(
-                    node_editor_->GetNodes(), node_editor_->GetLinks());
-            }
-            cyxwiz::DebugArtifactConsistencyInput input;
-            input.action = "import_inspection";
-            input.artifact_kind = cyxwiz::GetFormatName(probe.format);
-            input.artifact_path = input_path;
-            input.producer_name = "ModelImporter";
-            input.graph_hash = graph_hash;
-            input.operation_success = graph_loaded;
-            input.operation_status = graph_loaded
-                ? "Opened the model file's graph; weights were not loaded."
-                : "Studio could not load the model file's graph.";
-            input.artifact_graph_content = graph_json;
-            const bool inspection_supported =
-                probe.format == cyxwiz::ModelFormat::CyxModel ||
-                probe.format == cyxwiz::ModelFormat::Safetensors;
-            input.observed = ObserveModelArtifact(
-                input_path, probe, inspection_supported);
-            const bool is_cyxmodel =
-                probe.format == cyxwiz::ModelFormat::CyxModel;
-            const bool is_cyxmodel_directory =
-                is_cyxmodel &&
-                std::filesystem::is_directory(input_path);
-            input.expected.manifest_expected = is_cyxmodel_directory;
-            input.expected.training_config_expected = is_cyxmodel_directory;
-            input.expected.weights_manifest_expected = is_cyxmodel_directory;
-            input.expected.graph_expected = is_cyxmodel && probe.has_graph;
-            input.expected.tokenizer_config_required =
-                probe.supports_generation || probe.supports_bert_encoder;
-            input.expected.tokenizer_vocabulary_required =
-                probe.supports_generation || probe.supports_bert_encoder;
-            input.expected.optimizer_state_expected = false;
-            input.expected.training_history_expected = false;
-            RecordArtifactConsistencyTrace(input);
-            return graph_loaded;
+            // A graph with unsaved changes asks first; the answer opens this
+            // one then. Asked is not a failure: the dialog closes.
+            const auto open = [this, probe, graph_json, input_path]() {
+                OpenModelFileGraph(probe, graph_json, input_path);
+            };
+            const std::string opening =
+                "the graph of " + std::filesystem::path(input_path).filename().string();
+            if (node_editor_ && !node_editor_->ConfirmReplaceUnsaved(opening, open)) return true;
+            return OpenModelFileGraph(probe, graph_json, input_path);
         });
 
     // Set up Model Conversion callbacks
@@ -2765,10 +2727,67 @@ void MainWindow::SetIdleLogPtr(bool* ptr) {
     }
 }
 
-bool MainWindow::OpenGraphInNodeEditor(const std::string& path) {
+bool MainWindow::OpenModelFileGraph(const cyxwiz::ProbeResult& probe, const std::string& graph_json,
+                                    const std::string& input_path) {
+    bool graph_loaded = false;
+    if (node_editor_ && node_editor_->LoadGraphFromString(graph_json)) {
+        graph_loaded = true;
+        node_editor_->Show();
+        spdlog::info("Opened the graph of {} (weights not loaded)", input_path);
+    } else {
+        spdlog::error("Open Model File: Studio could not load the graph of {}", input_path);
+    }
+
+    uint64_t graph_hash = 0;
+    if (graph_loaded) {
+        graph_hash = cyxwiz::ModelGraphHash(
+            node_editor_->GetNodes(), node_editor_->GetLinks());
+    }
+    cyxwiz::DebugArtifactConsistencyInput input;
+    input.action = "import_inspection";
+    input.artifact_kind = cyxwiz::GetFormatName(probe.format);
+    input.artifact_path = input_path;
+    input.producer_name = "ModelImporter";
+    input.graph_hash = graph_hash;
+    input.operation_success = graph_loaded;
+    input.operation_status = graph_loaded
+        ? "Opened the model file's graph; weights were not loaded."
+        : "Studio could not load the model file's graph.";
+    input.artifact_graph_content = graph_json;
+    const bool inspection_supported =
+        probe.format == cyxwiz::ModelFormat::CyxModel ||
+        probe.format == cyxwiz::ModelFormat::Safetensors;
+    input.observed = ObserveModelArtifact(
+        input_path, probe, inspection_supported);
+    const bool is_cyxmodel =
+        probe.format == cyxwiz::ModelFormat::CyxModel;
+    const bool is_cyxmodel_directory =
+        is_cyxmodel &&
+        std::filesystem::is_directory(input_path);
+    input.expected.manifest_expected = is_cyxmodel_directory;
+    input.expected.training_config_expected = is_cyxmodel_directory;
+    input.expected.weights_manifest_expected = is_cyxmodel_directory;
+    input.expected.graph_expected = is_cyxmodel && probe.has_graph;
+    input.expected.tokenizer_config_required =
+        probe.supports_generation || probe.supports_bert_encoder;
+    input.expected.tokenizer_vocabulary_required =
+        probe.supports_generation || probe.supports_bert_encoder;
+    input.expected.optimizer_state_expected = false;
+    input.expected.training_history_expected = false;
+    RecordArtifactConsistencyTrace(input);
+    return graph_loaded;
+}
+
+bool MainWindow::OpenGraphInNodeEditor(const std::string& path, std::function<void()> then) {
     if (!node_editor_) {
         return false;
     }
+
+    // A graph with unsaved changes asks first; Save or Don't save opens this
+    // one from here again, Keep working leaves it.
+    if (!node_editor_->ConfirmReplaceUnsaved(std::filesystem::path(path).filename().string(),
+                                             [this, path, then]() { OpenGraphInNodeEditor(path, then); }))
+        return true;
 
     // LoadGraph reports the reason itself. A busy editor can decline the
     // switch before opening the file, which is not a file error.
@@ -2779,6 +2798,7 @@ bool MainWindow::OpenGraphInNodeEditor(const std::string& path) {
     // tab of the Studio's dock (the Script Editor) was in front.
     ::gui::BringToFront(gui::NodeEditor::kWindowId);
     spdlog::info("Opened graph in Node Editor: {}", std::filesystem::path(path).filename().string());
+    if (then) then();
     return true;
 }
 
@@ -3901,10 +3921,14 @@ void MainWindow::StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, co
     const auto node = FindFoldsNode(view->IsLearningCurve());
     const std::string results_table = node ? node->results_table
                                            : cyxwiz::TrainingEvaluationOperator::DefaultResultsTable(view->IsLearningCurve());
+    auto& project = cyxwiz::ProjectManager::Instance();
+    cyxwiz::CrossValidationGraph graph{node_editor_->GetNodes(), node_editor_->GetLinks(),
+                                       {project.GetProjectRoot(), project.GetArtifactsPath(), project.GetExportsPath(),
+                                        project.GetIngestionCachePath()}};
     marked_launch_ = MarkedLaunch{view->IsLearningCurve() ? "Learning curve" : "Cross-validation",
-                                  MakeFoldsDispatch(FoldsLaunch{view, settings, results_table}), stop_view};
+                                  MakeFoldsDispatch(FoldsLaunch{view, settings, results_table, graph}), stop_view};
     view->Started();
-    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+    StartTrainingFromGraph(graph.nodes, graph.links);
 }
 
 std::optional<MainWindow::FoldsNode> MainWindow::FindFoldsNode(bool learning_curve) const {
@@ -4003,7 +4027,8 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
         const std::string name = settings.train_shares.empty() ? "Cross-validation" : "Learning curve";
         folds_task_ = cyxwiz::AsyncTaskManager::Instance().RunAsync(
             name,
-            [view, settings, config, dataset, label_column, epochs, batch_size, name, results_table](cyxwiz::LambdaTask& task) {
+            [view, settings, config, dataset, label_column, epochs, batch_size, name, results_table,
+             graph = launch.graph](cyxwiz::LambdaTask& task) {
                 cyxwiz::CrossValidationCallbacks callbacks;
                 callbacks.should_cancel = [&task] { return task.ShouldStop(); };
                 callbacks.on_progress = [&task, view, name](const cyxwiz::CrossValidationProgress& p) {
@@ -4015,7 +4040,7 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
                 };
                 callbacks.on_run = [view](const cyxwiz::CrossValidationRun& run) { view->FoldDone(run); };
                 cyxwiz::CrossValidationOutcome outcome =
-                    cyxwiz::RunCrossValidation(config, dataset, label_column, epochs, batch_size, settings, callbacks);
+                    cyxwiz::RunCrossValidation(config, dataset, label_column, epochs, batch_size, settings, callbacks, &graph);
                 if (!outcome.ok && !outcome.cancelled) task.MarkFailed(outcome.error);
                 // The run's table, for the node's second pin and any reader (as test_predictions is).
                 if (outcome.ok) {

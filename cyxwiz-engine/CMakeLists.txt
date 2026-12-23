@@ -378,6 +378,7 @@ set(ENGINE_SOURCES
     src/core/trial_runner.cpp
     src/core/active_model_use.cpp
     src/core/cross_validation_runner.cpp
+    src/core/cross_validation_folds.cpp
     src/core/cross_validation_presentation.cpp
     src/core/test_executor.cpp
     src/core/test_metrics.cpp
@@ -5230,6 +5231,19 @@ endif()
 set_target_properties(test_studio_toolbar_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME studio_toolbar_presentation COMMAND test_studio_toolbar_presentation)
 
+# The canvas graph's unsaved mark: a run's data load is not an edit.
+add_executable(test_saved_graph_unsaved
+    tests/test_saved_graph_unsaved.cpp
+)
+target_link_libraries(test_saved_graph_unsaved PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_saved_graph_unsaved PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_saved_graph_unsaved PRIVATE cyxwiz-training-core nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_compile_definitions(test_saved_graph_unsaved PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_saved_graph_unsaved PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME saved_graph_unsaved COMMAND test_saved_graph_unsaved)
+
 # The node canvas during a training run: the wires' motion, tags, readout and cycle.
 add_executable(test_training_flow_presentation
     tests/test_training_flow_presentation.cpp
@@ -5926,6 +5940,18 @@ target_include_directories(test_cross_validation_presentation PRIVATE ${CMAKE_CU
 target_link_libraries(test_cross_validation_presentation PRIVATE cyxwiz-training-core spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json cyxwiz-backend)
 set_target_properties(test_cross_validation_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cross_validation_presentation COMMAND test_cross_validation_presentation)
+
+# Cross-validation refits the data steps before the Data Split in each fold (TOFIX272 272.1)
+add_executable(test_cross_validation_refit
+    tests/test_cross_validation_refit.cpp)
+target_link_libraries(test_cross_validation_refit PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_refit)
+
+# The cross-validation fold plan and the pipeline run's fold marks (TOFIX272 272.1)
+add_executable(test_cross_validation_folds
+    tests/test_cross_validation_folds.cpp)
+target_link_libraries(test_cross_validation_folds PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_folds)
 
 # Cross-validation and learning curves that train the graph, against PyTorch (TOFIX129 D4)
 add_executable(test_computation_truth_cross_validation
@@ -10032,6 +10058,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_classic_ml
     test_computation_truth_clustering
     test_computation_truth_cross_validation
+    test_cross_validation_refit
+    test_cross_validation_folds
     test_computation_truth_data_transform
     test_computation_truth_dimensionality_reduction
     test_computation_truth_gradient_clipping

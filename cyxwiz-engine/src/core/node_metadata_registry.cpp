@@ -2705,7 +2705,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
     RegisterNode({NodeType::LearningCurvesNode, NodeCategory::Analytics, "Learning Curves", ICON_FA_CHART_LINE,
         {"learning", "curves", "training", "rows"}, 0, false, "Train on shares of the rows: does more data help?",
         "Holds the settings of Train > Learning curve: the graph is trained on shares of each fold's training rows and "
-        "scored on those rows and on the fold. Data passes through unchanged, so Train trains as usual; Results' table is "
+        "scored on those rows and on the fold. The data steps before the Data Split run again in each fold and learn "
+        "from its training rows only. Data passes through unchanged, so Train trains as usual; Results' table is "
         "the second output after a run.", "",
         {{"Data", PinType::Dataset, true, "Data"}},
         {{"Data", PinType::Dataset, true, "The same data, for the rest of the graph"},
@@ -2719,8 +2720,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
     RegisterNode({NodeType::CrossValidationNode, NodeCategory::Analytics, "Cross-Validation", ICON_FA_ROTATE,
         {"cross", "validation", "cv", "folds"}, 0, false, "Train once per fold; score each fold once",
         "Holds the settings of Train > Cross-validate: the graph is trained once per fold with fresh weights and scored "
-        "on the fold it did not see. Data passes through unchanged, so Train trains as usual; the fold table is the "
-        "second output after a run.", "",
+        "on the fold it did not see. The data steps before the Data Split run again in each fold and learn from its "
+        "training rows only, so the fold never shapes them. Data passes through unchanged, so Train trains as usual; "
+        "the fold table is the second output after a run.", "",
         {{"Data", PinType::Dataset, true, "Data"}},
         {{"Data", PinType::Dataset, true, "The same data, for the rest of the graph"},
          {"Results", PinType::Dataset, false, "The last run: one row per fold (rows, scores)"}},

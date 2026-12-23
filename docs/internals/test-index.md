@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 503 | 361 |
+| Engine tests | 506 | 364 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -535,6 +535,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_pipeline_run_release` | What a pipeline run registers is released when its nodes leave the graph. | yes |
 | `test_properties_truth` | Checks `gui/properties_truth.h` *(no description in the source yet)* | no |
 | `test_random_forest_operator` | Checks `core/node_executors/random_forest_operator.h` *(no description in the source yet)* | no |
+| `test_saved_graph_unsaved` | The canvas graph's unsaved mark (NodeEditor::UpdateUnsavedState compares the graph as it would be saved with the last save or load), and what it guards. | yes |
 | `test_shipped_patterns` | Every shipped pattern (cyxwiz-engine/resources/patterns) is inserted the way the Pattern Browser inserts it - PatternLibrary with the registry's node factory - and then. | yes |
 | `test_subgraph_document` | Checks `gui/subgraph_document.h` *(no description in the source yet)* | yes |
 | `test_subgraph_presentation` | Checks `gui/subgraph_presentation.h` *(no description in the source yet)* | no |
@@ -617,6 +618,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
 | `test_class_weights` | Class weights in the run's label policy. | yes |
 | `test_conv1d_branches` | Conv1D sections in graphs that branch. | yes |
+| `test_cross_validation_folds` | The fold plan of a cross-validation and the pipeline run's marks made with it. | yes |
+| `test_cross_validation_refit` | Cross-validation of a graph with data steps before its Data Split. | yes |
 | `test_decision_boundary` | The decision boundary model. | yes |
 | `test_decision_boundary_source` | The decision boundary of the Engine's fitted classic models. | yes |
 | `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |

@@ -105,6 +105,14 @@ public:
     }
 
     /**
+     * Every file the run's steps write stays under the artifact and export
+     * roots (a cross-validation fold's run of the data steps): a step's own
+     * output path (a model file, saved vectors, an export or converted file)
+     * is not used, and the step writes at its default place under the roots.
+     */
+    void KeepWritesUnderRoots(bool keep) { keep_writes_under_roots_ = keep; }
+
+    /**
      * Set the project-owned persistent CSV ingestion cache directory.
      * Empty uses DataRegistry's process-independent temporary fallback.
      */
@@ -308,6 +316,7 @@ private:
     std::string current_status_;          // Phase 8: Current execution status message
     std::mutex status_mutex_;             // current_status_: nodes report progress from their own threads
     std::string artifact_root_;           // Project artifacts directory
+    bool keep_writes_under_roots_ = false;  // see KeepWritesUnderRoots
     std::string project_root_;            // Project root for relative source paths
     std::function<ProcessMemorySnapshot()> process_memory_probe_;
     // The training graph's split (TOFIX178 S0-g2, "training_split" in the

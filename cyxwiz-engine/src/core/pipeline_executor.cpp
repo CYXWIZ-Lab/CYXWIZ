@@ -2,6 +2,7 @@
 #include "user_folders.h"
 #include "column_list.h"
 #include "fitted_state_link.h"
+#include "cross_validation_folds.h"
 #include "fitted_state_path.h"
 #include "dataset_lineage.h"
 #include "sha256_digest.h"
@@ -3578,11 +3579,26 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
     };
 
     for (auto& node : nodes) {
+        // A run that keeps its files under its roots: the step's own output
+        // path is not used, so the default (under the roots) is. The model
+        // and vectors writers below take their default the same way.
+        if (keep_writes_under_roots_) {
+            if (node.type == "DataOutput" || node.type == "ExportCSV" || node.type == "ExportJSON" ||
+                node.type == "ExportParquet") {
+                node.parameters.erase("file_path");
+                node.parameters.erase("path");
+            }
+            if (node.type == "DataConvert") {
+                const std::filesystem::path configured(ParameterOrDefault(node.parameters, "output_path", ""));
+                node.parameters["output_path"] =
+                    (DefaultExportDirectory(export_root_) / configured.filename()).string();
+            }
+        }
         if (node.type == "LinearRegressionNode" ||
             node.type == "PolynomialRegressionNode") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "regression" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -3603,7 +3619,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             node.type == "GradientBoostingClassifier") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "tree_model" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -3616,7 +3632,8 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
         // default at one place per node in the artifacts, where an Embedding
         // layer can load them run after run.
         if (node.type == "WordEmbeddings") {
-            if (TrimString(ParameterOrDefault(node.parameters, "vectors_path", "")).empty()) {
+            if (keep_writes_under_roots_ ||
+                TrimString(ParameterOrDefault(node.parameters, "vectors_path", "")).empty()) {
                 const auto path = artifact_root / WordEmbeddingsOperator::DefaultVectorsFile(node.id, node.name);
                 node.parameters["vectors_path"] = path.string();
             }
@@ -3632,7 +3649,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             node.type == "CoxModel") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "classic_model" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -5180,7 +5197,14 @@ bool PipelineExecutor::ExecuteFillMissing(const Node& node, ExecutionContext& ct
                 state.input_schema_fingerprint);
         } else {
             state.operator_name = "FillMissing";
-            state.fit_rows = DatasetRows(input_dataset_name);
+            // The rows the values are fitted from: the Train rows when the
+            // run marked them (the fit below reads only those).
+            if (input_table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) {
+                const std::vector<int8_t> parts = PartitionValues(input_table);
+                state.fit_rows = static_cast<int64_t>(std::count(parts.begin(), parts.end(), int8_t{0}));
+            } else {
+                state.fit_rows = DatasetRows(input_dataset_name);
+            }
             state.input_schema_fingerprint =
                 FingerprintPreprocessingSchema(input_table->schema());
             state.configuration["strategy"] = strategy;
@@ -5789,15 +5813,23 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         return name;
     }
     const auto& policy = *split_policy_;
+    // A cross-validation fold carves its own validation part from the
+    // training rows; a separate Validation input has no place in it.
+    if (policy.fold && policy.validation_input >= 0) {
+        ReportError("Cross-validation carves each fold's validation part from the training rows, and this Data Split "
+                    "takes a separate Validation input: remove that input to cross-validate the graph");
+        return {};
+    }
     // The tables this source's copy is made from: its own, then the supplied
-    // Validation / Test tables when it is the training input.
+    // Validation / Test tables when it is the training input (a fold leaves
+    // a supplied Test input out: its marks 2 are the fold's held-out rows).
     struct SuppliedInput {
         int8_t part;
         std::string role, label;
         std::shared_ptr<arrow::Table> table;
     };
     std::vector<SuppliedInput> supplied_inputs;
-    if (input_node == policy.training_input) {
+    if (input_node == policy.training_input && !policy.fold) {
         for (const auto& [supplied_node, part, role, supplied_label] :
              {std::tuple{policy.validation_input, int8_t{1}, std::string("Validation"), policy.validation_label_column},
               std::tuple{policy.test_input, int8_t{2}, std::string("Test"), policy.test_label_column}}) {
@@ -5831,11 +5863,19 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     if (policy.stratified && !stratify)
         spdlog::warn("[Pipeline] the label '{}' is not in '{}': its partition is not stratified", policy.label_column,
                      name);
-    auto partitioned = AddSplitPartitionColumn(
-        dataset->GetArrowTable(),
-        SplitPartitionOptions{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle, policy.seed,
-                              stratify, "[Pipeline] Train rows of '" + name + "'", policy.continuous_target});
+    const SplitPartitionOptions split{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle,
+                                      policy.seed, stratify, "[Pipeline] Train rows of '" + name + "'",
+                                      policy.continuous_target};
+    // A cross-validation fold marks by the fold plan; the split's test rows
+    // are left out of the table.
+    auto partitioned = policy.fold ? MarkFoldRows(dataset->GetArrowTable(), split, *policy.fold, split.log_context)
+                                   : AddSplitPartitionColumn(dataset->GetArrowTable(), split);
     if (!partitioned.ok()) {
+        // A fold's rows must be its own: the step fails with the reason.
+        if (policy.fold) {
+            ReportError(partitioned.status().message());
+            return {};
+        }
         spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): its steps learn from every row", name,
                      partitioned.status().ToString());
         return name;

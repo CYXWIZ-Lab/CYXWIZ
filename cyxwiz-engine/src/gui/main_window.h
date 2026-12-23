@@ -116,7 +116,12 @@ public:
     Console* GetConsole() { return console_.get(); }
     cyxwiz::ScriptEditorPanel* GetScriptEditor() { return script_editor_.get(); }
     NodeEditor* GetNodeEditor() { return node_editor_.get(); }
-    bool OpenGraphInNodeEditor(const std::string& path);
+    // Opens a .cyxgraph on the canvas and brings CyxWiz Studio to the front;
+    // `then` runs once it is open. A graph with unsaved changes asks first
+    // (NodeEditor::ConfirmReplaceUnsaved) and the answer opens it later. False
+    // only when it could not be opened (LoadGraph said why); true when it
+    // opened or waits for that answer.
+    bool OpenGraphInNodeEditor(const std::string& path, std::function<void()> then = {});
 
     // Set network components (called by Application after construction)
     void SetNetworkComponents(network::GRPCClient* client, network::JobManager* job_manager);
@@ -235,6 +240,9 @@ private:
         std::shared_ptr<cyxwiz::FoldsView> view;
         cyxwiz::CrossValidationSettings settings;
         std::string results_table;  // where the finished run's table is published
+        // The graph launched, captured on the UI thread: each fold runs its
+        // data steps before the Data Split from it.
+        cyxwiz::CrossValidationGraph graph;
     };
     // The graph's Cross-Validation / Learning Curves node (the first one), read.
     struct FoldsNode {
@@ -306,6 +314,10 @@ private:
                                                 const cyxwiz::StudioDebuggerRunInputs* inputs = nullptr);
     void RecordArtifactConsistencyTrace(
         const cyxwiz::DebugArtifactConsistencyInput& input);
+    // File > Open Model File's graph on the canvas (weights not loaded), and
+    // the artifact check of what was read. False when Studio could not load it.
+    bool OpenModelFileGraph(const cyxwiz::ProbeResult& probe, const std::string& graph_json,
+                            const std::string& input_path);
 
     // Run Local Debug (F6) as a background Studio Debugger run: compile
     // gate, preflight, then one synthetic forward/backward pass.

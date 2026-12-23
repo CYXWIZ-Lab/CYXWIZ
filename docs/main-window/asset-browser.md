@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: main-window
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-23
 related:
   - table-viewer.md
   - data-input-dialog.md
@@ -51,7 +51,7 @@ The buttons above the search field, from the left (hover one for its name):
 | --- | --- |
 | A table file (CSV, TSV, Parquet, JSON Lines, Feather, Arrow IPC, ARFF, NumPy, and HDF5 or Excel when the build has them) | Opens in the **Table Viewer**: the loaded dataset when a Data Input loaded the file, otherwise the file's first 200,000 rows, read in a task. Nothing is loaded into the graph. A file over 1 GB is refused with a note: create a Data Input, which reads it from disk. |
 | Another data file (images, audio, ...) | Creates a Data Input node for it. |
-| A graph (`.cyxgraph`) | Opens it in CyxWiz Studio. |
+| A graph (`.cyxgraph`) | Opens it in CyxWiz Studio. When the graph there has unsaved changes, Studio asks **Save changes to (graph)?** first. |
 | A text file | Opens it in the Script Editor. |
 
 The Script Editor opens `.py`, `.pyw`, `.cyx`, `.ipynb`, `.csv`, `.tsv`,

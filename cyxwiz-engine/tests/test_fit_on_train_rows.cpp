@@ -329,6 +329,25 @@ void CheckExecutor() {
     Check(header.find(kSplitPartitionColumn) == std::string::npos, "the export leaves out the partition: " + header);
     in.close();
 
+    // Missing Value records how many rows it learned from: the 16 Train rows.
+    {
+        const fs::path fill_root = dir / "fill_artifacts";
+        auto j = nlohmann::json::parse(pipeline(true));
+        j["nodes"][1] = {{"id", 2}, {"type", "FillMissing"}, {"name", "Fill"},
+                         {"parameters", {{"strategy", "mean"}, {"columns", "a"}, {"label_col", "y"}}}};
+        PipelineExecutor fill;
+        fill.SetArtifactRoot(fill_root.string());
+        Check(fill.ExecutePipeline(j.dump()), "a fill with the training split: " + fill.GetLastError());
+        int64_t fit_rows = -1;
+        for (const auto& entry : fs::recursive_directory_iterator(fill_root, ec)) {
+            if (entry.path().string().find(".cyxstate.json") == std::string::npos) continue;
+            std::ifstream state_in(entry.path());
+            const auto state = nlohmann::json::parse(state_in, nullptr, false);
+            if (!state.is_discarded()) fit_rows = state.value("fit_rows", int64_t{-1});
+        }
+        Check(fit_rows == 16, "the fill's state records its 16 Train rows, not " + std::to_string(fit_rows));
+    }
+
     // The file changes and the same executor runs again (TOFIX223 0.8): the
     // steps read the new rows, not the partitioned copy of the old ones.
     {
