@@ -70,9 +70,7 @@ SpeechBatcher::~SpeechBatcher() = default;
 
 void SpeechBatcher::SetRoleTransform(const RoleTransform& transform) {
     if (transform.normalize && transform.statistics == "per_clip")
-        throw std::invalid_argument(
-            "Normalize Per clip is not read for paired speech: a generated clip has no statistics of its own to undo "
-            "it with. Use Per bin or Same");
+        throw std::invalid_argument(kSpeechPerClipRefusal);
     transform_ = transform;
     reader_.SetNormalize(transform);
 }

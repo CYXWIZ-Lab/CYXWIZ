@@ -42,6 +42,11 @@ inline constexpr int64_t kSpeechTextPadId = 0;
 
 inline constexpr const char* kTextCharacters = "text_characters";
 inline constexpr const char* kSpeakerMap = "speaker_map";
+// Why Normalize Per clip and speech do not meet: refused for the batches, and
+// for a checkpoint asked to speak.
+inline constexpr const char* kSpeechPerClipRefusal =
+    "Normalize Per clip is not read for paired speech: a generated clip has no statistics of its own to undo it with. "
+    "Use Per bin or Same";
 // Mel frames a row's durations may be off from its clip's and still be read:
 // the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
 inline constexpr int64_t kSpeechDurationsTolerance = 2;
@@ -104,6 +109,10 @@ using SpeechUnknownCharacters = std::map<std::string, size_t>;
 // character it does not have is [UNK] and counted in `unknown` (may be null).
 SpeechTokenIds EncodeSpeechText(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                 const CharacterVocabulary& vocabulary, SpeechUnknownCharacters* unknown);
+// One token a character (a Unicode code point), for texts that are in no file:
+// `texts` as the rows' above.
+SpeechTokenIds EncodeSpeechText(const std::vector<std::string>& texts, const CharacterVocabulary& vocabulary,
+                                SpeechUnknownCharacters* unknown);
 // "Validation: 3 characters the Train rows do not have ('é' x2, 'ç' x1), read
 // as unknown"; empty when there are none.
 std::string SpeechUnknownCharactersText(const std::string& part, const SpeechUnknownCharacters& unknown);

@@ -198,7 +198,9 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/paired_speech_text.cpp
     ${_cyxwiz_engine_src}/core/audio_shortest_clip.cpp
     ${_cyxwiz_engine_src}/core/audio_features.cpp
+    ${_cyxwiz_engine_src}/core/audio_normalize.cpp
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp
+    ${_cyxwiz_engine_src}/core/model_graph_compile.cpp
     ${_cyxwiz_engine_src}/core/fitted_step.cpp
     ${_cyxwiz_engine_src}/core/graph_node_factory.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_link.cpp

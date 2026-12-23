@@ -3,6 +3,7 @@
 #include "checkpoint_payload_io.h"
 #include "graph_run_identity.h"
 #include "loss_node_types.h"
+#include "path_text.h"
 #include "executable_model.h"
 #include "sha256_digest.h"
 #include "tensor_file.h"
@@ -1468,6 +1469,26 @@ fs::path ResolveCheckpointFolder(const fs::path& path) {
     const fs::path trimmed = folder.filename().empty() ? folder.parent_path() : folder;
     if (IsCheckpointFolder(trimmed)) return trimmed;
     return FindRunCheckpoint(trimmed, RunCheckpoint::Best).value_or(fs::path{});
+}
+
+std::optional<CheckpointView> OpenChosenCheckpoint(const fs::path& path, std::string& error) {
+    if (path.empty()) {
+        error = "Checkpoint path is empty.";
+        return std::nullopt;
+    }
+    std::error_code ec;
+    const fs::path chosen = fs::absolute(path, ec);
+    if (ec || !fs::is_directory(chosen, ec)) {
+        error = "Checkpoint directory was not found: " + PathText(path);
+        return std::nullopt;
+    }
+    const fs::path folder = ResolveCheckpointFolder(chosen);
+    if (folder.empty()) {
+        error = "Select a checkpoint folder (it holds manifest.json, or metadata.json from an older Engine), or a "
+                "training-run folder that has a best checkpoint.";
+        return std::nullopt;
+    }
+    return OpenCheckpoint(folder, error);
 }
 
 std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std::string& error) {

@@ -2,6 +2,7 @@
 #include "algorithms/arrayfire_host_materialization.h"
 #include "audio_augmentation.h"
 #include "audio_clip_policy.h"
+#include "audio_normalize.h"
 #include "batch_uploads.h"
 #include "device_data_budget.h"
 #include "normalize_divisor.h"
@@ -270,7 +271,7 @@ af::array PreparedAudioReader::GatherRows(const std::vector<size_t>& positions, 
 
 af::array PreparedAudioReader::Scale(const af::array& features, const std::vector<int32_t>& own_frames) {
     if (statistics_ == "none") return features;  // 0 after each clip's own frames already
-    const dim_t bins = features.dims(0), frames = features.dims(1), clips = features.dims(2);
+    const dim_t bins = features.dims(0), frames = features.dims(1);
     const af::array mask = AudioFrameMask(own_frames, bins, frames);
     af::array scaled;
     if (statistics_ == "per_clip") {
@@ -301,13 +302,10 @@ af::array PreparedAudioReader::Scale(const af::array& features, const std::vecto
             }
         }
     } else if (statistics_ == "per_bin") {
-        const auto per_bin = [&](const af::array& v) {
-            return af::tile(v, 1, static_cast<unsigned>(frames), static_cast<unsigned>(clips));
-        };
         if (bin_device_ != af::getDevice()) UploadBinStatistics();
-        scaled = (features - per_bin(*bin_mean_)) / per_bin(*bin_std_);
+        scaled = NormalizeAudio(features, *bin_mean_, *bin_std_);
     } else {
-        scaled = (features - norm_mean_) / norm_std_;  // same
+        scaled = NormalizeAudio(features, norm_mean_, norm_std_);  // same
     }
     return scaled * mask;
 }
@@ -342,12 +340,10 @@ std::vector<FittedStep> PreparedAudioReader::PrepareFittedSteps(const std::vecto
 // worker assembles the batches on the run's device, maybe not the one they
 // were fitted or read on).
 void PreparedAudioReader::UploadBinStatistics() {
-    std::vector<float> mean, deviation;
-    for (const double m : bin_statistics_->mean) mean.push_back(static_cast<float>(m));
-    for (const double s : bin_statistics_->std) deviation.push_back(static_cast<float>(s));
-    const auto bins = static_cast<dim_t>(mean.size());
-    bin_mean_ = std::make_shared<const af::array>(bins, mean.data());
-    bin_std_ = std::make_shared<const af::array>(bins, deviation.data());
+    af::array mean, std_dev;
+    AudioBinValues(*bin_statistics_, mean, std_dev);
+    bin_mean_ = std::make_shared<const af::array>(mean);
+    bin_std_ = std::make_shared<const af::array>(std_dev);
     bin_device_ = af::getDevice();
 }
 
