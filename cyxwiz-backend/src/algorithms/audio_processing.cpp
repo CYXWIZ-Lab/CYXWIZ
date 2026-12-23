@@ -78,6 +78,20 @@ int64_t DecodeMono(SNDFILE* file, const SF_INFO& info, int64_t wanted, const Tak
     return decoded;
 }
 
+// "16-bit", "32-bit float"; empty for a format whose samples have no width.
+std::string SampleFormatWord(int format) {
+    switch (format & SF_FORMAT_SUBMASK) {
+        case SF_FORMAT_PCM_S8:
+        case SF_FORMAT_PCM_U8: return "8-bit";
+        case SF_FORMAT_PCM_16: return "16-bit";
+        case SF_FORMAT_PCM_24: return "24-bit";
+        case SF_FORMAT_PCM_32: return "32-bit";
+        case SF_FORMAT_FLOAT: return "32-bit float";
+        case SF_FORMAT_DOUBLE: return "64-bit float";
+        default: return {};
+    }
+}
+
 Sndfile OpenForWriting(const std::filesystem::path& path, SF_INFO info) {
 #ifdef _WIN32
     return Sndfile(sf_wchar_open(path.c_str(), SFM_WRITE, &info));
@@ -152,6 +166,28 @@ AudioFileFacts AudioProcessing::CheckAudio(const std::filesystem::path& filepath
     facts.error_message = "reading audio files requires libsndfile (not available in this build)";
 #endif  // CYXWIZ_HAS_SNDFILE
     return facts;
+}
+
+AudioFileHeader AudioProcessing::ReadAudioHeader(const std::filesystem::path& filepath) {
+    AudioFileHeader header;
+#ifdef CYXWIZ_HAS_SNDFILE
+    SF_INFO info;
+    const Sndfile file = OpenForReading(filepath, info);
+    if (!file) {
+        header.error_message = "the file cannot be opened as audio (" + SndfileError(nullptr) + ")";
+        return header;
+    }
+    header.sample_rate = info.samplerate;
+    header.channels = info.channels;
+    // libsndfile gives SF_COUNT_MAX for a stream that does not say its length.
+    header.frames = info.frames == SF_COUNT_MAX || info.frames < 0 ? -1 : info.frames;
+    header.sample_format = SampleFormatWord(info.format);
+    header.valid = true;
+#else
+    (void)filepath;
+    header.error_message = "reading audio files requires libsndfile (not available in this build)";
+#endif  // CYXWIZ_HAS_SNDFILE
+    return header;
 }
 
 AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int64_t first_frame,
