@@ -17,6 +17,7 @@
 #include <functional>
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <thread>
 #include <utility>
 #include <imgui.h>
