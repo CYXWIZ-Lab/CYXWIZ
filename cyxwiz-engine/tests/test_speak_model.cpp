@@ -463,8 +463,9 @@ void TestVoiceGraph(const fs::path& root) {
               spoken.mel.size() == spoken.frames * kBins && !spoken.samples.empty(),
           "it speaks by its predicted durations (" + std::to_string(spoken.frames) + " frames)");
     Check(again.mel == spoken.mel && again.samples == spoken.samples, "spoken twice, it sounds the same");
-    // Shorter than the kernels of 3 and 5.
-    Check(model->Speak("a", "ann").frames >= 1, "it speaks one character");
+    // Shorter than the kernels of 3 and 5 (one character can give one frame,
+    // which is too short for sound).
+    Check(model->Speak("at", "ann").frames >= 2, "it speaks two characters");
 }
 
 // --- PyTorch ------------------------------------------------------------

@@ -189,8 +189,15 @@ std::string FixtureName(const cyxwiz::TrainingConfiguration& config, const std::
     return config.layers.at(std::stoul(name.substr(5, dot - 5))).name + "/" + name.substr(dot + 1);
 }
 
+// The voice graph with one row a character for the reference's 19 tokens.
+Aligner ReferenceVoiceGraph() {
+    Aligner a = VoiceGraph();
+    a.g.Node(a.embedding).parameters["num_embeddings"] = "19";
+    return a;
+}
+
 struct Voice {
-    Aligner graph = VoiceGraph();
+    Aligner graph = ReferenceVoiceGraph();
     cyxwiz::TrainingConfiguration config = Compile(graph.g);
     size_t mel = 0, prior = 0, duration = 0;  // indices in config.losses
 

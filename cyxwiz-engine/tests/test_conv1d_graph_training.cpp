@@ -318,8 +318,8 @@ void CheckDilationGroupsAndPools() {
           std::pair{Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::LayerNorm, "Norm"),
                                Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
                     "a Layer Norm between a Conv1D and its Flatten"}}) {
-        const auto config = CompileValid(chain, what);
-        Check(config.is_valid && !cyxwiz::ResolveSequenceConvSection(config) && cyxwiz::RunsOnSequencePaths(config),
+        const auto on_paths = CompileValid(chain, what);
+        Check(on_paths.is_valid && !cyxwiz::ResolveSequenceConvSection(on_paths) && cyxwiz::RunsOnSequencePaths(on_paths),
               std::string(what) + " runs on sequence paths");
     }
 }
