@@ -6,6 +6,9 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace cyxwiz::studio {
 
@@ -160,44 +163,74 @@ std::string Seconds(double s) {
     return buf;
 }
 
-const Dataset* DatasetNamed(const Input& in, const std::string& name) {
-    for (const auto& d : in.datasets)
-        if (d.name == name) return &d;
-    return nullptr;
-}
+// Borrows one immutable refresh. Repeated source, rail and split lookups
+// must agree even when the catalog still holds a previous run's table.
+struct ViewIndex {
+    std::unordered_map<int, const GraphNode*> nodes;
+    std::unordered_map<std::string_view, const Dataset*> names, labels;
+    std::unordered_map<std::string_view, const GraphNode*> inputs;
 
-// A Data Input's dataset: the one its last run registered, else its
-// dataset_name, else the loaded dataset the catalog labels with the node's name.
-const Dataset* DatasetOfInput(const Input& in, const GraphNode& n) {
-    if (const Dataset* d = DatasetNamed(in, n.output_dataset)) return d;
-    if (const Dataset* d = DatasetNamed(in, n.dataset_name)) return d;
-    if (const Dataset* d = DatasetNamed(in, "ds_datainput_" + std::to_string(n.id))) return d;
-    // Only a label no other dataset has (two Data Inputs may share a name).
-    const Dataset* found = nullptr;
-    for (const auto& d : in.datasets)
-        if (!d.label.empty() && d.label == n.name) {
-            if (found) return nullptr;
-            found = &d;
+    explicit ViewIndex(const Input& in) {
+        nodes.reserve(in.nodes.size());
+        names.reserve(in.datasets.size());
+        bool need_labels = false;
+        for (const auto& n : in.nodes) {
+            nodes.emplace(n.id, &n);
+            if (IsDataInput(n) && n.dataset_name.empty() && n.output_dataset.empty()) need_labels = true;
         }
-    return found;
-}
+        if (need_labels) {
+            for (const auto& n : in.nodes) {
+                if (!IsDataInput(n) || n.name.empty()) continue;
+                auto [it, unique] = inputs.emplace(n.name, &n);
+                if (!unique) it->second = nullptr;
+            }
+        }
+        for (const auto& d : in.datasets) {
+            if (d.name.empty()) continue;
+            names.emplace(d.name, &d);
+            if (need_labels && !d.label.empty()) {
+                auto [it, unique] = labels.emplace(d.label, &d);
+                if (!unique) it->second = nullptr;
+            }
+        }
+    }
 
-const GraphNode* NodeWithId(const Input& in, int id) {
-    for (const auto& n : in.nodes)
-        if (n.id == id) return &n;
-    return nullptr;
-}
+    const GraphNode* Node(int id) const {
+        const auto it = nodes.find(id);
+        return it == nodes.end() ? nullptr : it->second;
+    }
+
+    const Dataset* Named(std::string_view name) const {
+        if (name.empty()) return nullptr;
+        const auto it = names.find(name);
+        return it == names.end() ? nullptr : it->second;
+    }
+
+    const Dataset* Source(const GraphNode& n) const {
+        if (!n.error.empty()) return nullptr;
+        if (const auto* d = Named(n.output_dataset)) return d;
+        if (const auto* d = Named(n.dataset_name)) return d;
+        if (const auto* d = Named("ds_datainput_" + std::to_string(n.id))) return d;
+        // A label alone is evidence only when unique on both sides.
+        // Never substitute a label for a registry entry that disappeared.
+        if (!n.dataset_name.empty() || !n.output_dataset.empty()) return nullptr;
+        const auto input = inputs.find(n.name);
+        if (input == inputs.end() || input->second != &n) return nullptr;
+        const auto label = labels.find(n.name);
+        return label == labels.end() ? nullptr : label->second;
+    }
+};
 
 // The node on a Data Split's first pin (Training Dataset), else on a Data
 // Loader's first pin: the same rule as TrainingInputFeeder (the launcher's).
-TrainingReader TrainingReaderOf(const Input& in) {
+TrainingReader TrainingReaderOf(const Input& in, const ViewIndex& lookup) {
     TrainingReader reader;
     // The first node of `type` whose first pin is wired (as TrainingInputFeeder
     // walks the launcher's graph); an unwired one is skipped.
     const auto feeder_of = [&](NodeType type) -> const GraphNode* {
         for (const auto& n : in.nodes) {
             if (n.type != type || n.input_from.empty() || n.input_from[0] < 0) continue;
-            if (const GraphNode* source = NodeWithId(in, n.input_from[0])) return source;
+            if (const GraphNode* source = lookup.Node(n.input_from[0])) return source;
         }
         return nullptr;
     };
@@ -211,8 +244,8 @@ TrainingReader TrainingReaderOf(const Input& in) {
     reader.name = feeder->name;
     reader.data_input = IsDataInput(*feeder);
     if (IsDataInput(*feeder)) {
-        if (const Dataset* d = DatasetOfInput(in, *feeder)) reader.dataset = d->name;
-    } else if (feeder->ran && feeder->error.empty() && DatasetNamed(in, feeder->output_dataset)) {
+        if (const Dataset* d = lookup.Source(*feeder)) reader.dataset = d->name;
+    } else if (feeder->ran && feeder->error.empty() && lookup.Named(feeder->output_dataset)) {
         reader.dataset = feeder->output_dataset;
     }
     return reader;
@@ -229,19 +262,15 @@ struct SplitSource {
     std::string problem;  // why there are no rows yet
 };
 
-SplitSource TraceSplitSource(const Input& in, int from) {
-    const auto node_of = [&](int id) -> const GraphNode* {
-        for (const auto& m : in.nodes)
-            if (m.id == id) return &m;
-        return nullptr;
-    };
+SplitSource TraceSplitSource(const ViewIndex& lookup, int from) {
     std::vector<std::string> filters;
     std::set<int> seen;
-    const GraphNode* n = node_of(from);
+    const GraphNode* n = lookup.Node(from);
     while (n && seen.insert(n->id).second) {
+        if (!n->error.empty()) return {nullptr, n->name, "\"" + n->name + "\" failed in its last run"};
         if (IsDataInput(*n)) {
             SplitSource out;
-            out.dataset = DatasetOfInput(in, *n);
+            out.dataset = lookup.Source(*n);
             out.label = n->name;
             for (auto it = filters.rbegin(); it != filters.rend(); ++it)
                 out.label += (it == filters.rbegin() ? ", after " : " and ") + *it;
@@ -250,16 +279,14 @@ SplitSource TraceSplitSource(const Input& in, int from) {
         }
         if (n->type == NodeType::QualityAnalyzer) {
             filters.push_back(n->name);
-            n = n->input_from.empty() || n->input_from[0] < 0 ? nullptr : node_of(n->input_from[0]);
+            n = n->input_from.empty() || n->input_from[0] < 0 ? nullptr : lookup.Node(n->input_from[0]);
             continue;
         }
         SplitSource out;
         out.label = n->name;
-        if (n->ran && n->error.empty()) out.dataset = DatasetNamed(in, n->output_dataset);
+        if (n->ran) out.dataset = lookup.Named(n->output_dataset);
         if (!out.dataset)
-            out.problem = n->ran && !n->error.empty()
-                              ? "\"" + n->name + "\" failed in its last run"
-                              : "\"" + n->name + "\" has not run yet: run the graph, and the split reads its result";
+            out.problem = "\"" + n->name + "\" has not run yet: run the graph, and the split reads its result";
         return out;
     }
     return {nullptr, "", n ? "the inputs loop back on themselves" : "no data reaches it"};
@@ -358,8 +385,47 @@ std::string SplitOfName(const std::string& name, std::string* stem) {
     return "";
 }
 
+void ConnectInputs(std::vector<GraphNode>& rows, const std::vector<gui::MLNode>& nodes,
+                   const std::vector<gui::NodeLink>& links) {
+    // The presentation also contains collapsed recipe steps. Match by ID,
+    // never by vector position. Pin IDs are local to their owning node.
+    struct Slot {
+        GraphNode* row;
+        const gui::MLNode* node = nullptr;
+    };
+    std::unordered_map<int, Slot> slots;
+    slots.reserve(rows.size());
+    for (auto& row : rows) slots.emplace(row.id, Slot{&row});
+    for (const auto& node : nodes) {
+        const auto it = slots.find(node.id);
+        if (it == slots.end() || it->second.node) continue;
+        it->second.node = &node;
+        it->second.row->input_from.assign(node.inputs.size(), -1);
+    }
+    for (const auto& link : links) {
+        const auto to = slots.find(link.to_node);
+        if (to == slots.end() || !to->second.node) continue;
+        auto& row = *to->second.row;
+        const auto& pins = to->second.node->inputs;
+        for (size_t i = 0; i < pins.size(); ++i) {
+            if (pins[i].id != link.to_pin) continue;
+            // TrainingInputFeeder reads only output zero. A secondary
+            // table cannot be presented as the producer's primary result.
+            if (row.type == NodeType::DataSplit || row.type == NodeType::DataLoader) {
+                const auto source = slots.find(link.from_node);
+                if (source == slots.end() || !source->second.node) break;
+                const auto& outputs = source->second.node->outputs;
+                if (outputs.empty() || outputs.front().id != link.from_pin) break;
+            }
+            if (row.input_from[i] < 0) row.input_from[i] = link.from_node;
+            break;
+        }
+    }
+}
+
 View Build(const Input& in) {
     View v;
+    const ViewIndex lookup(in);
 
     // Jobs and their nodes.
     std::array<std::vector<const GraphNode*>, kJobCount> per_job;
@@ -439,6 +505,7 @@ View Build(const Input& in) {
     else if (recipes > 1) v.graph_label += " \xC2\xB7 " + Plural(recipes, "recipe", "recipes");
 
     // Bring in: the Data Input nodes.
+    v.sources.reserve(inputs);
     for (const auto& n : in.nodes) {
         if (!IsDataInput(n)) continue;
         SourceRow row;
@@ -454,7 +521,7 @@ View Build(const Input& in) {
             row.state = "failed";
             row.detail = n.error;
             row.tone = Tone::Error;
-        } else if (const Dataset* d = DatasetOfInput(in, n)) {
+        } else if (const Dataset* d = lookup.Source(n)) {
             row.state = "loaded";
             row.size = d->images        ? Thousands(static_cast<int64_t>(d->rows)) + " images"
                        : !d->unit.empty() ? Thousands(static_cast<int64_t>(d->rows)) + " " + d->unit
@@ -474,9 +541,12 @@ View Build(const Input& in) {
     }
 
     // The rail: Data Inputs, node results, published files, other datasets.
-    v.training = TrainingReaderOf(in);
-    std::set<std::string> shown;
+    v.training = TrainingReaderOf(in, lookup);
+    // Borrow only names from the immutable input, never from a moved rail row.
+    std::unordered_set<std::string_view> shown;
+    shown.reserve(in.datasets.size());
     RailSection sources{"Data Inputs", {}};
+    sources.items.reserve(inputs);
     for (const auto& n : in.nodes) {
         if (!IsDataInput(n)) continue;
         RailItem item;
@@ -486,33 +556,38 @@ View Build(const Input& in) {
         item.training = n.id == v.training.node_id;
         item.tip = n.file_path;
         if (item.training) item.tip += (item.tip.empty() ? "" : "\n") + std::string("Training reads this table as it is loaded.");
-        if (const Dataset* d = DatasetOfInput(in, n)) {
+        const Dataset* source = lookup.Source(n);
+        if (!n.error.empty()) {
+            item.meta = "failed";
+            item.tone = Tone::Error;
+            item.tip = n.error;
+        } else if (const Dataset* d = source) {
             item.dataset = d->name;
             item.meta = Thousands(static_cast<int64_t>(d->rows));
             // Also the input's other copies (a pipeline run reads the file
             // again as ds_datainput_<id>): one row per Data Input, not a
             // second "Sentiment CSV" under Other datasets.
-            for (const std::string& name :
-                 {d->name, n.output_dataset, n.dataset_name, "ds_datainput_" + std::to_string(n.id)})
-                if (!name.empty()) shown.insert(name);
+            shown.insert(d->name);
+            if (!n.output_dataset.empty()) shown.insert(n.output_dataset);
+            if (!n.dataset_name.empty()) shown.insert(n.dataset_name);
+            if (const auto* copy = lookup.Named("ds_datainput_" + std::to_string(n.id))) shown.insert(copy->name);
         } else {
             item.meta = "not loaded";
             item.tone = Tone::Warn;
             item.tip += (item.tip.empty() ? "" : "\n") + std::string("Open its dialog and Apply, or run the graph, to load it.");
         }
-        const Dataset* images = DatasetOfInput(in, n);
         sources.items.push_back(std::move(item));
-        if (!images || !images->images) continue;
+        if (!source || !source->images) continue;
         // Its index table, one row per image, so the table tools work on images.
         RailItem index;
         index.kind = RailItem::Kind::ImageIndex;
-        index.label = images->name + "_index";
+        index.label = source->name + "_index";
         index.tip = "One row per image: path, label, size, bytes (and quality once measured).";
-        if (const Dataset* table = DatasetNamed(in, index.label)) {
+        if (const Dataset* table = lookup.Named(index.label)) {
             index.dataset = table->name;
             index.meta = Thousands(static_cast<int64_t>(table->rows)) + " \xC3\x97 " + std::to_string(table->columns);
             shown.insert(table->name);
-        } else if (const auto p = in.image_index_progress.find(images->name); p != in.image_index_progress.end()) {
+        } else if (const auto p = in.image_index_progress.find(source->name); p != in.image_index_progress.end()) {
             index.meta = "indexing";
             index.tone = Tone::Warn;
             index.tip += "\nIndexing: " + p->second + " files read.";
@@ -543,17 +618,17 @@ View Build(const Input& in) {
         } else {
             continue;  // ran, but made no table
         }
-        if (DatasetNamed(in, n.output_dataset)) {
+        if (n.error.empty() && lookup.Named(n.output_dataset)) {
             item.dataset = n.output_dataset;
             shown.insert(n.output_dataset);
         }
-        if (item.training)
+        if (item.training && !item.dataset.empty())
             item.tip += (item.tip.empty() ? "" : "\n") + std::string("Training reads this table: the steps before it have run on the data.");
         results.items.push_back(std::move(item));
         // Its other output tables (a Cox Model's Coefficients), under it.
         if (!n.error.empty()) continue;
         for (const auto& [pin, table] : n.pin_tables) {
-            const Dataset* d = DatasetNamed(in, table);
+            const Dataset* d = lookup.Named(table);
             if (!d) continue;
             RailItem extra;
             extra.kind = RailItem::Kind::NodeResult;
@@ -584,7 +659,7 @@ View Build(const Input& in) {
         } else {
             item.meta = "not written";
         }
-        if (DatasetNamed(in, n.output_dataset)) item.dataset = n.output_dataset;
+        if (n.error.empty() && lookup.Named(n.output_dataset)) item.dataset = n.output_dataset;
         published.items.push_back(std::move(item));
     }
     RailSection other{"Other datasets", {}};
@@ -601,12 +676,16 @@ View Build(const Input& in) {
         item.tip = d.name;
         other.items.push_back(std::move(item));
     }
-    v.rail = {std::move(sources), std::move(results), std::move(published)};
+    // initializer_list constructs const elements and copies their row vectors.
+    v.rail.reserve(4);
+    v.rail.push_back(std::move(sources));
+    v.rail.push_back(std::move(results));
+    v.rail.push_back(std::move(published));
     if (!other.items.empty()) v.rail.push_back(std::move(other));
 
     // ML readiness: each Data Split's inputs, then the catalog's <stem>_train / ... names.
     static const char* kSplits[] = {"train", "validation", "test"};
-    std::set<std::string> in_sets;
+    std::unordered_set<std::string_view> in_sets;
     for (const auto& n : in.nodes) {
         if (n.type == NodeType::DataLoader && v.balance.empty()) v.balance = n.balance.empty() ? "none" : n.balance;
         if (n.type != NodeType::DataSplit) continue;
@@ -616,7 +695,7 @@ View Build(const Input& in) {
         for (size_t pin = 0; pin < n.input_from.size() && pin < 3; ++pin) {
             const int from = n.input_from[pin];
             if (from < 0) continue;
-            const SplitSource source = TraceSplitSource(in, from);
+            const SplitSource source = TraceSplitSource(lookup, from);
             if (!source.dataset) {
                 set.note += std::string(set.note.empty() ? "" : "; ") + kSplits[pin] + ": " + source.problem;
                 continue;
