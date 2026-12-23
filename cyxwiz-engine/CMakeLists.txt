@@ -1224,6 +1224,7 @@ add_library(cyxwiz-rl-run STATIC
     src/core/rl/trained_policy.cpp
     src/core/rl/policy_evaluation.cpp  # plays policies on chosen conditions, each on the same starts
     src/core/rl_playback_presentation.cpp
+    src/core/rl_evaluate_presentation.cpp  # what the Evaluate tab says
     src/core/formats/cyxmodel_format.cpp
     src/core/formats/cyxmodel_archive.cpp
     src/core/preparation_recipe.cpp  # TOFIX101 package B recipe lowering
@@ -8389,6 +8390,12 @@ add_executable(test_rl_policy_evaluation
 )
 target_link_libraries(test_rl_policy_evaluation PRIVATE cyxwiz-rl-run)
 add_test(NAME rl_policy_evaluation COMMAND test_rl_policy_evaluation)
+
+add_executable(test_rl_evaluate_presentation
+    tests/test_rl_evaluate_presentation.cpp
+)
+target_link_libraries(test_rl_evaluate_presentation PRIVATE cyxwiz-rl-run)
+add_test(NAME rl_evaluate_presentation COMMAND test_rl_evaluate_presentation)
 
 add_executable(test_rl_task_document
     tests/test_rl_task_document.cpp
