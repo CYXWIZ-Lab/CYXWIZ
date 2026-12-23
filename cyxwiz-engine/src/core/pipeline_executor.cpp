@@ -5197,7 +5197,14 @@ bool PipelineExecutor::ExecuteFillMissing(const Node& node, ExecutionContext& ct
                 state.input_schema_fingerprint);
         } else {
             state.operator_name = "FillMissing";
-            state.fit_rows = DatasetRows(input_dataset_name);
+            // The rows the values are fitted from: the Train rows when the
+            // run marked them (the fit below reads only those).
+            if (input_table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) {
+                const std::vector<int8_t> parts = PartitionValues(input_table);
+                state.fit_rows = static_cast<int64_t>(std::count(parts.begin(), parts.end(), int8_t{0}));
+            } else {
+                state.fit_rows = DatasetRows(input_dataset_name);
+            }
             state.input_schema_fingerprint =
                 FingerprintPreprocessingSchema(input_table->schema());
             state.configuration["strategy"] = strategy;
