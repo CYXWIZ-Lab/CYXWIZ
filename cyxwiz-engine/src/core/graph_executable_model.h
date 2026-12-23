@@ -68,6 +68,11 @@ public:
     size_t LayerCount() const override { return layer_node_ids_.size(); }
     Module* LayerModule(size_t module_index) override { return model_->GetModule(module_index); }
 
+    // From now on a forward runs `part` alone: some of the plan's nodes in the
+    // same order, with the same modules and weights (a speech model's Speak
+    // part, speak_plan.h). A backward or a layer outside it is not run.
+    // Throws std::invalid_argument for a node the plan does not have.
+    void RunOnlyPart(CompiledGraphPlan part);
     const CompiledGraphPlan& Plan() const { return plan_; }
     const std::vector<int>& LayerNodeIds() const { return layer_node_ids_; }
     const std::vector<int>& GraphOpNodeIds() const { return graph_op_node_ids_; }
@@ -106,6 +111,8 @@ private:
         int output_pin = -1;
     };
     static std::vector<NodeEdges> BuildNodeEdges(const CompiledGraphPlan& plan);
+    // node_edges_ of plan_, a layer with several inputs' one per pin.
+    void IndexNodeEdges();
 
     std::unique_ptr<SequentialModel> model_;
     CompiledGraphPlan plan_;

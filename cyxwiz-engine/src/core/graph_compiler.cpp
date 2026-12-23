@@ -10865,7 +10865,8 @@ std::vector<size_t> GraphCompiler::CompileLengthRegulator(
         return reads_aligner_means && another_speaks;
     };
     if (!predicted) {
-        if (!aligner_prior())
+        layer.aligner_prior = aligner_prior();
+        if (!layer.aligner_prior)
             AddIssue(config, IssueLevel::Warning,
                      name + " has no Predicted durations: the model trains, and Speak cannot run it. Wire a "
                             "duration head to Predicted durations to make it speak.",

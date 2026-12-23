@@ -94,6 +94,10 @@ struct CompiledLayer {
     // output matches (the losses after it read it as their targets); its
     // lengths give the frame count. Empty for every other layer.
     std::string frames_part;
+    // A Length Regulator that only trains a Monotonic Alignment (251.16a, the
+    // aligner's prior): it repeats the Means the aligner reads, and another
+    // regulator has the Predicted durations. It is never spoken.
+    bool aligner_prior = false;
 };
 
 /**

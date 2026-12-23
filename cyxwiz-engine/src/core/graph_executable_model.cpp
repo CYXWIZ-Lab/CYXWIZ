@@ -484,19 +484,7 @@ GraphExecutableModel::GraphExecutableModel(std::unique_ptr<SequentialModel> mode
                 "GraphExecutableModel requires a linear graph plan: " + reason);
         }
     }
-    node_edges_ = BuildNodeEdges(plan_);
-    if (multi_input_layer) {
-        for (size_t i = 0; i < plan_.nodes.size(); ++i) {
-            const auto& node = plan_.nodes[i];
-            size_t layer = 0;
-            if (!IsLayerNode(node.node_id, &layer)) continue;
-            const Module* module = model_->GetModule(layer);
-            if (module && module->InputCount() > 1) {
-                auto& incoming = node_edges_[i].incoming;
-                incoming = TensorIncomingEdgesByPin(incoming, node);
-            }
-        }
-    }
+    IndexNodeEdges();
     for (const int node_id : graph_op_node_ids_) {
         const auto node = std::find_if(plan_.nodes.begin(), plan_.nodes.end(),
                                        [node_id](const auto& n) { return n.node_id == node_id; });
@@ -527,6 +515,32 @@ GraphExecutableModel::GraphExecutableModel(std::unique_ptr<SequentialModel> mode
                 "GraphExecutableModel graph op requires at least two inputs");
         }
     }
+}
+
+void GraphExecutableModel::IndexNodeEdges() {
+    node_edges_ = BuildNodeEdges(plan_);
+    for (size_t i = 0; i < plan_.nodes.size(); ++i) {
+        const auto& node = plan_.nodes[i];
+        size_t layer = 0;
+        if (!IsLayerNode(node.node_id, &layer)) continue;
+        const Module* module = model_->GetModule(layer);
+        if (module && module->InputCount() > 1) {
+            auto& incoming = node_edges_[i].incoming;
+            incoming = TensorIncomingEdgesByPin(incoming, node);
+        }
+    }
+}
+
+void GraphExecutableModel::RunOnlyPart(CompiledGraphPlan part) {
+    for (const auto& node : part.nodes) {
+        if (std::none_of(plan_.nodes.begin(), plan_.nodes.end(),
+                         [&node](const CompiledGraphNode& n) { return n.node_id == node.node_id; }))
+            throw std::invalid_argument("GraphExecutableModel: node " + std::to_string(node.node_id) +
+                                        " of the part to run is not in the plan");
+    }
+    plan_ = std::move(part);
+    tensor_cache_.clear();
+    IndexNodeEdges();
 }
 
 bool GraphExecutableModel::CanRunLinearPlan(const CompiledGraphPlan& plan,
