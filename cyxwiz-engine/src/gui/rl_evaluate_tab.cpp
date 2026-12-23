@@ -470,14 +470,8 @@ void RLEvaluateTab::DrawConditions() {
                 return d.name == condition.name && d.settings == condition.settings;
             });
             if (there) return;
-            // Marked held out only when the plugin says training could not have met it
-            const auto policy = First().policy;
-            auto played = policy->config.environment_settings;
-            for (const auto& [key, value] : condition.settings) played[key] = value;
-            const auto told = PluginEnvironmentRegistry::Instance().CompareWithTraining(
-                environment_key_, policy->config.environment_settings, played);
             drafts_.push_back({ev::UniqueName(drafts_, condition.name), condition.settings,
-                               told.known && !told.coverage.covered ? EvaluationUse::HeldOut : EvaluationUse::SeenInTraining});
+                               rl::SuggestedUse(environment_key_, First().policy->config.environment_settings, condition.settings)});
             checked_ = {};
         };
         if (ImGui::MenuItem("Add all")) {

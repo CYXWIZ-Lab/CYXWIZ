@@ -91,6 +91,11 @@ struct EvaluationOutcome {
 // The last two are asked only of conditions that say what training saw.
 std::string EvaluationProblem(const EvaluationSpec& spec);
 
+// How to mark a condition that `trained` is asked to play: held out only when the
+// environment's plugin says training could not have met it.
+EvaluationUse SuggestedUse(const std::string& environment_key, const std::map<std::string, std::string>& trained,
+                           const std::map<std::string, std::string>& condition_settings);
+
 // Plays every player on every condition, on the calling thread. `done` is told
 // each part as it ends. A spec with a problem fails with it.
 EvaluationOutcome RunPolicyEvaluation(

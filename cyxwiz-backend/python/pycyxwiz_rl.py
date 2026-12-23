@@ -1,11 +1,12 @@
-"""Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. load_graph(file) trains a graph with the Engine's own learners, and load_policy(file) plays what one learned. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md."""
+"""Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. load_graph(file) trains a graph with the Engine's own learners, load_policy(file) plays what one learned, and evaluate(policies, conditions) compares policies on the same starts. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md."""
 
 # Compiled into pycyxwiz and installed as the submodule pycyxwiz.rl when
 # pycyxwiz is imported.
 
 import importlib as _importlib
 
-__all__ = ["load_plugin", "environments", "Env", "VectorEnv", "load_graph", "load_policy"]
+__all__ = ["load_plugin", "environments", "Env", "VectorEnv", "load_graph", "load_policy",
+           "suggested_conditions", "evaluate"]
 
 _classes = {}
 
@@ -79,6 +80,62 @@ def load_policy(file):
     The plugin of its environment must be loaded.
     """
     return _native().load_policy(file)
+
+
+def suggested_conditions(policy):
+    """The conditions the policy's environment suggests for testing it: a list for evaluate().
+
+    Each is a dict with name, text (what it tests), settings (those that differ
+    from the policy's own) and held_out: True only when the environment's plugin
+    says training could not have met it.
+    """
+    return _native().suggested_conditions(policy)
+
+
+def evaluate(policies, conditions, episodes=10, seed=2000000, baselines=()):
+    """Plays trained policies on conditions, each on the same starts; returns the record as a dict.
+
+    policies: a policy or a .cyxmodel's path, a list of them, or {name: policy
+    or path}, all of one environment. conditions: dicts with name, settings
+    (those that differ from each policy's own) and, optional, held_out: True or
+    False, which says whether training met it. One called held out that
+    training covered is an error, and so is a seed a policy was trained with.
+    episodes is for each condition; seed gives the first one's starts.
+    baselines: "no_action" and "random_actions".
+
+    The record is what the Engine's Evaluate tab exports: players, conditions,
+    goals and results, one for each player and condition, with mean_return and
+    every episode's return, steps and how it ended. Ctrl+C stops it. Not for a
+    script inside the Engine.
+    """
+    import json
+    import os
+    native = _native()
+    if isinstance(policies, (str, os.PathLike)) or hasattr(policies, "act"):
+        policies = [policies]
+    named = hasattr(policies, "items")
+    players, names = [], set()
+    for name, policy in policies.items() if named else ((None, policy) for policy in policies):
+        path = "" if hasattr(policy, "act") else os.fspath(policy)
+        if name is None:
+            name = base = os.path.splitext(os.path.basename(path))[0] or "policy"
+            count = 2
+            while name in names:
+                name, count = "%s (%d)" % (base, count), count + 1
+        names.add(name)
+        players.append((str(name), "", native.load_policy(path) if path else policy, path))
+    if isinstance(baselines, str):
+        baselines = [baselines]
+    players += [({"no_action": "No action", "random_actions": "Random actions"}.get(kind, kind), kind, None, "")
+                for kind in baselines]
+    listed = []
+    for condition in conditions:
+        unknown = set(condition) - {"name", "text", "settings", "held_out"}
+        if "name" not in condition or unknown:
+            raise ValueError("A condition is a dict with name, settings and held_out%s." % (
+                ", not " + ", ".join(sorted(map(str, unknown))) if unknown else ": this one has no name"))
+        listed.append((str(condition["name"]), _settings(condition.get("settings"), {}), condition.get("held_out")))
+    return json.loads(native.evaluate(players, listed, int(episodes), int(seed)))
 
 
 def _settings(settings, extra):

@@ -9,12 +9,15 @@
 #include "../core/compute_runtime_paths.h"
 #include "../core/graph_compiler.h"
 #include "../core/machine_compute_preference.h"
+#include "../core/rl/evaluation_report.h"
 #include "../core/rl/registry_environment_lookup.h"
 #include "../core/rl/rl_training_run.h"
 #include "../core/rl/trained_policy.h"
+#include "../core/rl_evaluate_presentation.h"
 #include "../core/rl_graph_presentation.h"
 #include "../core/rl_python_presentation.h"
 #include "../core/route_qualification_snapshot.h"
+#include "../core/sha256_digest.h"
 #include "../gui/graph_file.h"
 #include "registries/plugin_environment_registry.h"
 
@@ -25,6 +28,7 @@
 #include <pybind11/stl/filesystem.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -34,9 +38,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -283,6 +290,7 @@ public:
     const RLTrainingConfiguration& Config() const { return policy_->config; }
     int64_t Steps() const { return policy_->steps; }
     py::object MeanReturn() const { return Mean(policy_->mean_return); }
+    const std::shared_ptr<rl::TrainedPolicy>& Trained() const { return policy_; }
 
 private:
     std::shared_ptr<rl::TrainedPolicy> policy_;
@@ -467,6 +475,108 @@ private:
     bool valid_ = false;
 };
 
+// Conditions the policy's environment suggests, as rl.evaluate takes them
+py::list SuggestedConditions(const Policy& policy) {
+    const auto& config = policy.Config();
+    PluginEnvironmentRegistry::Evaluation told;
+    std::string error;
+    if (!PluginEnvironmentRegistry::Instance().DescribeEvaluation(config.environment_key, config.environment_settings, told, error))
+        throw std::runtime_error(error);
+    if (!told.problem.empty()) throw std::runtime_error(told.problem);
+    py::list out;
+    for (const auto& condition : told.evaluation.conditions) {
+        py::dict d;
+        d["name"] = condition.name;
+        d["text"] = condition.text;
+        d["settings"] = condition.settings;
+        d["held_out"] = rl::SuggestedUse(config.environment_key, config.environment_settings, condition.settings) ==
+                        rl::EvaluationUse::HeldOut;
+        out.append(d);
+    }
+    return out;
+}
+
+// A player: its name, its policy (none: a baseline, named by `kind`) and the file it was loaded from
+using PlayerArgs = std::tuple<std::string, std::string, py::object, std::filesystem::path>;
+// A condition: its name, its settings, and whether it is held out (none: not said)
+using ConditionArgs = std::tuple<std::string, std::map<std::string, std::string>, std::optional<bool>>;
+
+// Plays them and returns the record as the Evaluate tab exports it
+std::string Evaluate(const std::vector<PlayerArgs>& players, const std::vector<ConditionArgs>& conditions, int episodes,
+                     uint64_t seed) {
+    PrepareDevices();
+    rl::EvaluationRecord record;
+    auto& spec = record.spec;
+    spec.episodes = episodes;
+    for (const auto& [name, kind, policy, file] : players) {
+        rl::EvaluationPlayer player{name, rl::EvaluationPlayer::Kind::Policy, nullptr};
+        if (!policy.is_none()) {
+            player.policy = policy.cast<const Policy&>().Trained();
+            if (spec.environment_key.empty()) {
+                spec.environment_key = player.policy->config.environment_key;
+                spec.environment_settings = player.policy->config.environment_settings;
+            }
+        } else if (kind == "no_action") {
+            player.kind = rl::EvaluationPlayer::Kind::NoAction;
+        } else if (kind == "random_actions") {
+            player.kind = rl::EvaluationPlayer::Kind::RandomActions;
+        } else {
+            throw std::invalid_argument("There is no baseline '" + kind + "'. There are: no_action, random_actions");
+        }
+        spec.players.push_back(std::move(player));
+        rl::EvaluationSource source;
+        std::string error;
+        if (!file.empty()) {
+            source.file = rl_python::PathText(file.filename());
+            if (!Sha256File(file, source.sha256, error)) throw std::runtime_error(rl_python::PathText(file) + ": " + error);
+        }
+        record.sources.push_back(std::move(source));
+    }
+    if (spec.environment_key.empty()) throw std::invalid_argument("There is no policy to evaluate.");
+    for (size_t c = 0; c < conditions.size(); ++c) {
+        const auto& [name, settings, held_out] = conditions[c];
+        spec.conditions.push_back({name, settings, rl_evaluate::ConditionSeed(seed, c),
+                                   !held_out   ? rl::EvaluationUse::Unmarked
+                                   : *held_out ? rl::EvaluationUse::HeldOut
+                                               : rl::EvaluationUse::SeenInTraining});
+    }
+    if (const std::string problem = rl::EvaluationProblem(spec); !problem.empty()) throw std::invalid_argument(problem);
+    PluginEnvironmentRegistry::Evaluation told;
+    std::string ignored;  // without it, no ending is called the goal
+    if (PluginEnvironmentRegistry::Instance().DescribeEvaluation(spec.environment_key, spec.environment_settings, told, ignored))
+        record.goals = told.evaluation.goals;
+
+    // On a thread of its own, so that Ctrl+C stops it
+    rl::EvaluationOutcome outcome;
+    std::atomic<bool> ended{false};
+    std::jthread worker([&](std::stop_token stop) {
+        try {
+            outcome = rl::RunPolicyEvaluation(spec, stop);
+        } catch (const std::exception& e) {
+            outcome.state = rl::EvaluationOutcome::State::Failed;
+            outcome.message = e.what();
+        }
+        ended = true;
+    });
+    while (!ended) {
+        {
+            py::gil_scoped_release release;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (PyErr_CheckSignals() == 0) continue;
+        worker.request_stop();
+        {
+            py::gil_scoped_release release;
+            worker.join();
+        }
+        throw py::error_already_set();
+    }
+    worker.join();
+    if (outcome.state != rl::EvaluationOutcome::State::Finished) throw std::runtime_error(outcome.message);
+    record.results = std::move(outcome.results);
+    return rl::EvaluationJson(record);
+}
+
 // What a graph and a policy both say about their environment
 template <typename T>
 void BindConfiguration(py::class_<T>& c) {
@@ -499,6 +609,8 @@ void BindHostTraining(py::module_& m) {
              "The actions for one observation or a row for each copy. best=False samples them, from `seed`")
         .def("save", &Policy::Save, py::arg("file"), "Save it as a .cyxmodel, which the Engine's Policy Playback opens");
     m.def("load_policy", &Policy::Load, py::arg("file"));
+    m.def("suggested_conditions", &SuggestedConditions, py::arg("policy"));
+    m.def("evaluate", &Evaluate, py::arg("players"), py::arg("conditions"), py::arg("episodes"), py::arg("seed"));
 
     py::class_<Run>(m, "Run", "A training run; iterate it for each update's numbers")
         .def_property_readonly("state", &Run::State, "running, paused, finished, stopped or failed")

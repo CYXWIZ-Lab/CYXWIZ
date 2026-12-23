@@ -687,6 +687,24 @@ takes one observation or a row for each copy and gives the best actions;
 `best=False, seed=1` samples them. `rl.Env(policy.environment, policy.settings)`
 makes the environment it was trained in.
 
+**Comparing policies.** `rl.evaluate(policies, conditions)` does what the
+[Evaluate tab](#the-evaluate-tab) does and returns the record the tab exports,
+as a dict:
+
+```python
+from pycyxwiz import rl
+
+policy = rl.load_policy("cartpole.cyxmodel")
+record = rl.evaluate(policy, rl.suggested_conditions(policy), episodes=10, baselines=["random_actions"])
+for part in record["results"]:
+    print(part["player"], part["condition"], part["mean_return"])
+```
+
+`policies` is a policy or a `.cyxmodel` path, a list, or `{name: policy}`. A
+condition is a dict: `name`, `settings` (those that differ from the policy's
+own) and, optional, `held_out`. Calling a condition held out when training
+covered it raises an error.
+
 What a script cannot do:
 
 - Train a task that has [Python terms](rl_task_nodes.md): those run in the

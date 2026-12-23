@@ -200,6 +200,12 @@ std::string EvaluationProblem(const EvaluationSpec& spec) {
     return {};
 }
 
+EvaluationUse SuggestedUse(const std::string& environment_key, const Settings& trained, const Settings& condition_settings) {
+    const auto told = plugin::PluginEnvironmentRegistry::Instance().CompareWithTraining(environment_key, trained,
+                                                                                        Laid(trained, condition_settings));
+    return told.known && !told.coverage.covered ? EvaluationUse::HeldOut : EvaluationUse::SeenInTraining;
+}
+
 EvaluationOutcome RunPolicyEvaluation(
     const EvaluationSpec& spec, std::stop_token stop,
     const std::function<void(size_t player, size_t condition, const EvaluatedCondition& result)>& done) {
