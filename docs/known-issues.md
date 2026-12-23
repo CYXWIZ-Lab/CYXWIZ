@@ -305,6 +305,19 @@ limits of a feature are described on the feature's page.
   `(a)-[]->(b)-[]->(c)`.
 - **Status:** open.
 
+## CyxWiz Studio
+
+### Opening another graph drops unsaved changes without asking
+
+- **Affects:** [CyxWiz Studio](user-guide/graph-editor/canvas.md): opening a
+  graph from the Asset Browser (double-click or **Open in CyxWiz Studio**),
+  the Studio's **Load...**, **File > Open Model File...** or an example.
+- **What happens:** the graph on the canvas is replaced at once, even when
+  it has unsaved changes (the dot in the Studio title). Its changes are lost
+  and **Ctrl+Z** does not bring them back. Only closing the Engine asks.
+- **What to do:** save the graph (**Ctrl+S**) before you open another one.
+- **Status:** open.
+
 ## Report a new issue
 
 Open an issue with:

@@ -1,5 +1,6 @@
 // The canvas graph's unsaved mark (NodeEditor::UpdateUnsavedState compares the
-// graph as it would be saved with the last save or load).
+// graph as it would be saved with the last save or load), and what it guards:
+// opening another graph over unsaved changes asks first.
 //
 // A run is not an edit: Train loads the Data Inputs a reopened graph has not
 // loaded in this session (MainWindow::StartDataInputLoads, the same Apply as
@@ -117,6 +118,34 @@ void LoadAsTrainDoes(gui::NodeEditor& editor, const std::optional<size_t>& saved
               node->description + "')");
 }
 
+// Another graph to open: one layer.
+std::string OtherGraphText() {
+    nlohmann::json document = gui::detail::CreateSerializedGraphDocument("2.1");
+    document["nodes"] = nlohmann::json::array({{{"id", 7},
+                                                {"type", static_cast<int>(gui::NodeType::Dense)},
+                                                {"name", "Other"},
+                                                {"parameters", {{"units", "8"}}},
+                                                {"pos_x", 0.0},
+                                                {"pos_y", 0.0}}});
+    document["links"] = nlohmann::json::array();
+    return document.dump(2);
+}
+
+// The graph on the canvas is still the first one (its Data Input and Dense).
+bool StillFirstGraph(gui::NodeEditor& editor) {
+    return editor.GetNodes().size() == 2 && editor.GetNodeForConfiguration(kDataInputId) != nullptr;
+}
+
+// Opening another graph while the canvas has unsaved changes does not
+// replace them before the user answers.
+void CheckOpeningAsksFirst(const fs::path& table, const fs::path& other) {
+    gui::NodeEditor editor;
+    Check(editor.LoadGraphFromString(GraphText(table)), "the first graph loads");
+    Check(editor.HasUnsavedGraph(), "an imported graph has not been saved");
+    editor.LoadGraph(other.string());
+    Check(StillFirstGraph(editor), "opening another graph does not replace unsaved changes without asking");
+}
+
 // The rule itself, on documents: what it leaves out and what it keeps.
 void CheckDocumentRule() {
     const int data_input = static_cast<int>(gui::NodeType::DataInput);
@@ -218,6 +247,14 @@ int main() {
             Check(SavedGraphTestAccess::Fingerprint(editor) != saved, "a layer's setting is a change");
         }
         cyxwiz::DataRegistry::Instance().UnloadAll();
+
+        const fs::path other = work / "other.cyxgraph";
+        {
+            gui::NodeEditor written;
+            Check(written.LoadGraphFromString(OtherGraphText()), "the other graph loads from its text");
+            Check(SavedGraphTestAccess::Save(written, other.string()), "the other graph saves");
+        }
+        CheckOpeningAsksFirst(table, other);
         fs::remove_all(work, ec);
     }
     ImNodes::DestroyContext();
