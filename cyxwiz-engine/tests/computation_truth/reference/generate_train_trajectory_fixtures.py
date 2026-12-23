@@ -371,7 +371,7 @@ def run_model(name: str, steps: int) -> dict[str, Any]:
         "summary": spec["summary"],
         "export_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
         "task": spec["task"],
-        **({"token_padding": True} if spec.get("token_padding") else {}),
+        **{flag: True for flag in ("token_padding", "window_rows") if spec.get(flag)},
         "classes": spec["classes"],
         "rows": steps * spec["batch_size"],
         "batch_size": spec["batch_size"],

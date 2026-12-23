@@ -274,6 +274,42 @@ void CheckRecurrentAndLoss() {
 // Add broadcasts a size-1 axis as torch does, so its PyTorch line is the
 // same whatever the shapes; the width after it is the input's that is not 1
 // (a [T, 1] gate per step added to [T, 12] tokens gives 12, not 1).
+// A Time Series Window's rows hold one column's steps after another's; the
+// model reads them as [steps, columns] before its first LSTM / GRU / RNN.
+// Fail-first: no framework wrote that turn, so the layer got the plain row.
+void CheckRecurrentOnWindowRows() {
+    for (const auto type : {gui::NodeType::LSTM, gui::NodeType::GRU, gui::NodeType::RNN}) {
+        Graph g;
+        const int data = g.Add(gui::NodeType::DataInput, "Series",
+                               {{"file_category", "timeseries"}, {"dataset_name", "series"}, {"label_column", ""}});
+        const int window = g.Add(gui::NodeType::TimeSeriesWindow, "Window",
+                                 {{"value_col", "value"}, {"feature_cols", "other"}, {"input_width", "6"}, {"label_width", "1"}});
+        const int loader = g.Add(gui::NodeType::DataLoader, "Loader");
+        const int reader = g.Add(type, "Reader", {{"hidden_size", "4"}});
+        const int out = g.Add(gui::NodeType::Dense, "Out", {{"units", "1"}});
+        const int loss = g.Add(gui::NodeType::MSELoss, "Loss");
+        g.Connect(data, window);
+        g.Connect(window, loader);
+        g.Connect(loader, reader);
+        g.Connect(reader, out);
+        g.Connect(out, loss);
+        g.Connect(loader, loss, 1, 1);
+        const std::string code = PyTorchOf(g);
+        Check(Contains(code, "        x = x.reshape(x.size(0), 2, -1).transpose(1, 2)  # each row holds a channel's steps "
+                             "after another's: [batch, steps, channels]\n") &&
+                  Contains(code, "(input_size=2, hidden_size=4"),
+              "a recurrent layer on window rows: the rows turned into 6 steps of 2 columns, input_size 2");
+        for (const auto framework : {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras,
+                                     cyxwiz::CodeFramework::PyCyxWiz}) {
+            const std::string refused = cyxwiz::ExportGraphCode(g.nodes, g.links, framework).code;
+            Check(Contains(refused, "rows as time steps, and code export writes that for PyTorch only yet") &&
+                      Contains(refused, "Reader reads the data") &&
+                      Contains(refused, "raise ValueError"),
+                  "another framework refuses it by name instead of handing the layer the plain row");
+        }
+    }
+}
+
 void CheckBroadcastingAdd() {
     const auto tokens_plus = [](const std::string& gate_width) {
         Graph g;
@@ -1820,6 +1856,7 @@ int main() {
         CheckOtherFrameworks();
         CheckRefusals();
         CheckRecurrentAndLoss();
+        CheckRecurrentOnWindowRows();
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckBroadcastingAdd();

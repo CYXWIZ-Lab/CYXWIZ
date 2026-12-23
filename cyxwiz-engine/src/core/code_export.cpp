@@ -472,6 +472,10 @@ private:
     // The first layer of a graph that branches that reads the data's rows as
     // steps (CompiledGraphEdge::rows_as_steps), or -1.
     int rows_as_steps_node_ = -1;
+    // The recurrent layer that reads a Time Series Window's rows first in a
+    // chain, by node id, and the rows' channels: each row holds one channel's
+    // steps after another's (ChainRowsAsSteps).
+    std::map<int, size_t> rows_as_steps_;
     void ReadSequenceSection();
 
     // The model part of the graph as the forward reads it (TOFIX233 A19):
@@ -609,6 +613,7 @@ void GraphCodeExporter::ReadSequenceSection() {
     sequence_section_.reset();
     sequence_section_refusal_.clear();
     rows_as_steps_node_ = -1;
+    rows_as_steps_.clear();
     const auto any_node = [&](auto matches) {
         return std::any_of(nodes_.begin(), nodes_.end(), [&](const MLNode& n) { return matches(n.type); });
     };
@@ -625,6 +630,7 @@ void GraphCodeExporter::ReadSequenceSection() {
             rows_as_steps_node_ = edge.to_node_id;
             break;
         }
+    if (const auto rows = ChainRowsAsSteps(config); !rows.empty()) rows_as_steps_[config.layers.front().node_id] = rows[1];
     if (!windows) return;
     if (RunsOnSequencePaths(config)) {
         const auto window = std::find_if(nodes_.begin(), nodes_.end(),
@@ -737,6 +743,10 @@ std::optional<std::string> GraphCodeExporter::FindExportRefusal(CodeFramework fr
     if (const MLNode* node = FindNodeById(rows_as_steps_node_))
         return EffectiveNodeName(*node) + " reads the data's rows as time steps in a graph that branches, and code "
                                           "export cannot write that yet; train it in Studio";
+    if (const MLNode* node = rows_as_steps_.empty() ? nullptr : FindNodeById(rows_as_steps_.begin()->first);
+        node && framework != CodeFramework::PyTorch)
+        return EffectiveNodeName(*node) + " reads the data's rows as time steps, and code export writes that for "
+                                          "PyTorch only yet; export PyTorch or train it in Studio";
     // Several losses (an extension loss trains alone: Compile refuses it
     // beside another): PyTorch writes each loss and their weighted sum.
     const std::vector<const MLNode*> losses = ExportLosses();
@@ -2084,6 +2094,10 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             code += "        x = " + activation.expression + "\n";
             continue;
         }
+
+        if (const auto rows = rows_as_steps_.find(node->id); rows != rows_as_steps_.end())
+            code += "        x = x.reshape(x.size(0), " + std::to_string(rows->second) +
+                    ", -1).transpose(1, 2)  # each row holds a channel's steps after another's: [batch, steps, channels]\n";
 
         // The Conv1D section (TOFIX251 251.10b): its rows enter as
         // [batch, channels, steps], the windows read each row's own steps
@@ -3683,6 +3697,7 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
 }
 
 std::string GraphCodeExporter::RecurrentInputSize(const MLNode& node) const {
+    if (const auto rows = rows_as_steps_.find(node.id); rows != rows_as_steps_.end()) return std::to_string(rows->second);
     const std::string inferred = InferredInputWidth(node);
     if (!inferred.empty()) return inferred;
     const std::string own = GetParamOrDefault(node, "input_size", "");

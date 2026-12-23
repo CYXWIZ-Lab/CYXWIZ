@@ -49,6 +49,7 @@
 #include "../../src/core/sequence_batcher.h"
 #include "../../src/core/sequence_length_readers.h"
 #include "../../src/core/sha256_digest.h"
+#include "../../src/core/split_partitioning.h"
 #include "../../src/core/training_executor.h"
 #include "../../src/core/training_pass.h"
 #include "../../src/core/weight_match.h"
@@ -112,6 +113,9 @@ struct ZooModel : cyxwiz::test::TrainGraph {
     // Rows are token ids padded at the end with 0, a Text Tokenizer's table:
     // the Engine reads each row's length, the export packs them (TOFIX242 2.5f).
     bool token_padding = false;
+    // Rows are a Time Series Window's, one channel's steps after another's,
+    // with its target `y` and the partition its split writes.
+    bool window_rows = false;
     int rows = 0;
     int batch_size = 0;
 };
@@ -565,11 +569,53 @@ ZooModel Conv1DBatchNormTextPadded() {
     return With(g, model);
 }
 
+// A Time Series Window's node and its Data Loader after `g`'s Data Input:
+// `steps` past values of three columns, one value to forecast. The loader
+// feeds the model and gives the loss its target.
+struct WindowSource {
+    int data = -1, loader = -1;
+};
+
+WindowSource Windows(GraphBuilder& g, int steps) {
+    WindowSource source;
+    source.data = g.Add(NodeType::DataInput, "Series",
+                        {{"file_category", "timeseries"}, {"dataset_name", "oracle_train"}, {"label_column", ""}});
+    source.loader = g.Chain(source.data, {g.Add(NodeType::TimeSeriesWindow, "Window",
+                                                {{"value_col", "value"}, {"feature_cols", "second,third"},
+                                                 {"input_width", std::to_string(steps)}, {"label_width", "1"}}),
+                                          g.Add(NodeType::DataLoader, "Loader")});
+    return source;
+}
+
+// A chain on a Time Series Window's rows: 5 steps of 3 columns, an LSTM 4
+// (last step), Dense 1; mean squared error; SGD momentum. A row holds the 5
+// steps of one column after another's: the model turns it into [5, 3] steps
+// before the LSTM, and so must the export (it handed the LSTM the plain row).
+ZooModel LstmWindows() {
+    GraphBuilder g;
+    const WindowSource source = Windows(g, 5);
+    const int last = g.Chain(source.loader, {g.Add(NodeType::LSTM, "Recurrent", {{"hidden_size", "4"}}),
+                                             g.Add(NodeType::Dense, "Head", {{"units", "1"}})});
+    const int loss = g.Add(NodeType::MSELoss, "Loss");
+    const int sgd = g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.1"}, {"momentum", "0.9"}});
+    g.Finish(source.loader, last, loss, sgd);
+    ZooModel model;
+    model.name = "lstm_windows";
+    model.summary = "a Time Series Window's rows (5 steps of 3 columns, a column after another), LSTM 4 on the steps "
+                    "(last step), Dense 1; mean squared error; SGD momentum";
+    model.input_shape = {15};
+    model.window_rows = true;
+    model.task = "regression";
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
 std::vector<ZooModel> Zoo() {
     return {MlpBatchNorm(),          GruRegressor(),          TransformerClassifier(),  ResNetBlock(),
             BiLstmClassifier(),      BiLstmTagger(),          LstmTextPadded(),         TransformerTextPadded(),
             MhaTextPadded(),         MlpSoftmaxHead(),        PooledTextPadded(true),   PooledTextPadded(false),
-            Conv1DRows(),            Conv1DTextPadded(),        Conv1DBatchNormTextPadded()};
+            Conv1DRows(),            Conv1DTextPadded(),        Conv1DBatchNormTextPadded(), LstmWindows()};
 }
 
 // The run's token contract, as the Engine's data gives it: a token-tagging
@@ -612,6 +658,7 @@ json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
             {"task", model.task},      {"classes", model.classes}, {"rows", model.rows},
             {"batch_size", model.batch_size}, {"modules", modules}};
     if (model.token_padding) spec["token_padding"] = true;
+    if (model.window_rows) spec["window_rows"] = true;
     return spec;
 }
 
@@ -1000,8 +1047,17 @@ std::shared_ptr<cyxwiz::ArrowDataset> Rows(const json& c) {
         fields.push_back(arrow::field("label", arrow::int64()));
         columns.push_back(IntColumn(c.at("y").get<std::vector<int64_t>>()));
     } else {
-        fields.push_back(arrow::field("label", arrow::float32()));
+        const bool windows = c.value("window_rows", false);
+        fields.push_back(arrow::field(windows ? "y" : "label", arrow::float32()));
         columns.push_back(FloatColumn(c.at("y").get<std::vector<float>>()));
+        if (windows) {  // every row the split gave to Train
+            arrow::Int8Builder parts;
+            std::shared_ptr<arrow::Array> train;
+            (void)parts.AppendValues(std::vector<int8_t>(rows, 0));
+            (void)parts.Finish(&train);
+            fields.push_back(arrow::field(cyxwiz::kSplitPartitionColumn, arrow::int8()));
+            columns.push_back(train);
+        }
     }
     auto table = arrow::Table::Make(arrow::schema(fields), columns, static_cast<int64_t>(rows));
     return std::make_shared<cyxwiz::ArrowDataset>(std::move(table), "oracle_train");
