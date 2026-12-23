@@ -256,7 +256,7 @@ void CheckEvaluation(const std::shared_ptr<cyxwiz::rl::TrainedPolicy>& policy) {
     spec.environment_settings = policy->config.environment_settings;
     spec.players = {{"a", EvaluationPlayer::Kind::Policy, policy}, {"random", EvaluationPlayer::Kind::RandomActions, nullptr},
                     {"b", EvaluationPlayer::Kind::Policy, policy}};
-    spec.conditions = {{"Short", {{"max_episode_steps", "60"}}, 9000, EvaluationUse::HeldOut},
+    spec.conditions = {{"Short", {{"max_episode_steps", "60"}}, 9000, EvaluationUse::SeenInTraining},
                        {"As trained", {}, 9001, EvaluationUse::SeenInTraining}};
     spec.episodes = 6;
     const auto all = RunPolicyEvaluation(spec, {});
@@ -281,7 +281,15 @@ void CheckEvaluation(const std::shared_ptr<cyxwiz::rl::TrainedPolicy>& policy) {
               same(fewer.results[0][1].episodes[3], all.results[0][1].episodes[3]),
           "start 4 plays again in a batch of four");
 
-    auto trained_on = spec;
+    // Training met every step up to its limit: only longer episodes can be held out
+    auto held_out = spec;
+    held_out.conditions[0].use = EvaluationUse::HeldOut;
+    Check(EvaluationProblem(held_out).find("cannot be held out") != std::string::npos,
+          "a shorter episode is not held out: " + EvaluationProblem(held_out));
+    held_out.conditions[0].settings["max_episode_steps"] = "1000";
+    Check(EvaluationProblem(held_out).empty(), "a longer one is: " + EvaluationProblem(held_out));
+
+    auto trained_on = held_out;
     trained_on.conditions[0].seed = cyxwiz::RLSeed(policy->config);
     Check(EvaluationProblem(trained_on).find("was trained with") != std::string::npos,
           "the training's seed is refused: " + EvaluationProblem(trained_on));
