@@ -5341,7 +5341,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     if (stop_requested()) {
         return finish_stopped();
     }
-    const auto trace_preprocessing = [&](const cyxwiz::DebugTableSplit* split) {
+    const auto trace_preprocessing = [&](const cyxwiz::DebugSample* sample) {
         if (config.dataset_name.empty()) return;
         auto arrow_dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(
             config.dataset_name);
@@ -5353,7 +5353,9 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                 links,
                 arrow_dataset->GetArrowTable(),
                 config.dataset_name,
-                selected_sample_index, 32, split);
+                selected_sample_index, 32,
+                sample && sample->table_split ? &*sample->table_split : nullptr,
+                sample && sample->prepared_table ? &*sample->prepared_table : nullptr);
             const bool has_operator_traces = !operator_traces.empty();
             session.traces.insert(
                 session.traces.end(),
@@ -5469,7 +5471,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         sample_request.cache_config = step_cache_config;
         sample_request.stop = [&stop_requested]() { return stop_requested(); };
         const auto sample = cyxwiz::MakeDebugSample(debug_config, sample_request);
-        trace_preprocessing(sample.table_split ? &*sample.table_split : nullptr);
+        trace_preprocessing(&sample);
         cyxwiz::DebugExecutor exe(sample.ok() ? debug_config : config);
         if (sample.ok() && sample.named_sample) {
             exe.SetNamedSample(sample.named_sample, sample.description);

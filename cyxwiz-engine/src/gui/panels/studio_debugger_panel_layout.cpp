@@ -689,8 +689,10 @@ void StudioDebuggerPanel::RenderRunningBoard() {
     ImGui::BeginChild("StudioDebuggerRunningBoard", ImVec2(0.0f, 0.0f), false);
     if (BeginCard("StudioDebuggerRunningSteps")) {
         CardHeading(StudioDebuggerRunModeLabel(running_mode_));
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(DebuggerMuted(),
                            "Each step stops the run early if it finds a blocking problem.");
+        ImGui::PopTextWrapPos();
         ImGui::Spacing();
         const double elapsed = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - run_started_).count();
@@ -958,7 +960,8 @@ void StudioDebuggerPanel::RenderCanvasFindings(int node_id, uint64_t graph_hash)
     int seen = 0;
     for (const auto& trace : session_.traces) {
         if (trace.node_id != node_id) continue;
-        if (trace.phase == "DataSplit" && trace.payload.contains("selected_part")) {
+        if ((trace.phase == "DataSplit" && trace.payload.contains("selected_part")) ||
+            (trace.phase == "SQLQuery" && trace.payload.contains("output_rows"))) {
             ImGui::TextWrapped("%s", trace.payload.value("message", "").c_str());
             ++seen;
             continue;
