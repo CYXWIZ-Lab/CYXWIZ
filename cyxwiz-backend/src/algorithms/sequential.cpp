@@ -688,13 +688,13 @@ size_t ConvOutput(size_t in, int kernel, int stride, int padding, int dilation =
 
 }  // namespace
 
-// Convolutions run as matrix products over unfolded input columns; backward
-// holds the columns and their gradient together.
 size_t Conv1DModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     // Batch first it keeps its input turned: a copy the module before does not hold.
     return layer_->Axis() == SequenceTimeAxis::BatchFirst ? ElementCount(sample_input_shape) : 0;
 }
 
+// Convolutions run as matrix products over unfolded input columns; backward
+// holds the columns and their gradient together.
 size_t Conv1DModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     // [length, channels]
     if (sample_input_shape.size() < 2) return 0;
