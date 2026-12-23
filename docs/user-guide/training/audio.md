@@ -135,11 +135,13 @@ layers, and a global pool before **Dense**, as on features.
 - **Audio Augmentation**: gain and noise run on the waveform. Its frequency and
   time masks are measured in bins and frames, so they are refused: set both
   mask probabilities to 0, or add a feature node.
-- With **Whole clip**, each clip carries its length in samples, and the
-  Conv1D section reads each clip's own samples.
+- With **Whole clip**, each clip carries its length in samples, and every
+  Conv1D and 1-D pool reads each clip's own samples, on every branch of a
+  [graph that branches](../graph-editor/branched-graphs.md). The shortest clip
+  must keep a step on each branch; Compile names the layer that leaves it none.
 
-A **Batch Norm** after each Conv1D steadies training on the waveform. Inside
-the Conv1D section it normalises each channel over the batch's real steps
+A **Batch Norm** after each Conv1D steadies training on the waveform. There it
+normalises each channel over the batch's real steps
 only (see the [BatchNorm node](../../reference/nodes/normalization/batchnorm.md)).
 In one case it differs from PyTorch: a training batch with a single real
 step in all gives the Batch Norm's shift (`beta`) with no gradient, where

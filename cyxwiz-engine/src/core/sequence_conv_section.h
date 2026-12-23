@@ -26,7 +26,8 @@ namespace cyxwiz {
 // Conv1D and 1-D pool reads its row's own steps and the closing global pool
 // pools them (sequence_length_readers.h): `windows` gives each layer the
 // windows between the section's input and it, so it knows its rows' lengths.
-// The compiler reports its rules; ModelBuilder builds from it.
+// The compiler reports its rules; ModelBuilder builds from it. A graph that
+// branches has no section: each of its layers has its own path (sequence_paths.h).
 struct SequenceConvSection {
   static constexpr size_t kNone = std::numeric_limits<size_t>::max();
   size_t open_index = kNone;                  // the first Conv1D
@@ -51,7 +52,7 @@ inline SequenceWindow SequenceWindowOf(const CompiledLayer &layer) {
           static_cast<size_t>(g.dilation)};
 }
 
-// The [L,C] sample of the model's input when Conv1D is the first layer. Audio
+// The [L,C] sample of the model's input for a Conv1D that reads it. Audio
 // features are [N,L,C] batches, a frame after another. Rows are channel-major,
 // torch's [N,C,L]: time-series windows say so in `sequence_input_shape`; plain
 // table rows are one channel.
@@ -70,9 +71,11 @@ inline bool IsSequenceSectionBatchNorm(const SequenceConvSection &section, size_
 }
 
 // Throws std::invalid_argument with the layer index when the section is not
-// well formed; nullopt when the model has no Conv1D.
+// well formed; nullopt when the model has no Conv1D, and for a graph that
+// branches.
 inline std::optional<SequenceConvSection>
 ResolveSequenceConvSection(const TrainingConfiguration &config) {
+  if (config.RunsOnGraphRuntime()) return std::nullopt;
   const auto &layers = config.layers;
   size_t open = SequenceConvSection::kNone;
   for (size_t i = 0; i < layers.size(); ++i) {

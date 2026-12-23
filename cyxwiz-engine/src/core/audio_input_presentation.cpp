@@ -453,8 +453,9 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
     if (!known) {
         lengths = "Known when the graph compiles.";
     } else if (steps && LayersReadingSequenceLengths(*compiled)[index]) {
+        const bool after_windows = !ResolveSequencePaths(*compiled).inputs[index].windows.empty();
         lengths = "Read: each row is pooled over its own steps (" + OwnSteps(*compiled, index) +
-                  "), and the padding is never read; its gradient is 0.";
+                  (after_windows ? ", after the convolutions and pools before it" : "") + "), and the padding is never read; its gradient is 0.";
     } else if (steps && RunHasSequenceLengths(*compiled)) {
         const auto stop = SequencePoolLengthsStop(*compiled, index);
         lengths = "Not read: every step is pooled, the padding included" +
@@ -491,8 +492,7 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
     return rows;
 }
 
-// Conv1D, Max Pool 1D, Avg Pool 1D: what they compute in the Conv1D
-// section, and whether they read each row's length.
+// Conv1D, Max Pool 1D, Avg Pool 1D: what they compute, and whether they read each row's length.
 std::vector<Row> SequenceWindowRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
     std::vector<Row> rows;
     const bool conv = node.type == ::gui::NodeType::Conv1D;
@@ -535,7 +535,7 @@ std::vector<Row> SequenceWindowRows(const ::gui::MLNode& node, const TrainingCon
     return rows;
 }
 
-// A Batch Norm inside the Conv1D section (TOFIX251 251.10d): each channel
+// A Batch Norm on a Conv1D's steps (TOFIX251 251.10d): each channel
 // over the batch's real steps. No rows anywhere else: what it does there
 // (BatchNorm1d / 2d) is on the node's page, and these rows speak of steps.
 std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {

@@ -12,14 +12,14 @@
 // Cross Attention, a Transformer Encoder or Decoder. Activations, Dropout,
 // Layer Norm, Positional Encoding, Time Distributed, Softmax and Identity keep
 // it, and so do Conv1D and Max / Avg Pool 1D (TOFIX251 251.10b: fewer steps,
-// each row's own computed from its length) and a Batch Norm inside their
-// section (251.10d); any other layer ends it (Dense too: it reads each row's steps as one
+// each row's own computed from its length) and a Batch Norm on their steps
+// (251.10d); any other layer ends it (Dense too: it reads each row's steps as one
 // row of values; Time Distributed is the Dense on every step). One table,
-// SequenceStepRuleOf, read through SequenceStepRuleAt (which knows the
-// section's Batch Norm), says both what keeps the steps and what keeps the
+// SequenceStepRuleOf, read through SequenceStepRuleAt (which knows a Conv1D's
+// Batch Norm), says both what keeps the steps and what keeps the
 // padded steps out of the real ones (so the lengths pass:
 // sequence_length_readers.h).
-// In a graph with branches it follows the graph's edges: an
+// In a graph with branches it follows the graph's edges (sequence_paths.h): an
 // element-wise merge (Add, Multiply, Average) or a Concatenate / Split on the
 // feature axis keeps it. A global pool fed a sequence pools each feature over
 // the steps (SequencePoolModule, batch-first), reading each row's length when
@@ -30,7 +30,6 @@
 #include "audio_features.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
-#include "paired_speech_text.h"
 #include "sequence_conv_section.h"
 #include "sequence_paths.h"
 #include "spatial_layer_shapes.h"
@@ -134,20 +133,48 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
     }
 }
 
+// A graph that branches gives layer `index` the steps of a Conv1D or a 1-D
+// pool, [N, L, C] (SequencePath::conv_steps, TOFIX251 251.20a).
+inline bool ReadsConvStepsInGraph(const TrainingConfiguration& config, size_t index) {
+    if (!config.RunsOnGraphRuntime() || index >= config.layers.size()) return false;
+    const bool windows = std::any_of(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
+        return spatial::IsSequenceWindowLayer(layer.type);
+    });
+    return windows && ResolveSequencePaths(config).inputs[index].conv_steps;
+}
+
+// The model builder makes layer `index` a SequenceBatchNormModule (TOFIX251
+// 251.10d): a Batch Norm inside the Conv1D section, each channel of [L, C, N]
+// over the rows' real steps, or in a graph on a Conv1D's steps, [N, L, C].
+inline bool BuildsSequenceBatchNorm(const TrainingConfiguration& config, size_t index) {
+    if (index >= config.layers.size() || config.layers[index].type != gui::NodeType::BatchNorm) return false;
+    if (config.RunsOnGraphRuntime()) return ReadsConvStepsInGraph(config, index);
+    try {
+        const auto section = ResolveSequenceConvSection(config);
+        return section && IsSequenceSectionBatchNorm(*section, index);
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
+}
+
+// The model builder makes layer `index` a SequenceStepsFlattenModule: a
+// Flatten on a Conv1D's steps in a graph that branches, each row's channels
+// one after another. It reads the lengths, so the steps after a row's own are
+// 0 whatever the padding holds. A chain's Flatten (SequenceFlattenModule)
+// reads none.
+inline bool BuildsSequenceStepsFlatten(const TrainingConfiguration& config, size_t index) {
+    return index < config.layers.size() && config.layers[index].type == gui::NodeType::Flatten &&
+           ReadsConvStepsInGraph(config, index);
+}
+
 // Layer `index`'s rule in this model (TOFIX251 251.10d, R10a-1: the one rule
-// every walk reads). A Batch Norm inside the Conv1D section normalises each
-// channel over the rows' real steps and writes 0 after them
+// every walk reads). A Batch Norm on a Conv1D's steps normalises each channel
+// over the rows' real steps and writes 0 after them
 // (SequenceBatchNormModule): it keeps the steps and the lengths. Anywhere
 // else it reads each row as one row of values, as the table says.
 inline SequenceStepRule SequenceStepRuleAt(const TrainingConfiguration& config, size_t index) {
+    if (BuildsSequenceBatchNorm(config, index)) return {false, true, true};
     const auto& layer = config.layers[index];
-    if (layer.type == gui::NodeType::BatchNorm) {
-        try {
-            const auto section = ResolveSequenceConvSection(config);
-            if (section && IsSequenceSectionBatchNorm(*section, index)) return {false, true, true};
-        } catch (const std::invalid_argument&) {
-        }
-    }
     return SequenceStepRuleOf(layer.type, layer.parameters);
 }
 
@@ -250,26 +277,16 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
     return reaching;
 }
 
-// Whether a sequence reaches each layer: batch-first, or time-first inside
-// the Conv1D section (its windows keep the steps, so the lengths pass). A
-// source with named parts (TOFIX251 251.13): one walk per part the model
-// reads, from that part's pin only. The audio part's features are steps from
-// the pin; any other part's only after a layer that starts them, and a layer
-// that gives one vector per row (an Embedding of the speaker's one id, [D])
-// gives none, so a pool on the speaker's branch pools no steps.
+// Whether a sequence reaches each layer: batch-first, or time-first inside a
+// chain's Conv1D section (its windows keep the steps, so the lengths pass). A
+// graph with branches: SequencePath::steps, along its edges and from each
+// part's own pin (sequence_paths.h).
 inline std::vector<bool> LayersOnSequenceSteps(const TrainingConfiguration& config) {
-    const auto gives = [&](size_t i, bool steps) { return GivesSequenceSteps(config, i, steps); };
-    if (!config.HasFields()) return WalkLayerInputs(config, InputIsSequenceSteps(config), gives);
-    const auto gives_in_part = [&](size_t i, bool steps) {
-        return gives(i, steps) && config.layers[i].output_shape.size() != 1;
-    };
-    std::vector<bool> on_steps(config.layers.size(), false);
-    for (const CompiledFieldPin& field : config.fields) {
-        if (field.role != FieldRole::Input || field.pin_id < 0) continue;
-        const bool frames = field.name == kSpeechAudioField && InputIsSequenceSteps(config);
-        const auto part = WalkLayerInputs(config, frames, gives_in_part, field.pin_id);
-        for (size_t i = 0; i < on_steps.size(); ++i) on_steps[i] = on_steps[i] || part[i];
-    }
+    if (!config.RunsOnGraphRuntime())
+        return WalkLayerInputs(config, InputIsSequenceSteps(config),
+                               [&](size_t i, bool steps) { return GivesSequenceSteps(config, i, steps); });
+    std::vector<bool> on_steps;
+    for (const SequencePath& path : ResolveSequencePaths(config).inputs) on_steps.push_back(path.steps);
     return on_steps;
 }
 
@@ -300,19 +317,6 @@ inline bool ClosesSequenceConvSection(const TrainingConfiguration& config, size_
 inline bool BuildsSequencePoolModule(const TrainingConfiguration& config, size_t index) {
     if (index >= config.layers.size() || !spatial::IsGlobalPoolLayer(config.layers[index].type)) return false;
     return PoolsSequenceSteps(config, index) || ClosesSequenceConvSection(config, index);
-}
-
-// The model builder makes layer `index` a SequenceBatchNormModule (TOFIX251
-// 251.10d): a Batch Norm inside the Conv1D section, each channel of [L, C, N]
-// over the rows' real steps.
-inline bool BuildsSequenceBatchNorm(const TrainingConfiguration& config, size_t index) {
-    if (index >= config.layers.size() || config.layers[index].type != gui::NodeType::BatchNorm) return false;
-    try {
-        const auto section = ResolveSequenceConvSection(config);
-        return section && IsSequenceSectionBatchNorm(*section, index);
-    } catch (const std::invalid_argument&) {
-        return false;
-    }
 }
 
 }  // namespace cyxwiz

@@ -621,7 +621,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_auth_refresh_order` | Checks `auth/auth_client.h` *(no description in the source yet)* | yes |
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
 | `test_class_weights` | Class weights in the run's label policy. | yes |
-| `test_conv1d_branches` | Conv1D sections in graphs that branch. | yes |
+| `test_conv1d_branches` | Conv1D, the 1-D pools and Batch Norm in graphs that branch. | yes |
 | `test_cross_validation_folds` | The fold plan of a cross-validation and the pipeline run's marks made with it. | yes |
 | `test_cross_validation_refit` | Cross-validation of a graph with data steps before its Data Split. | yes |
 | `test_decision_boundary` | The decision boundary model. | yes |

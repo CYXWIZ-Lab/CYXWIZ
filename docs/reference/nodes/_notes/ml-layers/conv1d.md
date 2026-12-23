@@ -42,11 +42,9 @@ Text:   Data Input -> Embedding -> Conv1D -> ReLU -> Global Max Pool -> Dense ->
 Series: Data Input -> Time Series Window -> Conv1D -> ReLU -> Flatten -> Dense -> MSE
 ```
 
-Only Conv1D, [Max Pool 1D](../pooling/max-pool-1d.md),
+In a graph of one chain, only Conv1D, [Max Pool 1D](../pooling/max-pool-1d.md),
 [Avg Pool 1D](../pooling/avg-pool-1d.md), Batch Norm, activations and Dropout
-run on the sequence, in one chain: a graph that branches (an Add,
-Concatenate, Split, or Conv1D layers side by side) cannot hold a Conv1D in
-this version, and Compile refuses it on the first Conv1D.
+run on the sequence.
 End it before Dense with **Flatten** (`C x L` values per sample, in torch's
 `flatten` order), **Global Avg Pool** (each channel's mean over `L`, or mean
 + std) or **Global Max Pool** (its maximum: max-over-time pooling for text).
@@ -55,6 +53,32 @@ the first Conv1D, after Dense or after the Flatten), a Dense straight after
 Conv1D, a Layer Norm inside the section, `groups` that do not
 divide the channels or the filters, and a kernel (at its dilation) or pool
 longer than the sequence.
+
+## In a graph that branches
+
+Each branch has its own Conv1D layers, with their own kernels, strides and
+padding, and reads the `[L, C]` steps that reach it: the data, an Embedding, or
+any other layer that gives steps.
+
+```text
+Text CNN: Embedding -> Conv1D 3 -> ReLU -> Global Max Pool -+
+          Embedding -> Conv1D 4 -> ReLU -> Global Max Pool -+-> Concatenate (dim 1) -> Dense
+          Embedding -> Conv1D 5 -> ReLU -> Global Max Pool -+
+Residual: Conv1D (same) -> ReLU -> Conv1D (same) -> Add (with the first ReLU) -> Global Avg Pool -> Dense
+```
+
+- **Add**, **Multiply**, **Average**, and **Concatenate** with `dim` 2 (the
+  channels side by side) need branches that keep the same steps. When the rows
+  carry their lengths, the branches must agree for every length, not only for
+  the longest row. Compile refuses the merge otherwise and names both layers.
+- **Flatten** gives the same row of values as in one chain. With padded token
+  rows, the steps after a row's own are 0 in it.
+- A Dense straight after a Conv1D is refused as in one chain. Time Distributed
+  is a Dense on every step.
+- An LSTM, GRU, RNN or attention layer that reads each row's own length needs
+  the Conv1D and pool layers before it to keep every step: padding `same` and
+  stride 1. With rows of one length any stride works.
+- Code export does not write such a graph yet, and says so.
 
 ## Padded rows
 
@@ -79,3 +103,6 @@ the text CNN with Global Max Pool) is checked against torch: given torch's
 parameters, the output and every parameter gradient match. So are Conv1D with
 dilation and groups, the 1-D pools, and a section of both over padded rows
 with masked steps, and two models trained a few steps by the PyTorch export.
+Graphs that branch are checked over 20 training steps against torch running
+each row alone: the text CNN above, residuals with stride 1 and 2, a Flatten
+on two branches, and an LSTM beside a Conv1D.

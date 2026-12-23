@@ -86,6 +86,9 @@
    "generator": "reference/generate_conv1d_graph_fixtures.py",
    "generator_sha256": "b7a0faa6cd4c0a162c3315d642da115d40797ebb0098c300a673773ff4e9ef68"
   },
+  "conv1d_paths_pytorch.json": {
+   "generator": "reference/generate_conv1d_paths_fixtures.py"
+  },
   "conv3d_pytorch.json": {
    "fixture_sha256": "7a5973a16bc476b1fdadd16721b61d633cf029427f68cefef8bcea63785c47ef",
    "generator": "reference/generate_conv3d_fixtures.py",

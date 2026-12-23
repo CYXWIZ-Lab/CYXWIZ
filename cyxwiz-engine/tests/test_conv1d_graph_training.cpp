@@ -45,6 +45,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -677,7 +678,9 @@ void CheckSectionBatchNorm() {
 }
 
 // The section's Flatten puts step t of channel c at c * L + t of its row
-// (torch.flatten of [N,C,L]) from either layout, and its Backward undoes it.
+// (torch.flatten of [N,C,L]), a graph's Flatten on [N,L,C] gives the same rows,
+// and each Backward undoes it. With lengths the graph's writes 0 after a row's
+// own steps, whatever the padding holds, and gives those steps no gradient.
 void CheckFlattenAxes() {
     constexpr size_t kSteps = 5, kChannels = 3, kRows = 2;
     std::vector<float> time_first(kSteps * kChannels * kRows), batch_first(time_first.size()), rows(time_first.size());
@@ -690,16 +693,31 @@ void CheckFlattenAxes() {
                 rows[b * kChannels * kSteps + c * kSteps + t] = value;
             }
     const cyxwiz::Tensor flat({kRows, kChannels * kSteps}, rows.data());
-    const auto check = [&](cyxwiz::SequenceTimeAxis axis, const std::vector<size_t>& shape,
+    const auto check = [&](cyxwiz::Module& flatten, const std::vector<size_t>& shape,
                            const std::vector<float>& values, const std::string& layout) {
-        cyxwiz::SequenceFlattenModule flatten(axis);
         const auto output = flatten.Forward(cyxwiz::Tensor(shape, values.data()));
         Check(output.Shape() == flat.Shape() && Host(output) == rows, "Flatten of " + layout + ": channel by channel");
         const auto gradient = flatten.Backward(flat);
         Check(gradient.Shape() == shape && Host(gradient) == values, "Flatten of " + layout + ": its Backward undoes it");
     };
-    check(cyxwiz::SequenceTimeAxis::TimeFirst, {kSteps, kChannels, kRows}, time_first, "[L,C,N]");
-    check(cyxwiz::SequenceTimeAxis::BatchFirst, {kRows, kSteps, kChannels}, batch_first, "[N,L,C]");
+    cyxwiz::SequenceFlattenModule in_chain;
+    cyxwiz::SequenceStepsFlattenModule in_graph;
+    check(in_chain, {kSteps, kChannels, kRows}, time_first, "[L,C,N]");
+    check(in_graph, {kRows, kSteps, kChannels}, batch_first, "[N,L,C]");
+
+    const int32_t own[kRows] = {5, 2};
+    std::vector<float> padded = batch_first, padded_rows = rows, own_steps = batch_first;
+    for (size_t t = 2; t < kSteps; ++t)
+        for (size_t c = 0; c < kChannels; ++c) {
+            padded[(kSteps + t) * kChannels + c] = std::numeric_limits<float>::quiet_NaN();
+            own_steps[(kSteps + t) * kChannels + c] = 0.0f;
+            padded_rows[kChannels * kSteps + c * kSteps + t] = 0.0f;
+        }
+    in_graph.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+        cyxwiz::Tensor({kRows}, own, cyxwiz::DataType::Int32), kSteps));
+    const auto output = in_graph.Forward(cyxwiz::Tensor({kRows, kSteps, kChannels}, padded.data()));
+    Check(Host(output) == padded_rows, "Flatten of [N,L,C] with lengths: 0 after a row's own steps");
+    Check(Host(in_graph.Backward(flat)) == own_steps, "Flatten of [N,L,C] with lengths: no gradient to the padding");
 }
 
 // A Conv1D chain as users have saved it: its layers, the modules it builds

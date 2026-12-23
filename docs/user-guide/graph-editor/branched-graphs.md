@@ -178,11 +178,21 @@ The compiler reports each problem on the node, with the shapes involved:
   `[H, W, C]` and Split cuts rows. Fan-out and **Add** do work on images:
   that is a residual block (see
   [Convolutional layers](../../reference/nodes/categories/ml-layers.md#residual-blocks)).
-- A graph that branches cannot hold a **Conv1D** in this version. Compile
-  refuses it on the first Conv1D, wherever the branch is: before the Conv1D
-  layers, between them (a residual Add, Conv1D layers side by side such as
-  kernels 3, 4 and 5 over the same text) or after the pool that ends them.
-  Keep a graph with a Conv1D one chain.
+- **Conv1D** and the 1-D pools run on every branch, each with its own kernel
+  and stride: kernels 3, 4 and 5 over the same text, or a residual **Add**
+  around a Conv1D. Before an **Add**, or a **Concatenate** with `dim` 2, the
+  branches must keep the same steps. When the rows have their own lengths,
+  they must do so for every length: a Conv1D with kernel 3 and stride 2 and a
+  Max Pool 1D of 2 both make 20 steps of 40, and 20 and 19 steps of 39.
+  Compile then names both layers and both counts. Give the branches the same
+  stride and padding, or end each one with a global pool first.
+- A layer that needs every step of a row (a Length Regulator, a loss with one
+  target per character, frame or token, or an LSTM that reads each row's own
+  length) needs padding `same` and stride 1 in the Conv1D and pool layers
+  before it. Compile says which layer changes the steps.
+- A **Flatten** after a Conv1D needs rows of one length. On Whole clip audio,
+  end the branch with a global pool.
+- Code export does not write a Conv1D in a graph that branches yet and says so.
 - An **LSTM**, **GRU** or **RNN** that reads a **Time Series Window**'s rows
   gets them as steps: input width steps, with one feature per column. Several
   layers can read the same windows side by side, and a **Dense** beside them

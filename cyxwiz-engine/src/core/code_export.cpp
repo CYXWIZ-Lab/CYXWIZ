@@ -460,7 +460,7 @@ private:
     // The Conv1D section as the compiler resolves it (PyTorch writes it):
     // its first Conv1D, the Flatten / global pool closing it, and how the
     // input enters it. Read by ReadSequenceSection; the refusal when the
-    // compiler refuses the section.
+    // compiler refuses the section, or the graph branches.
     struct SequenceSectionExport {
         int open_node = 0;
         int close_node = 0;
@@ -626,6 +626,13 @@ void GraphCodeExporter::ReadSequenceSection() {
             break;
         }
     if (!windows) return;
+    if (config.RunsOnGraphRuntime()) {
+        const auto window = std::find_if(nodes_.begin(), nodes_.end(),
+                                         [](const MLNode& n) { return IsSequenceSectionWindow(n.type); });
+        sequence_section_refusal_ = EffectiveNodeName(*window) + " is in a graph that branches, and code export writes "
+                                    "Conv1D and Max / Avg Pool 1D in a graph of one chain only yet; train it in Studio";
+        return;
+    }
     try {
         const auto section = ResolveSequenceConvSection(config);
         if (!section) return;

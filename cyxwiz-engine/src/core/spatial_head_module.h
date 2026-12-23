@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/sequential.h>
+
+#include <memory>
 
 namespace cyxwiz {
 
@@ -48,20 +51,31 @@ public:
 };
 
 // Ends the section with Flatten: [L,C,N] -> [N, C*L] rows in torch's
-// channel-major order (torch.flatten of [N,C,L]). BatchFirst reads [N,L,C]
-// and gives the same rows.
+// channel-major order (torch.flatten of [N,C,L]).
 class SequenceFlattenModule final : public Module {
 public:
-  explicit SequenceFlattenModule(SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst) : axis_(axis) {}
   Tensor Forward(const Tensor &input) override;
   Tensor Backward(const Tensor &gradient) override;
-  std::string GetName() const override {
-    return axis_ == SequenceTimeAxis::BatchFirst ? "SequenceFlatten(batch first)" : "SequenceFlatten";
-  }
+  std::string GetName() const override { return "SequenceFlatten"; }
 
 private:
-  SequenceTimeAxis axis_;
   std::vector<size_t> input_shape_;
+};
+
+// Flatten on a Conv1D's steps in a graph that branches (TOFIX251 251.20a):
+// [N,L,C] -> the same [N, C*L] rows. It reads the rows' lengths: the steps
+// after a row's own are written as 0 and get no gradient, so the rows never
+// depend on the padding. A module of its own, because a saved chain counts
+// its length readers and its Flatten is none.
+class SequenceStepsFlattenModule final : public Module, public WindowedSequenceLengthReader {
+public:
+  Tensor Forward(const Tensor &input) override;
+  Tensor Backward(const Tensor &gradient) override;
+  std::string GetName() const override { return "SequenceFlatten(batch first)"; }
+
+private:
+  std::vector<size_t> input_shape_;
+  std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
 } // namespace cyxwiz

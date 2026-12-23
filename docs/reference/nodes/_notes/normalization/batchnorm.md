@@ -1,7 +1,7 @@
-## Inside a Conv1D section
+## On a Conv1D's steps
 
-Between a model's first Conv1D and the Flatten or global pool that ends its
-section, Batch Norm runs on `[L, C]` samples as `torch.nn.BatchNorm1d(C)` on
+Between a Conv1D and the Flatten or global pool that ends its steps, in one
+chain or on a branch, Batch Norm runs on `[L, C]` samples as `torch.nn.BatchNorm1d(C)` on
 `[N, C, L]`: one mean and variance per channel, over the batch and every
 step. Put it after each Conv1D, as raw-waveform networks such as M5 do (see
 `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`).
