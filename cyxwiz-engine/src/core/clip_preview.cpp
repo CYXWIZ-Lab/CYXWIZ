@@ -1,5 +1,6 @@
 #include "clip_preview.h"
 
+#include "algorithms/arrayfire_host_materialization.h"
 #include "audio_clip_policy.h"
 #include "audio_features.h"
 #include "audio_formats.h"
@@ -52,7 +53,8 @@ Mel Compute(const Sound& sound, const AudioPreprocessingConfig& config, int samp
                                                       config, own);
         const auto bins = static_cast<size_t>(values.dims(0)), frames = static_cast<size_t>(values.dims(1));
         std::vector<float> host(bins * frames);  // bins first in memory: row by row of [frames, bins]
-        values.host(host.data());
+        MaterializeArrayFireToHost(values, host.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                                   "clip preview Mel", "arrayfire_clip_preview");
         mel.picture = MelPictureOf(host, frames, bins);
         mel.caption += kDot + Counted(static_cast<int64_t>(frames), "frame") + suffix;
     } catch (const std::exception& e) {
