@@ -675,8 +675,13 @@ int main() {
         const auto saved = cyxwiz::TrainingTraceCollector::LoadLastTrace();
         Check(before.available && before.run_id == after.run_id && before.status == after.status &&
               before.recent_events.size() == after.recent_events.size(), "estimate preserves the live trace");
-        Check(last && recorded && last->run_id == recorded->run_id, "estimate preserves current_run.json");
-        Check(persisted && saved && persisted->run_id == saved->run_id, "estimate preserves the persisted trace");
+        const auto ids = [](const auto& was, const auto& is) {
+            return " (" + (was ? was->run_id : "unreadable") + " before, " + (is ? is->run_id : "unreadable") + " after)";
+        };
+        Check(last && recorded && last->run_id == recorded->run_id,
+              "estimate preserves current_run.json" + ids(last, recorded));
+        Check(persisted && saved && persisted->run_id == saved->run_id,
+              "estimate preserves the persisted trace" + ids(persisted, saved));
         Check(!fs::exists(request.resume_checkpoint_root), "probe does not touch the job's resume folder");
         Check(probe.ok, "probe measured the job" + (probe.error.empty() ? "" : " (" + probe.error + ")"));
         Check(probe.training_bytes > 0, "one step allocates device memory (" + std::to_string(probe.training_bytes) +
