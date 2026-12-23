@@ -91,6 +91,7 @@ Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/audio/test_05_audio_augmentation.cyxgraph`: Audio features: Mel Spectrogram with Audio Augmentation
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
 - `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
 - `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
 - `examples/cyxgraph/audio/test_08_mel_conv1d_cnn.cyxgraph`: Audio: Conv1D CNN on mel (whole clips)

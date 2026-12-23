@@ -85,3 +85,9 @@ Encodings [characters, D] in, Frames [frames, D] out: each row's characters in o
 - Lead its output through the layers after it into a loss on the Data Loader's audio pin: that loss decides the frames.
 - Wire a Time Distributed head with 1 unit to Predicted durations, trained by an MSE Loss on the durations with targets log1p, so the model can speak.
 - Both Encodings and Durations must come from the same text (the Data Loader's text and durations pins, or a Monotonic Alignment whose Means come from that text)
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech

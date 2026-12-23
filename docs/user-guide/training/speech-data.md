@@ -43,6 +43,28 @@ anywhere below the folder when exactly one file has it.
 `examples/datasets/spoken_digits/utterances.csv` is a paired speech file:
 400 spoken digits with the columns `file`, `label`, `text` and `speaker`.
 
+## Try the whole path on an example
+
+`examples/cyxgraph/speech/tiny_tts.cyxgraph` is a small text to speech model,
+from the table to the sound. Its data is made up and comes with the Engine:
+360 recordings in which each character is one tone, hiss or silence, by three
+speakers. It is not speech, but you can check by ear what the model says.
+
+1. Open the graph with **File > Open**, or from the Asset Browser.
+2. Double-click **Tiny speech**, the Data Input, to see the
+   settings [Load the file](#load-the-file) explains: **Paired speech**, a
+   **Speaker** column and **Durations** set to **From a column**.
+3. Select **Train** (F5). It runs 40 epochs of 18 batches. The Training
+   Dashboard shows both losses: the Mel's and the durations'.
+4. Select **Run Test**. The Mel loss on the 36 held-out recordings is about
+   0.32, against 0.8 or more after the first epoch.
+5. Open **Tools > Speak**, type `fen so mil`, pick a **Speaker**, select
+   **Generate**, then **Play**. The model never saw this text.
+
+The example's `README.md` lists each character's sound and what to expect. To
+build such a graph on your own recordings, start at
+[Make the Mel frames from the text](#make-the-mel-frames-from-the-text).
+
 ## Load the file
 
 1. Add a **Data Input** node and double-click it.
@@ -410,8 +432,8 @@ Alignment node in Align mode (see
 Compile finds the frames from the loss after the regulator: as many as the
 batch's longest recording. Each row's own frames are the sum of its
 durations, and the layers after it read them (each row's real frames only),
-so the padded frames change neither the loss nor the gradients. Speak (a
-later version) reads **Predicted durations** instead: frames per character =
+so the padded frames change neither the loss nor the gradients.
+[Speak](#hear-the-model-speak) reads **Predicted durations** instead: frames per character =
 max(1, round((e^p - 1) x **Duration Scale**)), 0 after the text; a scale
 above 1 speaks slower.
 

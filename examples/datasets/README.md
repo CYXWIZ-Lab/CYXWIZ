@@ -42,6 +42,12 @@ measure a model: point the graph's Data Input at the full dataset for that.
   column** `speaker` to keep each speaker in one part of the split (the user
   guide's *Train on audio*, "Keep each speaker in one part").
 
+- `tiny_speech/` (`make_tiny_speech.py`): 360 made-up recordings with their
+  text, speaker (three) and exact durations in `utterances.csv`, 8 kHz WAV,
+  2.7 MB. Each character is one tone, hiss or silence: no person was recorded,
+  so there is no licence to follow but the repository's. For the text to
+  speech example (`cyxgraph/speech/tiny_tts.cyxgraph`, see its `README.md`).
+
 ## Downloaded, not shipped
 
 - `speech_sentiment/` (`make_speech_sentiment.py`): acted emotional speech

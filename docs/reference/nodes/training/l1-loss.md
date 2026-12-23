@@ -83,3 +83,9 @@ Linear penalty regardless of error magnitude.
 
 - Use when outliers are common.
 - Gradients don't diminish for large errors.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech

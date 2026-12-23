@@ -78,3 +78,9 @@ Standard for residual/skip connections (ResNet).
 - Use for ResNet-style skip connections.
 - Doesn't increase channel count.
 - Add a speaker's [1, D] to every token of a [T, D] text: Unsqueeze gives [D] its size-1 axis.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech

@@ -85,3 +85,9 @@ One input, Mel, and no output. Wire it from the layer whose loss reads the Data 
 - With two outputs trained against the recordings (before and after a post-net), wire it from the one to hear.
 - Do not wire the Mel Spectrogram node itself: that is the recording's Mel, and Speak has only a text.
 - One Mel to Audio node per graph.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
