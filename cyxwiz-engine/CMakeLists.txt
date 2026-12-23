@@ -5502,6 +5502,13 @@ endif()
 set_target_properties(test_separate_windows PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME separate_windows_contract COMMAND test_separate_windows)
 
+if(WIN32)
+    add_executable(test_glfw_activation tests/test_glfw_activation.cpp)
+    target_link_libraries(test_glfw_activation PRIVATE glfw user32)
+    set_target_properties(test_glfw_activation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME glfw_activation_contract COMMAND test_glfw_activation)
+endif()
+
 add_executable(test_data_preview_controls
     tests/test_data_preview_controls.cpp
 )
