@@ -58,6 +58,32 @@ int main() {
         Check(NameFieldStale(shown, other), "name field: another node id is copied again");
     }
 
+    // ---- Mel to Audio: whether Speak can use it, and that no training reads its settings
+    {
+        const auto sound = MakeNode(4, gui::NodeType::MelToAudio, "Speech");
+        const std::vector<gui::MLNode> nodes{sound};
+        TrainingConfiguration config;
+        config.mel_to_audio.push_back({});
+        config.mel_to_audio.back().node_id = 4;
+        CompiledNodeInputs compiled;
+        compiled.config = &config;
+        Inputs in;
+        NodeMetadata metadata(gui::NodeType::MelToAudio, gui::NodeCategory::Audio, "Mel to Audio", "M");
+        metadata.parameters = {Param("griffin_lim_steps", "int", "32", "Griffin-Lim steps", "Sound", true, false, ">=0")};
+        in.node = &nodes[0];
+        in.metadata = &metadata;
+        in.nodes = &nodes;
+        Check(Build(in).header.state.empty(), "Mel to Audio: nothing is said before a compile");
+        in.compiled = &compiled;
+        const View ready = Build(in);
+        Check(ready.header.state == "Ready for Speak" && ready.header.state_ok, "Mel to Audio: ready for Speak");
+        Check(ready.settings_note == "Speak starts from these. Changing them never needs training again.",
+              "Mel to Audio: its settings' note: " + ready.settings_note);
+        config.mel_to_audio.back().problem = "x";
+        const View broken = Build(in);
+        Check(broken.header.state == "Needs a fix" && !broken.header.state_ok, "Mel to Audio: a compile error needs a fix");
+    }
+
     // ---- Dense (128): one row, its truth attached, nothing written ---------
     {
         NodeMetadata dense_meta(gui::NodeType::Dense, gui::NodeCategory::Layers, "Dense", "L");

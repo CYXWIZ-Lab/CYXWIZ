@@ -532,6 +532,7 @@ void Properties::RenderHeader(MLNode& node) {
         }
         cyxwiz::ui::Tooltip("Implementation status of this node type");
     }
+    if (!h.state.empty()) ImGui::TextColored(h.state_ok ? t.success : t.error, "%s", h.state.c_str());
     if (!h.badge.empty()) {
         beside(cyxwiz::ui::ChipWidth(h.badge.c_str()), t.space_sm);
         cyxwiz::ui::Chip(h.badge.c_str(), t.text_dim);

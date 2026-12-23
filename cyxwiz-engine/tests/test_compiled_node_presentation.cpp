@@ -223,6 +223,15 @@ void CheckPaddedTargetLossCard() {
               "it compares with the aligner's Durations: " + detail(made_card, "Target"));
     }
 
+    {
+        gui::MLNode sound;
+        sound.id = 8;
+        sound.name = "Sound";
+        sound.type = gui::NodeType::MelToAudio;
+        const auto sound_card = cyxwiz::BuildCompiledNodeCard({speech, loss, sound}, {}, 8, inputs);
+        Check(sound_card.role == "Speak only", "a Mel to Audio node says where it runs: " + sound_card.role);
+    }
+
     config.fields.clear();
     const auto table = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
     Check(table.details.empty(), "a table run's loss card has no Reduction or Target row");
