@@ -369,6 +369,35 @@ Error is the largest |actual - expected| of a case over its largest
 a 4-D batch; on a 3-D batch torchaudio takes one largest value over all clips
 (the fixture's `joint_3d` keeps that result, and the test shows it differs).
 
+`test_oracle_audio_synthesis` (ctest `oracle_oracle_audio_synthesis_<device>`)
+checks the way back, a mel spectrogram into sound, against torchaudio 2.10
+(`fixtures/audio_synthesis_torchaudio.json`,
+`reference/generate_audio_synthesis_fixtures.py`):
+
+- `torch.istft` of spectra that are no sound's STFT: windows, `win_length <
+  n_fft`, center on and off, n_fft 257 (prime), 262 (2 x 131; both Bluestein on
+  OpenCL) and 375 (odd), a length inside, in the tail of and past the frames;
+  and `InverseStft(Stft(x))` gives x back.
+- `InverseMelScale` without refinement against torchaudio's (driver `gelsd`),
+  with all-zero and dependent bands; the refinement against the same update in
+  numpy float64, and its error, which never grows, against the least one
+  `scipy.optimize.nnls` finds.
+- `griffinlim(rand_init=False)`, and `MelToAudio` from ln and dB features.
+- A tone comes back at its frequency; a clip sounds the same alone and in a
+  batch; ten seconds stay below 200 MB of device memory (time and memory are
+  printed); every refusal by name.
+- `AudioProcessing::WriteAudioFile`: the WAV files' bytes read without
+  libsndfile (float bit for bit, PCM 16 within half a step), samples beyond full
+  scale, and a refused write that keeps the file that was there.
+
+Its tolerances are about five times the largest error measured on the three
+devices. Griffin-Lim is the wide one: every step feeds the last sound's phase
+back, so float32's rounding grows with the steps, most where the spectrogram is
+no sound's (after a mel spectrogram). The fixture records how far torchaudio's
+own float32 result is from its float64 one (`float32_noise`), and a case may be
+10 times that off (4 times measured). `torch.istft` past the frames is wide too
+(1e-4, 3e-5 measured): the last samples are divided by a window that is nearly 0.
+
 `test_audio_ingress` (ctest `oracle_audio_ingress_<device>`) checks what comes
 before: `AudioProcessing::ReadAudio` against `scipy.io.wavfile`
 (`fixtures/audio_decode_scipy.json`, same generator: 8, 16, 24 and 32 bit and
@@ -402,7 +431,8 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python -m pip install numpy scipy
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_dsp_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_node_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_synthesis_fixtures.py
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json
 ```
 
 Initial target cases:

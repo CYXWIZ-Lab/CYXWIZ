@@ -108,6 +108,19 @@ af::array DeviceIfftNorm(const af::array& spectrum, double scale) {
     return af::conjg(Bluestein(af::conjg(spectrum))) * scale;
 }
 
+af::array DeviceIrfft(const af::array& bins, dim_t length) {
+    // The other half is the conjugate of the first, back to front. The complex
+    // transform, not C2R, for the same reason as in DeviceRfft; its real part
+    // leaves out the imaginary parts of bin 0 and of the middle bin.
+    const dim_t mirrored = (length - 1) / 2;
+    af::array whole = bins;
+    if (mirrored > 0) {
+        const af::array half = bins(af::seq(1, static_cast<double>(mirrored)), af::span, af::span, af::span);
+        whole = af::join(0, bins, af::conjg(af::flip(half, 0)));
+    }
+    return af::real(DeviceIfftNorm(whole, 1.0 / static_cast<double>(length)));
+}
+
 af::array DeviceFft2(const af::array& image) {
     if (NativeFftLength(image.dims(0)) && NativeFftLength(image.dims(1))) return af::fft2(image);
     // Along the columns, then along the rows.

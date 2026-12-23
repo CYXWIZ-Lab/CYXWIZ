@@ -8740,6 +8740,20 @@ target_compile_definitions(test_oracle_audio_dsp PRIVATE
     CYXWIZ_AUDIO_DELTAS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_deltas_torchaudio.json")
 set_target_properties(test_oracle_audio_dsp PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: a mel spectrogram back into sound against torchaudio (TOFIX251 251.17) =====
+# cyxwiz/audio_dsp.h (InverseStft, UnscaleFeatures, InverseMelScale, GriffinLim,
+# MelToAudio) and WAV files written by AudioProcessing, against
+# fixtures/audio_synthesis_torchaudio.json
+# (reference/generate_audio_synthesis_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_audio_synthesis
+    tests/oracle/test_oracle_audio_synthesis.cpp
+)
+target_include_directories(test_oracle_audio_synthesis PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_synthesis PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_synthesis PRIVATE
+    CYXWIZ_AUDIO_SYNTHESIS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_synthesis_torchaudio.json")
+set_target_properties(test_oracle_audio_synthesis PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Benchmark: Conv2D provider vs ArrayFire/native (TOFIX140 A1b), not a ctest =====
 add_executable(benchmark_conv2d_provider
     tests/benchmarks_conv2d_provider.cpp
@@ -9958,6 +9972,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_data
     test_oracle_resume
     test_oracle_audio_dsp
+    test_oracle_audio_synthesis
     test_computation_truth_batchnorm1d
     test_computation_truth_classic_ml
     test_computation_truth_clustering

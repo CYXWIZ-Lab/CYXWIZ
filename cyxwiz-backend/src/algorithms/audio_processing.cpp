@@ -8,7 +8,9 @@
 #include <arrayfire.h>
 #include <cmath>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -74,6 +76,40 @@ int64_t DecodeMono(SNDFILE* file, const SF_INFO& info, int64_t wanted, const Tak
         decoded += got;
     }
     return decoded;
+}
+
+Sndfile OpenForWriting(const std::filesystem::path& path, SF_INFO info) {
+#ifdef _WIN32
+    return Sndfile(sf_wchar_open(path.c_str(), SFM_WRITE, &info));
+#else
+    return Sndfile(sf_open(path.c_str(), SFM_WRITE, &info));
+#endif
+}
+
+// `samples` as 16-bit values, a block at a time; false when the file takes
+// less. A sample beyond full scale is written at full scale and counted.
+bool WritePcm16(SNDFILE* file, const std::vector<float>& samples, int64_t& clipped) {
+    std::vector<short> block;
+    for (size_t first = 0; first < samples.size(); first += block.size()) {
+        block.resize(std::min<size_t>(65536, samples.size() - first));
+        for (size_t i = 0; i < block.size(); ++i) {
+            const float v = samples[first + i];
+            if (v > 1.0f || v < -1.0f) ++clipped;
+            block[i] = static_cast<short>(std::lrint(std::clamp(v * 32768.0f, -32768.0f, 32767.0f)));
+        }
+        const auto count = static_cast<sf_count_t>(block.size());
+        if (sf_writef_short(file, block.data(), count) != count) return false;
+    }
+    return true;
+}
+
+// A name beside `target` that no other write uses.
+std::filesystem::path TemporaryBeside(const std::filesystem::path& target) {
+    static std::atomic<unsigned> count{0};
+    std::filesystem::path temporary = target;
+    temporary += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "." +
+                 std::to_string(++count) + ".tmp";
+    return temporary;
 }
 #endif  // CYXWIZ_HAS_SNDFILE
 
@@ -171,6 +207,72 @@ AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int6
 AudioData AudioProcessing::LoadAudio(const std::filesystem::path& filepath, int target_sr) {
     AudioData audio = ReadAudio(filepath);
     return audio.valid && target_sr > 0 ? Resample(audio, target_sr) : audio;
+}
+
+AudioWriteResult AudioProcessing::WriteAudioFile(const std::filesystem::path& filepath,
+                                                 const std::vector<float>& samples, int sample_rate,
+                                                 WavFormat format) {
+    AudioWriteResult result;
+#ifdef CYXWIZ_HAS_SNDFILE
+    const std::string cannot = "Cannot write audio file: " + Utf8(filepath) + " (";
+    const size_t sample_bytes = format == WavFormat::Pcm16 ? 2 : 4;
+    if (samples.empty()) {
+        result.error_message = cannot + "there are no samples)";
+        return result;
+    }
+    if (sample_rate < 1) {
+        result.error_message = cannot + "the sample rate must be at least 1 Hz, not " +
+                               std::to_string(sample_rate) + ")";
+        return result;
+    }
+    // A WAV file counts its bytes in 32 bits, its header's among them.
+    if (samples.size() > (std::numeric_limits<uint32_t>::max() - 1024) / sample_bytes) {
+        result.error_message = cannot + std::to_string(samples.size()) + " samples are more than a WAV file holds)";
+        return result;
+    }
+    const auto bad = std::find_if(samples.begin(), samples.end(), [](float v) { return !std::isfinite(v); });
+    if (bad != samples.end()) {
+        result.error_message =
+            cannot + "sample " + std::to_string(bad - samples.begin()) + " is not a finite number)";
+        return result;
+    }
+
+    const std::filesystem::path temporary = TemporaryBeside(filepath);
+    std::error_code error;
+    const auto fail = [&](const std::string& why) {
+        std::filesystem::remove(temporary, error);
+        result.clipped = 0;
+        result.error_message = cannot + why + ")";
+        return result;
+    };
+    SF_INFO info{};
+    info.samplerate = sample_rate;
+    info.channels = 1;
+    info.format = SF_FORMAT_WAV | (format == WavFormat::Pcm16 ? SF_FORMAT_PCM_16 : SF_FORMAT_FLOAT);
+    Sndfile file = OpenForWriting(temporary, info);
+    if (!file) return fail(SndfileError(nullptr));
+    bool written = false;
+    if (format == WavFormat::Pcm16) {
+        written = WritePcm16(file.get(), samples, result.clipped);
+    } else {
+        // Without the PEAK chunk, which holds the time: the same sound gives the same file.
+        sf_command(file.get(), SFC_SET_ADD_PEAK_CHUNK, nullptr, SF_FALSE);
+        const auto count = static_cast<sf_count_t>(samples.size());
+        written = sf_writef_float(file.get(), samples.data(), count) == count;
+    }
+    const std::string why = SndfileError(file.get());
+    if (sf_close(file.release()) != 0 || !written) return fail(written ? "the file could not be finished" : why);
+    std::filesystem::rename(temporary, filepath, error);
+    if (error) return fail(std::string(error.message()));
+    result.valid = true;
+#else
+    (void)filepath;
+    (void)samples;
+    (void)sample_rate;
+    (void)format;
+    result.error_message = "Writing audio files requires libsndfile (not available in this build)";
+#endif  // CYXWIZ_HAS_SNDFILE
+    return result;
 }
 
 // ============================================================================
