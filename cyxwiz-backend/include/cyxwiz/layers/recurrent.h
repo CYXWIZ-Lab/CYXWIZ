@@ -63,6 +63,7 @@ public:
     bool IsBatchFirst() const { return batch_first_; }
     bool IsBidirectional() const { return bidirectional_; }
     int GetNumDirections() const { return bidirectional_ ? 2 : 1; }
+    float GetDropout() const { return dropout_; }
 
 private:
     int input_size_;
@@ -254,6 +255,7 @@ public:
     bool IsBatchFirst() const { return batch_first_; }
     bool IsBidirectional() const { return bidirectional_; }
     int GetNumDirections() const { return bidirectional_ ? 2 : 1; }
+    float GetDropout() const { return dropout_; }
 
 private:
     int input_size_;

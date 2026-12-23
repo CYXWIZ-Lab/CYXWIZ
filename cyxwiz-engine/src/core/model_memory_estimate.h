@@ -12,11 +12,16 @@
 // pass's own values and the optimizer step's; the larger is the peak.
 // float32 throughout.
 //
+// The backward pass takes the layers in turn, each with the gradients of its
+// output and input; the graph runtime keeps every gradient until its end.
 // What a module holds only inside its own forward or backward pass is counted
-// where the module says it (convolutions do). Recurrent and attention layers do
-// not: they are named in `not_counted`, and their estimates come out low. The
-// other way round, an LSTM that a neural provider runs keeps none of the values
-// counted for it, so there the estimate is high.
+// where the module says it (BackwardWorkingElementsPerSample): convolutions,
+// recurrent, attention and Transformer layers do. A layer that the device's
+// neural provider runs keeps other values: a recurrent one none, and it works
+// in the buffers the provider says it takes (what a bidirectional one keeps
+// around its two directions is named in `not_counted`); an attention one no
+// [heads, steps, steps] weights, and what its provider holds besides is named
+// too.
 //
 // It counts live tensors: not the training data, the compute runtime, nor the
 // freed buffers ArrayFire keeps for reuse and gives back when it needs room.
@@ -52,12 +57,12 @@ struct ModelMemoryEstimate {
     // keeps; a layer's output is the next one's input).
     uint64_t output_elements_per_sample = 0;
     // Per sample, during backward: the gradients alive at once and the
-    // largest module working set.
+    // module's working set, where that is the most.
     uint64_t backward_elements_per_sample = 0;
 
     // Held all through a step
     uint64_t parameter_bytes = 0;
-    uint64_t gradient_bytes = 0;
+    uint64_t gradient_bytes = 0;         // a looped block's are kept for every pass
     uint64_t optimizer_bytes = 0;
     uint64_t state_bytes = 0;
     uint64_t activation_bytes = 0;       // for the batch
@@ -72,14 +77,28 @@ struct ModelMemoryEstimate {
     uint64_t device_memory_bytes = 0;
 };
 
+// What one module says it holds, in elements per sample.
+struct ModuleMemory {
+    size_t compiled_layer_index = 0;
+    std::string node_name;
+    uint64_t kept = 0;            // Module::CachedElementsPerSample
+    uint64_t working = 0;         // Module::BackwardWorkingElementsPerSample
+    // An attention layer's for a sequence of one step, where the
+    // [heads, steps, steps] weights are next to nothing; else 0.
+    uint64_t kept_a_step = 0;
+    uint64_t working_a_step = 0;
+    // Whatever the batch: TransformerDecoderModule::PassGradientElements, and a
+    // recurrent module's GradientSumElements
+    uint64_t pass_gradients = 0;
+    uint64_t gradient_sums = 0;
+};
+
 // A configuration's modules and tensors as a build would make them.
 struct ModelLayers {
     std::vector<BuiltModuleProvenance> provenance;  // BuildExecutableFromConfig's
     std::vector<CutState> state;                    // every tensor, in GetState's order, its shape known
-    uint64_t kept_elements_per_sample = 0;          // Module::CachedElementsPerSample, all modules together
-    uint64_t working_elements_per_sample = 0;       // Module::BackwardWorkingElementsPerSample, the largest
+    std::vector<ModuleMemory> memory;               // of the modules that hold anything
     std::vector<std::string> silent_extensions;     // extension layers that say neither
-    std::vector<std::string> silent_passes;         // recurrent and attention layers: their own pass's values
     std::optional<ModelCutContract> contract;       // empty: refused, with why
     std::string no_contract;
 
@@ -90,8 +109,8 @@ struct ModelLayers {
 // False with the reason when a layer does not build.
 bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, std::string& error);
 
-// For the calling thread's ArrayFire device (whether the joint Adam step runs
-// there).
+// For the calling thread's ArrayFire device (whether the joint Adam step and a
+// layer's neural provider run there).
 ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers);
 ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config);
 

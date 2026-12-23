@@ -76,6 +76,7 @@ public:
     void SetLogitSoftcap(float cap);
     float GetLogitSoftcap() const { return logit_softcap_; }
     int GetNumKvHeads() const { return num_kv_heads_; }
+    float GetDropout() const { return dropout_; }
 
     // Fused (FlashAttention-style) provider dispatch (tofix112 phase 5b).
     // Declare the standard causal mask (optionally windowed) or no mask.

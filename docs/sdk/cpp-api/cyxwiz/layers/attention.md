@@ -45,6 +45,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `void SetLogitSoftcap(float cap)`: Logit soft-capping (Gemma 2): scores = cap \* tanh(scores / cap) before masks and ALiBi. 0 disables.
 - `float GetLogitSoftcap() const`
 - `int GetNumKvHeads() const`
+- `float GetDropout() const`
 - `void DeclareStandardMask(bool causal, int sliding_window = 0)`: Fused (FlashAttention-style) provider dispatch. Declare the standard causal mask (optionally windowed) or no mask. A null attn_mask then uses this declaration on both execution routes. Clear the declaration before using a custom mask. The fused kernel builds its own mask without materializing scores, so GetAttentionWeights() is empty after a fused pass.
 - `void ClearStandardMaskDeclaration()`
 - `bool LastForwardUsedFusedAttention() const`

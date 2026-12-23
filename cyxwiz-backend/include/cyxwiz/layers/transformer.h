@@ -40,6 +40,8 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "TransformerEncoderLayer"; }
+    const MultiHeadAttentionLayer& GetSelfAttention() const { return *self_attn_; }
+    float GetFeedForwardDropout() const { return ffn_dropout_->GetProbability(); }
 
     void SetTraining(bool training) override;
 
@@ -175,6 +177,8 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "TransformerDecoderLayer"; }
+    const MultiHeadAttentionLayer& GetSelfAttention() const { return *self_attn_; }
+    float GetFeedForwardDropout() const { return ffn_dropout_->GetProbability(); }
 
     void SetTraining(bool training) override;
 

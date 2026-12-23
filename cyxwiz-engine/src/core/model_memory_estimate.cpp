@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <numeric>
 #include <set>
 
 namespace cyxwiz {
@@ -33,25 +34,6 @@ bool StateShapesKnown(const CutUnit& unit) {
 // makes the others: they are small beside these, or only they know.
 bool KeepsOnlyItsOutput(gui::NodeType type) {
     return type == gui::NodeType::Dense || type == gui::NodeType::TimeDistributed || type == gui::NodeType::Embedding;
-}
-
-// Layers that hold more inside their own forward or backward pass than their
-// module says.
-bool HoldsUnsaidValues(gui::NodeType type) {
-    switch (type) {
-        case gui::NodeType::RNN:
-        case gui::NodeType::LSTM:
-        case gui::NodeType::GRU:
-        case gui::NodeType::MultiHeadAttention:
-        case gui::NodeType::CrossAttention:
-        case gui::NodeType::LinearAttention:
-        case gui::NodeType::TransformerEncoder:
-        case gui::NodeType::TransformerDecoder:
-        case gui::NodeType::CyxTransformerDecoder:
-            return true;
-        default:
-            return false;
-    }
 }
 
 // The unit's outputs, one sample; a merge's come from the compiled graph.
@@ -100,6 +82,102 @@ bool StepsTogether(const TrainingConfiguration& config, const std::map<std::stri
                JointAdamRequest(config, CaptureCurrentNeuralDeviceTarget(), trained.size())) != nullptr;
 }
 
+// What the modules hold: per sample, and in bytes for the batch what a neural
+// provider takes.
+struct Held {
+    uint64_t kept = 0, pass_gradients = 0, gradient_sums = 0;
+    std::map<size_t, uint64_t> working;  // by compiled layer
+    uint64_t provider_bytes = 0;
+    std::vector<std::string> unknown;
+};
+
+Held HeldByModules(const TrainingConfiguration& config, const ModelLayers& layers) {
+    Held held;
+    const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
+    for (const ModuleMemory& module : layers.memory) {
+        held.pass_gradients += module.pass_gradients;
+        uint64_t kept = module.kept, working = module.working, gradient_sums = module.gradient_sums;
+        const gui::NodeType type = config.layers[module.compiled_layer_index].type;
+        // Conv2D's column buffers are its own on either path
+        const auto requests = type == gui::NodeType::Conv2D
+                                  ? std::vector<NeuralOpRequest>{}
+                                  : ProviderRequestsForLayer(config, module.compiled_layer_index, target);
+        if (const auto provider = SelectLayerProvider(requests).provider) {
+            uint64_t workspace = 0;
+            const bool recurrent =
+                type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN;
+            if (recurrent) {
+                // Its backward pass runs the forward again: nothing is kept
+                kept = working = gradient_sums = 0;
+                for (const NeuralOpRequest& request : requests)
+                    workspace = (std::max<uint64_t>)(workspace, provider->EstimateResources(request).workspace_bytes);
+                held.provider_bytes = (std::max)(held.provider_bytes, workspace);
+                // Each direction is a layer of its own to the provider; the
+                // copies made around them stay on ArrayFire
+                if (provider_placement_detail::BoolParam(config.layers[module.compiled_layer_index], "bidirectional"))
+                    held.unknown.push_back("what '" + module.node_name + "' keeps around its two directions");
+            } else {
+                // Without the weights all it holds grows with the steps
+                const uint64_t steps = config.layers[module.compiled_layer_index].input_shape.front();
+                kept = (std::min)(kept, module.kept_a_step * steps);
+                working = (std::min)(working, module.working_a_step * steps);
+            }
+            if (workspace == 0) held.unknown.push_back("what the device's neural provider holds for '" + module.node_name + "'");
+        }
+        held.kept += kept;
+        held.gradient_sums = (std::max)(held.gradient_sums, gradient_sums);
+        uint64_t& most = held.working[module.compiled_layer_index];
+        most = (std::max)(most, working);
+    }
+    return held;
+}
+
+// The most one layer's backward pass holds in a stack: the gradients of its
+// output and input, and its module's own values.
+uint64_t LargestBackward(const ModelLayers& layers, const Held& held) {
+    uint64_t largest = 0;
+    std::set<size_t> seen;
+    for (const auto& entry : layers.provenance) {
+        if (!entry.created() || !seen.insert(entry.compiled_layer_index).second) continue;
+        const auto working = held.working.find(entry.compiled_layer_index);
+        largest = (std::max)(largest, ElementCount(entry.output_shape) + ElementCount(entry.input_shape) +
+                                          (working == held.working.end() ? 0 : working->second));
+    }
+    return largest;
+}
+
+// The steps of what a pin of `node` reads; 0 when they are not known.
+size_t StepsInto(const TrainingConfiguration& config, const ModelLayers& layers, const CompiledGraphNode& node, int pin) {
+    for (const CompiledGraphEdge& edge : config.graph_plan.edges) {
+        if (edge.to_node_id != node.node_id || edge.to_pin_id != pin) continue;
+        std::vector<size_t> shape;
+        if (edge.from_node_id == config.graph_plan.data_node_id) shape = config.input_shape;
+        for (const auto& entry : layers.provenance)
+            if (entry.node_id == edge.from_node_id) shape = entry.output_shape;
+        if (const auto op = config.graph_op_output_shapes.find(edge.from_node_id); op != config.graph_op_output_shapes.end())
+            for (const CompiledGraphNode& from : config.graph_plan.nodes) {
+                if (from.node_id != edge.from_node_id) continue;
+                const auto at = std::find(from.output_pin_ids.begin(), from.output_pin_ids.end(), edge.from_pin_id);
+                const size_t output = static_cast<size_t>(at - from.output_pin_ids.begin());
+                if (output < op->second.size()) shape = op->second[output];
+            }
+        return shape.size() == 2 ? shape[0] : 0;
+    }
+    return 0;
+}
+
+// Cross attention is counted with as many keys as queries, all its module is
+// told: the names of those with another number.
+std::vector<std::string> OtherKeyCounts(const TrainingConfiguration& config, const ModelLayers& layers) {
+    std::vector<std::string> names;
+    for (const CompiledGraphNode& node : config.graph_plan.nodes) {
+        if (node.type != gui::NodeType::CrossAttention || node.input_pin_ids.size() < 2) continue;
+        const size_t queries = StepsInto(config, layers, node, node.input_pin_ids[0]);
+        if (queries == 0 || StepsInto(config, layers, node, node.input_pin_ids[1]) != queries) names.push_back(node.name);
+    }
+    return names;
+}
+
 }  // namespace
 
 ModelLayers::ModelLayers() = default;
@@ -131,8 +209,6 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
                     layers.state.insert(layers.state.end(), unit->state.begin(), unit->state.end());
                 return;
             }
-            if (HoldsUnsaidValues(provenance.front().node_type))
-                layers.silent_passes.push_back(provenance.front().node_name);
             const size_t first = *provenance.front().module_index;
             for (const ModelStateEntry& entry : layer.GetState()) {
                 // "layer<module>.<name>", counted from this layer's first module
@@ -147,12 +223,27 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
             }
             for (const BuiltModuleProvenance& entry : provenance) {
                 const Module* module = layer.GetModule(*entry.module_index - first);
-                const uint64_t kept = module->CachedElementsPerSample(entry.input_shape);
-                const uint64_t working = module->BackwardWorkingElementsPerSample(entry.input_shape);
-                layers.kept_elements_per_sample += kept;
-                layers.working_elements_per_sample = (std::max)(layers.working_elements_per_sample, working);
-                if (entry.node_type == gui::NodeType::PluginCustom && kept == 0 && working == 0)
+                ModuleMemory memory;
+                memory.compiled_layer_index = entry.compiled_layer_index;
+                memory.node_name = entry.node_name;
+                memory.kept = module->CachedElementsPerSample(entry.input_shape);
+                memory.working = module->BackwardWorkingElementsPerSample(entry.input_shape);
+                const bool attention = entry.node_type == gui::NodeType::MultiHeadAttention ||
+                                       entry.node_type == gui::NodeType::TransformerDecoder ||
+                                       entry.node_type == gui::NodeType::CyxTransformerDecoder;
+                if (attention && entry.input_shape.size() == 2) {
+                    const std::vector<size_t> one_step{1, entry.input_shape[1]};
+                    memory.kept_a_step = module->CachedElementsPerSample(one_step);
+                    memory.working_a_step = module->BackwardWorkingElementsPerSample(one_step);
+                }
+                if (const auto* decoder = dynamic_cast<const TransformerDecoderModule*>(module))
+                    memory.pass_gradients = decoder->PassGradientElements();
+                if (const auto* lstm = dynamic_cast<const LSTMModule*>(module)) memory.gradient_sums = lstm->GradientSumElements();
+                if (const auto* gru = dynamic_cast<const GRUModule*>(module)) memory.gradient_sums = gru->GradientSumElements();
+                if (const auto* rnn = dynamic_cast<const RNNModule*>(module)) memory.gradient_sums = rnn->GradientSumElements();
+                if (entry.node_type == gui::NodeType::PluginCustom && memory.kept == 0 && memory.working == 0)
                     layers.silent_extensions.push_back(entry.node_name);
+                if (memory.kept + memory.working + memory.pass_gradients > 0) layers.memory.push_back(std::move(memory));
             }
         },
         error);
@@ -211,34 +302,33 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     out.optimizer_tensors_per_parameter = optimizer->StateTensorsPerParameter();
 
     const Outputs outputs = OutputsOf(config, layers);
-    uint64_t all = 0, largest = 0, second = 0;
-    for (const uint64_t size : outputs.sizes) {
-        all += size;
-        if (size > largest) {
-            second = largest;
-            largest = size;
-        } else {
-            second = (std::max)(second, size);
-        }
-    }
+    const Held held = HeldByModules(config, layers);
+    const uint64_t all = std::accumulate(outputs.sizes.begin(), outputs.sizes.end(), uint64_t{0});
     out.output_elements_per_sample = outputs.input + all;
-    out.activation_elements_per_sample = out.output_elements_per_sample + layers.kept_elements_per_sample;
+    out.activation_elements_per_sample = out.output_elements_per_sample + held.kept;
     // A stack passes one gradient back at a time. The graph runtime keeps the
     // gradient at every pin until its backward pass is over.
-    out.backward_elements_per_sample =
-        (config.RunsOnGraphRuntime() ? out.output_elements_per_sample : largest + second) +
-        layers.working_elements_per_sample;
+    if (config.RunsOnGraphRuntime()) {
+        out.backward_elements_per_sample = out.output_elements_per_sample;
+        uint64_t most = 0;
+        for (const auto& [layer, working] : held.working) most = (std::max)(most, working);
+        out.backward_elements_per_sample += most;
+    } else {
+        out.backward_elements_per_sample = LargestBackward(layers, held);
+    }
 
     out.parameter_bytes = out.trained_elements * kFloat;
-    out.gradient_bytes = (out.trained_elements + frozen_elements) * kFloat;
+    out.gradient_bytes = (out.trained_elements + frozen_elements + held.pass_gradients) * kFloat;
     out.optimizer_bytes = out.trained_elements * out.optimizer_tensors_per_parameter * kFloat;
     out.state_bytes = out.state_elements * kFloat;
     out.activation_bytes = out.activation_elements_per_sample * batch * kFloat;
 
-    // A tensor's new gradient is made beside its last one. A projection that
-    // shares an Embedding's table holds a gradient of its own for it until the
-    // Embedding's backward adds the two.
-    out.backward_bytes = (out.backward_elements_per_sample * batch + largest_tensor) * kFloat;
+    // A tensor's new gradient is made beside its last one, a recurrent level's
+    // from sums over its steps. A projection that shares an Embedding's table
+    // holds a gradient of its own for it until the Embedding's backward adds
+    // the two.
+    const uint64_t new_gradients = (std::max)(largest_tensor, held.gradient_sums);
+    out.backward_bytes = (out.backward_elements_per_sample * batch + new_gradients) * kFloat + held.provider_bytes;
     for (const CutUnit& unit : contract.units)
         if (unit.tied_to)
             for (const CutState& table : contract.units[*unit.tied_to].state)
@@ -269,8 +359,9 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     for (const CutLoss& loss : contract.losses)
         if (loss.needs_reference_model)
             out.not_counted.push_back("the frozen reference model and the extra forward passes of '" + loss.label + "'");
-    for (const std::string& name : layers.silent_passes)
-        out.not_counted.push_back("what '" + name + "' holds during its own pass");
+    out.not_counted.insert(out.not_counted.end(), held.unknown.begin(), held.unknown.end());
+    for (const std::string& name : OtherKeyCounts(config, layers))
+        out.not_counted.push_back("the number of keys '" + name + "' reads (counted as many as its queries)");
     out.available = true;
     return out;
 }

@@ -106,6 +106,16 @@ private:
     std::thread thread_;
 };
 
+// Whether the device's neural provider runs one of its layers, which then holds
+// other values than its module says. Conv2D's own are the same on either path.
+bool RunsOnProvider(const TrainingConfiguration& config) {
+    const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
+    for (size_t i = 0; i < config.layers.size(); ++i)
+        if (config.layers[i].type != T::Conv2D && SelectLayerProvider(ProviderRequestsForLayer(config, i, target)).provider)
+            return true;
+    return false;
+}
+
 // "" when the walk says what the built model has. `config` must build.
 std::string Differences(const TrainingConfiguration& config, BuiltExecutableModel& built) {
     ModelLayers layers;
@@ -133,16 +143,11 @@ std::string Differences(const TrainingConfiguration& config, BuiltExecutableMode
     }
     same("trained elements", estimate.trained_elements, trained);
     same("state elements", estimate.state_elements, kept);
-    same("gradient bytes", estimate.gradient_bytes, (trained + frozen) * 4);
     same("optimizer tensors", estimate.optimizer_tensors_per_parameter, built.optimizer->StateTensorsPerParameter());
 
     uint64_t outputs = config.input_shape.empty() ? config.input_size : Count(config.input_shape);
-    uint64_t caches = 0, working = 0, largest = 0, second = 0;
-    const auto add = [&](uint64_t output) {
-        outputs += output;
-        second = (std::max)(second, (std::min)(largest, output));
-        largest = (std::max)(largest, output);
-    };
+    uint64_t caches = 0, working = 0, pass_gradients = 0, largest = 0;
+    std::map<size_t, uint64_t> backward, layer_working;  // each layer's two gradients, its modules' own values
     std::set<size_t> seen;
     same("modules", layers.provenance.size(), built.module_provenance.size());
     for (size_t i = 0; i < built.module_provenance.size(); ++i) {
@@ -155,18 +160,29 @@ std::string Differences(const TrainingConfiguration& config, BuiltExecutableMode
                 wrong += "module " + said.module_name + " where the model has " + entry.module_name + "; ";
         }
         if (!entry.created()) continue;
-        if (seen.insert(entry.compiled_layer_index).second) add(Count(entry.output_shape));
+        if (seen.insert(entry.compiled_layer_index).second) {
+            outputs += Count(entry.output_shape);
+            backward[entry.compiled_layer_index] = Count(entry.output_shape) + Count(entry.input_shape);
+        }
         const Module* module = built.model->LayerModule(*entry.module_index);
         caches += module->CachedElementsPerSample(entry.input_shape);
-        working = (std::max)(working, static_cast<uint64_t>(module->BackwardWorkingElementsPerSample(entry.input_shape)));
+        const uint64_t own = module->BackwardWorkingElementsPerSample(entry.input_shape);
+        working = (std::max)(working, own);
+        layer_working[entry.compiled_layer_index] = (std::max)(layer_working[entry.compiled_layer_index], own);
+        if (const auto* decoder = dynamic_cast<const TransformerDecoderModule*>(module))
+            pass_gradients += decoder->PassGradientElements();
     }
     for (const int op : config.graph_op_node_ids)
         if (const auto shapes = config.graph_op_output_shapes.find(op); shapes != config.graph_op_output_shapes.end())
-            for (const auto& shape : shapes->second) add(Count(shape));
+            for (const auto& shape : shapes->second) outputs += Count(shape);
+    for (const auto& [layer, gradients] : backward) largest = (std::max)(largest, gradients + layer_working[layer]);
+    same("gradient bytes", estimate.gradient_bytes, (trained + frozen + pass_gradients) * 4);
     same("outputs", estimate.output_elements_per_sample, outputs);
-    same("activations", estimate.activation_elements_per_sample, outputs + caches);
-    same("backward", estimate.backward_elements_per_sample,
-         (config.RunsOnGraphRuntime() ? outputs : largest + second) + working);
+    if (!RunsOnProvider(config)) {
+        same("activations", estimate.activation_elements_per_sample, outputs + caches);
+        same("backward", estimate.backward_elements_per_sample,
+             config.RunsOnGraphRuntime() ? outputs + working : largest);
+    }
 
     ModuleParameterShapes shapes;
     for (const auto& tensor : layers.state) {
@@ -368,7 +384,7 @@ struct Measured {
     uint64_t in_use = 0;  // the most seen during the step: at most the peak
 };
 
-// Real steps of a Chain (MSE): forward, loss, backward, optimizer.
+// Real steps (MSE): forward, loss, backward, optimizer.
 Measured MeasureSteps(const TrainingConfiguration& config) {
     af::sync();
     af::deviceGC();
@@ -410,41 +426,113 @@ Measured MeasureSteps(const TrainingConfiguration& config) {
 }
 
 void CheckMeasured() {
-    using Layers = std::vector<std::pair<T, std::map<std::string, std::string>>>;
-    const Layers dense(6, {T::Dense, {{"units", "2048"}}});
-    const auto conv = [](const char* filters) {
-        return std::pair<T, std::map<std::string, std::string>>{
-            T::Conv2D, {{"filters", filters}, {"kernel_size", "3"}, {"padding", "1"}}};
-    };
-    const std::pair<T, std::map<std::string, std::string>> relu{T::ReLU, {}}, head{T::Dense, {{"units", "2"}}},
-        lstm{T::LSTM, {{"hidden_size", "256"}, {"return_sequences", "true"}}},
-        last_step{T::LSTM, {{"hidden_size", "256"}, {"return_sequences", "false"}}},
-        encoder{T::TransformerEncoder, {{"d_model", "128"}, {"num_heads", "4"}, {"dim_feedforward", "512"}}};
+    using Layer = std::pair<T, std::map<std::string, std::string>>;
+    using Layers = std::vector<Layer>;
+    using Settings = std::map<std::string, std::string>;
     struct Case {
-        std::string name, shape;
-        Layers layers;
+        std::string name;
+        TrainingConfiguration config;
         int batch;
-        double at_least;  // of the peak, on the CPU without its queue: as measured, with room for other sizes
-        std::function<void(TrainingConfiguration&)> change;
+        double at_least = 0.9, at_most = 1.1;  // of the peak, on the CPU without its queue
+        size_t not_counted = 0;
     };
-    const std::vector<Case> cases = {
-        {"Dense stack", "[2048]", dense, 64, 0.97, {}},
-        {"Dense stack, SGD", "[2048]", dense, 64, 0.97, [](TrainingConfiguration& c) { c.optimizer_type = T::SGD; }},
-        {"Dense stack, L2", "[2048]", dense, 64, 0.97, [](TrainingConfiguration& c) { c.regularization_l2 = 0.01f; }},
-        {"Dense stack, batch 4096", "[2048]", dense, 4096, 0.9, {}},
-        {"convolutions", "[32, 32, 8]", {conv("32"), relu, conv("32"), relu, conv("32"), relu, {T::Flatten, {}}, head}, 64, 0.9, {}},
-        {"LSTM", "[64, 64]", {lstm, last_step, head}, 64, 0.8, {}},
-        {"encoder", "[128, 128]", {encoder, encoder, {T::Flatten, {}}, head}, 32, 0.7, {}},
+    std::vector<Case> cases;
+    const Layer relu{T::ReLU, {}}, flatten{T::Flatten, {}}, head{T::Dense, {{"units", "2"}}};
+    const auto conv = [](const char* filters) {
+        return Layer{T::Conv2D, {{"filters", filters}, {"kernel_size", "3"}, {"padding", "1"}}};
     };
+    const Layers dense(6, {T::Dense, {{"units", "2048"}}});
+    cases.push_back({"Dense stack", Chain("[2048]", dense), 64, 0.97, 1.05});
+    cases.push_back({"Dense stack, SGD", cases[0].config, 64, 0.97, 1.05});
+    cases.back().config.optimizer_type = T::SGD;
+    cases.push_back({"Dense stack, L2", cases[0].config, 64, 0.97, 1.05});
+    cases.back().config.regularization_l2 = 0.01f;
+    cases.push_back({"Dense stack, batch 2048", cases[0].config, 2048, 0.9, 1.05});
+    cases.push_back({"convolutions",
+                     Chain("[32, 32, 8]", {conv("32"), relu, conv("32"), relu, conv("32"), relu, flatten, head}), 32, 0.9, 1.05});
+
+    // A layer on [steps, width] sequences, twice: the second time the steps,
+    // the width and the batch all differ, each by another factor.
+    struct Sequences {
+        int steps, width, batch;
+    };
+    const auto twice = [&](const std::string& name, T type, const Settings& settings, Sequences one, Sequences other) {
+        for (const Sequences& s : {one, other}) {
+            const std::string width = std::to_string(s.width);
+            Settings all = settings;
+            const bool recurrent = type == T::LSTM || type == T::GRU || type == T::RNN;
+            const bool block = type == T::TransformerEncoder || type == T::TransformerDecoder || type == T::CyxTransformerDecoder;
+            if (!recurrent) all[block ? "d_model" : "embed_dim"] = width;
+            Layers layers{{type, all}};
+            if (!recurrent || all["return_sequences"] == "true") layers.push_back(flatten);
+            layers.push_back(head);
+            cases.push_back({name + " [" + std::to_string(s.steps) + ", " + width + "] x " + std::to_string(s.batch),
+                             Chain("[" + std::to_string(s.steps) + ", " + width + "]", layers), s.batch});
+        }
+    };
+    const auto recurrent = [](const char* hidden, const char* levels, const char* both, const char* sequences, const char* dropout) {
+        return Settings{{"hidden_size", hidden}, {"num_layers", levels}, {"bidirectional", both},
+                        {"return_sequences", sequences}, {"dropout", dropout}};
+    };
+    const Sequences long_rows{40, 32, 64}, wide_rows{16, 256, 96};
+    twice("LSTM", T::LSTM, recurrent("128", "1", "false", "true", "0"), long_rows, wide_rows);
+    twice("LSTM, 2 levels", T::LSTM, recurrent("128", "2", "false", "false", "0.2"), long_rows, wide_rows);
+    twice("LSTM, 2 levels both ways", T::LSTM, recurrent("64", "2", "true", "true", "0.2"), long_rows, wide_rows);
+    twice("GRU", T::GRU, recurrent("128", "1", "false", "true", "0"), long_rows, wide_rows);
+    twice("GRU, 2 levels both ways", T::GRU, recurrent("64", "2", "true", "false", "0"), long_rows, wide_rows);
+    twice("RNN", T::RNN, recurrent("256", "1", "false", "true", "0"), long_rows, wide_rows);
+    twice("RNN, 2 levels both ways", T::RNN, recurrent("128", "2", "true", "true", "0"), long_rows, wide_rows);
+
+    // The [heads, steps, steps] weights are most of the first, little of the second
+    const Sequences many_steps{64, 64, 32}, few_steps{24, 192, 48};
+    twice("attention", T::MultiHeadAttention, {{"num_heads", "4"}}, many_steps, few_steps);
+    twice("attention, dropout", T::MultiHeadAttention, {{"num_heads", "8"}, {"dropout", "0.1"}}, many_steps, few_steps);
+    twice("linear attention", T::LinearAttention, {{"num_heads", "4"}}, many_steps, few_steps);
+    twice("linear attention, causal", T::LinearAttention, {{"num_heads", "8"}, {"causal", "true"}}, many_steps, few_steps);
+    const Settings block{{"num_heads", "4"}, {"dim_feedforward", "384"}};
+    const auto with = [&](Settings more) {
+        more.insert(block.begin(), block.end());
+        return more;
+    };
+    twice("encoder", T::TransformerEncoder, with({{"dropout", "0.1"}, {"norm_first", "false"}}), many_steps, few_steps);
+    twice("encoder, norm first", T::TransformerEncoder, with({{"dropout", "0"}, {"norm_first", "true"}}), many_steps, few_steps);
+    twice("decoder", T::TransformerDecoder, with({{"dropout", "0"}, {"norm_first", "false"}}), many_steps, few_steps);
+    twice("decoder, gated", T::CyxTransformerDecoder,
+          with({{"dropout", "0"}, {"norm_first", "true"}, {"norm_type", "rms_norm"}, {"ffn_type", "gated"}, {"num_kv_heads", "2"},
+                {"qk_norm", "true"}}),
+          many_steps, few_steps);
+    twice("decoder, 3 passes", T::CyxTransformerDecoder, with({{"dropout", "0.1"}, {"norm_first", "true"}, {"repeat", "3"}}),
+          many_steps, few_steps);
+    // Two of a kind: the second holds the last step's values while the first runs
+    const Layer encoder{T::TransformerEncoder, {{"d_model", "128"}, {"num_heads", "4"}, {"dim_feedforward", "512"}}};
+    cases.push_back({"two encoders", Chain("[128, 128]", {encoder, encoder, flatten, head}), 32});
+    cases.push_back({"two LSTMs", Chain("[32, 64]", {{T::LSTM, recurrent("256", "1", "false", "true", "0")},
+                                                     {T::LSTM, recurrent("256", "1", "false", "false", "0")}, head}), 64});
+    const auto cross = [&](int queries, int keys, int width, int batch) {
+        const auto graph = test::cross_attention_graph::CrossAttentionGraph(
+            {static_cast<size_t>(queries + keys), static_cast<size_t>(width)}, {queries}, width, 4, 2, false);
+        cases.push_back({"cross attention, " + std::to_string(queries) + " queries, " + std::to_string(keys) + " keys, " +
+                             std::to_string(width),
+                         Compile(graph.nodes, graph.links), batch});
+    };
+    // The graph runtime's gradients of every pin are counted beside the working
+    // set, and the attention's forward pass, its larger one, has none of them
+    for (const Sequences& s : {many_steps, few_steps}) {
+        cross(s.steps, s.steps, s.width, s.batch);
+        cases.back().at_most = 1.15;
+    }
+    cross(48, 96, 64, 32);  // counted with 48 keys: named, and not held against the peak
+    cases.back().at_least = 0.0;
+    cases.back().not_counted = 1;
+
     const bool cpu = af::getActiveBackend() == AF_BACKEND_CPU;
-    std::printf("  %-26s %8s %8s %8s %8s %8s %8s %8s %8s\n", "MiB", "held", "backward", "step", "estimate", "in use",
+    std::printf("  %-46s %8s %8s %8s %8s %8s %8s %8s %8s\n", "MiB", "held", "passes", "step", "estimate", "in use",
                 "total", "/in use", "/total");
-    for (const Case& c : cases) {
-        auto config = Chain(c.shape, c.layers);
+    for (Case& c : cases) {
+        auto& config = c.config;
         config.batch_size = c.batch;
-        config.optimizer_type = T::Adam;
+        if (c.name != "Dense stack, SGD") config.optimizer_type = T::Adam;
         config.learning_rate = 0.001f;
-        if (c.change) c.change(config);
         ModelLayers layers;
         std::string error;
         Check(ReadModelLayers(config, layers, error), c.name + ": " + error);
@@ -462,23 +550,80 @@ void CheckMeasured() {
         }
         const double total = static_cast<double>(held + (std::max)(estimate.backward_bytes, step));
         const double ratio = total / static_cast<double>(measured.in_use);
-        std::printf("  %-26s %8.1f %8.1f %8.1f %8.1f %8.1f %8.1f %8.2f %8.2f\n", c.name.c_str(), held / kMiB,
+        std::printf("  %-46s %8.1f %8.1f %8.1f %8.1f %8.1f %8.1f %8.2f %8.2f\n", c.name.c_str(), held / kMiB,
                     estimate.backward_bytes / kMiB, step / kMiB, total / kMiB, measured.in_use / kMiB,
                     measured.total / kMiB, ratio, total / static_cast<double>(measured.total));
-        // A provider's LSTM keeps nothing between its passes and works in
-        // buffers of its own, which ArrayFire does not count
-        const bool uncounted = c.name == "LSTM" &&
-                               SelectLayerProvider(ProviderRequestsForLayer(config, 0, CaptureCurrentNeuralDeviceTarget())).provider;
-        if (uncounted) std::printf("  (the LSTM ran on the device's provider: not compared)\n");
-        else if (!cpu) Check(ratio > 0.6 && ratio < 1.6, c.name + ": the estimate is " + std::to_string(ratio) + " of the peak");
-        if (cpu && !cpu_queue)
-            Check(ratio > c.at_least && ratio < 1.05, c.name + ": the estimate is " + std::to_string(ratio) + " of the peak");
-        const auto unsaid = std::count_if(c.layers.begin(), c.layers.end(), [](const auto& layer) {
-            return layer.first == T::LSTM || layer.first == T::TransformerEncoder;
-        });
-        Check(estimate.available && estimate.not_counted.size() == static_cast<size_t>(unsaid),
-              c.name + ": each recurrent or attention layer is named as not counted, and nothing else");
+        // A layer a provider runs works in buffers of the provider's own,
+        // which ArrayFire does not count
+        const bool provider = RunsOnProvider(config);
+        if (provider) std::printf("  (a layer ran on the device's provider: not compared)\n");
+        else if (!cpu && c.at_least > 0.0)
+            Check(ratio > 0.6 && ratio < 1.6, c.name + ": the estimate is " + std::to_string(ratio) + " of the peak");
+        if (cpu && !cpu_queue && c.at_least > 0.0)
+            Check(ratio > c.at_least && ratio < c.at_most, c.name + ": the estimate is " + std::to_string(ratio) + " of the peak");
+        Check(estimate.available && (provider || estimate.not_counted.size() == c.not_counted),
+              c.name + ": what is not counted is named, and nothing else");
     }
+}
+
+// Claims every recurrent and attention request of the CPU, and runs none.
+class ProviderStub final : public INeuralNetworkProvider {
+public:
+    const char* ProviderId() const override { return "cyxwiz.test-memory"; }
+    DeviceType Platform() const override { return DeviceType::CPU; }
+    std::string Version() const override { return "test"; }
+    NeuralCapability QueryCapability(const NeuralOpRequest&) const override {
+        NeuralCapability capability;
+        capability.supported = true;
+        return capability;
+    }
+    NeuralResourceEstimate EstimateResources(const NeuralOpRequest& request) const override {
+        NeuralResourceEstimate estimate;
+        if (request.op == NeuralOp::LstmForward) estimate.workspace_bytes = 1000;
+        if (request.op == NeuralOp::LstmBackward) estimate.workspace_bytes = 5000;
+        return estimate;
+    }
+    NeuralOpStatus Execute(const NeuralOpRequest&, NeuralOpBuffers&) override { return {}; }
+};
+
+// A layer the device's provider runs keeps no ArrayFire caches. The stub is the
+// CPU's; a GPU may have a provider of its own.
+void CheckProviderLayers() {
+    if (CaptureCurrentNeuralDeviceTarget().platform != DeviceType::CPU) {
+        std::printf("  (checked on the CPU only)\n");
+        return;
+    }
+    using Layer = std::pair<T, std::map<std::string, std::string>>;
+    const auto both = [](const TrainingConfiguration& config) {
+        const auto arrayfire = EstimateTrainingMemory(config);
+        NeuralProviderRegistry::Instance().Register(std::make_shared<ProviderStub>());
+        const auto provider = EstimateTrainingMemory(config);
+        NeuralProviderRegistry::Instance().UnregisterForTesting("cyxwiz.test-memory");
+        return std::pair{arrayfire, provider};
+    };
+    const Layer lstm{T::LSTM, {{"hidden_size", "16"}, {"return_sequences", "false"}}}, head{T::Dense, {{"units", "2"}}};
+    auto config = Chain("[32, 8]", {lstm, head});
+    config.batch_size = 4;
+    const auto [lstm_arrayfire, lstm_provider] = both(config);
+    // Its output's and input's, and the largest tensor's
+    const uint64_t gradients = (16 + 32 * 8) * 4 * 4 + 64 * 16 * 4;
+    Check(lstm_provider.activation_elements_per_sample == lstm_provider.output_elements_per_sample &&
+              lstm_arrayfire.activation_elements_per_sample > lstm_arrayfire.output_elements_per_sample &&
+              lstm_provider.backward_bytes == gradients + 5000 && lstm_provider.not_counted.empty(),
+          "an LSTM on a provider: no caches, and the larger pass's buffers as the provider says");
+
+    config = Chain("[32, 8]", {{T::LSTM, {{"hidden_size", "16"}, {"return_sequences", "false"}, {"bidirectional", "true"}}}, head});
+    const auto both_ways = both(config).second;
+    Check(both_ways.not_counted.size() == 1 && both_ways.not_counted[0].find("two directions") != std::string::npos,
+          "a bidirectional LSTM on a provider: what it keeps around the provider's two passes is named");
+
+    config = Chain("[64, 8]", {{T::MultiHeadAttention, {{"embed_dim", "8"}, {"num_heads", "2"}}}, {T::Flatten, {}}, head});
+    const auto [arrayfire, provider] = both(config);
+    const uint64_t weights = 2 * 64 * 64;
+    Check(arrayfire.activation_elements_per_sample - provider.activation_elements_per_sample == weights - 2 * 64 &&
+              arrayfire.not_counted.empty() && provider.not_counted.size() == 1 &&
+              provider.not_counted[0].find("provider") != std::string::npos,
+          "attention on a provider: no [heads, steps, steps] weights, and what the provider holds is named");
 }
 
 }  // namespace
@@ -499,6 +644,7 @@ int main() {
         }
     };
     run("step settings", CheckStepSettings);
+    run("layers on a provider", CheckProviderLayers);
     run("a large model", CheckLargeModel);
     run("measured steps", CheckMeasured);
     run("every layer", CheckFamilies);

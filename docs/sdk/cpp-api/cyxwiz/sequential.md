@@ -190,9 +190,9 @@ Modules are the objects owned by SequentialModel. They provide the stable runtim
 
 - `virtual std::vector<std::string> GetStateNames() const`: The names among GetParameters() that are state the module keeps, not trained (torch buffers, such as BatchNorm's running statistics): they have no gradient and the optimizer leaves them; checkpoints save them with the weights.
 
-- `virtual size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `virtual size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
-- `virtual size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const`: For memory estimates: the elements the module's backward pass holds at once while it runs (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. 0 when it needs no more than its gradients.
+- `virtual size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
 ## Conv1DModule
 
@@ -238,7 +238,7 @@ Reads a padded batch's lengths (SequenceLengthReader, one-shot): the model gives
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. 0 when it needs no more than its gradients.
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
 
@@ -290,7 +290,7 @@ Preserves the existing `[H,W,C,N]` Tensor contract and convolution math. The nod
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. 0 when it needs no more than its gradients.
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -336,7 +336,7 @@ SequentialModel adapter for DepthwiseConv2DLayer ([H,W,C,N] -> [out_h,out_w,C\*M
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. 0 when it needs no more than its gradients.
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -384,7 +384,7 @@ Preserves the existing `[H,W,C,N]` Tensor contract and native formulas. Studio r
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. 0 when it needs no more than its gradients.
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -432,7 +432,7 @@ Rows [N, C\*D\*H\*W] in torch's channel-major order (x.view(N, C, D, H, W)) -> r
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. 0 when it needs no more than its gradients.
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -1147,7 +1147,11 @@ For `Backward` with `return_sequences=false`, the incoming `[batch, hidden]` gra
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
+
+- `size_t GradientSumElements() const`: The weight gradients its backward pass holds while it sums them over the steps, one level at a time: elements whatever the batch.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -1199,7 +1203,11 @@ Mirrors LSTMModule: the underlying GRULayer always returns the full sequence out
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
+
+- `size_t GradientSumElements() const`: The weight gradients its backward pass holds while it sums them over the steps, one level at a time: elements whatever the batch.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -1251,7 +1259,11 @@ Mirrors LSTMModule: Keras-style `return_sequences=false` reduction to the last t
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
+
+- `size_t GradientSumElements() const`: The weight gradients its backward pass holds while it sums them over the steps, one level at a time: elements whatever the batch.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -1305,7 +1317,9 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. Use a Flatten or pooli
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -1359,7 +1373,11 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. The wrapped decoder la
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
+
+- `size_t PassGradientElements() const`: The gradients of each pass of a looped block (repeat > 1), kept beside their sum: elements whatever the batch; 0 for one pass.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -1434,7 +1452,9 @@ Consumes and returns `[batch, seq_len, embed_dim]` tensors. Cross attention (sep
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -1496,7 +1516,9 @@ Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, 
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
 ## LengthRegulatorModule
 
@@ -1658,7 +1680,9 @@ Input and output [batch, seq_len, embed_dim]. Per head, with learned projections
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -1844,7 +1868,7 @@ Dropout module for regularization.
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
 ## FlattenModule
 
@@ -2336,7 +2360,7 @@ BatchNorm1D module for normalizing activations in MLPs Normalizes across the bat
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
 - `std::vector<std::string> GetStateNames() const override`: The names among GetParameters() that are state the module keeps, not trained (torch buffers, such as BatchNorm's running statistics): they have no gradient and the optimizer leaves them; checkpoints save them with the weights.
 
@@ -2388,7 +2412,7 @@ LayerNorm module for transformer and sequence activations. Normalizes over the l
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
 - `IncrementalDecoding GetIncrementalDecoding() const override`: Position-wise only when it normalizes over the feature axis alone.
 
@@ -2436,7 +2460,7 @@ Preserves the existing `[H,W,C,N]` contract. Studio remains blocked until the pr
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
 ## InstanceNorm2DModule
 
@@ -2524,7 +2548,7 @@ BatchNorm2D (torch.nn.BatchNorm2d) on `[H,W,C,N]`: per-channel batch statistics 
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
 - `std::vector<std::string> GetStateNames() const override`: The names among GetParameters() that are state the module keeps, not trained (torch buffers, such as BatchNorm's running statistics): they have no gradient and the optimizer leaves them; checkpoints save them with the weights.
 
@@ -2576,7 +2600,7 @@ Batch Norm inside a Conv1D section: SequenceBatchNormLayer on `[L,C,N]` (torch.n
 
 - `std::string GetName() const override`: Get module name for debugging.
 
-- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
 - `std::vector<std::string> GetStateNames() const override`: The names among GetParameters() that are state the module keeps, not trained (torch buffers, such as BatchNorm's running statistics): they have no gradient and the optimizer leaves them; checkpoints save them with the weights.
 

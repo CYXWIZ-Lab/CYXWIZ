@@ -80,11 +80,12 @@ Two more tabs:
   (estimate)** breaks down the memory one step needs: weights, gradients,
   optimizer state, kept state and one batch's activations. **Total** is the
   peak: these, and the larger of what the backward pass and the optimizer
-  step add for a moment. It also names what has no known size and is not
-  counted: what a recurrent, attention or Transformer layer holds while it
-  runs, or what an extension keeps without saying so. For such a model the
-  estimate usually comes out low; an LSTM that runs on the device's neural
-  provider can need less than it says. When the device's memory is known the
+  step add for a moment. It also names what it does not count: what an
+  extension keeps without saying so, what the device's neural provider holds
+  for an attention layer, what a bidirectional recurrent layer keeps around its
+  two directions when a provider runs it, and the number of keys of a Cross Attention that
+  reads more or fewer keys than queries (it is counted with as many). For
+  such a model the estimate can be off. When the device's memory is known the
   last row gives the share, and above 100% it suggests a smaller batch or
   input. The model is never built whole for the estimate, so a model larger
   than the device gets one too. The estimate never blocks training. A
