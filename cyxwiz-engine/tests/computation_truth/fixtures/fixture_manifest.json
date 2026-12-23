@@ -87,7 +87,9 @@
    "generator_sha256": "b7a0faa6cd4c0a162c3315d642da115d40797ebb0098c300a673773ff4e9ef68"
   },
   "conv1d_paths_pytorch.json": {
-   "generator": "reference/generate_conv1d_paths_fixtures.py"
+   "fixture_sha256": "4167daedd17edd4e1f8ca42d39908d94bcc66d7dadd1425dc3bb2a31bbaf40d9",
+   "generator": "reference/generate_conv1d_paths_fixtures.py",
+   "generator_sha256": "2cd8efae14f56a42c6b90b04b7afd537e122b8fa5b8800c827e01837aded7539"
   },
   "conv3d_pytorch.json": {
    "fixture_sha256": "7a5973a16bc476b1fdadd16721b61d633cf029427f68cefef8bcea63785c47ef",
@@ -482,9 +484,9 @@
    "generator_sha256": "bed1372c44f70ea83d9aa74a0944c96659069a5a854b030af7756859059fc83b"
   },
   "tiny_tts_pytorch.json": {
-   "fixture_sha256": "98b722dd16ea1b79c215887a7e527549904bccd5195ce48f4ffac4c39ec5291e",
+   "fixture_sha256": "c684fb28f650b516e9e1d7e8a3f34473be52d196709e3d1a4ac4cd02be995456",
    "generator": "reference/generate_tiny_tts_fixtures.py",
-   "generator_sha256": "0d29fe301ccbdd6b7f583f63777546da5ff7e4152c7b5edc82dd353c34a0a7f5"
+   "generator_sha256": "473f746db4d4cd4b9ad63793d94e0e6f4296e97dfe47f246f6ffbd0738c7e199"
   },
   "train_trajectory_pytorch.json": {
    "fixture_sha256": "baf382b3ed75d51b90f94bc0dc4af820f71dc88ac24690a81a6f87960222143c",

@@ -548,7 +548,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "forward, input gradient, parameter gradients vs PyTorch (4 cases, one forward/backward each); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); also 3 Conv1D graph cases (output, parameter gradients); dilation 2 and 3, groups 2, depthwise (groups = channels) and depthwise multiplier 2, strides 1 to 3 vs F.conv1d (float64): output, input gradient, dL/dW, dL/db, 9 cases; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside a whole section (Conv1D d2 -> ReLU -> MaxPool1D -> Conv1D groups 2 s2 -> AvgPool1D -> masked close) against each row alone through torch; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits, lengths all L give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "forward, input gradient, parameter gradients vs PyTorch (4 cases, one forward/backward each); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); also 3 Conv1D graph cases (output, parameter gradients); dilation 2 and 3, groups 2, depthwise (groups = channels) and depthwise multiplier 2, strides 1 to 3 vs F.conv1d (float64): output, input gradient, dL/dW, dL/db, 9 cases; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside a whole section (Conv1D d2 -> ReLU -> MaxPool1D -> Conv1D groups 2 s2 -> AvgPool1D -> masked close) against each row alone through torch; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits, lengths all L give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); in graphs that branch, 20 training steps against torch running each row alone: output, every gradient, the losses, every parameter",
    "evidence": [
     {
      "test": "test_computation_truth_spatial_layers",
@@ -584,6 +584,17 @@
       "cases/conv_short_row",
       "section/cases/section_mean_std",
       "section/cases/section_max"
+     ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/text_cnn_345_padded",
+      "cases/conv1d_residual_padded",
+      "cases/conv1d_residual_strided",
+      "cases/flatten_two_branches",
+      "cases/lstm_beside_conv1d"
      ]
     }
    ],
@@ -1598,7 +1609,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.LSTM (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a bidirectional LSTM after an embedding, 5 steps vs PyTorch running the Engine's export (Adam, clip); dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.LSTM(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences); padded rows (lengths 6, 2, 1, 4 of 6 steps, uni / bi, 1-2 levels): outputs, the last real step and every gradient vs pack_padded_sequence, each row alone gives its padded output, a one-direction layer returning every step is bit for bit unchanged at the real steps; level 2: a bidirectional tagger and an LSTM classifier on padded token rows (the Text Tokenizer's lengths) vs PyTorch packing them",
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.LSTM (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a bidirectional LSTM after an embedding, 5 steps vs PyTorch running the Engine's export (Adam, clip); dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.LSTM(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences); padded rows (lengths 6, 2, 1, 4 of 6 steps, uni / bi, 1-2 levels): outputs, the last real step and every gradient vs pack_padded_sequence, each row alone gives its padded output, a one-direction layer returning every step is bit for bit unchanged at the real steps; level 2: a bidirectional tagger and an LSTM classifier on padded token rows (the Text Tokenizer's lengths) vs PyTorch packing them; in graphs that branch, 20 training steps against torch running each row alone: output, every gradient, the losses, every parameter",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1630,6 +1641,13 @@
      "cases": [
       "cases/lstm_l2_dropout",
       "cases/lstm_bi_l2_dropout"
+     ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/lstm_beside_conv1d"
      ]
     }
    ],
@@ -1928,7 +1946,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "vs F.max_pool1d (float64, ceil_mode off): output and input gradient, 8 cases: overlapping windows, padding 1, a tie case (the first step of the window takes the gradient, by construction on every backend), NaN in a window (the last NaN takes it, torch's CPU rule), real steps equal to the padding's value; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "vs F.max_pool1d (float64, ceil_mode off): output and input gradient, 8 cases: overlapping windows, padding 1, a tie case (the first step of the window takes the gradient, by construction on every backend), NaN in a window (the last NaN takes it, torch's CPU rule), real steps equal to the padding's value; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); in graphs that branch, 20 training steps against torch running each row alone: output, every gradient, the losses, every parameter",
    "evidence": [
     {
      "test": "test_computation_truth_sequence_windows",
@@ -1944,6 +1962,13 @@
       "cases/max_ties_padded",
       "section/cases/section_mean_std",
       "section/cases/section_max"
+     ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/flatten_two_branches"
      ]
     }
    ],
@@ -2820,7 +2845,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "covered",
-   "checks": "the SequencePoolLayer checks through the module (one-shot lengths, SetSequenceLengths); closing the Conv1D section (time-first, the lengths after the section's windows): the section cases against each row alone through torch (mean + std, max; a row with no step left pools to 0, std sqrt(1e-5)); without lengths the max is af::max's bit for bit and the mean's difference from af::mean is measured",
+   "checks": "the SequencePoolLayer checks through the module (one-shot lengths, SetSequenceLengths); closing the Conv1D section (time-first, the lengths after the section's windows): the section cases against each row alone through torch (mean + std, max; a row with no step left pools to 0, std sqrt(1e-5)); without lengths the max is af::max's bit for bit and the mean's difference from af::mean is measured; in graphs that branch, 20 training steps against torch running each row alone: output, every gradient, the losses, every parameter",
    "evidence": [
     {
      "test": "test_computation_truth_sequence_pool",
@@ -2851,6 +2876,16 @@
      "cases": [
       "section/cases/section_mean_std",
       "section/cases/section_max"
+     ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/text_cnn_345_padded",
+      "cases/conv1d_residual_padded",
+      "cases/conv1d_residual_strided",
+      "cases/lstm_beside_conv1d"
      ]
     }
    ],
