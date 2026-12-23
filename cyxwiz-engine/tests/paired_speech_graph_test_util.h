@@ -12,6 +12,9 @@
 
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/gui/node_import_guardrails.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <map>
@@ -251,6 +254,37 @@ inline std::string ErrorsOf(const cyxwiz::TrainingConfiguration& config) {
     for (const auto& issue : config.issues)
         if (issue.level == cyxwiz::IssueLevel::Error) text += "[" + issue.node_name + "] " + issue.message + "; ";
     return text;
+}
+
+// The graph as the editor saves it (a run's graph.cyxgraph): each node's id,
+// type, name and parameters, each link by its pins' indices.
+inline std::string SavedGraphJson(const Graph& g) {
+    nlohmann::json document = ::gui::detail::CreateSerializedGraphDocument("1.0");
+    document["nodes"] = nlohmann::json::array();
+    document["links"] = nlohmann::json::array();
+    for (const auto& node : g.nodes)
+        document["nodes"].push_back({{"id", node.id},
+                                     {"type", static_cast<int>(node.type)},
+                                     {"name", node.name},
+                                     {"parameters", node.parameters}});
+    const auto index_of = [&g](int node, int pin, bool input) {
+        for (const auto& n : g.nodes) {
+            if (n.id != node) continue;
+            const auto& pins = input ? n.inputs : n.outputs;
+            for (size_t i = 0; i < pins.size(); ++i)
+                if (pins[i].id == pin) return static_cast<int>(i);
+        }
+        return -1;
+    };
+    for (const auto& link : g.links)
+        document["links"].push_back({{"id", link.id},
+                                     {"from_node", link.from_node},
+                                     {"from_pin", link.from_pin},
+                                     {"from_pin_index", index_of(link.from_node, link.from_pin, false)},
+                                     {"to_node", link.to_node},
+                                     {"to_pin", link.to_pin},
+                                     {"to_pin_index", index_of(link.to_node, link.to_pin, true)}});
+    return document.dump(2);
 }
 
 }  // namespace cyxwiz::test::paired_graph

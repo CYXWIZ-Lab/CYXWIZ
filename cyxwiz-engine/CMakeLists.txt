@@ -6195,6 +6195,16 @@ target_link_libraries(test_speech_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speech_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speech_training)
 
+# ===== Test: a trained speech model speaks from its checkpoint folder alone (TOFIX251 251.18) =====
+add_executable(test_speak_model
+    tests/test_speak_model.cpp
+)
+target_link_libraries(test_speak_model PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speak_model PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speak_model)
+target_compile_definitions(test_speak_model PRIVATE
+    CYXWIZ_SPEAK_MEL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/speak_mel_pytorch.json")
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -10024,6 +10034,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_paired_speech_source
     test_speech_batcher
     test_speech_training
+    test_speak_model
     test_audio_training
     test_audio_clip_policy
     test_audio_normalize
