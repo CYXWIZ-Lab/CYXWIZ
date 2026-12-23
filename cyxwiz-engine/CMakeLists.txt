@@ -6311,6 +6311,11 @@ target_link_libraries(test_audio_clip_policy PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_clip_policy PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_clip_policy)
 
+# ===== Test: a sequence's path along a branched graph's edges, its length rule in closed form (TOFIX251 251.20a) =====
+add_executable(test_sequence_paths tests/test_sequence_paths.cpp)
+configure_training_executor_harness(test_sequence_paths)
+add_test(NAME sequence_paths COMMAND test_sequence_paths)
+
 # ===== Test: Conv1D sections in branched graphs against their layers run by hand, audio and rows (TOFIX251 251.10d audit) =====
 add_executable(test_conv1d_branches
     tests/test_conv1d_branches.cpp

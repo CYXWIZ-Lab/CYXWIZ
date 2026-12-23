@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 511 | 369 |
+| Engine tests | 512 | 370 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -609,6 +609,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_runtime_log_store` | Checks `core/runtime_log_sink.h` *(no description in the source yet)* | no |
 | `test_sandbox_timeout` | The Python sandbox stops code that runs past its timeout. | yes |
 | `test_sequence_logprob` | Per-sequence log-probabilities for the preference step (DPO). | no |
+| `test_sequence_paths` | The path of a sequence along a branched graph's edges (sequence_paths.h). | yes |
 | `test_speak_session` | The Speak window's jobs. | yes |
 | `test_weight_file` | The weight file reader against files written by PyTorch and safetensors. | yes |
 
