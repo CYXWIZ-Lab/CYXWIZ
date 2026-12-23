@@ -77,8 +77,10 @@ public:
     bool Start(std::shared_ptr<TrainedPolicy> policy, PlaybackSpeed speed, bool best, std::string& error);
     // The next Start plays in these conditions instead of the policy's own:
     // environment settings and the first episode's seed (a stress test's level,
-    // to watch its first episode again). Used once.
-    void SetConditions(std::map<std::string, std::string> settings, uint64_t first_seed);
+    // to watch its first episode again). `start` plays start `start` of an
+    // evaluation's condition again: copy `start` of as many copies and one, as
+    // the evaluation plays it. Used once.
+    void SetConditions(std::map<std::string, std::string> settings, uint64_t first_seed, int start = 0);
     // Called on the playback's thread before every episode (the first one
     // too), never while an action is computed: it may change the policy's
     // networks (a training run's preview) and give the plugin's view a new
@@ -124,9 +126,11 @@ private:
     std::atomic<bool> remove_ghost_{false};
     std::map<std::string, std::string> settings_;
     uint64_t first_seed_ = 0;
+    int start_ = 0;                    // the copy that is shown; those before it are played too
     bool pending_conditions_ = false;  // for the next Start
     std::map<std::string, std::string> pending_settings_;
     uint64_t pending_seed_ = 0;
+    int pending_start_ = 0;
     std::thread worker_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> paused_{false};

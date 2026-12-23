@@ -112,7 +112,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_rl_device_presentation` | What the RL surfaces say about a PPO run's device. | yes |
 | `test_rl_engine_terms` | A task's Python terms without Python. | yes |
 | `test_rl_episode_terms` | The episode term log: each reward term summed per copy over an episode, the last episodes kept, endings counted. | yes |
-| `test_rl_evaluate_presentation` | What the Evaluate tab says (core/rl_evaluate_presentation). | yes |
+| `test_rl_evaluate_presentation` | What the Evaluate tab says (core/rl_evaluate_presentation), and its report (core/rl/evaluation_report). | yes |
 | `test_rl_graph_compile` | A reinforcement learning graph compiles. | yes |
 | `test_rl_graph_training` | Train on an RL graph, as the Engine's Train does it. | yes |
 | `test_rl_playback_presentation` | The Policy Playback panel's words: status, buttons, facts, where the copy is seen, the action in words, the policy's line. | yes |

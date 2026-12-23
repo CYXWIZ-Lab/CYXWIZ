@@ -1,6 +1,9 @@
-// What the Evaluate tab says (core/rl_evaluate_presentation).
+// What the Evaluate tab says (core/rl_evaluate_presentation), and its report (core/rl/evaluation_report).
 
+#include "../src/core/rl/evaluation_report.h"
 #include "../src/core/rl_evaluate_presentation.h"
+
+#include <nlohmann/json.hpp>
 
 #include <cstdio>
 #include <cstdlib>
@@ -69,7 +72,7 @@ void CheckSetUp() {
 void CheckResults() {
     const auto spec = Go1();
     std::vector<std::vector<EvaluatedCondition>> results = {
-        {Played(913.8, 0, 10), Played(406.5, 6, 10), Played(414.5, 8, 10)},
+        {Played(913.8, 0, 10), Played(406.5, 6, 10), Played(414.7, 8, 10)},
         {Played(450.9, 0, 10), Played(338.6, 7, 10), Played(366.9, 2, 10)}};
     const auto r = BuildResults(spec, {}, results);
     Check(r.endings.size() == 2 && r.endings[0].tone == Tone::Good && r.endings[1].text == "Tipped over" &&
@@ -133,9 +136,41 @@ void CheckGoal() {
     Check(OpenCondition(spec, {}, {}, 9).starts.empty(), "a condition that is not there");
 }
 
+void CheckReport() {
+    rl::EvaluationRecord record;
+    record.spec.environment_key = "cyxwiz.test:Track";
+    record.spec.environment_settings = {{"wind", "0"}};
+    record.spec.players = {{"a, \"fast\"", EvaluationPlayer::Kind::Policy, nullptr},
+                           {"Random actions", EvaluationPlayer::Kind::RandomActions, nullptr}};
+    record.spec.conditions = {{"Windy", {{"wind", "0.4"}}, 2000000, EvaluationUse::HeldOut}, {"Calm", {}, 2001000, EvaluationUse::Unmarked}};
+    record.spec.episodes = 2;
+    record.sources = {{"a.cyxmodel", "abc"}};
+    record.complete = false;
+    EvaluatedCondition part;
+    part.endings = {"fell"};
+    part.episodes = {{0.1, 7, true, 0}, {2.5, 50, false, -1}};
+    record.results = {{part}, {part}};
+    const auto csv = rl::EvaluationCsv(record);
+    Same(csv.substr(0, csv.find('\n')), "condition,use,seed,start,player,return,steps,ended");
+    Check(csv.find("Windy,held_out,2000000,1,\"a, \"\"fast\"\"\",0.1,7,fell\n") != std::string::npos, "a row an episode: " + csv);
+    Check(csv.find("Windy,held_out,2000000,2,Random actions,2.5,50,step_limit\n") != std::string::npos, "every player's");
+    Check(csv.find("Calm") == std::string::npos, "what was not played is not there");
+    const auto json = nlohmann::json::parse(rl::EvaluationJson(record), nullptr, false);
+    Check(!json.is_discarded() && json["format"] == "cyxwiz.rl_evaluation" && json["complete"] == false, "the JSON reads back");
+    if (json.is_discarded()) return;
+    Check(json["players"][0]["sha256"] == "abc" && json["players"][1]["kind"] == "random_actions" &&
+              !json["players"][1].contains("file"),
+          "who played");
+    Check(json["conditions"][0]["settings"]["wind"] == "0.4" && json["conditions"][1]["use"] == "not_said", "on what");
+    Check(json["results"].size() == 2 && json["results"][0]["episodes"][0]["return"] == 0.1 &&
+              json["results"][0]["episodes"][0]["ended"] == "fell",
+          "and every episode");
+}
+
 }  // namespace
 
 int main() {
+    CheckReport();
     CheckSetUp();
     CheckResults();
     CheckGoal();

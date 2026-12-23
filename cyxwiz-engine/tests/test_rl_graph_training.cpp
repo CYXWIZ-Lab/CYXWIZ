@@ -281,6 +281,20 @@ void CheckEvaluation(const std::shared_ptr<cyxwiz::rl::TrainedPolicy>& policy) {
               same(fewer.results[0][1].episodes[3], all.results[0][1].episodes[3]),
           "start 4 plays again in a batch of four");
 
+    // Watch plays start 4 again: its first episode is the evaluation's
+    PolicyPlayback again;
+    auto settings = spec.environment_settings;
+    for (const auto& [key, value] : spec.conditions[0].settings) settings[key] = value;
+    again.SetConditions(settings, spec.conditions[0].seed, 3);
+    std::string error;
+    Check(again.Start(policy, PlaybackSpeed::Fastest, true, error), "a start is played again: " + error);
+    for (int i = 0; i < 3000 && again.Get().returns.empty() && again.Get().state == PolicyPlayback::State::Playing; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto seen = again.Get();
+    again.Stop();
+    Check(!seen.returns.empty() && seen.returns[0] == all.results[0][0].episodes[3].total_return,
+          "with the return the evaluation gave it " + seen.message);
+
     // Training met every step up to its limit: only longer episodes can be held out
     auto held_out = spec;
     held_out.conditions[0].use = EvaluationUse::HeldOut;

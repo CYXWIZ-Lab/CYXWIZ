@@ -354,9 +354,10 @@ It opens with **Train** on an RL graph, and from **Train > RL Training
 Dashboard** at any time (with no run it says how to start one). It uses the
 same parts and words as the [Training Dashboard](../main-window/training-dashboard.md).
 
-The dashboard has three tabs. **Task rules** says what the task is. **Train**
+The dashboard has four tabs. **Task rules** says what the task is. **Train**
 has the run, its figures and its charts, and is selected whenever a run starts.
-**Python SDK** has the scripts for the open graph.
+**Python SDK** has the scripts for the open graph. **Evaluate** plays trained
+policies on conditions you choose.
 
 ### The Task rules tab
 
@@ -531,6 +532,47 @@ last episode reward (best, mean), episode length and policy loss.
   it with a Python of its own, outside the Engine.
 - The topics under the scripts say what a script needs and how to pause,
   change values and step many copies.
+
+### The Evaluate tab
+
+A high return in training says little about ground, wind or starts the policy
+has not met. **Evaluate** plays a trained policy on conditions you choose, with
+its best actions, and shows how it did on each.
+
+1. Under **Policies**, check the policy. It is the last run's, or the one
+   loaded for the graph; **Load...** takes another saved `.cyxmodel`.
+2. Optional: under **Compare with**, load a second policy of the same
+   environment. Tick **No action** or **Random actions** to see what a policy
+   that learned nothing would get.
+3. Under **Conditions**, add what to test. **Suggested by the task** offers
+   conditions from the environment's plugin; **Add** makes your own from a
+   name, the settings that differ from the policy's own, and its use. Choose a
+   name to edit it.
+4. Set **Episodes each** and **First seed**, then choose **Evaluate**.
+
+**Use** says whether training met the condition. The Engine refuses to call one
+**Held out** when its settings are the training's, or when the environment's
+plugin says training covered it: a Cart Pole policy trained for 500 steps has
+already met every shorter episode. When a plugin cannot tell, the tab says so
+and you decide. A first seed that a policy was trained with is refused too.
+
+Start 1 of a condition is the same start for every policy, so a difference
+comes from the policies and not from luck.
+
+- **While it runs**, finished conditions appear in the table. **Stop** keeps
+  them. Starting a training run stops an evaluation.
+- **Results** gives the mean return of the seen and the held-out conditions,
+  how many episodes ended early or reached the goal, and a row for each
+  condition with a bar of how its episodes ended. Read the return and the bar
+  together: a policy that hardly moves also falls less.
+- **Choose a condition** to see every start. **Watch** plays that exact start
+  again in the Policy Playback panel, with the second policy as a ghost.
+- **Export report...** writes the policies (with their files' SHA-256), the
+  settings, the seeds and every episode: JSON for the whole record, CSV with a
+  row for each episode.
+
+An evaluation stops with an error when an episode passes 100,000 steps: give
+the environment a step limit.
 
 ## Play, save and load the trained policy
 

@@ -505,6 +505,8 @@ set(ENGINE_SOURCES
     src/gui/rl_check_card.cpp
     src/gui/rl_rules_view.cpp
     src/gui/rl_python_view.cpp
+    src/gui/rl_setting_field.cpp
+    src/gui/rl_evaluate_tab.cpp
     src/gui/node_editor_add_search.cpp
     src/gui/node_editor_icons.cpp
     src/gui/node_documentation.cpp
@@ -1223,6 +1225,7 @@ add_library(cyxwiz-rl-run STATIC
     src/core/rl/rl_training_run.cpp
     src/core/rl/trained_policy.cpp
     src/core/rl/policy_evaluation.cpp  # plays policies on chosen conditions, each on the same starts
+    src/core/rl/evaluation_report.cpp  # an evaluation as JSON and CSV
     src/core/rl_playback_presentation.cpp
     src/core/rl_evaluate_presentation.cpp  # what the Evaluate tab says
     src/core/formats/cyxmodel_format.cpp

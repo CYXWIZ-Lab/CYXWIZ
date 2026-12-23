@@ -10,7 +10,8 @@
 // learner's own cards (SAC: critic and actor loss, entropy weight, replay
 // buffer) and the Stable-Baselines3 reference of the same settings. The words
 // come from core/rl_dashboard_presentation. That is the Train tab; the Task
-// rules tab says what the task is (core/rl_rules_presentation). UI thread only.
+// rules tab says what the task is (core/rl_rules_presentation), and the
+// Evaluate tab plays trained policies on chosen conditions (rl_evaluate_tab). UI thread only.
 
 #include "../panel.h"
 #include "../plot/plot_view.h"
@@ -33,6 +34,7 @@
 
 namespace gui {
 class RLCheckCard;
+class RLEvaluateTab;
 }
 
 namespace cyxwiz {
@@ -119,11 +121,14 @@ public:
     // tab shows: asked every frame the tab is drawn
     using PythonPage = std::function<rl_python::Page()>;
     void SetPythonPage(PythonPage page) { python_page_ = std::move(page); }
+    // The Evaluate tab, for its host to connect it to the policies and the playback
+    ::gui::RLEvaluateTab& Evaluate() { return *evaluate_; }
     // Shows the window at its Task rules tab, with the graph's rules even while
     // a run trains (the user asked for a node's)
     void ShowRules();
-    // Stops a Check task of an environment `uses` owns, and waits for it (its plugin is stopping)
-    void StopCheckIfUses(const std::function<bool(const std::string& environment_key)>& uses);
+    // Stops a Check task and an evaluation of an environment `uses` owns, and waits for them (its
+    // plugin is stopping)
+    void StopIfUses(const std::function<bool(const std::string& environment_key)>& uses);
     // The device the run trains on, once its preflight is done, and the note
     // under the header (core/rl_device_presentation DashboardNote)
     void SetRunDevice(const rl_device::RunDevice& device, std::string note);
@@ -207,11 +212,12 @@ private:
     int watch_ = 0;
     int watch_every_ = 20;
 
-    enum class Tab { Rules, Train, Python };
+    enum class Tab { Rules, Train, Python, Evaluate };
     std::optional<Tab> select_tab_ = Tab::Train;  // to select in the next frame
     GraphRules graph_rules_;
     PythonPage python_page_;
     std::unique_ptr<::gui::RLCheckCard> check_card_;  // the Task rules tab's Check task
+    std::unique_ptr<::gui::RLEvaluateTab> evaluate_;
     bool rules_of_graph_ = false;  // asked for by ShowRules, until the next run
     int rules_frame_ = -1;  // the last frame the Task rules tab was drawn in
 

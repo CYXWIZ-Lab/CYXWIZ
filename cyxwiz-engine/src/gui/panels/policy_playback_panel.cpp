@@ -61,6 +61,26 @@ bool PolicyPlaybackPanel::Play(std::shared_ptr<rl::TrainedPolicy> policy, std::s
     return true;
 }
 
+bool PolicyPlaybackPanel::WatchStart(std::shared_ptr<rl::TrainedPolicy> policy, std::string file_name,
+                                     std::shared_ptr<rl::TrainedPolicy> ghost, std::string ghost_file,
+                                     std::map<std::string, std::string> settings, uint64_t seed, int start,
+                                     std::string& error) {
+    ghost_policy_ = std::move(ghost);
+    ghost_file_ = std::move(ghost_file);
+    ArmGhost(policy, file_name);
+    playback_.SetConditions(std::move(settings), seed, start);
+    // The best actions, as the evaluation took them
+    if (!playback_.Start(std::move(policy), playback_.Speed(), true, error)) return false;
+    if (on_play_) on_play_();
+    start_error_.clear();
+    file_name_ = std::move(file_name);
+    view_opened_ = false;
+    visible_ = true;
+    select_play_ = true;
+    ImGui::SetWindowFocus("Policy Playback");
+    return true;
+}
+
 void PolicyPlaybackPanel::Stop() {
     playback_.Stop();
     stress_.Stop();

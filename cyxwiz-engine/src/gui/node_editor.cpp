@@ -57,6 +57,7 @@
 #include "../core/file_dialogs.h"
 #include "../plugin/engine_plugin_context.h"
 #include "panels/policy_playback_panel.h"
+#include "rl_evaluate_tab.h"
 #include "../plugin/registries/plugin_environment_registry.h"
 #include "../core/plot/plot_model.h"
 #include "../scripting/scripting_engine.h"
@@ -270,7 +271,7 @@ NodeEditor::NodeEditor()
         }
         // Its playback and its stress test (each steps its own copies)
         rl_playback_->StopIfUses(owned);
-        if (rl_dashboard_) rl_dashboard_->StopCheckIfUses(owned);
+        if (rl_dashboard_) rl_dashboard_->StopIfUses(owned);
     });
 
     // An RL graph's Environment names an environment of the plugin
@@ -4225,6 +4226,15 @@ void NodeEditor::EnsureRLDashboard() {
             in.learner = cyxwiz::RLAlgorithmName(cyxwiz::RLAlgorithmOf(shown.learner));
         return cyxwiz::rl_python::BuildPage(in);
     });
+    RLEvaluateTab::Host host;
+    host.policy = [this] { return RLEvaluateTab::Choice{rl_policy_, rl_policy_path_}; };
+    host.watch = [this](const RLEvaluateTab::Watched& w, std::string& error) {
+        const auto name = [](const RLEvaluateTab::Choice& choice) { return choice.file.filename().string(); };
+        return rl_playback_->WatchStart(w.policy.policy, name(w.policy), w.ghost.policy, name(w.ghost), w.settings, w.seed,
+                                        w.start, error);
+    };
+    host.starting = [this] { rl_playback_->Stop(); };  // one user of the networks at a time
+    rl_dashboard_->Evaluate().SetHost(std::move(host));
 }
 
 void NodeEditor::ShowRLDashboard() {
@@ -4340,6 +4350,7 @@ void NodeEditor::PollRLTraining() {
         rl_policy_ = std::move(trained);
         rl_policy_from_run_ = true;
         rl_policy_file_.clear();
+        rl_policy_path_.clear();
         rl_policy_message_.clear();
         if (cyxwiz::core::EngineConfig::Instance().PlayPolicyAfterTraining()) {
             std::string why;
@@ -4399,7 +4410,8 @@ bool NodeEditor::LoadRLPolicy(const std::string& path, std::string& error) {
 
 void NodeEditor::KeepLoadedRLPolicy(std::unique_ptr<cyxwiz::rl::TrainedPolicy> policy, const std::string& path) {
     rl_policy_ = std::shared_ptr<cyxwiz::rl::TrainedPolicy>(std::move(policy));
-    rl_policy_file_ = std::filesystem::path(path).filename().string();
+    rl_policy_path_ = path;
+    rl_policy_file_ = rl_policy_path_.filename().string();
     rl_policy_message_ = "Loaded " + rl_policy_file_;
     spdlog::info("Loaded the {} policy {} ({})", cyxwiz::RLAlgorithmName(rl_policy_->config.algorithm), path,
                  rl_policy_->config.environment.id);
