@@ -45,6 +45,7 @@ SDK installs, with the types it declares, is listed in
 | `plugin/interfaces/i_preferences_provider.h` | `IPreferencesProvider`, `PluginPreferencesSection` (settings in Preferences, API 1.4) |
 | `plugin/interfaces/i_simulation_provider.h` | `ISimulationProvider`, `PluginSimulationNodeInfo`, `PluginSimulationGraphNode`, `PluginSimulationBeginResult` (graph simulation runs, API 1.4) |
 | `plugin/interfaces/i_environment_provider.h` | `IEnvironmentProvider`, `IEnvironmentBatch`, `PluginEnvironmentInfo`, `PluginEnvironmentQuantity`, `PluginEnvironmentSetting`, `PluginSettingKind`, `PluginSettingOption`, `PluginEnvironmentStat`, `PluginEnvironmentStepBuffers`, `PluginEnvironmentCreateResult` (environments for reinforcement learning, API 1.4) |
+| `plugin/interfaces/i_environment_evaluation_provider.h` | `IEnvironmentEvaluationProvider`, `PluginEnvironmentEvaluation`, `PluginEvaluationCondition`, `PluginTrainingCoverage` (how to test a policy fairly, optional) |
 | `plugin/interfaces/i_environment_rules_provider.h` | `IEnvironmentRulesProvider`, `PluginEnvironmentRules`, `PluginEnvironmentRule`, `PluginRuleKind` (an environment's rules in words, optional) |
 | `plugin/interfaces/i_task_provider.h` | `ITaskProvider`, `PluginTaskDescription`, `PluginTaskTermKind`, `PluginTaskParameter`, `PluginTaskParameterKind`, `PluginTaskGroup`, `PluginTaskModel`, `PluginTaskCheck`, `PluginTaskTermSummary`, `PluginTaskParts` (tasks built in the graph, API 1.7) |
 | `plugin/interfaces/i_program_service.h` | `IProgramService`, `PluginProgramStatus`, `PluginProgramState`, `PluginProgramStart` (programs a plugin brings, API 1.8) |
@@ -134,7 +135,7 @@ Plugin Manager card and in the log. A `signature` field left in an older
 
 | Permission | Granted | Checked by |
 |---|---|---|
-| `Training` | Without asking | `ITensorNodeProvider` (trainable nodes), `IEnvironmentProvider`, `IEnvironmentRulesProvider`, `ITaskProvider`, `ITrainingHook`, `RegisterTrainingHook` |
+| `Training` | Without asking | `ITensorNodeProvider` (trainable nodes), `IEnvironmentProvider`, `IEnvironmentRulesProvider`, `IEnvironmentEvaluationProvider`, `ITaskProvider`, `ITrainingHook`, `RegisterTrainingHook` |
 | `UIModify` | Without asking | `INodeProvider`, `IPanelProvider`, `ICommandProvider`, `IPreferencesProvider`, `ISimulationProvider`, `RegisterNodeProvider`, `RegisterPanelProvider` |
 | `DataRegistry` | Without asking | `IDataProvider`, `IAnalyticsProvider`, `RegisterDataProvider`, `RegisterAnalyticsProvider` |
 | `GPU` | Without asking | Nothing |
@@ -216,6 +217,7 @@ return, inside the crash guard. Unloading removes all of it.
 | `"ISimulationProvider"` | `ISimulationProvider` | Names your nodes that run in a graph simulation and starts and ends each run (plugin API 1.4, section 9) |
 | `"IEnvironmentProvider"` | `IEnvironmentProvider` | Lists your environments; creates copies of one for reinforcement learning, resets and steps them (plugin API 1.4, section 9) |
 | `"IEnvironmentRulesProvider"` | `IEnvironmentRulesProvider` | Asked only of a plugin that offers `IEnvironmentProvider`: what your environments' rules are, in words, for the **Task rules** tab (optional, section 9) |
+| `"IEnvironmentEvaluationProvider"` | `IEnvironmentEvaluationProvider` | Asked only of a plugin that offers `IEnvironmentProvider`: conditions worth testing a policy on, what its training covered, and which endings are the goal (optional, section 9) |
 | `"ITaskProvider"` | `ITaskProvider` | Lists the kinds of term your tasks are made of; checks a task the user builds from task nodes, and reads and writes your task files (plugin API 1.7, section 9) |
 | `"ITrainingHook"` | `ITrainingHook` | Calls it at training start and end, each epoch's and each training batch's start and end, and asks `ShouldStopEarly` (section 8) |
 | `"IDataProvider"` | `IDataProvider` | Registers the dataset formats (plugin API 1.3 or newer): Data Input lists and opens them |
@@ -789,6 +791,57 @@ bool DescribeRules(const std::string& id, const std::map<std::string, std::strin
         {PluginRuleKind::Action, "Push", "0 pushes the cart left, 1 pushes it right"},
         {PluginRuleKind::Reward, "Each step", "+1"},
         {PluginRuleKind::Ending, "Pole down", "The pole leans more than 12 degrees"}};
+    return true;
+}
+```
+
+### `IEnvironmentEvaluationProvider` (testing a policy fairly, optional)
+
+A policy is tested on conditions: settings of your environment that differ
+from the ones it was trained with. The Engine plays the episodes, from the same
+starts for every policy, and keeps the results. Only your plugin knows what the
+settings mean, so this interface answers three questions: which conditions are
+worth playing, whether training already covered one, and which endings are the
+goal.
+
+It is separate from `IEnvironmentProvider` and changes none of its types, so
+the plugin API version stays the same. A plugin without it works as before:
+people write their own conditions, the Engine refuses as held out only settings
+equal to the training's, and no ending is called the goal.
+
+| Function or field | What you write |
+| --- | --- |
+| `bool DescribeEvaluation(const std::string& id, const std::map<std::string, std::string>& settings, PluginEnvironmentEvaluation& evaluation, std::string& error)` | Conditions and goals for a policy trained on environment `id` with these settings. Return false, with the reason in `error`, when you cannot tell |
+| `PluginEnvironmentEvaluation::conditions` | One `PluginEvaluationCondition` per condition, in the order to show them. May be empty |
+| `PluginEvaluationCondition::name` | Its name for people. Never empty, and no two the same |
+| `PluginEvaluationCondition::text` | One sentence on what it tests. May be empty |
+| `PluginEvaluationCondition::settings` | The settings that differ from `settings`, by key |
+| `PluginEnvironmentEvaluation::goals` | The names, from `PluginEnvironmentInfo::endings`, of the endings that mean success. Empty when none does. The step limit is no ending, so an environment whose policy should last names none |
+| `bool CompareWithTraining(const std::string& id, const std::map<std::string, std::string>& trained, const std::map<std::string, std::string>& played, PluginTrainingCoverage& coverage, std::string& error)` | Whether a policy trained with `trained` could have met the condition `played`. Both are whole settings; a missing one is at its default. Return false when you cannot tell |
+| `PluginTrainingCoverage::covered` | True when training could have met any part of the condition. Settings that draw from a range cover everything in it, and an overlap is enough |
+| `PluginTrainingCoverage::trained_on` | What training met, to read after "trained on": "episodes of up to 500 steps". May be empty |
+
+- **Held out.** A condition a person calls held out is refused, before anything
+  is played, when you say training covered it. Your `trained_on` is part of the
+  message. The Engine checks the seeds itself.
+- **What is refused.** An answer with a nameless condition, two of one name, a
+  setting the environment does not have, or a goal that is not one of its
+  endings is left out as a whole, with the plugin's name and the reason.
+- **Python terms.** The Engine does not pass a task's Python terms to you, and
+  their endings cannot be goals.
+- **Threads.** Called from the Engine's main thread and from the thread an
+  evaluation runs on, possibly both at once and while a run steps your
+  environments. Answer from what you already know.
+
+<!-- not compiled: a sketch; a whole provider is ClassicControl in cyxwiz-engine/src/plugin/builtin/classic_control_environments.cpp -->
+```cpp
+bool CompareWithTraining(const std::string& id, const std::map<std::string, std::string>& trained,
+                         const std::map<std::string, std::string>& played, PluginTrainingCoverage& coverage,
+                         std::string& error) override {
+    PluginEnvironmentInfo before, now;
+    if (!DescribeEnvironment(id, trained, before, error) || !DescribeEnvironment(id, played, now, error)) return false;
+    coverage.covered = now.max_episode_steps <= before.max_episode_steps;
+    coverage.trained_on = "episodes of up to " + std::to_string(before.max_episode_steps) + " steps";
     return true;
 }
 ```

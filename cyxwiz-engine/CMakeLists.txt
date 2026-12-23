@@ -104,6 +104,7 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/interfaces/i_node_provider.h
     plugin/interfaces/i_simulation_provider.h
     plugin/interfaces/i_environment_provider.h
+    plugin/interfaces/i_environment_evaluation_provider.h
     plugin/interfaces/i_environment_rules_provider.h
     plugin/interfaces/i_task_provider.h
     plugin/interfaces/i_panel_provider.h

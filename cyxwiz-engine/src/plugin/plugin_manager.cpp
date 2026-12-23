@@ -18,6 +18,7 @@
 #include "interfaces/i_node_provider.h"
 #include "interfaces/i_simulation_provider.h"
 #include "interfaces/i_environment_provider.h"
+#include "interfaces/i_environment_evaluation_provider.h"
 #include "interfaces/i_environment_rules_provider.h"
 #include "interfaces/i_task_provider.h"
 #include "interfaces/i_tensor_node_provider.h"
@@ -580,14 +581,16 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
         auto* environment_provider = static_cast<IEnvironmentProvider*>(instance->QueryInterface("IEnvironmentProvider"));
         if (environment_provider && !permitted(PluginPermission::Training, "IEnvironmentProvider")) environment_provider = nullptr;
         if (auto* p = environment_provider) {
-            // Optional: their rules in words, under the same permission
+            // Optional, under the same permission: their rules in words, and how to test a policy
             auto* rules = static_cast<IEnvironmentRulesProvider*>(instance->QueryInterface("IEnvironmentRulesProvider"));
+            auto* evaluation =
+                static_cast<IEnvironmentEvaluationProvider*>(instance->QueryInterface("IEnvironmentEvaluationProvider"));
             auto& lease = extension_leases_[plugin_id];
             if (!lease) lease = std::make_shared<ExtensionLease>();
             auto reg_result = security::SafeExecute(plugin_id, "RegisterEnvironments", [&]() {
                 const auto environments = p->GetEnvironments();
                 for (const auto& environment : environments)
-                    PluginEnvironmentRegistry::Instance().Register(plugin_id, environment, p, lease, rules);
+                    PluginEnvironmentRegistry::Instance().Register(plugin_id, environment, p, lease, rules, evaluation);
                 spdlog::info("PluginManager: Registered {} environments for '{}'", environments.size(), plugin_id);
             });
             if (!reg_result.success) {

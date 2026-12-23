@@ -132,11 +132,31 @@ public:
 };
 TrackProvider g_provider;
 
-void Use(Script script) {
+// Training on wind w met every wind up to it
+class TrackEvaluation final : public plugin::IEnvironmentEvaluationProvider {
+public:
+    bool words = true;
+    bool knows = true;
+    bool DescribeEvaluation(const std::string&, const std::map<std::string, std::string>&, plugin::PluginEnvironmentEvaluation&,
+                            std::string&) override {
+        return true;
+    }
+    bool CompareWithTraining(const std::string&, const std::map<std::string, std::string>& trained,
+                             const std::map<std::string, std::string>& played, plugin::PluginTrainingCoverage& coverage,
+                             std::string&) override {
+        if (!knows) return false;
+        coverage.covered = std::stod(played.at("wind")) <= std::stod(trained.at("wind"));
+        if (words) coverage.trained_on = "wind up to " + trained.at("wind");
+        return true;
+    }
+};
+TrackEvaluation g_evaluation;
+
+void Use(Script script, plugin::IEnvironmentEvaluationProvider* evaluation = nullptr) {
     g_script = std::move(script);
     auto& registry = plugin::PluginEnvironmentRegistry::Instance();
     registry.RemoveByPlugin("com.example.fake");
-    registry.Register("com.example.fake", g_provider.GetEnvironments()[0], &g_provider, nullptr);
+    registry.Register("com.example.fake", g_provider.GetEnvironments()[0], &g_provider, nullptr, nullptr, evaluation);
 }
 
 EvaluationSpec Spec() {
@@ -246,6 +266,33 @@ void CheckRefusals() {
     spec.conditions[1].use = EvaluationUse::HeldOut;
     Check(EvaluationProblem(spec).empty(), "the training's settings are seen, others can be held out");
     Check(g_script.counts.empty(), "a refusal plays nothing");
+
+    // What training covered, where the plugin can tell
+    Use({}, &g_evaluation);
+    spec = Spec();
+    spec.environment_settings = {{"wind", "0.5"}};
+    spec.conditions = {{"Breeze", {{"wind", "0.4"}}, 103, EvaluationUse::HeldOut}};
+    ExpectFailed("a condition inside the training", spec,
+                 "Breeze cannot be held out: the policy trained on wind up to 0.5. Mark it Seen in training");
+    g_evaluation.words = false;
+    ExpectFailed("the same without words", spec, "the policy met it in training.");
+    spec.conditions[0].use = EvaluationUse::SeenInTraining;
+    Check(EvaluationProblem(spec).empty(), "it can be called seen");
+    spec.conditions[0].use = EvaluationUse::HeldOut;
+    spec.conditions[0].settings["wind"] = "0.6";
+    Check(EvaluationProblem(spec).empty(), "one outside the training can be held out");
+    spec.conditions[0].settings["wind"] = "0.4";
+    g_evaluation.knows = false;
+    Check(EvaluationProblem(spec).empty(), "a plugin that cannot tell refuses nothing");
+
+    // Cart Pole: longer episodes than it was trained on
+    spec = Spec();
+    spec.environment_key = "cyxwiz.builtin:CartPole-v1";
+    spec.players = {spec.players[1]};
+    spec.conditions = {{"Short", {{"max_episode_steps", "100"}}, 103, EvaluationUse::HeldOut}};
+    ExpectFailed("shorter Cart Pole episodes", spec, "trained on episodes of up to 500 steps");
+    spec.conditions[0].settings["max_episode_steps"] = "1000";
+    Check(EvaluationProblem(spec).empty(), "longer Cart Pole episodes can be held out");
 
     Use({.discrete = true});
     ExpectFailed("no action where one is always taken", Spec(), "always takes one of its actions");

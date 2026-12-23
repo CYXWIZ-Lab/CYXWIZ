@@ -6,7 +6,9 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cmath>
+#include <set>
 
 namespace cyxwiz::plugin {
 
@@ -110,6 +112,34 @@ std::string RulesProblem(const PluginEnvironmentRules& rules, const PluginEnviro
     if (acted > 0 && acted != info.action_size)
         return "its action rules cover " + std::to_string(acted) + " numbers, but the environment takes " +
                std::to_string(info.action_size);
+    return {};
+}
+
+PluginEnvironmentEvaluation CopyEvaluation(const PluginEnvironmentEvaluation& in) {
+    PluginEnvironmentEvaluation out;
+    for (const auto& condition : in.conditions) {
+        auto& copy = out.conditions.emplace_back();
+        copy.name = std::string(condition.name.c_str());
+        copy.text = std::string(condition.text.c_str());
+        for (const auto& [key, value] : condition.settings) copy.settings[std::string(key.c_str())] = std::string(value.c_str());
+    }
+    for (const auto& goal : in.goals) out.goals.push_back(std::string(goal.c_str()));
+    return out;
+}
+
+// What makes an evaluation wrong for the environment it is about; empty when it fits
+std::string EvaluationProblem(const PluginEnvironmentEvaluation& evaluation, const PluginEnvironmentInfo& info) {
+    std::set<std::string> names;
+    for (const auto& condition : evaluation.conditions) {
+        if (condition.name.empty()) return "a condition has no name";
+        if (!names.insert(condition.name).second) return "two conditions are named '" + condition.name + "'";
+        for (const auto& [key, value] : condition.settings)
+            if (std::none_of(info.settings.begin(), info.settings.end(), [&](const auto& s) { return s.key == key; }))
+                return "the condition '" + condition.name + "' sets '" + key + "', which the environment does not have";
+    }
+    for (const auto& goal : evaluation.goals)
+        if (std::find(info.endings.begin(), info.endings.end(), goal) == info.endings.end())
+            return "the goal '" + goal + "' is not one of its endings";
     return {};
 }
 
@@ -373,7 +403,7 @@ bool EnvironmentBatch::ReadQuantities(float* values, float* final_values, std::s
 PluginEnvironmentRegistry::PluginEnvironmentRegistry() {
     auto& builtin = ClassicControlEnvironments();
     for (const auto& info : builtin.GetEnvironments())
-        Register(kBuiltinEnvironmentProviderId, info, &builtin, nullptr, &ClassicControlRules());
+        Register(kBuiltinEnvironmentProviderId, info, &builtin, nullptr, &ClassicControlRules(), &ClassicControlEvaluation());
 }
 
 PluginEnvironmentRegistry& PluginEnvironmentRegistry::Instance() {
@@ -383,7 +413,7 @@ PluginEnvironmentRegistry& PluginEnvironmentRegistry::Instance() {
 
 void PluginEnvironmentRegistry::Register(const std::string& plugin_id, const PluginEnvironmentInfo& info,
                                          IEnvironmentProvider* provider, std::shared_ptr<void> library_lease,
-                                         IEnvironmentRulesProvider* rules) {
+                                         IEnvironmentRulesProvider* rules, IEnvironmentEvaluationProvider* evaluation) {
     if (!provider) return;
     Registered entry;
     entry.environment.info = CopyInfo(info);
@@ -399,6 +429,7 @@ void PluginEnvironmentRegistry::Register(const std::string& plugin_id, const Plu
     entry.environment.key = MakeExtensionTypeId(plugin_id, entry.environment.info.id);
     entry.provider = provider;
     entry.rules = rules;
+    entry.evaluation = evaluation;
     entry.library_lease = std::move(library_lease);
     std::lock_guard lock(mutex_);
     if (environments_.count(entry.environment.key)) {
@@ -496,21 +527,14 @@ bool PluginEnvironmentRegistry::DescribeRules(const std::string& key, const std:
         return false;
     out.info = std::move(environment.info);
 
-    IEnvironmentRulesProvider* provider = nullptr;
-    std::shared_ptr<void> lease;
-    {
-        std::lock_guard lock(mutex_);
-        const auto it = environments_.find(key);
-        if (it == environments_.end() || !it->second.rules) return true;
-        provider = it->second.rules;
-        lease = it->second.library_lease;  // the library stays loaded while the plugin is called
-    }
+    Registered entry;
+    if (!Entry(key, entry) || !entry.rules) return true;
     const std::string who = "The plugin " + environment.plugin_id;
     PluginEnvironmentRules rules;
     std::string reason;
     bool ok = false;
     const auto result = security::SafeExecute(environment.plugin_id, "DescribeEnvironmentRules", [&]() {
-        ok = provider->DescribeRules(out.info.id, settings, rules, reason);
+        ok = entry.rules->DescribeRules(out.info.id, settings, rules, reason);
     });
     if (!result.success) {
         out.problem = who + " failed to describe the rules of " + out.info.name + ": " + result.error_message;
@@ -529,6 +553,82 @@ bool PluginEnvironmentRegistry::DescribeRules(const std::string& key, const std:
     out.rules = std::move(rules);
     out.described = true;
     return true;
+}
+
+bool PluginEnvironmentRegistry::Entry(const std::string& key, Registered& out) const {
+    std::lock_guard lock(mutex_);
+    const auto it = environments_.find(key);
+    if (it == environments_.end()) return false;
+    out = it->second;
+    return true;
+}
+
+bool PluginEnvironmentRegistry::DescribeEvaluation(const std::string& key,
+                                                   const std::map<std::string, std::string>& all_settings, Evaluation& out,
+                                                   std::string& error) const {
+    out = {};
+    std::string engine_terms;
+    const auto settings = PluginSettings(all_settings, engine_terms);
+    Environment environment;
+    if (!DescribePlugin(key, settings, environment, error)) return false;
+    Registered entry;
+    if (!Entry(key, entry) || !entry.evaluation) return true;
+    const auto& info = environment.info;
+    const std::string who = "The plugin " + environment.plugin_id;
+    PluginEnvironmentEvaluation evaluation;
+    std::string reason;
+    bool ok = false;
+    const auto result = security::SafeExecute(environment.plugin_id, "DescribeEvaluation", [&]() {
+        ok = entry.evaluation->DescribeEvaluation(info.id, settings, evaluation, reason);
+    });
+    if (!result.success) {
+        out.problem = who + " failed to say how to test " + info.name + ": " + result.error_message;
+        return true;
+    }
+    if (!ok) {
+        const std::string why(reason.c_str());
+        out.problem = who + " did not say how to test " + info.name + (why.empty() ? "." : ": " + why);
+        return true;
+    }
+    evaluation = CopyEvaluation(evaluation);
+    if (const std::string problem = EvaluationProblem(evaluation, info); !problem.empty()) {
+        out.problem = who + " said wrongly how to test " + info.name + ": " + problem + ".";
+        return true;
+    }
+    out.evaluation = std::move(evaluation);
+    out.described = true;
+    return true;
+}
+
+PluginEnvironmentRegistry::Coverage PluginEnvironmentRegistry::CompareWithTraining(
+    const std::string& key, const std::map<std::string, std::string>& trained,
+    const std::map<std::string, std::string>& played) const {
+    Coverage out;
+    Registered entry;
+    if (!Entry(key, entry) || !entry.evaluation) return out;
+    // The Python terms are the Engine's: the plugin is not told of them
+    std::string engine_terms;
+    const auto before = PluginSettings(trained, engine_terms);
+    const auto now = PluginSettings(played, engine_terms);
+    const auto& info = entry.environment.info;
+    PluginTrainingCoverage coverage;
+    std::string reason;
+    bool ok = false;
+    const auto result = security::SafeExecute(entry.environment.plugin_id, "CompareWithTraining", [&]() {
+        ok = entry.evaluation->CompareWithTraining(info.id, before, now, coverage, reason);
+    });
+    const std::string who = "The plugin " + entry.environment.plugin_id;
+    if (!result.success) {
+        out.problem = who + " failed to say what a training of " + info.name + " covered: " + result.error_message;
+    } else if (!ok) {
+        const std::string why(reason.c_str());
+        out.problem = who + " cannot tell what a training of " + info.name + " covered" + (why.empty() ? "." : ": " + why);
+    } else {
+        out.known = true;
+        out.coverage.covered = coverage.covered;
+        out.coverage.trained_on = std::string(coverage.trained_on.c_str());
+    }
+    return out;
 }
 
 size_t PluginEnvironmentRegistry::GetCount() const {

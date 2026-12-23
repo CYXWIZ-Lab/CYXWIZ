@@ -86,7 +86,8 @@ struct EvaluationOutcome {
 
 // Why `spec` cannot be evaluated, or empty: a player that cannot play, a
 // setting the environment does not have, a first seed a policy was trained
-// with, or a condition that is called held out with the training's settings.
+// with, or a condition that is called held out with the training's settings or
+// with ones the environment's plugin says training covered.
 // The last two are asked only of conditions that say what training saw.
 std::string EvaluationProblem(const EvaluationSpec& spec);
 

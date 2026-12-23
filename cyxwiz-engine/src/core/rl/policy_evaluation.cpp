@@ -183,9 +183,19 @@ std::string EvaluationProblem(const EvaluationSpec& spec) {
             if (player.policy && RLSeed(player.policy->config) == condition.seed)
                 return condition.name + ": seed " + std::to_string(condition.seed) + " is the one " + player.name +
                        " was trained with, so it has met these starts. Use another first seed.";
-        if (condition.use == EvaluationUse::HeldOut &&
-            SameEnvironment(env.info, spec.environment_settings, Laid(spec.environment_settings, condition.settings)))
+        if (condition.use != EvaluationUse::HeldOut) continue;
+        const Settings played = Laid(spec.environment_settings, condition.settings);
+        if (SameEnvironment(env.info, spec.environment_settings, played))
             return condition.name + " cannot be held out: its settings are the training's.";
+        // What a range of settings covers is the environment's knowledge; without it, only the above is refused
+        const auto told = plugin::PluginEnvironmentRegistry::Instance().CompareWithTraining(spec.environment_key,
+                                                                                            spec.environment_settings, played);
+        if (!told.known || !told.coverage.covered) continue;
+        const auto first = std::find_if(spec.players.begin(), spec.players.end(), [](const auto& p) { return p.policy != nullptr; });
+        const std::string who = first != spec.players.end() ? first->name : "the policy";
+        return condition.name + " cannot be held out: " + who +
+               (told.coverage.trained_on.empty() ? " met it in training" : " trained on " + told.coverage.trained_on) +
+               ". Mark it Seen in training, or choose a condition outside that.";
     }
     return {};
 }

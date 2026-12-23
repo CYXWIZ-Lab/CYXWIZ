@@ -36,6 +36,7 @@ private:
 
 constexpr const char* kCartPoleId = "CartPole-v1";
 constexpr int kCartPoleSteps = 500;
+constexpr int kLongestCartPoleCondition = 50000;  // steps; within what an evaluation plays (kMaxEvaluationSteps)
 // The quantities by name: the state's four numbers in the observation's order, then the steps
 constexpr int kCartPoleQuantityCount = 5;
 constexpr const char* kCartPoleQuantities[kCartPoleQuantityCount] = {"cart.position", "cart.speed", "pole.angle",
@@ -205,7 +206,9 @@ bool ReadCartPoleSettings(const std::map<std::string, std::string>& settings, in
     return true;
 }
 
-class ClassicControl final : public IEnvironmentProvider, public IEnvironmentRulesProvider {
+class ClassicControl final : public IEnvironmentProvider,
+                             public IEnvironmentRulesProvider,
+                             public IEnvironmentEvaluationProvider {
 public:
     std::vector<PluginEnvironmentInfo> GetEnvironments() override {
         PluginEnvironmentInfo cartpole;
@@ -276,6 +279,35 @@ public:
             {PluginRuleKind::Ending, "Pole down", "The pole leans more than 12 degrees from upright", "", 1});
         return true;
     }
+
+    // The step limit is all that can be changed: a policy that only slows its drift is found out past the
+    // steps it was trained on
+    bool DescribeEvaluation(const std::string& id, const std::map<std::string, std::string>& settings,
+                            PluginEnvironmentEvaluation& evaluation, std::string& error) override {
+        PluginEnvironmentInfo cartpole;
+        if (!DescribeEnvironment(id, settings, cartpole, error)) return false;
+        const int steps = cartpole.max_episode_steps;
+        evaluation.conditions = {{"As trained", "Episodes of the training's length, from new starts", {}}};
+        for (const int times : {2, 4}) {
+            if (steps > kLongestCartPoleCondition / times) break;
+            const std::string longer = std::to_string(steps * times);
+            evaluation.conditions.push_back({longer + " steps", "Keeps the pole up " + std::to_string(times) +
+                                                                    " times as long as an episode of its training",
+                                             {{"max_episode_steps", longer}}});
+        }
+        return true;
+    }
+
+    // Training meets every step up to its limit, so a shorter episode is nothing new
+    bool CompareWithTraining(const std::string& id, const std::map<std::string, std::string>& trained,
+                             const std::map<std::string, std::string>& played, PluginTrainingCoverage& coverage,
+                             std::string& error) override {
+        PluginEnvironmentInfo before, now;
+        if (!DescribeEnvironment(id, trained, before, error) || !DescribeEnvironment(id, played, now, error)) return false;
+        coverage.covered = now.max_episode_steps <= before.max_episode_steps;
+        coverage.trained_on = "episodes of up to " + std::to_string(before.max_episode_steps) + " steps";
+        return true;
+    }
 };
 
 ClassicControl& Provider() {
@@ -287,5 +319,6 @@ ClassicControl& Provider() {
 
 IEnvironmentProvider& ClassicControlEnvironments() { return Provider(); }
 IEnvironmentRulesProvider& ClassicControlRules() { return Provider(); }
+IEnvironmentEvaluationProvider& ClassicControlEvaluation() { return Provider(); }
 
 }  // namespace cyxwiz::plugin
