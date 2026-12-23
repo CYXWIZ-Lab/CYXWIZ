@@ -1030,7 +1030,7 @@ void CheckLengthsWalkPerPart() {
 // Which pools pool steps, one walk per part (commit 7): the speaker's one id
 // through an Embedding is one vector per row ([8]), not steps, so a Global
 // Avg Pool on that branch pools no steps and gets no "pools every step"
-// warning (SequencePoolLengthsStop is what Compile warns with; a graph
+// warning (SequenceLengthsStop is what Compile warns with; a graph
 // reading the speaker as an input has no accepted target until a padded
 // target is read, so the form is written out); the text's branch keeps its
 // pool over the text's steps; and only the audio's features are steps from
@@ -1085,7 +1085,7 @@ void CheckSpeakerBranchPoolsNoSteps() {
     Check(cyxwiz::PoolsSequenceSteps(config, 1) && LengthsOf(config, "Text pool") == "text",
           "the text's pool pools the text's steps and reads its lengths: " + LengthsOf(config, "Text pool"));
     Check(!cyxwiz::PoolsSequenceSteps(config, 3), "the speaker's pool pools no steps");
-    Check(!cyxwiz::SequencePoolLengthsStop(config, 3), "so no warning that it pools every step, the padding included");
+    Check(!cyxwiz::SequenceLengthsStop(config, 3), "so no warning that it pools every step, the padding included");
     Check(!cyxwiz::PoolsSequenceSteps(config, 4), "a pool straight on the speaker's ids pools no steps either");
     Check(cyxwiz::SequenceLengthReaderFlags(config) == std::vector<bool>{true},
           "one module takes lengths, the text's pool; the speaker's is no sequence pool");

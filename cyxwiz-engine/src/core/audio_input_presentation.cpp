@@ -457,7 +457,7 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
         lengths = "Read: each row is pooled over its own steps (" + OwnSteps(*compiled, index) +
                   (after_windows ? ", after the convolutions and pools before it" : "") + "), and the padding is never read; its gradient is 0.";
     } else if (steps && RunHasSequenceLengths(*compiled)) {
-        const auto stop = SequencePoolLengthsStop(*compiled, index);
+        const auto stop = SequenceLengthsStop(*compiled, index);
         lengths = "Not read: every step is pooled, the padding included" +
                   (stop && *stop != index ? ": they stop at '" + compiled->layers[*stop].name + "'." : std::string("."));
     } else if (steps) {

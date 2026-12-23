@@ -14,14 +14,22 @@
 // the edge turns the rows into steps, once for every layer that reads them,
 // and the numbers are those of the layers run by hand.
 //
+// Chains whose 1-D layers form no Conv1D section (a CNN-LSTM, a pool or a Layer
+// Norm where a section has none) run the same way: on windows against their
+// layers run by hand.
+//
+// Rows that keep no step after a window: 0 from a recurrent layer and a
+// gradient of 0, finite values from an attention, the other rows as alone.
+//
 // Last, against PyTorch (fixtures/conv1d_paths_pytorch.json,
-// generate_conv1d_paths_fixtures.py): five such graphs over 20 training steps,
+// generate_conv1d_paths_fixtures.py): eight such models over 20 training steps,
 // torch running each row alone, cut to its own length.
 
 #include "audio_graph_test_util.h"
 
 #include "../src/core/code_export.h"
 #include "../src/core/data_registry.h"
+#include "../src/core/debug_executor.h"
 #include "../src/core/global_pool_statistics.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/spatial_head_module.h"
@@ -42,6 +50,7 @@
 #include <cstdio>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -426,8 +435,11 @@ std::string ShapeText(const std::vector<size_t>& shape) {
 double Worst(const std::vector<float>& built, const std::vector<float>& by_hand) {
     if (built.size() != by_hand.size()) return INFINITY;
     double worst = 0.0;
-    for (size_t i = 0; i < built.size(); ++i)
-        worst = std::max(worst, std::fabs(static_cast<double>(built[i]) - by_hand[i]) / (1.0 + std::fabs(by_hand[i])));
+    for (size_t i = 0; i < built.size(); ++i) {
+        const double apart = std::fabs(static_cast<double>(built[i]) - by_hand[i]) / (1.0 + std::fabs(by_hand[i]));
+        if (!std::isfinite(apart)) return INFINITY;  // std::max would drop a NaN
+        worst = std::max(worst, apart);
+    }
     return worst;
 }
 
@@ -606,7 +618,7 @@ void CheckRefusals() {
     refused(CompileCase(false, with_beside({{"Conv a", T::Conv1D, Conv(4, 3, "same"), {"input"}},
                                             {"Dense a", T::Dense, {{"units", "3"}}, {"Conv a"}}},
                                            "Dense a")),
-            "Dense a", "end them with a Flatten or a Global Avg / Max Pool, or use Time Distributed");
+            "Dense a", "use Time Distributed, a Dense on every step, or end them with a Flatten or a Global Avg / Max Pool");
     refused(CompileCase(false, {{"Conv a", T::Conv1D, Conv(4, 3, "same"), {"input"}},
                                 {"Flat a", T::Flatten, {}, {"Conv a"}},
                                 {"Flat b", T::Flatten, {}, {"input"}},
@@ -615,8 +627,8 @@ void CheckRefusals() {
                         "[8, 8, 1]"),
             "Conv a", "reads sequences and gets an image [8, 8, 1]: use Conv2D");
 
-    // Whole clips: a Flatten's width, a recurrent layer after a stride, and a
-    // window longer than the shortest clip (13 samples) on one path only.
+    // Whole clips: a Flatten's width, and a window longer than the shortest
+    // clip (13 samples) on one path only. A recurrent layer reads a stride's steps.
     refused(CompileCase(true, with_beside({{"Conv a", T::Conv1D, Conv(4, 3, "same", 2), {"input"}},
                                            {"Flat a", T::Flatten, {}, {"Conv a"}}},
                                           "Flat a")),
@@ -626,8 +638,7 @@ void CheckRefusals() {
                             {"Reader", T::LSTM, {{"hidden_size", "4"}}, {"Conv a"}}},
                            "Reader");
     };
-    refused(CompileCase(true, recurrent(2)), "Reader",
-            "reads each row's own length, but 'Conv a' changes the number of steps (40 to 20)");
+    builds(CompileCase(true, recurrent(2)), "an LSTM after a stride on whole clips");
     builds(CompileCase(true, recurrent(1)), "an LSTM after a Conv1D that keeps every step");
     builds(CompileCase(false, recurrent(2)), "an LSTM after a stride on rows of one length");
     refused(CompileCase(true, with_beside({{"Conv a", T::Conv1D, Conv(4, 14, "valid"), {"input"}},
@@ -640,6 +651,13 @@ void CheckRefusals() {
     Check(Has(cyxwiz::ExportGraphCode(rows.nodes, rows.links, cyxwiz::CodeFramework::PyTorch).code,
               "is in a graph that branches, and code export writes Conv1D"),
           "the PyTorch export refuses it by name");
+    const Graph chain = RowsGraphOf({"", false,
+                                     {{"Conv a", T::Conv1D, Conv(4, 3, "same"), {"input"}},
+                                      {"Reader", T::LSTM, {{"hidden_size", "4"}}, {"Conv a"}},
+                                      {"Scores", T::Dense, kScoresParams, {"Reader"}}}});
+    Check(Has(cyxwiz::ExportGraphCode(chain.nodes, chain.links, cyxwiz::CodeFramework::PyTorch).code,
+              "Conv a: code export writes Conv1D and Max / Avg Pool 1D only from the data or an Embedding to a Flatten"),
+          "and a chain that forms no Conv1D section");
 }
 
 // The padding never reaches a result: the shortest clip alone gives the scores
@@ -799,6 +817,164 @@ void CheckWindowsByHand(T first, T second, size_t channels) {
     Check(worst <= kTolerance, name + ": every parameter's gradient (" + std::to_string(worst) + ")");
 }
 
+// A chain of windows (two channels) that forms no Conv1D section: the output,
+// every gradient and the windows' own gradient against `layers` run one after
+// another on the windows turned into [N, steps, channels] value by value.
+void CheckChainByHand(const std::string& name, const std::vector<Op>& ops,
+                      std::vector<std::unique_ptr<cyxwiz::Module>> layers) {
+    constexpr size_t kChannels = 2, kWidth = kWindow * kChannels;
+    const auto config = CompileWindows(ops, kChannels);
+    Check(config.is_valid, name + ": compiles " + ErrorsOf(config));
+    if (!config.is_valid) return;
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), name + ": builds " + built.error_message);
+    if (!built.ok()) return;
+    std::vector<float> rows(kBatch * kWidth), steps(rows.size());
+    const auto turned = [](size_t i) {  // a row's value, in [N, steps, channels]
+        const size_t n = i / kWidth, c = i % kWidth / kWindow, t = i % kWindow;
+        return (n * kWindow + t) * kChannels + c;
+    };
+    for (size_t i = 0; i < rows.size(); ++i)
+        steps[turned(i)] = rows[i] = static_cast<float>(0.8 * std::sin(0.41 * static_cast<double>(i + 1)));
+
+    const auto by_node = ModulesByNode(built);
+    cyxwiz::Tensor x({kBatch, kWindow, kChannels}, steps.data());
+    for (size_t i = 0; i < layers.size(); ++i) {
+        layers[i]->SetTraining(true);
+        if (layers[i]->HasParameters()) {
+            Fill(*layers[i], ops[i].name);
+            by_node.at(ops[i].name)->SetParameters(layers[i]->GetParameters());
+        }
+        x = layers[i]->Forward(x);
+    }
+    std::vector<float> up(kBatch);
+    for (size_t n = 0; n < kBatch; ++n) up[n] = 0.5f - 0.3f * static_cast<float>(n);
+    const cyxwiz::Tensor upstream({kBatch, 1}, up.data());
+    cyxwiz::Tensor gradient = upstream;
+    for (auto layer = layers.rbegin(); layer != layers.rend(); ++layer) gradient = (*layer)->Backward(gradient);
+    const std::vector<float> by_steps = Host(gradient);
+    std::vector<float> by_rows(rows.size());
+    for (size_t i = 0; i < rows.size(); ++i) by_rows[i] = by_steps.at(turned(i));
+
+    built.model->SetTraining(true);
+    const double output = Worst(Host(built.model->Forward(cyxwiz::Tensor({kBatch, kWidth}, rows.data()))), Host(x));
+    const cyxwiz::Tensor windows_gradient = built.model->Backward(upstream);
+    double worst = Worst(Host(windows_gradient), by_rows);
+    for (size_t i = 0; i < layers.size(); ++i) {
+        if (!layers[i]->HasParameters()) continue;
+        const auto theirs = by_node.at(ops[i].name)->GetGradients();
+        for (const auto& [key, value] : layers[i]->GetGradients()) {
+            const auto other = theirs.find(key);
+            worst = std::max(worst, other == theirs.end() ? INFINITY : Worst(Host(other->second), Host(value)));
+        }
+    }
+    Check(output <= kTolerance && worst <= kTolerance,
+          name + ": its layers run by hand (output " + std::to_string(output) + ", gradients " + std::to_string(worst) + ")");
+    const auto debugged = cyxwiz::DebugExecutor(config).Run();
+    Check(debugged.success && debugged.loss_finite, name + ": Local Debug runs it " + debugged.failure_summary);
+}
+
+void CheckChainsOnWindows() {
+    const auto steps_first = cyxwiz::SequenceTimeAxis::BatchFirst;
+    const Params hidden = {{"hidden_size", std::to_string(kHidden)}, {"return_sequences", "false"}};
+    const auto last = [&](std::vector<std::unique_ptr<cyxwiz::Module>>& layers) {
+        layers.push_back(std::make_unique<cyxwiz::LinearModule>(kHidden, 1, true));
+        return std::move(layers);
+    };
+    const auto conv = [&](int in, int kernel, int padding) {
+        return std::make_unique<cyxwiz::Conv1DModule>(in, 4, kernel, 1, padding, 1, true, 1, steps_first);
+    };
+    {
+        std::vector<std::unique_ptr<cyxwiz::Module>> layers;
+        layers.push_back(conv(2, 3, 0));
+        layers.push_back(std::make_unique<cyxwiz::ReLUModule>());
+        layers.push_back(Recurrent(T::LSTM, 4));
+        CheckChainByHand("Conv1D -> ReLU -> LSTM on windows",
+                         {{"Conv", T::Conv1D, Conv(4, 3, "valid"), {"input"}},
+                          {"Act", T::ReLU, {}, {"Conv"}},
+                          {"Reader", T::LSTM, hidden, {"Act"}},
+                          {"Out", T::Dense, {{"units", "1"}}, {"Reader"}}},
+                         last(layers));
+    }
+    {
+        std::vector<std::unique_ptr<cyxwiz::Module>> layers;
+        layers.push_back(std::make_unique<cyxwiz::MaxPool1DModule>(2, 2, 0, steps_first));
+        layers.push_back(conv(2, 3, 1));
+        layers.push_back(std::make_unique<cyxwiz::LayerNormModule>(std::vector<int>{4}));
+        layers.push_back(Recurrent(T::GRU, 4));
+        CheckChainByHand("Max Pool 1D -> Conv1D -> Layer Norm -> GRU on windows",
+                         {{"Half", T::MaxPool1D, kHalf, {"input"}},
+                          {"Conv", T::Conv1D, Conv(4, 3, "same"), {"Half"}},
+                          {"Norm", T::LayerNorm, {}, {"Conv"}},
+                          {"Reader", T::GRU, hidden, {"Norm"}},
+                          {"Out", T::Dense, {{"units", "1"}}, {"Reader"}}},
+                         last(layers));
+    }
+}
+
+// Two rows of 6 and 3 steps through a window of 5: 2 steps left and none. The
+// layer reads the 2 steps the batch has, the second row's past its end (7s,
+// which nothing may read). Its first row must give what it gives alone.
+void CheckRowsWithNoStep() {
+    static constexpr size_t kWidth = 4, kLeft = 2;
+    const int32_t lengths[] = {6, 3};
+    const auto given = std::make_shared<const cyxwiz::SequenceLengths>(
+        cyxwiz::Tensor({2}, lengths, cyxwiz::DataType::Int32), 6);
+    std::vector<float> both(2 * kLeft * kWidth, 7.0f);
+    for (size_t i = 0; i < kLeft * kWidth; ++i) both[i] = static_cast<float>(std::cos(0.9 * static_cast<double>(i + 1)));
+    const auto check = [&](const std::string& name, const std::function<std::unique_ptr<cyxwiz::Module>()>& make,
+                           bool attention) {
+        const auto padded = make(), alone = make();
+        Fill(*padded, name);
+        alone->SetParameters(padded->GetParameters());
+        padded->SetTraining(true);
+        alone->SetTraining(true);
+        auto* reader = dynamic_cast<cyxwiz::WindowedSequenceLengthReader*>(padded.get());
+        Check(reader != nullptr, name + " reads lengths through windows");
+        if (!reader) return;
+        reader->SetLengthWindows({cyxwiz::SequenceWindow{5, 1, 0, 1}});
+        reader->SetSequenceLengths(given);
+        const cyxwiz::Tensor out = padded->Forward(cyxwiz::Tensor({2, kLeft, kWidth}, both.data()));
+        const cyxwiz::Tensor out_alone = alone->Forward(cyxwiz::Tensor({1, kLeft, kWidth}, both.data()));
+        const std::vector<float> values = Host(out), first = Host(out_alone);
+        const auto finite = [](const std::vector<float>& v) {
+            return std::all_of(v.begin(), v.end(), [](float x) { return std::isfinite(x); });
+        };
+        const auto zero = [](const std::vector<float>& v) {
+            return std::all_of(v.begin(), v.end(), [](float x) { return x == 0.0f; });
+        };
+        const auto half = [](const std::vector<float>& v, bool second) {
+            const auto middle = v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2);
+            return second ? std::vector<float>(middle, v.end()) : std::vector<float>(v.begin(), middle);
+        };
+        Check(Worst(half(values, false), first) <= 1e-5, name + ": the row with steps gives what it gives alone");
+        Check(attention ? finite(half(values, true)) : zero(half(values, true)),
+              name + ": the row with no step gives " + (attention ? "finite values" : "0"));
+
+        // What follows an attention reads none of that row's steps, so gives it no gradient.
+        std::vector<float> up(values.size());
+        for (size_t i = 0; i < up.size(); ++i)
+            up[i] = attention && i >= up.size() / 2 ? 0.0f : 0.3f - 0.1f * static_cast<float>(i % 5);
+        const std::vector<float> back = Host(padded->Backward(cyxwiz::Tensor(out.Shape(), up.data())));
+        const std::vector<float> back_alone = Host(alone->Backward(cyxwiz::Tensor(out_alone.Shape(), up.data())));
+        double worst = Worst(half(back, false), back_alone);
+        const auto theirs = padded->GetGradients();
+        for (const auto& [key, value] : alone->GetGradients()) worst = std::max(worst, Worst(Host(theirs.at(key)), Host(value)));
+        Check(zero(half(back, true)), name + ": the row with no step gets a gradient of 0");
+        Check(worst <= 1e-5, name + ": every other gradient is the first row's alone (" + std::to_string(worst) + ")");
+    };
+    for (const bool steps : {false, true})
+        for (const bool both_ways : {false, true}) {
+            const std::string kind = std::string(both_ways ? " in both directions" : "") + (steps ? ", every step" : ", last step");
+            check("LSTM" + kind, [=] { return std::make_unique<cyxwiz::LSTMModule>(kWidth, 3, 1, both_ways, steps); }, false);
+            check("GRU" + kind, [=] { return std::make_unique<cyxwiz::GRUModule>(kWidth, 3, 1, both_ways, steps); }, false);
+            check("RNN" + kind, [=] { return std::make_unique<cyxwiz::RNNModule>(kWidth, 3, 1, steps, "tanh", both_ways); }, false);
+        }
+    check("Multi-Head Attention", [] { return std::make_unique<cyxwiz::MultiHeadAttentionModule>(kWidth, 2); }, true);
+    check("Linear Attention", [] { return std::make_unique<cyxwiz::LinearAttentionModule>(kWidth, 2); }, true);
+    check("Transformer Encoder", [] { return std::make_unique<cyxwiz::TransformerEncoderModule>(kWidth, 2, 8, 0.0f); }, true);
+}
+
 void CheckRecurrentOnWindows() {
     arrow::FloatBuilder first, second;
     for (int row = 0; row < 48; ++row) {
@@ -849,7 +1025,11 @@ std::vector<Op> PyTorchGraph(const std::string& name) {
     const auto conv = [](const std::string& node, int filters, int kernel, const char* padding, const std::string& input,
                          int stride = 1) { return Op{node, T::Conv1D, Conv(filters, kernel, padding, stride), {input}}; };
     const Op embedding{"Embedding", T::Embedding, {{"num_embeddings", "15"}, {"embedding_dim", "4"}}, {"input"}};
-    const Op out{"Out", T::Dense, kScoresParams, {"Join"}};
+    const Params last_step = {{"hidden_size", "6"}, {"return_sequences", "false"}};
+    const auto encoder = [](int width, int feedforward) {
+        return Params{{"d_model", std::to_string(width)}, {"num_heads", "2"}, {"dropout", "0"}, {"ffn_dropout", "0"},
+                      {"dim_feedforward", std::to_string(feedforward)}};
+    };
     std::vector<Op> ops = {embedding};
     if (name == "text_cnn_345_padded") {
         for (const char* k : {"3", "4", "5"}) {
@@ -873,15 +1053,29 @@ std::vector<Op> PyTorchGraph(const std::string& name) {
                {"Flat b", T::Flatten, {}, {"Half"}},
                {"Join", T::Concatenate, {{"dim", "1"}}, {"Flat a", "Flat b"}}};
     } else if (name == "lstm_beside_conv1d") {
-        ops.push_back({"Reader", T::LSTM, {{"hidden_size", "6"}, {"return_sequences", "false"}}, {"Embedding"}});
+        ops.push_back({"Reader", T::LSTM, last_step, {"Embedding"}});
         ops.push_back(conv("Conv", 5, 3, "same", "Embedding"));
         ops.push_back({"Act", T::ReLU, {}, {"Conv"}});
         ops.push_back({"Pool", T::GlobalMaxPool, {}, {"Act"}});
         ops.push_back({"Join", T::Concatenate, {{"dim", "1"}}, {"Reader", "Pool"}});
+    } else if (name == "conv1d_into_lstm") {
+        ops.push_back(conv("Conv", 5, 5, "valid", "Embedding", 2));
+        ops.push_back({"Act", T::ReLU, {}, {"Conv"}});
+        ops.push_back({"Reader", T::LSTM, last_step, {"Act"}});
+    } else if (name == "conv1d_into_transformer") {
+        ops.push_back(conv("Conv", 6, 5, "valid", "Embedding"));
+        ops.push_back({"Encoder", T::TransformerEncoder, encoder(6, 12), {"Conv"}});
+        ops.push_back({"Pool", T::GlobalAvgPool, {}, {"Encoder"}});
+    } else if (name == "conv1d_after_transformer") {
+        ops.push_back({"Encoder", T::TransformerEncoder, encoder(4, 8), {"Embedding"}});
+        ops.push_back(conv("Conv", 5, 3, "same", "Encoder"));
+        ops.push_back({"Norm", T::LayerNorm, {}, {"Conv"}});
+        ops.push_back({"Reader", T::LSTM, last_step, {"Norm"}});
     } else {
         throw std::runtime_error("no graph for the fixture's case " + name);
     }
-    ops.push_back(out);
+    const std::string last = ops.back().name;
+    ops.push_back({"Out", T::Dense, kScoresParams, {last}});
     return ops;
 }
 
@@ -1037,6 +1231,8 @@ int main() {
         CheckPadding();
         cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("conv1d_branches");
         CheckRecurrentOnWindows();
+        CheckChainsOnWindows();
+        CheckRowsWithNoStep();
         CheckPyTorch();
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());

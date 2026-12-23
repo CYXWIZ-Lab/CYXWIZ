@@ -98,7 +98,8 @@ A clip reaches the model as `[frames, bins]`, one frame after another, with
 - **LSTM**, **GRU**, **RNN** or a **Transformer Encoder**: one frame per step.
   A Transformer Encoder's `d_model` is the number of bins.
 - **Conv1D**: along the frames, with a channel for each bin. **Max Pool 1D**
-  and **Avg Pool 1D** shorten the frames between them, and a global pool or
+  and **Avg Pool 1D** shorten the frames. An **LSTM**, **GRU**, **RNN** or
+  **Transformer Encoder** can read the frames they leave; a global pool or
   **Flatten** ends them before **Dense**.
 - **Global Avg Pool** or **Global Max Pool**, then **Dense**: each bin's mean
   or maximum over the clip's frames, one row of `bins` values whatever the
@@ -184,7 +185,7 @@ and the first layers decide what that means:
 | **Normalize** | Its statistics leave the padding out. |
 | **Global Avg Pool**, **Global Max Pool** | Each clip is pooled over its own frames: the mean divides by the clip's frames, the maximum never comes from the padding. |
 | **Time Distributed**, **Layer Norm**, **Dropout**, activations | Frame by frame: they keep the frames, and the next layer decides. |
-| **Conv1D**, **Max Pool 1D**, **Avg Pool 1D** | Each reads each clip's own frames only: the padding never reaches a real output, and a clip gives the same output in any batch. The global pool that ends them pools each clip's own frames after them. A **Batch Norm** between them normalises each channel over the batch's real frames only, and writes 0 after each clip's own. **Layer Norm** is refused between them. |
+| **Conv1D**, **Max Pool 1D**, **Avg Pool 1D** | Each reads each clip's own frames only: the padding never reaches a real output, and a clip gives the same output in any batch. The global pool that ends them pools each clip's own frames after them. A **Batch Norm** between them normalises each channel over the batch's real frames only, and writes 0 after each clip's own. An **LSTM**, **GRU**, **RNN**, attention or **Transformer Encoder** after them reads the frames they leave of each clip. |
 | **Flatten**, **Reshape**, **Conv2D** | Refused: they need every clip to have the same number of frames. Use **Head**, **Centre** or **Random**. |
 
 After a stride, a pool or `valid` padding, a clip's own frames are

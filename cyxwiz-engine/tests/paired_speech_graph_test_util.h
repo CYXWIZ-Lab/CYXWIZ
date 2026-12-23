@@ -245,6 +245,83 @@ inline Aligner AlignerGraph(size_t bins = 12, const Params& speech_params = {}) 
     return a;
 }
 
+inline int NodeNamed(const Graph& g, const std::string& name) {
+    for (const auto& node : g.nodes)
+        if (node.name == name) return node.id;
+    return -1;
+}
+
+// `added` between `node` and everything that read it.
+inline void InsertAfter(Graph& g, int node, int added) {
+    for (auto& link : g.links)
+        if (link.from_node == node) {
+            link.from_node = added;
+            link.from_pin = g.Node(added).outputs.at(0).id;
+        }
+    g.Link(node, added);
+}
+
+// The speaker's vector added to every character's.
+inline void AddSpeaker(Graph& g, int characters) {
+    const int speaker = g.Add(T::Embedding, "Speaker embedding", {{"num_embeddings", "3"}, {"embedding_dim", "8"}});
+    const int row = g.Add(T::Unsqueeze, "Speaker row", {{"dim", "0"}});
+    const int sum = g.Add(T::Add, "With speaker");
+    InsertAfter(g, characters, sum);
+    g.Field("speaker", speaker);
+    g.Link(speaker, row);
+    g.Link(row, sum, 0, 1);
+}
+
+// The feed-forward part of a speech encoder (TOFIX251 251.20a), between `node`
+// and everything that read it: Conv1D `kernel` -> ReLU -> Conv1D `kernel`, both
+// 'same', plus the node's own output, -> Layer Norm. Its nodes begin with
+// `name`; returns the Layer Norm.
+inline int AddConvBlock(Graph& g, int node, const std::string& name, int kernel, size_t width) {
+    const Params conv = {{"filters", std::to_string(width)}, {"kernel_size", std::to_string(kernel)}, {"padding", "same"}};
+    const int sum = g.Add(T::Add, name + " sum");
+    InsertAfter(g, node, sum);
+    const int first = g.Add(T::Conv1D, name + " conv 1", conv);
+    const int act = g.Add(T::ReLU, name + " act");
+    const int second = g.Add(T::Conv1D, name + " conv 2", conv);
+    const int norm = g.Add(T::LayerNorm, name + " norm");
+    g.Link(node, first);
+    g.Link(first, act);
+    g.Link(act, second);
+    g.Link(second, sum, 0, 1);
+    InsertAfter(g, sum, norm);
+    return norm;
+}
+
+// The aligner graph as a voice model is built, at a small size: the speaker's
+// vector on every character; a Transformer Encoder and a Conv1D block (kernel
+// 3) on the characters and again (kernel 5) on the frames; a duration head of
+// Conv1D 3 -> ReLU -> Layer Norm -> Time Distributed 1. The duration loss
+// weighs 0.1.
+inline Aligner VoiceGraph(size_t bins = 12) {
+    Aligner a = AlignerGraph(bins);
+    Graph& g = a.g;
+    const Params encoder = {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0"},
+                            {"ffn_dropout", "0"}};
+    AddSpeaker(g, a.embedding);
+    const int text = g.Add(T::TransformerEncoder, "Text encoder", encoder);
+    InsertAfter(g, NodeNamed(g, "With speaker"), text);
+    const int characters = AddConvBlock(g, text, "Text", 3, 8);
+    const int frames = g.Add(T::TransformerEncoder, "Frame encoder", encoder);
+    InsertAfter(g, a.decoder, frames);
+    AddConvBlock(g, frames, "Frame", 5, 8);
+
+    const int conv = g.Add(T::Conv1D, "Duration conv", {{"filters", "6"}, {"kernel_size", "3"}, {"padding", "same"}});
+    const int act = g.Add(T::ReLU, "Duration act");
+    const int norm = g.Add(T::LayerNorm, "Duration norm");
+    std::erase_if(g.links, [&](const ::gui::NodeLink& link) { return link.to_node == a.duration_head; });
+    g.Link(characters, conv);
+    g.Link(conv, act);
+    g.Link(act, norm);
+    g.Link(norm, a.duration_head);
+    g.Node(a.duration_loss).parameters["loss_weight"] = "0.1";
+    return a;
+}
+
 inline cyxwiz::TrainingConfiguration Compile(const Graph& g) {
     return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, false);
 }

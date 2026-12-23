@@ -69,6 +69,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -115,35 +116,12 @@ const std::vector<std::string> kTexts = {"the cat",  "a dog",   "hello",   "ok t
 
 // --- Graphs -------------------------------------------------------------
 
-int NodeNamed(const paired::Graph& g, const std::string& name) {
-    for (const auto& node : g.nodes)
-        if (node.name == name) return node.id;
-    return -1;
-}
-
-// `added` between `node` and everything that read it.
-void InsertAfter(paired::Graph& g, int node, int added) {
-    for (auto& link : g.links)
-        if (link.from_node == node) {
-            link.from_node = added;
-            link.from_pin = g.Node(added).outputs.at(0).id;
-        }
-    g.Link(node, added);
-}
+using paired::AddSpeaker;
+using paired::InsertAfter;
+using paired::NodeNamed;
 
 void AddNormalize(paired::Graph& g, const paired::Params& params) {
     InsertAfter(g, NodeNamed(g, "Mel"), g.Add(T::Normalize, "Scale", params));
-}
-
-// The speaker's vector added to every character's.
-void AddSpeaker(paired::Graph& g, int characters) {
-    const int speaker = g.Add(T::Embedding, "Speaker embedding", {{"num_embeddings", "3"}, {"embedding_dim", "8"}});
-    const int row = g.Add(T::Unsqueeze, "Speaker row", {{"dim", "0"}});
-    const int sum = g.Add(T::Add, "With speaker");
-    InsertAfter(g, characters, sum);
-    g.Field("speaker", speaker);
-    g.Link(speaker, row);
-    g.Link(row, sum, 0, 1);
 }
 
 // --- Trained runs -------------------------------------------------------
@@ -460,6 +438,33 @@ void TestTrained(Case c, const fs::path& root) {
     Check(SpeakInFreshProcess(run, text, c.speakers ? "bob" : "", fresh), "a fresh process speaks from the folder");
     const std::string a = Bytes(here), b = Bytes(fresh);
     Check(!a.empty() && a == b, "both WAV files hold the same " + std::to_string(a.size()) + " bytes");
+}
+
+// The voice model's shape, Conv1D blocks and Transformer Encoders on the
+// characters and on the frames: a run with validation, Run Test (Train) and
+// Speak from the run's folder. test_speech_conv_training holds its numbers
+// against PyTorch.
+void TestVoiceGraph(const fs::path& root) {
+    std::cout << "voice\n";
+    const fs::path data = root / "voice" / "data", run = root / "voice" / "run";
+    paired::Graph graph = paired::VoiceGraph(kBins).g;
+    AddNormalize(graph, {{"statistics", "per_bin"}});
+    const Entry entry = WriteSet(data, true, false);
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("speech", entry);
+    const std::string failed = Train(entry, graph, run);
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("speech");
+    Check(failed.empty(), "it trains " + failed);
+    if (!failed.empty()) return;
+    const auto model = SpeakModel::Load(run);
+    const std::string text = "the red cat";
+    const SpokenAudio spoken = model->Speak(text, "bob"), again = model->Speak(text, "bob");
+    const auto& each = spoken.frames_per_character;
+    Check(each.size() == text.size() && spoken.frames == static_cast<size_t>(std::accumulate(each.begin(), each.end(), 0)) &&
+              spoken.mel.size() == spoken.frames * kBins && !spoken.samples.empty(),
+          "it speaks by its predicted durations (" + std::to_string(spoken.frames) + " frames)");
+    Check(again.mel == spoken.mel && again.samples == spoken.samples, "spoken twice, it sounds the same");
+    // Shorter than the kernels of 3 and 5.
+    Check(model->Speak("a", "ann").frames >= 1, "it speaks one character");
 }
 
 // --- PyTorch ------------------------------------------------------------
@@ -953,6 +958,7 @@ int main(int argc, char** argv) {
 
         TestTrained({"no_normalize", Frames()}, root);
 
+        TestVoiceGraph(root);
         TestAgainstPyTorch(root);
         TestMelToAudioNode(root);
         TestLoadRefusals(root);

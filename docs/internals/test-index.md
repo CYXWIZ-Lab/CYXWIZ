@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 512 | 370 |
+| Engine tests | 513 | 371 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -376,6 +376,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sparse_feature_dataset_batcher` | Checks `core/model_input_normalization.h` *(no description in the source yet)* | yes |
 | `test_sparse_training_executor` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | yes |
 | `test_speech_batcher` | The paired speech batcher. | yes |
+| `test_speech_conv_training` | A voice model whose feed-forward parts hold Conv1D, against PyTorch. | yes |
 | `test_speech_training` | A graph on a paired speech Data Loader's named pins trains, resumes and is tested, through the Engine's own path. | yes |
 | `test_system_metrics` | What the machine and the process use, and the sampler that keeps a history. | yes |
 | `test_threshold_calibration` | Results &gt; Test &gt; Threshold and Calibration against scikit-learn / scipy (generate_threshold_calibration_fixtures.py, on the penguins predictions of fixtures/evaluation_sklearn.json). | yes |

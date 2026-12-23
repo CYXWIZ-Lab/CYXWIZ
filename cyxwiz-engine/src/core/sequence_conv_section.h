@@ -7,6 +7,7 @@
 
 #include <cyxwiz/sequence_lengths.h>
 
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -26,8 +27,10 @@ namespace cyxwiz {
 // Conv1D and 1-D pool reads its row's own steps and the closing global pool
 // pools them (sequence_length_readers.h): `windows` gives each layer the
 // windows between the section's input and it, so it knows its rows' lengths.
-// The compiler reports its rules; ModelBuilder builds from it. A graph that
-// branches has no section: each of its layers has its own path (sequence_paths.h).
+// ModelBuilder builds from it. A graph that branches, and a chain whose 1-D
+// layers form no such section (a Conv1D into an LSTM, after a Transformer
+// Encoder), have none: each of their layers has its own path
+// (sequence_paths.h, RunsOnSequencePaths).
 struct SequenceConvSection {
   static constexpr size_t kNone = std::numeric_limits<size_t>::max();
   size_t open_index = kNone;                  // the first Conv1D
@@ -70,9 +73,8 @@ inline bool IsSequenceSectionBatchNorm(const SequenceConvSection &section, size_
   return index > section.open_index && index < section.close_index && index < section.input_shapes.size();
 }
 
-// Throws std::invalid_argument with the layer index when the section is not
-// well formed; nullopt when the model has no Conv1D, and for a graph that
-// branches.
+// nullopt when the model has no Conv1D, for a graph that branches, and for a
+// chain whose 1-D layers do not all run in one section.
 inline std::optional<SequenceConvSection>
 ResolveSequenceConvSection(const TrainingConfiguration &config) {
   if (config.RunsOnGraphRuntime()) return std::nullopt;
@@ -84,14 +86,9 @@ ResolveSequenceConvSection(const TrainingConfiguration &config) {
       break;
     }
   }
-  const auto outside = [&layers](size_t i) {
-    return std::invalid_argument(layers[i].name + " runs on a Conv1D's [L, C] output: put it after a Conv1D, before "
-                                 "the Flatten or global pool that ends the sequence section (index " +
-                                 std::to_string(i) + ")");
-  };
-  for (size_t i = 0; i < layers.size() && i < open; ++i)
-    if (spatial::IsSequenceWindowLayer(layers[i].type)) throw outside(i);
   if (open == SequenceConvSection::kNone) return std::nullopt;
+  for (size_t i = 0; i < open; ++i)
+    if (spatial::IsSequenceWindowLayer(layers[i].type)) return std::nullopt;
 
   SequenceConvSection section;
   section.open_index = open;
@@ -102,10 +99,7 @@ ResolveSequenceConvSection(const TrainingConfiguration &config) {
   } else {
     size_t before = open;
     while (before > 0 && spatial::IsShapePreservingLayer(layers[before - 1].type)) --before;
-    if (before == 0 || layers[before - 1].type != gui::NodeType::Embedding)
-      throw std::invalid_argument(
-          "Conv1D runs on [L, C] sequences: make it the first model layer (time-series windows, audio "
-          "features, table rows) or put it after an Embedding (index " + std::to_string(open) + ")");
+    if (before == 0 || layers[before - 1].type != gui::NodeType::Embedding) return std::nullopt;
     if (layers[before - 1].output_shape.size() == 2) shape = layers[before - 1].output_shape;
   }
 
@@ -114,10 +108,7 @@ ResolveSequenceConvSection(const TrainingConfiguration &config) {
   for (size_t i = open; i < layers.size(); ++i) {
     const auto &layer = layers[i];
     if (closed) {
-      if (layer.type == gui::NodeType::Conv1D)
-        throw std::invalid_argument("Conv1D cannot follow the Flatten or global pool that ended the "
-                                    "sequence section (index " + std::to_string(i) + ")");
-      if (spatial::IsSequenceWindowLayer(layer.type)) throw outside(i);
+      if (spatial::IsSequenceWindowLayer(layer.type)) return std::nullopt;
       continue;
     }
     section.windows.resize(i + 1);
@@ -137,26 +128,49 @@ ResolveSequenceConvSection(const TrainingConfiguration &config) {
     section.input_shapes.resize(i + 1);
     section.input_shapes[i] = shape;
     if (spatial::IsShapePreservingLayer(layer.type) || layer.type == gui::NodeType::BatchNorm) continue;
-    if (!spatial::IsSequenceWindowLayer(layer.type))
-      throw std::invalid_argument(
-          "The sequence section needs Flatten or a global pool before layer index " + std::to_string(i) +
-          "; only Conv1D, Max / Avg Pool 1D, Batch Norm, activations and Dropout run on [L, C] sequences");
+    if (!spatial::IsSequenceWindowLayer(layer.type)) return std::nullopt;
     try {
       if (shape.empty())
         spatial::ResolveGeometry(layer.type, layer.parameters, 0);
       else
         shape = spatial::SequenceSampleShapeAfter(layer.type, layer.parameters, shape);
       windows.push_back(SequenceWindowOf(layer));
-    } catch (const std::invalid_argument &error) {
-      throw std::invalid_argument("invalid " + std::string(layer.type == gui::NodeType::Conv1D ? "Conv1D" : "pool") +
-                                  " configuration at index " + std::to_string(i) + ": " + error.what());
+    } catch (const std::invalid_argument &) {
+      return std::nullopt;  // Compile reports the setting on its node
     }
   }
-  if (!closed)
-    throw std::invalid_argument(
-        "End the sequence section with Flatten or a global pool before Dense and the loss (index " +
-        std::to_string(open) + ")");
+  if (!closed) return std::nullopt;
   return section;
+}
+
+inline bool HasSequenceWindowLayer(const TrainingConfiguration &config) {
+  return std::any_of(config.layers.begin(), config.layers.end(),
+                     [](const CompiledLayer &layer) { return spatial::IsSequenceWindowLayer(layer.type); });
+}
+
+// The model runs its 1-D layers (Conv1D, Max / Avg Pool 1D, the Batch Norm,
+// Flatten and global pools on their steps) batch-first, [N, L, C], each with
+// the windows of its own path (sequence_paths.h): every graph that branches,
+// and a chain with 1-D layers that form no section.
+inline bool RunsOnSequencePaths(const TrainingConfiguration &config) {
+  return config.RunsOnGraphRuntime() || (HasSequenceWindowLayer(config) && !ResolveSequenceConvSection(config));
+}
+
+// The [L, C] steps a chain's first layer reads the data's rows as, through the
+// Reshape and Permute the model builder puts before it: LSTM / GRU / RNN on a
+// Time Series Window's rows, and a Conv1D or 1-D pool that runs on sequence
+// paths. Empty for any other chain (a Conv1D section turns its rows itself),
+// and for a graph that branches (CompiledGraphEdge::rows_as_steps).
+inline std::vector<size_t> ChainRowsAsSteps(const TrainingConfiguration &config) {
+  if (config.RunsOnGraphRuntime() || config.layers.empty() || ReadsFrameSequences(config)) return {};
+  const gui::NodeType first = config.layers.front().type;
+  std::vector<size_t> steps;
+  if (first == gui::NodeType::LSTM || first == gui::NodeType::GRU || first == gui::NodeType::RNN)
+    steps = config.sequence_input_shape;
+  else if (spatial::IsSequenceWindowLayer(first) && RunsOnSequencePaths(config))
+    steps = SequenceInputSample(config);
+  if (steps.size() != 2 || steps[0] * steps[1] != config.input_size) return {};
+  return steps;
 }
 
 } // namespace cyxwiz

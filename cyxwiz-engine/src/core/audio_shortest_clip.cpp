@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <stdexcept>
 #include <vector>
 
 namespace cyxwiz {
@@ -31,11 +30,11 @@ std::string ClipSecondsText(int64_t samples, int rate, bool up) {
 }
 
 // The 1-D windows the clips go through, each with its layer, in order: a
-// chain's Conv1D section on the model's input, or in a graph that branches the
-// path that needs the longest clip. Empty when no window reads the clips.
+// chain's Conv1D section on the model's input, or in a model on sequence paths
+// the path that needs the longest clip. Empty when no window reads the clips.
 std::vector<SequencePathWindow> ClipWindows(const TrainingConfiguration& config) {
     std::vector<SequencePathWindow> windows;
-    if (config.RunsOnGraphRuntime()) {
+    if (RunsOnSequencePaths(config)) {
         int clips = SequencePath::kModelInput;
         for (const CompiledFieldPin& field : config.fields)
             if (field.name == kSpeechAudioField) clips = field.pin_id;
@@ -51,15 +50,11 @@ std::vector<SequencePathWindow> ClipWindows(const TrainingConfiguration& config)
         }
         return windows;
     }
-    try {
-        const auto section = ResolveSequenceConvSection(config);
-        if (!section || section->open_index != 0 || section->from_rows) return {};
-        for (size_t i = 0; i < section->close_index && i < config.layers.size(); ++i)
-            if (spatial::IsSequenceWindowLayer(config.layers[i].type))
-                windows.push_back({SequenceWindowOf(config.layers[i]), i});
-    } catch (const std::invalid_argument&) {
-        return {};
-    }
+    const auto section = ResolveSequenceConvSection(config);
+    if (!section || section->open_index != 0 || section->from_rows) return {};
+    for (size_t i = 0; i < section->close_index && i < config.layers.size(); ++i)
+        if (spatial::IsSequenceWindowLayer(config.layers[i].type))
+            windows.push_back({SequenceWindowOf(config.layers[i]), i});
     return windows;
 }
 
@@ -110,7 +105,7 @@ std::optional<ShortClipRefusal> RefuseShortestClip(const TrainingConfiguration& 
                    word + "), and " +
                    (config.HasFields() ? "each recording" : "with Whole clip on the Data Input each clip") +
                    " keeps its own " + word + " through the " +
-                   (config.RunsOnGraphRuntime() ? "layers before it" : "Conv1D section") + ", so '" + layer.name + "' gets " + std::to_string(before) +
+                   (RunsOnSequencePaths(config) ? "layers before it" : "Conv1D section") + ", so '" + layer.name + "' gets " + std::to_string(before) +
                    (before == 1 ? " step" : " steps") + " of it, too few for its window. Use a smaller kernel, "
                    "stride or pool, or padding 'same'" + remove};
     }

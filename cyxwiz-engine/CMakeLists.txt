@@ -6271,6 +6271,14 @@ configure_training_executor_harness(test_speak_model)
 target_compile_definitions(test_speak_model PRIVATE
     CYXWIZ_SPEAK_MEL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/speak_mel_pytorch.json")
 
+# ===== Test: a voice model with Conv1D on its characters and frames, 10 steps and speaking, against PyTorch (TOFIX251 251.20a) =====
+add_executable(test_speech_conv_training
+    tests/test_speech_conv_training.cpp
+)
+target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_conv_training)
+
 # ===== Test: the text to speech example: its corpus, 20 steps against PyTorch, trained and speaking (TOFIX251 251.20) =====
 add_executable(test_tiny_tts_example
     tests/test_tiny_tts_example.cpp
@@ -10178,6 +10186,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_speech_training
     test_speak_model
     test_speak_session
+    test_speech_conv_training
     test_tiny_tts_example
     test_sound_presentation
     test_audio_training

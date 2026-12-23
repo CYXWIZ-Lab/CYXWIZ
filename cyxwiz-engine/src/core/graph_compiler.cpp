@@ -2198,19 +2198,19 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
     const std::string steps = AudioStepsWord(config);
     const std::string clip = paired ? "recording" : "clip";
     // A branched graph: the layers that read the features themselves, and
-    // those that read a Conv1D's steps of them.
+    // those that end the steps another layer made of them.
     const SequencePaths paths = ResolveSequencePaths(config);
     int audio = SequencePath::kModelInput;
     for (const CompiledFieldPin& field : config.fields)
         if (field.name == kSpeechAudioField) audio = field.pin_id;
-    const auto ends_conv_steps = [&](size_t index) {
+    const auto ends_steps = [&](size_t index) {
         const auto out = paths.outputs.find(config.layers[index].node_id);
-        return paths.inputs[index].conv_steps && paths.inputs[index].origin == audio &&
+        return paths.inputs[index].steps && paths.inputs[index].origin == audio &&
                (out == paths.outputs.end() || !out->second.origin);
     };
     for (size_t index = 0; index < config.layers.size(); ++index) {
         const auto& layer = config.layers[index];
-        if (branched && layer.input_shape != features && !ends_conv_steps(index)) continue;
+        if (branched && layer.input_shape != features && !ends_steps(index)) continue;
         if (KeepsSequenceAxis(config, index)) continue;
         switch (layer.type) {
             case gui::NodeType::LSTM:
@@ -2394,11 +2394,19 @@ std::string StepsChangedText(const TrainingConfiguration& config, const Sequence
            ". Use padding 'same' and stride 1 in the Conv1D and pool layers before it";
 }
 
-// What the layers of a graph that branches make of a Conv1D's steps
-// (sequence_paths.h): merges whose paths keep different steps of a shorter row,
-// and layers that cannot read those steps.
+// Where the lengths stopped that do not reach layer `index` (SequenceLengthsStop).
+std::string LengthsStopText(const TrainingConfiguration& config, size_t index, size_t stop) {
+    if (stop == index) return "they do not reach it";
+    return "they stop at '" + config.layers[stop].name +
+           (config.layers[stop].type == gui::NodeType::CrossAttention
+                ? "', whose unmasked keys mix the padding into the real steps"
+                : "', which does not keep the padded steps apart");
+}
+
+// What the layers on sequence paths (sequence_paths.h) make of a Conv1D's
+// steps: merges whose paths keep different steps of a shorter row, layers that
+// cannot read those steps, and windows that reach what they should not.
 void CheckSequencePaths(TrainingConfiguration& config) {
-    if (!config.RunsOnGraphRuntime()) return;
     const SequencePaths paths = ResolveSequencePaths(config);
     const auto refuse = [&config](const CompiledLayer& layer, const std::string& message) {
         AddIssue(config, IssueLevel::Error, message, layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
@@ -2411,26 +2419,34 @@ void CheckSequencePaths(TrainingConfiguration& config) {
             AddIssue(config, IssueLevel::Error, SequenceMergeRefusal(config, difference), merge->node_id, merge->name,
                      errors::Compiler::TensorShapeMismatch);
         }
-    const auto reads_lengths = LayersReadingSequenceLengths(config);
+    const bool has_windows = HasSequenceWindowLayer(config);
     for (size_t i = 0; i < config.layers.size(); ++i) {
         const CompiledLayer& layer = config.layers[i];
         const SequencePath& path = paths.inputs[i];
-        if (path.conv_steps && layer.type == gui::NodeType::Dense)
-            refuse(layer, "'" + layer.name + "' reads one row of values per sample, and a Conv1D's or a pool's steps "
-                          "reach it: end them with a Flatten or a Global Avg / Max Pool, or use Time Distributed, a "
-                          "Dense on every step");
+        if (has_windows && path.steps && layer.type == gui::NodeType::Dense && layer.input_shape.size() == 2)
+            refuse(layer, "'" + layer.name + "' reads one row of values per sample, and " +
+                              (path.conv_steps ? "a Conv1D's or a pool's" : "a sequence's") +
+                              " steps reach it: use Time Distributed, a Dense on every step, or end them with a "
+                              "Flatten or a Global Avg / Max Pool");
         // Its slopes act on dimension 1, the steps of [N, L, C].
         if (path.conv_steps && layer.type == gui::NodeType::PReLU &&
             ParseSizeParam(layer.parameters, "num_parameters", 1) != 1)
             refuse(layer, "'" + layer.name + "' on a Conv1D's steps needs one shared slope (num_parameters = 1)");
-        // A row can keep no step after a window, which these layers do not
-        // read yet.
-        const bool own_steps = layer.type == gui::NodeType::LSTM || layer.type == gui::NodeType::GRU ||
-                               layer.type == gui::NodeType::RNN || layer.type == gui::NodeType::MultiHeadAttention ||
-                               layer.type == gui::NodeType::TransformerEncoder ||
-                               layer.type == gui::NodeType::LinearAttention;
-        if (own_steps && reads_lengths[i] && !path.rule.KeepsEveryLength())
-            refuse(layer, "'" + layer.name + "' reads each row's own length, but " + StepsChangedText(config, path));
+        if (spatial::IsSequenceWindowLayer(layer.type)) {
+            if (const auto stop = SequenceLengthsStop(config, i))
+                AddIssue(config, IssueLevel::Warning,
+                         "'" + layer.name + "' slides over every step of each row, the padding included: the batches "
+                         "carry each row's length, but " + LengthsStopText(config, i, *stop) +
+                             ". Put it before that layer, or give rows of one length",
+                         layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+            const SequenceWindow window = SequenceWindowOf(layer);
+            if (config.sequence_batch.create_causal_lm_targets && window.dilation * (window.kernel - 1) > window.padding)
+                AddIssue(config, IssueLevel::Warning,
+                         "'" + layer.name + "' reads the tokens after each token too, and the targets are the next "
+                         "tokens: the model sees what it must predict, and its loss falls without it learning to. Use "
+                         "a causal attention or a recurrent layer instead",
+                         layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+        }
         if (layer.type != gui::NodeType::LengthRegulator && layer.type != gui::NodeType::MonotonicAlignment) continue;
         for (const CompiledGraphEdge& edge : config.graph_plan.edges) {
             const auto from = paths.outputs.find(edge.from_node_id);
@@ -6766,10 +6782,15 @@ TrainingConfiguration GraphCompiler::Compile(
             // layer (a Time Series Window's), a Conv1D or a 1-D pool as steps.
             // In a chain the model builder adds the layout modules; a graph
             // that branches turns them on the edge.
-            if (branched && (recurrent || spatial::IsSequenceWindowLayer(node->type))) {
+            if (recurrent || spatial::IsSequenceWindowLayer(node->type)) {
                 const std::vector<size_t> steps =
                     recurrent ? config.sequence_input_shape : SequenceInputSample(config);
-                if (ReadDataRowsAsSteps(config, node->id, steps)) current_shape = steps;
+                if (branched) {
+                    if (ReadDataRowsAsSteps(config, node->id, steps)) current_shape = steps;
+                } else if (config.layers.empty() && (recurrent ? steps.size() == 2
+                                                               : current_shape.size() < 3 && !InputIsSequenceSteps(config))) {
+                    current_shape = steps;
+                }
             }
             CompiledLayer layer = ExtractLayerConfig(*node);
             layer.input_shape = current_shape;
@@ -6861,14 +6882,7 @@ TrainingConfiguration GraphCompiler::Compile(
                 // Encodings' [characters, D]; CompileMonotonicAlignment:
                 // [characters], not its Means' [characters, F]).
             } else if (spatial::IsSequenceWindowLayer(node->type)) {
-                // sequence_conv_section.h: first in the model, the input rows
-                // are Conv1D's [L, C] sample; after an Embedding, [L, E]. The
-                // 1-D pools run after a Conv1D, inside its section. In a graph
-                // that branches each reads the [steps, features] of its pin.
-                if (!branched && config.layers.empty() && node->type == gui::NodeType::Conv1D) {
-                    current_shape = SequenceInputSample(config);
-                    layer.input_shape = current_shape;
-                }
+                // [steps, features]: any layer that gives steps, or the data's rows.
                 layer.output_shape.clear();
                 try {
                     if (current_shape.size() == 2) {
@@ -6876,7 +6890,7 @@ TrainingConfiguration GraphCompiler::Compile(
                                                                                current_shape);
                     } else if (current_shape.empty()) {
                         spatial::ResolveGeometry(node->type, layer.parameters, 0);
-                    } else if (branched) {
+                    } else {
                         const bool conv = node->type == gui::NodeType::Conv1D;
                         const std::string got = "[" + ShapeListText(current_shape) + "]";
                         const std::string flat = conv ? "Conv" : node->type == gui::NodeType::MaxPool1D ? "Max Pool "
@@ -6890,15 +6904,6 @@ TrainingConfiguration GraphCompiler::Compile(
                                            flat + "2D"
                                      : "'" + node->name + "' reads sequences and gets a volume " + got +
                                            (conv ? ": use Conv3D" : ""),
-                                 node->id, node->name, errors::Compiler::TensorShapeMismatch);
-                    } else {
-                        AddIssue(config, IssueLevel::Error,
-                                 node->name + " needs an [L, C] sequence and gets [" +
-                                     ShapeListText(current_shape) + "]: " +
-                                     (node->type == gui::NodeType::Conv1D
-                                          ? "make it the first model layer (time-series windows, audio features, "
-                                            "table rows) or put it after an Embedding"
-                                          : "put it after a Conv1D"),
                                  node->id, node->name, errors::Compiler::TensorShapeMismatch);
                     }
                 } catch (const std::invalid_argument& error) {
@@ -7059,12 +7064,32 @@ TrainingConfiguration GraphCompiler::Compile(
     }
 
     const SequencePaths sequence_paths = ResolveSequencePaths(config);
+    // A target with one entry a step (a padded part, or a label per token)
+    // needs a prediction with its steps, not a Conv1D's or a pool's fewer.
+    const auto refuse_changed_steps = [&](const CompiledLoss& compiled_loss, const std::string& head,
+                                          const SequencePath& path, const gui::MLNode* loss) {
+        const bool target_steps = (compiled_loss.target_padded && LossReadsTargetLengths(compiled_loss.type)) ||
+                                  config.sequence_batch.enabled;
+        if (!target_steps || !path.origin || path.rule.KeepsEveryLength()) return false;
+        const std::string unit = config.sequence_batch.enabled                    ? "token"
+                                 : compiled_loss.target_part == kSpeechAudioField ? "frame"
+                                                                                  : "character";
+        AddIssue(config, IssueLevel::Error,
+                 "'" + head + "' needs one prediction per " + unit + ", but " + StepsChangedText(config, path),
+                 loss ? loss->id : -1, loss ? loss->name : std::string(), errors::Compiler::LabelOutputShapeMismatch);
+        return true;
+    };
     // In a branched graph the model output is whatever feeds the loss (the
     // first loss's); each loss's own prediction width is its (TOFIX251 251.15).
     for (size_t i = 0; i < config.losses.size(); ++i) {
         CompiledLoss& compiled_loss = config.losses[i];
         if (!branched || i >= config.graph_plan.heads.size()) {
             if (i == 0) compiled_loss.output_size = config.output_size;
+            if (!branched && !config.layers.empty()) {
+                const auto path = sequence_paths.outputs.find(config.layers.back().node_id);
+                if (path != sequence_paths.outputs.end())
+                    refuse_changed_steps(compiled_loss, config.layers.back().name, path->second, loss_node);
+            }
             continue;
         }
         const CompiledLossHead& head = config.graph_plan.heads[i];
@@ -7091,22 +7116,9 @@ TrainingConfiguration GraphCompiler::Compile(
         } else if (i == 0) {
             compiled_loss.output_size = config.output_size;
         }
-        // A target with one entry a step (a padded part, or a label per token)
-        // needs a prediction with its steps, not a Conv1D's or a pool's fewer.
-        const bool target_steps = (compiled_loss.target_padded && LossReadsTargetLengths(compiled_loss.type)) ||
-                                  config.sequence_batch.enabled;
-        if (target_steps && head_node && head_path && head_path->origin && !head_path->rule.KeepsEveryLength()) {
-            const std::string unit = config.sequence_batch.enabled                    ? "token"
-                                     : compiled_loss.target_part == kSpeechAudioField ? "frame"
-                                                                                      : "character";
-            const gui::MLNode* loss = FindNodeById(head.loss_node_id, nodes);
-            AddIssue(config, IssueLevel::Error,
-                     "'" + head_node->name + "' needs one prediction per " + unit + ", but " +
-                         StepsChangedText(config, *head_path),
-                     loss ? loss->id : -1, loss ? loss->name : std::string(),
-                     errors::Compiler::LabelOutputShapeMismatch);
+        if (head_node && head_path &&
+            refuse_changed_steps(compiled_loss, head_node->name, *head_path, FindNodeById(head.loss_node_id, nodes)))
             continue;
-        }
         // A padded target into a loss that reads each row's length (TOFIX251
         // 251.14): the prediction gives the target's values a step.
         if (compiled_loss.target_padded && LossReadsTargetLengths(compiled_loss.type) && predicted && wanted &&
@@ -7845,12 +7857,8 @@ TrainingConfiguration GraphCompiler::Compile(
     };
     std::optional<SequenceConvSection> sequence_section;
     if (!config.HasErrors()) {
-        try {
-            sequence_section = ResolveSequenceConvSection(config);
-        } catch (const std::invalid_argument& error) {
-            report_layer_rule(error.what());
-        }
-        if (!config.HasErrors()) CheckSequencePaths(config);
+        sequence_section = ResolveSequenceConvSection(config);
+        CheckSequencePaths(config);
         if (!config.HasErrors()) CheckShortestClipSteps(config);
     }
     if (!config.HasErrors()) {
@@ -7981,17 +7989,11 @@ TrainingConfiguration GraphCompiler::Compile(
             if (PoolsSequenceSteps(config, i)) {
                 // The batches carry each row's length and they do not reach
                 // the pool: it pools the padding too (TOFIX251 251.10a R10a-1).
-                if (const auto stop = SequencePoolLengthsStop(config, i)) {
-                    const std::string where =
-                        *stop == i ? std::string("they do not reach it")
-                                   : "they stop at '" + config.layers[*stop].name +
-                                         (config.layers[*stop].type == gui::NodeType::CrossAttention
-                                              ? "', whose unmasked keys mix the padding into the real steps"
-                                              : "', which does not keep the padded steps apart");
+                if (const auto stop = SequenceLengthsStop(config, i)) {
                     AddIssue(config, IssueLevel::Warning,
                              "'" + layer.name + "' pools every step of each row, the padding included: the batches "
-                             "carry each row's length, but " + where + ". Pool before that layer, or give rows "
-                             "of one length",
+                             "carry each row's length, but " + LengthsStopText(config, i, *stop) +
+                                 ". Pool before that layer, or give rows of one length",
                              layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 }
                 continue;

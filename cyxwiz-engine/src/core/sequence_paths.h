@@ -5,7 +5,8 @@
 // steps they are, and what the 1-D windows (Conv1D, Max / Avg Pool 1D) between
 // that sequence and the layer make of its length. Two layers side by side each
 // have their own path, so nothing is read from the order of config.layers. A
-// chain has none here: its Conv1D section is sequence_conv_section.h's.
+// chain has paths, from layer to layer, when its 1-D layers form no Conv1D
+// section (RunsOnSequencePaths in sequence_conv_section.h).
 
 #include "graph_compiler.h"
 
@@ -83,8 +84,9 @@ struct SequencePaths {
     std::vector<SequenceMergeDifference> differences;
 };
 
-// Follows the compiled plan's edges in its run order. Pure. `inputs` holds
-// empty paths for a chain, and for a graph without a plan.
+// Follows the compiled plan's edges in its run order, or a chain's layers.
+// Pure. `inputs` holds empty paths for a chain that does not run on them, and
+// for a graph without a plan.
 SequencePaths ResolveSequencePaths(const TrainingConfiguration& config);
 
 // The refusal of such a merge, naming both layers and the steps they keep.

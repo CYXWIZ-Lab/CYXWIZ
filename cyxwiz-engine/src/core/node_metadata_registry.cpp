@@ -2990,22 +2990,24 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "torch.nn.Conv1d on [N, C, L]: L_out = floor((L + 2p - dilation (kernel_size - 1) - 1) / stride) + 1. "
         "First in the model it reads the input rows as channel-major sequences (time-series windows: one "
         "channel per feature; audio features: one channel per frequency bin; table rows: one channel); after "
-        "an Embedding it convolves over the tokens with one channel per embedding dimension. Dilation spaces "
+        "a layer that gives steps (an Embedding, a Transformer Encoder, an LSTM that returns its sequences) it "
+        "convolves over them with one channel per feature. Dilation spaces "
         "the taps (TCN, x-vector / TDNN layers); groups splits the channels (groups = input channels is a "
         "depthwise convolution, and a Conv1D with kernel 1 after it makes it depthwise-separable). When the "
         "batch carries each row's length (Whole clip audio, padded token rows) a row reads only its own steps "
-        "(the padding is read as zeros, as torch pads the row alone) and its outputs after its own are 0. End "
-        "the sequence layers with Flatten or Global Avg / Max Pool before Dense. In a graph that branches (Add, "
+        "(the padding is read as zeros, as torch pads the row alone) and its outputs after its own are 0. An LSTM, "
+        "GRU, RNN, attention, Layer Norm, Time Distributed or Length Regulator can read its steps; a Dense needs "
+        "a Flatten or Global Avg / Max Pool first. A layer that needs every step (a Length Regulator, a loss with "
+        "a target per step) needs padding 'same' and stride 1. In a graph that branches (Add, "
         "Concatenate, Split, Cross Attention) each branch has its own kernels and strides (kernels 3, 4 and 5 over "
         "one text, a residual Add); an Add of two branches needs them to keep the same steps of every row, or "
         "Compile refuses it and names both. Runs on the run's device.",
         "MFCC -> Normalize -> Conv1D (dilation 2) -> ReLU -> Global Avg Pool (Mean + std) -> Dense",
         {{"Input", PinType::Tensor, true,
-          "[L, C] sequence: the model's input rows, or an Embedding's [L, E] output; in a graph that branches, "
-          "any layer's steps"}},
+          "[L, C] sequence: the model's input rows, or the steps of any layer that gives them"}},
         {{"Output", PinType::Tensor, true,
-          "[L_out, filters] sequence; connect Conv1D, Max / Avg Pool 1D, an activation, Flatten or Global Avg "
-          "/ Max Pool"}},
+          "[L_out, filters] sequence; connect any layer that reads steps, or Flatten or Global Avg / Max Pool "
+          "before a Dense"}},
         {{"filters", "int", "32", "Output channels; a multiple of groups", {}, "1-1048576",
           "Output Channels", "Convolution", true, false},
          {"kernel_size", "int", "3", "Kernel width along the sequence", {}, "1-1048576",
@@ -3219,8 +3221,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Normalize activations with batch statistics and running estimates",
         "Before Flatten or a global pool (after Conv2D, in [H, W, C] images) it is BatchNorm2D: one mean and "
         "variance per channel over the batch and every pixel (torch BatchNorm2d). After Flatten it is "
-        "BatchNorm1D: one per feature of [batch, features]. On a Conv1D's steps ([L, C] per sample, before the "
-        "Flatten or global pool) it is BatchNorm1d on [N, C, L]: one per channel over the batch and the steps, and "
+        "BatchNorm1D: one per feature of [batch, features]. In a model with Conv1D or 1-D pool layers, on the steps of "
+        "one or of the layers after it ([L, C] per sample), it is BatchNorm1d on [N, C, L]: one per channel over "
+        "the batch and the steps, and "
         "when the batches carry each row's length, over the real steps only, the padding left 0. Training "
         "updates the running mean and variance; evaluation and testing reuse those estimates.", "",
         {{"Input", PinType::Tensor, true,
@@ -3664,17 +3667,19 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
 
     RegisterNode({NodeType::MaxPool1D, NodeCategory::Pooling, "Max Pool 1D", ICON_FA_COMPRESS,
         {"maxpool", "pooling", "1d", "sequence", "audio", "conv1d"}, 0, false,
-        "Keeps the largest value of each window along a Conv1D's steps: [L, C] -> [L_out, C]",
+        "Keeps the largest value of each window along a sequence's steps: [L, C] -> [L_out, C]",
         "torch.nn.MaxPool1d(pool_size, stride, padding) on [N, C, L]: L_out = floor((L + 2p - pool_size) / "
-        "stride) + 1, the channels stay (ceil_mode off). Runs after a Conv1D, before the Flatten or Global "
-        "Avg / Max Pool that ends its steps; in a graph that branches also on any other sequence. The gradient goes to the first step holding the "
+        "stride) + 1, the channels stay (ceil_mode off). Runs after a Conv1D or on any other sequence; an LSTM, "
+        "attention or another layer that reads steps can follow it, and a Dense after a Flatten or Global Avg / "
+        "Max Pool. The gradient goes to the first step holding the "
         "window's maximum, as torch. When the batch carries each row's length (Whole clip audio, padded token "
         "rows) a row's windows read only its own steps, so the padding never wins, and its outputs after its "
         "own are 0. Runs on the run's device.",
         "Mel Spectrogram -> Normalize -> Conv1D -> ReLU -> Max Pool 1D -> Conv1D -> Global Max Pool -> Dense",
-        {{"Input", PinType::Tensor, true, "[L, C] sequence from a Conv1D (or an activation after it)"}},
+        {{"Input", PinType::Tensor, true, "[L, C] sequence: a Conv1D's output, the model's input rows, or any layer's steps"}},
         {{"Output", PinType::Tensor, true,
-          "[L_out, C] sequence; connect Conv1D, an activation, Flatten or Global Avg / Max Pool"}},
+          "[L_out, C] sequence; connect any layer that reads steps, or Flatten or Global Avg / Max Pool before a "
+          "Dense"}},
         {{"pool_size", "int", "2", "Window width along the sequence", {}, "1-1048576",
           "Pool Size", "Pooling", true, false},
          {"stride", "int", "2", "Step between windows (torch's default is the pool size)", {}, "1-1048576",
@@ -3685,17 +3690,19 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
 
     RegisterNode({NodeType::AvgPool1D, NodeCategory::Pooling, "Avg Pool 1D", ICON_FA_COMPRESS,
         {"avgpool", "average", "pooling", "1d", "sequence", "audio", "conv1d"}, 0, false,
-        "Averages each window along a Conv1D's steps: [L, C] -> [L_out, C]",
+        "Averages each window along a sequence's steps: [L, C] -> [L_out, C]",
         "torch.nn.AvgPool1d(pool_size, stride, padding) on [N, C, L]: L_out = floor((L + 2p - pool_size) / "
         "stride) + 1, the channels stay (ceil_mode off, count_include_pad on: the window's sum over pool_size, "
-        "zero padding included). Runs after a Conv1D, before the Flatten or Global Avg / Max Pool that ends its "
-        "steps; in a graph that branches also on any other sequence. When the batch carries each row's length (Whole clip audio, padded token "
+        "zero padding included). Runs after a Conv1D or on any other sequence; an LSTM, attention or another "
+        "layer that reads steps can follow it, and a Dense after a Flatten or Global Avg / Max Pool. When the "
+        "batch carries each row's length (Whole clip audio, padded token "
         "rows) a row's windows read only its own steps (the padding counts as zeros, as torch pads the row "
         "alone), and its outputs after its own are 0. Runs on the run's device.",
         "MFCC -> Normalize -> Conv1D -> ReLU -> Avg Pool 1D -> Conv1D -> Global Avg Pool -> Dense",
-        {{"Input", PinType::Tensor, true, "[L, C] sequence from a Conv1D (or an activation after it)"}},
+        {{"Input", PinType::Tensor, true, "[L, C] sequence: a Conv1D's output, the model's input rows, or any layer's steps"}},
         {{"Output", PinType::Tensor, true,
-          "[L_out, C] sequence; connect Conv1D, an activation, Flatten or Global Avg / Max Pool"}},
+          "[L_out, C] sequence; connect any layer that reads steps, or Flatten or Global Avg / Max Pool before a "
+          "Dense"}},
         {{"pool_size", "int", "2", "Window width along the sequence", {}, "1-1048576",
           "Pool Size", "Pooling", true, false},
          {"stride", "int", "2", "Step between windows (torch's default is the pool size)", {}, "1-1048576",
@@ -3830,8 +3837,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
     RegisterNode({NodeType::Flatten, NodeCategory::ShapeOps, "Flatten", ICON_FA_ARROWS_LEFT_RIGHT,
         {"flatten", "reshape"}, 0, false, "Collapse each sample to one feature dimension",
         "On a Conv1D's [L, C] steps the output is one channel after another, torch.flatten(1) of [N, C, L]. It needs "
-        "every row to have the same number of steps: with rows of their own lengths use a Global Avg / Max Pool. In a "
-        "graph that branches, padded token rows keep one width, and the steps after a row's own are 0.", "",
+        "every row to have the same number of steps: with rows of their own lengths use a Global Avg / Max Pool. "
+        "Padded token rows keep one width, and the steps after a row's own are 0.", "",
         {{"Input", PinType::Tensor, true, "Tensor with one or more sample dimensions"}},
         {{"Output", PinType::Tensor, true, "Tensor with sample dimensions flattened to one"}},
         {}, NodeImplementationStatus::Implemented});

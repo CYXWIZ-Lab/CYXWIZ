@@ -36,7 +36,6 @@
 
 #include <algorithm>
 #include <map>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -133,38 +132,33 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
     }
 }
 
-// A graph that branches gives layer `index` the steps of a Conv1D or a 1-D
-// pool, [N, L, C] (SequencePath::conv_steps, TOFIX251 251.20a).
-inline bool ReadsConvStepsInGraph(const TrainingConfiguration& config, size_t index) {
-    if (!config.RunsOnGraphRuntime() || index >= config.layers.size()) return false;
-    const bool windows = std::any_of(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
-        return spatial::IsSequenceWindowLayer(layer.type);
-    });
-    return windows && ResolveSequencePaths(config).inputs[index].conv_steps;
+// Layer `index` reads the steps of a Conv1D or a 1-D pool batch-first,
+// [N, L, C] (SequencePath::conv_steps, TOFIX251 251.20a): in a graph that
+// branches, and in a chain that runs on sequence paths.
+inline bool ReadsBatchFirstConvSteps(const TrainingConfiguration& config, size_t index) {
+    return index < config.layers.size() && HasSequenceWindowLayer(config) &&
+           ResolveSequencePaths(config).inputs[index].conv_steps;
 }
 
 // The model builder makes layer `index` a SequenceBatchNormModule (TOFIX251
 // 251.10d): a Batch Norm inside the Conv1D section, each channel of [L, C, N]
-// over the rows' real steps, or in a graph on a Conv1D's steps, [N, L, C].
+// over the rows' real steps, or in a model with 1-D layers on sequence paths
+// on any layer's steps, [N, steps, features].
 inline bool BuildsSequenceBatchNorm(const TrainingConfiguration& config, size_t index) {
     if (index >= config.layers.size() || config.layers[index].type != gui::NodeType::BatchNorm) return false;
-    if (config.RunsOnGraphRuntime()) return ReadsConvStepsInGraph(config, index);
-    try {
-        const auto section = ResolveSequenceConvSection(config);
-        return section && IsSequenceSectionBatchNorm(*section, index);
-    } catch (const std::invalid_argument&) {
-        return false;
-    }
+    const auto section = ResolveSequenceConvSection(config);
+    return section ? IsSequenceSectionBatchNorm(*section, index)
+                   : HasSequenceWindowLayer(config) && ResolveSequencePaths(config).inputs[index].steps;
 }
 
 // The model builder makes layer `index` a SequenceStepsFlattenModule: a
-// Flatten on a Conv1D's steps in a graph that branches, each row's channels
-// one after another. It reads the lengths, so the steps after a row's own are
-// 0 whatever the padding holds. A chain's Flatten (SequenceFlattenModule)
-// reads none.
+// Flatten on a Conv1D's batch-first steps, each row's channels one after
+// another. It reads the lengths, so the steps after a row's own are 0 whatever
+// the padding holds. A Conv1D section's Flatten (SequenceFlattenModule) reads
+// none.
 inline bool BuildsSequenceStepsFlatten(const TrainingConfiguration& config, size_t index) {
     return index < config.layers.size() && config.layers[index].type == gui::NodeType::Flatten &&
-           ReadsConvStepsInGraph(config, index);
+           ReadsBatchFirstConvSteps(config, index);
 }
 
 // Layer `index`'s rule in this model (TOFIX251 251.10d, R10a-1: the one rule
@@ -279,10 +273,9 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
 
 // Whether a sequence reaches each layer: batch-first, or time-first inside a
 // chain's Conv1D section (its windows keep the steps, so the lengths pass). A
-// graph with branches: SequencePath::steps, along its edges and from each
-// part's own pin (sequence_paths.h).
+// model on sequence paths: SequencePath::steps (sequence_paths.h).
 inline std::vector<bool> LayersOnSequenceSteps(const TrainingConfiguration& config) {
-    if (!config.RunsOnGraphRuntime())
+    if (!RunsOnSequencePaths(config))
         return WalkLayerInputs(config, InputIsSequenceSteps(config),
                                [&](size_t i, bool steps) { return GivesSequenceSteps(config, i, steps); });
     std::vector<bool> on_steps;
@@ -300,15 +293,10 @@ inline bool PoolsSequenceSteps(const TrainingConfiguration& config, size_t index
            LayersOnSequenceSteps(config)[index] && !ClosesSequenceConvSection(config, index);
 }
 
-// Layer `index` closes the Conv1D section ([L, C, N]); false when the model
-// has no well-formed section (the compiler reports why).
+// Layer `index` closes the Conv1D section ([L, C, N]).
 inline bool ClosesSequenceConvSection(const TrainingConfiguration& config, size_t index) {
-    try {
-        const auto section = ResolveSequenceConvSection(config);
-        return section && section->close_index == index;
-    } catch (const std::invalid_argument&) {
-        return false;
-    }
+    const auto section = ResolveSequenceConvSection(config);
+    return section && section->close_index == index;
 }
 
 // The model builder makes layer `index` a SequencePoolModule (a module that

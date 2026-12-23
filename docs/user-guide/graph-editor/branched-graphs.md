@@ -186,10 +186,14 @@ The compiler reports each problem on the node, with the shapes involved:
   Max Pool 1D of 2 both make 20 steps of 40, and 20 and 19 steps of 39.
   Compile then names both layers and both counts. Give the branches the same
   stride and padding, or end each one with a global pool first.
-- A layer that needs every step of a row (a Length Regulator, a loss with one
-  target per character, frame or token, or an LSTM that reads each row's own
-  length) needs padding `same` and stride 1 in the Conv1D and pool layers
-  before it. Compile says which layer changes the steps.
+- A **Dense** reads one row of values: after a Conv1D or a pool, use **Time
+  Distributed** (a Dense on every step), or end the steps with a **Flatten** or
+  a global pool.
+- A layer that needs every step of a row (a Length Regulator, a Monotonic
+  Alignment, or a loss with one target per character, frame or token) needs
+  padding `same` and stride 1 in the Conv1D and pool layers before it. Compile
+  says which layer changes the steps. An LSTM, GRU, RNN, attention or
+  Transformer Encoder reads the steps any stride leaves.
 - A **Flatten** after a Conv1D needs rows of one length. On Whole clip audio,
   end the branch with a global pool.
 - Code export does not write a Conv1D in a graph that branches yet and says so.

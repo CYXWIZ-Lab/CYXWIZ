@@ -361,7 +361,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Conv1D",
         "1D convolution over a sequence: slides a kernel along the length to extract local "
         "patterns. Put it first for time-series windows, audio features or table rows (channel-major "
-        "rows), or after an Embedding for text. End with Flatten or Global Avg / Max Pool before Dense. "
+        "rows), or after an Embedding for text or any other layer that gives steps. An LSTM, attention or Layer "
+        "Norm can read its steps; end them with Flatten or Global Avg / Max Pool before Dense. "
         "When the batch carries each row's length (Whole clip audio, padded token rows) a row reads only its "
         "own steps and its outputs after its own are 0.",
         "[L, C] -> [floor((L + 2p - d(k - 1) - 1) / s) + 1, filters], as torch.nn.Conv1d on (batch, "
@@ -482,8 +483,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::MaxPool1D] = {
         "Max Pool 1D",
-        "Downsamples a Conv1D's output along its steps by keeping each window's largest value. Runs inside "
-        "the Conv1D section, before the Flatten or global pool that ends it.",
+        "Downsamples a sequence along its steps by keeping each window's largest value: a Conv1D's output, "
+        "or the steps of any other layer.",
         "[L, C] -> [floor((L + 2p - k) / s) + 1, C], as torch.nn.MaxPool1d; the gradient goes to the first "
         "step holding the window's maximum. With each row's length in the batch, a row's windows read only "
         "its own steps.",
@@ -501,8 +502,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::AvgPool1D] = {
         "Avg Pool 1D",
-        "Downsamples a Conv1D's output along its steps by averaging each window. Runs inside the Conv1D "
-        "section, before the Flatten or global pool that ends it.",
+        "Downsamples a sequence along its steps by averaging each window: a Conv1D's output, or the steps of "
+        "any other layer.",
         "[L, C] -> [floor((L + 2p - k) / s) + 1, C], as torch.nn.AvgPool1d (zero padding counted: the sum "
         "over pool_size). With each row's length in the batch, a row's windows read only its own steps.",
         {

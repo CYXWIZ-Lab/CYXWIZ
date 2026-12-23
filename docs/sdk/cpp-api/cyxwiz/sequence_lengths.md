@@ -66,7 +66,7 @@ A module that reads the batch's lengths (the built-in recurrent layers' modules)
 
 `class cyxwiz::WindowedSequenceLengthReader : public cyxwiz::SequenceLengthReader`
 
-The SequenceLengthReader the built-in modules derive from: it keeps the lengths for the module's next Forward only and reads them through the 1-D windows before the module. The lengths given are those of the model's input (or of the sequence a SequenceLengthsMaker starts); SetLengthWindows names the convolutions and pools between that sequence and the module, which then reads each row's own steps after them (SequenceLengthsAfterWindows). Without windows, the default, it reads the lengths as they are given. A recurrent module needs every row to keep at least one step.
+The SequenceLengthReader the built-in modules derive from: it keeps the lengths for the module's next Forward only and reads them through the 1-D windows before the module. The lengths given are those of the model's input (or of the sequence a SequenceLengthsMaker starts); SetLengthWindows names the convolutions and pools between that sequence and the module, which then reads each row's own steps after them (SequenceLengthsAfterWindows). Without windows, the default, it reads the lengths as they are given. A row that keeps no step: a recurrent module gives it 0 and a zero gradient, and an attention module lets none of its steps be read (its output is finite).
 
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
 - `void SetLengthWindows(std::vector<SequenceWindow> windows)`: The windows before this module, in order.

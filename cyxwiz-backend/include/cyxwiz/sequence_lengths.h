@@ -106,8 +106,9 @@ public:
 // (or of the sequence a SequenceLengthsMaker starts); SetLengthWindows names
 // the convolutions and pools between that sequence and the module, which then
 // reads each row's own steps after them (SequenceLengthsAfterWindows).
-// Without windows, the default, it reads the lengths as they are given. A
-// recurrent module needs every row to keep at least one step.
+// Without windows, the default, it reads the lengths as they are given. A row
+// that keeps no step: a recurrent module gives it 0 and a zero gradient, and an
+// attention module lets none of its steps be read (its output is finite).
 class CYXWIZ_API WindowedSequenceLengthReader : public SequenceLengthReader {
 public:
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }

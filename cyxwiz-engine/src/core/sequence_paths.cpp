@@ -66,7 +66,7 @@ SequencePath PathAfterLayer(const TrainingConfiguration& config, size_t index, c
         }
         return out;
     }
-    if (layer.type == gui::NodeType::BatchNorm) return in.conv_steps ? in : out;
+    if (layer.type == gui::NodeType::BatchNorm) return in.steps && HasSequenceWindowLayer(config) ? in : out;
     if (layer.type == gui::NodeType::LengthRegulator) {
         // Its frames start a sequence of their own: in training its frames part's.
         out.steps = true;
@@ -112,21 +112,37 @@ SequencePaths ResolveSequencePaths(const TrainingConfiguration& config) {
     SequencePaths paths;
     paths.inputs.resize(config.layers.size());
     const CompiledGraphPlan& plan = config.graph_plan;
-    if (!config.RunsOnGraphRuntime() || !plan.available) return paths;
+    const bool chain = !config.RunsOnGraphRuntime();
+    if (chain ? !RunsOnSequencePaths(config) : !plan.available) return paths;
+
+    // Where the sequence of the model's one input begins.
+    SequencePath start;
+    if (!config.HasFields()) {
+        start.steps = InputIsSequenceSteps(config);
+        if (config.input_shape.size() <= 2) start.origin = SequencePath::kModelInput;
+    }
+    const auto enter_layer = [&](size_t index, SequencePath in, const CompiledGraphNode& node) {
+        const auto& shape = config.layers[index].input_shape;
+        if (in.origin && in.rule.KeepsEveryLength() && !shape.empty()) in.longest = shape.front();
+        SequencePath out = PathAfterLayer(config, index, in, node);
+        paths.outputs[config.layers[index].node_id] = out;
+        paths.inputs[index] = std::move(in);
+        return out;
+    };
+    if (chain) {
+        SequencePath reaching = start;
+        reaching.steps = reaching.steps || !ChainRowsAsSteps(config).empty();
+        for (size_t i = 0; i < config.layers.size(); ++i) reaching = enter_layer(i, std::move(reaching), {});
+        return paths;
+    }
 
     std::map<int, size_t> layer_at;
     for (size_t i = 0; i < config.layers.size(); ++i) layer_at[config.layers[i].node_id] = i;
     std::map<int, std::vector<const CompiledGraphEdge*>> edges_into;
     for (const CompiledGraphEdge& edge : plan.edges) edges_into[edge.to_node_id].push_back(&edge);
 
-    // Where the sequences begin: the model's one input, or the pins of a
-    // source with named parts.
-    SequencePath start;
+    // A source with named parts: a sequence begins at each of its pins.
     std::map<int, SequencePath> parts;
-    if (!config.HasFields()) {
-        start.steps = InputIsSequenceSteps(config);
-        if (config.input_shape.size() <= 2) start.origin = SequencePath::kModelInput;
-    }
     for (const CompiledFieldPin& field : config.fields) {
         if (field.role != FieldRole::Input || field.pin_id < 0) continue;
         SequencePath& part = parts[field.pin_id];
@@ -155,11 +171,7 @@ SequencePaths ResolveSequencePaths(const TrainingConfiguration& config) {
                          [&](const auto* a, const auto* b) { return pin_order(a) < pin_order(b); });
 
         if (const auto layer = layer_at.find(node.node_id); layer != layer_at.end()) {
-            SequencePath in = incoming.empty() ? SequencePath{} : along(*incoming.front());
-            const auto& shape = config.layers[layer->second].input_shape;
-            if (in.origin && in.rule.KeepsEveryLength() && !shape.empty()) in.longest = shape.front();
-            paths.outputs[node.node_id] = PathAfterLayer(config, layer->second, in, node);
-            paths.inputs[layer->second] = std::move(in);
+            enter_layer(layer->second, incoming.empty() ? SequencePath{} : along(*incoming.front()), node);
             continue;
         }
         const bool graph_op = std::find(config.graph_op_node_ids.begin(), config.graph_op_node_ids.end(),

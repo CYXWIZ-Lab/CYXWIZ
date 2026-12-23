@@ -407,6 +407,25 @@ averages over ("over real tokens only", "over every row"). The accuracy is
 the first loss's (the loss node added first). A resume keeps both losses'
 sums and their histories.
 
+### Add convolutions to a voice model
+
+Speech carries a character over several frames, so voice models put a **Conv1D**
+block beside each Transformer Encoder, on the characters and on the frames:
+
+```text
+Encoder -> Conv1D (kernel 3 or 5, same) -> ReLU -> Conv1D (same) -> Add (with the encoder's output) -> Layer Norm
+```
+
+- Keep padding `same` and stride 1: the Length Regulator, the Monotonic
+  Alignment and the losses need every character and every frame, and Compile
+  refuses a layer that changes them.
+- The last Conv1D has as many filters as the encoder's `d_model`, so that the
+  **Add** gets two inputs of one shape.
+- Each Conv1D reads each text's or recording's own steps, so the padding never
+  changes a result. Run Test and [Speak](#hear-the-model-speak) run the same
+  layers.
+- Code export does not write a Conv1D in such a graph yet, and says so.
+
 ### Make the Mel frames from the text
 
 A **Length Regulator** turns one vector per character into Mel frames, as

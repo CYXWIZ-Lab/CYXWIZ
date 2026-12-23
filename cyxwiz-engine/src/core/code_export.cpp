@@ -626,33 +626,34 @@ void GraphCodeExporter::ReadSequenceSection() {
             break;
         }
     if (!windows) return;
-    if (config.RunsOnGraphRuntime()) {
+    if (RunsOnSequencePaths(config)) {
         const auto window = std::find_if(nodes_.begin(), nodes_.end(),
                                          [](const MLNode& n) { return IsSequenceSectionWindow(n.type); });
-        sequence_section_refusal_ = EffectiveNodeName(*window) + " is in a graph that branches, and code export writes "
-                                    "Conv1D and Max / Avg Pool 1D in a graph of one chain only yet; train it in Studio";
+        sequence_section_refusal_ =
+            EffectiveNodeName(*window) +
+            (config.RunsOnGraphRuntime()
+                 ? " is in a graph that branches, and code export writes Conv1D and Max / Avg Pool 1D in a graph of one "
+                   "chain only yet; train it in Studio"
+                 : ": code export writes Conv1D and Max / Avg Pool 1D only from the data or an Embedding to a Flatten "
+                   "or global pool yet, with Batch Norm, activations and Dropout between them; train it in Studio");
         return;
     }
-    try {
-        const auto section = ResolveSequenceConvSection(config);
-        if (!section) return;
-        SequenceSectionExport out;
-        out.open_node = config.layers[section->open_index].node_id;
-        if (section->close_index < config.layers.size()) out.close_node = config.layers[section->close_index].node_id;
-        out.from_rows = section->from_rows;
-        if (out.from_rows) {
-            const std::vector<size_t> sample = SequenceInputSample(config);
-            if (sample.size() != 2) {
-                sequence_section_refusal_ = "code export cannot tell how the input rows split into channels and "
-                                            "steps for the Conv1D; load the data and export again";
-                return;
-            }
-            out.row_channels = sample[1];
+    const auto section = ResolveSequenceConvSection(config);
+    if (!section) return;
+    SequenceSectionExport out;
+    out.open_node = config.layers[section->open_index].node_id;
+    if (section->close_index < config.layers.size()) out.close_node = config.layers[section->close_index].node_id;
+    out.from_rows = section->from_rows;
+    if (out.from_rows) {
+        const std::vector<size_t> sample = SequenceInputSample(config);
+        if (sample.size() != 2) {
+            sequence_section_refusal_ = "code export cannot tell how the input rows split into channels and "
+                                        "steps for the Conv1D; load the data and export again";
+            return;
         }
-        sequence_section_ = out;
-    } catch (const std::invalid_argument& error) {
-        sequence_section_refusal_ = error.what();
+        out.row_channels = sample[1];
     }
+    sequence_section_ = out;
 }
 
 std::optional<std::string> GraphCodeExporter::FindSequenceSectionRefusal(const std::vector<int>& sorted_ids) const {

@@ -19,7 +19,7 @@ stride, padding, dilation, groups)` on `[N, C, L]`. The output is
 A graph saved before these settings has `dilation` 1 and `groups` 1, and
 computes as before.
 
-It gets its sequence one of three ways:
+It gets its sequence one of four ways:
 
 - **As the first model layer on rows**, it reads each input row as channels
   laid end to end, torch's `x.view(N, C, L)`:
@@ -37,22 +37,49 @@ It gets its sequence one of three ways:
   over the tokens with one channel per embedding dimension, torch's
   `x.transpose(1, 2)`. Activations and Dropout may sit between them.
 
+- **After any other layer that gives steps**: a Transformer Encoder, an
+  attention, an LSTM, GRU or RNN that returns its sequences, a Layer Norm, a
+  Time Distributed or a Length Regulator. Each feature of a step is a channel.
+
 ```text
 Text:   Data Input -> Embedding -> Conv1D -> ReLU -> Global Max Pool -> Dense -> Cross Entropy
 Series: Data Input -> Time Series Window -> Conv1D -> ReLU -> Flatten -> Dense -> MSE
+CNN-LSTM: Data Input -> Time Series Window -> Conv1D -> ReLU -> LSTM -> Dense -> MSE
 ```
 
-In a graph of one chain, only Conv1D, [Max Pool 1D](../pooling/max-pool-1d.md),
-[Avg Pool 1D](../pooling/avg-pool-1d.md), Batch Norm, activations and Dropout
-run on the sequence.
-End it before Dense with **Flatten** (`C x L` values per sample, in torch's
+## What can follow it
+
+Any layer that reads steps can read a Conv1D's:
+[Max Pool 1D](../pooling/max-pool-1d.md),
+[Avg Pool 1D](../pooling/avg-pool-1d.md), Batch Norm, Layer Norm, activations,
+Dropout, LSTM, GRU, RNN, the attention layers, a Transformer Encoder and Time
+Distributed.
+
+A Dense reads one row of values per sample. Before it, end the steps with
+**Flatten** (`C x L` values per sample, in torch's
 `flatten` order), **Global Avg Pool** (each channel's mean over `L`, or mean
 + std) or **Global Max Pool** (its maximum: max-over-time pooling for text).
-The compiler reports on the node a Conv1D or 1-D pool anywhere else (before
-the first Conv1D, after Dense or after the Flatten), a Dense straight after
-Conv1D, a Layer Norm inside the section, `groups` that do not
+For a Dense on every step, use
+**Time Distributed**.
+
+These need the Conv1D and pool layers before them to keep every step (padding
+`same`, stride 1):
+
+- a [Length Regulator](../ml-layers/length-regulator.md) and a Monotonic
+  Alignment, which read one vector per character;
+- a loss with one target per character, frame or token.
+
+The compiler reports on the node a Dense straight after a Conv1D or a pool, a
+Conv1D or 1-D pool after a layer that ended the sequence (a Dense, a Flatten, a
+global pool), `groups` that do not
 divide the channels or the filters, and a kernel (at its dilation) or pool
-longer than the sequence.
+longer than the sequence. It warns in two cases:
+
+- **The padding is read.** The batches carry each row's length, and a layer
+  before the Conv1D (a Cross Attention) mixes the padding into the real steps.
+- **The next tokens are read.** The targets are the next tokens, and the kernel
+  reads tokens after each one: the model sees what it must predict. The Engine
+  has no causal Conv1D; use a causal attention or a recurrent layer.
 
 ## In a graph that branches
 
@@ -73,12 +100,10 @@ Residual: Conv1D (same) -> ReLU -> Conv1D (same) -> Add (with the first ReLU) ->
   the longest row. Compile refuses the merge otherwise and names both layers.
 - **Flatten** gives the same row of values as in one chain. With padded token
   rows, the steps after a row's own are 0 in it.
-- A Dense straight after a Conv1D is refused as in one chain. Time Distributed
-  is a Dense on every step.
-- An LSTM, GRU, RNN or attention layer that reads each row's own length needs
-  the Conv1D and pool layers before it to keep every step: padding `same` and
-  stride 1. With rows of one length any stride works.
-- Code export does not write such a graph yet, and says so.
+- Code export does not write such a graph yet, and says so. It also refuses a
+  chain with a Conv1D anywhere but between the data or an Embedding and the
+  Flatten or global pool that ends its steps, with only 1-D pools, Batch Norm,
+  activations and Dropout in between.
 
 ## Padded rows
 
@@ -91,7 +116,10 @@ layer knows its rows' steps from their lengths through the windows before
 it, `floor((length + 2p - dilation x (kernel_size - 1) - 1) / stride) + 1`
 (at least 0; a row with no step left gets none back from a later window's
 padding), and the global pool that ends the section pools each row's own
-steps. Without lengths every step is read, as before.
+steps. An LSTM, GRU, RNN, attention or Transformer Encoder after a Conv1D reads
+each row's steps by the same formula. A row that a window leaves no step (a text
+shorter than the kernel, with padding `valid`) gives 0 from an LSTM, GRU or RNN
+and passes no gradient back. Without lengths every step is read, as before.
 
 The PyTorch export writes the same: `masked_fill` before each window, the
 lengths carried through each window with that formula, and the closing pool
@@ -105,4 +133,7 @@ dilation and groups, the 1-D pools, and a section of both over padded rows
 with masked steps, and two models trained a few steps by the PyTorch export.
 Graphs that branch are checked over 20 training steps against torch running
 each row alone: the text CNN above, residuals with stride 1 and 2, a Flatten
-on two branches, and an LSTM beside a Conv1D.
+on two branches, and an LSTM beside a Conv1D. So are a Conv1D before an LSTM, a
+Conv1D before a Transformer Encoder (both with rows shorter than the kernel) and
+a Conv1D after one, and a voice model with Conv1D blocks around its text and
+frame encoders, over 10 steps.

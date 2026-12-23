@@ -50,6 +50,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -227,12 +228,12 @@ void CheckShapesAndRefusals() {
 
     CheckRefused(Chain(10, {Layer(2, gui::NodeType::Dense, "Dense first", {{"units", "6"}}), Conv(3, "Conv", 4, 3, "same"),
                             Layer(5, gui::NodeType::Flatten, "Flatten"), Layer(6, gui::NodeType::Dense, "Dense", {{"units", "1"}})}),
-                 "Conv", "make it the first model layer", "Conv1D after Dense");
+                 "Conv", "needs a sequence [steps, features] and gets [6]", "Conv1D after Dense");
     CheckRefused(Chain(10, {Conv(3, "Conv", 4, 3, "same"), Layer(6, gui::NodeType::Dense, "Dense", {{"units", "1"}})}),
-                 "Dense", "needs Flatten or a global pool before", "Dense straight after Conv1D");
+                 "Dense", "a Conv1D's or a pool's steps reach it: use Time Distributed", "Dense straight after Conv1D");
     CheckRefused(Chain(10, {Conv(3, "Conv", 4, 3, "same"), Layer(5, gui::NodeType::Flatten, "Flatten"),
                             Conv(4, "Conv 2", 4, 3, "same"), Layer(6, gui::NodeType::Dense, "Dense", {{"units", "1"}})}),
-                 "Conv 2", "needs an [L, C] sequence and gets [40]", "Conv1D after Flatten");
+                 "Conv 2", "needs a sequence [steps, features] and gets [40]", "Conv1D after Flatten");
     CheckRefused(Chain(4, {Conv(3, "Conv", 4, 7, "valid"), Layer(5, gui::NodeType::Flatten, "Flatten"),
                            Layer(6, gui::NodeType::Dense, "Dense", {{"units", "1"}})}),
                  "Conv", "does not fit", "a kernel longer than the sequence");
@@ -293,12 +294,9 @@ void CheckDilationGroupsAndPools() {
         Check(LayerNamed(same, "Same").output_shape == std::vector<size_t>{20, 2}, "k5 d3 'same' keeps 20 steps");
 
     const auto dense = [](int id) { return Layer(id, gui::NodeType::Dense, "Dense", {{"units", "1"}}); };
-    CheckRefused(Chain(20, {Layer(2, gui::NodeType::MaxPool1D, "Early", {{"pool_size", "2"}}),
-                            conv(3, "Conv", {{"filters", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
-                 "Early", "put it after a Conv1D", "Max Pool 1D before the first Conv1D");
     CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"),
                             Layer(6, gui::NodeType::AvgPool1D, "Late", {{"pool_size", "2"}}), dense(7)}),
-                 "Late", "put it after a Conv1D", "Avg Pool 1D after the section's Flatten");
+                 "Late", "needs a sequence [steps, features] and gets [72]", "Avg Pool 1D after the section's Flatten");
     CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "6"}, {"groups", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"),
                             dense(6)}),
                  "Conv", "groups 4 must divide the 6 filters", "groups that do not divide the filters");
@@ -311,12 +309,19 @@ void CheckDilationGroupsAndPools() {
     CheckRefused(Chain(6, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::MaxPool1D, "Big", {{"pool_size", "9"}}),
                            Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
                  "Big", "does not fit", "a pool longer than the sequence");
-    // A Layer Norm inside the section is refused by name; a Batch Norm reads
-    // each row's real steps there (TOFIX251 251.10d; test_branch_graph_training).
-    CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::LayerNorm, "Norm"),
-                            Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
-                 "Norm", "only Conv1D, Max / Avg Pool 1D, Batch Norm, activations and Dropout run on [L, C] sequences",
-                 "a Layer Norm inside the section");
+    // Chains that form no section run batch-first (TOFIX251 251.20a;
+    // test_conv1d_branches has their numbers).
+    for (const auto& [chain, what] :
+         {std::pair{Chain(20, {Layer(2, gui::NodeType::MaxPool1D, "Early", {{"pool_size", "2"}}),
+                               conv(3, "Conv", {{"filters", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                    "Max Pool 1D before the first Conv1D"},
+          std::pair{Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::LayerNorm, "Norm"),
+                               Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                    "a Layer Norm between a Conv1D and its Flatten"}}) {
+        const auto config = CompileValid(chain, what);
+        Check(config.is_valid && !cyxwiz::ResolveSequenceConvSection(config) && cyxwiz::RunsOnSequencePaths(config),
+              std::string(what) + " runs on sequence paths");
+    }
 }
 
 cyxwiz::Tensor ReadFloat(const json& fixture) {
