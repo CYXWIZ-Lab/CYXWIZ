@@ -21,11 +21,14 @@ The export is held first against a model written here from torch's own modules
 gradient within 1e-5). Then its example training loop runs, uncommented, over
 those batches: 18 of epoch 1 and 2 of epoch 2.
 
-The start is one PyTorch itself holds over the 20 steps (rounding_nudge.py).
+Rounding alone moves some values far: no start of 16 held over the steps. So the
+loop also runs from nudged starts, and the most each value moved is written
+beside it (rounding_nudge.py); the test gives that much room to those values only.
 
 Written: fixtures/tiny_tts/init.pth (the starting weights), step1.pth,
 step10.pth and step20.pth (every parameter after those steps), noise.pth (1
-where a value's gradient is only rounding, an attention's key bias, 0 elsewhere), and
+where a value's gradient is only rounding, an attention's key bias, 0 elsewhere),
+reach1.pth, reach10.pth and reach20.pth (the most a nudge moves each value), and
 fixtures/tiny_tts_pytorch.json: the running loss after each step (each loss's
 mean over the epoch's real values so far times its weight, summed), the rows of
 each batch, the tolerance and what it was made from.
@@ -53,7 +56,7 @@ import torchaudio
 from generate_data_parity_fixtures import assign_split, training_epoch_seed
 from generate_train_trajectory_fixtures import NOISE_GRADIENT, loop_names, split_export
 from portable_random import MT19937, shuffle
-from rounding_nudge import first_seed_that_holds, nudged_apart, record
+from rounding_nudge import NUDGE, NUDGES, in_tolerances, reach
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 FOLDER = FIXTURES / "tiny_tts"
@@ -61,10 +64,13 @@ OUTPUT = FIXTURES / "tiny_tts_pytorch.json"
 ROOT = Path(__file__).resolve().parents[4]
 GRAPH = ROOT / "examples" / "cyxgraph" / "speech" / "tiny_tts.cyxgraph"
 
-SEED = 25120
+SEED = 25122
 STEPS = 20
 HELD = (1, 10, 20)
 TOLERANCE = {"atol": 1e-4, "rtol": 1e-4}
+# A value a nudge moves more than half its tolerance gets room, and at most this
+# share of the values may after each kept step.
+SENSITIVE, SENSITIVE_SHARE = 0.5, {1: 0.002, 10: 0.02, 20: 0.15}
 REFERENCE_TOLERANCE = 1e-5
 SPECIALS = ["[PAD]", "[UNK]", "[BOS]", "[EOS]"]
 
@@ -283,18 +289,20 @@ def main() -> None:
     # In the order the loop computes them: by the losses' nodes.
     weights = [float(n["parameters"].get("loss_weight", "1")) for n in graph["nodes"] if n["name"].endswith(" loss")]
 
-    def attempt(seed: int):
-        torch.manual_seed(seed)
-        model = model_of(setup)["model"]
-        with torch.no_grad():
-            model(*(first[a] for a in arguments))
-        start = parameters_of(model)
-        loader, noise = train(code, data, weights, start)
-        apart = nudged_apart(lambda moved: train(code, data, weights, moved)[0].held, start, loader.held, TOLERANCE,
-                             noise)
-        return (model, start, loader, noise), apart
-
-    seed, (model, start, loader, noise), apart = first_seed_that_holds(SEED, attempt)
+    torch.set_num_threads(1)  # more would round otherwise from run to run
+    torch.manual_seed(SEED)
+    model = model_of(setup)["model"]
+    with torch.no_grad():
+        model(*(first[a] for a in arguments))
+    start = parameters_of(model)
+    loader, noise = train(code, data, weights, start)
+    furthest = reach(lambda moved: train(code, data, weights, moved)[0].held, start, loader.held)
+    shares = {}
+    for step, parameters in loader.held.items():
+        far = torch.cat([v.flatten() for v in in_tolerances(furthest[step], parameters, TOLERANCE).values()])
+        shares[step] = float((far > SENSITIVE).float().mean())
+        if shares[step] > SENSITIVE_SHARE[step]:
+            raise ValueError(f"step {step}: rounding moves {shares[step]:.1%} of the values, too many to compare")
     modules = json.loads(text_of(FOLDER / "modules.json"))
     encoder = settings["Text encoder 1"]
     sizes = {"tokens": int(settings["Text embedding"]["num_embeddings"]),
@@ -305,22 +313,24 @@ def main() -> None:
     torch.save(start, FOLDER / "init.pth")
     for step, parameters in loader.held.items():
         torch.save(parameters, FOLDER / f"step{step}.pth")
+        torch.save(furthest[step], FOLDER / f"reach{step}.pth")
     torch.save(noise, FOLDER / "noise.pth")
     fixture = {
         "summary": "examples/cyxgraph/speech/tiny_tts.cyxgraph, 20 steps by its PyTorch export on its corpus",
         "torch_version": torch.__version__, "torchaudio_version": torchaudio.__version__,
-        "numpy_version": np.__version__, "seed": seed,
+        "numpy_version": np.__version__, "seed": SEED,
         "export_sha256": sha256(code), "corpus_sha256": sha256(text_of(data.table)),
         "export_against_torch": off,
         "tolerance": TOLERANCE,
-        "nudged": record(apart),
+        "nudged": {"runs": NUDGES, "relative": NUDGE, "sensitive": SENSITIVE,
+                   "share": {str(step): share for step, share in shares.items()}},
         "rows": loader.rows,
         "running_losses": loader.running,
     }
     OUTPUT.write_text(json.dumps(fixture, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(f"{sum(p.numel() for p in model.parameters())} parameters, Train {len(data.train)}, loss "
           f"{loader.running[0]:.6f} -> {loader.running[-1]:.6f}, the export against torch's own model {off}, "
-          f"moved by rounding only {[n for n, m in noise.items() if m.any()]}")
+          f"moved by rounding only {[n for n, m in noise.items() if m.any()]}, given room {shares}")
 
 
 if __name__ == "__main__":

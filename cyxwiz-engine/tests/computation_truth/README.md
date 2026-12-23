@@ -459,8 +459,8 @@ Initial target cases:
   two branches, an LSTM beside a Conv1D): the first step's output and every
   gradient, each step's loss, every parameter after steps 1, 10 and 20 (2e-5
   absolute + 1e-4 relative). A learning rate 1.1 times as large must miss.
-- `reference/rounding_nudge.py`, shared with the text to speech generator,
-  picks a start that PyTorch itself holds over those steps.
+- `reference/rounding_nudge.py` picks a start that PyTorch itself holds over
+  those steps when its weights move by a card's rounding (3e-6).
 - Not against a reference: the same layers called one by one, Compile's
   refusals, a row alone against the same row padded, NaN in the padding.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
@@ -476,8 +476,11 @@ Initial target cases:
 - Verifies 20 training steps, 18 of epoch 1 and 2 of epoch 2, from the same
   starting weights: the running loss after each step and every parameter after
   steps 1, 10 and 20 (1e-4 absolute + 1e-4 relative; an attention's key bias,
-  whose gradient is only rounding, twice the learning rate a step). A learning
-  rate 1.1 times as large must miss.
+  whose gradient is only rounding, twice the learning rate a step). Values
+  that PyTorch itself moves by more than half the tolerance when only rounding
+  changes (`reference/rounding_nudge.py`; under 0.1 % after step 1, 1 % after
+  step 10, 13 % after step 20) get 1.5 times that move besides. A learning rate
+  1.1 times as large must miss.
 - Not against a reference: the corpus (every character's pitch and length), the
   held-out losses of the full training below their bounds, and the pitch of
   each character of texts the model never saw, spoken from the run's folder.

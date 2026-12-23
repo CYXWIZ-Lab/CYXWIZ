@@ -360,11 +360,25 @@ struct Trajectory {
     Difference worst;
 };
 
+// Where PyTorch itself moves a value by rounding alone (a ReLU input beside 0),
+// `values` brought closer to `expected` by 1.5 times that move; the others as
+// they are, so they keep the whole tolerance and no more.
+std::vector<float> LessReach(std::vector<float> values, const std::vector<float>& expected,
+                             const std::vector<float>& reach, double sensitive, double atol, double rtol) {
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (reach[i] <= sensitive * (atol + rtol * std::abs(expected[i]))) continue;
+        const double off = static_cast<double>(values[i]) - expected[i];
+        values[i] = static_cast<float>(expected[i] + std::copysign(std::max(0.0, std::abs(off) - 1.5 * reach[i]), off));
+    }
+    return values;
+}
+
 Trajectory TrainBeside(const Example& example, const cyxwiz::TrainingConfiguration& config, const json& fixture,
                        bool print) {
     Trajectory out;
     const auto losses = fixture.at("running_losses").get<std::vector<float>>();
     const double atol = fixture.at("tolerance").at("atol"), rtol = fixture.at("tolerance").at("rtol");
+    const double sensitive = fixture.at("nudged").at("sensitive");
     // Values no gradient reaches (an attention's key bias): only rounding
     // moves them, at most the learning rate a step on either side.
     const double noise_atol = 2.0 * static_cast<double>(config.learning_rate) * static_cast<double>(losses.size());
@@ -396,13 +410,15 @@ Trajectory TrainBeside(const Example& example, const cyxwiz::TrainingConfigurati
             model && fs::exists(kFixtures / "tiny_tts" / file)) {
             if (noise.empty()) noise = in_engine_layout("noise.pth", *model);
             const auto expected = in_engine_layout(file, *model);
+            const auto reach = in_engine_layout("reach" + std::to_string(out.steps) + ".pth", *model);
             const auto parameters = model->GetParameters();
             if (expected.size() != parameters.size()) out.problem += at + ": not every parameter is in the fixture";
             for (const auto& [key, tensor] : parameters) {
                 if (!expected.count(key)) continue;
                 const float* data = tensor.ReadData<float>();
-                Compare(std::vector<float>(data, data + tensor.NumElements()), expected.at(key), atol, rtol,
-                        at + " " + key, here, &noise[key], noise_atol);
+                Compare(LessReach(std::vector<float>(data, data + tensor.NumElements()), expected.at(key),
+                                  reach.at(key), sensitive, atol, rtol),
+                        expected.at(key), atol, rtol, at + " " + key, here, &noise[key], noise_atol);
                 out.values += tensor.NumElements();
             }
             out.held.push_back(static_cast<int>(out.steps));
