@@ -4206,7 +4206,10 @@ void NodeEditor::EnsureRLDashboard() {
     rl_dashboard_->SetPythonPage([this] {
         cyxwiz::rl_python::Inputs in;
         const auto& rules = GraphRules(nodes_, links_, rl_rules_node_, false);
-        in.empty = !rules.empty.empty() ? "Add an Environment node to the graph to see its scripts here." : rules.problem;
+        // Rules the plugin described wrongly do not stop a script: only a missing environment does
+        in.empty = !rules.empty.empty()        ? "Add an Environment node to the graph to see its scripts here."
+                   : rules.target.key.empty() ? rules.problem
+                                               : std::string();
         in.environment_key = rules.target.key;
         in.environment = rules.title;
         in.settings = rules.target.settings;

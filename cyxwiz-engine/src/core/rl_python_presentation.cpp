@@ -44,7 +44,7 @@ Script TrainScript(const Inputs& in, bool python_terms) {
     s.id = "train";
     s.title = "Train this graph";
     s.about = "Trains with the Engine's own learner, as Train does: the same compiler, run and device, and a policy "
-              "that Policy Playback opens. The script is a process of its own, so this dashboard does not show its run.";
+              "that Policy Playback opens. Run it outside the Engine; this dashboard does not show its run.";
     if (in.learner.empty()) {
         s.note = "The graph has no PPO, SAC, TD3 or DQN node wired to this environment.";
         return s;
@@ -104,7 +104,8 @@ Page BuildPage(const Inputs& in) {
     page.scripts.push_back(ProbeScript(in, python_terms));
     page.topics = {
         {"Before you run a script",
-         "Use the Python version the Engine was built with, with numpy and, for Env and VectorEnv, gymnasium. Keep the "
+         "Run it with a Python of its own, not in the Script Editor: the Engine refuses to train from there. Use the "
+         "Python version the Engine was built with, with numpy and, for Env and VectorEnv, gymnasium. Keep the "
          "folder that holds pycyxwiz and _cyxwiz_envs on sys.path. Verify this computer's devices once in Preferences > "
          "Devices: a run trains on the device chosen there."},
         {"Read, pause and stop a run",

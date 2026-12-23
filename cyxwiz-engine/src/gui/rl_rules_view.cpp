@@ -42,10 +42,15 @@ void Wrapped(const ImVec4& colour, const std::string& text) {
 }
 
 // A card's collapsible title, open at first
-bool Fold(const char* title, bool open_at_first) {
-    ui::FontScope medium(ui::Font::Medium);
-    return ImGui::TreeNodeEx(title, ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanLabelWidth |
-                                        (open_at_first ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None));
+bool Fold(const char* title, const char* help, bool open_at_first) {
+    bool open = false;
+    {
+        ui::FontScope medium(ui::Font::Medium);
+        open = ImGui::TreeNodeEx(title, ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanLabelWidth |
+                                            (open_at_first ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None));
+    }
+    ui::Tooltip(help);
+    return open;
 }
 
 void FlowCard(const rules::FlowFact& fact) {
@@ -193,13 +198,13 @@ bool RenderRules(const rules::Page& page, RLCheckCard& check, bool training) {
         RenderFlow(page);
         check.Draw(page, training);
         ui::BeginCard("##rl_rules_environment");
-        if (Fold("What the environment controls", true)) RenderRows(page.rows);
+        if (Fold("What the environment controls", "How an episode starts, what the policy sees and does, the reward and what ends it", true)) RenderRows(page.rows);
         ui::EndCard();
         ui::BeginCard("##rl_rules_learner");
-        if (Fold("What the Engine learns", true)) Wrapped(t.text, page.learns);
+        if (Fold("What the Engine learns", "The part of the task the training changes", true)) Wrapped(t.text, page.learns);
         ui::EndCard();
         ui::BeginCard("##rl_rules_source");
-        if (Fold("Where the rules come from", false)) {
+        if (Fold("Where the rules come from", "The plugin, the physics and the files behind these rules, and how to change them", false)) {
             std::vector<ui::KeyValue> facts;
             for (const auto& fact : page.source) facts.push_back({fact.label, fact.value});
             ui::FactsTable("##rl_rules_facts", facts);

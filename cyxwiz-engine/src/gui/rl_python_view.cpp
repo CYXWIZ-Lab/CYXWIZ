@@ -49,7 +49,7 @@ void RenderPython(const cyxwiz::rl_python::Page& page) {
         if (!script.code.empty()) {
             Code(script.code);
             if (ui::SecondaryButton(ICON_FA_COPY " Copy")) ImGui::SetClipboardText(script.code.c_str());
-            ui::Tooltip("Copies the script, to paste into the Script Editor or a .py file");
+            ui::Tooltip("Copies the script, to paste into a .py file and run with Python outside the Engine");
         }
         ui::EndCard();
         ImGui::PopID();
@@ -63,6 +63,7 @@ void RenderPython(const cyxwiz::rl_python::Page& page) {
             open = ImGui::TreeNodeEx(topic.title.c_str(),
                                      ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanLabelWidth);
         }
+        ui::Tooltip(open ? "Folds this topic" : "Shows this topic");
         if (open) ui::TextWrapAnywhere(topic.text, t.text);
         ImGui::PopID();
     }

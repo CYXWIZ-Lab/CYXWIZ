@@ -67,7 +67,8 @@ def load_graph(file, changes=None):
     train() starts the run on the device chosen in the Engine's Preferences >
     Devices: iterate it for each update's numbers, or wait() for its end;
     pause(), resume(), stop(), state, message, device and, after its end,
-    policy(). Load the plugin of the graph's environment first.
+    policy(). Load the plugin of the graph's environment first. Not for a
+    script inside the Engine, which trains with Train.
     """
     return _native().Graph(file, changes or {})
 

@@ -31,7 +31,8 @@ bool ReadGraphFile(const std::filesystem::path& file, cyxwiz::GraphDocument& out
     const auto create = [&](NodeType type, const std::string& name) {
         return CreateGraphNode(type, name, factory_node_id, out.next_pin_id);
     };
-    return library.ReadPatternFile(file.string(), pattern, &error) &&
+    const auto name = file.stem().u8string();
+    return library.ReadPatternText(text, std::string(name.begin(), name.end()), pattern, &error) &&
            library.InstantiatePatternWithCreator(pattern, {}, out.nodes, out.links, out.next_node_id, out.next_link_id,
                                                  ImVec2(0, 0), create, &error);
 }

@@ -13,6 +13,7 @@
 #include "../core/rl/rl_training_run.h"
 #include "../core/rl/trained_policy.h"
 #include "../core/rl_graph_presentation.h"
+#include "../core/rl_python_presentation.h"
 #include "../core/route_qualification_snapshot.h"
 #include "../gui/graph_file.h"
 #include "registries/plugin_environment_registry.h"
@@ -24,6 +25,7 @@
 #include <pybind11/stl/filesystem.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -31,6 +33,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -44,12 +47,26 @@ namespace {
 
 std::vector<std::weak_ptr<rl::RLTrainingRun>> started_runs;  // with the GIL held
 
+// Ends a run and joins its worker. One caller at a time, whatever threads
+// Python has; never with the GIL held.
+void EndRun(rl::RLTrainingRun& run) {
+    static std::mutex mutex;
+    const std::lock_guard<std::mutex> lock(mutex);
+    run.StopAndWait();
+}
+
 // What the Engine does at its start, before a graph compiles or a network is
 // built: ArrayFire, this machine's verified devices and the one chosen in
 // Preferences > Devices. Once per process.
 void PrepareDevices() {
     static bool prepared = false;
     if (prepared) return;
+    // The Engine marks its own Python (python_engine.cpp). This module's plugins, device choice and
+    // guard of one run at a time are not the Engine's, so the two would train over each other.
+    if (py::hasattr(py::module_::import("sys"), "cyxwiz_engine"))
+        throw std::runtime_error("A script inside the Engine cannot train or load a policy with pycyxwiz.rl: run it "
+                                 "with a Python of its own, outside the Engine. In the Engine, use Train and Policy "
+                                 "Playback.");
     if (!IsInitialized()) {
         ScopedArrayFireBackendDiscoveryIsolation isolation;
         std::string error;
@@ -71,15 +88,22 @@ std::string Joined(const std::vector<std::string>& names) {
     return out;
 }
 
-// A Python value as the node keeps it. True and False follow what the
-// parameter holds now or by default: 1 and 0, or true and false.
-std::string ParameterText(const py::handle& value, const std::string& now) {
-    if (py::isinstance<py::bool_>(value)) {
-        const bool on = value.cast<bool>();
+// A Python value as the node keeps it. True and False, numpy's and the words
+// too, follow what the parameter holds now or by default: 1 and 0, or true and
+// false. A parameter that is true or false takes nothing else.
+std::string ParameterText(const std::string& key, const py::handle& value, const std::string& now) {
+    if (value.is_none()) throw std::invalid_argument("'" + key + "' needs a value, not None.");
+    const auto text = py::str(value).cast<std::string>();
+    std::string word = text;
+    std::transform(word.begin(), word.end(), word.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (word == "true" || word == "false") {
+        const bool on = word == "true";
         if (now == "0" || now == "1") return on ? "1" : "0";
-        return on ? "true" : "false";
+        return word;
     }
-    return py::str(value).cast<std::string>();
+    if (now == "true" || now == "false") throw std::invalid_argument("'" + key + "' is True or False, not " + text + ".");
+    return text;
 }
 
 // One parameter of `node`: refused when nothing reads it, so that a misspelt
@@ -97,7 +121,7 @@ void ChangeParameter(gui::MLNode& node, const std::string& key, const py::handle
         for (const auto& setting : environment.info.settings) {
             known.push_back(prefix + setting.key);
             if (known.back() != key) continue;
-            node.parameters[key] = ParameterText(value, it != node.parameters.end() ? it->second : setting.default_value);
+            node.parameters[key] = ParameterText(key, value, it != node.parameters.end() ? it->second : setting.default_value);
             return;
         }
         throw std::invalid_argument(environment.info.id + " has no setting '" + key + "'. It has: " + Joined(known));
@@ -107,7 +131,7 @@ void ChangeParameter(gui::MLNode& node, const std::string& key, const py::handle
         for (const auto& [name, unused] : node.parameters) known.push_back(name);
         throw std::invalid_argument("The node '" + node.name + "' has no parameter '" + key + "'. It has: " + Joined(known));
     }
-    it->second = ParameterText(value, it->second);
+    it->second = ParameterText(key, value, it->second);
 }
 
 // {node name: {parameter: value}}
@@ -127,8 +151,14 @@ void ApplyChanges(std::vector<gui::MLNode>& nodes, const py::dict& changes) {
                                         "': give the one to change a name of its own in the Engine.");
         const auto values = parameters.cast<std::map<std::string, py::object>>();
         // The environment before its settings, which are the new one's
-        if (const auto it = values.find("environment"); it != values.end())
+        if (const auto it = values.find("environment"); it != values.end()) {
+            auto& held = named[0]->parameters;
+            const std::string before = held.count("environment") ? held.at("environment") : "";
             ChangeParameter(*named[0], it->first, it->second);
+            // Another environment starts from its own defaults, as when it is picked in Properties
+            if (named[0]->type == gui::NodeType::RLEnvironment && held.at("environment") != before)
+                std::erase_if(held, [](const auto& p) { return p.first.rfind(rl_graph::kSettingPrefix, 0) == 0; });
+        }
         for (const auto& [key, value] : values)
             if (key != "environment") ChangeParameter(*named[0], key, value);
     }
@@ -277,12 +307,13 @@ public:
     ~Run() {
         if (!run_) return;
         py::gil_scoped_release release;
-        run_->StopAndWait();
+        EndRun(*run_);
     }
     Run(const Run&) = delete;
     Run& operator=(const Run&) = delete;
 
     std::string State() const {
+        Active();
         switch (run_->GetState()) {
             case rl::RLTrainingRun::State::Running: return run_->Paused() ? "paused" : "running";
             case rl::RLTrainingRun::State::Finished: return "finished";
@@ -320,7 +351,7 @@ public:
     py::dict Next() {
         while (true) {
             // The state first: what the run reported before it ended is still taken
-            const bool active = run_->Active();
+            const bool active = Active();
             Take();
             if (!waiting_.empty()) {
                 py::dict numbers = std::move(waiting_.front());
@@ -336,7 +367,7 @@ public:
     }
     // Returns once the run has ended; a paused run is refused, as it would never end
     std::string Wait() {
-        while (run_->Active()) {
+        while (Active()) {
             if (run_->Paused()) throw std::runtime_error("The run is paused: resume or stop it before waiting for its end.");
             Rest();
         }
@@ -354,6 +385,14 @@ public:
     }
 
 private:
+    // Whether it still trains. Once it does not, its worker has ended too: the
+    // copies, the device and the one run at a time are free for the next.
+    bool Active() const {
+        if (run_->Active()) return true;
+        py::gil_scoped_release release;
+        EndRun(*run_);
+        return false;
+    }
     void Take() {
         if (IsOffPolicy(algorithm_)) {
             for (const auto& m : run_->TakeOffPolicyReports()) waiting_.push_back(Numbers(m, algorithm_));
@@ -384,7 +423,7 @@ public:
         PrepareDevices();
         GraphDocument graph;
         std::string error;
-        if (!gui::ReadGraphFile(file, graph, error)) throw std::runtime_error(file.string() + ": " + error);
+        if (!gui::ReadGraphFile(file, graph, error)) throw std::runtime_error(rl_python::PathText(file) + ": " + error);
         ApplyChanges(graph.nodes, changes);
         text_ = gui::GraphFileText(graph);
         const auto compiled = GraphCompiler().Compile(graph.nodes, graph.links, true);
@@ -448,7 +487,7 @@ void StopHostRuns() {
         if (auto run = weak.lock()) runs.push_back(std::move(run));
     started_runs.clear();
     py::gil_scoped_release release;
-    for (const auto& run : runs) run->StopAndWait();
+    for (const auto& run : runs) EndRun(*run);
 }
 
 void BindHostTraining(py::module_& m) {

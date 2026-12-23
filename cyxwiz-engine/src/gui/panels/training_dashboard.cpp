@@ -402,15 +402,20 @@ void TrainingDashboardPanel::Render() {
         const auto flags = [&wanted](Tab tab) {
             return wanted == tab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
         };
-        if (ImGui::BeginTabItem("Task rules", nullptr, flags(Tab::Rules))) {
+        const auto tab_item = [&flags](const char* name, const char* help, Tab tab) {
+            const bool shown = ImGui::BeginTabItem(name, nullptr, flags(tab));
+            ui::Tooltip(help);
+            return shown;
+        };
+        if (tab_item("Task rules", "What the environment does and what the policy learns, before you train", Tab::Rules)) {
             RenderRulesTab();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Train", nullptr, flags(Tab::Train))) {
+        if (tab_item("Train", "The run: its figures, charts and policy", Tab::Train)) {
             RenderTrain();
             ImGui::EndTabItem();
         }
-        if (python_page_ && ImGui::BeginTabItem("Python SDK", nullptr, flags(Tab::Python))) {
+        if (python_page_ && tab_item("Python SDK", "Scripts that train this graph or step its environment from Python", Tab::Python)) {
             ::gui::RenderPython(python_page_());
             ImGui::EndTabItem();
         }

@@ -527,8 +527,8 @@ last episode reward (best, mean), episode length and policy loss.
   Python terms, which run in the Engine only.
 - **Step the environment** is a script that makes one copy of the environment
   with the graph's settings and sends it one random action.
-- **Copy** puts a script on the clipboard, for the Script Editor or a `.py`
-  file.
+- **Copy** puts a script on the clipboard. Paste it into a `.py` file and run
+  it with a Python of its own, outside the Engine.
 - The topics under the scripts say what a script needs and how to pause,
   change values and step many copies.
 
@@ -649,7 +649,10 @@ What a script cannot do:
 
 - Train a task that has [Python terms](rl_task_nodes.md): those run in the
   Engine only, and `graph.problems` says so.
-- Show its run on the RL Training Dashboard. A script is a process of its own.
+- Run in the Engine's Script Editor or Python console. There `load_graph` and
+  `load_policy` say so and stop, because the Engine would not know of the run;
+  use **Train** and **Policy Playback** instead.
+- Show its run on the RL Training Dashboard.
 - Train a graph that learns from a dataset.
 
 A template you open in the Engine also takes the node defaults you saved
