@@ -257,6 +257,7 @@ set(ENGINE_SOURCES
     src/core/query_result_cache.cpp
     src/core/asset_preview.cpp
     src/core/asset_preview_task.cpp
+    src/core/audio_player.cpp  # the one place miniaudio is compiled
     src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp
@@ -1274,6 +1275,7 @@ target_include_directories(cyxwiz-engine-objects BEFORE PUBLIC
 )
 # Vendored: its header's warnings are not ours (TOFIX187).
 target_include_directories(cyxwiz-engine-objects SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/external/ImGuiColorTextEdit)
+target_include_directories(cyxwiz-engine-objects SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/miniaudio)
 
 include(CyxWizInstallerTargets)
 
@@ -7268,6 +7270,16 @@ set_target_properties(test_asset_preview PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME asset_preview COMMAND test_asset_preview)
+
+# ===== Test: the sound player, on a device that plays nothing (TOFIX251 251.19) =====
+add_executable(test_audio_player tests/test_audio_player.cpp)
+target_link_libraries(test_audio_player PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_audio_player PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_audio_player PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME audio_player COMMAND test_audio_player)
 
 # ===== Test: a loaded dataset's first rows for the Table Viewer (TOFIX140) =====
 add_executable(test_dataset_table_slice
