@@ -62,6 +62,7 @@ constexpr ClBool kClTrue = 1;
 constexpr ClUint kClDeviceType = 0x1000;
 constexpr ClUint kClDeviceVendorId = 0x1001;
 constexpr ClUint kClDeviceGlobalMemSize = 0x101F;
+constexpr ClUint kClDeviceName = 0x102B;
 constexpr ClUint kClDeviceVendor = 0x102C;
 constexpr ClUint kClDriverVersion = 0x102D;
 constexpr ClUint kClDeviceExtensions = 0x1030;
@@ -170,6 +171,16 @@ void EnrichOpenClIdentity(DeviceInfo& info) {
     if (!af_get_device_id || !api.get_device_info ||
         af_get_device_id(&device) != AF_SUCCESS || device == nullptr) {
         return;
+    }
+
+    // The device's own name: with two OpenCL devices ArrayFire 3.10.0's
+    // af::deviceInfo can give one the other's (a processor named as the GPU)
+    const std::string name =
+        DeviceDisplayName(api.QueryString(device, kClDeviceName));
+    if (!name.empty()) {
+        info.name = name;
+        info.name_known = true;
+        info.name_is_fallback = false;
     }
 
     ClUlong type = 0;

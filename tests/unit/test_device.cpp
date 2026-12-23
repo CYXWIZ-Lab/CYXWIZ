@@ -25,6 +25,8 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
+#include <string>
 #include <thread>
 #include <tuple>
 
@@ -235,6 +237,25 @@ TEST_CASE("Device kind and identity names preserve unknown values",
     CHECK(std::string(cyxwiz::DeviceIdentityConfidenceName(
               static_cast<cyxwiz::DeviceIdentityConfidence>(999))) ==
           "unknown");
+}
+
+TEST_CASE("An OpenCL device carries the name of the device that computes",
+          "[device][identity]") {
+    if (cyxwiz::test::ProcessTestDevice().type != cyxwiz::DeviceType::OPENCL) {
+        SKIP("runs on an OpenCL test device");
+    }
+    // ArrayFire marks the active device "[N] <platform>: <name>, <memory> MB"
+    std::istringstream lines(af::infoString());
+    std::string active;
+    while (std::getline(lines, active) && (active.empty() || active[0] != '[')) {}
+    const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
+    REQUIRE(device != nullptr);
+    const cyxwiz::DeviceInfo info = device->GetInfo();
+    INFO("ArrayFire computes on: " << active << "; the Engine names: " << info.name);
+    CHECK(active.find(": " + info.name + ",") != std::string::npos);
+    if (info.name.find("CPU") != std::string::npos) {
+        CHECK(info.kind == cyxwiz::DeviceKind::CPU);
+    }
 }
 
 TEST_CASE("Physical identity uses stable provider fields and never names",
