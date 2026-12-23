@@ -813,10 +813,11 @@ void CyxWizApp::HandleInput() {
 
     bool has_activity = mouse_moved || mouse_clicked || mouse_scrolled || key_pressed;
 
-    // Training, and a plugin with something moving (a running simulation),
-    // need the full frame rate without input.
+    // Training, a plugin with something moving (a running simulation) and a
+    // sound's playhead need the full frame rate without input.
     const bool keep_full_rate = cyxwiz::TrainingManager::Instance().IsTrainingActive() ||
-                                cyxwiz::plugin::EnginePluginContext::FullFrameRateRequested();
+                                cyxwiz::plugin::EnginePluginContext::FullFrameRateRequested() ||
+                                (main_window_ && main_window_->SoundPlaying());
 
     if (has_activity || keep_full_rate) {
         last_activity_time_ = current_time;

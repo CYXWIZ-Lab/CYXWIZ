@@ -50,7 +50,8 @@ The buttons above the search field, from the left (hover one for its name):
 | File | What happens |
 | --- | --- |
 | A table file (CSV, TSV, Parquet, JSON Lines, Feather, Arrow IPC, ARFF, NumPy, and HDF5 or Excel when the build has them) | Opens in the **Table Viewer**: the loaded dataset when a Data Input loaded the file, otherwise the file's first 200,000 rows, read in a task. Nothing is loaded into the graph. A file over 1 GB is refused with a note: create a Data Input, which reads it from disk. |
-| Another data file (images, audio, ...) | Creates a Data Input node for it. |
+| A recording (WAV, FLAC, OGG, Opus, AIFF, MP3) | Plays it in the [preview pane](#recordings), which opens when it is hidden. |
+| Another data file (images, ...) | Creates a Data Input node for it. |
 | A graph (`.cyxgraph`) | Opens it in CyxWiz Studio. When the graph there has unsaved changes, Studio asks **Save changes to (graph)?** first. |
 | A text file | Opens it in the Script Editor. |
 
@@ -86,12 +87,34 @@ rows. Reload the dataset to pick up edits on disk. For tables with more than
 In a narrow pane, the loaded dataset name wraps to fit. If the status line
 is cut off, hover over it to see the project name and any action message.
 
+### Recordings
+
+A recording's preview has:
+
+- **Play** / **Stop** and where the sound is. One sound plays at a time;
+  selecting another file, or closing the panel, stops it;
+- its length, format and level (the peak and the RMS, in dB below full scale);
+- its waveform, scaled to its peak, with a line where the sound is;
+- a Mel spectrogram. **As the graph's Mel node** computes it with the settings
+  of the open graph's Mel Spectrogram and the sample rate of its Data Input,
+  so you see what the model gets, before any Normalize. **Finer** uses shorter
+  steps for more detail and changes nothing in the graph. With no Mel
+  Spectrogram after a Data Input, only the finer one is shown.
+
+Several channels are averaged, as a Data Input does. Of a recording longer
+than 60 seconds, the first 60 are shown and played, and the pane says so.
+**Quick Preview** shows the same in its own window. M4A, AAC and WMA files are
+not read; the pane names the types that are.
+
+### Buttons
+
 Under a file's preview, buttons take it further:
 
 - a dataset a Data Input has loaded: **Open in Data Studio** and **Create
   Data Input**;
 - another data file: **Create Data Input**;
 - a table file: **Open in Table Viewer**;
+- a recording: **Show in folder**;
 - a graph: **Open in CyxWiz Studio**;
 - a Python file: **Open in Script Editor**; another text file: **Open as
   text**.

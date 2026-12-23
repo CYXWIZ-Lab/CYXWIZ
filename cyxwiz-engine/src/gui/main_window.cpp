@@ -104,6 +104,7 @@
 #include "../core/node_executors/training_evaluation_operator.h"
 #include "data_studio/text_view.h"
 #include "panels/language_model_generation_panel.h"
+#include "panels/speak_panel.h"
 // Utilities panels (Phase 12)
 #include "panels/utilities_panel.h"
 #include "panels/cloud_browser.h"
@@ -474,6 +475,7 @@ MainWindow::MainWindow()
 
     // New panel system
     toolbar_ = std::make_unique<cyxwiz::ToolbarPanel>();
+    audio_player_ = std::make_unique<cyxwiz::AudioPlayer>();
     asset_browser_ = std::make_unique<cyxwiz::AssetBrowserPanel>();
     training_plot_panel_ = std::make_shared<cyxwiz::TrainingPlotPanel>();  // Now named "Training Dashboard"
     training_plot_panel_->SetViewDefaults(cyxwiz::core::EngineConfig::Instance().GetTrainingDashboard());
@@ -643,6 +645,7 @@ MainWindow::MainWindow()
     // Text: Language Model Generation (the data tools are Explore > Text, TOFIX129 D8)
     language_model_generation_panel_ =
         std::make_unique<cyxwiz::LanguageModelGenerationPanel>();
+    speak_panel_ = std::make_unique<cyxwiz::SpeakPanel>(*audio_player_);
 
     // Tools > Utilities: one window with six tabs (TOFIX129 D12).
     utilities_panel_ = std::make_unique<cyxwiz::UtilitiesPanel>();
@@ -2230,6 +2233,12 @@ MainWindow::MainWindow()
         }
     });
 
+    toolbar_->SetOpenSpeakCallback([this]() {
+        if (!speak_panel_) return;
+        speak_panel_->Open();
+        ::gui::BringToFront(speak_panel_->GetName());
+    });
+
     // Tools > Utilities opens the window on a tab (TOFIX129 D12).
     toolbar_->SetOpenUtilitiesCallback([this](const std::string& tab) {
         if (utilities_panel_) utilities_panel_->Open(tab);
@@ -2576,6 +2585,19 @@ MainWindow::MainWindow()
         data_studio_panel_->ShowQuery(dataset, "SELECT * FROM \"" + dataset + "\" LIMIT 100");
     });
 
+    // A recording's preview plays it, and shows the open graph's Mel of it.
+    asset_browser_->SetClipPreview(audio_player_.get(), [this]() -> const cyxwiz::clip::GraphMel* {
+        if (!node_editor_ || !live_compile_) return nullptr;
+        const std::string& file = node_editor_->GetCurrentFilePath();
+        const std::string seen = std::to_string(live_compile_->GraphRevision()) + '\n' + file;
+        if (seen != clip_graph_seen_) {
+            clip_graph_seen_ = seen;
+            clip_graph_mel_ = cyxwiz::clip::FindGraphMel(node_editor_->GetNodes(), node_editor_->GetLinks(),
+                                                         cyxwiz::PathText(cyxwiz::PathFromText(file).stem()));
+        }
+        return clip_graph_mel_ ? &*clip_graph_mel_ : nullptr;
+    });
+
     // Set up asset browser callback for "Open in Node Editor" (.cyxgraph files)
     asset_browser_->SetOnOpenInNodeEditor([this](const std::string& path) {
         OpenGraphInNodeEditor(path);
@@ -2639,6 +2661,9 @@ MainWindow::~MainWindow() {
         training_mgr.StopTraining();
         training_mgr.WaitForTrainingStop();
     }
+
+    // It stops its job and waits for it.
+    speak_panel_.reset();
 
     // Persist placement evidence gathered this session (covers compile-time
     // probe results even when no training ran).
@@ -2991,6 +3016,8 @@ void MainWindow::AutoSaveFiles() {
     if (script_editor_) script_editor_->SaveFilesThatHaveAPath();
 }
 
+bool MainWindow::SoundPlaying() const { return audio_player_ && audio_player_->Playing(); }
+
 void MainWindow::PrepareForShutdown() {
     spdlog::info("MainWindow: Preparing for shutdown...");
 
@@ -3150,6 +3177,7 @@ void MainWindow::Render() {
 
     // Text: Language Model Generation
     TimedRender("language model generation", language_model_generation_panel_);
+    TimedRender("speak", speak_panel_);
 
     // Tools > Utilities (TOFIX129 D12)
     TimedRender("utilities", utilities_panel_);
@@ -3710,6 +3738,7 @@ void MainWindow::SetDefaultPanelVisibility(bool force) {
 
     // Text: Language Model Generation
     if (language_model_generation_panel_) language_model_generation_panel_->SetVisible(false);
+    if (speak_panel_) speak_panel_->SetVisible(false);
 
     // Tools > Utilities (TOFIX129 D12)
     if (utilities_panel_) utilities_panel_->SetVisible(false);

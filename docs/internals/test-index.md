@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 506 | 364 |
+| Engine tests | 510 | 368 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -405,6 +405,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_audio_input_presentation` | What the audio screens say (mockup M1). | yes |
 | `test_audio_manifest` | The audio manifest (audio_manifest.h): what an audio Data Input holds, decided once when it is applied. | yes |
 | `test_audio_normalize` | Audio features are scaled only by the graph's Normalize: nothing hidden. | yes |
+| `test_audio_player` | The sound player on miniaudio's null device, which takes the samples in real time and plays nothing. | yes |
 | `test_audio_preparation` | What an audio run's checkpoint records about its recordings and their features, and who reads it. | yes |
 | `test_audio_wired_roles` | An audio Validation / Test dataset wired to the Data Split, as training and Run Test read it. | yes |
 | `test_cache_prune` | The prepared-data caches' rule. | yes |
@@ -574,6 +575,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_separate_windows` | Windows of their own. | yes |
 | `test_sequence_fusion_presentation` | Word + POS fusion presentation: the verdict the compiler and the Properties panel share. | no |
 | `test_settings_folder_move` | One settings folder on Linux and macOS (core/settings_folder_move). | yes |
+| `test_sound_presentation` | What the Speak window and a recording's preview say and draw. | yes |
 | `test_start_page_presentation` | Start page and Create Project model: recent project grouping and search, time labels, templates, and Create validation. | yes |
 | `test_studio_toolbar_presentation` | The Studio window's words, rules and folding (core/studio_toolbar_presentation). | yes |
 | `test_task_list_presentation` | What the Background Tasks window says. | yes |
@@ -607,6 +609,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_runtime_log_store` | Checks `core/runtime_log_sink.h` *(no description in the source yet)* | no |
 | `test_sandbox_timeout` | The Python sandbox stops code that runs past its timeout. | yes |
 | `test_sequence_logprob` | Per-sequence log-probabilities for the preference step (DPO). | no |
+| `test_speak_session` | The Speak window's jobs. | yes |
 | `test_weight_file` | The weight file reader against files written by PyTorch and safetensors. | yes |
 
 ### Other
@@ -625,6 +628,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |
 | `test_engine_instance` | Each running Engine gets its own log. | yes |
 | `test_fitted_state_link` | Fitted state as a graph link. | yes |
+| `test_glfw_activation` | *No description in the source yet.* | yes |
 | `test_neural_boundary_source` | The decision boundary of a network trained in the Engine, and the example graph examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph (its seeded figures pinned, D6). | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
 | `test_paired_speech_source` | A paired speech source. | yes |

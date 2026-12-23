@@ -797,6 +797,8 @@ set(ENGINE_SOURCES
     src/gui/panels/model_panel.cpp
     src/gui/panels/model_panel_boundary.cpp
     src/gui/model_images.cpp
+    src/gui/clip_view.cpp
+    src/gui/sound_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
     src/gui/panels/studio_debugger_runtime.cpp
@@ -827,6 +829,7 @@ set(ENGINE_SOURCES
     src/gui/panels/utilities_panel.cpp
     src/gui/panels/optimization_plots.cpp
     src/gui/panels/language_model_generation_panel.cpp
+    src/gui/panels/speak_panel.cpp
     src/gui/panels/language_model_load_dialog.cpp
     src/gui/panels/resume_run_dialog.cpp
     src/core/data_analyzer.cpp
@@ -1116,6 +1119,7 @@ set(ENGINE_HEADERS
     src/gui/panels/utilities_panel.h
     src/gui/panels/optimization_plots.h
     src/gui/panels/language_model_generation_panel.h
+    src/gui/panels/speak_panel.h
     src/gui/panels/language_model_load_dialog.h
     src/gui/panels/resume_run_dialog.h
     src/gui/tutorial/tutorial_system.h
