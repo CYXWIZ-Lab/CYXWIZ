@@ -1017,8 +1017,8 @@ void CheckRecurrentOnWindows() {
                                       2);
     const std::string turned = cyxwiz::ExportGraphCode(side.nodes, side.links, cyxwiz::CodeFramework::PyTorch).code;
     const std::string turn = "x = x.reshape(x.size(0), 2, -1).transpose(1, 2)";
-    const size_t first = turned.find(turn);
-    Check(first != std::string::npos && turned.find(turn, first + 1) != std::string::npos,
+    const size_t once = turned.find(turn);
+    Check(once != std::string::npos && turned.find(turn, once + 1) != std::string::npos,
           "the PyTorch export turns the rows for each of the two readers");
     Check(Has(cyxwiz::ExportGraphCode(side.nodes, side.links, cyxwiz::CodeFramework::PyCyxWiz).code,
               "rows as time steps, and code export writes that for PyTorch only yet"),

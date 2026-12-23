@@ -1438,7 +1438,8 @@ public:
                                 cyxwiz::Tensor(std::vector<size_t>{n, width, bins_}, audio.data(), cyxwiz::DataType::Float32),
                                 cyxwiz::Tensor(std::vector<size_t>{n}, frames.data(), cyxwiz::DataType::Int32)});
         if (!speaker_.empty()) {
-            const std::vector<int64_t> speaker(speaker_.begin() + first, speaker_.begin() + first + n);
+            std::vector<int64_t> speaker(n);
+            for (size_t r = 0; r < n; ++r) speaker[r] = static_cast<int64_t>(speaker_[first + r]);
             batch.fields.push_back({cyxwiz::kSpeechSpeakerField,
                                     cyxwiz::Tensor(std::vector<size_t>{n}, speaker.data(), cyxwiz::DataType::Int64),
                                     cyxwiz::Tensor()});
