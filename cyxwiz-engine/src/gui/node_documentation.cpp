@@ -882,6 +882,30 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Core Layers"
     };
 
+    docs_[NodeType::MelToAudio] = {
+        "Mel to Audio",
+        "Turns the model's Mel frames into sound.",
+        "One input, Mel, and no output. Wire it from the layer whose loss reads the Data Loader's audio pin, beside "
+        "that loss. Speak runs a typed text through the model to that layer, undoes the Normalize and the Mel node's "
+        "scale, finds the frequencies back from the Mel bands and lets Griffin-Lim find a phase that fits. The bins, "
+        "N FFT, hop length and sample rate come from the Mel Spectrogram node. Training leaves the node out: "
+        "results, speed and saved weights are the same with and without it, and adding it or changing its settings "
+        "does not stop a run from being resumed. A model with one output trained against the recordings speaks "
+        "without it.",
+        {
+            {"griffin_lim_steps", "Phase corrections, 0 or more (more: closer, slower)"},
+            {"momentum", "How far each step carries on from the one before, 0 to below 1"},
+            {"refine_steps", "Steps that fit the frequencies to the Mel bands; 0 = off"}
+        },
+        {
+            "With two outputs trained against the recordings (before and after a post-net), wire it from the one to "
+            "hear",
+            "Do not wire the Mel Spectrogram node itself: that is the recording's Mel, and Speak has only a text",
+            "One Mel to Audio node per graph"
+        },
+        "Audio"
+    };
+
     docs_[NodeType::LinearAttention] = {
         "Linear Attention",
         "Self-attention whose cost grows linearly with sequence length.",

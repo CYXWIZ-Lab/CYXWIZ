@@ -5245,6 +5245,34 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         AudioFeatureParameters(NodeType::MFCC),
         NodeImplementationStatus::Implemented});
 
+    RegisterNode({NodeType::MelToAudio, NodeCategory::Audio, "Mel to Audio", ICON_FA_VOLUME_HIGH,
+        {"mel", "audio", "sound", "speech", "speak", "tts", "griffin-lim", "vocoder", "synthesis"}, 0, false,
+        "Turns the model's Mel frames into sound",
+        "Names the output of a speech model that is its Mel, and how Speak turns that Mel into sound: the Mel node's "
+        "scale (and a Normalize) undone, the frequencies found back from the Mel bands, then Griffin-Lim finds a "
+        "phase that fits (torchaudio's, momentum included). Wire it from the layer whose loss reads the Data Loader's "
+        "audio pin. The Mel's own settings come from the Mel Spectrogram node. It takes no part in training: no loss "
+        "reads it, and a run's results and speed are the same with and without it. A model with one output trained "
+        "against the recordings speaks without this node; with two, it says which one to hear.",
+        "Text Embedding -> Length Regulator -> Time Distributed (Mel bins) -> L1 Loss on the audio, and the same Time "
+        "Distributed -> Mel to Audio",
+        {{"Mel", PinType::Tensor, true,
+          "The Mel frames the model makes [frames, bins]: the layer trained against the recordings' Mel."}},
+        {},
+        {{"griffin_lim_steps", "int", "32",
+          "How often Griffin-Lim corrects the phase, 0 or more. More: closer to the Mel, slower. Speak starts from it; "
+          "training does not read it.",
+          {}, ">=0", "Griffin-Lim steps", "Sound"},
+         {"momentum", "float", "0.99",
+          "How far each Griffin-Lim step carries on from the one before, 0 to below 1. 0 is the plain Griffin-Lim. "
+          "Speak starts from it; training does not read it.",
+          {}, "0.0-0.999", "Momentum", "Sound"},
+         {"refine_steps", "int", "50",
+          "Steps that fit the frequencies to the Mel bands before Griffin-Lim; 0 = off. Speak starts from it; training "
+          "does not read it.",
+          {}, ">=0", "Mel refinement", "Sound"}},
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", ICON_FA_WAND_MAGIC_SPARKLES,
         {"audio", "augmentation", "noise", "gain", "specaugment", "mask"}, 0, false,
         "Changes each Train clip of a training pass: a gain, Gaussian noise at a signal-to-noise ratio, and "

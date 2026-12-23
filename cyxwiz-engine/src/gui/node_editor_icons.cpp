@@ -308,6 +308,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_TI_ARROW_AUTOFIT_WIDTH;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_TI_ROUTE;
+            case NodeType::MelToAudio:
+                return ICON_TI_VOLUME;
             case NodeType::Embedding:
                 return ICON_TI_TYPOGRAPHY;
 
@@ -768,6 +770,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_RI_EXPAND_WIDTH;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_RI_ROUTE;
+            case NodeType::MelToAudio:
+                return ICON_RI_VOLUME_UP;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1155,6 +1159,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_LU_STRETCH_HORIZONTAL;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_LU_ROUTE;
+            case NodeType::MelToAudio:
+                return ICON_LU_VOLUME_2;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1493,6 +1499,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_IO_ARROW_SEPARATE;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_IO_PATH_ARROW;
+            case NodeType::MelToAudio:
+                return ICON_IO_SOUND_HIGH;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1831,6 +1839,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_PH_ARROWS_HORIZONTAL;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_PH_PATH;
+            case NodeType::MelToAudio:
+                return ICON_PH_SPEAKER_HIGH;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -2329,6 +2339,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         case NodeType::MelSpectrogram:
         case NodeType::MFCC:
             return ICON_FA_WAVE_SQUARE;
+        case NodeType::MelToAudio:
+            return ICON_FA_VOLUME_HIGH;
 
         // RL
         case NodeType::RLEnvironment:

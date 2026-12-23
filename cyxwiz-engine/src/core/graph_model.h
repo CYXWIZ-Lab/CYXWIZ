@@ -719,6 +719,9 @@ enum class NodeType {
     // ===== Appended classic time-to-event model (TOFIX269 269.2) =====
     CoxModel,           // penalised Cox proportional hazards fit (Newton-Raphson): risk, coefficients, Model
 
+    // ===== Appended speech output (TOFIX251 251.18) =====
+    MelToAudio,         // the model's Mel frames into sound (Griffin-Lim), in Speak only
+
     // Special sentinel value
     Unknown
 };
