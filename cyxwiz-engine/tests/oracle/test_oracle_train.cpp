@@ -2218,6 +2218,7 @@ void RegisterDatasetHooks() {
         return category == "paired_speech";
     };
     hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        if (category == "timeseries") return cyxwiz::PreprocessingDomain::TimeSeries;
         if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
         return std::nullopt;
     };
