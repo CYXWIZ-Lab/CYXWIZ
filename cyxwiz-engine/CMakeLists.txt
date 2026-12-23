@@ -1221,6 +1221,7 @@ add_library(cyxwiz-rl-run STATIC
     src/gui/graph_file.cpp
     src/core/rl/rl_training_run.cpp
     src/core/rl/trained_policy.cpp
+    src/core/rl/policy_evaluation.cpp  # plays policies on chosen conditions, each on the same starts
     src/core/rl_playback_presentation.cpp
     src/core/formats/cyxmodel_format.cpp
     src/core/formats/cyxmodel_archive.cpp
@@ -8380,6 +8381,13 @@ add_executable(test_rl_task_check
 target_link_libraries(test_rl_task_check PRIVATE cyxwiz-plugin-host cyxwiz-backend imgui::imgui spdlog::spdlog)
 target_include_directories(test_rl_task_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME rl_task_check COMMAND test_rl_task_check)
+
+# Policies and baselines on chosen conditions, each on the same starts
+add_executable(test_rl_policy_evaluation
+    tests/test_rl_policy_evaluation.cpp
+)
+target_link_libraries(test_rl_policy_evaluation PRIVATE cyxwiz-rl-run)
+add_test(NAME rl_policy_evaluation COMMAND test_rl_policy_evaluation)
 
 add_executable(test_rl_task_document
     tests/test_rl_task_document.cpp

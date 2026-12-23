@@ -247,6 +247,51 @@ void CheckGhostSettings() {
     Check(with && with->size() == 1, "and one with it plays with it: " + error);
 }
 
+// A trained CartPole policy evaluated on conditions: what is refused, the same
+// starts for every player, and a start played again in a smaller batch
+void CheckEvaluation(const std::shared_ptr<cyxwiz::rl::TrainedPolicy>& policy) {
+    using namespace cyxwiz::rl;
+    EvaluationSpec spec;
+    spec.environment_key = policy->config.environment_key;
+    spec.environment_settings = policy->config.environment_settings;
+    spec.players = {{"a", EvaluationPlayer::Kind::Policy, policy}, {"random", EvaluationPlayer::Kind::RandomActions, nullptr},
+                    {"b", EvaluationPlayer::Kind::Policy, policy}};
+    spec.conditions = {{"Short", {{"max_episode_steps", "60"}}, 9000, EvaluationUse::HeldOut},
+                       {"As trained", {}, 9001, EvaluationUse::SeenInTraining}};
+    spec.episodes = 6;
+    const auto all = RunPolicyEvaluation(spec, {});
+    Check(all.state == EvaluationOutcome::State::Finished && all.results.size() == 3 && all.results[0].size() == 2,
+          "a policy is evaluated beside a baseline: " + all.message);
+    if (all.state != EvaluationOutcome::State::Finished) return;
+    const auto same = [](const EvaluatedEpisode& x, const EvaluatedEpisode& y) {
+        return x.total_return == y.total_return && x.steps == y.steps && x.terminated == y.terminated && x.ending == y.ending;
+    };
+    bool equal = true, limited = true;
+    for (size_t c = 0; c < 2; ++c)
+        for (size_t i = 0; i < 6; ++i) {
+            equal = equal && same(all.results[0][c].episodes[i], all.results[2][c].episodes[i]);
+            limited = limited && all.results[0][0].episodes[i].steps <= 60;
+        }
+    Check(equal && limited, "the same policy plays the same episodes, and the condition's own settings hold");
+    Check(all.results[0][1].MeanReturn() > all.results[1][1].MeanReturn(), "trained beats random actions");
+    spec.players = {spec.players[0]};
+    spec.episodes = 4;
+    const auto fewer = RunPolicyEvaluation(spec, {});
+    Check(fewer.state == EvaluationOutcome::State::Finished &&
+              same(fewer.results[0][1].episodes[3], all.results[0][1].episodes[3]),
+          "start 4 plays again in a batch of four");
+
+    auto trained_on = spec;
+    trained_on.conditions[0].seed = cyxwiz::RLSeed(policy->config);
+    Check(EvaluationProblem(trained_on).find("was trained with") != std::string::npos,
+          "the training's seed is refused: " + EvaluationProblem(trained_on));
+    trained_on.conditions[0].use = trained_on.conditions[1].use = EvaluationUse::Unmarked;
+    Check(EvaluationProblem(trained_on).empty(), "but not of a condition that claims nothing");
+    auto elsewhere = spec;
+    elsewhere.environment_key = "cyxwiz.builtin:Gone";
+    Check(EvaluationProblem(elsewhere).find("not available") != std::string::npos, "an environment that is gone is refused");
+}
+
 void CheckCartPole() {
     rl_graph_test::Ids id{};
     auto g = rl_graph_test::Pattern(id);
@@ -328,6 +373,7 @@ void CheckCartPole() {
     const auto trained = run.Trained();
     Check(trained != nullptr, "the finished run keeps its policy");
     if (!trained) return;
+    CheckEvaluation(trained);
     Check(!updates.empty() && trained->steps == updates.back().timesteps && trained->updates.size() == updates.size(),
           "the kept policy knows its steps and updates");
     Check(!updates.empty() && !trained->updates.empty() && !updates.back().compute_parts.empty() &&
