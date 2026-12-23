@@ -399,10 +399,20 @@ std::string WorstTraceStatus(const std::vector<std::string>& statuses) {
     return worst;
 }
 
+size_t CountStudioDebuggerFixes(const StudioDebuggerSnapshot& snapshot) {
+    // A clean run includes a global informational Summary, including in
+    // older recordings. Keep its guidance visible without counting a fix.
+    return std::count_if(snapshot.recommendations.begin(), snapshot.recommendations.end(),
+                         [](const DebugRecommendation& rec) {
+                             return rec.node_id >= 0 || rec.severity != DebugRecommendationSeverity::Info ||
+                                    rec.category != "Summary";
+                         });
+}
+
 StudioDebuggerCounts CountStudioDebuggerFindings(const StudioDebuggerSnapshot& snapshot) {
     StudioDebuggerCounts counts;
     counts.traces = snapshot.traces.size();
-    counts.fixes = snapshot.recommendations.size();
+    counts.fixes = CountStudioDebuggerFixes(snapshot);
     for (const auto& issue : snapshot.issues) {
         if (issue.level == IssueLevel::Error) ++counts.errors;
         else if (issue.level == IssueLevel::Warning) ++counts.warnings;
