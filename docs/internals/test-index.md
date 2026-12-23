@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 501 | 359 |
+| Engine tests | 502 | 360 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -89,6 +89,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_word_embeddings` | Word vectors. | yes |
 | `test_engine_node_parity` | Engine vs Server Node training parity. | yes |
 | `test_oracle_audio_dsp` | The audio DSP core (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
+| `test_oracle_audio_synthesis` | A mel spectrogram back into sound (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
 | `test_oracle_data` | Level 3 of the oracle harness, tabular data end to end. | yes |
 | `test_oracle_resume` | The resume oracle: a run resumed from a checkpoint is the run that was never stopped. | yes |
 | `test_oracle_train` | Level 2 of the oracle harness. | yes |
