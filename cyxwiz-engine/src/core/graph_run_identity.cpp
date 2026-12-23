@@ -148,7 +148,9 @@ std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vect
     }
     std::vector<std::array<int, 5>> sorted_links;
     for (const auto& link : links)
-        if (!speak_only.count(link.from_node) && !speak_only.count(link.to_node)) sorted_links.push_back({link.from_node, link.from_pin, link.to_node, link.to_pin, static_cast<int>(link.type)});
+        if (!speak_only.count(link.from_node) && !speak_only.count(link.to_node))
+            sorted_links.push_back(
+                {link.from_node, link.from_pin, link.to_node, link.to_pin, static_cast<int>(link.type)});
     std::sort(sorted_links.begin(), sorted_links.end());
     for (const auto& link : sorted_links) graph["links"].push_back(link);
     return Sha256Text(graph.dump());
