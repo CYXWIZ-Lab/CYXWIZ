@@ -7,7 +7,9 @@
 // Engine creates keeps its plugin's library loaded until the batch goes, so a
 // training run survives the plugin being disabled under it.
 
+#include "../../core/rl/engine_terms.h"
 #include "../interfaces/i_environment_provider.h"
+#include "../interfaces/i_environment_rules_provider.h"
 
 #include <cstdint>
 #include <map>
@@ -15,10 +17,6 @@
 #include <mutex>
 #include <string>
 #include <vector>
-
-namespace cyxwiz::rl {
-class EngineTermRun;
-}
 
 namespace cyxwiz::plugin {
 
@@ -114,8 +112,9 @@ public:
 
     // The info is copied into the Engine's own strings. library_lease keeps
     // the plugin's library loaded while a batch lives (may be null in tests).
+    // rules: the same plugin's IEnvironmentRulesProvider; null: it has none.
     void Register(const std::string& plugin_id, const PluginEnvironmentInfo& info, IEnvironmentProvider* provider,
-                  std::shared_ptr<void> library_lease);
+                  std::shared_ptr<void> library_lease, IEnvironmentRulesProvider* rules = nullptr);
     void RemoveByPlugin(const std::string& plugin_id);
 
     // As registered, without their quantities (there can be hundreds): Describe
@@ -128,7 +127,24 @@ public:
     // with the reason.
     bool Describe(const std::string& key, const std::map<std::string, std::string>& settings, Environment& out,
                   std::string& error) const;
+
+    // An environment's rules in words, as these settings make them
+    struct Rules {
+        PluginEnvironmentInfo info;  // as its plugin describes it, without the task's Python terms
+        bool described = false;      // the plugin gave `rules`, and they fit `info`
+        PluginEnvironmentRules rules;
+        std::string problem;         // why the plugin's rules are not here (it failed, or gave wrong ones);
+                                     // empty without `described`: the plugin offers none
+        std::vector<rl::EngineTerm> engine_terms;  // the task's Python terms, which the Engine runs
+    };
+    // False with the reason when the environment itself cannot be described (as
+    // Describe); a plugin that gives no rules, or wrong ones, is still true.
+    bool DescribeRules(const std::string& key, const std::map<std::string, std::string>& settings, Rules& out,
+                       std::string& error) const;
     size_t GetCount() const;
+    // Counts every environment added and every plugin's removed: what was read
+    // before a change of this number is out of date
+    uint64_t Changes() const;
 
     // count copies of the environment. Null with the reason when the key is
     // unknown, the plugin refuses or crashes, or the batch it returns does
@@ -141,7 +157,8 @@ private:
 
     struct Registered {
         Environment environment;
-        IEnvironmentProvider* provider = nullptr;  // non-owning
+        IEnvironmentProvider* provider = nullptr;    // non-owning
+        IEnvironmentRulesProvider* rules = nullptr;  // non-owning; null: the plugin has none
         std::shared_ptr<void> library_lease;
     };
     // As Describe, without the task's Python terms; `settings` are the plugin's
@@ -150,6 +167,7 @@ private:
 
     mutable std::mutex mutex_;
     std::map<std::string, Registered> environments_;
+    uint64_t changes_ = 0;
 };
 
 // What one step's named parts get wrong, for `copies` copies of an environment
@@ -158,7 +176,7 @@ private:
 // allow), a copy is ended by an ending the environment names or by none (-1),
 // and only a copy that terminated names one. `terms` is [copies x
 // reward_terms] and `ended_by` [copies]; either may be null when the
-// environment names none. The plugin check tool runs it on every step.
+// environment names none. The task check (core/rl/task_check.h) runs it on every step.
 std::string EnvironmentStepProblem(int copies, int reward_terms, int endings, const float* rewards,
                                    const uint8_t* terminated, const float* terms, const int32_t* ended_by);
 

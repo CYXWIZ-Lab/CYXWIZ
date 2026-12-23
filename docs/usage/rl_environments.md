@@ -22,7 +22,9 @@ plugin installed (key `cyxwiz.builtin:CartPole-v1`): observes 4 values (cart
 position and speed, pole angle and speed), takes one of 2 actions (0 pushes
 left, 1 pushes right), +1 each step, ends when the pole leans past 12 degrees
 or the cart leaves [-2.4, 2.4], cut at 500 steps; one step is 0.02 s. Its one
-setting is `max_episode_steps` (0 keeps 500). Each step replayed in Gymnasium
+setting is `max_episode_steps` (0 keeps 500). The **Task rules** tab of the
+[RL Training Dashboard](rl_training.md#the-task-rules-tab) says the same in
+words, as it does for a plugin's environments. Each step replayed in Gymnasium
 gives the same observation, reward and ending to 1e-5.
 
 ## The MuJoCo plugin's environments
@@ -95,6 +97,17 @@ envs = rl.VectorEnv("HalfCheetah-v5", 16, ctrl_cost_weight=0.05)  # a gymnasium 
 - A plugin permission the Engine would ask you about is refused in this
   process, which cannot ask.
 
+When it does not load, the error says which file is at fault:
+
+| The error says | Do this |
+|---|---|
+| `API version mismatch: plugin requires ..., engine provides ...` | The plugin is newer than the `_cyxwiz_envs` file named at the end of the message. Use the one of an Engine at least as new as the plugin, and take older Engine folders off `sys.path`. |
+| `... is built for another Python` | Run the Python version the Engine was built with: 3.12 for the released packages. |
+| `... did not load` | A library is missing. Keep the module in the Engine's folder. If ArrayFire is installed elsewhere, call `os.add_dll_directory` with its `lib` folder before the import (Windows). |
+
+To train with the Engine's own learners from a graph file, see
+[Train from Python](rl_training.md#train-from-python).
+
 Stable-Baselines3 trains on it as on any Gymnasium environment:
 
 ```python
@@ -165,8 +178,9 @@ takes its task from the graph lets you build the task from nodes: see
 
 ## Checks
 
-- `cyxwiz-plugin-check <plugin folder>` creates two copies of each
-  environment a plugin offers, resets them and steps them 20 times.
+- `cyxwiz-plugin-check <plugin folder>` steps each environment a plugin offers
+  and holds it against
+  [the environment rules](../sdk/plugin-api-reference.md#what-the-check-asks-of-an-environment).
 - `test_mujoco_environments` (settings, autoreset, the same runs on 1, 3 and
   4 threads, steps a second); `plugins/simulation/mujoco/tests/mujoco_gymnasium_parity.py`
   replays its trajectories in Gymnasium; `test_mujoco_python_envs.py` checks

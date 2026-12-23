@@ -410,6 +410,15 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
             issue(IssueLevel::Warning,
                   "The environment picked here has a task of its own: the task nodes wired into it are not used",
                   env, errors::Compiler::InvalidConnectivity);
+        // A setting written without its prefix (a graph made by hand or by a script) is not read: say so
+        if (found) {
+            for (const auto& setting : rl->environment.settings)
+                if (env->parameters.count(setting.key) != 0 && setting.key != "environment" && setting.key != "copies")
+                    issue(IssueLevel::Warning,
+                          "\"" + setting.key + "\" is not used: " + setting.label + " is read from \"" +
+                              rl_graph::kSettingPrefix + setting.key + "\"",
+                          env, errors::Compiler::InvalidParameter);
+        }
         if (!task_read) {  // the task cannot be handed over as it is
             const gui::MLNode* at = FindNodeById(task_problem.node_id, nodes);
             error(task_problem.message, at ? at : env, errors::Compiler::InvalidParameter);
@@ -423,7 +432,8 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
             const std::string provider = colon == std::string::npos ? "" : rl->environment_key.substr(0, colon);
             error(rl->environment_key.empty()
                       ? std::string("Pick an environment")
-                      : id + " comes from the plugin " + provider + ", which is not loaded: load it in Plugin Manager",
+                      : id + " comes from the plugin " + provider + ", which is not loaded or does not offer it: load the plugin in Plugin "
+                        "Manager, or pick another environment",
                   env, errors::Compiler::MissingTrainingPathNode);
             env = nullptr;
         } else if (twin_q && rl->environment.discrete_actions) {

@@ -10,7 +10,14 @@
 #include "core/transformer_primitive_contracts.h"
 
 #if defined(CYXWIZ_HAS_PYTORCH) && !defined(_DEBUG)
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4702)  // unreachable code in c10/util/irange.h, found when its loops are inlined
+#endif
 #include <torch/torch.h>
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 #endif
 
 #include <algorithm>

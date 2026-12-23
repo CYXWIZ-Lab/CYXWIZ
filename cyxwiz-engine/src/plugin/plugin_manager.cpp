@@ -18,6 +18,7 @@
 #include "interfaces/i_node_provider.h"
 #include "interfaces/i_simulation_provider.h"
 #include "interfaces/i_environment_provider.h"
+#include "interfaces/i_environment_rules_provider.h"
 #include "interfaces/i_task_provider.h"
 #include "interfaces/i_tensor_node_provider.h"
 #include <cyxwiz/sequential.h>
@@ -432,9 +433,9 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
         bool load_ok = false;
         auto result = security::SafeExecuteBool(plugin_id, "OnLoad",
             [&]() { return plugin->instance->OnLoad(*ctx); }, load_ok);
-        if (result.crashed || !result.success) {
+        if (!result.success) {
             plugin->state = PluginState::Failed;
-            plugin->error_message = result.crashed ? result.error_message : "OnLoad() failed";
+            plugin->error_message = result.error_message;
             return false;
         }
         if (!load_ok) {
@@ -474,9 +475,9 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
         bool init_ok = false;
         auto result = security::SafeExecuteBool(plugin_id, "OnInitialize",
             [&]() { return plugin->instance->OnInitialize(*ctx); }, init_ok);
-        if (result.crashed || !result.success) {
+        if (!result.success) {
             plugin->state = PluginState::Failed;
-            plugin->error_message = result.crashed ? result.error_message : "OnInitialize() failed";
+            plugin->error_message = result.error_message;
             return false;
         }
         if (!init_ok) {
@@ -520,7 +521,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
                 }
                 spdlog::info("PluginManager: Registered {} panels for '{}'", dll_panels.size(), plugin_id);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -536,7 +537,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
                 for (const auto& command : commands) PluginCommandRegistry::Instance().Register(plugin_id, command, p);
                 spdlog::info("PluginManager: Registered {} menu commands for '{}'", commands.size(), plugin_id);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -552,7 +553,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
                 for (const auto& section : sections) PluginPreferencesRegistry::Instance().Register(plugin_id, section, p);
                 spdlog::info("PluginManager: Registered {} Preferences sections for '{}'", sections.size(), plugin_id);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -568,7 +569,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
                 for (const auto& node : nodes) PluginSimulationRegistry::Instance().Register(plugin_id, node, p);
                 spdlog::info("PluginManager: Registered {} simulation nodes for '{}'", nodes.size(), plugin_id);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -579,15 +580,17 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
         auto* environment_provider = static_cast<IEnvironmentProvider*>(instance->QueryInterface("IEnvironmentProvider"));
         if (environment_provider && !permitted(PluginPermission::Training, "IEnvironmentProvider")) environment_provider = nullptr;
         if (auto* p = environment_provider) {
+            // Optional: their rules in words, under the same permission
+            auto* rules = static_cast<IEnvironmentRulesProvider*>(instance->QueryInterface("IEnvironmentRulesProvider"));
             auto& lease = extension_leases_[plugin_id];
             if (!lease) lease = std::make_shared<ExtensionLease>();
             auto reg_result = security::SafeExecute(plugin_id, "RegisterEnvironments", [&]() {
                 const auto environments = p->GetEnvironments();
                 for (const auto& environment : environments)
-                    PluginEnvironmentRegistry::Instance().Register(plugin_id, environment, p, lease);
+                    PluginEnvironmentRegistry::Instance().Register(plugin_id, environment, p, lease, rules);
                 spdlog::info("PluginManager: Registered {} environments for '{}'", environments.size(), plugin_id);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -605,7 +608,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
                 PluginTaskRegistry::Instance().Register(plugin_id, description, p, lease);
                 spdlog::info("PluginManager: Registered {} task term kinds for '{}'", description.kinds.size(), plugin_id);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -679,7 +682,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
             auto reg_result = security::SafeExecute(plugin_id, "RegisterNodes", [&]() {
                 p->EnumerateNodeTypes(cb);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -766,7 +769,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
             auto reg_result = security::SafeExecute(plugin_id, "RegisterTensorNodes", [&]() {
                 p->EnumerateTensorNodes(cb);
             });
-            if (reg_result.crashed) {
+            if (!reg_result.success) {
                 plugin->state = PluginState::Failed;
                 plugin->error_message = reg_result.error_message;
                 return false;
@@ -782,7 +785,7 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
             auto reg_result = security::SafeExecute(plugin_id, "RegisterTrainingHook", [&]() {
                 PluginTrainingHookManager::Instance().RegisterHook(plugin_id, p);
             });
-            if (!reg_result.crashed) {
+            if (reg_result.success) {
                 spdlog::info("PluginManager: Registered ITrainingHook for '{}'", plugin_id);
             }
         }

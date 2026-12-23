@@ -1,0 +1,166 @@
+# SPDX-License-Identifier: Apache-2.0
+"""pycyxwiz.rl trains a graph with the Engine's own learners.
+
+A CartPole graph trains from Python to the very numbers the Engine's run gives
+(tool_rl_run_reference); its policy saves, loads and acts the same; a run is
+paused, resumed and stopped; and what cannot train says why. Trains on the CPU
+with an empty user folder of its own. What the policy does needs numpy: without
+it those checks are left out, and that is said. Run with the Python pycyxwiz
+was built for:
+
+    python test_python_rl_training.py <folder holding pycyxwiz> <folder holding _cyxwiz_envs> <tool_rl_run_reference> <examples/cyxgraph/rl>
+
+Exit code 0 when every check passes.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+user = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ["LOCALAPPDATA"] = os.path.join(user.name, "AppData", "Local")  # this machine's own choices are neither read nor changed
+os.environ["HOME"] = user.name
+os.environ.pop("XDG_STATE_HOME", None)
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pycyxwiz_test_env import Checks, import_pycyxwiz  # noqa: E402
+
+cyx = import_pycyxwiz()
+check = Checks()
+sys.path.append(os.path.abspath(sys.argv[2]))
+reference_tool, examples = sys.argv[3], sys.argv[4]
+rl = cyx.rl
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+
+def refusal(call):
+    try:
+        call()
+    except (RuntimeError, ValueError) as error:
+        return str(error)
+    return ""
+
+
+# ---- The same graph, in the Engine's run and in Python
+with open(os.path.join(examples, "ppo_cartpole.cyxgraph"), encoding="utf-8") as f:
+    pattern = json.load(f)
+for node in pattern["template"]["nodes"]:
+    if node["type"] == "PPO":
+        node["params"].update(total_timesteps="4096", stop_at_return="false")
+short = os.path.join(user.name, "short.cyxgraph")
+with open(short, "w", encoding="utf-8") as f:
+    json.dump(pattern, f)
+told = subprocess.run([reference_tool, short, user.name], capture_output=True, text=True)
+lines = [json.loads(line) for line in told.stdout.splitlines() if line.startswith("{")]
+check(told.returncode == 0 and len(lines) > 2, "the Engine's run trains the graph: " + told.stderr[-400:])
+
+sys.cyxwiz_engine = True  # as the Engine marks its own Python
+check("outside the Engine" in refusal(lambda: rl.load_graph(short)), "no training inside the Engine")
+del sys.cyxwiz_engine
+
+graph = rl.load_graph(short)
+check(graph.valid and graph.learner == "PPO" and graph.environment == "cyxwiz.builtin:CartPole-v1" and
+      graph.observation_size == 4, "the graph compiles: %s" % graph.problems)
+run = graph.train()
+updates = list(run)
+check(run.state == "finished" and run.wait() == "finished", "the run finishes: %s %s" % (run.state, run.message))
+check(run.device["backend"].endswith("cpu"), "it trained on the device the user chose: %s" % run.device)
+same = len(updates) == len(lines) - 1 and all(
+    abs((ours[key] or 0) - (theirs[key] or 0)) <= 1e-6 * max(1.0, abs(theirs[key] or 0))
+    for ours, theirs in zip(updates, lines) for key in theirs)
+check(same, "every update has the Engine's numbers: %s, %s" % (updates[-1:], lines[-2:]))
+
+# ---- The next run starts as soon as one has ended
+for turn in range(5):
+    following = graph.train()
+    ended = following.wait() if turn % 2 else [update["steps"] for update in following][-1]
+check(ended == updates[-1]["steps"], "runs follow one another at once: %s" % ended)
+
+# ---- The changes argument is the same as changing the file
+changed = rl.load_graph(os.path.join(examples, "ppo_cartpole.cyxgraph"),
+                        {"PPO": {"total_timesteps": 4096, "stop_at_return": False}})
+again = list(changed.train())
+check([u["policy_loss"] for u in again] == [u["policy_loss"] for u in updates], "changes train as the changed file does")
+FLAG = {"PPO": {"total_timesteps": 4096, "stop_at_return": "False", "normalize_observations": "True"}}
+worded = list(rl.load_graph(os.path.join(examples, "ppo_cartpole.cyxgraph"), FLAG).train())
+FLAG["PPO"].update(stop_at_return=False, normalize_observations=True)
+flagged = list(rl.load_graph(os.path.join(examples, "ppo_cartpole.cyxgraph"), FLAG).train())
+check([u["policy_loss"] for u in worded] == [u["policy_loss"] for u in flagged], "the words True and False are the values")
+check("True or False" in refusal(lambda: rl.load_graph(short, {"PPO": {"normalize_observations": 3}})), "a flag takes no number")
+check("None" in refusal(lambda: rl.load_graph(short, {"PPO": {"seed": None}})), "None is no value")
+with_setting = os.path.join(user.name, "donn\u00e9es.cyxgraph")
+for node in pattern["template"]["nodes"]:
+    if node["type"] == "RLEnvironment":
+        node["params"]["setting.max_episode_steps"] = "50"
+with open(with_setting, "w", encoding="utf-8") as f:
+    json.dump(pattern, f)
+kept = rl.load_graph(with_setting)
+check(kept.valid and kept.settings.get("max_episode_steps") == "50", "a file of any name is read: %s" % kept.settings)
+for node in pattern["template"]["nodes"]:
+    if node["type"] == "RLEnvironment":
+        node["params"].update({"environment": "gone.plugin:Task", "setting.grounds": "rough"})
+with open(with_setting, "w", encoding="utf-8") as f:
+    json.dump(pattern, f)
+moved = rl.load_graph(with_setting, {"Environment": {"environment": graph.environment}})
+check(moved.valid and "grounds" not in moved.settings, "another environment drops the old one's settings: %s" % moved.problems)
+
+# ---- The policy
+policy = run.policy()
+saved = os.path.join(user.name, "cartpole.cyxmodel")
+policy.save(saved)
+loaded = rl.load_policy(saved)
+check(loaded.steps == policy.steps == updates[-1]["steps"] and loaded.mean_return == policy.mean_return and
+      loaded.learner == "PPO" and loaded.environment == graph.environment, "a saved policy loads with its record")
+check(refusal(lambda: rl.load_policy(short)) != "", "a file that is no policy is refused")
+
+
+def check_actions():
+    rows = np.random.default_rng(0).normal(size=(64, 4)).astype(np.float32)
+    actions = policy.act(rows)
+    check(actions.shape == (64,) and set(np.unique(actions)) <= {0, 1}, "an action for each row: %s" % actions[:8])
+    check(policy.act(rows[0]) == actions[0], "one observation gives one action")
+    check((policy.act(rows, best=False, seed=3) == policy.act(rows, best=False, seed=3)).all(), "a seed samples the same")
+    check("4 numbers" in refusal(lambda: policy.act(np.zeros(3))), "an observation of another size is refused")
+    check((loaded.act(rows) == actions).all(), "a saved policy acts the same")
+
+
+if np is None:
+    print("NOT CHECKED: the policy's actions (this Python has no numpy)")
+else:
+    check_actions()
+
+# ---- Pause, resume and stop; one run at a time
+long = rl.load_graph(short, {"PPO": {"total_timesteps": 50_000_000}}).train()
+first = next(long)
+check(first["update"] == 1 and first["steps"] > 0, "a run is read while it trains")
+check("training" in refusal(long.policy), "no policy while it trains")
+check("active" in refusal(graph.train), "a second run at the same time is refused: " + refusal(graph.train))
+long.pause()
+check(long.state == "paused" and "paused" in refusal(long.wait), "a paused run is not waited for")
+long.resume()
+long.stop()
+check(long.wait() == "stopped" and long.policy().steps > 0, "a stopped run keeps its policy")
+
+# ---- What cannot train, or be changed, says why
+check("no node named 'SAC'" in refusal(lambda: rl.load_graph(short, {"SAC": {}})), "an unknown node")
+said = refusal(lambda: rl.load_graph(short, {"PPO": {"learning_rat": 1}}))
+check("no parameter 'learning_rat'" in said and "learning_rate" in said, "an unknown parameter: " + said)
+said = refusal(lambda: rl.load_graph(short, {"Environment": {"setting.grounds": "rough"}}))
+check("no setting 'setting.grounds'" in said, "an unknown environment setting: " + said)
+missing = rl.load_graph(short, {"Environment": {"environment": "gone.plugin:Task"}})
+check(not missing.valid and any(p["level"] == "error" and "gone.plugin" in p["message"] for p in missing.problems) and
+      "gone.plugin" in refusal(missing.train), "an environment that is not loaded: %s" % missing.problems)
+check("cannot be opened" in refusal(lambda: rl.load_graph(os.path.join(user.name, "none.cyxgraph"))), "a missing file")
+said = refusal(lambda: rl.load_graph(os.path.join(user.name, "absent\u00e9.cyxgraph")))
+check("absent\u00e9" in said and "cannot be opened" in said, "a missing file of any name: " + ascii(said))
+
+# A run still training when the interpreter ends is stopped, not left hanging
+left = rl.load_graph(short, {"PPO": {"total_timesteps": 50_000_000}}).train()
+check(left.state == "running", "a run is left training at exit")
+
+sys.exit(check.finish("pycyxwiz.rl trains as the Engine does"))

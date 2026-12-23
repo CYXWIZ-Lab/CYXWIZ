@@ -235,6 +235,22 @@ const TaskView& TaskViewOf(const std::vector<MLNode>& nodes, const std::vector<N
     return fresh.view;
 }
 
+std::map<std::string, std::string> GraphEnvironmentSettings(const std::vector<MLNode>& nodes,
+                                                            const std::vector<NodeLink>& links, const MLNode& environment,
+                                                            const std::string& task_setting, bool watched,
+                                                            std::string* problem) {
+    std::map<std::string, std::string> settings = cyxwiz::rl_graph::StoredSettings(environment.parameters);
+    if (task_setting.empty()) return settings;
+    const TaskView& view = TaskViewOf(nodes, links, environment, watched);
+    if (view.read && view.engine_problem.empty()) {
+        settings[task_setting] = view.written;
+        if (!view.split.engine_terms.empty()) settings[cyxwiz::rl::kEngineTermsSetting] = view.split.engine_terms;
+    } else if (problem) {
+        *problem = view.engine_problem;
+    }
+    return settings;
+}
+
 bool ReadTaskNodeTerms(const MLNode& node, std::vector<cyxwiz::rl::TaskTerm>& terms, std::string& error) {
     // Asked every frame for every task node on the canvas: the text is parsed when it changes
     struct Read {

@@ -46,6 +46,8 @@
 #include "subgraph_document.h"
 #include "../core/pipeline_runtime_capabilities.h"
 #include "panels/training_dashboard.h"
+#include "rl_rules_view.h"
+#include "../core/rl/registry_environment_lookup.h"
 #include "../core/rl/rl_training_run.h"
 #include "../core/rl/training_watch.h"
 #include "../core/rl/trained_policy.h"
@@ -268,28 +270,12 @@ NodeEditor::NodeEditor()
         }
         // Its playback and its stress test (each steps its own copies)
         rl_playback_->StopIfUses(owned);
+        if (rl_dashboard_) rl_dashboard_->StopCheckIfUses(owned);
     });
 
     // An RL graph's Environment names an environment of the plugin
     // environment registry: the compiler finds it there (TOFIX195 S4.3)
-    cyxwiz::SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>& settings,
-                                      cyxwiz::plugin::PluginEnvironmentInfo& info, std::string& error) {
-        auto& registry = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
-        cyxwiz::plugin::PluginEnvironmentRegistry::Environment environment;
-        if (!registry.Find(key, environment)) return false;
-        // As the node's settings make it (an extra observation switched on)
-        if (!registry.Describe(key, settings, environment, error)) return false;
-        info = environment.info;
-        return true;
-    });
-    // An environment that takes its task from the graph's task nodes says so
-    // where it is listed
-    cyxwiz::SetRLTaskSettingLookup([](const std::string& key) {
-        cyxwiz::plugin::PluginEnvironmentRegistry::Environment environment;
-        return cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Find(key, environment)
-                   ? environment.info.task_setting
-                   : std::string();
-    });
+    cyxwiz::rl::UseRegistryEnvironments();
 }
 
 NodeEditor::~NodeEditor() {
@@ -391,7 +377,7 @@ void NodeEditor::Render() {
     if (scripting_engine_) {
         const auto samples = scripting_engine_->TakeRLMetrics();
         if (!samples.empty() && !rl_dashboard_) {
-            rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+            EnsureRLDashboard();
             rl_dashboard_->SetVisible(true);
         }
         for (const auto& sample : samples) rl_dashboard_->UpdateCustomMetric(sample.name, sample.value);
@@ -4086,10 +4072,11 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     rl_compute_path_.clear();
     rl_missing_provider_.clear();
 
-    if (!rl_dashboard_) rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+    EnsureRLDashboard();
     cyxwiz::TrainingDashboardPanel::RunInfo info;
     info.learner = learner;
     info.environment = c.environment.id;
+    info.rules = RunRules(c);
     info.copies = c.copies;
     info.continuous = !c.environment.discrete_actions;
     if (c.algorithm == cyxwiz::RLAlgorithm::DQN) {
@@ -4210,9 +4197,46 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
 
 bool NodeEditor::IsRLTrainingActive() const { return rl_run_ && rl_run_->Active(); }
 
+void NodeEditor::EnsureRLDashboard() {
+    if (rl_dashboard_) return;
+    rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+    rl_dashboard_->SetGraphRules([this](bool opened) -> const cyxwiz::rl_rules::Page& {
+        return GraphRules(nodes_, links_, rl_rules_node_, opened);
+    });
+    rl_dashboard_->SetPythonPage([this] {
+        cyxwiz::rl_python::Inputs in;
+        const auto& rules = GraphRules(nodes_, links_, rl_rules_node_, false);
+        // Rules the plugin described wrongly do not stop a script: only a missing environment does
+        in.empty = !rules.empty.empty()        ? "Add an Environment node to the graph to see its scripts here."
+                   : rules.target.key.empty() ? rules.problem
+                                               : std::string();
+        in.environment_key = rules.target.key;
+        in.environment = rules.title;
+        in.settings = rules.target.settings;
+        if (const size_t colon = in.environment_key.find(':'); colon != std::string::npos)
+            if (const auto* plugin =
+                    cyxwiz::plugin::PluginManager::Instance().GetLoadedPlugin(in.environment_key.substr(0, colon)))
+                in.plugin_folder = cyxwiz::rl_python::PathText(plugin->plugin_dir);
+        if (!current_file_path_.empty())
+            in.graph_file = cyxwiz::rl_python::PathText(std::filesystem::absolute(current_file_path_));
+        in.unsaved = HasUnsavedGraph();
+        const auto shown = cyxwiz::rl_graph::EnvironmentToShow(nodes_, links_, rl_rules_node_);
+        if (cyxwiz::IsRLLearnerNode(shown.learner))
+            in.learner = cyxwiz::RLAlgorithmName(cyxwiz::RLAlgorithmOf(shown.learner));
+        return cyxwiz::rl_python::BuildPage(in);
+    });
+}
+
 void NodeEditor::ShowRLDashboard() {
-    if (!rl_dashboard_) rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+    EnsureRLDashboard();
+    rl_rules_node_ = -1;
     rl_dashboard_->SetVisible(true);
+}
+
+void NodeEditor::ShowRLTaskRules(int environment_node_id) {
+    EnsureRLDashboard();
+    rl_rules_node_ = environment_node_id;
+    rl_dashboard_->ShowRules();
 }
 
 void NodeEditor::StopRLTraining() {
