@@ -91,6 +91,8 @@ bool InFront(const ImGuiContext& g, const ImGuiWindow* w) {
 void RunFront(ImGuiContext& g) {
     if (g_front.name.empty()) return;
     ImGuiWindow* w = ImGui::FindWindowByName(g_front.name.c_str());
+    // Folded to its title bar it shows nothing, focused or not.
+    if (w && w->Collapsed) ImGui::SetWindowCollapsed(w, false);
     // A minimized panel can still own ImGui focus. GLFW focus alone won't
     // restore it, and restoring an already maximized window would shrink it.
     ImGuiViewportP* viewport = w ? w->Viewport : nullptr;
