@@ -350,6 +350,7 @@ set(ENGINE_SOURCES
     src/core/layer_embedding.cpp
     src/core/unit_weights.cpp
     src/core/training_snapshots_presentation.cpp
+    src/core/studio_compare_presentation.cpp
     src/core/training_difference.cpp
     src/core/debug_sample_source.cpp
     src/core/debug_numerics.cpp
@@ -6344,6 +6345,11 @@ set_target_properties(test_debugger_contracts PROPERTIES
 )
 
 # ===== Test: Studio Debugger Presentation (TOFIX128) =====
+add_executable(test_studio_compare_presentation
+    tests/test_studio_compare_presentation.cpp
+    src/core/studio_compare_presentation.cpp
+)
+
 add_executable(test_studio_debugger_presentation
     tests/test_studio_debugger_presentation.cpp
 )

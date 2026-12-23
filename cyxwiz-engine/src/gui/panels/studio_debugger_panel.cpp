@@ -1,6 +1,7 @@
 #include "../../core/runtime_timeline_layout.h"
 #include "studio_debugger_panel.h"
 #include "../../core/studio_recording.h"
+#include "../../core/studio_compare_presentation.h"
 #include "../../core/project_manager.h"
 #include "studio_debugger_widgets.h"
 #include "../ui_buttons.h"
@@ -682,6 +683,7 @@ void StudioDebuggerPanel::SetSession(StudioDebuggerSnapshot session) {
     training_trace_revision_ = 0;
     session_ = std::move(session);
     parked_latest_.reset();
+    selection_error_.clear();
     current_run_id_ = session_.run_id;
     history_loaded_ = false;
     RequestRunHistoryRefresh();
@@ -699,7 +701,7 @@ void StudioDebuggerPanel::SetSession(StudioDebuggerSnapshot session) {
 bool StudioDebuggerPanel::StartRun(StudioDebuggerRunMode mode,
                                    int sample_index,
                                    int explain_node_id) {
-    if (run_in_progress_ || !run_debug_callback_) {
+    if (run_in_progress_ || load_in_progress_ || !run_debug_callback_) {
         return false;
     }
     if (run_wait_callback_) {
@@ -809,44 +811,100 @@ void StudioDebuggerPanel::RefreshSmokeCapability() {
     smoke_capability_known_ = !domain.empty();
 }
 
+bool StudioDebuggerPanel::RecordingBusy() const {
+    return run_in_progress_ || load_in_progress_ || TrainingManager::Instance().IsTrainingActive() ||
+           TrainingActivity::RLActive();
+}
+
+std::string StudioDebuggerPanel::RunScope() const {
+    return all_projects_ ? std::string{} : StudioProjectKey(ProjectManager::Instance().GetProjectRoot());
+}
+
+void StudioDebuggerPanel::EnsureHistory() {
+    const auto scope = RunScope();
+    if (history_scope_ != scope) {
+        differences_.reset();
+        selection_error_.clear();
+    }
+    if ((!history_loaded_ || history_scope_ != scope) && !RecordingBusy()) RequestRunHistoryRefresh();
+    // Leave live evidence intact when a saved recording falls outside the filter.
+    if (scope.empty() || load_in_progress_ || run_in_progress_) return;
+    if (!shown_training_run_.empty() && shown_training_read_ && Recording().project != scope) {
+        ResetReplay();
+        shown_training_run_.clear();
+        differences_.reset();
+    }
+    if (shown_training_run_.empty() && has_session_ && session_.run_id != current_run_id_ &&
+        Recording().project != scope) {
+        auto rows = std::move(session_.run_history);
+        if (parked_latest_) {
+            session_ = std::move(*parked_latest_);
+            parked_latest_.reset();
+        } else {
+            session_ = {};
+            has_session_ = false;
+        }
+        session_.run_history = std::move(rows);
+        ResetReplay();
+        SelectGraphNode(-1);
+    }
+}
+
 void StudioDebuggerPanel::RequestRunHistoryRefresh() {
     if (history_refresh_in_progress_) {
         return;
     }
     history_refresh_in_progress_ = true;
-    const auto project = all_projects_ ? std::string{} : StudioProjectKey(ProjectManager::Instance().GetProjectRoot());
+    history_failed_ = false;
+    history_error_.clear();
+    const auto project = RunScope();
     history_scope_ = project;
     session_.run_history.clear();
     training_run_rows_.clear();
+    recent_runs_.clear();
     auto state = std::make_shared<AsyncLoadState>();
     auto training = std::make_shared<std::vector<training_snapshots::RunRow>>();
+    auto recent = std::make_shared<std::vector<training_snapshots::RunRow>>();
     AsyncTaskManager::Instance().RunAsync(
         "Studio Debugger: saved runs",
-        [state, training, project](LambdaTask&) {
+        [state, training, recent, project](LambdaTask&) {
             auto history = DebugRunStore::ListRecent(8, project);
             for (const auto& id : ListRunsWithLayerCaptures(true)) {
                 const auto record = LoadTrainingRunRecord(id);
-                if (!project.empty() && (!record || StudioRecording::Decode(record->studio_graph).project != project))
+                const auto origin = record ? StudioRecording::Decode(record->studio_graph).project : std::string{};
+                if (!project.empty() && origin != project)
                     continue;
                 const auto captures = ListLayerCaptureInfo(id);
                 if (!record && std::none_of(captures.begin(), captures.end(), [](const auto& c) { return c.epoch > 0; })) continue;
                 auto row = training_snapshots::TrainingRunRow(id, record, captures);
-                if (!record || StudioRecording::Decode(record->studio_graph).project.empty()) row.detail += "  |  Unassigned";
+                row.project = origin;
                 training->push_back(std::move(row));
                 if (training->size() >= 8) break;
             }
+            *recent = *training;
+            for (const auto& run : history) {
+                auto row = training_snapshots::DebugRunRow(run);
+                row.project = StudioRecording::Decode(run.studio_graph).project;
+                recent->push_back(std::move(row));
+            }
+            std::stable_sort(recent->begin(), recent->end(), [](const auto& a, const auto& b) {
+                return studio_compare::RunTimeKey(a.when, a.run_id) > studio_compare::RunTimeKey(b.when, b.run_id);
+            });
             std::lock_guard<std::mutex> lock(state->mutex);
             state->history = std::move(history);
         },
         nullptr,
-        [this, state, training, project](bool, const std::string&) {
+        [this, state, training, recent, project](bool ok, const std::string& error) {
             history_refresh_in_progress_ = false;
-            if (project != (all_projects_ ? std::string{} : StudioProjectKey(ProjectManager::Instance().GetProjectRoot()))) {
+            if (project != RunScope()) {
                 RequestRunHistoryRefresh();
                 return;
             }
             history_loaded_ = true;
+            history_failed_ = !ok;
+            if (!ok) { history_error_ = error; return; }
             training_run_rows_ = std::move(*training);
+            recent_runs_ = std::move(*recent);
             std::lock_guard<std::mutex> lock(state->mutex);
             session_.run_history = state->history;
             if (parked_latest_) {
@@ -954,7 +1012,10 @@ void StudioDebuggerPanel::Clear() {
     parked_latest_.reset();
     has_session_ = false;
     current_run_id_.clear();
-    selected_trace_index_ = -1;
+    pending_load_state_.reset();
+    selection_error_.clear();
+    history_loaded_ = false;
+    SelectGraphNode(-1);
     run_comparison_trace_.reset();
     run_comparison_baseline_id_.clear();
     run_comparison_current_id_.clear();
@@ -1266,6 +1327,8 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
     }
     ResetReplay();
     shown_training_run_.clear();
+    selection_error_.clear();
+    SelectGraphNode(-1);
     if (run_id == current_run_id_ && parked_latest_) {
         auto history = std::move(session_.run_history);
         session_ = std::move(*parked_latest_);
@@ -1307,11 +1370,13 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
             state->result = std::move(loaded);
         },
         nullptr,
-        [this, state](bool, const std::string&) {
+        [this, state, scope = RunScope()](bool ok, const std::string&) {
             load_in_progress_ = false;
+            if (scope != RunScope() || state != pending_load_state_) return;
+            pending_load_state_.reset();
             std::lock_guard<std::mutex> lock(state->mutex);
-            if (!state->result) {
-                run_status_message_ = "That saved run could not be loaded.";
+            if (!ok || !state->result) {
+                selection_error_ = run_status_message_ = "That saved run could not be loaded.";
                 return;
             }
             if (!current_run_id_.empty() && session_.run_id == current_run_id_) {
@@ -1329,39 +1394,43 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
 }
 
 void StudioDebuggerPanel::RenderRunComparison() {
+    if (load_in_progress_ || (!shown_training_run_.empty() && !shown_training_read_)) {
+        ImGui::TextWrapped("Opening recording...");
+        return;
+    }
+    if (RecordingBusy() || (shown_training_run_.empty() && !has_session_)) {
+        RenderCompareStart();
+        return;
+    }
+    if (ui::SecondaryButton("Change run", !history_refresh_in_progress_, "Reading saved runs")) BrowseRuns();
+    SameLineIfFits(170.f);
+    ImGui::TextWrapped("%s", studio_compare::Origin(Recording().project,
+        StudioProjectKey(ProjectManager::Instance().GetProjectRoot())).c_str());
     if (!shown_training_run_.empty()) {
         RenderSnapshotTable();
         return;
     }
-    if (!has_session_) {
-        return;
-    }
-
     const StudioDebuggerSnapshot* latest = LatestRun();
-
-    ImGui::Text("Run Comparison");
     ImGui::BeginChild("StudioDebuggerRunComparison", ImVec2(0, 0), false);
-
+    CardHeading("Local Debug");
+    ImGui::TextWrapped("%s", session_.run_id.c_str());
     if (!latest) {
-        ImGui::TextDisabled("Run a new debug session to establish a comparison baseline.");
+        ImGui::TextWrapped("No current Local Debug session. Run Local Debug to establish a comparison baseline.");
+        ImGui::TextWrapped("%zu saved traces    %zu recorded issues", session_.traces.size(), session_.issues.size());
         ImGui::EndChild();
         return;
     }
 
     const StudioDebuggerSnapshot& current_session = *latest;
     if (session_.run_id == current_session.run_id) {
-        ImGui::TextDisabled("Viewing the current run. Select an older run to compare.");
+        ImGui::TextWrapped("Viewing the current run. Select an older run to compare.");
         ImGui::EndChild();
         return;
     }
 
-    ImGui::TextColored(DebuggerMuted(), "This run");
-    ImGui::SameLine(110.0f);
-    ImGui::TextUnformatted(session_.run_id.c_str());
-    ImGui::TextColored(DebuggerMuted(), "Latest run");
-    ImGui::SameLine(110.0f);
-    ImGui::TextUnformatted(current_session.run_id.c_str());
-    ImGui::Separator();
+    CardHeading("Saved run to current session");
+    ImGui::TextWrapped("Current    %s", current_session.run_id.c_str());
+    ImGui::Spacing();
 
     const int selected_errors = CountTraceStatus(session_, "failed") +
         CountTraceStatus(session_, "nan");
@@ -1378,28 +1447,34 @@ void StudioDebuggerPanel::RenderRunComparison() {
     const int current_critical = CountRecommendationSeverity(
         current_session, DebugRecommendationSeverity::Critical);
 
-    auto render_delta = [](const char* label, int selected, int current) {
-        const int delta = current - selected;
-        ImVec4 color = DebuggerText();
-        if (delta > 0) {
-            color = DebuggerWarning();
-        } else if (delta < 0) {
-            color = DebuggerSuccess();
-        }
-        ImGui::Text("%s", label);
-        ImGui::SameLine(170.0f);
-        ImGui::Text("this run %d  ·  latest %d", selected, current);
-        ImGui::SameLine();
-        ImGui::TextColored(color, "delta=%+d", delta);
-    };
-
-    render_delta("Error traces", selected_errors, current_errors);
-    render_delta("Shape mismatches", selected_shape, current_shape);
-    render_delta("Warnings/issues", selected_warnings, current_warnings);
-    render_delta("Critical recommendations", selected_critical, current_critical);
-    render_delta("Total traces",
-                 static_cast<int>(session_.traces.size()),
-                 static_cast<int>(current_session.traces.size()));
+    if (ImGui::BeginTable("##sessionCounts", 4, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg,
+                          ImVec2(std::min(660.f, ImGui::GetContentRegionAvail().x), 0.f))) {
+        ImGui::TableSetupColumn("Measure", ImGuiTableColumnFlags_WidthStretch, 2.3f);
+        ImGui::TableSetupColumn("Saved", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        ImGui::TableSetupColumn("Current", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        ImGui::TableSetupColumn("Change", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        ImGui::TableHeadersRow();
+        auto delta = [](const char* label, int saved, int current, bool errors = true) {
+            const int change = current - saved;
+            const auto color = !errors || !change ? DebuggerText() : change > 0 ? DebuggerWarning() : DebuggerSuccess();
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextWrapped("%s", label);
+            ImGui::TableNextColumn();
+            ImGui::Text("%d", saved);
+            ImGui::TableNextColumn();
+            ImGui::Text("%d", current);
+            ImGui::TableNextColumn();
+            ImGui::TextColored(color, "%+d", change);
+        };
+        delta("Total traces", static_cast<int>(session_.traces.size()), static_cast<int>(current_session.traces.size()), false);
+        delta("Recorded issues", static_cast<int>(session_.issues.size()), static_cast<int>(current_session.issues.size()));
+        delta("Error traces", selected_errors, current_errors);
+        delta("Shape mismatches", selected_shape, current_shape);
+        delta("Warnings and issues", selected_warnings, current_warnings);
+        delta("Critical recommendations", selected_critical, current_critical);
+        ImGui::EndTable();
+    }
 
     const bool comparison_pair_changed =
         run_comparison_baseline_id_ != session_.run_id ||
@@ -1443,8 +1518,7 @@ void StudioDebuggerPanel::RenderRunComparison() {
         return;
     }
     if (!run_comparison_trace_) {
-        ImGui::TextDisabled(
-            "Persisted evidence for one or both runs is unavailable.");
+        ImGui::TextWrapped("Persisted evidence for one or both runs is unavailable.");
         ImGui::EndChild();
         return;
     }
@@ -1496,7 +1570,7 @@ void StudioDebuggerPanel::RenderRunComparison() {
     } else {
         ImGui::TextDisabled("Compiled config: unobserved");
     }
-    ImGui::SameLine(280.0f);
+    SameLineIfFits(260.f);
     if (JsonBool(diff, "backend_comparison_available", false)) {
         ImGui::Text("Backend/placement changes: %.0f",
                     JsonNumber(diff, "backend_change_count"));
@@ -1564,6 +1638,7 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
     next_training_trace_refresh_ = now + std::chrono::milliseconds(250);
     const bool training_active = TrainingManager::Instance().IsTrainingActive() || TrainingActivity::RLActive();
     if (training_active != trace_was_active_) {
+        if (!training_active) history_loaded_ = false;
         training_trace_revision_ = 0;
         trace_was_active_ = training_active;
     }
@@ -1634,8 +1709,7 @@ void StudioDebuggerPanel::RenderLiveTrainingStatus() {
 
 void StudioDebuggerPanel::RenderOverview() {
     if (!has_session_) {
-        ImGui::TextColored(DebuggerMuted(),
-                           "Choose a mode and press Run to check this graph before training.");
+        ImGui::TextWrapped("Choose a mode and press Run to check this graph before training.");
         RenderLiveTrainingStatus();
         return;
     }
@@ -4515,7 +4589,7 @@ void StudioDebuggerPanel::RenderSelectedTraceDetails() {
 
         if (selected_trace_index_ < 0 ||
             selected_trace_index_ >= static_cast<int>(session_.traces.size())) {
-            ImGui::TextDisabled("Select a trace row to inspect node details.");
+            ImGui::TextWrapped("Select a trace row to inspect node details.");
             ImGui::EndChild();
             return;
         }

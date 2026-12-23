@@ -112,6 +112,24 @@ shows the selected trace, node or item. **Issues** and **Fixes** list
 findings and recommended changes. Runtime and Diagnostics show details
 for the selected event or watch.
 
+## Choose a recording to compare
+
+Open **Overview > Compare**. With no selection, choose **Inspect latest**
+to open the recording shown on the card, or **Open saved runs** to pick
+one. If a recording is already selected, choose **Change run**. Check the
+project and time in **Inspector** before you compare.
+
+- **This project** filters the saved recordings. **All projects** also
+  includes older recordings with unknown project identity.
+- For an empty list, use **Set up layer capture** before training or
+  run **Local Debug**. **Retry** repeats a failed history read.
+- For **Local Debug**, run a session and select an older one. The current
+  session in memory provides the comparison baseline. Matching trace
+  counts alone cannot establish that the results match.
+- For **Training**, open **Numerical differences**. Choose a second run
+  for forward outputs or parameter gradients. **Backward history** also
+  lets you inspect a single recorded training batch.
+
 ## The debugger and the canvas
 
 Under the debugger's status line:
@@ -120,8 +138,9 @@ Under the debugger's status line:
   Panels > Studio Debugger** brings it back with its run.
 - **Compile report** (F7) opens the compile report.
 - **Train** (F5) appears once Local Debug passed on the graph as it is now,
-  with the result, for example *Local Debug: Passed at 16:52, graph
-  unchanged*.
+  with the result under **Canvas Local Debug**. When you open an older
+  run, **Saved session** describes that run. The canvas result still
+  describes the graph you have open.
 
 **Saved runs** (top right) reopens an earlier run from the project's run
 store. **Full size** (the expand button beside it) gives the debugger the

@@ -205,18 +205,15 @@ void StudioDebuggerPanel::RenderToolbar() {
     const float full_width = ui::ButtonWidth(full_label, ui::ButtonSize::Small);
     RightAlignOnLine(saved_width + full_width + gear_width + ui::ButtonWidth(runs_label, ui::ButtonSize::Small)
                      + 3.0f * ImGui::GetStyle().ItemSpacing.x);
-    if (ui::GhostButton(runs_label, !running && !load_in_progress_, "Wait for the active run or load")) {
-        SelectSection(StudioDebuggerSection::Overview);
-        section_view_[0] = 1;
-        RequestRunHistoryRefresh();
-    }
+    const bool locked = RecordingBusy() || history_refresh_in_progress_;
+    if (ui::GhostButton(runs_label, !locked, "Wait for the active run or load")) BrowseRuns();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Browse and compare saved training and Local Debug runs");
     SameLineIfFits(saved_width);
     const std::string saved_preview = !shown_training_run_.empty()
         ? "Training " + CompactRunLabel(shown_training_run_) : session_.run_id.empty()
         ? std::string("Choose recording")
         : "Saved: " + CompactRunLabel(session_.run_id);
-    ImGui::BeginDisabled(running || load_in_progress_);
+    ImGui::BeginDisabled(RecordingBusy());
     ImGui::SetNextItemWidth(saved_width);
     if (ImGui::BeginCombo("##StudioDebuggerSavedRun", saved_preview.c_str())) {
         if (ImGui::IsWindowAppearing()) {
@@ -224,7 +221,9 @@ void StudioDebuggerPanel::RenderToolbar() {
         }
         if (history_refresh_in_progress_ && session_.run_history.empty()) {
             ImGui::TextColored(DebuggerMuted(), "Loading saved runs...");
-        } else if (session_.run_history.empty()) {
+        } else if (history_failed_) {
+            ImGui::TextWrapped("Could not read recordings. Retry in Saved runs.");
+        } else if (session_.run_history.empty() && training_run_rows_.empty()) {
             ImGui::TextColored(DebuggerMuted(), "No saved debugger runs.");
         }
         for (const auto& row : training_run_rows_) {
@@ -271,7 +270,7 @@ void StudioDebuggerPanel::RenderToolbar() {
         ImGui::SetTooltip(full_size_ ? "Bring back the side panels"
                                      : "Full size: hide the side panels (Asset Browser, Nodes, Properties, Info) "
                                        "while the debugger is shown");
-    ImGui::SameLine();
+    SameLineIfFits(gear_width);
     if (ui::SecondaryButton(settings_label)) {
         open_options_popup = true;
     }
@@ -331,17 +330,17 @@ void StudioDebuggerPanel::RenderToolbar() {
 
     SameLineIfFits(195.0f);
     const bool smoke_blocked = run_mode_ == StudioDebuggerRunMode::SmokeRun && smoke_unavailable;
-    const char* run_reason = running ? "A run is active"
+    const char* run_reason = load_in_progress_ ? "Opening a saved recording" : running ? "A run is active"
         : !run_debug_callback_ ? "The graph editor is not available"
         : smoke_blocked ? smoke_capability_.reason.c_str()
         : nullptr;
     if (ui::PrimaryButton(running ? ICON_FA_SPINNER " Running##StudioDebuggerRun"
                                   : ICON_FA_PLAY " Run##StudioDebuggerRun",
-                          !running && run_debug_callback_ && !smoke_blocked, run_reason,
+                          !running && !load_in_progress_ && run_debug_callback_ && !smoke_blocked, run_reason,
                           ui::ButtonSize::Small)) {
         StartRun(run_mode_, selected_sample_index_);
     }
-    ImGui::SameLine();
+    SameLineIfFits(115.f);
     if (ui::DangerButton(stop_requested_ ? ICON_FA_STOP " Stopping##StudioDebuggerStop"
                                          : ICON_FA_STOP " Stop##StudioDebuggerStop",
                          running && !stop_requested_,
@@ -428,16 +427,22 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
     const auto line = BuildStudioDebuggerStatusLine(
         session_, has_session_, run_in_progress_, running_step_, running_progress_);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 4.0f));
+    if (has_session_ && session_.run_id != current_run_id_ && !run_in_progress_) {
+        ImGui::TextColored(DebuggerMuted(), "Saved session");
+        SameLineIfFits(100.f);
+    }
     DebuggerStatusPill(line.label.c_str(), line.tone);
     const auto same_line_text = [](const ImVec4& color, const std::string& text) {
         SameLineIfFits(ImGui::CalcTextSize(text.c_str()).x);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2.0f);
+        ImGui::PushTextWrapPos(0.f);
         ImGui::TextColored(color, "%s", text.c_str());
+        ImGui::PopTextWrapPos();
     };
     same_line_text(DebuggerText(), line.summary);
 
     if (run_in_progress_) {
-        ImGui::SameLine();
+        SameLineIfFits(140.f);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 7.0f);
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram, DebuggerInfo());
         ImGui::ProgressBar(running_progress_, ImVec2(140.0f, 6.0f), "");
@@ -447,7 +452,7 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
         same_line_text(DebuggerMuted(), FormatSecondsShort(elapsed));
         const char* locked = "Mode, sample and saved runs are locked while a run is active";
         RightAlignOnLine(ImGui::CalcTextSize(locked).x);
-        ImGui::TextColored(DebuggerMuted(), "%s", locked);
+        ImGui::TextWrapped("%s", locked);
     } else if (has_session_) {
         const auto& counts = line.counts;
         same_line_text(DebuggerFaint(), "·");
@@ -478,12 +483,13 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
         if (!right.empty()) {
             RightAlignOnLine(ImGui::CalcTextSize(right.c_str()).x);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2.0f);
-            ImGui::TextColored(line.backend.empty() ? DebuggerMuted() : DebuggerText(), "%s",
-                               right.c_str());
+            ImGui::PushTextWrapPos(0.f);
+            ImGui::TextColored(line.backend.empty() ? DebuggerMuted() : DebuggerText(), "%s", right.c_str());
+            ImGui::PopTextWrapPos();
         }
     }
     if (!run_status_message_.empty()) {
-        ImGui::TextColored(DebuggerMuted(), "%s", run_status_message_.c_str());
+        ImGui::TextWrapped("%s", run_status_message_.c_str());
     }
     // Back to the canvas, its compile report, and Train after a pass on the
     // graph as it is.
@@ -510,7 +516,9 @@ void StudioDebuggerPanel::RenderSessionStatusStrip() {
         if (!headline.empty()) {
             SameLineIfFits(ImGui::CalcTextSize(headline.c_str()).x + 108.f);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2.0f);
-            ImGui::TextColored(passed ? DebuggerSuccess() : DebuggerMuted(), "Local Debug: %s", headline.c_str());
+            ImGui::PushTextWrapPos(0.f);
+            ImGui::TextColored(passed ? DebuggerSuccess() : DebuggerMuted(), "Canvas Local Debug: %s", headline.c_str());
+            ImGui::PopTextWrapPos();
         }
     }
     if (rebuild_prepared_data_next_run_ && !run_in_progress_) {
@@ -672,7 +680,10 @@ void StudioDebuggerPanel::RenderDebuggerOutline() {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect %s in this recording", label.c_str());
             ImGui::PopID();
         }
-        if (view_graph_layout_.nodes.empty()) ImGui::TextWrapped("Run a check or open a saved run to see its graph.");
+        if (view_graph_layout_.nodes.empty()) {
+            if (has_session_) ImGui::TextWrapped("This session has no recorded graph layout.");
+            else ImGui::TextWrapped("Run a check or open a saved run to see its graph.");
+        }
     }
     const auto& steps = run_in_progress_ ? running_steps_ : session_.steps;
     if (!steps.empty() && !recorded) {
@@ -801,6 +812,7 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
             static const char* const kViews[] = {"Summary", "Runs", "Compare"};
             selector("StudioDebuggerOverviewViews", kViews, 3);
             active_lens_ = StudioDebuggerLens::Overview;
+            if (view != 0 && !selection_error_.empty()) ImGui::TextWrapped("%s", selection_error_.c_str());
             if (view == 0) {
                 ImGui::BeginChild("StudioDebuggerOverviewSummary", ImVec2(0.0f, 0.0f), false);
                 RenderOverview();
@@ -996,10 +1008,10 @@ void StudioDebuggerPanel::RenderInspectorHeader() {
     }
     ImGui::AlignTextToFramePadding();
     ImGui::PushStyleColor(ImGuiCol_Text, DebuggerBright());
-    ImGui::TextUnformatted(FollowingCanvas() ? canvas_node_title_.c_str() : title.c_str());
+    ImGui::TextWrapped("%s", FollowingCanvas() && !canvas_node_title_.empty() ? canvas_node_title_.c_str() : title.c_str());
     ImGui::PopStyleColor();
     if (!status.empty()) {
-        ImGui::SameLine();
+        SameLineIfFits(ImGui::CalcTextSize(TraceStatusLabel(status).c_str()).x + 30.f);
         DebuggerStatusPill(TraceStatusLabel(status).c_str(), TraceStatusTone(status));
     }
     if (node_id >= 0 && focus_node_callback_ && !parked_latest_ && session_.run_id == current_run_id_) {
@@ -1096,8 +1108,7 @@ void StudioDebuggerPanel::RenderInspectorPane() {
         }
         if (active_section_ == StudioDebuggerSection::Model && RenderLayersInspector()) return;
         if (active_section_ == StudioDebuggerSection::Overview) {
-            ImGui::TextWrapped("Training history   %s", shown_training_run_.c_str());
-            ImGui::TextDisabled("%zu snapshots", shown_training_captures_.size());
+            RenderRunInspector();
             if (ui::SecondaryButton("Open replay")) SelectSection(StudioDebuggerSection::Replay);
         } else if (active_section_ == StudioDebuggerSection::Training &&
                    section_view_[static_cast<int>(active_section_)] == 0) {
@@ -1122,7 +1133,10 @@ void StudioDebuggerPanel::RenderInspectorPane() {
         } else if (layers_view && RenderLayersInspector()) {
             ImGui::EndTabItem();
         } else {
-            RenderInspectorHeader();
+            if (active_section_ == StudioDebuggerSection::Overview && section_view_[0] != 0) RenderRunInspector();
+            if (active_section_ != StudioDebuggerSection::Overview || section_view_[0] == 0 ||
+                selected_graph_node_ >= 0 || selected_trace_index_ >= 0 || !canvas_node_title_.empty())
+                RenderInspectorHeader();
             const bool has_trace = selected_trace_index_ >= 0 &&
                 selected_trace_index_ < static_cast<int>(session_.traces.size());
             if (!has_trace && selected_graph_node_ < 0 && !canvas_node_title_.empty()) {
@@ -1159,7 +1173,7 @@ void StudioDebuggerPanel::RenderInspectorPane() {
                 }
                 ImGui::PopTextWrapPos();
                 ImGui::EndChild();
-            } else {
+            } else if (has_session_ || active_section_ != StudioDebuggerSection::Overview || section_view_[0] == 0) {
                 RenderSelectedTraceDetails();
             }
             ImGui::EndTabItem();
@@ -1179,6 +1193,7 @@ void StudioDebuggerPanel::RenderInspectorPane() {
 }
 
 void StudioDebuggerPanel::RenderWorkbenchBody() {
+    if (active_section_ == StudioDebuggerSection::Overview && section_view_[0] != 0) EnsureHistory();
     const bool tensors = active_section_ == StudioDebuggerSection::Replay ||
         active_section_ == StudioDebuggerSection::Model || active_section_ == StudioDebuggerSection::Training ||
         (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 9);
@@ -1329,7 +1344,7 @@ void StudioDebuggerPanel::Render() {
     PollRunProgress();
     RebuildViewModelIfNeeded();
     ImGui::SetNextWindowSize(ImVec2(1280.0f, 820.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(640.0f, 420.0f), ImVec2(FLT_MAX, FLT_MAX));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(380.0f, 420.0f), ImVec2(FLT_MAX, FLT_MAX));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
     const std::string title = std::string(ICON_FA_BUG) + " Studio Debugger###StudioDebuggerPanel";
     ::gui::NextWindowMayLeave(title.c_str());

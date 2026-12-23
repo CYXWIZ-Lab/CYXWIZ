@@ -275,6 +275,14 @@ private:
     // snapshots (studio_debugger_runs.cpp, TOFIX178 6.3d).
     void RenderRunHistory();
     void RenderRunComparison();
+    void RenderCompareStart();
+    void RenderRunInspector();
+    void BrowseRuns();
+    void InspectRun(const training_snapshots::RunRow& row);
+    bool RecordingBusy() const;
+    std::string RunScope() const;
+    void EnsureHistory();
+    std::vector<training_snapshots::RunRow> recent_runs_;
     // Overview > Compare for a shown training run: its snapshot table.
     void RenderSnapshotTable();
     void RenderNumericalDifferences();
@@ -382,6 +390,10 @@ private:
     bool load_in_progress_ = false;
     bool history_refresh_in_progress_ = false;
     bool history_loaded_ = false;
+    bool history_failed_ = false;
+    bool open_capture_requested_ = false;
+    std::string history_error_;
+    std::string selection_error_;
     bool all_projects_ = false;
     std::string history_scope_;
     mutable std::shared_ptr<StudioRecording> recording_;

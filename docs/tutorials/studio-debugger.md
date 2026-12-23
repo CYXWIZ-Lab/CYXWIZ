@@ -70,8 +70,10 @@ on the same sample.
 ## 3. Record training and compare epochs
 
 1. On the unchanged graph, start **Train** with **F5**. Wait for completion.
-2. In **Saved runs**, select the training recording. **Overview > Runs**
-   lists your runs. **Overview > Compare > Snapshots** shows the training snapshots.
+2. In **Overview > Compare**, choose **Open saved runs**. If a run is
+   already open, choose **Change run**. Find the training recording by
+   project and time, then choose **Compare** on its row. Check the run ID
+   and snapshot count in **Inspector**. **Snapshots** lists the recorded epochs.
 3. In **Training > Loss & metrics**, select the last epoch on the curve.
    A point with metrics alone cannot supply tensor values.
 4. In **Model > Layers**, select **Cyx Attention** and **Item** 1.

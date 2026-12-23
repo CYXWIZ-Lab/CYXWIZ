@@ -1,4 +1,5 @@
 #include "studio_debugger_panel.h"
+#include "studio_debugger_difference_inspector.h"
 #include "../../core/training_difference.h"
 #include "../../core/backward_history.h"
 #include "../../core/studio_live_debug.h"
@@ -666,9 +667,38 @@ void Body(View& v) {
 }
 }  // namespace
 
+void RenderDifferenceInspector(const StudioDifferenceView& view) {
+    const auto& q = view.draft;
+    CardHeading(q.kind == td::Kind::History ? "Backward history" :
+                q.kind == td::Kind::Gradients ? "Parameter gradients" : "Forward outputs");
+    ImGui::TextWrapped("Reference A    %s", q.a.c_str());
+    if (!q.b.empty()) ImGui::TextWrapped("Run B    %s", q.b.c_str());
+    if (view.loading) {
+        ImGui::TextWrapped("Reading recorded tensors...");
+        return;
+    }
+    if (!view.report || q.a != view.applied.a || q.b != view.applied.b || q.kind != view.applied.kind ||
+        view.selected.row < 0 || view.selected.row >= static_cast<int>(view.report->rows.size())) return;
+    const auto& row = view.report->rows[view.selected.row];
+    ImGui::Spacing();
+    ImGui::TextWrapped("Epoch %d    %s", row.epoch, row.name.c_str());
+    ImGui::TextWrapped("%s    %s", row.output.c_str(), Shape(row).c_str());
+    if (view.History() && view.report->history) {
+        const auto& pass = *view.report->history;
+        if (view.selected.row < static_cast<int>(pass.events.size()))
+            ImGui::TextWrapped("Event #%d    %zu of %zu values retained", view.selected.row + 1,
+                               row.a.size(), static_cast<size_t>(pass.events[view.selected.row].count));
+    }
+    if (!row.gap.empty()) ImGui::TextWrapped("%s", row.gap.c_str());
+    const auto index = view.selected.offset;
+    if (index < row.a.size()) ImGui::TextWrapped("A [%zu]    %.9g", index, row.a[index]);
+    if (index < row.b.size()) ImGui::TextWrapped("B [%zu]    %.9g", index, row.b[index]);
+    ImGui::Spacing();
+}
+
 void StudioDebuggerPanel::RenderNumericalDifferences() {
     if (!ImGui::BeginChild("##run_difference")) { ImGui::EndChild(); return; }
-    if (!differences_) {
+    if (!differences_ || differences_->draft.project != ProjectManager::Instance().GetProjectRoot()) {
         differences_ = std::make_shared<View>();
         differences_->draft.a = shown_training_run_;
         differences_->draft.project = ProjectManager::Instance().GetProjectRoot();
@@ -681,6 +711,7 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
     SubViewSelector("##comparison_kind", modes, 3, &v.mode);
     ImGui::EndDisabled();
     const bool history = v.mode == 2;
+    const bool entering_history = history && q.kind != td::Kind::History;
     if (history != (q.kind == td::Kind::History)) {
         q.epoch = 0;
         if (history) q.b.clear();
@@ -689,8 +720,7 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
     if (history) {
         ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
         ImGui::SetItemTooltip("Applies to future training runs in this session. Capturing device values can slow a batch. Excludes sparse CSR and preference training.");
-        ImGui::TextWrapped("First training batch of epochs 1-8. Up to 512 pin observations and 128 values per pin. Select A to inspect, or add B to compare.");
-        if (q.a.empty() && !training_run_rows_.empty()) q.a = training_run_rows_.front().run_id;
+        ImGui::TextWrapped("Batch 1 of epochs 1-8. Up to 512 observations and 128 values per pin.");
     } else if (q.kind == td::Kind::Gradients)
         ImGui::TextWrapped("Backward pass on the fixed evaluation batch. Compare how sensitive the loss was to each parameter.");
     else ImGui::TextWrapped("Forward calls in A order. Only recorded epochs are compared.");
@@ -704,42 +734,61 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
         }
         ImGui::TreePop();
     }
-    if (!history && q.b.empty()) for (auto& r : training_run_rows_) if (r.run_id != q.a) { q.b = r.run_id; break; }
+    if (!history && q.b.empty()) ImGui::TextWrapped("Choose a second recording. A is the reference for relative tolerance.");
     ImGui::BeginDisabled(v.loading);
     const float width = ImGui::GetContentRegionAvail().x;
     auto run = [&](const char* label, std::string& id, const std::string& other) {
         ImGui::TextUnformatted(label + 2);
         SameLineIfFits(185);
         ImGui::SetNextItemWidth(std::min(265.f, ImGui::GetContentRegionAvail().x));
-        const bool optional = history && &id == &q.b;
-        if (ImGui::BeginCombo(label, id.empty() ? (optional ? "Inspect A only" : "Select run") : id.c_str(), ImGuiComboFlags_None)) {
-            if (optional && ImGui::Selectable("Inspect A only", id.empty())) id.clear();
+        const bool optional = &id == &q.b;
+        if (ImGui::BeginCombo(label, id.empty() ? (optional && history ? "Inspect A only" : "Select run") : id.c_str(), ImGuiComboFlags_None)) {
+            if (optional && ImGui::Selectable(history ? "Inspect A only" : "Clear selection", id.empty())) {
+                id.clear();
+                q.epoch = 0;
+            }
             for (const auto& item : training_run_rows_) {
                 if (item.run_id == other) continue;
-                const auto name = item.run_id + "   " + item.when;
+                const auto name = item.run_id + "   " + item.when + "   " +
+                    (item.project.empty() ? "Unknown project" : item.project.substr(0, 8));
                 if (ImGui::Selectable(name.c_str(), id == item.run_id)) { id = item.run_id; q.epoch = 0; }
                 ImGui::SetItemTooltip("%s\n%s", item.title.c_str(), item.detail.c_str());
             }
             ImGui::EndCombo();
         }
     };
-    run("##A", q.a, q.b);
-    if (width > 700) ImGui::SameLine();
-    if (ui::SecondaryButton("Swap", !q.b.empty())) std::swap(q.a, q.b);
-    ImGui::SetItemTooltip("Make B the reference for relative tolerance.");
-    if (width > 700) ImGui::SameLine();
-    run("##B", q.b, q.a);
-    bool samePair = q.a == v.applied.a && q.b == v.applied.b;
+    const bool compact_history = history && width < 560.f && q.b.empty();
+    const bool edit_runs = !compact_history || ImGui::TreeNode("Choose runs and tolerances");
+    if (edit_runs) {
+        run("##A", q.a, q.b);
+        if (width > 760) ImGui::SameLine();
+        if (ui::SecondaryButton("Swap", !q.b.empty())) std::swap(q.a, q.b);
+        ImGui::SetItemTooltip("Make B the reference for relative tolerance.");
+        if (width > 760) ImGui::SameLine();
+        run("##B", q.b, q.a);
+        if (compact_history) ImGui::TreePop();
+    } else {
+        ImGui::TextWrapped("A    %s", q.a.c_str());
+    }
+    const bool samePair = q.a == v.applied.a && q.b == v.applied.b && q.kind == v.applied.kind;
     if (v.report && samePair && !v.report->epochs.empty()) {
-        ImGui::SetNextItemWidth(140);
         const int current = q.epoch ? q.epoch : history ? v.report->epochs.front() : 0;
-        if (ImGui::BeginCombo("##range", current ? ("Epoch " + to_string(current)).c_str() : "All epochs")) {
-            if (!history && ImGui::Selectable("All epochs", !q.epoch)) q.epoch = 0;
-            for (int e : v.report->epochs)
-                if (ImGui::Selectable(("Epoch " + to_string(e)).c_str(), current == e)) q.epoch = e;
-            ImGui::EndCombo();
+        if (history && v.report->epochs.size() <= 3 && width >= 285.f) {
+            for (int e : v.report->epochs) {
+                const auto text = "Epoch " + to_string(e);
+                if (e != v.report->epochs.front()) SameLineIfFits(ui::ButtonWidth(text.c_str(), ui::ButtonSize::Small));
+                if (ui::GhostButton(text.c_str(), true, nullptr, current == e)) q.epoch = e;
+            }
+        } else {
+            ImGui::SetNextItemWidth(std::min(width, 140.f));
+            if (ImGui::BeginCombo("##range", current ? ("Epoch " + to_string(current)).c_str() : "All epochs")) {
+                if (!history && ImGui::Selectable("All epochs", !q.epoch)) q.epoch = 0;
+                for (int e : v.report->epochs)
+                    if (ImGui::Selectable(("Epoch " + to_string(e)).c_str(), current == e)) q.epoch = e;
+                ImGui::EndCombo();
+            }
         }
-        SameLineIfFits(200);
+        if (edit_runs) SameLineIfFits(200);
     }
     auto tolerance = [](const char* label, char (&buffer)[48]) {
         ImGui::TextUnformatted(label);
@@ -750,14 +799,19 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
         ImGui::SetItemTooltip("%s: %s\nFlag when |B - A| > absolute + relative x |A|.\nNonfinite observations always fail.", label, buffer);
         ImGui::PopID();
     };
-    tolerance("Absolute", v.absolute);
-    SameLineIfFits(200);
-    tolerance("Relative", v.relative);
+    if (edit_runs) {
+        tolerance("Absolute", v.absolute);
+        SameLineIfFits(200);
+        tolerance("Relative", v.relative);
+    }
     bool valid = Parse(v.absolute, q.absolute) && Parse(v.relative, q.relative);
     const bool edited = !valid || v.applied.absolute != q.absolute || v.applied.relative != q.relative;
-    SameLineIfFits(105);
-    if (ui::PrimaryButton(history && q.b.empty() ? "Inspect" : "Compare",
-                          valid && !q.a.empty() && (history || !q.b.empty()) && q.a != q.b)) CompareRuns(differences_);
+    if (edit_runs || !v.report || !samePair || edited) {
+        SameLineIfFits(105);
+        if (ui::PrimaryButton(history && q.b.empty() ? "Inspect" : "Compare",
+                              valid && !q.a.empty() && (history || !q.b.empty()) && q.a != q.b))
+            CompareRuns(differences_);
+    }
     if (edited) {
         SameLineIfFits(130);
         if (ui::SecondaryButton("Discard edits")) {
@@ -766,7 +820,8 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
             std::snprintf(v.relative, sizeof(v.relative), "%s", v.applied_relative.c_str());
             if (!q.b.empty()) CompareRuns(differences_);
         }
-    } else if (v.report && samePair && (q.epoch != v.applied.epoch || q.kind != v.applied.kind) && !v.loading)
+    } else if (!v.loading && ((entering_history && !q.a.empty()) ||
+               (v.report && samePair && q.epoch != v.applied.epoch)))
         CompareRuns(differences_);
     ImGui::EndDisabled();
     ImGui::Separator();
@@ -774,7 +829,10 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
     else if (!valid) ImGui::TextWrapped("Enter finite, nonnegative tolerances.");
     else if (!v.error.empty()) ImGui::TextWrapped("%s", v.error.c_str());
     else if (history && q.a.empty()) ImGui::TextWrapped("Record training, then refresh Runs to choose A.");
-    else if (!history && q.b.empty()) ImGui::TextWrapped("Save a second training run with layer captures, then refresh Runs.");
+    else if (!history && q.b.empty()) {
+        if (training_run_rows_.size() < 2) ImGui::TextWrapped("Save a second training run with layer captures, then refresh Runs.");
+        else ImGui::TextWrapped("Choose B to enable Compare. Use Swap to make it the reference.");
+    }
     else if (q.a == q.b) ImGui::TextWrapped("Choose two different recordings.");
     else if (edited || !samePair || !v.report || q.kind != v.applied.kind)
         ImGui::TextWrapped("%s", history && q.b.empty() ? "Choose Inspect to load this training pass." :

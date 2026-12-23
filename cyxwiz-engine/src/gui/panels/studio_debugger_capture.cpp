@@ -77,7 +77,9 @@ void StudioDebuggerPanel::RenderCaptureControl() {
     // Beside the sample stepper when it fits, else on the next line: never clipped.
     ImGui::SameLine(0.0f, 16.0f);
     if (ImGui::GetContentRegionAvail().x < ui::ButtonWidth(label.c_str(), ui::ButtonSize::Small)) ImGui::NewLine();
-    if (ui::GhostButton(label.c_str(), true, nullptr, on)) ImGui::OpenPopup(kCapturePopup);
+    if (ui::GhostButton(label.c_str(), true, nullptr, on) || open_capture_requested_)
+        ImGui::OpenPopup(kCapturePopup);
+    open_capture_requested_ = false;
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
         ImGui::SetTooltip("What this session's Local Debug and training runs keep of every layer");
 
