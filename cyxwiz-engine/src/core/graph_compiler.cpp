@@ -2232,6 +2232,35 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
     }
 }
 
+// Layer `node_id` of a graph that branches reads the data itself, through
+// data steps and Identity only: marks its edge so it gets the data's rows as
+// the steps `sample`, [L, C] (CompiledGraphEdge::rows_as_steps). False, and
+// nothing is marked, for a layer fed by another layer or a merge, for a source
+// with named parts, and for rows that do not hold that many values.
+bool ReadDataRowsAsSteps(TrainingConfiguration& config, int node_id, const std::vector<size_t>& sample) {
+    if (config.HasFields() || sample.size() != 2 || config.input_shape.size() != 1 || sample[0] == 0 ||
+        sample[1] == 0 || sample[0] * sample[1] != config.input_shape[0])
+        return false;
+    auto& edges = config.graph_plan.edges;
+    const auto edge_into = [&edges](int id) {
+        return std::find_if(edges.begin(), edges.end(), [id](const CompiledGraphEdge& e) { return e.to_node_id == id; });
+    };
+    const auto into = edge_into(node_id);
+    for (auto edge = into; edge != edges.end(); edge = edge_into(edge->from_node_id)) {
+        const int from = edge->from_node_id;
+        if (from == config.graph_plan.data_node_id) {
+            into->rows_as_steps = sample;
+            return true;
+        }
+        const auto& ops = config.graph_op_node_ids;
+        if (std::find(ops.begin(), ops.end(), from) != ops.end() ||
+            std::any_of(config.layers.begin(), config.layers.end(),
+                        [from](const CompiledLayer& layer) { return layer.node_id == from; }))
+            return false;
+    }
+    return false;
+}
+
 // Whole clip mode with a Conv1D section on the clips (audio_shortest_clip.h):
 // the shortest recording of the training dataset and of each dataset wired to
 // the Data Split must keep a step through every window; refused on the first
@@ -6671,6 +6700,13 @@ TrainingConfiguration GraphCompiler::Compile(
                 AddIssue(config, IssueLevel::Error, *reason, node->id,
                          node->name, errors::Compiler::InvalidParameter);
             }
+            const bool recurrent = node->type == gui::NodeType::LSTM || node->type == gui::NodeType::GRU ||
+                                   node->type == gui::NodeType::RNN;
+            // A Time Series Window's rows, [C*L] channel after channel, reach
+            // a recurrent layer as steps. In a chain the model builder adds the
+            // two layout modules; a graph that branches turns them on the edge.
+            if (branched && recurrent && ReadDataRowsAsSteps(config, node->id, config.sequence_input_shape))
+                current_shape = config.sequence_input_shape;
             CompiledLayer layer = ExtractLayerConfig(*node);
             layer.input_shape = current_shape;
             if (node->type == gui::NodeType::LengthRegulator) {
@@ -6741,21 +6777,6 @@ TrainingConfiguration GraphCompiler::Compile(
                          errors::Compiler::UnsupportedTrainingNode);
             } else if (const auto warning = RecurrentDropoutWarning(node->type, layer.parameters)) {
                 AddIssue(config, IssueLevel::Warning, *warning, node->id, node->name);
-            }
-            const bool recurrent = node->type == gui::NodeType::LSTM || node->type == gui::NodeType::GRU ||
-                                   node->type == gui::NodeType::RNN;
-            // A recurrent layer on a Time Series Window's rows in a graph that
-            // branches: the model builder turns the rows into time steps with
-            // two layout modules of its own, which the graph runtime does not
-            // expect (as a branched Conv1D above).
-            if (branched && recurrent && config.sequence_input_shape.size() == 2 &&
-                layer.input_shape == config.input_shape) {
-                AddIssue(config, IssueLevel::Error,
-                         "'" + node->name + "' reads a Time Series Window's rows in a graph that branches (an Add, "
-                         "Concatenate, Split or other graph operation, or a layer with several inputs), and this "
-                         "version cannot build such a model. Make the graph one chain: the window, the LSTM, GRU or "
-                         "RNN layers, then the Dense layers and the loss",
-                         node->id, node->name, errors::Compiler::UnsupportedTrainingNode);
             }
             if (recurrent &&
                 HasConnectedSelectedOutputPinNamed(

@@ -134,6 +134,12 @@ SequencePaths ResolveSequencePaths(const TrainingConfiguration& config) {
         part.origin = field.pin_id;
     }
     const auto along = [&](const CompiledGraphEdge& edge) -> SequencePath {
+        if (!edge.rows_as_steps.empty()) {  // the data's rows, turned into steps on this edge
+            SequencePath rows;
+            rows.steps = true;
+            rows.origin = SequencePath::kModelInput;
+            return rows;
+        }
         if (const auto part = parts.find(edge.from_pin_id); part != parts.end()) return part->second;
         const auto from = paths.outputs.find(edge.from_node_id);
         return from == paths.outputs.end() ? SequencePath{} : from->second;

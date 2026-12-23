@@ -3085,7 +3085,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "GPU pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
-          "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
+          "Sequence tensor [batch, sequence, features]; features is derived as input_size. A Time Series Window's "
+          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches."}},
         {{"Output", PinType::Tensor, true,
           "Full sequence [batch, sequence, hidden] when return_sequences=true; otherwise [batch, hidden]."},
          {"Hidden", PinType::Tensor, false,
@@ -3121,7 +3122,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "GPU pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
-          "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
+          "Sequence tensor [batch, sequence, features]; features is derived as input_size. A Time Series Window's "
+          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches."}},
         {{"Output", PinType::Tensor, true,
           "Full sequence [batch, sequence, hidden * directions] when return_sequences=true; otherwise [batch, hidden * directions]."},
          {"Hidden", PinType::Tensor, false,
@@ -3157,7 +3159,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
-          "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
+          "Sequence tensor [batch, sequence, features]; features is derived as input_size. A Time Series Window's "
+          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches."}},
         {{"Output", PinType::Tensor, true,
           "Full sequence [batch, sequence, hidden] when return_sequences=true; otherwise [batch, hidden]."},
          {"Hidden", PinType::Tensor, false,

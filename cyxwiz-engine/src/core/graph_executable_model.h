@@ -101,6 +101,10 @@ private:
     CachedTensor FindSharedTensor(int node_id, int pin_id) const;
     void CacheTensor(int node_id, int pin_id, const Tensor& tensor);
     void ShareTensor(int node_id, int pin_id, CachedTensor tensor);
+    // What `edge` gives its layer: its pin's tensor, or the data's rows as
+    // steps (CompiledGraphEdge::rows_as_steps), turned once per forward for
+    // every layer that reads them. Throws when the pin holds nothing.
+    const Tensor& InputOver(const CompiledGraphEdge& edge);
     void ObserveLayer(size_t module_index, const Tensor& input, const Tensor& output,
                       std::chrono::steady_clock::time_point start) const;
 
@@ -120,6 +124,8 @@ private:
     std::vector<int> layer_node_ids_;
     std::vector<int> graph_op_node_ids_;
     std::map<std::pair<int, int>, CachedTensor> tensor_cache_;
+    CachedTensor data_steps_;  // this forward's rows as steps, once an edge asked for them
+    std::vector<size_t> data_rows_shape_;  // the shape of the rows they were turned from
     // The modules the last BackwardHeads ran a backward of. A layer it did
     // not reach (a head with no gradient this step) has no gradient: its
     // entries leave GetGradients, as PyTorch leaves a parameter's grad None,

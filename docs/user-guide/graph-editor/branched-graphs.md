@@ -183,8 +183,11 @@ The compiler reports each problem on the node, with the shapes involved:
   layers, between them (a residual Add, Conv1D layers side by side such as
   kernels 3, 4 and 5 over the same text) or after the pool that ends them.
   Keep a graph with a Conv1D one chain.
-- The same holds for an **LSTM**, **GRU** or **RNN** that reads a **Time
-  Series Window**'s rows: in a graph that branches, Compile refuses it.
+- An **LSTM**, **GRU** or **RNN** that reads a **Time Series Window**'s rows
+  gets them as steps: input width steps, with one feature per column. Several
+  layers can read the same windows side by side, and a **Dense** beside them
+  still reads the plain row. Code export does not write such a graph yet and
+  says so.
 
 ## Export a branched graph
 

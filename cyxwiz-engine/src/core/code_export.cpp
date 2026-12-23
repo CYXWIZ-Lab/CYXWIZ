@@ -469,6 +469,9 @@ private:
     };
     std::optional<SequenceSectionExport> sequence_section_;
     std::string sequence_section_refusal_;
+    // The first layer of a graph that branches that reads the data's rows as
+    // steps (CompiledGraphEdge::rows_as_steps), or -1.
+    int rows_as_steps_node_ = -1;
     void ReadSequenceSection();
 
     // The model part of the graph as the forward reads it (TOFIX233 A19):
@@ -605,10 +608,24 @@ private:
 void GraphCodeExporter::ReadSequenceSection() {
     sequence_section_.reset();
     sequence_section_refusal_.clear();
-    if (std::none_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) { return IsSequenceSectionWindow(n.type); }))
-        return;
+    rows_as_steps_node_ = -1;
+    const auto any_node = [&](auto matches) {
+        return std::any_of(nodes_.begin(), nodes_.end(), [&](const MLNode& n) { return matches(n.type); });
+    };
+    const bool windows = any_node([](NodeType type) { return IsSequenceSectionWindow(type); });
+    const bool recurrent_on_series =
+        any_node([](NodeType type) { return type == NodeType::TimeSeriesWindow; }) && any_node([](NodeType type) {
+            return type == NodeType::LSTM || type == NodeType::GRU || type == NodeType::RNN;
+        });
+    if (!windows && !recurrent_on_series) return;
     const TrainingConfiguration config =
         GraphCompiler{}.Compile(nodes_, links_, /*allow_unloaded_data=*/true, GraphCompiler::Purpose::ModelImport);
+    for (const CompiledGraphEdge& edge : config.graph_plan.edges)
+        if (!edge.rows_as_steps.empty()) {
+            rows_as_steps_node_ = edge.to_node_id;
+            break;
+        }
+    if (!windows) return;
     try {
         const auto section = ResolveSequenceConvSection(config);
         if (!section) return;
@@ -709,6 +726,9 @@ std::optional<std::string> GraphCodeExporter::FindExportRefusal(CodeFramework fr
             return EffectiveNodeName(*named_source_) + ": code export finds no named pin (" + pins +
                    ") that the model reads; wire a part to a model layer, and compile the graph to see why";
     }
+    if (const MLNode* node = FindNodeById(rows_as_steps_node_))
+        return EffectiveNodeName(*node) + " reads the data's rows as time steps in a graph that branches, and code "
+                                          "export cannot write that yet; train it in Studio";
     // Several losses (an extension loss trains alone: Compile refuses it
     // beside another): PyTorch writes each loss and their weighted sum.
     const std::vector<const MLNode*> losses = ExportLosses();

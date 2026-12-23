@@ -22,12 +22,13 @@
 // name on its first Conv1D. The hand run stays for the branched sections of
 // a later version (TOFIX255 item 11).
 //
-// The same for a recurrent layer on a Time Series Window's rows, whose two
-// layout modules the graph runtime does not expect either: one chain builds,
-// a graph that branches is refused by name at every layer reading the rows.
+// Recurrent layers on a Time Series Window's rows in a graph that branches:
+// the edge turns the rows into steps, once for every layer that reads them,
+// and the numbers are those of the layers run by hand.
 
 #include "audio_graph_test_util.h"
 
+#include "../src/core/code_export.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/global_pool_statistics.h"
 #include "../src/core/model_builder.h"
@@ -517,14 +518,17 @@ Facts Probe(const Case& c) {
     return facts;
 }
 
-// Data Input (a series of one value) -> Time Series Window (6 steps) -> Data
-// Loader -> `ops` -> MSE -> Adam, compiled.
-cyxwiz::TrainingConfiguration CompileWindows(const std::vector<Op>& ops) {
+constexpr size_t kWindow = 6, kHidden = 4;
+
+// Data Input (a series of `channels` columns) -> Time Series Window (kWindow
+// steps) -> Data Loader -> `ops` -> MSE -> Adam.
+Graph WindowsGraphOf(const std::vector<Op>& ops, size_t channels) {
     Graph g;
     const int data = g.Add(T::DataInput, "Series", {{"file_category", "timeseries"}, {"dataset_name", "branch_series"},
                                                     {"label_column", ""}});
-    const int window = g.Add(T::TimeSeriesWindow, "Window", {{"value_col", "value"}, {"input_width", "6"},
-                                                             {"label_width", "1"}});
+    const int window = g.Add(T::TimeSeriesWindow, "Window",
+                             {{"value_col", "value"}, {"feature_cols", channels == 2 ? "other" : ""},
+                              {"input_width", std::to_string(kWindow)}, {"label_width", "1"}});
     const int loader = g.Add(T::DataLoader, "Loader");
     g.Link(data, window);
     g.Link(window, loader);
@@ -534,58 +538,165 @@ cyxwiz::TrainingConfiguration CompileWindows(const std::vector<Op>& ops) {
     g.Link(loader, loss, 1, 1);
     const int adam = g.Add(T::Adam, "Adam");
     g.Link(loss, adam);
+    return g;
+}
+
+cyxwiz::TrainingConfiguration CompileWindows(const std::vector<Op>& ops, size_t channels = 1) {
+    const Graph g = WindowsGraphOf(ops, channels);
     return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
 }
 
-void CheckRecurrentOnWindows() {
-    arrow::FloatBuilder builder;
-    for (int row = 0; row < 48; ++row) (void)builder.Append(static_cast<float>(std::sin(0.3 * row)));
-    std::shared_ptr<arrow::Array> values;
-    Check(builder.Finish(&values).ok(), "the series is made");
-    cyxwiz::DataRegistry::Instance().RegisterArrowTable(
-        arrow::Table::Make(arrow::schema({arrow::field("value", arrow::float32())}), {values}), "branch_series");
-    const Params hidden = {{"hidden_size", "4"}}, one = {{"units", "1"}}, three = {{"units", "3"}};
-    const auto refused = [](const cyxwiz::TrainingConfiguration& config, const std::string& name) {
-        for (const auto& issue : config.issues)
-            if (issue.level == cyxwiz::IssueLevel::Error && issue.node_name == name &&
-                issue.message.rfind("'" + name + "' reads a Time Series Window's rows in a graph that branches", 0) == 0)
-                return true;
-        return false;
-    };
-    const auto errors = [](const cyxwiz::TrainingConfiguration& config) {
-        std::string text;
-        for (const auto& issue : config.issues)
-            if (issue.level == cyxwiz::IssueLevel::Error) text += " | " + issue.node_name + ": " + issue.message;
-        return text;
-    };
+std::string Errors(const cyxwiz::TrainingConfiguration& config) {
+    std::string text;
+    for (const auto& issue : config.issues)
+        if (issue.level == cyxwiz::IssueLevel::Error) text += " | " + issue.node_name + ": " + issue.message;
+    return text;
+}
 
+// The built model's modules with parameters, by node name.
+std::map<std::string, cyxwiz::Module*> ModulesByNode(cyxwiz::BuiltExecutableModel& built) {
+    std::map<std::string, cyxwiz::Module*> by_node;
+    for (const auto& p : built.module_provenance) {
+        if (!p.created()) continue;
+        cyxwiz::Module* module = built.model->LayerModule(*p.module_index);
+        if (module && module->HasParameters()) by_node[p.node_name] = module;
+    }
+    return by_node;
+}
+
+std::unique_ptr<cyxwiz::Module> Recurrent(T type, size_t channels) {
+    if (type == T::LSTM) return std::make_unique<cyxwiz::LSTMModule>(channels, kHidden, 1, false, false);
+    if (type == T::GRU) return std::make_unique<cyxwiz::GRUModule>(channels, kHidden, 1, false, false);
+    return std::make_unique<cyxwiz::RNNModule>(channels, kHidden, 1, false, "tanh", false);
+}
+
+// Two recurrent layers and a Dense on the same windows, the second one through
+// an Identity, added together: the output, every gradient and the windows' own
+// gradient against the layers run by hand, the recurrent ones on the windows
+// turned into [N, steps, channels] value by value.
+void CheckWindowsByHand(T first, T second, size_t channels) {
+    const std::string name = std::to_string(channels) + " channel(s), readers " +
+                             std::to_string(static_cast<int>(first)) + " and " + std::to_string(static_cast<int>(second));
+    const Params hidden = {{"hidden_size", std::to_string(kHidden)}, {"return_sequences", "false"}};
+    const Params dense = {{"units", std::to_string(kHidden)}};
+    const auto config = CompileWindows({{"Reader a", first, hidden, {"input"}},
+                                        {"Pass", T::Identity, {}, {"input"}},
+                                        {"Reader b", second, hidden, {"Pass"}},
+                                        {"Rows", T::Dense, dense, {"input"}},
+                                        {"Sum a", T::Add, {}, {"Reader a", "Rows"}},
+                                        {"Sum b", T::Add, {}, {"Sum a", "Reader b"}},
+                                        {"Out", T::Dense, {{"units", "1"}}, {"Sum b"}}},
+                                       channels);
+    Check(config.is_valid, name + ": compiles" + Errors(config));
+    if (!config.is_valid) return;
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), name + ": builds: " + built.error_message);
+    if (!built.ok()) return;
+
+    const size_t width = kWindow * channels;
+    std::vector<float> rows(kBatch * width), steps(rows.size());
+    for (size_t i = 0; i < rows.size(); ++i) rows[i] = static_cast<float>(0.8 * std::sin(0.41 * static_cast<double>(i + 1)));
+    // One value of the windows: channel after channel in a row, step after step in a sequence.
+    const auto in_row = [&](size_t n, size_t t, size_t c) { return n * width + c * kWindow + t; };
+    const auto in_steps = [&](size_t n, size_t t, size_t c) { return (n * kWindow + t) * channels + c; };
+    for (size_t n = 0; n < kBatch; ++n)
+        for (size_t t = 0; t < kWindow; ++t)
+            for (size_t c = 0; c < channels; ++c) steps[in_steps(n, t, c)] = rows[in_row(n, t, c)];
+    const cyxwiz::Tensor row_input({kBatch, width}, rows.data());
+    const cyxwiz::Tensor step_input({kBatch, kWindow, channels}, steps.data());
+
+    std::map<std::string, std::unique_ptr<cyxwiz::Module>> hand;
+    hand["Reader a"] = Recurrent(first, channels);
+    hand["Reader b"] = Recurrent(second, channels);
+    hand["Rows"] = std::make_unique<cyxwiz::LinearModule>(width, kHidden, true);
+    hand["Out"] = std::make_unique<cyxwiz::LinearModule>(kHidden, 1, true);
+    auto by_node = ModulesByNode(built);
+    for (auto& [node, module] : hand) {
+        Fill(*module, node);
+        const auto found = by_node.find(node);
+        Check(found != by_node.end(), name + ": '" + node + "' has a module");
+        if (found == by_node.end()) return;
+        found->second->SetParameters(module->GetParameters());
+    }
+    std::vector<float> sum = Host(hand["Reader a"]->Forward(step_input));
+    for (const auto& part : {Host(hand["Reader b"]->Forward(step_input)), Host(hand["Rows"]->Forward(row_input))})
+        for (size_t i = 0; i < sum.size(); ++i) sum[i] += part.at(i);
+    const std::vector<float> expected = Host(hand["Out"]->Forward(cyxwiz::Tensor({kBatch, kHidden}, sum.data())));
+    std::vector<float> up(kBatch);
+    for (size_t n = 0; n < kBatch; ++n) up[n] = 0.5f - 0.3f * static_cast<float>(n);
+    const cyxwiz::Tensor upstream({kBatch, 1}, up.data());
+    const cyxwiz::Tensor into_sum = hand["Out"]->Backward(upstream);
+    std::vector<float> input_grad = Host(hand["Rows"]->Backward(into_sum));
+    for (const char* reader : {"Reader a", "Reader b"}) {
+        const std::vector<float> grad = Host(hand[reader]->Backward(into_sum));
+        for (size_t n = 0; n < kBatch; ++n)
+            for (size_t t = 0; t < kWindow; ++t)
+                for (size_t c = 0; c < channels; ++c) input_grad[in_row(n, t, c)] += grad.at(in_steps(n, t, c));
+    }
+
+    built.model->SetTraining(true);
+    // Twice: the second forward must not read the first one's turned windows.
+    (void)built.model->Forward(cyxwiz::Tensor::Zeros({kBatch, width}));
+    const double output = Worst(Host(built.model->Forward(row_input)), expected);
+    const cyxwiz::Tensor windows_grad = built.model->Backward(upstream);
+    Check(output <= kTolerance, name + ": the output of the layers run by hand (" + std::to_string(output) + ")");
+    Check(windows_grad.Shape() == std::vector<size_t>({kBatch, width}) &&
+              Worst(Host(windows_grad), input_grad) <= kTolerance,
+          name + ": the windows' gradient is the three readers' together, in the rows' order");
+    double worst = 0.0;
+    for (auto& [node, module] : hand) {
+        const auto theirs = by_node.at(node)->GetGradients();
+        for (const auto& [key, value] : module->GetGradients()) {
+            const auto other = theirs.find(key);
+            worst = std::max(worst, other == theirs.end() ? INFINITY : Worst(Host(other->second), Host(value)));
+        }
+    }
+    Check(worst <= kTolerance, name + ": every parameter's gradient (" + std::to_string(worst) + ")");
+}
+
+void CheckRecurrentOnWindows() {
+    arrow::FloatBuilder first, second;
+    for (int row = 0; row < 48; ++row) {
+        (void)first.Append(static_cast<float>(std::sin(0.3 * row)));
+        (void)second.Append(static_cast<float>(std::cos(0.2 * row)));
+    }
+    std::shared_ptr<arrow::Array> values, others;
+    Check(first.Finish(&values).ok() && second.Finish(&others).ok(), "the series is made");
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(
+        arrow::Table::Make(arrow::schema({arrow::field("value", arrow::float32()), arrow::field("other", arrow::float32())}),
+                           {values, others}),
+        "branch_series");
+    const Params hidden = {{"hidden_size", "4"}}, one = {{"units", "1"}}, three = {{"units", "3"}};
     for (const T type : {T::LSTM, T::GRU, T::RNN}) {
         const auto chain = CompileWindows({{"Reader", type, hidden, {"input"}}, {"Out", T::Dense, one, {"Reader"}}});
-        Check(chain.is_valid, "a recurrent layer on windows in one chain compiles" + errors(chain));
+        Check(chain.is_valid, "a recurrent layer on windows in one chain compiles" + Errors(chain));
         const auto built = chain.is_valid ? cyxwiz::BuildExecutableFromConfig(chain) : cyxwiz::BuiltExecutableModel{};
         Check(built.ok(), "and its model builds: " + built.error_message);
-
-        const auto after = CompileWindows({{"Reader", type, hidden, {"input"}},
-                                           {"Dense x", T::Dense, three, {"Reader"}},
-                                           {"Dense y", T::Dense, three, {"Reader"}},
-                                           {"Sum", T::Add, {}, {"Dense x", "Dense y"}},
-                                           {"Out", T::Dense, one, {"Sum"}}});
-        Check(!after.is_valid && refused(after, "Reader"),
-              "branches after a recurrent layer on windows: refused by name" + errors(after));
+        Check(std::all_of(chain.graph_plan.edges.begin(), chain.graph_plan.edges.end(),
+                          [](const auto& edge) { return edge.rows_as_steps.empty(); }),
+              "a chain keeps its layout modules: no edge turns the rows");
     }
-    const auto side = CompileWindows({{"Reader a", T::LSTM, hidden, {"input"}},
-                                      {"Reader b", T::GRU, hidden, {"input"}},
-                                      {"Sum", T::Add, {}, {"Reader a", "Reader b"}},
-                                      {"Out", T::Dense, one, {"Sum"}}});
-    Check(!side.is_valid && refused(side, "Reader a") && refused(side, "Reader b"),
-          "recurrent layers side by side on windows: both refused by name" + errors(side));
-    // A branched graph on windows with no recurrent layer still trains.
+    for (const size_t channels : {size_t{1}, size_t{2}}) {
+        CheckWindowsByHand(T::LSTM, T::GRU, channels);
+        CheckWindowsByHand(T::GRU, T::RNN, channels);
+    }
+    // A branched graph on windows with no recurrent layer reads plain rows.
     const auto dense = CompileWindows({{"Dense x", T::Dense, three, {"input"}},
                                        {"Dense y", T::Dense, three, {"input"}},
                                        {"Sum", T::Add, {}, {"Dense x", "Dense y"}},
                                        {"Out", T::Dense, one, {"Sum"}}});
     const auto built = dense.is_valid ? cyxwiz::BuildExecutableFromConfig(dense) : cyxwiz::BuiltExecutableModel{};
-    Check(dense.is_valid && built.ok(), "Dense branches on windows compile and build" + errors(dense) + built.error_message);
+    Check(dense.is_valid && built.ok(), "Dense branches on windows compile and build" + Errors(dense) + built.error_message);
+
+    const Graph side = WindowsGraphOf({{"Reader a", T::LSTM, hidden, {"input"}},
+                                       {"Reader b", T::GRU, hidden, {"input"}},
+                                       {"Sum", T::Add, {}, {"Reader a", "Reader b"}},
+                                       {"Out", T::Dense, one, {"Sum"}}},
+                                      2);
+    for (const auto framework : {cyxwiz::CodeFramework::PyTorch, cyxwiz::CodeFramework::PyCyxWiz})
+        Check(Has(cyxwiz::ExportGraphCode(side.nodes, side.links, framework).code,
+                  "rows as time steps in a graph that branches"),
+              "code export refuses the turned windows by name");
 }
 
 }  // namespace
