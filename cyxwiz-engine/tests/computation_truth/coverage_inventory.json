@@ -539,9 +539,32 @@
       "section/cases/section_mean_std",
       "section/cases/section_max"
      ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/conv1d_into_lstm",
+      "cases/conv1d_into_transformer",
+      "cases/conv1d_after_transformer"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_conv_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "held",
+      "spoken/one speed",
+      "spoken/fast",
+      "spoken/slow",
+      "spoken/one character"
+     ]
     }
    ],
-   "gap": "checked only through its Module wrapper; no multi-step training trajectory vs PyTorch"
+   "gap": "checked only through its Module wrapper; float32 only"
   },
   {
    "component": "Conv1DModule",
@@ -1600,9 +1623,17 @@
       "cases/lstm_l2_zero",
       "cases/lstm_l2_h0"
      ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/conv1d_into_lstm",
+      "cases/conv1d_after_transformer"
+     ]
     }
    ],
-   "gap": "no multi-step trajectory vs PyTorch"
+   "gap": "float32 only"
   },
   {
    "component": "LSTMModule",
@@ -1662,6 +1693,27 @@
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/conv1d_after_transformer"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_conv_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "held",
+      "spoken/one speed",
+      "spoken/fast",
+      "spoken/slow",
+      "spoken/one character"
+     ]
     }
    ],
    "gap": "no standalone LayerNormLayer case: TestLayerNormParity checks the free functions LayerNormForwardCpu/LayerNormBackwardCpu, not this class"
@@ -1750,6 +1802,20 @@
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/speech_length_regulator"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_conv_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "held",
+      "spoken/one speed",
+      "spoken/fast",
+      "spoken/slow",
+      "spoken/one character"
      ]
     }
    ],
@@ -2086,6 +2152,20 @@
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/speech_aligner"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_conv_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "held",
+      "spoken/one speed",
+      "spoken/fast",
+      "spoken/slow",
+      "spoken/one character"
      ]
     }
    ],
@@ -3306,6 +3386,28 @@
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/conv1d_into_transformer",
+      "cases/conv1d_after_transformer"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_conv_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "held",
+      "spoken/one speed",
+      "spoken/fast",
+      "spoken/slow",
+      "spoken/one character"
+     ]
     }
    ],
    "gap": "checked through its Module wrapper only; test_transformer_constructor / test_transformer_dropout are engine vs engine (the dropout PyTorch driver verify_transformer_dropout.py is not run by ctest)"

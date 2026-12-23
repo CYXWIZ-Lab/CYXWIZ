@@ -87,9 +87,9 @@
    "generator_sha256": "b7a0faa6cd4c0a162c3315d642da115d40797ebb0098c300a673773ff4e9ef68"
   },
   "conv1d_paths_pytorch.json": {
-   "fixture_sha256": "753c7d1829d2bbc9b395f06ef1c929c083ace502dd78ea9fa3830b03fe02f0f7",
+   "fixture_sha256": "abf60948e59a9a5327d7f6b6028ac365705f9794f6f7d73faaa7af4b1dcd1154",
    "generator": "reference/generate_conv1d_paths_fixtures.py",
-   "generator_sha256": "2cd8efae14f56a42c6b90b04b7afd537e122b8fa5b8800c827e01837aded7539"
+   "generator_sha256": "26c3887794412bbca7bc490ffcf57341b7315f41fc0d7e31563c4d5da8e897c4"
   },
   "conv3d_pytorch.json": {
    "fixture_sha256": "7a5973a16bc476b1fdadd16721b61d633cf029427f68cefef8bcea63785c47ef",
@@ -438,7 +438,9 @@
    "generator_sha256": "3d670a736c0663102e24b20c1944707ff7566748a9f5928797d30cd201f1a001"
   },
   "speech_conv_pytorch.json": {
-   "generator": "reference/generate_speech_conv_fixtures.py"
+   "fixture_sha256": "759ec9717ee36461de90a9b31eaac3c2b0287f46dde7d0701c6560a522fbfd3c",
+   "generator": "reference/generate_speech_conv_fixtures.py",
+   "generator_sha256": "a401e611be34875f184722dbc70c4835f571659da5a49dc464f0ee457674c310"
   },
   "speech_durations_numpy.json": {
    "fixture_sha256": "13b65813ef8c318eb5f7bbbcbcb6b200a00082944f82a0eb975aca6a217c8f67",
