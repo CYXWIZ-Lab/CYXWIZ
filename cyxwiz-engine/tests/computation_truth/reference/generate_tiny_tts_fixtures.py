@@ -21,6 +21,11 @@ The export is held first against a model written here from torch's own modules
 gradient within 1e-5). Then its example training loop runs, uncommented, over
 those batches: 18 of epoch 1 and 2 of epoch 2.
 
+The start must be one PyTorch itself holds: a ReLU input next to 0 falls on
+either side by rounding alone, and the 20 steps then end apart. So the loop runs
+again from the starting weights moved by about one float32 rounding, NUDGES
+times, and a seed whose steps leave HELD_SHARE of the tolerance is passed over.
+
 Written: fixtures/tiny_tts/init.pth (the starting weights), step1.pth,
 step10.pth and step20.pth (every parameter after those steps), noise.pth (1
 where a value's gradient is only rounding, an attention's key bias, 0 elsewhere), and
@@ -63,6 +68,7 @@ STEPS = 20
 HELD = (1, 10, 20)
 TOLERANCE = {"atol": 1e-4, "rtol": 1e-4}
 REFERENCE_TOLERANCE = 1e-5
+NUDGES, NUDGE, HELD_SHARE = 12, 6e-8, 0.75
 SPECIALS = ["[PAD]", "[UNK]", "[BOS]", "[EOS]"]
 
 
@@ -228,32 +234,17 @@ def parameters_of(model: torch.nn.Module) -> dict[str, torch.Tensor]:
     return {n: p.detach().clone() for n, p in model.named_parameters()}
 
 
-def main() -> None:
-    torch.manual_seed(SEED)
-    graph = json.loads(text_of(GRAPH))
-    settings = {n["name"]: n["parameters"] for n in graph["nodes"]}
-    code = text_of(FOLDER / "export.py")
+def train(code: str, data: Data, weights: list[float], start: dict[str, torch.Tensor]) -> tuple[RecordingLoader, dict]:
+    """The export's own loop from these starting weights."""
     setup, loop = split_export(code)
-    namespace: dict[str, Any] = {"__name__": "__main__"}
-    with contextlib.redirect_stdout(None):  # it prints the model
-        exec(compile(setup, "export.py (setup)", "exec"), namespace)
+    namespace = model_of(setup)
     model = namespace["model"]
-    data = Data(graph)
     names, _, _ = loop_names(loop)
-    arguments = loop.split("= model(", 1)[1].split(")", 1)[0].split(", ")
     first = data.batch(data.batches(1)[0])
     with torch.no_grad():
-        model(*(first[a] for a in arguments))  # materialises the lazy layers
-    torch.save(parameters_of(model), FOLDER / "init.pth")
-
-    modules = json.loads(text_of(FOLDER / "modules.json"))
-    encoder = settings["Text encoder 1"]
-    sizes = {"tokens": int(settings["Text embedding"]["num_embeddings"]),
-             "speakers": int(settings["Speaker embedding"]["num_embeddings"]), "width": int(encoder["d_model"]),
-             "heads": int(encoder["num_heads"]), "feedforward": int(encoder["dim_feedforward"]),
-             "bins": int(settings["Mel head"]["units"])}
-    off = check_against_torch(model, modules, sizes, first, arguments)
-
+        model(*(first[a] for a in arguments_of(loop)))  # materialises the lazy layers
+        for name, p in model.named_parameters():
+            p.copy_(start[name])
     calls: list[tuple[float, float]] = []
     masked_loss = namespace["masked_loss"]
 
@@ -263,24 +254,87 @@ def main() -> None:
         return value
 
     namespace["masked_loss"] = recording_masked_loss
-    # In the order the loop computes them: by the losses' nodes.
-    weights = [float(n["parameters"].get("loss_weight", "1")) for n in graph["nodes"] if n["name"].endswith(" loss")]
     loader = RecordingLoader(data, names, model, weights, calls)
     namespace.update({"train_loader": loader, "num_epochs": 2})
-    exec(compile(loop, "export.py (example loop)", "exec"), namespace)
+    with contextlib.redirect_stdout(None):
+        exec(compile(loop, "export.py (example loop)", "exec"), namespace)
     assert len(loader.running) == STEPS and sorted(loader.held) == list(HELD)
-    for step, parameters in loader.held.items():
-        torch.save(parameters, FOLDER / f"step{step}.pth")
     # A gradient of exactly 0 (a character no text holds) moves nothing on either side.
     noise = {n: ((g > 0) & (g < NOISE_GRADIENT)).float() for n, g in loader.largest.items()}
+    return loader, noise
+
+
+def model_of(setup: str) -> dict[str, Any]:
+    namespace: dict[str, Any] = {"__name__": "__main__"}
+    with contextlib.redirect_stdout(None):  # it prints the model
+        exec(compile(setup, "export.py (setup)", "exec"), namespace)
+    return namespace
+
+
+def arguments_of(loop: str) -> list[str]:
+    return loop.split("= model(", 1)[1].split(")", 1)[0].split(", ")
+
+
+def nudged_apart(code: str, data: Data, weights: list[float], start: dict[str, torch.Tensor], loader: RecordingLoader,
+                 noise: dict[str, torch.Tensor]) -> float:
+    """The most tolerances a rounding-sized nudge of the start moves a parameter."""
+    worst = 0.0
+    for seed in range(NUDGES):
+        generator = torch.Generator().manual_seed(seed)
+        moved = {n: p * (1 + NUDGE * torch.randn(p.shape, generator=generator)) for n, p in start.items()}
+        held = train(code, data, weights, moved)[0].held
+        for step in HELD:
+            for name, p in loader.held[step].items():
+                off = (held[step][name] - p).abs() / (TOLERANCE["atol"] + TOLERANCE["rtol"] * p.abs())
+                worst = max(worst, float((off * (1 - noise[name])).max()))
+        if worst > HELD_SHARE:
+            break
+    return worst
+
+
+def main() -> None:
+    graph = json.loads(text_of(GRAPH))
+    settings = {n["name"]: n["parameters"] for n in graph["nodes"]}
+    code = text_of(FOLDER / "export.py")
+    setup, loop = split_export(code)
+    data = Data(graph)
+    arguments = arguments_of(loop)
+    first = data.batch(data.batches(1)[0])
+    # In the order the loop computes them: by the losses' nodes.
+    weights = [float(n["parameters"].get("loss_weight", "1")) for n in graph["nodes"] if n["name"].endswith(" loss")]
+    for seed in range(SEED, SEED + 20):
+        torch.manual_seed(seed)
+        model = model_of(setup)["model"]
+        with torch.no_grad():
+            model(*(first[a] for a in arguments))
+        start = parameters_of(model)
+        loader, noise = train(code, data, weights, start)
+        apart = nudged_apart(code, data, weights, start, loader, noise)
+        print(f"seed {seed}: a nudge moves it {apart:.3f} tolerances", flush=True)
+        if apart <= HELD_SHARE:
+            break
+    else:
+        raise ValueError("no seed whose steps hold under a nudge")
+
+    modules = json.loads(text_of(FOLDER / "modules.json"))
+    encoder = settings["Text encoder 1"]
+    sizes = {"tokens": int(settings["Text embedding"]["num_embeddings"]),
+             "speakers": int(settings["Speaker embedding"]["num_embeddings"]), "width": int(encoder["d_model"]),
+             "heads": int(encoder["num_heads"]), "feedforward": int(encoder["dim_feedforward"]),
+             "bins": int(settings["Mel head"]["units"])}
+    off = check_against_torch(model, modules, sizes, first, arguments)
+    torch.save(start, FOLDER / "init.pth")
+    for step, parameters in loader.held.items():
+        torch.save(parameters, FOLDER / f"step{step}.pth")
     torch.save(noise, FOLDER / "noise.pth")
     fixture = {
         "summary": "examples/cyxgraph/speech/tiny_tts.cyxgraph, 20 steps by its PyTorch export on its corpus",
         "torch_version": torch.__version__, "torchaudio_version": torchaudio.__version__,
-        "numpy_version": np.__version__, "seed": SEED,
+        "numpy_version": np.__version__, "seed": seed,
         "export_sha256": sha256(code), "corpus_sha256": sha256(text_of(data.table)),
         "export_against_torch": off,
         "tolerance": TOLERANCE,
+        "nudged": {"runs": NUDGES, "relative": NUDGE, "tolerances_apart": apart},
         "rows": loader.rows,
         "running_losses": loader.running,
     }
