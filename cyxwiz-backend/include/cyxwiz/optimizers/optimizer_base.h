@@ -5,6 +5,7 @@
 #include "cyxwiz/api_export.h"
 #include "cyxwiz/tensor.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -45,6 +46,26 @@ public:
     virtual void Step(std::map<std::string, Tensor>& parameters,
                       const std::map<std::string, Tensor>& gradients) = 0;
 
+    /**
+     * Receives each parameter as soon as it has its new value, before the
+     * next one is stepped.
+     */
+    using ParameterObserver = std::function<void(const std::string& name, Tensor& parameter)>;
+
+    /**
+     * Step, giving each stepped parameter to on_stepped. A caller that stores
+     * the new value there and lets go of the old one never holds two copies
+     * of every parameter: the device is waited for, so that old values are
+     * freed, after every kStepInTurnBytes of them. The values are Step's. An
+     * optimizer that does not report its parameters calls on_stepped for none.
+     */
+    void StepEach(std::map<std::string, Tensor>& parameters,
+                  const std::map<std::string, Tensor>& gradients,
+                  const ParameterObserver& on_stepped);
+
+    /** A parameter of this many bytes or more is stepped one tensor at a time where an optimizer can (Adam, AdamW). */
+    static constexpr size_t kStepInTurnBytes = size_t{64} << 20;
+
     virtual void ZeroGrad() = 0;
 
     /** Export complete state required for the next optimizer step. */
@@ -69,8 +90,15 @@ public:
     int GetStepCount() const { return step_count_; }
 
 protected:
+    /** Step calls this for each parameter once it has its new value. */
+    void ParameterStepped(const std::string& name, Tensor& parameter);
+
     double learning_rate_;
     int step_count_;
+
+private:
+    const ParameterObserver* on_stepped_ = nullptr;  // during StepEach
+    size_t unwaited_bytes_ = 0;
 };
 
 CYXWIZ_API std::unique_ptr<Optimizer> CreateOptimizer(

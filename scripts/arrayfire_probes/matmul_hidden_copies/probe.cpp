@@ -1,7 +1,9 @@
 // Do matrix products that are not waited for hold memory ArrayFire does not count?
 // One product a layer, as a Dense stack's forward and backward make them; the
-// program's memory is sampled every 5 ms. See README.md. Windows only.
+// program's memory is sampled every 5 ms: waiting after each, not waiting, and as
+// the Engine multiplies (DeviceMatMul). See README.md. Windows only.
 //   matmul_hidden_copies_probe [device] [width] [layers]
+#include "arrayfire_matmul.h"
 #include <arrayfire.h>
 #include <windows.h>
 #include <psapi.h>
@@ -35,11 +37,13 @@ int main(int argc, char** argv) try {
     std::vector<af::array> w, g(layers);
     for (int i = 0; i < layers; ++i) { w.push_back(af::randu(n, n)); w.back().eval(); }
     const af::array x = af::randu(rows, n), dy = af::randu(rows, n); x.eval(); dy.eval(); af::sync();
-    for (int round = 0; round < 3; ++round) for (bool wait : {true, false}) {
-        const std::string tail = wait ? " (wait after each)" : " (no waiting)";
-        Phase(("forward" + tail).c_str(), [&] { for (auto& m : w) { af::array y = af::matmul(x, m); y.eval(); if (wait) af::sync(); } });
-        Phase(("input gradient" + tail).c_str(), [&] { for (auto& m : w) { af::array d = af::matmul(dy, m, AF_MAT_NONE, AF_MAT_TRANS); d.eval(); if (wait) af::sync(); } });
-        Phase(("weight gradient" + tail).c_str(), [&] { for (int i = 0; i < layers; ++i) { g[i] = af::matmul(dy, x, AF_MAT_TRANS, AF_MAT_NONE); g[i].eval(); if (wait) af::sync(); } });
+    for (int round = 0; round < 3; ++round) for (const int mode : {0, 1, 2}) {
+        const bool wait = mode == 0;
+        const std::string tail = wait ? " (wait after each)" : mode == 1 ? " (no waiting)" : " (DeviceMatMul)";
+        const auto mul = mode == 2 ? &cyxwiz::DeviceMatMul : +[](const af::array& a, const af::array& b, af::matProp p, af::matProp q) { return af::matmul(a, b, p, q); };
+        Phase(("forward" + tail).c_str(), [&] { for (auto& m : w) { af::array y = mul(x, m, AF_MAT_NONE, AF_MAT_NONE); y.eval(); if (wait) af::sync(); } });
+        Phase(("input gradient" + tail).c_str(), [&] { for (auto& m : w) { af::array d = mul(dy, m, AF_MAT_NONE, AF_MAT_TRANS); d.eval(); if (wait) af::sync(); } });
+        Phase(("weight gradient" + tail).c_str(), [&] { for (int i = 0; i < layers; ++i) { g[i] = mul(dy, x, AF_MAT_TRANS, AF_MAT_NONE); g[i].eval(); if (wait) af::sync(); } });
         for (auto& a : g) a = af::array();
     }
 } catch (const af::exception& e) { printf("ArrayFire: %s\n", e.what()); return 1; }

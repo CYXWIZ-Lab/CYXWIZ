@@ -233,10 +233,10 @@ void RMSpropOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
             param.SetFromSemanticArray(param_gpu, param.Shape());
             v_[name].SetFromSemanticArray(v_gpu, v_[name].Shape());
-            continue;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(kOperation, e);
         }
+        ParameterStepped(name, param);
     }
     step_count_++;
 }
@@ -362,10 +362,10 @@ void AdaGradOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
             param.SetFromSemanticArray(param_gpu, param.Shape());
             cache_[name].SetFromSemanticArray(cache_gpu, cache_[name].Shape());
-            continue;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(kOperation, e);
         }
+        ParameterStepped(name, param);
     }
     step_count_++;
 }
@@ -504,10 +504,10 @@ void AdadeltaOptimizer::Step(std::map<std::string, Tensor>& parameters,
             param.SetFromSemanticArray(param_gpu, param.Shape());
             acc_grad_[name].SetFromSemanticArray(acc_grad_gpu, acc_grad_[name].Shape());
             acc_delta_[name].SetFromSemanticArray(acc_delta_gpu, acc_delta_[name].Shape());
-            continue;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(kOperation, e);
         }
+        ParameterStepped(name, param);
     }
     step_count_++;
 }

@@ -17,3 +17,8 @@ Memory outside ArrayFire's count, the same in each of three rounds:
 The peak without waiting is 296 MB plus 64 MB a layer. ArrayFire's OpenCL backend
 multiplies with CLBlast; that the copies are its temporary buffers, alive until
 their work has run, is inferred, not proven. CUDA was not measured.
+
+The Engine multiplies through `DeviceMatMul` (`cyxwiz-backend/src/algorithms/arrayfire_matmul.h`),
+which on OpenCL waits once the queued products read 64 MiB. The third mode of the
+probe uses it: on the Iris Xe the 16 layers then peak at 552 MB, no more than idle
+(1322 MB without waiting), in each of three rounds.

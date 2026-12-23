@@ -9694,6 +9694,21 @@ endif()
 set_target_properties(test_model_cut_contract PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME model_cut_contract COMMAND test_model_cut_contract)
 
+# ===== Test: the step stores each layer before the next: the same values, less memory =====
+add_executable(test_lean_optimizer_step tests/test_lean_optimizer_step.cpp)
+target_link_libraries(test_lean_optimizer_step PRIVATE cyxwiz-training-core)
+set_target_properties(test_lean_optimizer_step PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME lean_optimizer_step COMMAND test_lean_optimizer_step)
+
+# Time and memory of training steps of a large Dense stack, on the test device (not in ctest).
+add_executable(bench_large_dense_step tests/bench_large_dense_step.cpp)
+target_link_libraries(bench_large_dense_step PRIVATE cyxwiz-training-core)
+if(WIN32)
+    target_compile_definitions(bench_large_dense_step PRIVATE NOMINMAX)
+    target_link_libraries(bench_large_dense_step PRIVATE psapi)
+endif()
+set_target_properties(bench_large_dense_step PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Test: Monotonic Alignment at Compile: Align mode, the made target, the copy rule's exception, each refusal by its words (TOFIX251 251.16a) =====
 add_executable(test_monotonic_alignment_compile tests/test_monotonic_alignment_compile.cpp)
 target_link_libraries(test_monotonic_alignment_compile PRIVATE cyxwiz-training-core)
