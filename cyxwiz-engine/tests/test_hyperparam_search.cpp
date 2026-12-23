@@ -194,15 +194,17 @@ int main() {
     }
 
     // An active trial sees the wall-clock deadline through cooperative cancellation;
-    // expiration on the only/final trial must still report TimeLimit.
+    // expiration on the only/final trial must still report TimeLimit. The budget
+    // counts from Start(), and a loaded PC can take over half a second to start the
+    // search thread: the budgets here leave room for that.
     {
         HyperparamSearch search;
         auto config = BowlConfig(SearchStrategy::Random, 1, 9);
-        config.max_time_seconds = 0.1f;
+        config.max_time_seconds = 2.0f;
         search.SetConfig(config);
         bool cancelled = false;
         search.SetTrialFunction([&](const std::vector<TrialChange>&, const TrialCallbacks& callbacks) {
-            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(15);
             while (!callbacks.should_cancel() && std::chrono::steady_clock::now() < limit)
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             cancelled = callbacks.should_cancel();
@@ -218,7 +220,7 @@ int main() {
     {
         HyperparamSearch search;
         auto config = BowlConfig(SearchStrategy::Random, 2, 9);
-        config.max_time_seconds = 0.25f;
+        config.max_time_seconds = 2.0f;
         search.SetConfig(config);
         search.SetTrialFunction(BowlTrial);
         search.SetOnTrialComplete([&](const TrialResult&) { search.Pause(); });
