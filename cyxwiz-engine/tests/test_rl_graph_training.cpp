@@ -232,6 +232,10 @@ void CheckGhostSettings() {
           "the played ground, the ghost's own observation: " + error);
     const auto same = GhostSettings({{"ground", "rough"}}, {{"ground", "flat"}}, 17, size, error);
     Check(same && same->at("ground") == "rough", "the same observation: the played settings whole");
+    // Only the played policy names the setting: the ghost was trained with its default
+    const auto unnamed = GhostSettings({{"ground", "rough"}, {"look_ahead", "1"}}, {}, 17, size, error);
+    Check(unnamed && unnamed->at("ground") == "rough" && !unnamed->count("look_ahead"),
+          "what the ghost never named goes back to its default: " + error);
     Check(!GhostSettings({{"ground", "rough"}}, {{"ground", "flat"}}, 30, size, error) &&
               error == "The ghost observes 30 values; this environment gives 17.",
           "no mix fits: why: " + error);
@@ -285,7 +289,8 @@ void CheckEvaluation(const std::shared_ptr<cyxwiz::rl::TrainedPolicy>& policy) {
     PolicyPlayback again;
     auto settings = spec.environment_settings;
     for (const auto& [key, value] : spec.conditions[0].settings) settings[key] = value;
-    again.SetConditions(settings, spec.conditions[0].seed, 3);
+    again.SetEvaluatedStart({settings, settings, spec.conditions[0].seed, 3, 6});
+    again.SetGhost(policy, "ghost", "played");
     std::string error;
     Check(again.Start(policy, PlaybackSpeed::Fastest, true, error), "a start is played again: " + error);
     for (int i = 0; i < 3000 && again.Get().returns.empty() && again.Get().state == PolicyPlayback::State::Playing; ++i)
@@ -294,6 +299,8 @@ void CheckEvaluation(const std::shared_ptr<cyxwiz::rl::TrainedPolicy>& policy) {
     again.Stop();
     Check(!seen.returns.empty() && seen.returns[0] == all.results[0][0].episodes[3].total_return,
           "with the return the evaluation gave it " + seen.message);
+    Check(!seen.ghost_returns.empty() && seen.ghost_returns[0] == all.results[0][0].episodes[3].total_return,
+          "and the ghost with its own: " + seen.ghost_note);
 
     // Training met every step up to its limit: only longer episodes can be held out
     auto held_out = spec;

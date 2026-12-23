@@ -63,12 +63,11 @@ bool PolicyPlaybackPanel::Play(std::shared_ptr<rl::TrainedPolicy> policy, std::s
 
 bool PolicyPlaybackPanel::WatchStart(std::shared_ptr<rl::TrainedPolicy> policy, std::string file_name,
                                      std::shared_ptr<rl::TrainedPolicy> ghost, std::string ghost_file,
-                                     std::map<std::string, std::string> settings, uint64_t seed, int start,
-                                     std::string& error) {
+                                     rl::PolicyPlayback::EvaluatedStart start, std::string& error) {
     ghost_policy_ = std::move(ghost);
     ghost_file_ = std::move(ghost_file);
     ArmGhost(policy, file_name);
-    playback_.SetConditions(std::move(settings), seed, start);
+    playback_.SetEvaluatedStart(std::move(start));
     // The best actions, as the evaluation took them
     if (!playback_.Start(std::move(policy), playback_.Speed(), true, error)) return false;
     if (on_play_) on_play_();

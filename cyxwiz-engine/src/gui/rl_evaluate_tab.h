@@ -6,6 +6,7 @@
 // The words are core/rl_evaluate_presentation's. Main thread only.
 
 #include "../core/rl/evaluation_report.h"
+#include "../core/rl/policy_playback.h"
 #include "../core/rl_evaluate_presentation.h"
 #include "../plugin/registries/plugin_environment_registry.h"
 
@@ -32,9 +33,7 @@ public:
     struct Watched {
         Choice policy;
         Choice ghost;  // the policy it is compared with; without one its `policy` is null
-        std::map<std::string, std::string> settings;  // whole, the policy's own under the condition's
-        uint64_t seed = 0;
-        int start = 0;  // from 0
+        cyxwiz::rl::PolicyPlayback::EvaluatedStart start;
     };
     struct Host {
         std::function<Choice()> policy;  // the Engine's policy: the last run's, or a loaded one

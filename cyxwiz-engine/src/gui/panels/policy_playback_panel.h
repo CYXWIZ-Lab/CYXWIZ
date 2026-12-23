@@ -23,11 +23,9 @@ public:
     // Plays `policy` from the Preferences defaults and shows the panel.
     // file_name: where it was loaded from (empty: this session's run).
     bool Play(std::shared_ptr<rl::TrainedPolicy> policy, std::string file_name, std::string& error);
-    // Plays one start of an evaluation again: copy `start` of a batch with these
-    // whole settings and seed, beside `ghost` when it is not null
+    // Plays one start of an evaluation again, beside `ghost` when it is not null
     bool WatchStart(std::shared_ptr<rl::TrainedPolicy> policy, std::string file_name, std::shared_ptr<rl::TrainedPolicy> ghost,
-                    std::string ghost_file, std::map<std::string, std::string> settings, uint64_t seed, int start,
-                    std::string& error);
+                    std::string ghost_file, rl::PolicyPlayback::EvaluatedStart start, std::string& error);
     // Stops the playback and a stress test that runs
     void Stop();
     // Stops whichever of them steps an environment `uses` owns (its plugin is stopping)

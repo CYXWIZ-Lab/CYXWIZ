@@ -56,6 +56,7 @@ struct RLEvaluateTab::Job {
 namespace {
 
 constexpr float kLabelWidth = 120.0f;
+constexpr float kBarWidth = 140.0f;  // how the episodes ended
 constexpr float kNarrow = 460.0f;
 
 ImVec4 Colour(ev::Tone tone) {
@@ -93,7 +94,7 @@ void UseChip(EvaluationUse use) {
 
 // How a part's episodes ended, as one bar
 void EndingBar(const ev::Cell& cell, const std::vector<ev::Ending>& endings) {
-    const ImVec2 size(std::max(60.0f, std::min(140.0f, ImGui::GetContentRegionAvail().x)), 9.0f);
+    const ImVec2 size(std::max(60.0f, std::min(kBarWidth, ImGui::GetContentRegionAvail().x)), 9.0f);
     const float line = ImGui::GetTextLineHeight();
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(size.x, line));
@@ -138,6 +139,13 @@ bool BeginWideTable(const char* id, int columns, size_t rows, float min_width) {
     const float row = std::max(ImGui::GetFrameHeight(), ImGui::GetTextLineHeight()) + ImGui::GetStyle().CellPadding.y * 2.0f;
     const float height = row * static_cast<float>(rows + 2) + ImGui::GetStyle().ScrollbarSize;
     return ImGui::BeginTable(id, columns, flags | ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit, ImVec2(0.0f, height));
+}
+
+// A column of right-aligned numbers under `heading`. Its width is set: measured
+// from what is drawn, text at its right edge would keep the column wide.
+void NumberColumn(const std::string& heading, const std::string& id) {
+    const float width = std::max(ImGui::CalcTextSize(heading.c_str()).x, ImGui::CalcTextSize("-00000.0").x);
+    ImGui::TableSetupColumn((heading + "###" + id).c_str(), ImGuiTableColumnFlags_WidthFixed, width);
 }
 
 void RightText(const std::string& text, const ImVec4& colour) {
@@ -393,6 +401,7 @@ void RLEvaluateTab::DrawPolicies() {
 
     Label("Policy");
     ui::TextWrapAnywhere(source(First()), t.text);
+    ui::NextInRow("Load...");
     ImGui::PushID("policy");
     if (ui::SecondaryButton("Load...")) {
         Choice choice;
@@ -415,6 +424,7 @@ void RLEvaluateTab::DrawPolicies() {
     ImGui::PushID("compare");
     if (compare_.policy) {
         ui::TextWrapAnywhere(source(compare_), t.text);
+        ui::NextInRow("Clear", ui::ButtonSize::Small, true);
         if (ui::LinkButton("Clear")) {
             compare_ = {};
             checked_ = {};
@@ -623,12 +633,12 @@ void RLEvaluateTab::DrawTable(bool can_open) {
     Legend(results_.endings);
     ui::BeginCard("##evaluate_results");
     const int columns = 2 + 2 * static_cast<int>(results_.players.size());
-    if (BeginWideTable("##evaluate_table", columns, results_.rows.size(), 220.0f + 190.0f * static_cast<float>(results_.players.size()))) {
+    if (BeginWideTable("##evaluate_table", columns, results_.rows.size(), 260.0f + 260.0f * static_cast<float>(results_.players.size()))) {
         ImGui::TableSetupColumn("Condition");
         ImGui::TableSetupColumn("Use", ImGuiTableColumnFlags_WidthFixed, ui::ChipWidth("Seen in training"));
         for (size_t p = 0; p < results_.players.size(); ++p) {
-            ImGui::TableSetupColumn((results_.players[p] + "\nmean return###mean" + std::to_string(p)).c_str());
-            ImGui::TableSetupColumn(("How it ended###ended" + std::to_string(p)).c_str());
+            NumberColumn(results_.players[p] + "\nmean return", "mean" + std::to_string(p));
+            ImGui::TableSetupColumn(("How it ended###ended" + std::to_string(p)).c_str(), ImGuiTableColumnFlags_WidthFixed, kBarWidth);
         }
         ImGui::TableHeadersRow();
         const auto& conditions = job_->record.spec.conditions;
@@ -738,7 +748,7 @@ void RLEvaluateTab::DrawOpened() {
     if (BeginWideTable("##evaluate_starts", columns, open.starts.size(), 110.0f + 190.0f * static_cast<float>(spec.players.size()))) {
         ImGui::TableSetupColumn("Start");
         for (size_t p = 0; p < spec.players.size(); ++p) {
-            ImGui::TableSetupColumn((spec.players[p].name + "###return" + std::to_string(p)).c_str());
+            NumberColumn(spec.players[p].name, "return" + std::to_string(p));
             ImGui::TableSetupColumn(("Ended###how" + std::to_string(p)).c_str());
         }
         ImGui::TableHeadersRow();
@@ -769,10 +779,12 @@ void RLEvaluateTab::DrawOpened() {
         Watched watched;
         watched.policy = job_->choices[0];
         if (job_->choices.size() > 1) watched.ghost = job_->choices[1];  // empty for a baseline
-        watched.settings = watched.policy.policy->config.environment_settings;
-        for (const auto& [key, value] : condition.settings) watched.settings[key] = value;
-        watched.seed = condition.seed;
-        watched.start = *watch;
+        const auto under = [&condition](const Choice& choice) {
+            auto settings = choice.policy ? choice.policy->config.environment_settings : std::map<std::string, std::string>{};
+            for (const auto& [key, value] : condition.settings) settings[key] = value;
+            return settings;
+        };
+        watched.start = {under(watched.policy), under(watched.ghost), condition.seed, *watch, spec.episodes};
         std::string error;
         note_failed_ = !host_.watch(watched, error);
         note_ = error;

@@ -4230,8 +4230,7 @@ void NodeEditor::EnsureRLDashboard() {
     host.policy = [this] { return RLEvaluateTab::Choice{rl_policy_, rl_policy_path_}; };
     host.watch = [this](const RLEvaluateTab::Watched& w, std::string& error) {
         const auto name = [](const RLEvaluateTab::Choice& choice) { return choice.file.filename().string(); };
-        return rl_playback_->WatchStart(w.policy.policy, name(w.policy), w.ghost.policy, name(w.ghost), w.settings, w.seed,
-                                        w.start, error);
+        return rl_playback_->WatchStart(w.policy.policy, name(w.policy), w.ghost.policy, name(w.ghost), w.start, error);
     };
     host.starting = [this] { rl_playback_->Stop(); };  // one user of the networks at a time
     rl_dashboard_->Evaluate().SetHost(std::move(host));
