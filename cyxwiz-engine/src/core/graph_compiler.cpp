@@ -1,4 +1,5 @@
 #include "graph_compiler.h"
+#include "graph_label_column.h"
 #include "loss_node_types.h"
 #include "rl_graph_compile.h"
 #include "column_list.h"
@@ -3250,18 +3251,11 @@ std::unordered_set<int> TrainingPathIds(const gui::MLNode* dataset_node,
 // make or rename the label). `reachable`: what the Data Input reaches.
 std::string RequestedLabelColumn(const gui::MLNode& data_input, const std::vector<gui::MLNode>& nodes,
                                  const std::unordered_set<int>& reachable) {
-    const auto param = [&data_input](const char* key) {
-        const auto it = data_input.parameters.find(key);
-        return it == data_input.parameters.end() ? std::string() : it->second;
-    };
-    std::string label = param("label_column");
-    if (TrimAscii(label).empty() && param("file_category") == "text") label = TrimAscii(param("text_label_column"));
-    if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
-        const auto split_label = split->parameters.find("label_column");
-        if (split_label != split->parameters.end() && !TrimAscii(split_label->second).empty())
-            label = TrimAscii(split_label->second);
+    if (const auto* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
+        auto label = DeclaredColumn(*split, "label_column");
+        if (!label.empty()) return label;
     }
-    return label;
+    return DataInputLabelColumn(data_input);
 }
 
 // The Event column (TOFIX269 269.1) beside the label: a time-to-event loss
@@ -5249,6 +5243,9 @@ TrainingConfiguration GraphCompiler::Compile(
     const gui::MLNode* optimizer_node = FindOptimizerNode(nodes);
     const std::unordered_set<int> training_path_ids =
         TrainingPathIds(dataset_node, dataset_reachable, loss_nodes, links);
+    // Ignore side branches of the same input when selecting the training
+    // split and loader. Incomplete graphs still need compiler diagnostics.
+    const auto& data_path = training_path_ids.empty() ? dataset_reachable : training_path_ids;
     timing("path_resolution");
     config.target = InferTargetContract(
         nodes, training_path_ids, loss_node);
@@ -5351,7 +5348,7 @@ TrainingConfiguration GraphCompiler::Compile(
             *dataset_node, /*externally_supplied=*/true);
 
         const gui::MLNode* role_split = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataSplit);
+            nodes, data_path, gui::NodeType::DataSplit);
         if (role_split) {
             bool train_has_connection = false;
             bool train_has_multiple_sources = false;
@@ -5567,7 +5564,7 @@ TrainingConfiguration GraphCompiler::Compile(
             ? cat_it_lbl->second : std::string();
         const bool labels_from_structure = GraphCategoryLabelsFromStructure(cat_str);
 
-        const std::string requested_label_col = RequestedLabelColumn(*dataset_node, nodes, dataset_reachable);
+        const std::string requested_label_col = RequestedLabelColumn(*dataset_node, nodes, data_path);
 
         std::shared_ptr<arrow::Schema> tabular_schema;
         if (auto arrow_dataset = GraphArrowDataset(config.dataset_name)) {
@@ -5592,7 +5589,7 @@ TrainingConfiguration GraphCompiler::Compile(
         // loss reads the label as the time and this column as the event
         // (ResolveTimeToEventTarget). The Data Split's wins, as its Label
         // column does.
-        config.target.event_column = RequestedEventColumn(*dataset_node, nodes, dataset_reachable);
+        config.target.event_column = RequestedEventColumn(*dataset_node, nodes, data_path);
 
         // The Data Input's column roles (TOFIX129 D7a G1, written by Explore >
         // Profile as `column_roles`: {"column": "id" | "group" | "weight" |
@@ -5812,7 +5809,7 @@ TrainingConfiguration GraphCompiler::Compile(
 
     // Extract split ratios from the DataSplit node on the selected data path.
     if (const gui::MLNode* split_node = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataSplit)) {
+            nodes, data_path, gui::NodeType::DataSplit)) {
         config.has_data_split = true;
         config.data_split_node_id = split_node->id;
         AddIssue(config,
@@ -5859,7 +5856,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // DataLoader owns batch_size / epochs / shuffle / drop_last / num_workers —
     // all the "how do I iterate training" hyperparameters.
     if (const gui::MLNode* loader_node = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataLoader)) {
+            nodes, data_path, gui::NodeType::DataLoader)) {
         config.has_data_loader = true;
         if (const auto seed = loader_node->parameters.find("model_seed");
             seed != loader_node->parameters.end()) {
@@ -6047,7 +6044,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // The binding, the plan, the shape walk and the unread feature node read
     // them there.
     const gui::MLNode* run_loader =
-        dataset_node ? FindFirstReachableNodeOfType(nodes, dataset_reachable, gui::NodeType::DataLoader) : nullptr;
+        dataset_node ? FindFirstReachableNodeOfType(nodes, data_path, gui::NodeType::DataLoader) : nullptr;
     const gui::MLNode* field_node = dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && run_loader &&
                                             gui::IsPairedSpeechDataLoader(*run_loader)
                                         ? run_loader
@@ -7614,7 +7611,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // Import rebuilds weights/architecture; training previews require live data
     // only when compiling a training run. All training callers retain validation.
     if (const gui::MLNode* loader_node = FindFirstReachableNodeOfType(
-            nodes, dataset_reachable, gui::NodeType::DataLoader);
+            nodes, data_path, gui::NodeType::DataLoader);
         loader_node && purpose == Purpose::Training) {
         try {
             config.generation_preview = ParseTrainingGenerationPreview(loader_node->parameters);

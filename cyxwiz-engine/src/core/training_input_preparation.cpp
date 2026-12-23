@@ -1,5 +1,6 @@
 #include "training_input_preparation.h"
 #include "training_input_graph.h"
+#include "graph_label_column.h"
 
 #include "materialization_memory_guard.h"
 #include "node_executors/pipeline_operator_factory.h"
@@ -16,9 +17,46 @@ namespace cyxwiz {
 
 using namespace training_input;
 
+namespace {
+// A split override names a prepared field. Walk the connected producers
+// backwards to resolve the column available before fitting any transforms.
+std::string SourceColumn(std::string label, int feeder, const std::vector<gui::MLNode>& nodes,
+                         const std::vector<gui::NodeLink>& links) {
+    const NodeIndex index(nodes);
+    std::set<int> seen;
+    while (seen.insert(feeder).second) {
+        const auto* step = index.Find(feeder);
+        if (!step || IsSource(*step)) break;
+        if (step->type == gui::NodeType::RenameColumns) {
+            std::string original;
+            for (const auto& [from, to] : ParseRenameMapping(step->parameters)) {
+                if (to != label) continue;
+                if (!original.empty()) return {};  // ambiguous reverse mapping
+                original = from;
+            }
+            if (!original.empty()) label = original;
+        } else if (label == "y" && (step->type == gui::NodeType::TextTokenizer ||
+                                    step->type == gui::NodeType::TFIDFVectorizer ||
+                                    step->type == gui::NodeType::CountVectorizer)) {
+            // These operators emit their configured label as the class field y.
+            label = DeclaredColumn(*step, "label_col");
+            if (label.empty()) return {};
+        }
+        int parent = -1;
+        for (const auto& link : links) {
+            if (link.to_node != feeder || PinIndex(step->inputs, link.to_pin) != 0) continue;
+            if (parent >= 0) return {};
+            parent = link.from_node;
+        }
+        feeder = parent;
+    }
+    return label;
+}
+}  // namespace
+
 std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::MLNode>& nodes,
                                                          const std::vector<gui::NodeLink>& links) {
-    const auto* split = FindTrainingSplit(nodes);
+    const auto* split = FindTrainingSplit(nodes, links);
     if (!split) return std::nullopt;
 
     const auto param = [](const gui::MLNode& node, const char* key) -> std::string {
@@ -44,26 +82,36 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     // reads it: the Data Loader's shuffle orders the batches and has no say.
     const std::string shuffle = param(*split, "shuffle");
     policy.shuffle = shuffle.empty() || shuffle == "true" || shuffle == "1";
-    policy.label_column = param(*split, "label_column");
+    policy.label_column = DeclaredColumn(*split, "label_column");
     // A continuous loss stratifies by the target's quantile bins (the loss
     // types UsesContinuousTargetMetrics reads; a plugin loss's targets are
     // known only at compile); so does a time-to-event loss, by its time's
     // (UsesValueTargets).
-    for (const auto& node : nodes)
+    const auto downstream = CollectReachableNodeIds(split->id, links);
+    for (const auto& node : nodes) {
+        if (!downstream.count(node.id)) continue;
         if (node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
             node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss ||
             node.type == gui::NodeType::CoxLoss)
             policy.continuous_target = true;
-    const auto ancestors = CollectAncestorNodeIds(TrainingInputFeeder(nodes, links), links);
-    const gui::MLNode* last_source = nullptr;
+    }
+
+    const int feeder = TrainingInputFeeder(nodes, links);
+    const auto ancestors = CollectAncestorNodeIds(feeder, links);
+    const gui::MLNode* source_input = nullptr;
     size_t source_count = 0;
+    std::string common_label;
     for (const auto& node : nodes) {
         if (!IsSource(node) || !ancestors.count(node.id)) continue;
+        const auto label = DataInputLabelColumn(node);
+        if (!source_count) common_label = label;
+        else if (common_label != label) common_label.clear();
         ++source_count;
-        // Preserve the old sorted walk's choice when several sources feed the split.
-        if (!last_source || node.id > last_source->id) last_source = &node;
+        source_input = &node;
     }
-    if (policy.label_column.empty() && last_source) policy.label_column = param(*last_source, "label_column");
+    if (source_count == 1) policy.training_input = source_input->id;
+    if (policy.label_column.empty()) policy.label_column = common_label;
+    else if (source_count == 1) policy.label_column = SourceColumn(policy.label_column, feeder, nodes, links);
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2
     // (the compiler refuses steps there).
@@ -74,11 +122,10 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         const gui::MLNode* source = FindNode(nodes, link.from_node);
         if (!source || !IsSource(*source)) return std::nullopt;
         (pin == 1 ? policy.validation_input : policy.test_input) = source->id;
-        (pin == 1 ? policy.validation_label_column : policy.test_label_column) = param(*source, "label_column");
+        (pin == 1 ? policy.validation_label_column : policy.test_label_column) = DataInputLabelColumn(*source);
     }
     if (policy.Supplies()) {
         if (source_count != 1) return std::nullopt;
-        policy.training_input = last_source->id;
         // The compiler's shares: a supplied role takes no share of the training rows.
         if (policy.validation_input >= 0) policy.val = 0.0f;
         if (policy.test_input >= 0) policy.test = 0.0f;

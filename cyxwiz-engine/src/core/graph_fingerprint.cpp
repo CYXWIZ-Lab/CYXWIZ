@@ -117,7 +117,7 @@ struct RunGraph {
 
     RunGraph(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links)
         : view(nodes, links), incoming(BuildIncomingNodeMap(links)) {
-        const auto* split = training_input::FindTrainingSplit(nodes);
+        const auto* split = training_input::FindTrainingSplit(nodes, links);
         if (!split) return;
 
         // TrainingSplitPolicyOf joins the supplied rows at the training

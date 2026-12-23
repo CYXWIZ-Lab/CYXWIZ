@@ -9,6 +9,7 @@
 // the partition; exports leave it out.
 
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/training_input_preparation.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/node_executors/count_vectorizer_operator.h"
 #include "../src/core/node_executors/linear_algebra_operators.h"
@@ -297,6 +298,14 @@ void CheckExecutor() {
     PipelineExecutor plain;
     Check(plain.ExecutePipeline(pipeline(false)), "a run without a split: " + plain.GetLastError());
     Check(scaled(plain)->schema()->GetFieldIndex(kSplitPartitionColumn) < 0, "no split: the rows are not marked");
+
+    auto invalid = nlohmann::json::parse(pipeline(true));
+    invalid["training_split"]["training_input"] = 1;
+    invalid["training_split"]["label_column"] = "absent";
+    PipelineExecutor missing;
+    Check(!missing.ExecutePipeline(invalid.dump()), "unavailable source label must stop before fitting");
+    Check(missing.GetLastError().find("absent") != std::string::npos,
+          "missing target diagnostic names the column: " + missing.GetLastError());
 
     PipelineExecutor split;
     Check(split.ExecutePipeline(pipeline(true)), "a run with the training split: " + split.GetLastError());
@@ -779,7 +788,90 @@ void CheckLinearSteps() {
     fs::remove(comma_state);
 }
 
+void CheckGraphSplitPolicy() {
+    using gui::NodeType;
+    const auto node = [](int id, NodeType type) {
+        gui::MLNode n{};
+        n.id = id;
+        n.type = type;
+        n.inputs = {{id * 10 + 1}, {id * 10 + 2}, {id * 10 + 3}};
+        n.outputs = {{id * 10 + 4}};
+        return n;
+    };
+    auto source = node(9, NodeType::DataInput);
+    source.parameters = {{"file_category", "text"}, {"text_label_column", " genre "}};
+    auto tokenizer = node(2, NodeType::TextTokenizer);
+    tokenizer.parameters["label_col"] = "genre";
+    auto split = node(3, NodeType::DataSplit);
+    split.parameters["stratified"] = "true";
+    const auto loader = node(4, NodeType::DataLoader);
+    const auto loss = node(5, NodeType::CrossEntropyLoss);
+    std::vector<gui::NodeLink> links = {{1,9,94,2,21}, {2,2,24,3,31}, {3,3,34,4,41}, {4,4,44,5,51}};
+    const auto policy = TrainingSplitPolicyOf({source, tokenizer, split, loader, loss}, links);
+    Check(policy && policy->stratified && policy->label_column == "genre",
+          "partitioning must read the text target before tokenization");
+    const auto restored = TrainingSplitPolicyFromJson({{"training_split", TrainingSplitPolicyJson(*policy)}});
+    Check(restored && restored->label_column == "genre", "pipeline and cache retain the raw label");
+
+    auto renamed = split;
+    renamed.parameters["label_column"] = "y";
+    const auto mapped = TrainingSplitPolicyOf({source, tokenizer, renamed, loader, loss}, links);
+    Check(mapped && mapped->label_column == "genre", "map the declared token class output to its source label");
+    auto first = node(2, NodeType::RenameColumns);
+    first.parameters["mapping"] = "genre:category,extra:other";
+    auto second = node(7, NodeType::RenameColumns);
+    second.parameters["rename_map"] = "foo:bar; category:target";
+    renamed.parameters["label_column"] = "target";
+    const auto twice = TrainingSplitPolicyOf({renamed, first, loader, second, loss, source},
+        {{1,9,94,2,21}, {2,2,24,7,71}, {3,7,74,3,31}, {4,3,34,4,41}, {5,4,44,5,51}});
+    Check(twice && twice->label_column == "genre", "follow both rename steps back to the source field");
+    auto other = node(8, NodeType::DataSplit);
+    other.parameters["label_column"] = "wrong";
+    links.push_back({7,9,94,8,81});
+    auto unused = node(6, NodeType::MSELoss);
+    const auto scoped = TrainingSplitPolicyOf({other, unused, loss, loader, split, tokenizer, source}, links);
+    Check(scoped && scoped->label_column == "genre" && !scoped->continuous_target &&
+              TrainingInputFeeder({other, split, tokenizer, source, loader, loss}, links) == 2,
+          "unrelated nodes and creation order cannot override the active path");
+    links.pop_back();
+    auto val = node(10, NodeType::DataInput);
+    val.parameters = {{"file_category", "text"}, {"text_label_column", "dev_kind"}};
+    auto test = node(11, NodeType::DataInput);
+    test.parameters = {{"file_category", "text"}, {"text_label_column", "test_kind"}};
+    auto supplied = links;
+    supplied.push_back({5,10,104,3,32});
+    supplied.push_back({6,11,114,3,33});
+    const auto roles = TrainingSplitPolicyOf({test, val, source, tokenizer, split, loader, loss}, supplied);
+    Check(roles && roles->training_input == 9 && roles->validation_label_column == "dev_kind" &&
+              roles->test_label_column == "test_kind" && roles->train == 1,
+          "each supplied pin resolves its own label");
+    source.parameters["label_column"] = "category";
+    links = {{1,9,94,3,31}, {3,3,34,4,41}, {4,4,44,5,51}};
+    const auto generic = TrainingSplitPolicyOf({source, split, loader, loss}, links);
+    Check(generic && generic->label_column == "category", "explicit input label takes precedence");
+    split.parameters["label_column"] = " score ";
+    const auto override_label = TrainingSplitPolicyOf({source, split, loader, node(5, NodeType::MSELoss)}, links);
+    Check(override_label && override_label->label_column == "score" && override_label->continuous_target,
+          "split override and connected continuous loss");
+    source.parameters.erase("label_column");
+    source.parameters["file_category"] = "tabular";
+    split.parameters.erase("label_column");
+    const auto none = TrainingSplitPolicyOf({source, split, loader, loss}, links);
+    Check(none && none->label_column.empty(), "a stale text setting cannot label a tabular graph");
+    split.parameters["stratified"] = "false";
+    split.parameters["shuffle"] = "false";
+    Check(!TrainingSplitPolicyOf({source, split, loader, loss}, links), "ordered input keeps row order");
+    split.parameters["shuffle"] = "true";
+    const auto shuffled = TrainingSplitPolicyOf({source, split, loader, loss}, links);
+    Check(shuffled && shuffled->shuffle && !shuffled->stratified, "explicit shuffle without labels");
+    auto series = node(2, NodeType::TimeSeriesWindow);
+    links = {{1,9,94,2,21}, {2,2,24,3,31}, {3,3,34,4,41}, {4,4,44,5,51}};
+    Check(!TrainingSplitPolicyOf({source, series, split, loader, loss}, links),
+          "a time series path owns its partition");
+}
+
 int main() {
+    CheckGraphSplitPolicy();
     CheckOperators();
     CheckPCA();
     CheckTrainSubsetAndLabels();

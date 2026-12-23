@@ -32,7 +32,7 @@ struct TrainingSplitPolicy {
     uint32_t seed = 42;
     bool stratified = false;
     bool shuffle = true;
-    int training_input = -1;    // the Data Input the supplied rows join (-1: none supplied)
+    int training_input = -1;    // unique training source, or -1 for legacy / multiple inputs
     int validation_input = -1;  // the Data Input on the Split's Validation pin
     int test_input = -1;        // the Data Input on the Split's Test pin
     std::string validation_label_column;  // its label column, renamed to label_column
@@ -50,8 +50,8 @@ inline nlohmann::json TrainingSplitPolicyJson(const TrainingSplitPolicy& policy)
                         {"test", policy.test}, {"seed", policy.seed}, {"stratified", policy.stratified},
                         {"shuffle", policy.shuffle}};
     if (policy.continuous_target) j["continuous_target"] = true;
+    if (policy.training_input >= 0) j["training_input"] = policy.training_input;
     if (policy.Supplies()) {
-        j["training_input"] = policy.training_input;
         j["validation_input"] = policy.validation_input;
         j["test_input"] = policy.test_input;
         j["validation_label_column"] = policy.validation_label_column;

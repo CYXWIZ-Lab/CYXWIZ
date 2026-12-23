@@ -22,7 +22,9 @@ epoch. It cannot tell you which row caused a change in loss.
 
 1. Open `examples/cyxgraph/review_sentiment_classifier.cyxgraph` in a local
    project. The example uses `examples/datasets/review_sentences.csv`.
-   Check that **Data Input** points to that file.
+   Check that **Data Input** points to that file and selects `sentiment`
+   as its text label. **Data Split** requests stratification with seed `42`.
+   Leave the split label empty to use the source selection.
 2. Open **View > Panels > Studio Debugger**. In **Layer capture**, select
    **Record backward history**. The choice applies to subsequent runs in
    this session. The recording can contain targets, scores and row IDs.
@@ -82,18 +84,31 @@ predictions will depend on the run.
 
 ## Check split evidence
 
-1. Open **Split audit**. Compare the requested policy with the recorded
-   assignment method. **Unverified** means the recording cannot confirm
-   the method. Check the preparation log before relying on class balance.
-   For example, one sentiment run requested **Stratified** but recorded
-   **Shuffled**. The 2,400 training rows included 1,205 negative and
-   1,195 positive examples. The counts describe the result. The stored
-   assignment method explains the warning.
-2. Compare loader counts with prepared class counts where available.
-   Resampling can change how many examples a loader uses. Matching sizes
-   alone cannot prove the same rows were assigned.
-3. Return to **Node replay** to inspect saved calls. Clear **Record
+1. Open **Split audit** on your new recording. Check **Requested** and
+   **Applied policy**. For this graph, expect **Stratified** and **By class**.
+   The engine assigns rows before the tokenizer learns its vocabulary.
+   The loader can shuffle training batches without changing those assignments.
+2. Compare the prepared counts with this table. The review file has 1,500
+   examples of each class. Other datasets can have different proportions.
+
+   | Split | Negative | Positive | Total |
+   | --- | ---: | ---: | ---: |
+   | Training | 1,200 | 1,200 | 2,400 |
+   | Validation | 150 | 150 | 300 |
+   | Test | 150 | 150 | 300 |
+
+3. Open an older recording if you have one. **Shuffled** describes the
+   assignment made in that run. An earlier run had 1,205 negative and 1,195
+   positive training rows, even though its total was also 2,400. Changing
+   the graph keeps saved results intact. **Unverified** means the recording
+   lacks evidence of the method. Resampling can change loader counts.
+4. Return to **Node replay** to inspect saved calls. Clear **Record
    backward history** in **Layer capture** when finished.
+
+If preparation cannot find the requested label, inspect the connected
+**Data Input** and **Data Split**. A split label overrides the input label.
+For a renamed column, check the mapping back to the source. A target created
+by a formula may be unavailable when the engine first partitions the rows.
 
 Repeat with `examples/cyxgraph/cats_dogs_classifier.cyxgraph` or
 `examples/cyxgraph/speech_command_classifier.cyxgraph` using the image

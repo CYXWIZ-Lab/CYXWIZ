@@ -5,6 +5,7 @@
 #include "../src/core/model_builder.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/training_input_preparation.h"
+#include "../src/core/split_partitioning.h"
 
 #include <arrow/api.h>
 
@@ -109,6 +110,68 @@ cyxwiz::TrainingConfiguration MakeTrainingConfig(
     return config;
 }
 
+void CheckPreparedTextSplit(const std::filesystem::path& dir) {
+    const auto csv = dir / "sources.csv";
+    {
+        std::ofstream out(csv);
+        out << "text,origin,other\n";
+        for (int i = 0; i < 50; ++i)
+            out << "document " << i << "," << (i < 20 ? "north" : "south") << "," << (i % 2) << "\n";
+    }
+    auto source = MakeDataInputNode(csv);
+    source.parameters["file_category"] = "text";
+    source.parameters["text_label_column"] = "origin";
+    auto tokenizer = MakeTokenizerNode();
+    tokenizer.parameters["label_col"] = "origin";
+    gui::MLNode split{};
+    split.id = 3;
+    split.type = gui::NodeType::DataSplit;
+    split.inputs = {{31, gui::PinType::Dataset, "Training Dataset", true}};
+    split.parameters = {{"stratified", "true"}, {"seed", "73"}};
+    const std::vector<gui::NodeLink> links = {{1, 1, 0, 2, 0}, {2, 2, 0, 3, 31}};
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    // The GUI loads the source before computing the prepared-cache key.
+    const std::string dataset_name = "review_sources";
+    source.parameters["dataset_name"] = dataset_name;
+    Check(registry.LoadTabularCSV(csv.string(), dataset_name, true, ',', 0, 0, false) ==
+              cyxwiz::DataRegistry::TabularLoadBackend::InMemory, "register the source schema");
+    cyxwiz::MaterializationCacheConfig cache;
+    cache.cache_root = dir / "split_cache";
+    cache.mode = cyxwiz::MaterializationCacheMode::Rebuild;
+    const auto prepare = [&](bool cached) {
+        const auto result = cyxwiz::PrepareStepResult({split, tokenizer, source}, links, 2, registry, {}, cache);
+        Check(result.ok && result.from_disk == cached, "text split cache selection: " + result.error);
+        const auto dataset = registry.GetArrowDataset(result.dataset);
+        Check(dataset && dataset->GetArrowTable(), "prepared text table");
+        const auto table = dataset->GetArrowTable();
+        const auto field = table->schema()->GetFieldByName(cyxwiz::kSplitPartitionColumn);
+        Check(field && field->metadata() &&
+                  field->metadata()->Get("cyxwiz.partition.method").ValueOr("") == "By class",
+              "class split survives tokenization and reload");
+        const auto parts = cyxwiz::PartitionValues(table);
+        Check(parts.size() == 50, "each source row keeps its role");
+        registry.UnregisterTabularDataset(result.dataset);
+        return parts;
+    };
+    const auto first = prepare(false);
+    std::vector<int> counts(6);
+    for (size_t i = 0; i < first.size(); ++i) {
+        Check(first[i] >= 0 && first[i] < 3, "valid split role");
+        ++counts[(i < 20 ? 0 : 3) + first[i]];
+    }
+    Check(counts == std::vector<int>({16, 2, 2, 24, 3, 3}), "preserve unequal class shares");
+    cache.mode = cyxwiz::MaterializationCacheMode::Auto;
+    Check(prepare(true) == first, "reload the identical assignments");
+    split.parameters["seed"] = "74";
+    cache.mode = cyxwiz::MaterializationCacheMode::Rebuild;
+    const auto second = prepare(false);
+    Check(second != first, "new seed changes assignments");
+    cache.mode = cyxwiz::MaterializationCacheMode::Auto;
+    split.parameters["seed"] = "73";
+    Check(prepare(true) == first, "a different seed cannot overwrite the first split");
+    registry.UnregisterTabularDataset(dataset_name);
+}
+
 } // namespace
 
 int main() {
@@ -117,6 +180,7 @@ int main() {
         "cyxwiz_text_arrow_training_launch";
     std::filesystem::create_directories(work_dir);
     std::filesystem::current_path(work_dir);
+    CheckPreparedTextSplit(work_dir);
 
     // The step before training runs in the pipeline run (TOFIX178 S0-e),
     // the same engine as the canvas; training reads its result.

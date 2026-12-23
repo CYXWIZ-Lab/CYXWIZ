@@ -1,4 +1,5 @@
 #include "pipeline_executor.h"
+#include "graph_label_column.h"
 #include "user_folders.h"
 #include "column_list.h"
 #include "fitted_state_link.h"
@@ -262,28 +263,6 @@ std::string ToUpperAscii(std::string value) {
 // Appends the names in a column list (quoted names: core/column_list.h).
 void ParseCommaList(const std::string& value, std::vector<std::string>& out) {
     for (auto& name : cyxwiz::ParseColumnList(value)) out.push_back(std::move(name));
-}
-
-std::map<std::string, std::string> ParseRenameMapping(const std::string& mapping) {
-    std::map<std::string, std::string> result;
-    std::stringstream pairs(mapping);
-    std::string pair;
-    while (std::getline(pairs, pair, ',')) {
-        std::stringstream semicolon_pairs(pair);
-        std::string semicolon_pair;
-        while (std::getline(semicolon_pairs, semicolon_pair, ';')) {
-            const auto delimiter = semicolon_pair.find(':');
-            if (delimiter == std::string::npos) {
-                continue;
-            }
-            const std::string old_name = TrimString(semicolon_pair.substr(0, delimiter));
-            const std::string new_name = TrimString(semicolon_pair.substr(delimiter + 1));
-            if (!old_name.empty() && !new_name.empty()) {
-                result[old_name] = new_name;
-            }
-        }
-    }
-    return result;
 }
 
 std::string ScalarToColumnName(const std::shared_ptr<arrow::Scalar>& scalar) {
@@ -5780,6 +5759,7 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     // A supplied Validation / Test input joins the training input's rows; it
     // is not a source of its own.
     if (input_node == split_policy_->validation_input || input_node == split_policy_->test_input) return name;
+    if (split_policy_->training_input >= 0 && input_node != split_policy_->training_input) return name;
     auto& registry = DataRegistry::Instance();
     const auto dataset = registry.GetArrowDataset(name);
     if (!dataset || !dataset->GetArrowTable()) {
@@ -5797,7 +5777,7 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         std::shared_ptr<arrow::Table> table;
     };
     std::vector<SuppliedInput> supplied_inputs;
-    if (input_node == policy.training_input) {
+    if (policy.Supplies() && input_node == policy.training_input) {
         for (const auto& [supplied_node, part, role, supplied_label] :
              {std::tuple{policy.validation_input, int8_t{1}, std::string("Validation"), policy.validation_label_column},
               std::tuple{policy.test_input, int8_t{2}, std::string("Test"), policy.test_label_column}}) {
@@ -5828,14 +5808,26 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     }
     const bool stratify =
         policy.stratified && dataset->GetArrowTable()->schema()->GetFieldIndex(policy.label_column) >= 0;
-    if (policy.stratified && !stratify)
-        spdlog::warn("[Pipeline] the label '{}' is not in '{}': its partition is not stratified", policy.label_column,
-                     name);
+    if (policy.stratified && !stratify) {
+        const auto reason = policy.label_column.empty() ? "no source label is selected" :
+            "source label '" + policy.label_column + "' is missing or ambiguous";
+        if (policy.training_input >= 0) {
+            ReportError("Data Split cannot stratify '" + name + "' before preprocessing because " + reason +
+                        ". Select a label available on Data Input or turn off Stratified.");
+            return {};
+        }
+        spdlog::warn("[Pipeline] '{}' cannot be stratified because {}", name, reason);
+    }
     auto partitioned = AddSplitPartitionColumn(
         dataset->GetArrowTable(),
         SplitPartitionOptions{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle, policy.seed,
                               stratify, "[Pipeline] Train rows of '" + name + "'", policy.continuous_target});
     if (!partitioned.ok()) {
+        if (policy.stratified && policy.training_input >= 0) {
+            ReportError("Data Split cannot stratify '" + name + "' on '" + policy.label_column +
+                        "' before preprocessing. " + partitioned.status().ToString());
+            return {};
+        }
         spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): its steps learn from every row", name,
                      partitioned.status().ToString());
         return name;
@@ -7809,7 +7801,7 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                                    std::pair{link.node_id, *link.source_pin_index});
                     // PartitionedSource also reads the supplied Validation and
                     // Test inputs when this link reads the training source.
-                    if (split_policy_ && link.node_id == split_policy_->training_input) {
+                    if (split_policy_ && split_policy_->Supplies() && link.node_id == split_policy_->training_input) {
                         copy_entry(ctx.node_results, task_ctx.node_results, split_policy_->validation_input);
                         copy_entry(ctx.node_results, task_ctx.node_results, split_policy_->test_input);
                     }
@@ -10521,17 +10513,11 @@ bool PipelineExecutor::ExecuteCorrelationMatrix(const Node& node, ExecutionConte
 bool PipelineExecutor::ExecuteRenameColumns(const Node& node, ExecutionContext& ctx) {
     std::string input_dataset_name = GetInputDatasetName(node, ctx);
     if (input_dataset_name.empty()) {
-        ReportError("RenameColumns: No input dataset");
+        ReportMissingInput("RenameColumns");
         return false;
     }
 
-    auto rename_map_it = node.parameters.find("rename_map");
-    auto mapping_it = node.parameters.find("mapping");
-    const std::string mapping =
-        (mapping_it != node.parameters.end() && !mapping_it->second.empty())
-            ? mapping_it->second
-            : ((rename_map_it != node.parameters.end()) ? rename_map_it->second : "");
-    const auto rename_map = ParseRenameMapping(mapping);
+    const auto rename_map = ParseRenameMapping(node.parameters);
     if (rename_map.empty()) {
         ReportError("RenameColumns: mapping must contain old_name:new_name pairs");
         return false;

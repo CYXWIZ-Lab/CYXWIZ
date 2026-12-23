@@ -27,16 +27,16 @@ limits of a feature are described on the feature's page.
 
 ## Training
 
-### Review sentiment can skip stratification
+### Earlier text runs can have shuffled splits
 
-In `examples/cyxgraph/review_sentiment_classifier.cyxgraph`, **Data Split**
-can miss the `sentiment` column configured for text. The preparation log
-then says `its partition is not stratified`. Training can continue on CPU
-or CUDA with a shuffled split that does not preserve class proportions.
+Earlier builds could miss the selected text label before tokenization.
+An affected run requested stratification but assigned rows by shuffling.
+The total sizes can still be correct. Reopening a run preserves its
+original assignments.
 
-Check the class counts in each split before you compare runs. The overall
-80/10/10 sizes can still be correct. If a run reuses prepared data, check
-the log from the original preparation.
+In the current build, start a new training run with the source label
+selected. [Check the new split evidence](tutorials/studio-debugger-sample-trace.md#check-split-evidence)
+before comparing it with an older run.
 
 ## GPU runtimes
 
