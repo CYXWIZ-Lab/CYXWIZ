@@ -243,7 +243,8 @@ can say how much by defining `cached_elements_per_sample(self,
 sample_input_shape)`; one whose `backward` allocates large temporaries can
 define `backward_working_elements_per_sample(self, sample_input_shape)`. Both
 return a number of elements per sample (the shape has no batch axis) and
-default to 0.
+default to 0. When both are 0, the estimate says that it does not count what
+your module keeps.
 
 ## 5. Training and evaluation mode
 

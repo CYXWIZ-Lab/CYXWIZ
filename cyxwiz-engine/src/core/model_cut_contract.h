@@ -5,8 +5,8 @@
 // keeping them (recomputation), and running the parts on several machines.
 //
 // A description only. It is worked out from the TrainingConfiguration, builds
-// no model, touches no device and changes nothing about training; no
-// production code calls it yet, only test_model_cut_contract.cpp. That test
+// no model, touches no device and changes nothing about training. The memory
+// estimate reads it (model_memory_estimate.h). test_model_cut_contract.cpp
 // compares the state tables with the models the builder makes, so a layer
 // whose parameters change fails there.
 //

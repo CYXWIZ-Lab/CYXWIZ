@@ -258,6 +258,31 @@ TEST_CASE("An OpenCL device carries the name of the device that computes",
     }
 }
 
+TEST_CASE("A device says whether it computes in the computer's RAM",
+          "[device][identity]") {
+    const cyxwiz::DeviceInfo unknown{};
+    CHECK_FALSE(unknown.shares_host_memory);
+    CHECK_FALSE(unknown.shares_host_memory_known);
+
+    const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
+    REQUIRE(device != nullptr);
+    const cyxwiz::DeviceInfo info = device->GetInfo();
+    INFO(info.name << ": shared " << info.shares_host_memory << ", known "
+                   << info.shares_host_memory_known);
+    if (info.shares_host_memory) CHECK(info.shares_host_memory_known);
+    if (info.kind == cyxwiz::DeviceKind::CPU) CHECK(info.shares_host_memory);
+    if (info.type == cyxwiz::DeviceType::CUDA ||
+        info.type == cyxwiz::DeviceType::OPENCL) {
+        CHECK(info.shares_host_memory_known);
+    }
+    // Graphics cards with memory of their own.
+    for (const char* card : {"GeForce", "Quadro", "RTX", "Radeon RX"}) {
+        if (info.name.find(card) != std::string::npos) {
+            CHECK_FALSE(info.shares_host_memory);
+        }
+    }
+}
+
 TEST_CASE("Physical identity uses stable provider fields and never names",
           "[device][identity]") {
     cyxwiz::DeviceInfo cuda{};
