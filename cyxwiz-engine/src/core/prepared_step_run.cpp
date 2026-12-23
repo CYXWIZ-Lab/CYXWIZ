@@ -34,7 +34,7 @@ bool WritePipeline(const std::vector<gui::MLNode>& nodes, const std::vector<gui:
     if (!slice) wires.reserve(links.size());
     const bool supplied = slice && policy && policy->Supplies() && slice->count(policy->training_input);
     for (const auto& node : nodes) {
-        if (IsVisualizationNode(node.type)) continue;
+        if (IsOutsideTheModel(node.type)) continue;
         if (slice) {
             const bool extra = supplied && (node.id == policy->validation_input || node.id == policy->test_input);
             if (!slice->count(node.id) && !extra) continue;

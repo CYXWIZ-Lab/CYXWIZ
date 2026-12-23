@@ -124,7 +124,13 @@ std::string Sha256Text(const std::string& text) {
 std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                           FingerprintRule rule) {
     std::vector<const gui::MLNode*> sorted;
-    for (const auto& node : nodes) sorted.push_back(&node);
+    // A Mel to Audio node only says how Speak makes sound: with it, without it
+    // or with other settings it is the same run (TOFIX251 251.18).
+    std::set<int> speak_only;
+    for (const auto& node : nodes) {
+        if (node.type == gui::NodeType::MelToAudio) speak_only.insert(node.id);
+        else sorted.push_back(&node);
+    }
     std::sort(sorted.begin(), sorted.end(), [](const gui::MLNode* a, const gui::MLNode* b) { return a->id < b->id; });
     nlohmann::json graph = {{"nodes", nlohmann::json::array()}, {"links", nlohmann::json::array()}};
     for (const gui::MLNode* node : sorted) {
@@ -142,7 +148,7 @@ std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vect
     }
     std::vector<std::array<int, 5>> sorted_links;
     for (const auto& link : links)
-        sorted_links.push_back({link.from_node, link.from_pin, link.to_node, link.to_pin, static_cast<int>(link.type)});
+        if (!speak_only.count(link.from_node) && !speak_only.count(link.to_node)) sorted_links.push_back({link.from_node, link.from_pin, link.to_node, link.to_pin, static_cast<int>(link.type)});
     std::sort(sorted_links.begin(), sorted_links.end());
     for (const auto& link : sorted_links) graph["links"].push_back(link);
     return Sha256Text(graph.dump());

@@ -21,6 +21,15 @@ struct SpeakPlan {
     bool reads_speaker = false;
 };
 
+// An output of the model that a loss trains against the recordings (the audio
+// part), past any Output node.
+struct TrainedMelOutput {
+    int node_id = -1;
+    int pin_id = -1;
+    bool aligner_prior = false;  // it only trains a Monotonic Alignment and is never spoken
+};
+std::vector<TrainedMelOutput> TrainedMelOutputs(const TrainingConfiguration& config);
+
 // The Speak part of `config`, a compiled speech graph. Throws
 // std::runtime_error with what to change when the graph cannot speak.
 SpeakPlan BuildSpeakPlan(const TrainingConfiguration& config);

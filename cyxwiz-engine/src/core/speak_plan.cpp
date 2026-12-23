@@ -88,18 +88,29 @@ Ancestors AncestorsOf(const TrainingConfiguration& config, const CompiledGraphEd
     return found;
 }
 
-// The Mel output: the loss it trains with, and the link into it.
+// An output trained against the recordings: the link into its loss, and what
+// it is made from.
 struct MelOutput {
-    size_t loss = 0;
+    TrainedMelOutput trained;
     CompiledGraphEdge link;
     Ancestors ancestors;
 };
 
-// The one place that says which output is the model's Mel. A node of the graph
-// that names the Mel output explicitly is to be looked for first, here; without
-// one, it is the one output trained against the recordings (the audio part),
-// the aligner's prior left out.
-MelOutput FindMelOutput(const TrainingConfiguration& config) {
+// `edge`, or the one into the Output node it leaves: an Output node hands its
+// input on and is no layer.
+CompiledGraphEdge PastOutputNodes(const CompiledGraphPlan& plan, CompiledGraphEdge edge) {
+    for (size_t guard = 0; guard < plan.nodes.size(); ++guard) {
+        const CompiledGraphNode* from = NodeOf(plan, edge.from_node_id);
+        if (!from || from->type != gui::NodeType::Output) break;
+        const auto into = std::find_if(plan.edges.begin(), plan.edges.end(),
+                                       [&](const auto& e) { return e.to_node_id == from->node_id; });
+        if (into == plan.edges.end()) break;
+        edge = *into;
+    }
+    return edge;
+}
+
+std::vector<MelOutput> OutputsTrainedOnRecordings(const TrainingConfiguration& config) {
     const CompiledGraphPlan& plan = config.graph_plan;
     std::vector<MelOutput> outputs;
     for (size_t i = 0; i < config.losses.size(); ++i) {
@@ -109,14 +120,29 @@ MelOutput FindMelOutput(const TrainingConfiguration& config) {
             return edge.to_node_id == loss.node_id && edge.to_pin_id == loss.prediction_pin_id;
         });
         if (link == plan.edges.end()) continue;
-        MelOutput output{i, *link, AncestorsOf(config, *link)};
-        const bool prior =
+        MelOutput output{{}, *link, AncestorsOf(config, *link)};
+        const CompiledGraphEdge made = PastOutputNodes(plan, *link);
+        output.trained = {made.from_node_id, made.from_pin_id, false};
+        output.trained.aligner_prior =
             std::any_of(output.ancestors.nodes.begin(), output.ancestors.nodes.end(), [&](int id) {
                 const auto layer = LayerOf(config, id);
                 return layer && config.layers[*layer].aligner_prior;
             });
-        if (!prior) outputs.push_back(std::move(output));
+        outputs.push_back(std::move(output));
     }
+    return outputs;
+}
+
+// The one place that says which output is the model's Mel: the one its Mel to
+// Audio node reads; without the node, the one output trained against the
+// recordings (the audio part), the aligner's prior left out.
+MelOutput FindMelOutput(const TrainingConfiguration& config) {
+    const CompiledGraphPlan& plan = config.graph_plan;
+    std::vector<MelOutput> outputs = OutputsTrainedOnRecordings(config);
+    const CompiledMelToAudio* node = config.mel_to_audio.empty() ? nullptr : &config.mel_to_audio.front();
+    std::erase_if(outputs, [node](const MelOutput& output) {
+        return output.trained.aligner_prior || (node && output.trained.pin_id != node->from_pin_id);
+    });
     if (outputs.empty())
         CannotSpeak("none of its outputs is trained against the recordings. Wire the layer that gives the Mel into a "
                     "loss whose Targets come from the Data Loader's audio pin, and train again");
@@ -127,12 +153,19 @@ MelOutput FindMelOutput(const TrainingConfiguration& config) {
                      NameOf(plan, outputs[i].link.from_node_id) + " (loss " +
                      NameOf(plan, outputs[i].link.to_node_id) + ")";
         CannotSpeak(std::to_string(outputs.size()) + " of its outputs are trained against the recordings, " + names +
-                    ", and nothing says which one is the Mel to hear. Keep one of these losses and train again");
+                    ", and nothing says which one is the Mel to hear. Add a Mel to Audio node on the one to hear, or keep one "
+                    "of these losses, and train again");
     }
     return std::move(outputs.front());
 }
 
 }  // namespace
+
+std::vector<TrainedMelOutput> TrainedMelOutputs(const TrainingConfiguration& config) {
+    std::vector<TrainedMelOutput> trained;
+    for (const MelOutput& output : OutputsTrainedOnRecordings(config)) trained.push_back(output.trained);
+    return trained;
+}
 
 SpeakPlan BuildSpeakPlan(const TrainingConfiguration& config) {
     const CompiledGraphPlan& plan = config.graph_plan;

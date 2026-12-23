@@ -1752,6 +1752,19 @@ void CheckMonotonicAlignmentExport() {
     options.padded_targets = {"audio"};
     const auto out = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options);
     const std::string& code = out.code;
+    {
+        // Speak only: the code is the same but for the line that says so.
+        auto speaking = g;
+        const int sound = speaking.Add(gui::NodeType::MelToAudio, "Speech\nimport os");
+        speaking.Link(a.frames_head, sound);
+        for (const auto framework : {cyxwiz::CodeFramework::PyTorch, cyxwiz::CodeFramework::Keras}) {
+            const auto with = cyxwiz::ExportGraphCode(speaking.nodes, speaking.links, framework, options).code;
+            const auto without = cyxwiz::ExportGraphCode(g.nodes, g.links, framework, options).code;
+            Check(!without.empty() && with == "# Mel to Audio 'Speech import os' is left out: it turns the Mel into sound "
+                                              "in Speak only and takes no part in training.\n" + without,
+                  "a Mel to Audio node is left out of the code, with a comment");
+        }
+    }
     const auto v = [](int id) { return "v" + std::to_string(id); };
     Check(Contains(code, "class MonotonicAlignment(nn.Module):\n") && Contains(code, "        with torch.no_grad():\n") &&
               Contains(code, "torch.bmm(y, mu.transpose(1, 2))") &&

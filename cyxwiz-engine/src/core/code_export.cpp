@@ -4510,7 +4510,28 @@ std::vector<int> GraphCodeExporter::TopologicalSort() {
 
 GraphCodeExport ExportGraphCode(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
                                 CodeFramework framework, const CodeExportOptions& options) {
-    return GraphCodeExporter(nodes, links, options).Export(framework);
+    // A Mel to Audio node only runs in Speak: the code is that of the graph
+    // without it, and says so.
+    std::vector<MLNode> written;
+    std::string left_out;
+    for (const auto& node : nodes) {
+        if (node.type != NodeType::MelToAudio) {
+            written.push_back(node);
+            continue;
+        }
+        std::string name = node.name;
+        std::replace_if(name.begin(), name.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+        left_out += "# Mel to Audio '" + name + "' is left out: it turns the Mel into sound in Speak only and takes no "
+                    "part in training.\n";
+    }
+    if (left_out.empty()) return GraphCodeExporter(nodes, links, options).Export(framework);
+    std::vector<NodeLink> written_links;
+    for (const auto& link : links)
+        if (std::any_of(written.begin(), written.end(), [&](const MLNode& n) { return n.id == link.to_node; }))
+            written_links.push_back(link);
+    GraphCodeExport out = GraphCodeExporter(written, written_links, options).Export(framework);
+    if (!out.code.empty()) out.code = left_out + out.code;
+    return out;
 }
 
 }  // namespace cyxwiz

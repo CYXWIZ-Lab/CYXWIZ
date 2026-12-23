@@ -37,6 +37,7 @@
 #include "../src/core/executable_model.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
+#include "../src/core/graph_run_identity.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/paired_speech_text.h"
@@ -680,7 +681,8 @@ void TestLoadRefusals(const fs::path& root) {
         two.Link(NodeNamed(two, "Mel"), loss, 0, 1);
         two.Link(loss, NodeNamed(two, "Adam"));
         refused("two Mel outputs", Made(two),
-                {"2 of its outputs", "'Frames head' (loss 'Loss')", "'Second head' (loss 'Second loss')"});
+                {"2 of its outputs", "'Frames head' (loss 'Loss')", "'Second head' (loss 'Second loss')",
+                 "Add a Mel to Audio node on the one to hear"});
     }
     {
         // Each character's length, embedded beside its text: the set's own
@@ -900,6 +902,83 @@ void TestLoadedSetOfTheSameName(const fs::path& root) {
     Check(why.empty() && beside == before, "and the model speaks the same beside it " + why);
 }
 
+// --- The Mel to Audio node ----------------------------------------------
+
+void TestMelToAudioNode(const fs::path& root) {
+    std::cout << "the Mel to Audio node\n";
+    // Two heads trained against the recordings, each with a level of its own.
+    paired::Graph two = Frames();
+    const int head = two.Add(T::TimeDistributed, "Second head", {{"units", std::to_string(kBins)}});
+    const int loss = two.Add(T::MSELoss, "Second loss");
+    two.Link(NodeNamed(two, "Regulator"), head);
+    two.Link(head, loss, 0, 0);
+    two.Link(NodeNamed(two, "Mel"), loss, 0, 1);
+    two.Link(loss, NodeNamed(two, "Adam"));
+    const auto heard = [&](const std::string& from) {
+        paired::Graph g = two;
+        g.Link(NodeNamed(g, from), g.Add(T::MelToAudio, "Speech", {{"griffin_lim_steps", "3"}, {"momentum", "0.5"}, {"refine_steps", "7"}}));
+        Made made(g);
+        for (const auto& [name, level] : {std::pair{"Frames head", -10.0f}, std::pair{"Second head", -20.0f}}) {
+            made.Fill(std::string(name) + ".weight", 0.0f);
+            made.Fill(std::string(name) + ".bias", level);
+        }
+        return SpeakModel::Load(made.Save(root));
+    };
+    for (const auto& [name, level] : {std::pair{"Frames head", -10.0f}, std::pair{"Second head", -20.0f}}) {
+        std::unique_ptr<SpeakModel> model;
+        const std::string why = ThrownBy([&] { model = heard(name); });
+        Check(why.empty(), std::string("with two outputs, the node says to hear '") + name + "' " + why);
+        if (!model) continue;
+        const SpokenAudio spoken = model->Speak("cat", "", model->About().start);
+        Check(model->About().mel_output == "'" + std::string(name) + "'" && !spoken.mel.empty() &&
+                  std::all_of(spoken.mel.begin(), spoken.mel.end(), [&](float v) { return std::fabs(v - level) < 1e-4f; }),
+              "and that one's Mel is spoken: " + model->About().mel_output);
+        const SpeakOptions& start = model->About().start;
+        Check(start.griffin_lim_steps == 3 && start.momentum == 0.5f && start.refine_steps == 7 && start.speed == 1.0f,
+              "its settings are where Speak starts from");
+        SpeakOptions same;
+        same.griffin_lim_steps = 3;
+        same.momentum = 0.5f;
+        same.refine_steps = 7;
+        Check(spoken.samples == SoundOf(spoken, model->About().mel, same), "and they make the sound");
+    }
+    {
+        const auto old = SpeakModel::Load(Made(Frames()).Save(root));
+        const SpeakOptions& start = old->About().start;
+        Check(start.griffin_lim_steps == 32 && start.momentum == 0.99f && start.refine_steps == 50 &&
+                  old->About().mel_output == "'Frames head'",
+              "a checkpoint without the node speaks, from the defaults");
+    }
+
+    // Trained with the node and without it, on the same recordings.
+    const Entry entry = WriteSet(root / "node" / "data", false, true);
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("speech", entry);
+    paired::Graph without = Frames(), with = Frames();
+    with.Link(NodeNamed(with, "Frames head"), with.Add(T::MelToAudio, "Speech", {{"griffin_lim_steps", "4"}}));
+    // Kept in the middle of the graph, where a plan that saw it would change.
+    std::rotate(with.nodes.begin() + 4, with.nodes.end() - 1, with.nodes.end());
+    const std::string first = Train(entry, without, root / "node" / "without");
+    const std::string second = Train(entry, with, root / "node" / "with");
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("speech");
+    Check(first.empty() && second.empty(), "both train " + first + second);
+    if (!first.empty() || !second.empty()) return;
+    const Weights a = ReadStored(root / "node" / "without", without).weights;
+    const Weights b = ReadStored(root / "node" / "with", with).weights;
+    size_t values = 0;
+    for (const auto& [name, w] : a) values += w.size();
+    Check(!a.empty() && a == b, "bit for bit the same " + std::to_string(values) + " weights with and without it");
+    Check(cyxwiz::TrainingGraphFingerprint(with.nodes, with.links) ==
+              cyxwiz::TrainingGraphFingerprint(without.nodes, without.links),
+          "and the same graph to resume");
+    Check(cyxwiz::GraphCompiler{}.Compile(with.nodes, with.links, true).mel_to_audio.size() == 1, "the node is compiled");
+    const auto plain = SpeakModel::Load(root / "node" / "without");
+    const auto named = SpeakModel::Load(root / "node" / "with");
+    SpeakOptions options = named->About().start;
+    Check(options.griffin_lim_steps == 4 &&
+              plain->Speak("the red cat", "", options).samples == named->Speak("the red cat", "", options).samples,
+          "the saved graph keeps the node, and both speak the same");
+}
+
 void TimeSpeaking(const fs::path& root) {
     Made made(Frames());
     made.Fill("Duration head.weight", 0.0f);
@@ -944,6 +1023,7 @@ int main(int argc, char** argv) {
         TestTrained({"no_normalize", Frames()}, root);
 
         TestAgainstPyTorch(root);
+        TestMelToAudioNode(root);
         TestLoadRefusals(root);
         TestSpeakRefusals(root);
         TestCancelAndProgress(root);

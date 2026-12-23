@@ -76,6 +76,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -1128,10 +1129,176 @@ void CheckSecondLoss() {
           "a second loss on the same prediction refused: " + ErrorsOf(config));
 }
 
+// --- Mel to Audio (TOFIX251 251.18) ---------------------------------------
+
+// The speech graph of 24 bins ('Frames head' trained against 'Mel') and a Mel
+// to Audio node 'Speech' (the last node), wired from `from` unless it is empty.
+int NamedNode(const Graph& g, const std::string& name) {
+    for (const auto& node : g.nodes)
+        if (node.name == name) return node.id;
+    return -1;
+}
+
+Graph Speaking(const std::string& from, Graph g = cyxwiz::test::paired_graph::SpeechFramesGraph(16, 24).g) {
+    const int sound = g.Add(T::MelToAudio, "Speech");
+    if (!from.empty()) g.Link(NamedNode(g, from), sound);
+    return g;
+}
+
+void CheckMelToAudio() {
+    std::cout << "Mel to Audio\n";
+    using Aligner = cyxwiz::test::paired_graph::Aligner;
+    Install(Manifest());
+    const std::string wire = " Wire the layer trained against the Mel: 'Frames head'.";
+    const auto refused = [&](const std::string& what, const Graph& g, const std::string& expected) {
+        const auto config = Compile(g);
+        std::vector<std::string> errors;
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Error) errors.push_back(issue.message);
+        Check(!config.is_valid && errors == std::vector{expected} && config.mel_to_audio.back().problem == expected,
+              what + " refused: " + ErrorsOf(config));
+    };
+
+    const Graph good = Speaking("Frames head");
+    const auto config = Compile(good);
+    const auto plain = Compile(cyxwiz::test::paired_graph::SpeechFramesGraph(16, 24).g);
+    Check(config.is_valid && config.mel_to_audio.size() == 1 && config.mel_to_audio[0].problem.empty() &&
+              config.mel_to_audio[0].from_name == "Frames head" && config.mel_to_audio[0].values == 24,
+          "wired from the frames head it compiles " + ErrorsOf(config));
+    std::string said;
+    for (const auto& issue : config.issues)
+        if (issue.node_id == good.nodes.back().id && issue.level == cyxwiz::IssueLevel::Info) said = issue.message;
+    Check(said == "Speak can use this model: it runs the text through the graph to 'Frames head', and 'Speech' makes "
+                  "the sound.",
+          "and says so: " + said);
+    Check(plain.is_valid && config.layers.size() == plain.layers.size() &&
+              config.graph_plan.nodes.size() == plain.graph_plan.nodes.size() &&
+              config.graph_plan.edges.size() == plain.graph_plan.edges.size() && plain.mel_to_audio.empty(),
+          "the trained plan holds nothing of it");
+    refused("nothing on its pin", Speaking(""),
+            "Mel to Audio 'Speech' has nothing on its Mel pin: wire the layer trained against the Mel, 'Frames head', "
+            "or delete the node.");
+    refused("another width", Speaking("Regulator"),
+            "Mel to Audio 'Speech' reads 'Regulator', which gives 16 values a frame, and 'Mel' makes 24." + wire);
+    refused("the recording's own Mel", Speaking("Mel"),
+            "Mel to Audio 'Speech' reads the recording's own Mel from 'Mel'. Speak has only a text, no recording: wire "
+            "the layer that makes the Mel, 'Frames head'.");
+    {
+        Graph g = Speaking("");
+        g.Link(g.loader, g.nodes.back().id);
+        refused("the text", g,
+                "Mel to Audio 'Speech' reads 'Loader', which the model does not make: wire the layer that makes the "
+                "Mel, 'Frames head'.");
+    }
+    {
+        // As wide as the Mel, and read by no loss.
+        Graph g = cyxwiz::test::paired_graph::SpeechFramesGraph(24, 24).g;
+        refused("an output no loss trains", Speaking("Regulator", g),
+                "Mel to Audio 'Speech' reads 'Regulator', which no loss trains against the recordings." + wire);
+    }
+    {
+        Graph g = Speaking("Frames head");
+        const int second = g.Add(T::MelToAudio, "Again");
+        g.Link(NamedNode(g, "Frames head"), second);
+        refused("a second one", g,
+                "Mel to Audio 'Again' is a second one, and a model has one sound: 'Speech' is already there. Delete one "
+                "of them.");
+    }
+    {
+        const Aligner a = cyxwiz::test::paired_graph::AlignerGraph(24);
+        refused("the aligner's prior", Speaking("Prior", a.g),
+                "Mel to Audio 'Speech' reads 'Prior', which only trains the Monotonic Alignment and is never spoken." +
+                    wire);
+        Check(Compile(Speaking("Frames head", a.g)).is_valid, "beside a prior the frames head is spoken");
+    }
+    {
+        Graph g = Speaking("Frames head");
+        g.Node(NamedNode(g, "Mel")).type = T::MFCC;
+        const auto mfcc = Compile(g);
+        Check(Has(ErrorsOf(mfcc), "Mel to Audio 'Speech' reads its settings from a Mel Spectrogram node, and the "
+                                  "recordings go through 'Mel', which is none. Put a Mel Spectrogram on the Data "
+                                  "Loader's audio pin."),
+              "a graph with another feature refused: " + ErrorsOf(mfcc));
+        Graph bare = Speaking("Frames head");
+        const int mel = NamedNode(bare, "Mel");
+        std::erase_if(bare.links, [&](const auto& l) { return l.from_node == mel || l.to_node == mel; });
+        std::erase_if(bare.nodes, [&](const auto& n) { return n.id == mel; });
+        const auto no_mel = Compile(bare);
+        Check(Has(ErrorsOf(no_mel), "and the recordings go through none. Put a Mel Spectrogram on the Data Loader's "
+                                    "audio pin."),
+              "a graph with no Mel Spectrogram refused: " + ErrorsOf(no_mel));
+        Graph deltas = Speaking("Frames head");
+        deltas.Node(NamedNode(deltas, "Mel")).parameters["deltas"] = "delta";
+        const auto with_deltas = Compile(deltas);
+        Check(Has(ErrorsOf(with_deltas), "Mel to Audio 'Speech' needs the plain Mel, and 'Mel' adds deltas, which are "
+                                         "no sound. Set its Deltas to none."),
+              "deltas refused: " + ErrorsOf(with_deltas));
+    }
+    {
+        Graph g = Speaking("Frames head");
+        g.Node(g.speech).parameters["file_category"] = "audio";
+        const auto other = Compile(g);
+        Check(Has(ErrorsOf(other), "Mel to Audio 'Speech' needs a model trained on recordings with their text, and "
+                                   "'Speech' is not paired speech. Delete the node, or load a table of recordings and "
+                                   "their text."),
+              "a graph that is not paired speech refused: " + ErrorsOf(other));
+    }
+    for (const auto& [key, value, words] :
+         {std::tuple{"momentum", "1", "0 or more and below 1"}, std::tuple{"griffin_lim_steps", "-1", "griffin_lim_steps"},
+          std::tuple{"refine_steps", "2.5", "refine_steps"}}) {
+        Graph g = Speaking("Frames head");
+        g.nodes.back().parameters[key] = value;
+        const auto bad = Compile(g);
+        Check(!bad.is_valid && Has(ErrorsOf(bad), "Mel to Audio 'Speech': " + std::string(key)) &&
+                  Has(ErrorsOf(bad), words),
+              "a setting it cannot use: " + ErrorsOf(bad));
+    }
+    {
+        // An Output node hands its input on: before or after it, it is the
+        // same output. A layer in between makes another one.
+        Graph g = cyxwiz::test::paired_graph::SpeechFramesGraph(16, 24).g;
+        const int head = NamedNode(g, "Frames head"), loss = g.loss;
+        const auto between = [&](Graph graph, T type, const std::string& name) {
+            const int added = graph.Add(type, name);
+            for (auto& link : graph.links)
+                if (link.from_node == head && link.to_node == loss) {
+                    link.from_node = added;
+                    link.from_pin = graph.Node(added).outputs.at(0).id;
+                }
+            graph.Link(head, added);
+            return graph;
+        };
+        const Graph relay = between(g, T::Output, "Mel out"), shaped = between(g, T::Tanh, "Squash");
+        const auto before = Compile(Speaking("Frames head", relay));
+        Check(before.is_valid, "the layer before an Output node is what the loss reads " + ErrorsOf(before));
+        const auto after = Compile(Speaking("Mel out", relay));
+        Check(after.is_valid && after.mel_to_audio[0].from_name == "Frames head",
+              "and so is the Output node " + ErrorsOf(after));
+        Check(Compile(Speaking("Squash", shaped)).is_valid, "an activation before the loss is heard past it");
+        refused("the layer before that activation", Speaking("Frames head", shaped),
+                "Mel to Audio 'Speech' reads 'Frames head', which no loss trains against the recordings. Wire the layer "
+                "trained against the Mel: 'Squash'.");
+    }
+    {
+        InstallNotLoaded();
+        const auto unloaded = cyxwiz::GraphCompiler{}.Compile(good.nodes, good.links, true);
+        std::string about;
+        for (const auto& issue : unloaded.issues)
+            if (issue.node_id == good.nodes.back().id && issue.level == cyxwiz::IssueLevel::Error) about += issue.message;
+        Check(about.empty(), "with no recordings loaded, nothing false is said " + about);
+        Graph empty;
+        empty.Add(T::DataInput, "Data");
+        const auto no_data = cyxwiz::GraphCompiler{}.Compile(Speaking("", empty).nodes, {}, true);
+        Check(!Has(ErrorsOf(no_data), "paired speech"), "a Data Input not set yet is not called wrong");
+        Install(Manifest());
+    }
+}
+
 }  // namespace
 
 int main() {
     std::cout << "test_graph_compiler_paired\n";
+    CheckMelToAudio();
     CheckAcceptanceGraphCompiles();
     CheckSpeakerWithoutSpeakers();
     CheckDurationsAndPaddedTarget();

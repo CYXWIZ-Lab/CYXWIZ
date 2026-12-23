@@ -50,7 +50,7 @@ public:
                 error = "Pipeline link " + std::to_string(link.id) + " references a missing node";
                 return false;
             }
-            if (IsVisualizationNode(from->type) || IsVisualizationNode(to->type)) continue;
+            if (IsOutsideTheModel(from->type) || IsOutsideTheModel(to->type)) continue;
             const int output = PinIndex(from->outputs, link.from_pin);
             const int input = PinIndex(to->inputs, link.to_pin);
             if (output < 0 || input < 0) {

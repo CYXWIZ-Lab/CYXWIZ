@@ -77,6 +77,7 @@ public:
         bool lowercase = true;                 // the text's case is lowered first
         audio::AudioFeatureSpec mel;           // its sample_rate is the sound's
         std::string mel_output;                // the node that gives the Mel
+        SpeakOptions start;                    // the Mel to Audio node's settings, or the defaults
         float min_speed = 0.25f, max_speed = 4.0f;
         size_t max_characters = 0, max_frames = 0;  // of one Speak
     };

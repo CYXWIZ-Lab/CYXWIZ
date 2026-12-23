@@ -5217,6 +5217,27 @@ TrainingConfiguration GraphCompiler::Compile(
     bool allow_unloaded_data,
     Purpose purpose)
 {
+    // A Mel to Audio node trains nothing: the graph compiles as it does
+    // without the node, so no plan, layer or check can see it, and the node
+    // is checked against the result.
+    const auto speak_only = [](const gui::MLNode& node) { return node.type == gui::NodeType::MelToAudio; };
+    if (std::any_of(nodes.begin(), nodes.end(), speak_only)) {
+        std::unordered_set<int> set_aside;
+        std::vector<gui::MLNode> trained_nodes;
+        for (const auto& node : nodes) {
+            if (speak_only(node)) set_aside.insert(node.id);
+            else trained_nodes.push_back(node);
+        }
+        std::vector<gui::NodeLink> trained_links;
+        for (const auto& link : links)
+            if (!set_aside.count(link.from_node) && !set_aside.count(link.to_node)) trained_links.push_back(link);
+        TrainingConfiguration config = Compile(trained_nodes, trained_links, allow_unloaded_data, purpose);
+        CompileMelToAudio(nodes, links, config);
+        config.is_valid = !config.HasErrors();
+        config.error_message = JoinErrorMessages(config.issues);
+        return config;
+    }
+
     const auto compile_started = std::chrono::steady_clock::now();
     auto stage_start = compile_started;
     std::vector<std::pair<const char*, double>> stage_ms;

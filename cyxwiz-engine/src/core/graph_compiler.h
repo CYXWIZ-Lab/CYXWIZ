@@ -504,6 +504,24 @@ struct PinMemoryTransferStatus {
     }
 };
 
+// A Mel to Audio node as compiled (TOFIX251 251.18): the output of the model
+// that Speak turns into sound, and the settings Speak starts from.
+struct CompiledMelToAudio {
+    int node_id = -1;
+    std::string name;
+    // What its Mel pin reads: the layer (past an Output node, which hands its
+    // input on) and its output pin.
+    enum class Reads { Nothing, Recording, Data, Model } reads = Reads::Nothing;
+    int from_node_id = -1;
+    int from_pin_id = -1;
+    std::string from_name;
+    size_t values = 0;    // per frame; 0: not known
+    std::string problem;  // why Speak cannot use it, in Compile's words; empty when it can
+    int griffin_lim_steps = 32;
+    float momentum = 0.99f;
+    int refine_steps = 50;
+};
+
 // One loss of the graph's objective (TOFIX251 251.15): the graph trains on
 // the sum of each loss times its weight, one forward, one backward through
 // the shared layers, one optimizer step. TrainingConfiguration::losses holds
@@ -737,6 +755,10 @@ struct TrainingConfiguration {
     // below are the first loss's (RunLosses reads a configuration made in
     // code, which names its one loss there).
     std::vector<CompiledLoss> losses;
+
+    // The graph's Mel to Audio nodes, in node id order: one (Compile refuses
+    // a second), or none. They are in no plan and no layer.
+    std::vector<CompiledMelToAudio> mel_to_audio;
 
     // Loss function
     int loss_node_id = -1;              // Selected loss node
@@ -1332,6 +1354,13 @@ private:
     // made from that node too (it would learn to copy its target).
     void BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                              TrainingConfiguration& config) const;
+
+    // The Mel to Audio nodes (TOFIX251 251.18; mel_to_audio_compile.cpp) of a
+    // graph compiled without them into `config`: config.mel_to_audio, and
+    // what Speak could not use refused by name. Says which layer Speak hears
+    // when it can.
+    void CompileMelToAudio(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                           TrainingConfiguration& config) const;
 
     // A Labels pin may reach a loss's targets or a metric, through data and
     // preprocessing steps; one that reaches a node of the model is refused.

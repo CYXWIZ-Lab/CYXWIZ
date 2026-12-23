@@ -112,6 +112,12 @@ std::unique_ptr<SpeakModel> SpeakModel::Load(const std::filesystem::path& checkp
     loaded->speak_ = BuildSpeakPlan(loaded->config_);
     loaded->facts_.checkpoint = checkpoint->Path();
     loaded->facts_.mel_output = loaded->speak_.mel_output;
+    if (!loaded->config_.mel_to_audio.empty()) {
+        const CompiledMelToAudio& node = loaded->config_.mel_to_audio.front();
+        loaded->facts_.start.griffin_lim_steps = node.griffin_lim_steps;
+        loaded->facts_.start.momentum = node.momentum;
+        loaded->facts_.start.refine_steps = node.refine_steps;
+    }
     loaded->ReadPreparation(*checkpoint);
     RequireNotCancelled(cancel);
 
