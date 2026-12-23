@@ -49,6 +49,9 @@ public:
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { key_lengths_ = std::move(lengths); }
 
     Tensor GetAttentionWeights() const { return cached_attn_weights_; }
+    // Cross attention's key and value gradients of the last Backward. Empty after
+    // self-attention (one tensor as query, key and value): the input gradient
+    // Backward returned is the sum of all three.
     Tensor GetLastKeyGradient() const { return cached_grad_key_; }
     Tensor GetLastValueGradient() const { return cached_grad_value_; }
 

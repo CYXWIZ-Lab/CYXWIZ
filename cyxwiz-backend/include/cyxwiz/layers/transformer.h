@@ -61,10 +61,7 @@ private:
     std::unique_ptr<DropoutLayer> dropout1_;
     std::unique_ptr<DropoutLayer> dropout2_;
 
-    Tensor cached_attn_output_;
     Tensor cached_ffn_mid_;
-    Tensor cached_residual1_;
-    Tensor cached_residual2_;
 };
 
 // Block choices beyond the classic layout (tofix112). Defaults reproduce the
@@ -216,15 +213,9 @@ private:
     std::unique_ptr<DropoutLayer> dropout2_;
     std::unique_ptr<DropoutLayer> dropout3_;
 
-    Tensor cached_self_attn_output_;
-    Tensor cached_cross_attn_output_;
     Tensor cached_ffn_mid_;       // activation input (MLP) / gate pre-activation (gated)
     Tensor cached_ffn_up_;        // gated: up projection output
     Tensor cached_ffn_gate_act_;  // gated: act(gate) output
-    Tensor cached_memory_;
-    Tensor cached_residual1_;
-    Tensor cached_residual2_;
-    Tensor cached_residual3_;
     bool cached_has_cross_attention_ = false;
 
     std::unique_ptr<Layer> MakeNorm() const;

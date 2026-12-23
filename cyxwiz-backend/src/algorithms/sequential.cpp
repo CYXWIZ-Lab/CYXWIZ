@@ -737,9 +737,9 @@ struct AttentionSizes {
     size_t scores = 0;    // [heads, seq, seq]
     size_t sums = 0;      // [heads, seq]: one per row of the scores
     size_t key_sums = 0;
-    bool dropout = false, bias = false, qk_norm = false, grouped = false;
+    bool dropout = false, bias = false, qk_norm = false, grouped = false, cross = false;
 
-    AttentionSizes(const MultiHeadAttentionLayer& layer, size_t seq, size_t embed) {
+    AttentionSizes(const MultiHeadAttentionLayer& layer, size_t seq, size_t embed, bool cross_attention = false) {
         const size_t heads = static_cast<size_t>(layer.GetNumHeads());
         const size_t kv_heads = static_cast<size_t>(layer.GetNumKvHeads());
         row = seq * embed;
@@ -751,12 +751,15 @@ struct AttentionSizes {
         bias = layer.UsesBias();
         qk_norm = layer.UsesQKNorm();
         grouped = kv_heads != heads;
+        cross = cross_attention;
     }
 
     // Q, K, V and the context; the weights, which are kept as the division
     // they come from (the exponentials and their row sums), and the dropout
-    // mask; and the key and value gradients the backward pass leaves.
-    size_t Kept() const { return 2 * row + 2 * key_row + (dropout ? 2 : 1) * scores + sums + 2 * row; }
+    // mask; and the key and value gradients cross attention's backward leaves.
+    size_t Kept() const {
+        return 2 * row + 2 * key_row + (dropout ? 2 : 1) * scores + sums + (cross ? 2 * row : 0);
+    }
 
     // The forward pass commits its caches at its end, so all of the last
     // step's are still there beside its own: Q, K, V, their split heads (K's
@@ -772,11 +775,11 @@ struct AttentionSizes {
     // and the gradients of the three (a grouped K's and V's also summed per
     // key head); the gradient of the weights and of the scores and the
     // weights that were used. Less the input's gradient, and the key and value
-    // gradients Kept counts, which are not made yet.
+    // gradients Kept counts for cross attention, which are not made yet.
     size_t Backward() const {
         const size_t heads = 6 * row + (grouped ? row + 2 * key_row : 2 * row);
         const size_t norms = qk_norm ? row + key_row + sums + key_sums : 0;
-        return heads + norms - 3 * row + 3 * scores;
+        return heads + norms - (cross ? 3 : 1) * row + 3 * scores;
     }
 };
 
@@ -865,10 +868,9 @@ struct RecurrentSizes {
             // The gradient of the output and of the input in time order, and a
             // step's values; at the end the latter also in batch order.
             backward = (std::max)(steps + in + step(input), 2 * in);
-            // Above the first level the input is as wide as the output, and
-            // held twice: a step read from the view copies the view, and
-            // dropout makes the gradient again.
-            if (levels > 1) backward = (std::max)(backward, 3 * steps);
+            // Above the first level the input is as wide as the output;
+            // dropout makes its gradient again.
+            if (levels > 1) backward = (std::max)(backward, 2 * steps + (dropout ? steps : step(hidden)));
         }
         if (!return_sequences) backward += dirs * steps;  // the last step's gradient among zeros
         backward -= in;
@@ -958,24 +960,23 @@ size_t TransformerEncoderModule::CachedElementsPerSample(const std::vector<size_
     // Beside the attention: the first residual sum, each norm's normalized
     // input and the first one's output, the row-major copy the first Dense
     // reads (pre-norm), or the second residual sum (post-norm); each norm's
-    // scale a step; the two dropouts' masks. After a post-norm block's
-    // backward pass its first Dense has its input in both layouts.
+    // scale a step; the two dropouts' masks.
     return AttentionSizes(layer_->GetSelfAttention(), seq, d_model_).Kept() + 5 * row + 2 * seq +
-           ffn.kept * seq * dim_feedforward_ + (dropout_ > 0.0f ? 2 * row : 0) + (norm_first_ ? 0 : row);
+           ffn.kept * seq * dim_feedforward_ + (dropout_ > 0.0f ? 2 * row : 0);
 }
 
 size_t TransformerEncoderModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     const size_t seq = SequenceLength(sample_input_shape), row = seq * d_model_;
     const AttentionSizes attention(layer_->GetSelfAttention(), seq, d_model_);
     const FeedForwardSizes ffn(false, false, layer_->GetFeedForwardDropout() > 0.0f);
-    // The attention's forward pass (pre-norm: beside the last step's input,
-    // the residual), or its backward pass beside the gradients on the way to
-    // it: the feed-forward's and the residual sum; post-norm also each norm's
-    // and the attention output's; pre-norm the dropped one. Or the feed-forward
-    // part, whose few seq x d_model values are left out: it is the larger only
-    // when they are small beside it.
-    const size_t residuals = norm_first_ ? (dropout_ > 0.0f ? 3 : 2) : 5;
-    return (std::max)({attention.Forward() + (norm_first_ ? row : 0), attention.Backward() + residuals * row,
+    // The attention's forward pass, or its backward pass beside the gradients
+    // on the way to it: the feed-forward's and the residual sum; post-norm also
+    // each norm's and the attention output's; pre-norm the block's own in its
+    // second layout (a Flatten or Dense hands it back row-major) and the
+    // dropped one. Or the feed-forward part, whose few seq x d_model values are
+    // left out: it is the larger only when they are small beside it.
+    const size_t residuals = norm_first_ ? (dropout_ > 0.0f ? 4 : 3) : 5;
+    return (std::max)({attention.Forward(), attention.Backward() + residuals * row,
                        (std::max)(ffn.forward, ffn.backward) * seq * dim_feedforward_});
 }
 
@@ -991,7 +992,7 @@ size_t TransformerDecoderModule::CachedElementsPerSample(const std::vector<size_
     // feed-forward's two Dense layers read one input in two layouts.
     size_t block = AttentionSizes(layer_->GetSelfAttention(), seq, d_model_).Kept() +
                    (parallel ? 3 * row + seq : 5 * row + 2 * seq) + ffn.kept * seq * dim_feedforward_ +
-                   (dropout_ > 0.0f ? 2 * row : 0) + (norm_first_ ? 0 : row);
+                   (dropout_ > 0.0f ? 2 * row : 0);
     if (options.sandwich_norm) block += 4 * row + 2 * seq;
     if (gated) block += row;
     // A looped block (repeat > 1) keeps one block's caches per pass, and each
@@ -1009,14 +1010,16 @@ size_t TransformerDecoderModule::BackwardWorkingElementsPerSample(const std::vec
     const AttentionSizes attention(layer_->GetSelfAttention(), seq, d_model_);
     const FeedForwardSizes ffn(options.ffn_type == TransformerFeedForwardType::Gated,
                                options.ffn_activation != ActivationType::ReLU, layer_->GetFeedForwardDropout() > 0.0f);
-    // As the encoder's; the last step's input is not kept. A parallel block
-    // runs the attention's backward pass first, a sandwich block's norm makes
-    // one gradient more. A looped block holds the gradient between two passes,
-    // and the sum for the injected input.
-    size_t residuals = norm_first_ ? (dropout_ > 0.0f ? 3 : 2) : 5;
+    // As the encoder's. A parallel block runs the attention's backward pass
+    // first, a sandwich block's norm makes one gradient more. A looped block
+    // holds the gradient between two passes, and the sum for the injected
+    // input. The first two take the place of a pre-norm block's gradient in its
+    // second layout: only the last pass gets one, and a sandwich block's norm
+    // replaces it.
+    size_t more = (options.sandwich_norm ? 1 : 0) + (options.repeat > 1 ? 1 : 0);
+    if (norm_first_) more = (std::max)(more, size_t{1});
+    size_t residuals = (norm_first_ ? (dropout_ > 0.0f ? 3 : 2) : 5) + more;
     if (options.block_layout == TransformerBlockLayout::Parallel) residuals -= 2;
-    if (options.sandwich_norm) ++residuals;
-    if (options.repeat > 1) ++residuals;
     if (options.step_signal == TransformerStepSignal::InputInjection) ++residuals;
     return (std::max)({attention.Forward(), attention.Backward() + residuals * row,
                        (std::max)(ffn.forward, ffn.backward) * seq * dim_feedforward_});
@@ -1043,11 +1046,11 @@ size_t MultiHeadAttentionModule::BackwardWorkingElementsPerSample(const std::vec
 
 size_t CrossAttentionModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     // The key/value input is not in the shape; taken as long as the query.
-    return AttentionSizes(*layer_, SequenceLength(sample_input_shape), embed_dim_).Kept();
+    return AttentionSizes(*layer_, SequenceLength(sample_input_shape), embed_dim_, true).Kept();
 }
 
 size_t CrossAttentionModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    const AttentionSizes sizes(*layer_, SequenceLength(sample_input_shape), embed_dim_);
+    const AttentionSizes sizes(*layer_, SequenceLength(sample_input_shape), embed_dim_, true);
     return (std::max)(sizes.Forward(), sizes.Backward());
 }
 

@@ -403,13 +403,15 @@ Measured MeasureSteps(const TrainingConfiguration& config) {
         settings.regularization_l1 = config.regularization_l1;
         settings.regularization_l2 = config.regularization_l2;
         settings.joint_adam = &route;
-        for (int step = 0; step < 3; ++step) {
-            if (step == 2) {  // the first makes the moments
+        // The first step makes the moments. Each step after the second has the
+        // same peak; a busy machine can keep the watch from seeing it in one.
+        for (int step = 0; step < 5; ++step) {
+            if (step == 2) {
                 af::sync();
                 af::deviceGC();
             }
             std::optional<InUseWatch> watch;
-            if (step == 2) watch.emplace();
+            if (step >= 2) watch.emplace();
             Tensor batch = Tensor::Zeros(shape);
             const Tensor output = built.model->Forward(batch);
             const Tensor target = Tensor::Ones(output.Shape());
@@ -418,9 +420,9 @@ Measured MeasureSteps(const TrainingConfiguration& config) {
             auto gradients = built.model->GetGradients();
             ApplyOptimizerStep(*built.model, *built.optimizer, gradients, settings);
             af::sync();
-            if (watch) most.in_use = watch->Stop() - before.in_use;
+            if (watch) most.in_use = (std::max)(most.in_use, static_cast<uint64_t>(watch->Stop() - before.in_use));
+            if (step == 2) most.total = HeldBytes().total - before.total;
         }
-        most.total = HeldBytes().total - before.total;
     }
     return most;
 }
@@ -477,10 +479,12 @@ void CheckMeasured() {
     const Sequences long_rows{40, 32, 64}, wide_rows{16, 256, 96};
     twice("LSTM", T::LSTM, recurrent("128", "1", "false", "true", "0"), long_rows, wide_rows);
     twice("LSTM, 2 levels", T::LSTM, recurrent("128", "2", "false", "false", "0.2"), long_rows, wide_rows);
+    twice("LSTM, 3 levels", T::LSTM, recurrent("128", "3", "false", "false", "0"), long_rows, wide_rows);
     twice("LSTM, 2 levels both ways", T::LSTM, recurrent("64", "2", "true", "true", "0.2"), long_rows, wide_rows);
     twice("GRU", T::GRU, recurrent("128", "1", "false", "true", "0"), long_rows, wide_rows);
     twice("GRU, 2 levels both ways", T::GRU, recurrent("64", "2", "true", "false", "0"), long_rows, wide_rows);
     twice("RNN", T::RNN, recurrent("256", "1", "false", "true", "0"), long_rows, wide_rows);
+    twice("RNN, 3 levels", T::RNN, recurrent("256", "3", "false", "false", "0"), long_rows, wide_rows);
     twice("RNN, 2 levels both ways", T::RNN, recurrent("128", "2", "true", "true", "0"), long_rows, wide_rows);
 
     // The [heads, steps, steps] weights are most of the first, little of the second
