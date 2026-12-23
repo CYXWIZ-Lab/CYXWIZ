@@ -75,7 +75,7 @@ int main() {
     Check(!dir.empty(), "the shipped patterns folder is found");
     if (dir.empty()) return 1;
     auto entries = ShippedEntries(dir);
-    Check(entries.size() == 34, "34 shipped patterns (" + std::to_string(entries.size()) + ")");
+    Check(entries.size() == 35, "35 shipped patterns (" + std::to_string(entries.size()) + ")");
 
     // A pattern saved from catdog's mlp_v2 (Save selection as pattern).
     pb::Entry mine;
@@ -93,7 +93,7 @@ int main() {
     const auto chips = pb::Chips(entries);
     const std::vector<std::pair<std::string, size_t>> expected = {
         {"Basic", 4}, {"CNN", 10}, {"RNN", 5}, {"Transformer", 3}, {"Generative", 5},
-        {"Reinforcement learning", 4}, {"Blocks", 3}, {"My patterns", 1}};
+        {"Reinforcement learning", 4}, {"Blocks", 4}, {"My patterns", 1}};
     Check(chips.size() == expected.size(), "eight chips");
     for (size_t i = 0; i < chips.size() && i < expected.size(); ++i)
         Check(chips[i].label == expected[i].first && chips[i].count == expected[i].second,
@@ -120,9 +120,9 @@ int main() {
     Check(std::any_of(view.ready.begin(), view.ready.end(), [](const auto* e) { return e->id == "ppo_mlp"; }),
           "PPO under Reinforcement learning, ready");
 
-    // Blocks: the shipped three; the user's block-category pattern is under My patterns.
+    // Blocks: the shipped four; the user's block-category pattern is under My patterns.
     view = pb::List(entries, "BuildingBlocks", "");
-    Check(view.ready.size() == 3, "Blocks lists the three shipped blocks");
+    Check(view.ready.size() == 4, "Blocks lists the four shipped blocks");
     view = pb::List(entries, pb::kMine, "");
     Check(view.on_mine && view.ready.size() == 1 && view.ready.front()->mine, "My patterns lists the saved one");
 
