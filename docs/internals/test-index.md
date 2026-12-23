@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 502 | 360 |
+| Engine tests | 504 | 362 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
