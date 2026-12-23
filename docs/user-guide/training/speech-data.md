@@ -514,6 +514,44 @@ through it; trained by the prior loss 'Prior loss'*, or what is missing, in
 Compile's words. **Code** exports it to PyTorch only: see
 [Export the graph's code](#export-the-graphs-code).
 
+### Name the Mel to hear
+
+A **Mel to Audio** node names the model's output that is its Mel, and holds
+the settings Speak starts from. Speak itself is not in the Engine's windows
+yet: today you can place the node, and Compile checks it.
+
+Wire its one input, **Mel**, from the layer whose loss reads the audio pin
+(the Time Distributed with one unit per Mel band), beside that loss. The
+bins, N FFT, hop length and sample rate come from the Mel Spectrogram node.
+
+- With one output trained against the recordings, the node is optional.
+- With two, such as one before and one after a post-net, wire it from the
+  one to hear.
+- After an activation or another layer, wire it from that last layer: the
+  values the loss compares are the Mel.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Griffin-Lim steps** | 32 | How often the phase is corrected; more is closer and slower |
+| **Momentum** | 0.99 | How far each step carries on from the one before, 0 to below 1 |
+| **Mel refinement** | 50 | Steps that fit the frequencies to the Mel bands; 0 = off |
+
+The node takes no part in training. Results and speed are the same with and
+without it, and adding it or changing its settings neither stops a run from
+being resumed nor marks the trained model out of date.
+
+Compile refuses, each by name on the node:
+
+| What | What to do |
+| --- | --- |
+| Nothing on **Mel** | Wire the layer the message names, or delete the node |
+| Another width than the Mel's bins, or an output no loss trains against the recordings | Wire the layer the message names |
+| The recording's own Mel, or another pin of the data | Speak has only a text: wire the layer that makes the Mel |
+| The prior that only trains a Monotonic Alignment | Wire the decoder's last layer |
+| A second Mel to Audio node | Delete one |
+| No Mel Spectrogram on the audio pin, or one with **Deltas** | Add one, or set its **Deltas** to none |
+| A graph that is not paired speech | Delete the node, or load recordings with their text |
+
 ## Export the graph's code
 
 **Code** with **PyTorch** writes a model whose `forward` takes one argument
