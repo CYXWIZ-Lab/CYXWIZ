@@ -80,5 +80,7 @@ what they mean together.
 
 - Clean and explore text in Data Studio: [Text](../user-guide/data-studio/text.md)
 - Every field of the tokenizer and the embedding: [Node dialogs](../main-window/node-dialogs.md)
+- Read the order of the words with Conv1D layers side by side:
+  [Several kernels over one text](../user-guide/graph-editor/branched-graphs.md#several-kernels-over-one-text)
 - Bigger language models: [Fine-tune language models](../user-guide/training/fine-tune-language-models.md)
 - [Classify audio](audio-classification.md)

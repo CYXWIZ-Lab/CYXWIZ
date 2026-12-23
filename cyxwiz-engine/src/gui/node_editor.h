@@ -1174,6 +1174,8 @@ private:
     // Shape validation (non-blocking warnings)
     std::vector<ValidationWarning> ValidateShapes();
     bool Is4DOutputNode(NodeType type) const;
+    // Of those, the ones that give a sequence, [batch, steps, channels].
+    static bool GivesSteps(NodeType type);
     bool Expects2DInput(NodeType type) const;
 
     // Graph validation helpers

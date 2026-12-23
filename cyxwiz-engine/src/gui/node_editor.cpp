@@ -1265,7 +1265,7 @@ void NodeEditor::DrawStudioDialogs() {
     ui::MessageDialog("Nothing to save yet##SaveRefusal", cyxwiz::studio_toolbar::SaveRefusal(0).c_str());
     DrawSavePatternDialog();
 
-    // A 4-D output wired into a layer that takes (batch, features): offer a
+    // A convolution or pool output wired into a layer that takes (batch, features): offer a
     // Flatten between them. Cancel leaves the graph as it was.
     const MLNode* from = FindNodeById(pending_flatten_from_node_);
     const MLNode* to = FindNodeById(pending_flatten_to_node_);
@@ -1275,10 +1275,14 @@ void NodeEditor::DrawStudioDialogs() {
     }
     const std::string to_name = to ? to->name : std::string("This layer");
     const std::string title = to_name + " needs a flat input###insert_flatten";
+    const bool steps = from && GivesSteps(from->type);
     const std::string message =
         (from ? from->name : std::string("The node before it")) +
-        " gives a 4-D output (batch, height, width, channels); " + to_name +
-        " takes a flat input (batch, features).\n\nInsert a Flatten between them? Ctrl+Z removes it.";
+        (steps ? " gives a sequence (batch, steps, channels); " : " gives a feature map (batch, height, width, channels); ") +
+        to_name + " takes a flat input (batch, features).\n\nInsert a Flatten between them? Ctrl+Z removes it." +
+        (steps ? "\nFor rows of different lengths use a Global Avg / Max Pool instead; for a Dense on every step, "
+                 "Time Distributed."
+               : "");
     if (ui::ConfirmDialog(title.c_str(), message.c_str(), "Insert Flatten") == ui::DialogResult::Primary) InsertFlatten();
 }
 

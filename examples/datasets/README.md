@@ -35,6 +35,10 @@ measure a model: point the graph's Data Input at the full dataset for that.
 - `patients_missing.csv` (`make_patients_missing.py`): 300 made-up rows with
   empty cells, NaN and rows without a label, for the missing-values example
   (`cyxgraph/missing_values_fix.cyxgraph`).
+- `word_order.csv` (`make_word_order.py`): 1,800 made-up sentences
+  (`sentence`, `opinion` positive / negative) whose class only the order of the
+  words tells, for the text CNN example
+  (`cyxgraph/branching/text_cnn_word_order.cyxgraph`).
 - `spoken_digits/utterances.csv`: the 400 spoken-digit clips as a labels CSV
   (`file`, `label`, `text`: the digit as a word, `speaker`), from the clips'
   file names; the same Free Spoken Digit Dataset recordings and licence

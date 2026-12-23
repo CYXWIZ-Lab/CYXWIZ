@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: docs
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-24
 related:
   - ../install/index.md
   - ../main-window/start-page.md
@@ -109,6 +109,10 @@ The samples are small so that every lesson trains in seconds to a few
 minutes on a CPU. They are for learning the Engine, not for judging a
 model. Where each one comes from, and its licence, is in
 [the datasets README](../../examples/datasets/README.md).
+
+More graphs to open and train, without a lesson, are listed in
+[the examples README](../../examples/README.md): among them graphs that branch,
+such as a text CNN with three kernels side by side.
 
 ## Get the examples
 

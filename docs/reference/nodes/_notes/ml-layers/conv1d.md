@@ -94,6 +94,10 @@ Text CNN: Embedding -> Conv1D 3 -> ReLU -> Global Max Pool -+
 Residual: Conv1D (same) -> ReLU -> Conv1D (same) -> Add (with the first ReLU) -> Global Avg Pool -> Dense
 ```
 
+The text CNN is an example to run:
+`examples/cyxgraph/branching/text_cnn_word_order.cyxgraph`. An even kernel, such
+as 4, needs padding `valid`.
+
 - **Add**, **Multiply**, **Average**, and **Concatenate** with `dim` 2 (the
   channels side by side) need branches that keep the same steps. When the rows
   carry their lengths, the branches must agree for every length, not only for

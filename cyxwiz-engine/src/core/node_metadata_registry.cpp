@@ -3000,8 +3000,11 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "a Flatten or Global Avg / Max Pool first. A layer that needs every step (a Length Regulator, a loss with "
         "a target per step) needs padding 'same' and stride 1. In a graph that branches (Add, "
         "Concatenate, Split, Cross Attention) each branch has its own kernels and strides (kernels 3, 4 and 5 over "
-        "one text, a residual Add); an Add of two branches needs them to keep the same steps of every row, or "
-        "Compile refuses it and names both. Runs on the run's device.",
+        "one text, a residual Add); an Add, Multiply, Average or Concatenate with dim 2 needs its branches to keep "
+        "the same steps of every row, or Compile refuses it and names both. A row shorter than the kernel keeps no "
+        "step with padding 'valid': Global Max Pool, Global Avg Pool's mean and an LSTM, GRU or RNN then give 0 for it. The kernel "
+        "reads the steps after each one too: Compile warns when the targets are the next tokens. Runs on the run's "
+        "device.",
         "MFCC -> Normalize -> Conv1D (dilation 2) -> ReLU -> Global Avg Pool (Mean + std) -> Dense",
         {{"Input", PinType::Tensor, true,
           "[L, C] sequence: the model's input rows, or the steps of any layer that gives them"}},
@@ -3015,7 +3018,7 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
          {"stride", "int", "1", "Step along the sequence", {}, "1-1048576",
           "Stride", "Convolution", true, false},
          {"padding", "enum", "same", "same: dilation (kernel_size - 1) / 2 zeros each side (odd kernels), "
-          "keeps L at stride 1; valid: none",
+          "keeps L at stride 1; valid: none, for a kernel of any size, an even one (4) included",
           {"same", "valid"}, "", "Padding", "Convolution", true, false},
          {"dilation", "int", "1", "Steps between the kernel's taps (torch dilation): a kernel of k taps spans "
           "dilation (k - 1) + 1 steps. 1: neighbouring steps. TCN and x-vector / TDNN layers grow it layer by "
@@ -3091,7 +3094,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size. A Time Series Window's "
-          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches."}},
+          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches. "
+          "When the batch carries each row's length (padded tokens, Whole clip audio) it reads the row's own steps, "
+          "after a Conv1D or 1-D pool the steps those leave of it; a row with no step left gives 0."}},
         {{"Output", PinType::Tensor, true,
           "Full sequence [batch, sequence, hidden] when return_sequences=true; otherwise [batch, hidden]."},
          {"Hidden", PinType::Tensor, false,
@@ -3102,13 +3107,14 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse LSTM branches. On padded tokens the reverse branch reads each row "
-          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse LSTM branches. With padded rows (tokens, Whole clip audio, a Conv1D's "
+          "steps of either) the reverse branch reads each row backwards from its last real step, as PyTorch's packed "
+          "sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
          {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
           "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
-          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
-          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). With padded rows the "
+          "last step is each row's last real one, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
          {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
           "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
@@ -3128,7 +3134,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size. A Time Series Window's "
-          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches."}},
+          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches. "
+          "When the batch carries each row's length (padded tokens, Whole clip audio) it reads the row's own steps, "
+          "after a Conv1D or 1-D pool the steps those leave of it; a row with no step left gives 0."}},
         {{"Output", PinType::Tensor, true,
           "Full sequence [batch, sequence, hidden * directions] when return_sequences=true; otherwise [batch, hidden * directions]."},
          {"Hidden", PinType::Tensor, false,
@@ -3139,13 +3147,14 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse GRU branches. On padded tokens the reverse branch reads each row "
-          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse GRU branches. With padded rows (tokens, Whole clip audio, a Conv1D's "
+          "steps of either) the reverse branch reads each row backwards from its last real step, as PyTorch's packed "
+          "sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
          {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
           "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
-          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
-          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). With padded rows the "
+          "last step is each row's last real one, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
          {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
           "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
@@ -3165,7 +3174,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
           "Sequence tensor [batch, sequence, features]; features is derived as input_size. A Time Series Window's "
-          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches."}},
+          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches. "
+          "When the batch carries each row's length (padded tokens, Whole clip audio) it reads the row's own steps, "
+          "after a Conv1D or 1-D pool the steps those leave of it; a row with no step left gives 0."}},
         {{"Output", PinType::Tensor, true,
           "Full sequence [batch, sequence, hidden] when return_sequences=true; otherwise [batch, hidden]."},
          {"Hidden", PinType::Tensor, false,
@@ -3176,13 +3187,14 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse RNN branches. On padded tokens the reverse branch reads each row "
-          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse RNN branches. With padded rows (tokens, Whole clip audio, a Conv1D's "
+          "steps of either) the reverse branch reads each row backwards from its last real step, as PyTorch's packed "
+          "sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
          {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
           "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
-          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
-          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). With padded rows the "
+          "last step is each row's last real one, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
          {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
           "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
@@ -3837,7 +3849,7 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
     RegisterNode({NodeType::Flatten, NodeCategory::ShapeOps, "Flatten", ICON_FA_ARROWS_LEFT_RIGHT,
         {"flatten", "reshape"}, 0, false, "Collapse each sample to one feature dimension",
         "On a Conv1D's [L, C] steps the output is one channel after another, torch.flatten(1) of [N, C, L]. It needs "
-        "every row to have the same number of steps: with rows of their own lengths use a Global Avg / Max Pool. "
+        "every row to have the same number of steps: on Whole clip audio use a Global Avg / Max Pool. "
         "Padded token rows keep one width, and the steps after a row's own are 0.", "",
         {{"Input", PinType::Tensor, true, "Tensor with one or more sample dimensions"}},
         {{"Output", PinType::Tensor, true, "Tensor with sample dimensions flattened to one"}},
@@ -3894,32 +3906,42 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"concatenate", "concat", "cat", "merge", "tensor"}, 0, false, "Concatenate tensors along a dimension",
         "Word + part-of-speech tagging: a Word Embedding into Input 1 and a POS Embedding into Input 2, both reading "
         "the DataLoader's Data output and feeding only this node, with dim = -1 and the POS column set in the Data "
-        "Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate fed by an Embedding is "
-        "refused, and Properties says what to rewire. "
+        "Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate that an Embedding feeds "
+        "directly, with no layer between them, is refused, and Properties says what to rewire. "
         "Branches of Conv1D layers join after their global pools or Flatten with dim = 1, or before them with dim = 2 "
-        "(the channels side by side, when every branch keeps the same steps).", "",
+        "(the channels side by side, when every branch keeps the same steps of every row).",
+        "Embedding -> three branches of Conv1D (kernel 3, 4 or 5) -> ReLU -> Global Max Pool -> Concatenate -> Dense",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Concatenated"}},
-        {{"dim", "int", "1", "Dimension", {}, ""}},
+        {{"dim", "int", "1", "Batched dimension the inputs are joined on; they must agree on every other one. 1: the "
+          "values of [batch, features] rows, or the steps of [batch, steps, channels]; 2: the channels of steps; -1: "
+          "the last dimension", {}, ""}},
         NodeImplementationStatus::Implemented});
 
+    // Add, Multiply and Average of branches on steps (sequence_paths.cpp
+    // SequenceMergeRefusal).
+    constexpr const char* kMergeOfSteps =
+        "Branches on a sequence's steps need the same steps of every row: Conv1D and pool layers with one stride, and "
+        "padding that keeps as many steps in each branch, or Compile refuses the merge and names both. A residual "
+        "around a Conv1D: padding 'same', stride 1 and as many filters as its input has channels.";
+
     RegisterNode({NodeType::Add, NodeCategory::MergeOps, "Add", ICON_FA_PLUS,
-        {"add", "sum", "merge", "tensor"}, 0, false, "Add tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
+        {"add", "sum", "merge", "tensor"}, 0, false, "Add tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", kMergeOfSteps, "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Sum"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Multiply, NodeCategory::MergeOps, "Multiply", ICON_FA_XMARK,
-        {"multiply", "mul", "product", "merge", "tensor"}, 0, false, "Multiply tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
+        {"multiply", "mul", "product", "merge", "tensor"}, 0, false, "Multiply tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", kMergeOfSteps, "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Product"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Average, NodeCategory::MergeOps, "Average", ICON_FA_CALCULATOR,
-        {"average", "mean", "merge", "tensor"}, 0, false, "Average tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
+        {"average", "mean", "merge", "tensor"}, 0, false, "Average tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", kMergeOfSteps, "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Average"}},

@@ -3777,6 +3777,8 @@ target_link_libraries(test_example_graphs_compile PRIVATE
     cyxwiz-training-core
     Arrow::arrow_shared
     Parquet::parquet_shared
+    duckdb
+    ${OpenCV_LIBS}
     imgui::imgui
     nlohmann_json::nlohmann_json
     spdlog::spdlog

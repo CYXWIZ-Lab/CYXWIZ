@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-24
 related:
   - connect-nodes.md
   - compile-and-run.md
@@ -153,6 +153,27 @@ them.
 It usually stops early, before its 30 epochs, at a validation accuracy near
 98 %. Your numbers vary with the device.
 
+### Several kernels over one text
+
+`examples/cyxgraph/branching/text_cnn_word_order.cyxgraph` is a text CNN: three
+**Conv1D** layers read the same sentence side by side, with kernels of 3, 4 and
+5 words.
+
+```text
+Embedding -+-> Conv1D, kernel 3 -> ReLU -> Global Max Pool -+
+           +-> Conv1D, kernel 4 -> ReLU -> Global Max Pool -+-> Concatenate -> Dropout -> Dense 2
+           +-> Conv1D, kernel 5 -> ReLU -> Global Max Pool -+
+```
+
+Each branch ends in one row of 16 values, so **Concatenate** with **Dimension**
+1 gives 48. An even kernel, such as 4, needs **Padding** `valid`. The third
+branch goes into the merge node's **Input 3+** pin.
+
+The data is `examples/datasets/word_order.csv`: 1,800 made-up sentences whose
+class only the order of the words tells. The example's
+[README](../../../examples/cyxgraph/branching/README.md#the-text-cnn) has the
+steps, the expected results and their limits.
+
 ## How a branched graph trains
 
 Every layer runs once, tensors are kept per output pin, and gradients flow
@@ -185,7 +206,8 @@ The compiler reports each problem on the node, with the shapes involved:
   they must do so for every length: a Conv1D with kernel 3 and stride 2 and a
   Max Pool 1D of 2 both make 20 steps of 40, and 20 and 19 steps of 39.
   Compile then names both layers and both counts. Give the branches the same
-  stride and padding, or end each one with a global pool first.
+  stride, and padding that keeps as many steps (`same` with odd kernels), or end
+  each one with a global pool first.
 - A **Dense** reads one row of values: after a Conv1D or a pool, use **Time
   Distributed** (a Dense on every step), or end the steps with a **Flatten** or
   a global pool.
