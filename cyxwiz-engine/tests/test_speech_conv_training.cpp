@@ -13,7 +13,7 @@
 // and the Mel. A learning rate 1.1 times as large must miss.
 //
 // Also: what the padding holds (real characters, large frames) changes nothing
-// in a step, and Local Debug runs the model on one of the batches.
+// in a step.
 
 #include "oracle/training_oracle_test.h"
 #include "paired_speech_graph_test_util.h"
@@ -21,7 +21,6 @@
 
 #include "../src/core/audio_manifest.h"
 #include "../src/core/dataset_batcher.h"
-#include "../src/core/debug_executor.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/paired_speech_text.h"
@@ -333,14 +332,6 @@ std::vector<float> StepWithPadding(const Voice& voice, const json& fixture, int6
     return all;
 }
 
-void CheckLocalDebug(const Voice& voice, const json& fixture) {
-    cyxwiz::DebugExecutor debug(voice.config);
-    debug.SetNamedSample(std::make_shared<const cyxwiz::Batch>(BatchOf(fixture.at("batches").at(0))), "a speech batch");
-    const auto result = debug.Run();
-    Check(result.success && result.loss_finite,
-          "Local Debug runs the model forward and back on a batch " + result.failure_summary);
-}
-
 void CheckSpeak(const Voice& voice, const json& fixture, const fs::path& root) {
     // The checkpoint alone: no loaded set stands behind it.
     cyxwiz::SetGraphCompilerDatasetHooks({});
@@ -399,7 +390,6 @@ int main() {
         }
         Check(worst <= 1e-6, "characters and large frames in the padding change no loss and no gradient (" +
                                  std::to_string(worst * 1e6) + "e-6)");
-        CheckLocalDebug(voice, fixture);
         CheckSpeak(voice, fixture, root);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());

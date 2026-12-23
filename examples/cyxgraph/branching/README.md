@@ -77,14 +77,14 @@ its adjective is a phrase of 3, 4 or 5 words, 600 sentences of each.
 
 ### Expected result
 
-Held-out accuracy, lowest to highest of five runs (model and loader seeds 1 to
-5):
+Held-out accuracy on the CPU, lowest to highest of five runs (model and loader
+seeds 1 to 5):
 
 | Kernels | All sentences | Phrases of 3 words | of 4 words | of 5 words |
 | --- | --- | --- | --- | --- |
-| 3, 4, 5 (as saved) | **TO MEASURE** | **TO MEASURE** | **TO MEASURE** | **TO MEASURE** |
-| 3, 3, 3 | **TO MEASURE** | **TO MEASURE** | **TO MEASURE** | **TO MEASURE** |
-| 1, 1, 1 (words without their order) | **TO MEASURE** | **TO MEASURE** | **TO MEASURE** | **TO MEASURE** |
+| 3, 4, 5 (as saved) | 100 % | 100 % | 100 % | 100 % |
+| 3, 3, 3 | 59 to 66 % | 100 % | 39 to 49 % | 42 to 55 % |
+| 1, 1, 1 (words without their order) | 43 to 52 % | 38 to 55 % | 39 to 53 % | 47 to 57 % |
 
 `test_example_graphs_compile --word-order 1 2 3 4 5`, a program of the Engine's
 tests, prints these figures. The test itself trains the graph and fails when

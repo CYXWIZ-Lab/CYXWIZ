@@ -60,7 +60,7 @@ SPEAKERS = ["ann", "bob", "cid"]
 # frames, shorter than the kernels.
 SIZES = [[(7, 17), (4, 9), (6, 13), (2, 4)], [(5, 11), (1, 3), (9, 20), (3, 14)], [(2, 6), (8, 19), (3, 3), (6, 10)]]
 SPOKEN = [("one speed", "the cat sat", "bob", 1.0), ("fast", "a cold day", "ann", 2.0), ("slow", "toy boat", "cid", 0.5),
-          ("one character", "a", "bob", 1.0)]
+          ("one character", "a", "bob", 0.25)]
 MARGIN = 0.01
 
 

@@ -1086,14 +1086,14 @@ Wrapper for LSTMLayer — recurrent sequence processor.
 
 Consumes `[batch, seq_len, input_size]` float tensors and produces either:
 
-Given a padded batch's lengths, its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step.
-
 - `[batch, hidden_size * num_directions]` when `return_sequences` is false (default — the "last timestep" reduction every classification head expects), OR
 - `[batch, seq_len, hidden_size * num_directions]` when `return_sequences` is true (Keras / PyTorch convention; needed for stacked LSTM / sequence-to-sequence heads).
 
 The underlying `cyxwizLSTMLayer` always returns the full sequence output; this wrapper slices out the last timestep per-sample when `return_sequences=false` so a Dense classification head can sit directly after the LSTM without an intervening Flatten.
 
 For `Backward` with `return_sequences=false`, the incoming `[batch, hidden]` gradient is re-expanded to `[batch, seq_len, hidden]` with zeros everywhere except the last timestep — which is the correct dL/d(full_output) because only the last timestep affected the downstream loss.
+
+Given a padded batch's lengths, its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step.
 
 - `LSTMModule(size_t input_size, size_t hidden_size, size_t num_layers = 1, bool bidirectional = false, bool return_sequences = false, float dropout = 0.0f)`: dropout: on every stacked level's output but the last, while training (PyTorch's nn.LSTM dropout); 0 &lt;= dropout &lt; 1.
 

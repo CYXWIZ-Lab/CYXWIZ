@@ -310,6 +310,13 @@
       "section/cases/section_mean_std",
       "section/cases/section_max"
      ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/conv1d_flatten_branches"
+     ]
     }
    ],
    "gap": "no multi-step training trajectory vs PyTorch; float32 only"
@@ -618,6 +625,20 @@
       "cases/conv1d_residual_strided",
       "cases/flatten_two_branches",
       "cases/lstm_beside_conv1d"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/text_cnn_branches",
+      "models/conv1d_residual",
+      "models/conv1d_flatten_branches",
+      "models/conv1d_lstm",
+      "models/conv1d_attention",
+      "models/encoder_conv1d_recurrent",
+      "models/window_branches",
+      "models/speech_conv_voice"
      ]
     }
    ],
@@ -1234,7 +1255,9 @@
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/gru_regressor"
+      "models/gru_regressor",
+      "models/encoder_conv1d_recurrent",
+      "models/window_branches"
      ]
     },
     {
@@ -1663,7 +1686,11 @@
      "cases": [
       "models/bilstm_classifier",
       "models/bilstm_tagger",
-      "models/lstm_text_padded"
+      "models/lstm_text_padded",
+      "models/lstm_windows",
+      "models/conv1d_lstm",
+      "models/encoder_conv1d_recurrent",
+      "models/window_branches"
      ]
     },
     {
@@ -1801,7 +1828,8 @@
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/speech_length_regulator"
+      "models/speech_length_regulator",
+      "models/speech_conv_voice"
      ]
     },
     {
@@ -2036,6 +2064,14 @@
      "cases": [
       "cases/flatten_two_branches"
      ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/conv1d_residual",
+      "models/encoder_conv1d_recurrent"
+     ]
     }
    ],
    "gap": "no multi-step training trajectory vs PyTorch; float32 only"
@@ -2151,7 +2187,8 @@
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/speech_aligner"
+      "models/speech_aligner",
+      "models/speech_conv_voice"
      ]
     },
     {
@@ -2205,7 +2242,8 @@
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/mha_text_padded"
+      "models/mha_text_padded",
+      "models/conv1d_attention"
      ]
     },
     {
@@ -2857,6 +2895,13 @@
       "cases/masked_near_eps",
       "sections/section_conv_bn_pool"
      ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/conv1d_residual"
+     ]
     }
    ],
    "gap": "no multi-step training trajectory of a whole model vs PyTorch; small shapes, float32 only"
@@ -2966,6 +3011,16 @@
       "cases/conv1d_residual_padded",
       "cases/conv1d_residual_strided",
       "cases/lstm_beside_conv1d"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/text_cnn_branches",
+      "models/conv1d_residual",
+      "models/conv1d_attention",
+      "models/window_branches"
      ]
     }
    ],
@@ -3427,7 +3482,10 @@
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/transformer_classifier",
-      "models/transformer_text_padded"
+      "models/transformer_text_padded",
+      "models/conv1d_attention",
+      "models/encoder_conv1d_recurrent",
+      "models/speech_conv_voice"
      ]
     }
    ],

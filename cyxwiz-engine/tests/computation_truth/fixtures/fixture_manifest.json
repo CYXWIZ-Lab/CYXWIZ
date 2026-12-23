@@ -438,9 +438,9 @@
    "generator_sha256": "3d670a736c0663102e24b20c1944707ff7566748a9f5928797d30cd201f1a001"
   },
   "speech_conv_pytorch.json": {
-   "fixture_sha256": "759ec9717ee36461de90a9b31eaac3c2b0287f46dde7d0701c6560a522fbfd3c",
+   "fixture_sha256": "b6363e9b8b75d05e15b97870aac257d9216d0220992c78239fe43450f16623e2",
    "generator": "reference/generate_speech_conv_fixtures.py",
-   "generator_sha256": "a401e611be34875f184722dbc70c4835f571659da5a49dc464f0ee457674c310"
+   "generator_sha256": "80c532f5af148e2045183b2a144317c670641c94a0e1b58c43f63870d78e57b6"
   },
   "speech_durations_numpy.json": {
    "fixture_sha256": "13b65813ef8c318eb5f7bbbcbcb6b200a00082944f82a0eb975aca6a217c8f67",
