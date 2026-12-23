@@ -494,9 +494,9 @@
    "generator_sha256": "4fc36a05bb3f4653ec9e25380716e48c3d133a39a808f286c8846205fdc86e79"
   },
   "train_trajectory_pytorch.json": {
-   "fixture_sha256": "baf382b3ed75d51b90f94bc0dc4af820f71dc88ac24690a81a6f87960222143c",
+   "fixture_sha256": "0c849275aaeffa4380fc340e0f4776f3952b2d1d4028e8c9bd516c7fc93fa958",
    "generator": "reference/generate_train_trajectory_fixtures.py",
-   "generator_sha256": "3073bc971f12055c6a32967a7411089e4e311485ed272ce700ed3485e20df579",
+   "generator_sha256": "8ae2f82c6661227b378397c296f890ec5cee16f8e3d17cadbef3c3782ee92dbf",
    "note": "made from the committed exports in train_trajectory/ (test_oracle_train --write-exports); the test checks a fresh export equals them and the fixture's export_sha256"
   },
   "training_core_pytorch.json": {
