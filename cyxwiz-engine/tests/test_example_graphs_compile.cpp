@@ -274,12 +274,12 @@ int main() {
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return false; };
     hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "text" || category == "image" || category == "audio";
+        return category == "text" || category == "image" || category == "audio" || category == "paired_speech";
     };
     hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
         if (category == "text") return cyxwiz::PreprocessingDomain::Text;
         if (category == "image") return cyxwiz::PreprocessingDomain::Image;
-        if (category == "audio") return cyxwiz::PreprocessingDomain::Audio;
+        if (category == "audio" || category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
         if (category == "timeseries") return cyxwiz::PreprocessingDomain::TimeSeries;
         return cyxwiz::PreprocessingDomain::Tabular;
     };
@@ -333,6 +333,9 @@ int main() {
         // section, no feature node (TOFIX251 251.10d). It also trains below.
         root / "audio" / "test_11_raw_waveform_m5.cyxgraph",
         root / "drone_sound_detector.cyxgraph",
+        // Text to speech on a paired speech set's pins; test_tiny_tts_example
+        // trains it and makes it speak.
+        root / "speech" / "tiny_tts.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
         root / "cats_dogs_classifier.cyxgraph",

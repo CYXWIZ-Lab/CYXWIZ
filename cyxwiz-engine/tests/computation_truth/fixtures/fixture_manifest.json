@@ -478,6 +478,11 @@
    "generator": "reference/generate_time_to_event_fixtures.py",
    "generator_sha256": "bed1372c44f70ea83d9aa74a0944c96659069a5a854b030af7756859059fc83b"
   },
+  "tiny_tts_pytorch.json": {
+   "fixture_sha256": "98b722dd16ea1b79c215887a7e527549904bccd5195ce48f4ffac4c39ec5291e",
+   "generator": "reference/generate_tiny_tts_fixtures.py",
+   "generator_sha256": "0d29fe301ccbdd6b7f583f63777546da5ff7e4152c7b5edc82dd353c34a0a7f5"
+  },
   "train_trajectory_pytorch.json": {
    "fixture_sha256": "baf382b3ed75d51b90f94bc0dc4af820f71dc88ac24690a81a6f87960222143c",
    "generator": "reference/generate_train_trajectory_fixtures.py",
