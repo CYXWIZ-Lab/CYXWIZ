@@ -648,16 +648,17 @@ void CheckRefusals() {
 
     const Case graph{"", false, strided};
     const Graph rows = RowsGraphOf(graph);
-    Check(Has(cyxwiz::ExportGraphCode(rows.nodes, rows.links, cyxwiz::CodeFramework::PyTorch).code,
-              "is in a graph that branches, and code export writes Conv1D"),
-          "the PyTorch export refuses it by name");
+    const auto exports = [](const Graph& g, const char* window) {
+        const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch).code;
+        return Has(code, "class GeneratedModel") && Has(code, window) &&
+               Has(code, "(x.transpose(1, 2)).transpose(1, 2)  # over [batch, channels, steps]");
+    };
+    Check(exports(rows, "stride=2"), "the PyTorch export writes it");
     const Graph chain = RowsGraphOf({"", false,
                                      {{"Conv a", T::Conv1D, Conv(4, 3, "same"), {"input"}},
                                       {"Reader", T::LSTM, {{"hidden_size", "4"}}, {"Conv a"}},
                                       {"Scores", T::Dense, kScoresParams, {"Reader"}}}});
-    Check(Has(cyxwiz::ExportGraphCode(chain.nodes, chain.links, cyxwiz::CodeFramework::PyTorch).code,
-              "Conv a: code export writes Conv1D and Max / Avg Pool 1D only from the data or an Embedding to a Flatten"),
-          "and a chain that forms no Conv1D section");
+    Check(exports(chain, "kernel_size=3"), "and a chain that forms no Conv1D section");
 }
 
 // The padding never reaches a result: the shortest clip alone gives the scores
@@ -1014,10 +1015,14 @@ void CheckRecurrentOnWindows() {
                                        {"Sum", T::Add, {}, {"Reader a", "Reader b"}},
                                        {"Out", T::Dense, one, {"Sum"}}},
                                       2);
-    for (const auto framework : {cyxwiz::CodeFramework::PyTorch, cyxwiz::CodeFramework::PyCyxWiz})
-        Check(Has(cyxwiz::ExportGraphCode(side.nodes, side.links, framework).code,
-                  "rows as time steps in a graph that branches"),
-              "code export refuses the turned windows by name");
+    const std::string turned = cyxwiz::ExportGraphCode(side.nodes, side.links, cyxwiz::CodeFramework::PyTorch).code;
+    const std::string turn = "x = x.reshape(x.size(0), 2, -1).transpose(1, 2)";
+    const size_t first = turned.find(turn);
+    Check(first != std::string::npos && turned.find(turn, first + 1) != std::string::npos,
+          "the PyTorch export turns the rows for each of the two readers");
+    Check(Has(cyxwiz::ExportGraphCode(side.nodes, side.links, cyxwiz::CodeFramework::PyCyxWiz).code,
+              "rows as time steps, and code export writes that for PyTorch only yet"),
+          "PyCyxWiz refuses them by name");
 }
 
 // The graphs of the fixture's cases, node names as its parameters'.

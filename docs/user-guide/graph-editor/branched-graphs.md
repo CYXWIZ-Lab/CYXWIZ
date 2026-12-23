@@ -196,12 +196,12 @@ The compiler reports each problem on the node, with the shapes involved:
   Transformer Encoder reads the steps any stride leaves.
 - A **Flatten** after a Conv1D needs rows of one length. On Whole clip audio,
   end the branch with a global pool.
-- Code export does not write a Conv1D in a graph that branches yet and says so.
+- **Code** writes the graph for PyTorch only, each layer with its own branch's
+  steps of every row.
 - An **LSTM**, **GRU** or **RNN** that reads a **Time Series Window**'s rows
   gets them as steps: input width steps, with one feature per column. Several
   layers can read the same windows side by side, and a **Dense** beside them
-  still reads the plain row. Code export does not write such a graph yet and
-  says so.
+  still reads the plain row. **Code** writes such a graph for PyTorch only.
 
 ## Export a branched graph
 
@@ -212,7 +212,9 @@ The compiler reports each problem on the node, with the shapes involved:
   each output to the layer it is linked to. It does so for a graph with one
   Data Input and no word + part-of-speech fusion, and refuses a Split
   elsewhere. It also refuses a Split of image data (a feature map, flattened
-  or not): torch keeps channels first, so the parts would differ.
+  or not): torch keeps channels first, so the parts would differ. PyCyxWiz
+  refuses a **Conv1D**, a 1-D pool and a recurrent layer on a **Time Series
+  Window**'s rows.
 - TensorFlow and Keras write a straight chain of layers only. They refuse a
   branched graph and name the node where it branches; a Plot or a statistics
   node beside the model does not count. Export such a graph to PyTorch. See

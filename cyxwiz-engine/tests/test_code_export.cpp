@@ -1015,6 +1015,99 @@ Graph WithLastActivation(gui::NodeType activation, gui::NodeType loss_type, cons
     return g;
 }
 
+// Conv1D and the 1-D pools on sequence paths (TOFIX251 251.20a): the steps stay
+// batch-first and each reader works out its rows' own steps from the tokens'
+// lengths by its own branch's rule, with a row that has none handled. The
+// numbers are test_oracle_train's.
+void CheckConv1DOnPaths() {
+    const auto conv = [](Graph& g, const std::string& name, const char* kernel, const char* stride, const char* padding) {
+        return g.Add(gui::NodeType::Conv1D, name,
+                     {{"filters", "8"}, {"kernel_size", kernel}, {"stride", stride}, {"padding", padding}});
+    };
+    Graph g;
+    const int tokens = g.Add(gui::NodeType::DataInput, "Tokens", {{"shape", "[12]"}});
+    const int embed = g.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "6"}});
+    const int half = conv(g, "Half", "5", "2", "valid");
+    const int lstm = g.Add(gui::NodeType::LSTM, "Reader", {{"hidden_size", "4"}});
+    const int encoder = g.Add(gui::NodeType::TransformerEncoder, "Encoder", {{"d_model", "8"}, {"num_heads", "2"}});
+    const int attention = g.Add(gui::NodeType::MultiHeadAttention, "Attention", {{"embed_dim", "8"}, {"num_heads", "2"}});
+    const int pool = g.Add(gui::NodeType::GlobalMaxPool, "Pool");
+    const int four = conv(g, "Four", "4", "1", "valid");
+    const int norm = g.Add(gui::NodeType::BatchNorm, "Norm");
+    const int flat = g.Add(gui::NodeType::Flatten, "Flat");
+    const int joined = g.Add(gui::NodeType::Concatenate, "Joined", {{"dim", "1"}});
+    const int all = g.Add(gui::NodeType::Concatenate, "All", {{"dim", "1"}});
+    const int out = g.Add(gui::NodeType::Dense, "Out", {{"units", "2"}});
+    g.Connect(tokens, embed);
+    g.Connect(embed, half);
+    g.Connect(half, lstm);
+    g.Connect(half, encoder);
+    g.Connect(encoder, attention);
+    g.Connect(attention, pool);
+    g.Connect(embed, four);
+    g.Connect(four, norm);
+    g.Connect(norm, flat);
+    g.Connect(lstm, joined);
+    g.Connect(pool, joined, 0, 1);
+    g.Connect(joined, all);
+    g.Connect(flat, all, 0, 1);
+    g.Connect(all, out);
+    Check(Contains(PyTorchOf(g), "cannot follow the steps it reads; give the graph a loss"),
+          "without a loss the graph has no plan to read the steps from, and the export says so");
+    g.Connect(out, g.Add(gui::NodeType::CrossEntropyLoss, "Loss"));
+    const std::string plain = PyTorchOf(g);
+    Check(Contains(plain, "(x.transpose(1, 2)).transpose(1, 2)  # over [batch, channels, steps]") &&
+              Contains(plain, "nn.LSTM(input_size=8") &&
+              Contains(plain, "x = torch.flatten(x.transpose(1, 2), 1)  # one channel's steps after another's") &&
+              !Contains(plain, "def steps_after") && !Contains(plain, "def past_steps") &&
+              !Contains(plain, "export is blocked"),
+          "a graph that branches with every step real: the windows over the steps, no masks and no helpers");
+
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.token_pad_id = 0;
+    options.packed_layer_nodes = {half, lstm, encoder, attention, pool, four, norm, flat};
+    const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    const std::string halved = "steps_after(lengths, -3, 2, 5)", fours = "steps_after(lengths, -3, 1, 4)";
+    Check(Contains(code, "def steps_after(lengths, add, stride, shortest):") &&
+              Contains(code, "x = x.masked_fill(past_steps(x, lengths)[..., None], 0.0)") &&
+              Contains(code, "x = x.masked_fill(past_steps(x, " + halved + ")[..., None], 0.0)") &&
+              Contains(code, "x = x.masked_fill(past_steps(x, " + fours + ")[..., None], 0.0)") &&
+              !Contains(code, "conv_lengths"),
+          "padded rows: each branch's steps from the rows' lengths by its own windows, not from the branch beside it");
+    Check(Contains(code, "own = " + halved) && Contains(code, "pack_padded_sequence(x, own.clamp(min=1)") &&
+              Contains(code, "x = torch.where(own.to(x.device)[:, None] > 0, x, 0.0)"),
+          "the LSTM packs a row with no step as one step and gives 0 for it");
+    Check(Contains(code, "x = encode_steps(self.layer") && Contains(code, "x = attend_steps(self.layer") &&
+              Contains(code, "none = hidden.all(dim=1)") && !Contains(code, "key_padding = "),
+          "the attention layers hide the steps after the windows, a row with none apart");
+    Check(Contains(code, "real = ~past_steps(x, " + fours + ")") && Contains(code, "index_put((real,), self.layer"),
+          "Batch Norm over the branch's own real steps");
+
+    // Kernel 3, stride 2, padding 1 beside a pool of 2, stride 2: one count of
+    // steps for rows of 8, another for a shorter row.
+    Graph merge;
+    const int ids = merge.Add(gui::NodeType::DataInput, "Tokens", {{"shape", "[8]"}});
+    const int vectors = merge.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "8"}});
+    const int strided = conv(merge, "Strided", "3", "2", "1");
+    const int halves = merge.Add(gui::NodeType::MaxPool1D, "Halves", {{"pool_size", "2"}, {"stride", "2"}});
+    const int sum = merge.Add(gui::NodeType::Add, "Sum");
+    const int close = merge.Add(gui::NodeType::GlobalAvgPool, "Close");
+    merge.Connect(ids, vectors);
+    merge.Connect(vectors, strided);
+    merge.Connect(vectors, halves);
+    merge.Connect(strided, sum);
+    merge.Connect(halves, sum, 0, 1);
+    merge.Connect(sum, close);
+    merge.Connect(close, merge.Add(gui::NodeType::CrossEntropyLoss, "Loss"));
+    Check(Contains(PyTorchOf(merge), "class GeneratedModel"), "rows of one length: the two paths meet");
+    options.packed_layer_nodes = {strided, halves, close};
+    const std::string refused =
+        cyxwiz::ExportGraphCode(merge.nodes, merge.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    Check(!Contains(refused, "class GeneratedModel") && Contains(refused, "Strided") && Contains(refused, "Halves"),
+          "padded rows: the merge is refused, both layers named");
+}
+
 void CheckLeftOutActivation() {
     // The model's forward: the last one (helper modules come before the model).
     const auto forward = [](const std::string& code) {
@@ -1864,6 +1957,7 @@ int main() {
         CheckPoolsAndUnwrittenLayers();
         CheckSequencePools();
         CheckConv1DSection();
+        CheckConv1DOnPaths();
         CheckSplitAndChainOnlyExports();
         CheckLeftOutActivation();
         CheckCyxTransformerDecoder();

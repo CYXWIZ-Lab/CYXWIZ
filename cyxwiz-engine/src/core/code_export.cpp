@@ -4,6 +4,7 @@
 
 #include "activation_codegen_contract.h"
 #include "audio_features.h"
+#include "backend_placement_capabilities.h"
 #include "extension_node_metadata.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
@@ -16,6 +17,7 @@
 #include "rl_graph_compile.h"
 #include "sequence_conv_section.h"
 #include "sequence_length_readers.h"
+#include "sequence_paths.h"
 #include "spatial_layer_shapes.h"
 
 #include <spdlog/spdlog.h>
@@ -25,6 +27,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <optional>
@@ -35,6 +38,7 @@
 namespace cyxwiz {
 
 using namespace gui;
+using backend_placement::IsRecurrentLayer;
 
 std::string LocalClockText(const char* format) {
     const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
@@ -158,6 +162,11 @@ std::string RecurrentLastStepLine(const MLNode& node, bool packed) {
                "step, reverse after the first\n";
     if (packed) return "        x = h_n[-1]  # return_sequences=false: each row's last real step\n";
     return "        x = x[:, -1, :]  # return_sequences=false: the last time step\n";
+}
+
+// `layer` (an LSTM, GRU or RNN module) run on x.
+std::string RecurrentCallLine(const MLNode& node, const std::string& layer) {
+    return std::string(node.type == NodeType::LSTM ? "        x, (h_n, c_n) = " : "        x, h_n = ") + layer + "(x)\n";
 }
 
 // A recurrent layer that reads the rows' lengths: the padded rows packed
@@ -402,6 +411,50 @@ std::string SequenceWindowLines(const MLNode& node, const std::string& call, boo
            "        x = x.masked_fill(" + SequenceStepsMask() + ", 0.0)\n";
 }
 
+// The helper functions the lines of a model on sequence paths call
+// (GraphCodeExporter::StepsLayerLines), written before the model when used.
+struct StepsHelpers {
+    bool after = false;   // steps_after
+    bool past = false;    // past_steps
+    bool attend = false;  // attend_steps
+    bool encode = false;  // encode_steps
+};
+
+std::string StepsHelperText(const StepsHelpers& uses) {
+    std::string code;
+    if (uses.after) {
+        code += "def steps_after(lengths, add, stride, shortest):\n";
+        code += "    \"\"\"Each row's own steps after the convolutions and pools before a layer: floor((L + add) / stride),\n";
+        code += "    none for a row of fewer than `shortest`.\"\"\"\n";
+        code += "    return torch.where(lengths < shortest, 0, torch.div(lengths + add, stride, rounding_mode='floor'))\n\n";
+    }
+    if (uses.past) {
+        code += "def past_steps(x, lengths):\n";
+        code += "    \"\"\"[batch, steps], True after each row's own steps of x [batch, steps, features].\"\"\"\n";
+        code += "    return torch.arange(x.size(1), device=x.device)[None, :] >= lengths.to(x.device)[:, None]\n\n";
+    }
+    if (uses.attend) {
+        code += "def attend_steps(attention, x, hidden):\n";
+        code += "    \"\"\"Self-attention, the `hidden` steps no keys. A row with every step hidden attends to nothing: its output\n";
+        code += "    is the output projection of 0, its bias, as the Engine computes it (torch's softmax over no key is NaN).\"\"\"\n";
+        code += "    none = hidden.all(dim=1)\n";
+        code += "    out, _ = attention(x, x, x, key_padding_mask=hidden & ~none[:, None], need_weights=False)\n";
+        code += "    bias = 0.0 if attention.out_proj.bias is None else attention.out_proj.bias\n";
+        code += "    return torch.where(none[:, None, None], bias, out)\n\n";
+    }
+    if (uses.encode) {
+        code += "def encode_steps(block, x, hidden):\n";
+        code += "    \"\"\"An nn.TransformerEncoderLayer's own computation, its self-attention through attend_steps.\"\"\"\n";
+        code += "    feed_forward = lambda h: block.dropout2(block.linear2(block.dropout(block.activation(block.linear1(h)))))\n";
+        code += "    if block.norm_first:\n";
+        code += "        x = x + block.dropout1(attend_steps(block.self_attn, block.norm1(x), hidden))\n";
+        code += "        return x + feed_forward(block.norm2(x))\n";
+        code += "    x = block.norm1(x + block.dropout1(attend_steps(block.self_attn, x, hidden)))\n";
+        code += "    return block.norm2(x + feed_forward(x))\n\n";
+    }
+    return code;
+}
+
 // A node the model's forward runs: not the loss, the Output, an optimizer, a
 // scheduler or a penalty
 bool IsForwardModelNode(const MLNode& n) {
@@ -459,8 +512,8 @@ private:
     std::optional<std::string> FindSequenceSectionRefusal(const std::vector<int>& sorted_ids) const;
     // The Conv1D section as the compiler resolves it (PyTorch writes it):
     // its first Conv1D, the Flatten / global pool closing it, and how the
-    // input enters it. Read by ReadSequenceSection; the refusal when the
-    // compiler refuses the section, or the graph branches.
+    // input enters it. Read by ReadSequenceLayers; the refusal when a model's
+    // 1-D layers cannot be written.
     struct SequenceSectionExport {
         int open_node = 0;
         int close_node = 0;
@@ -469,14 +522,31 @@ private:
     };
     std::optional<SequenceSectionExport> sequence_section_;
     std::string sequence_section_refusal_;
-    // The first layer of a graph that branches that reads the data's rows as
-    // steps (CompiledGraphEdge::rows_as_steps), or -1.
-    int rows_as_steps_node_ = -1;
-    // The recurrent layer that reads a Time Series Window's rows first in a
-    // chain, by node id, and the rows' channels: each row holds one channel's
-    // steps after another's (ChainRowsAsSteps).
+    // The layers that read the data's rows as steps, by node id, and the rows'
+    // channels: each row holds one channel's steps after another's
+    // (ChainRowsAsSteps, CompiledGraphEdge::rows_as_steps).
     std::map<int, size_t> rows_as_steps_;
-    void ReadSequenceSection();
+    // Every layer of a model on sequence paths (sequence_paths.h, TOFIX251
+    // 251.20a), by node id; empty for any other model. The forward holds the
+    // steps batch-first, and each reader works out its rows' own steps from
+    // the length of the sequence they began at, never from a layer beside it.
+    struct StepsLayer {
+        SequencePath path;                // what reaches it
+        SequenceLengthRule after;         // of what leaves it
+        std::string width;                // its input's last axis, "" while unknown
+        bool batch_norm = false;          // on steps: each channel over them
+        bool flatten = false;             // on a Conv1D's steps: channel by channel
+        bool pool = false;                // over the steps
+    };
+    std::map<int, StepsLayer> steps_layers_;
+    // The first such layer, or reader of rows, in a graph that branches; -1.
+    int graph_steps_node_ = -1;
+    void ReadSequenceLayers(const std::function<const TrainingConfiguration&()>& compiled);
+    // The forward's lines for `node`, one of steps_layers_; empty when it is
+    // written as in any other model. `masked`: it reads its rows' lengths,
+    // which `lengths` names.
+    std::string StepsLayerLines(const MLNode& node, const StepsLayer& reads, bool masked, const std::string& lengths,
+                                int& layer_idx, StepsHelpers& uses) const;
 
     // The model part of the graph as the forward reads it (TOFIX233 A19):
     // layers, tensor ops, merges and Split. Each input's source is a node and
@@ -609,39 +679,73 @@ private:
 
 }  // namespace
 
-void GraphCodeExporter::ReadSequenceSection() {
+void GraphCodeExporter::ReadSequenceLayers(const std::function<const TrainingConfiguration&()>& compiled) {
     sequence_section_.reset();
     sequence_section_refusal_.clear();
-    rows_as_steps_node_ = -1;
     rows_as_steps_.clear();
+    steps_layers_.clear();
+    graph_steps_node_ = -1;
     const auto any_node = [&](auto matches) {
         return std::any_of(nodes_.begin(), nodes_.end(), [&](const MLNode& n) { return matches(n.type); });
     };
     const bool windows = any_node([](NodeType type) { return IsSequenceSectionWindow(type); });
     const bool recurrent_on_series =
         any_node([](NodeType type) { return type == NodeType::TimeSeriesWindow; }) && any_node([](NodeType type) {
-            return type == NodeType::LSTM || type == NodeType::GRU || type == NodeType::RNN;
+            return IsRecurrentLayer(type);
         });
     if (!windows && !recurrent_on_series) return;
-    const TrainingConfiguration config =
-        GraphCompiler{}.Compile(nodes_, links_, /*allow_unloaded_data=*/true, GraphCompiler::Purpose::ModelImport);
+    const TrainingConfiguration& config = compiled();
     for (const CompiledGraphEdge& edge : config.graph_plan.edges)
-        if (!edge.rows_as_steps.empty()) {
-            rows_as_steps_node_ = edge.to_node_id;
-            break;
+        if (edge.rows_as_steps.size() == 2) {
+            rows_as_steps_[edge.to_node_id] = edge.rows_as_steps[1];
+            graph_steps_node_ = edge.to_node_id;
         }
     if (const auto rows = ChainRowsAsSteps(config); !rows.empty()) rows_as_steps_[config.layers.front().node_id] = rows[1];
+    // Without a loss the compiler has no plan of the branches, and nothing says
+    // whose steps a layer reads.
+    const bool no_plan = !config.graph_plan.available && FirstBranchNode(ReadModelGraph(TopologicalSort()));
+    for (const MLNode& node : nodes_)
+        if (no_plan && (IsSequenceSectionWindow(node.type) || IsRecurrentLayer(node.type))) {
+            sequence_section_refusal_ = EffectiveNodeName(node) + ": code export cannot follow the steps it reads; "
+                                                                  "give the graph a loss and compile it, then export";
+            return;
+        }
     if (!windows) return;
     if (RunsOnSequencePaths(config)) {
-        const auto window = std::find_if(nodes_.begin(), nodes_.end(),
-                                         [](const MLNode& n) { return IsSequenceSectionWindow(n.type); });
-        sequence_section_refusal_ =
-            EffectiveNodeName(*window) +
-            (config.RunsOnGraphRuntime()
-                 ? " is in a graph that branches, and code export writes Conv1D and Max / Avg Pool 1D in a graph of one "
-                   "chain only yet; train it in Studio"
-                 : ": code export writes Conv1D and Max / Avg Pool 1D only from the data or an Embedding to a Flatten "
-                   "or global pool yet, with Batch Norm, activations and Dropout between them; train it in Studio");
+        const SequencePaths paths = ResolveSequencePaths(config);
+        // Rows of one length may meet by any two rules that give them one count.
+        const bool reads_lengths = RunHasSequenceLengths(config) || !options_.packed_layer_nodes.empty();
+        if (reads_lengths && !paths.differences.empty()) {
+            sequence_section_refusal_ = SequenceMergeRefusal(config, paths.differences.front());
+            return;
+        }
+        for (size_t i = 0; i < config.layers.size(); ++i) {
+            const CompiledLayer& layer = config.layers[i];
+            const auto leaving = paths.outputs.find(layer.node_id);
+            if (leaving == paths.outputs.end()) continue;  // the plan does not hold it
+            StepsLayer reads;
+            reads.path = paths.inputs[i];
+            reads.after = leaving->second.rule;
+            if (layer.input_shape.size() == 2 && layer.input_shape.back() > 0)
+                reads.width = std::to_string(layer.input_shape.back());
+            reads.batch_norm = BuildsSequenceBatchNorm(config, i);
+            reads.flatten = BuildsSequenceStepsFlatten(config, i);
+            reads.pool = PoolsSequenceSteps(config, i);
+            const auto slopes = layer.parameters.find("num_parameters");
+            if (layer.type == NodeType::PReLU && reads.path.steps && slopes != layer.parameters.end() &&
+                std::atoi(slopes->second.c_str()) > 1)
+                sequence_section_refusal_ = layer.name + ": code export writes a PReLU on a sequence's steps with one "
+                                                         "slope only; set its slopes to 1 or train it in Studio";
+            steps_layers_[layer.node_id] = std::move(reads);
+        }
+        for (const MLNode& node : nodes_) {
+            if (!IsSequenceSectionWindow(node.type)) continue;
+            if (config.RunsOnGraphRuntime()) graph_steps_node_ = node.id;
+            if (!steps_layers_.count(node.id))
+                sequence_section_refusal_ = EffectiveNodeName(node) + ": code export cannot follow the steps it reads; "
+                                                                      "link it into the path to the loss and compile "
+                                                                      "the graph, then export";
+        }
         return;
     }
     const auto section = ResolveSequenceConvSection(config);
@@ -660,6 +764,69 @@ void GraphCodeExporter::ReadSequenceSection() {
         out.row_channels = sample[1];
     }
     sequence_section_ = out;
+}
+
+std::string GraphCodeExporter::StepsLayerLines(const MLNode& node, const StepsLayer& reads, bool masked,
+                                               const std::string& lengths, int& layer_idx, StepsHelpers& uses) const {
+    const auto own_steps = [&](const SequenceLengthRule& rule) {
+        if (rule.KeepsEveryLength()) return lengths;
+        uses.after = true;
+        return "steps_after(" + lengths + ", " + std::to_string(rule.add) + ", " + std::to_string(rule.stride) + ", " +
+               std::to_string(rule.shortest) + ")";
+    };
+    const auto past = [&](const SequenceLengthRule& rule) {
+        uses.past = true;
+        return "past_steps(x, " + own_steps(rule) + ")";
+    };
+    const auto layer = [&layer_idx] { return "self.layer" + std::to_string(layer_idx++); };
+    const SequenceLengthRule& rule = reads.path.rule;
+
+    if (IsSequenceSectionWindow(node.type)) {
+        const std::string run =
+            "        x = " + layer() + "(x.transpose(1, 2)).transpose(1, 2)  # over [batch, channels, steps]\n";
+        if (!masked) return run;
+        return "        x = x.masked_fill(" + past(rule) + "[..., None], " +
+               (node.type == NodeType::MaxPool1D ? "float('-inf')" : "0.0") + ")  # the padding after each row's own steps\n" +
+               run + "        x = x.masked_fill(" + past(reads.after) + "[..., None], 0.0)\n";
+    }
+    if (reads.batch_norm) {
+        if (!masked)
+            return "        x = " + layer() + "(x.transpose(1, 2)).transpose(1, 2)  # each channel over the batch's steps\n";
+        return "        real = ~" + past(rule) + "\n        x = x.new_zeros(x.shape).index_put((real,), " + layer() +
+               "(x[real]))  # each channel over the real steps only, 0 after them\n";
+    }
+    if (reads.flatten)
+        return (masked ? "        x = x.masked_fill(" + past(rule) + "[..., None], 0.0)\n" : std::string()) +
+               "        x = torch.flatten(x.transpose(1, 2), 1)  # one channel's steps after another's\n";
+    if (!masked || rule.KeepsEveryLength()) return {};
+
+    // The windows before it may leave a row no step at all: the Engine gives
+    // 0 there and no gradient; torch refuses to pack such a row.
+    const std::string own = "        own = " + own_steps(rule) + "  # each row's own steps here, 0 for a row too short\n";
+    switch (node.type) {
+        case NodeType::LSTM:
+        case NodeType::GRU:
+        case NodeType::RNN: {
+            const bool every_step = PythonBoolLiteral(GetParamOrDefault(node, "return_sequences", "false")) == "True";
+            return own + "        padded_steps = x.size(1)\n" +
+                   PackedRecurrentLines(RecurrentCallLine(node, layer()), "own.clamp(min=1)", "padded_steps") +
+                   RecurrentLastStepLine(node, true) + "        x = torch.where(own.to(x.device)[:, None" +
+                   (every_step ? ", None" : "") + "] > 0, x, 0.0)  # a row with no step gives 0 and no gradient\n";
+        }
+        case NodeType::TransformerEncoder:
+            uses.attend = uses.encode = true;
+            return "        x = encode_steps(" + layer() + ", x, " + past(rule) + ")\n";
+        case NodeType::MultiHeadAttention:
+            uses.attend = true;
+            return "        x = attend_steps(" + layer() + ", x, " + past(rule) + ")\n";
+        default:
+            break;
+    }
+    if (!reads.pool) return {};
+    return own + SequencePoolLines(node, true, "own") +
+           (GlobalPoolStatisticOr(node.type, node.parameters) == SequencePoolStatistic::Max
+                ? "        x = torch.where(own.to(x.device)[:, None] > 0, x, 0.0)  # a row with no step gives 0\n"
+                : "");
 }
 
 std::optional<std::string> GraphCodeExporter::FindSequenceSectionRefusal(const std::vector<int>& sorted_ids) const {
@@ -718,7 +885,7 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
         }
     }
     modules_.clear();
-    ReadSequenceSection();
+    ReadSequenceLayers(compiled);
     switch (framework) {
         case CodeFramework::PyTorch: out.code = GeneratePyTorchCode(sorted_ids); break;
         case CodeFramework::TensorFlow: out.code = GenerateTensorFlowCode(sorted_ids); break;
@@ -740,9 +907,6 @@ std::optional<std::string> GraphCodeExporter::FindExportRefusal(CodeFramework fr
             return EffectiveNodeName(*named_source_) + ": code export finds no named pin (" + pins +
                    ") that the model reads; wire a part to a model layer, and compile the graph to see why";
     }
-    if (const MLNode* node = FindNodeById(rows_as_steps_node_))
-        return EffectiveNodeName(*node) + " reads the data's rows as time steps in a graph that branches, and code "
-                                          "export cannot write that yet; train it in Studio";
     if (const MLNode* node = rows_as_steps_.empty() ? nullptr : FindNodeById(rows_as_steps_.begin()->first);
         node && framework != CodeFramework::PyTorch)
         return EffectiveNodeName(*node) + " reads the data's rows as time steps, and code export writes that for "
@@ -1644,7 +1808,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "\n";
     }
 
-    // Model class
+    // Model class; the helpers its steps' lines use go before it.
+    const size_t before_model = code.size();
+    StepsHelpers steps_helpers;
     code += "class GeneratedModel(nn.Module):\n";
     code += "    def __init__(self):\n";
     code += "        super(GeneratedModel, self).__init__()\n";
@@ -1748,6 +1914,12 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         }
     }
     if (!follow_branches) {
+        if (const MLNode* node = FindNodeById(graph_steps_node_)) {
+            modules_.clear();
+            return BlockedCodegenConfiguration(
+                "PyTorch", EffectiveNodeName(*node) + ": code export writes a sequence's steps in a graph that branches "
+                               "only with one input and no word + POS fusion; train it in Studio");
+        }
         for (const int id : graph.order)
             if (const MLNode* n = FindNodeById(id); n->type == NodeType::Split) {
                 modules_.clear();
@@ -1904,18 +2076,23 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         const ExportNamedInput* input = lengths_input(id);
         return input ? input->name + ".size(1)" : std::string("steps");
     };
-    const auto reads_with_attention = [this](const std::vector<int>& ids) {
+    // A layer after windows that change its rows' steps works them out itself.
+    const auto after_windows = [this](int id) {
+        const auto found = steps_layers_.find(id);
+        return found != steps_layers_.end() && !found->second.path.rule.KeepsEveryLength();
+    };
+    const auto reads_with_attention = [&](const std::vector<int>& ids) {
         bool attention = false;
         for (const int id : ids)
-            if (const MLNode* n = FindNodeById(id))
+            if (const MLNode* n = FindNodeById(id); n && !after_windows(id))
                 attention = attention || n->type == NodeType::MultiHeadAttention ||
                             n->type == NodeType::TransformerEncoder;
         return attention;
     };
-    const auto reads_recurrent = [this](const std::vector<int>& ids) {
-        return std::any_of(ids.begin(), ids.end(), [this](int id) {
+    const auto reads_recurrent = [&](const std::vector<int>& ids) {
+        return std::any_of(ids.begin(), ids.end(), [&](int id) {
             const MLNode* n = FindNodeById(id);
-            return n && (n->type == NodeType::LSTM || n->type == NodeType::GRU || n->type == NodeType::RNN);
+            return n && !after_windows(id) && IsRecurrentLayer(n->type);
         });
     };
     // Each named part's lengths, and its key padding for the attention that
@@ -2099,6 +2276,15 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             code += "        x = x.reshape(x.size(0), " + std::to_string(rows->second) +
                     ", -1).transpose(1, 2)  # each row holds a channel's steps after another's: [batch, steps, channels]\n";
 
+        if (const auto steps = steps_layers_.find(node->id); steps != steps_layers_.end()) {
+            const std::string lines = StepsLayerLines(*node, steps->second, packed(node->id), lengths_of(node->id),
+                                                      layer_idx, steps_helpers);
+            if (!lines.empty()) {
+                code += lines;
+                continue;
+            }
+        }
+
         // The Conv1D section (TOFIX251 251.10b): its rows enter as
         // [batch, channels, steps], the windows read each row's own steps
         // when the run carries the lengths, and the close pools them.
@@ -2214,9 +2400,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             case NodeType::LSTM:
             case NodeType::GRU:
             case NodeType::RNN: {
-                const std::string call = std::string(node->type == NodeType::LSTM ? "        x, (h_n, c_n) = "
-                                                                                   : "        x, h_n = ") +
-                                         "self.layer" + std::to_string(layer_idx++) + "(x)\n";
+                const std::string call = RecurrentCallLine(*node, "self.layer" + std::to_string(layer_idx++));
                 code += packed(node->id) ? PackedRecurrentLines(call, lengths_of(node->id), steps_of(node->id)) : call;
                 code += RecurrentLastStepLine(*node, packed(node->id));
                 break;
@@ -2355,6 +2539,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         modules_.clear();  // no module of this graph is written
         return BlockedCodegenConfiguration("PyTorch", unwritten_layer);
     }
+    code.insert(before_model, StepsHelperText(steps_helpers));
     if (!predictions.empty()) {
         // The last one computed is still x (its v<id> is written before a
         // next line only).
@@ -3551,6 +3736,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
 // sequence), or a Data Input / Reshape shape (three entries a feature map,
 // two a sequence).
 GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node) const {
+    if (const auto steps = steps_layers_.find(node.id); steps != steps_layers_.end() && steps->second.path.steps)
+        return InputLayout::Sequence;
     const MLNode* at = &node;
     for (size_t guard = 0; guard < nodes_.size(); ++guard) {
         if (at->inputs.empty()) return InputLayout::Unknown;
@@ -3602,6 +3789,9 @@ bool GraphCodeExporter::ReadsFeatureMap(const MLNode& node) const {
 
 std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t input, size_t depth) const {
     if (depth > nodes_.size()) return {};
+    if (const auto steps = steps_layers_.find(node.id);
+        input == 0 && steps != steps_layers_.end() && !steps->second.width.empty())
+        return steps->second.width;
     const MLNode* at = &node;
     for (size_t guard = 0; guard < nodes_.size(); ++guard) {
         const size_t pin = at == &node ? input : 0;
@@ -3642,6 +3832,8 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
                            ? std::to_string(2 * std::atoi(hidden.c_str()))
                            : hidden;
             }
+            case NodeType::Conv1D:
+                return or_default(param({"filters"}), "32");
             case NodeType::Dense:
                 return or_default(param({"units"}), "64");
             case NodeType::TimeDistributed:
@@ -3686,6 +3878,8 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
             case NodeType::Normalize:          // scales each value: the width it is given
             case NodeType::AudioAugmentation:  // gain, noise and masks keep the shape
             case NodeType::LengthRegulator:    // its Encodings' vectors, repeated
+            case NodeType::MaxPool1D:          // fewer steps of the same channels
+            case NodeType::AvgPool1D:
                 break;
             default:
                 if (!spatial::IsShapePreservingLayer(source->type)) return {};

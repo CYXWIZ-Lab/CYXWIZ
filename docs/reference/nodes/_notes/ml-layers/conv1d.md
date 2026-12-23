@@ -100,10 +100,10 @@ Residual: Conv1D (same) -> ReLU -> Conv1D (same) -> Add (with the first ReLU) ->
   the longest row. Compile refuses the merge otherwise and names both layers.
 - **Flatten** gives the same row of values as in one chain. With padded token
   rows, the steps after a row's own are 0 in it.
-- Code export does not write such a graph yet, and says so. It also refuses a
-  chain with a Conv1D anywhere but between the data or an Embedding and the
-  Flatten or global pool that ends its steps, with only 1-D pools, Batch Norm,
-  activations and Dropout in between.
+- The PyTorch export writes such a graph. It refuses, by name, two branches that
+  keep different steps of a padded row, a **PReLU** with more than one slope on
+  the steps, and a graph with several inputs that are not a paired speech set's
+  or with word + part-of-speech fusion.
 
 ## Padded rows
 
@@ -123,14 +123,20 @@ and passes no gradient back. Without lengths every step is read, as before.
 
 The PyTorch export writes the same: `masked_fill` before each window, the
 lengths carried through each window with that formula, and the closing pool
-over each row's own steps. TensorFlow, Keras and PyCyxWiz refuse a graph
+over each row's own steps. In a graph that branches, and in a chain with a
+Conv1D next to other layers on steps, each layer works out its rows' steps from
+the rows' lengths by its own branch's windows (`steps_after`), and a row with no
+step gives what it gives in the Engine: torch refuses to pack such a row for an
+LSTM, and its attention gives NaN for one, so the code handles it apart. TensorFlow, Keras and PyCyxWiz refuse a graph
 with Conv1D or a 1-D pool by name: export PyTorch, or train it in Studio.
 
 A Conv1D graph on table rows and on an Embedding (with Global Avg Pool, and
 the text CNN with Global Max Pool) is checked against torch: given torch's
 parameters, the output and every parameter gradient match. So are Conv1D with
 dilation and groups, the 1-D pools, and a section of both over padded rows
-with masked steps, and two models trained a few steps by the PyTorch export.
+with masked steps, and models trained a few steps by the PyTorch export: chains,
+branches, a Conv1D before and after recurrent and attention layers, with rows
+shorter than the kernel, and a voice model.
 Graphs that branch are checked over 20 training steps against torch running
 each row alone: the text CNN above, residuals with stride 1 and 2, a Flatten
 on two branches, and an LSTM beside a Conv1D. So are a Conv1D before an LSTM, a

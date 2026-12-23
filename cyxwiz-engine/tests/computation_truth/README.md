@@ -156,6 +156,20 @@ writes), so the export is tested too:
   The running loss is each loss's mean over the epoch so far (over its own
   real elements) times its weight, summed, on both sides.
 
+- `lstm_windows` and `window_branches`: a Time Series Window's rows, read as
+  steps by recurrent layers and a Conv1D and as plain rows by a Dense.
+- `text_cnn_branches`, `conv1d_residual`, `conv1d_flatten_branches`,
+  `conv1d_lstm`, `conv1d_attention` and `encoder_conv1d_recurrent`: 1-D layers
+  in graphs that branch and beside other layers on steps (TOFIX251 251.20a), on
+  padded token rows of which some are shorter than a kernel. The first rows are
+  taken on which PyTorch's own run holds when its start is moved by rounding
+  (`rounding_nudge.py`; the fixture's `nudged`).
+- `speech_conv_voice`: the voice graph of `test_speech_conv_training`, 6 steps
+  held to 1e-4 and its first step to 1e-5. The generator holds the export in
+  float64 against torch's own modules run on each recording alone (the outputs
+  on the real characters and frames, every gradient, the found durations
+  exactly).
+
 After changing a zoo model or the export:
 
 ```

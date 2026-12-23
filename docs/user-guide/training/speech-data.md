@@ -424,7 +424,9 @@ Encoder -> Conv1D (kernel 3 or 5, same) -> ReLU -> Conv1D (same) -> Add (with th
 - Each Conv1D reads each text's or recording's own steps, so the padding never
   changes a result. Run Test and [Speak](#hear-the-model-speak) run the same
   layers.
-- Code export does not write a Conv1D in such a graph yet, and says so.
+- **Code** exports it to PyTorch: each Conv1D reads the characters' lengths, or
+  the frames' lengths the Length Regulator makes. See
+  [Export the graph's code](#export-the-graphs-code).
 
 ### Make the Mel frames from the text
 
