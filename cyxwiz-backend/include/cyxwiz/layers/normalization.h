@@ -158,9 +158,13 @@ private:
 // the running variance takes 0 with the factor 1, and the input gradient is 0.
 // A batch with none (R = 0) gives 0 and leaves the running statistics as they
 // are. The statistics are kept in float64 where the device has it.
+//
+// BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and
+// output turned on the device in Forward and in Backward, so the same bits.
 class CYXWIZ_API SequenceBatchNormLayer : public Layer {
 public:
-    SequenceBatchNormLayer(int num_features, float eps = 1e-5f, float momentum = 0.1f);
+    SequenceBatchNormLayer(int num_features, float eps = 1e-5f, float momentum = 0.1f,
+                           SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst);
 
     // Lengths of the input's steps for the next Forward; null: every step is real.
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
@@ -170,11 +174,16 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "SequenceBatchNorm"; }
+    SequenceTimeAxis Axis() const { return axis_; }
 
 private:
+    Tensor ForwardTimeFirst(const Tensor& input);
+    Tensor BackwardTimeFirst(const Tensor& grad_output);
+
     int num_features_;
     float eps_;
     float momentum_;
+    SequenceTimeAxis axis_;
 
     Tensor gamma_;
     Tensor beta_;

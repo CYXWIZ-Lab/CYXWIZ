@@ -7,7 +7,8 @@
 // Also: compiled shapes, the time-series row layout, the compiler's refusals,
 // a section Batch Norm in a built model (the padding changes no bit; evaluation
 // uses the running estimates), and a Conv1D graph training with the
-// TrainingExecutor.
+// TrainingExecutor. The section's Flatten on a batch-first [N,L,C] input gives
+// the same rows (CheckFlattenAxes).
 //
 // The chains' modules and parameter names are pinned (CheckChains). Their
 // numbers are bit-exact on one device and build only, so no file of them is
@@ -23,6 +24,7 @@
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/sequence_conv_section.h"
+#include "../src/core/spatial_head_module.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/weight_match.h"
 #include "../src/core/weight_start.h"
@@ -674,6 +676,32 @@ void CheckSectionBatchNorm() {
           "every real step, and the batch's own statistics would give another output");
 }
 
+// The section's Flatten puts step t of channel c at c * L + t of its row
+// (torch.flatten of [N,C,L]) from either layout, and its Backward undoes it.
+void CheckFlattenAxes() {
+    constexpr size_t kSteps = 5, kChannels = 3, kRows = 2;
+    std::vector<float> time_first(kSteps * kChannels * kRows), batch_first(time_first.size()), rows(time_first.size());
+    for (size_t b = 0; b < kRows; ++b)
+        for (size_t t = 0; t < kSteps; ++t)
+            for (size_t c = 0; c < kChannels; ++c) {
+                const float value = static_cast<float>(100 * b + 10 * c + t);
+                time_first[(t * kChannels + c) * kRows + b] = value;
+                batch_first[(b * kSteps + t) * kChannels + c] = value;
+                rows[b * kChannels * kSteps + c * kSteps + t] = value;
+            }
+    const cyxwiz::Tensor flat({kRows, kChannels * kSteps}, rows.data());
+    const auto check = [&](cyxwiz::SequenceTimeAxis axis, const std::vector<size_t>& shape,
+                           const std::vector<float>& values, const std::string& layout) {
+        cyxwiz::SequenceFlattenModule flatten(axis);
+        const auto output = flatten.Forward(cyxwiz::Tensor(shape, values.data()));
+        Check(output.Shape() == flat.Shape() && Host(output) == rows, "Flatten of " + layout + ": channel by channel");
+        const auto gradient = flatten.Backward(flat);
+        Check(gradient.Shape() == shape && Host(gradient) == values, "Flatten of " + layout + ": its Backward undoes it");
+    };
+    check(cyxwiz::SequenceTimeAxis::TimeFirst, {kSteps, kChannels, kRows}, time_first, "[L,C,N]");
+    check(cyxwiz::SequenceTimeAxis::BatchFirst, {kRows, kSteps, kChannels}, batch_first, "[N,L,C]");
+}
+
 // A Conv1D chain as users have saved it: its layers, the modules it builds
 // (by the start of their names) and its parameter names.
 struct SavedChain {
@@ -951,6 +979,7 @@ int main(int argc, char** argv) {
     CheckPyTorch(fixture);
     CheckSectionBatchNorm();
     CheckChains({}, {});
+    CheckFlattenAxes();
     CheckTraining(work_dir);
 
     fs::remove_all(work_dir);

@@ -48,14 +48,19 @@ public:
 };
 
 // Ends the section with Flatten: [L,C,N] -> [N, C*L] rows in torch's
-// channel-major order (torch.flatten of [N,C,L]).
+// channel-major order (torch.flatten of [N,C,L]). BatchFirst reads [N,L,C]
+// and gives the same rows.
 class SequenceFlattenModule final : public Module {
 public:
+  explicit SequenceFlattenModule(SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst) : axis_(axis) {}
   Tensor Forward(const Tensor &input) override;
   Tensor Backward(const Tensor &gradient) override;
-  std::string GetName() const override { return "SequenceFlatten"; }
+  std::string GetName() const override {
+    return axis_ == SequenceTimeAxis::BatchFirst ? "SequenceFlatten(batch first)" : "SequenceFlatten";
+  }
 
 private:
+  SequenceTimeAxis axis_;
   std::vector<size_t> input_shape_;
 };
 

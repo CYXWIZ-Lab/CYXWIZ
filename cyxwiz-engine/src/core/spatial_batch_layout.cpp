@@ -106,9 +106,12 @@ Tensor SequenceChannelsLastModule::Backward(const Tensor &gradient) {
 Tensor SequenceFlattenModule::Forward(const Tensor &input) {
   input_shape_.clear();
   const auto &in = input.Shape();
+  const bool batch_first = axis_ == SequenceTimeAxis::BatchFirst;
   if (in.size() != 3)
-    throw std::invalid_argument("SequenceFlatten needs an [L, C, N] input");
-  Tensor output = input.Permute({2, 1, 0}).Reshape({in[2], in[1] * in[0]});
+    throw std::invalid_argument(batch_first ? "SequenceFlatten needs an [N, L, C] input"
+                                            : "SequenceFlatten needs an [L, C, N] input");
+  Tensor output = batch_first ? input.Permute({0, 2, 1}).Reshape({in[0], in[2] * in[1]})
+                              : input.Permute({2, 1, 0}).Reshape({in[2], in[1] * in[0]});
   input_shape_ = in;
   return output;
 }
@@ -116,6 +119,9 @@ Tensor SequenceFlattenModule::Forward(const Tensor &input) {
 Tensor SequenceFlattenModule::Backward(const Tensor &gradient) {
   if (input_shape_.empty())
     throw std::logic_error("SequenceFlatten backward requires a successful forward");
+  if (axis_ == SequenceTimeAxis::BatchFirst)
+    return gradient.Reshape({input_shape_[0], input_shape_[2], input_shape_[1]})
+        .Permute({0, 2, 1});
   return gradient.Reshape({input_shape_[2], input_shape_[1], input_shape_[0]})
       .Permute({2, 1, 0});
 }
