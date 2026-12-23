@@ -31,6 +31,8 @@ private:
     void Follow();  // the session's news: another model, another sound
     void Leave();   // the window was closed
     void CheckText();
+    // The session's active model, when it is one this window has not seen.
+    void TakeSessionModel();
     void ChooseModel();
     void RenderEmpty();
     void RenderModelBar();

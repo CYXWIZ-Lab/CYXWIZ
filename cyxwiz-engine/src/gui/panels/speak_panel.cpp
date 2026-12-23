@@ -47,6 +47,11 @@ SpeakPanel::~SpeakPanel() {
 
 void SpeakPanel::Open() {
     visible_ = true;
+    TakeSessionModel();
+    if (wanted_.empty() && !now_.facts) wanted_ = last_;
+}
+
+void SpeakPanel::TakeSessionModel() {
     const auto model = TrainingManager::Instance().GetActiveModelSnapshot().info;
     if (model && model->serial != seen_serial_) {
         seen_serial_ = model->serial;
@@ -56,7 +61,6 @@ void SpeakPanel::Open() {
                                                                            : "loaded in this session";
         }
     }
-    if (wanted_.empty() && !now_.facts) wanted_ = last_;
 }
 
 void SpeakPanel::Leave() {
@@ -82,6 +86,8 @@ void SpeakPanel::ChooseModel() {
 }
 
 void SpeakPanel::Follow() {
+    // Left open and empty, it takes the model a training makes meanwhile.
+    if (!now_.facts && wanted_.empty() && now_.job == SpeakSession::Job::None) TakeSessionModel();
     // Refused while Train or another job runs; then it is asked again.
     if (!wanted_.empty() && now_.job == SpeakSession::Job::None && session_.Load(wanted_).empty()) {
         last_ = std::exchange(wanted_, {});
@@ -128,7 +134,7 @@ void SpeakPanel::Render() {
     }
     if (!std::exchange(open_, true) && wanted_.empty() && !now_.facts) Open();  // shown by a saved layout
     ImGui::SetNextWindowSize(ImVec2(1080.0f, 760.0f), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("Speak###Speak", &visible_)) {
+    if (ImGui::Begin(GetName(), &visible_)) {
         Follow();
         if (!facts_) {
             RenderEmpty();
