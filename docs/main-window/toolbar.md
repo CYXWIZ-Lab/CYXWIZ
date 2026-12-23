@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: main-window
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-23
 related:
   - index.md
   - ../user-guide/graph-editor/compile-and-run.md
@@ -38,7 +38,7 @@ saved to a file yet". Click it for the graph menu:
 | --- | --- |
 | **Save** (Ctrl+S) | Writes the graph's file. A graph with no file asks for a name. On an empty canvas it writes nothing and says *Nothing to save yet*: "The canvas is empty. Add a node, then save." |
 | **Save As...** (Ctrl+Shift+S) | Writes a new file; the open graph moves to it |
-| **Load...** | Opens another graph in place of this one. The loaded graph starts its own undo history: Ctrl+Z does not bring back the previous graph |
+| **Load...** | Opens another graph in place of this one. The loaded graph starts its own undo history: Ctrl+Z does not bring back the previous graph, so a graph with unsaved changes asks **Save changes to (graph)?** first (see [Save the graph](../user-guide/graph-editor/canvas.md#save-the-graph)) |
 | **Export a copy of the graph...** | Writes a copy where you choose; the open graph stays on its own file |
 | **Make a Python node...** | Opens the Python node maker |
 | **Clear the canvas...** | Asks **Clear the canvas?** with the number of nodes and links, then removes them. Ctrl+Z brings them back. The file changes only when you save |

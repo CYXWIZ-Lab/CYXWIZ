@@ -535,7 +535,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_pipeline_run_release` | What a pipeline run registers is released when its nodes leave the graph. | yes |
 | `test_properties_truth` | Checks `gui/properties_truth.h` *(no description in the source yet)* | no |
 | `test_random_forest_operator` | Checks `core/node_executors/random_forest_operator.h` *(no description in the source yet)* | no |
-| `test_saved_graph_unsaved` | The canvas graph's unsaved mark (NodeEditor::UpdateUnsavedState compares the graph as it would be saved with the last save or load). | yes |
+| `test_saved_graph_unsaved` | The canvas graph's unsaved mark (NodeEditor::UpdateUnsavedState compares the graph as it would be saved with the last save or load), and what it guards. | yes |
 | `test_shipped_patterns` | Every shipped pattern (cyxwiz-engine/resources/patterns) is inserted the way the Pattern Browser inserts it - PatternLibrary with the registry's node factory - and then. | yes |
 | `test_subgraph_document` | Checks `gui/subgraph_document.h` *(no description in the source yet)* | yes |
 | `test_subgraph_presentation` | Checks `gui/subgraph_presentation.h` *(no description in the source yet)* | no |

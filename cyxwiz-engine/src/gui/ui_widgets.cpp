@@ -804,6 +804,43 @@ DialogResult ConfirmDialog(const char* title, const char* message, const char* c
     return result;
 }
 
+DialogResult ChoiceDialog(const char* title, const char* message, const char* primary_label,
+                          const char* danger_label, const char* secondary_label, const std::string& error) {
+    const Tokens& t = CurrentTokens();
+    ImGui::SetNextWindowPos(WorkCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(480.0f, 0.0f), ImVec2(640.0f, WorkSize().y * 0.9f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, t.rounding_card);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(t.space_xl, t.space_lg));
+    const bool open = ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleVar(2);
+    if (!open) return DialogResult::None;
+
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 600.0f);
+    ImGui::TextUnformatted(message);
+    if (!error.empty()) {
+        ImGui::Spacing();
+        StatusText(Status::Failed, error.c_str());
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    DialogResult result = DialogResult::None;
+    if (PrimaryButton(primary_label)) result = DialogResult::Primary;
+    ImGui::SameLine(0.0f, t.space_md);
+    if (DangerButton(danger_label, true, nullptr, ButtonSize::Regular)) result = DialogResult::Danger;
+    // The way back at the right edge, never over the two answers.
+    const float after_answers = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + t.space_md;
+    const float back_w = ButtonWidth(secondary_label, ButtonSize::Regular);
+    ImGui::SameLine(std::max(after_answers, ImGui::GetWindowContentRegionMax().x - back_w));
+    if (SecondaryButton(secondary_label, true, nullptr, ButtonSize::Regular)) result = DialogResult::Secondary;
+    if (result == DialogResult::None && ImGui::IsKeyPressed(ImGuiKey_Escape)) result = DialogResult::Secondary;
+    if (result != DialogResult::None) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return result;
+}
+
 bool MessageDialog(const char* title, const char* message) {
     const Tokens& t = CurrentTokens();
     ImGui::SetNextWindowPos(WorkCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));

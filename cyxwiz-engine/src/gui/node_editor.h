@@ -645,11 +645,28 @@ public:
     int GetNextLinkId() const { return next_link_id_; }
 
     // Load graph from file (for Asset Browser integration)
-    // Supports both regular graph format and pattern template format
+    // Supports both regular graph format and pattern template format.
+    // False also while the question about unsaved changes is open
+    // (ConfirmReplaceUnsaved): the answer loads it then.
     bool LoadGraph(const std::string& filepath);
 
-    // Load graph from JSON string (for import from .cyxmodel)
+    // Load graph from JSON string (for import from .cyxmodel); false also
+    // while the question about unsaved changes is open, as LoadGraph.
     bool LoadGraphFromString(const std::string& json_string);
+
+    // Replacing the canvas's graph (opening another graph, a model file's
+    // graph, an example) while it has unsaved changes asks first: "Save
+    // changes to e7_linear?" with Save, Don't save and Keep working. True:
+    // go on now (nothing unsaved; a busy graph, whose replacement is then
+    // refused with its own reason; or the retry of an answered question).
+    // False: the question is open, and `retry` runs once after Save (when
+    // the graph saved) or Don't save, never after Keep working. The caller
+    // reports nothing then: it is neither done nor failed. `opening` names
+    // what replaces the graph ("survival.cyxgraph"). A newer request
+    // replaces an open question's. The answer's retry does not ask again.
+    bool ConfirmReplaceUnsaved(const std::string& opening, std::function<void()> retry);
+    // The question's buttons (DrawReplaceQuestion).
+    void AnswerReplaceQuestion(cyxwiz::studio_toolbar::ReplaceAnswer answer);
 
     // The graph on the canvas no longer belongs to a file: Save asks for a
     // name (a starter or template opened from the Engine's own files must not
@@ -1033,6 +1050,15 @@ private:
     void CarryDockFromOldName();
     bool dock_carried_ = false;
     void DrawStudioDialogs();
+    // "Save changes to e7_linear?" while a replacement waits (ConfirmReplaceUnsaved).
+    void DrawReplaceQuestion();
+    struct ReplaceQuestionState {
+        std::string opening;
+        std::function<void()> retry;
+        std::string error;  // why the last Save did not save
+    };
+    std::optional<ReplaceQuestionState> replace_question_;
+    bool replace_answered_ = false;  // an answered question's retry runs: it does not ask again
     // Actions > Save selection as pattern... (TOFIX178 4e): the dialog, and the
     // notice on the canvas after a save.
     void OpenSavePatternDialog();

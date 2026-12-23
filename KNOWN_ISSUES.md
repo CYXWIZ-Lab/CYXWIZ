@@ -61,13 +61,6 @@ Last updated: 2026-12-23.
   Tester, the Regex Tester node and `pycyxwiz.utilities`. To match only the start or end of the whole
   text, do not rely on `^` / `$`, or use Python's `re` without `re.M`.
 
-## CyxWiz Studio
-
-- **Opening another graph drops unsaved changes without asking.** Opening a graph from the Asset
-  Browser, Load..., File > Open Model File... or an example replaces the graph on the canvas at
-  once, even when it has unsaved changes (the dot in the Studio title). Save the graph (Ctrl+S)
-  before you open another one.
-
 ## Reporting a new issue
 
 Open an issue with the device and compute route (Preferences > Devices), the CyxWiz version

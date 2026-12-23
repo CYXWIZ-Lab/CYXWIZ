@@ -597,8 +597,56 @@ bool NodeEditor::LoadGraphJson(const nlohmann::json& graph_json,
     }
 }
 
+bool NodeEditor::ConfirmReplaceUnsaved(const std::string& opening, std::function<void()> retry) {
+    if (replace_answered_) return true;
+    // The mark is checked at most twice a second (UpdateUnsavedState): an
+    // edit made just before counts too. While a load settles, the graph is
+    // its file.
+    if (fingerprint_baseline_frames_ == 0 && !nodes_.empty()) {
+        const auto fingerprint = GraphFingerprint();
+        unsaved_ = !fingerprint.has_value() || *fingerprint != saved_fingerprint_;
+    }
+    if (!cyxwiz::studio_toolbar::ReplaceAsks(unsaved_, nodes_.size(), GetGraphReplacementBlockReason())) return true;
+    show_window_ = true;  // the question is drawn with the Studio's dialogs
+    replace_question_ = ReplaceQuestionState{opening, std::move(retry), {}};
+    spdlog::info("Opening {} waits for an answer: {} has unsaved changes",
+                 opening.empty() ? std::string("another graph") : opening, GraphDisplayName());
+    return false;
+}
+
+void NodeEditor::AnswerReplaceQuestion(cyxwiz::studio_toolbar::ReplaceAnswer answer) {
+    namespace st = cyxwiz::studio_toolbar;
+    if (!replace_question_) return;
+    // An untitled graph asks where to save it; cancelled, it stays unsaved.
+    const bool saved = answer == st::ReplaceAnswer::Save && SaveCurrentGraph() && !HasUnsavedGraph();
+    const st::ReplaceStep step = st::AfterReplaceAnswer(answer, saved);
+    if (step.ask_again) {
+        replace_question_->error = step.error;
+        spdlog::warn("{} was not saved, so {} was not opened", GraphDisplayName(), replace_question_->opening);
+        return;
+    }
+    std::function<void()> retry = std::move(replace_question_->retry);
+    const std::string opening = std::move(replace_question_->opening);
+    replace_question_.reset();
+    if (!step.replace) {
+        spdlog::info("Kept working on {}; {} was not opened", GraphDisplayName(), opening);
+        return;
+    }
+    if (!retry) return;
+    // The opening goes on exactly as asked; it does not ask a second time.
+    replace_answered_ = true;
+    struct Answered {
+        bool& flag;
+        ~Answered() { flag = false; }
+    } answered{replace_answered_};
+    retry();
+}
+
 bool NodeEditor::LoadGraph(const std::string& filepath) {
     if (!CanReplaceGraph("load a graph")) return false;  // says why itself, or the user kept the graph
+    if (!ConfirmReplaceUnsaved(std::filesystem::path(filepath).filename().string(),
+                               [this, filepath]() { LoadGraph(filepath); }))
+        return false;
     load_error_.clear();
     const bool loaded = LoadGraphFile(filepath);
     if (!loaded && !load_error_.empty()) {
@@ -642,6 +690,7 @@ bool NodeEditor::LoadGraphFile(const std::string& filepath) {
         }
         fingerprint_baseline_frames_ = 3;
         current_file_path_ = filepath;
+        unsaved_ = false;  // the graph is its file (the baseline follows once the load settles)
         return true;
     } catch (const std::exception& error) {
         spdlog::error("Error loading graph from {}: {}", filepath, error.what());
@@ -670,6 +719,7 @@ std::string NodeEditor::GetGraphJson() const {
 
 bool NodeEditor::LoadGraphFromString(const std::string& json_string) {
     if (!CanReplaceGraph("load a graph")) return false;
+    if (!ConfirmReplaceUnsaved({}, [this, json_string]() { LoadGraphFromString(json_string); })) return false;
     using json = nlohmann::json;
 
     if (json_string.empty()) {
@@ -740,11 +790,12 @@ void NodeEditor::ShowLoadDialog() {
         project.HasActiveProject() ? project.GetCyxGraphsPath() : std::string();
     auto result = cyxwiz::FileDialogs::OpenGraph(
         default_path.empty() ? nullptr : default_path.c_str());
-    if (result) {
-        if (LoadGraph(*result)) {
-            spdlog::info("Graph successfully loaded");
-        }
-    }
+    if (!result) return;
+    const auto open = [this, path = *result]() {
+        if (LoadGraph(path)) spdlog::info("Graph successfully loaded");
+    };
+    // A graph with unsaved changes asks first; the answer opens it then.
+    if (ConfirmReplaceUnsaved(std::filesystem::path(*result).filename().string(), open)) open();
 }
 
 void NodeEditor::ExportGraphCopy() {

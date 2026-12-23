@@ -399,13 +399,17 @@ void NodeEditor::Render() {
     if (!pending_example_path_.empty()) {
         const std::string path = std::move(pending_example_path_);
         pending_example_path_.clear();
-        if (LoadGraph(path)) {
+        const auto open_example = [this, path]() {
+            if (!LoadGraph(path)) return;
             // A copy to work on: Save asks for a name instead of
             // overwriting the example next to the Engine, and its data paths
             // keep working wherever it is saved.
             DetachFromExample();
             spdlog::info("Opened the example graph {}", path);
-        }
+        };
+        // Picked on the empty canvas, so nothing unsaved is replaced; the
+        // rule every opening follows all the same.
+        if (ConfirmReplaceUnsaved(std::filesystem::path(path).filename().string(), open_example)) open_example();
     }
 
     // Handle full context reset (after ClearGraph)
@@ -1211,9 +1215,28 @@ void NodeEditor::RenderEmptyCanvas(float footer_height) {
     ::gui::EndCanvasOverlay();
 }
 
+// Opening another graph over unsaved changes (ConfirmReplaceUnsaved): Save,
+// Don't save or Keep working. A save that failed or was cancelled asks
+// again, saying so.
+void NodeEditor::DrawReplaceQuestion() {
+    namespace st = cyxwiz::studio_toolbar;
+    if (!replace_question_) return;
+    const st::ReplaceQuestion question =
+        st::ReplaceQuestionFor(current_file_path_.empty() ? std::string() : GetGraphStem(), replace_question_->opening);
+    const std::string title = question.title + "###replace_unsaved_graph";
+    if (!ImGui::IsPopupOpen(title.c_str())) ImGui::OpenPopup(title.c_str());
+    const ui::DialogResult result =
+        ui::ChoiceDialog(title.c_str(), question.message.c_str(), question.save_label.c_str(),
+                         question.discard_label.c_str(), question.keep_label.c_str(), replace_question_->error);
+    if (result == ui::DialogResult::Primary) AnswerReplaceQuestion(st::ReplaceAnswer::Save);
+    else if (result == ui::DialogResult::Danger) AnswerReplaceQuestion(st::ReplaceAnswer::DontSave);
+    else if (result == ui::DialogResult::Secondary) AnswerReplaceQuestion(st::ReplaceAnswer::KeepWorking);
+}
+
 // The Studio's notices and questions (TOFIX129 A3-8), on the shared dialog
 // helpers: one look, Escape cancels, the action on the right.
 void NodeEditor::DrawStudioDialogs() {
+    DrawReplaceQuestion();
     if (graph_busy_dialog_pending_) {
         ImGui::OpenPopup("Graph busy##GraphReplacement");
         graph_busy_dialog_pending_ = false;

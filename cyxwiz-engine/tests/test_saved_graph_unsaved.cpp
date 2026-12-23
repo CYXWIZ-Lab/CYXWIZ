@@ -32,6 +32,14 @@ namespace gui {
 struct SavedGraphTestAccess {
     static std::optional<size_t> Fingerprint(NodeEditor& editor) { return editor.GraphFingerprint(); }
     static bool Save(NodeEditor& editor, const std::string& path) { return editor.SaveGraph(path); }
+    // The question about unsaved changes (ConfirmReplaceUnsaved) is open.
+    static bool Asking(const NodeEditor& editor) { return editor.replace_question_.has_value(); }
+    static std::string AskError(const NodeEditor& editor) {
+        return editor.replace_question_ ? editor.replace_question_->error : std::string();
+    }
+    // What the frame loop's check would find after an edit.
+    static void MarkChanged(NodeEditor& editor) { editor.unsaved_ = true; }
+    static void SetFile(NodeEditor& editor, const std::string& path) { editor.current_file_path_ = path; }
 };
 }  // namespace gui
 
@@ -139,11 +147,79 @@ bool StillFirstGraph(gui::NodeEditor& editor) {
 // Opening another graph while the canvas has unsaved changes does not
 // replace them before the user answers.
 void CheckOpeningAsksFirst(const fs::path& table, const fs::path& other) {
-    gui::NodeEditor editor;
-    Check(editor.LoadGraphFromString(GraphText(table)), "the first graph loads");
-    Check(editor.HasUnsavedGraph(), "an imported graph has not been saved");
-    editor.LoadGraph(other.string());
-    Check(StillFirstGraph(editor), "opening another graph does not replace unsaved changes without asking");
+    using cyxwiz::studio_toolbar::ReplaceAnswer;
+    const auto is_other = [](gui::NodeEditor& editor) {
+        return editor.GetNodes().size() == 1 && editor.GetNodeForConfiguration(7) != nullptr;
+    };
+    {
+        gui::NodeEditor editor;
+        Check(editor.LoadGraphFromString(GraphText(table)), "the first graph loads");
+        Check(editor.HasUnsavedGraph(), "an imported graph has not been saved");
+        editor.LoadGraph(other.string());
+        Check(StillFirstGraph(editor), "opening another graph does not replace unsaved changes without asking");
+        Check(SavedGraphTestAccess::Asking(editor), "opening another graph over unsaved changes asks");
+
+        // Keep working: nothing changes and nothing is asked any more.
+        editor.AnswerReplaceQuestion(ReplaceAnswer::KeepWorking);
+        Check(StillFirstGraph(editor) && !SavedGraphTestAccess::Asking(editor), "Keep working keeps the graph");
+        Check(editor.HasUnsavedGraph(), "Keep working keeps its changes unsaved");
+
+        // Don't save: the opening goes on as asked.
+        Check(!editor.LoadGraph(other.string()), "asked again, the graph is not loaded yet");
+        editor.AnswerReplaceQuestion(ReplaceAnswer::DontSave);
+        Check(is_other(editor) && !SavedGraphTestAccess::Asking(editor), "Don't save opens the other graph");
+        Check(!editor.HasUnsavedGraph() && editor.GetCurrentFilePath() == other.string(),
+              "the opened graph is its file, with nothing unsaved");
+        // Nothing unsaved: the next opening goes on without a question.
+        Check(editor.LoadGraph(other.string()) && !SavedGraphTestAccess::Asking(editor),
+              "a graph without unsaved changes is replaced without asking");
+    }
+    {
+        // An opening that does more than load (the Asset Browser's brings the
+        // Studio to the front) asks once, and its retry does not ask again.
+        gui::NodeEditor editor;
+        Check(editor.LoadGraphFromString(GraphText(table)), "the first graph loads again");
+        int opened = 0;
+        const auto open = [&]() {
+            if (editor.LoadGraph(other.string())) ++opened;
+        };
+        Check(!editor.ConfirmReplaceUnsaved("other.cyxgraph", open), "the outer opening asks");
+        Check(opened == 0, "nothing opens before the answer");
+        editor.AnswerReplaceQuestion(ReplaceAnswer::DontSave);
+        Check(opened == 1 && is_other(editor) && !SavedGraphTestAccess::Asking(editor),
+              "the answer runs the whole opening once, without a second question");
+    }
+    {
+        // Save: a save that fails keeps the graph and the question, and says so.
+        const fs::path saved_graph = other.parent_path() / "first.cyxgraph";
+        {
+            gui::NodeEditor written;
+            Check(written.LoadGraphFromString(GraphText(table)), "the first graph loads to be saved");
+            Check(SavedGraphTestAccess::Save(written, saved_graph.string()), "the first graph saves");
+        }
+        gui::NodeEditor editor;
+        Check(editor.LoadGraph(saved_graph.string()), "the saved first graph opens");
+        editor.GetNodeForConfiguration(kDenseId)->parameters["units"] = "4";
+        SavedGraphTestAccess::MarkChanged(editor);
+        SavedGraphTestAccess::SetFile(editor, (other.parent_path() / "missing" / "first.cyxgraph").string());
+        Check(!editor.LoadGraph(other.string()), "a changed saved graph asks before it is replaced");
+        editor.AnswerReplaceQuestion(ReplaceAnswer::Save);
+        Check(StillFirstGraph(editor) && SavedGraphTestAccess::Asking(editor),
+              "a failed save keeps the graph and the question");
+        Check(!SavedGraphTestAccess::AskError(editor).empty(), "the question says why nothing was replaced");
+        Check(editor.HasUnsavedGraph(), "the graph is still unsaved after a failed save");
+
+        // Save to where it can be written: saved, then replaced.
+        SavedGraphTestAccess::SetFile(editor, saved_graph.string());
+        editor.AnswerReplaceQuestion(ReplaceAnswer::Save);
+        Check(is_other(editor) && !SavedGraphTestAccess::Asking(editor), "a saved graph is then replaced");
+        std::ifstream file(saved_graph);
+        const nlohmann::json written = nlohmann::json::parse(file);
+        bool units_saved = false;
+        for (const auto& node : written["nodes"])
+            if (node.value("id", 0) == kDenseId) units_saved = node["parameters"].value("units", "") == "4";
+        Check(units_saved, "Save wrote the change before the other graph opened");
+    }
 }
 
 // The rule itself, on documents: what it leaves out and what it keeps.
