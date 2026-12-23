@@ -61,12 +61,6 @@ Last updated: 2026-12-23.
   Tester, the Regex Tester node and `pycyxwiz.utilities`. To match only the start or end of the whole
   text, do not rely on `^` / `$`, or use Python's `re` without `re.M`.
 
-## CyxWiz Studio
-
-- **Train marks a saved graph as changed.** Open a saved graph and press Train: the Studio title
-  shows the unsaved mark at once and keeps it after the run, with no edit. The data Train loads
-  for the run is counted as a change to the graph. Nothing is lost; Save clears the mark.
-
 ## Reporting a new issue
 
 Open an issue with the device and compute route (Preferences > Devices), the CyxWiz version

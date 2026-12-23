@@ -397,7 +397,7 @@ bool NodeEditor::SaveGraph(const std::string& filepath) {
             return false;
         }
         current_file_path_ = filepath;
-        saved_fingerprint_ = FingerprintOf(j);
+        saved_fingerprint_ = FingerprintOf(std::move(j));
         unsaved_ = false;
         cyxwiz::SetGraphDataSearchDirectoryFromGraphFile(filepath);
         spdlog::info("Graph saved to: {}", filepath);

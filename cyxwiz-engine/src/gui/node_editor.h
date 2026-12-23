@@ -985,8 +985,9 @@ private:
     // does not see the node that names it.
     void KeepNamedStateFiles() const;
     nlohmann::json GraphDocumentJson();
-    // Fingerprint of a saved-graph document (same text settings for save and check).
-    static size_t FingerprintOf(const nlohmann::json& document);
+    // Fingerprint of a saved-graph document (same text settings for save and
+    // check), without what a data load notes about this session.
+    static size_t FingerprintOf(nlohmann::json document);
     // Fingerprint of the current graph, or nullopt when it cannot be captured (logged once per message).
     std::optional<size_t> GraphFingerprint();
     std::string fingerprint_error_;

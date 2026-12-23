@@ -8,6 +8,7 @@
 // "file.csv / N rows" line) is not a change to the saved graph. A real edit
 // still is. Headless: no frame loop, the check is called directly.
 #include "../src/core/data_registry.h"
+#include "../src/core/graph_run_identity.h"
 #include "../src/core/graph_model.h"
 #include "../src/gui/node_config_dialog.h"
 #include "../src/gui/node_editor.h"
@@ -116,12 +117,59 @@ void LoadAsTrainDoes(gui::NodeEditor& editor, const std::optional<size_t>& saved
               node->description + "')");
 }
 
+// The rule itself, on documents: what it leaves out and what it keeps.
+void CheckDocumentRule() {
+    const int data_input = static_cast<int>(gui::NodeType::DataInput);
+    const int data_loader = static_cast<int>(gui::NodeType::DataLoader);
+    nlohmann::json input = {{"id", 1},
+                            {"type", data_input},
+                            {"name", "Data Input"},
+                            {"description", "images/"},
+                            {"parameters",
+                             {{"folder_path", "data/images/"},
+                              {"file_category", "image"},
+                              {"data_loaded", "true"},
+                              {"loaded_rows", "120"},
+                              {"dataset_name", "images_2"},
+                              {"label_column", ""},
+                              {"_meta_status", "ready"},
+                              {"image_layout", "1"}}}};
+    nlohmann::json loader = {{"id", 2},
+                             {"type", data_loader},
+                             {"name", "Data Loader"},
+                             {"parameters", {{"epochs", "10"}, {"batch_size", "32"}, {"data_loaded", "true"}}}};
+    nlohmann::json document = {{"nodes", nlohmann::json::array({input})},
+                               {"links", nlohmann::json::array()},
+                               {"subgraphs", nlohmann::json::array({{{"nodes", nlohmann::json::array({loader})}}})}};
+    const nlohmann::json kept = cyxwiz::WithoutSessionState(document);
+    const auto& node = kept["nodes"][0];
+    Check(!node.contains("description"), "the line Apply writes under a folder source is left out");
+    for (const char* key : {"data_loaded", "loaded_rows", "dataset_name", "label_column", "_meta_status"})
+        Check(!node["parameters"].contains(key), std::string("left out: ") + key);
+    for (const char* key : {"folder_path", "file_category", "image_layout"})
+        Check(node["parameters"].contains(key), std::string("kept: ") + key);
+    const auto& inner = kept["subgraphs"][0]["nodes"][0]["parameters"];
+    Check(!inner.contains("data_loaded"), "a subgraph's nodes lose their load state too");
+    Check(inner.value("epochs", "") == "10" && inner.value("batch_size", "") == "32",
+          "the Data Loader's epochs and batch size are settings of the saved graph");
+
+    input["description"] = "Scans from the second clinic";
+    document["nodes"][0] = input;
+    Check(cyxwiz::WithoutSessionState(document)["nodes"][0].value("description", "") == "Scans from the second clinic",
+          "a description the user typed is kept");
+    input["description"] = "survival.csv (CyxCloud)";
+    input["parameters"] = {{"source_type", "cloud"}, {"cloud_file_name", "survival.csv"}};
+    document["nodes"][0] = input;
+    Check(!cyxwiz::WithoutSessionState(document)["nodes"][0].contains("description"),
+          "the line a CyxCloud source's Apply writes is left out");
+}
+
 }  // namespace
 
 int main() {
+    CheckDocumentRule();
     ImGui::CreateContext();
     ImNodes::CreateContext();
-    int result = 0;
     {
         const fs::path work = fs::temp_directory_path() / "cyxwiz_saved_graph_unsaved";
         std::error_code ec;
@@ -175,5 +223,5 @@ int main() {
     ImNodes::DestroyContext();
     ImGui::DestroyContext();
     std::cout << "saved graph unsaved: " << g_checks << " checks passed\n";
-    return result;
+    return 0;
 }

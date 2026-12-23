@@ -17,6 +17,7 @@
 #include "ui_widgets.h"
 #include "../core/async_task_manager.h"
 #include "../core/graph_executor.h"
+#include "../core/graph_run_identity.h"
 #include "../core/live_graph_compile.h"
 #include "../core/rl/rl_training_run.h"
 #include "../core/rl_graph_compile.h"
@@ -84,11 +85,13 @@ void Section(const char* name) {
 
 }  // namespace
 
-size_t NodeEditor::FingerprintOf(const nlohmann::json& document) {
+size_t NodeEditor::FingerprintOf(nlohmann::json document) {
+    // What a data load notes in the graph about this session (a run loads
+    // the Data Inputs it needs first) is not a change (WithoutSessionState).
     // Invalid UTF-8 (for example a text field cut inside a character) is
     // replaced instead of throwing.
-    return std::hash<std::string>{}(
-        document.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    return std::hash<std::string>{}(cyxwiz::WithoutSessionState(std::move(document))
+                                        .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
 std::optional<size_t> NodeEditor::GraphFingerprint() {
