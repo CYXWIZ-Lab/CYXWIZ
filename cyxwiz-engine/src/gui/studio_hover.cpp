@@ -287,7 +287,12 @@ void NodeEditor::RenderCanvasTooltip(const MLNode& node, const NodePin* pin,
         } else if (!evidence.shape.empty()) {
             card.Add(evidence.source,evidence.shape,t.text_bright);
             if (pin && !evidence.dtype.empty()) card.foot += " · " + evidence.dtype;
-            if (!pin) card.status = "Captured";
+            if (!pin && node.type == NodeType::SQLQuery) {
+                card.status = "Traced";
+                card.foot = "Open Debugger for the selected output row";
+            } else if (!pin) {
+                card.status = "Captured";
+            }
         }
     }
     if (!pin) {

@@ -125,7 +125,18 @@ void StudioDebuggerPanel::ReadCanvasEvidence(int id, int pin, bool input, studio
 
     if (local) {
         for (const auto& trace : session_.traces) {
-            if (trace.node_id != id || trace.phase != "DataSplit") continue;
+            if (trace.node_id != id) continue;
+            // A query result describes the node, never an input pin. Use the
+            // recorded dimensions only, without exposing SQL or cell values.
+            if (pin < 0 && trace.phase == "SQLQuery" && trace.status == "ok" &&
+                trace.input_shape.size() == 2 && trace.output_shape.size() == 2) {
+                out.source = "Local Debug";
+                out.shape = std::to_string(trace.input_shape[0]) + " in, " +
+                            std::to_string(trace.output_shape[0]) + " out · " +
+                            std::to_string(trace.output_shape[1]) + " columns";
+                return;
+            }
+            if (trace.phase != "DataSplit") continue;
             const auto& data = trace.payload;
             if (!data.contains("selected_part") || !data["selected_part"].is_string()) continue;
             studio_hover::Partition split;

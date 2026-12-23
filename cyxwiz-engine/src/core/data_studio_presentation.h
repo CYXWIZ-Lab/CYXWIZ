@@ -175,6 +175,10 @@ struct View {
     TrainingReader training;   // what training reads
 };
 
+// Populate canvas links in pin order before recipe and pipeline overrides.
+void ConnectInputs(std::vector<GraphNode>& rows, const std::vector<gui::MLNode>& nodes,
+                   const std::vector<gui::NodeLink>& links);
+
 View Build(const Input& input);
 
 // What training makes of `dataset` (a registry name): This when it is the

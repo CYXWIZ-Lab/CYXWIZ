@@ -97,11 +97,18 @@ void DataStudioPanel::Render() {
 
 void DataStudioPanel::RenderHeader() {
     const ui::Tokens& t = ui::CurrentTokens();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(t.text_bright, "Data Studio");
-    ImGui::SameLine(0.0f, 14.0f);
-    const float chip_min = ImGui::CalcTextSize("Graph").x + 18.0f;
-    if (ImGui::GetContentRegionAvail().x < chip_min) ImGui::NewLine();
+    // The dock tab already names the panel. In a narrow dock give that
+    // space to the graph name instead of clipping it to a few letters.
+    const auto& graph = view_.graph_label;
+    const float pad = 9.0f;
+    const float label_w = ImGui::CalcTextSize("Graph").x;
+    const float full_w = pad * 2.0f + label_w + 8.0f + ImGui::CalcTextSize(graph.c_str()).x;
+    const float chip_min = std::min(full_w, label_w + pad * 2.0f + 8.0f + 8.0f * ImGui::GetFontSize());
+    if (ImGui::GetContentRegionAvail().x >= ImGui::CalcTextSize("Data Studio").x + 14.0f + chip_min) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(t.text_bright, "Data Studio");
+        ImGui::SameLine(0.0f, 14.0f);
+    }
 
     const float show_w = ui::ButtonWidth("Show graph", ui::ButtonSize::Small);
     const float row_width = ImGui::GetWindowContentRegionMax().x - ImGui::GetWindowContentRegionMin().x;
@@ -113,11 +120,7 @@ void DataStudioPanel::RenderHeader() {
     // The graph it works on: a tinted chip, no outline. In a narrow panel the
     // chip shrinks (its text clipped, whole on hover) so the buttons never
     // draw over it.
-    const std::string graph = view_.graph_label;
-    const float pad = 9.0f;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
-    const float label_w = ImGui::CalcTextSize("Graph").x;
-    const float full_w = pad * 2.0f + label_w + 8.0f + ImGui::CalcTextSize(graph.c_str()).x;
     const float available = ImGui::GetContentRegionAvail().x;
     const bool inline_actions = available >= chip_min + right + 14.0f;
     const float w = std::min(full_w, std::max(1.0f, inline_actions ? available - right - 14.0f : available));
@@ -552,9 +555,19 @@ void DataStudioPanel::RenderStatusBar() {
         const bool compact = ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(idle).x;
         ImGui::TextColored(t.text_dim, "%s", compact ? "No run yet" : idle);
         if (compact && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", idle);
+    } else {
+        const auto tone = view_.last_run_tone;
+        const auto colour = tone == studio::Tone::Ok ? t.text_dim : ToneColour(tone);
+        const float available = ImGui::GetContentRegionAvail().x;
+        if (ImGui::CalcTextSize("Last run: ").x + ImGui::CalcTextSize(view_.last_run.c_str()).x <= available) {
+            ImGui::TextColored(colour, "Last run: %s", view_.last_run.c_str());
+        } else {
+            const char* summary = tone == studio::Tone::Error ? "Run failed" :
+                                  tone == studio::Tone::Warn ? "Check run" : "Run complete";
+            ImGui::TextColored(colour, "%s", summary);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Last run: %s", view_.last_run.c_str());
+        }
     }
-    else ImGui::TextColored(view_.last_run_tone == studio::Tone::Ok ? t.text_dim : ToneColour(view_.last_run_tone), "Last run: %s",
-                            view_.last_run.c_str());
     // Right-aligned, and only where the last-run line leaves room for it.
     const char* how = "Runs through the Data Pipeline executor";
     const float how_x = ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(how).x;

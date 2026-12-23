@@ -44,6 +44,40 @@ const JobView& JobOfView(const View& v, Job job) { return v.jobs[static_cast<siz
 
 int main() {
     {
+        Input graph;
+        auto input = Node(10, NodeType::DataInput, "Shared");
+        input.dataset_name = "loaded";
+        auto split = Node(20, NodeType::DataSplit, "Partitions");
+        split.input_from = {10};
+        graph.nodes = {input, split};
+        graph.datasets = {{"loaded", "Shared", 100, 3}};
+        graph.nodes[0].error = "file no longer available";
+        const auto failed = Build(graph);
+        Check(failed.sources[0].state == "failed" && failed.rail[0].items[0].tone == Tone::Error &&
+                  failed.rail[0].items[0].dataset.empty() && failed.training.dataset.empty() &&
+                  failed.split_sets[0].parts.empty() && failed.split_sets[0].note.find("failed") != std::string::npos,
+              "a failed input cannot promote an old catalog table to training or readiness");
+        graph.nodes[0].error.clear();
+        graph.nodes[0].dataset_name = "unloaded";
+        Check(Build(graph).training.dataset.empty(), "a label cannot replace an absent registry entry");
+        graph.nodes[0].dataset_name.clear();
+        Check(Build(graph).training.dataset == "loaded", "unique label fallback still works");
+        graph.nodes[0].dataset_name = "loaded";
+        graph.nodes.push_back(Node(11, NodeType::DataInput, "Shared"));
+        graph.nodes[1].input_from = {11};
+        const auto shared = Build(graph);
+        Check(shared.sources[0].dataset == "loaded" && shared.sources[1].dataset.empty() &&
+                  shared.training.dataset.empty() && shared.split_sets[0].parts.empty(),
+              "a second input cannot borrow the only loaded table by a shared label");
+        graph.nodes[2].dataset_name = "loaded";
+        Check(Build(graph).training.dataset == "loaded", "explicit registry identity wins over label ambiguity");
+        graph.nodes[2] = Ran(Node(11, NodeType::SQLQuery, "Query"), 1, 1, 0.1, "12:00", "loaded");
+        graph.nodes[2].error = "query failed";
+        const auto broken = Build(graph);
+        Check(broken.rail[1].items[0].dataset.empty() && broken.training.dataset.empty() &&
+                  broken.rail[1].items[0].tip == "query failed", "failed step has no clickable stale output");
+    }
+    {
         Input history;
         auto earlier = Ran(Node(1, NodeType::SQLQuery, "Old"), 1, 1, 0.1, "23:59:59", "rows");
         auto newer = Ran(Node(2, NodeType::SQLQuery, "New"), 2, 1, 0.1, "23:59:59", "rows");
@@ -57,6 +91,36 @@ int main() {
         Check(Build(history).last_run.starts_with("New"), "an earlier error does not hide a result after midnight");
         history.nodes[1].completion_id = 19;
         Check(Build(history).last_run_tone == Tone::Error, "a new error is still shown");
+    }
+    {
+        // Pin IDs are local, sparse and independent of the presentation order.
+        std::vector<gui::MLNode> nodes(3);
+        nodes[0].id = 7;
+        nodes[0].outputs.resize(2);
+        nodes[0].outputs[0].id = 31;
+        nodes[0].outputs[1].id = 43;
+        nodes[1].id = 42;
+        nodes[1].inputs.resize(3);
+        nodes[1].inputs[0].id = 5;
+        nodes[1].inputs[1].id = 9;
+        nodes[1].inputs[2].id = 20;
+        nodes[2].id = 88;
+        nodes[2].inputs = nodes[1].inputs;
+        Input graph;
+        graph.nodes = {Node(42, NodeType::DataSplit, "Split"), Node(66, NodeType::SQLQuery, "Stored"),
+                       Node(7, NodeType::DataInput, "Source"), Node(88, NodeType::DataLoader, "Loader")};
+        graph.datasets = {{"raw", "Source", 12, 2}};
+        ConnectInputs(graph.nodes, nodes, {{1, 7, 31, 42, 20}, {2, 7, 43, 42, 5}, {3, 7, 31, 88, 5},
+                                           {4, 7, 31, 42, 404}, {5, 7, 31, 123, 5}});
+        Check(graph.nodes[0].input_from == std::vector<int>({-1, -1, 7}) &&
+                  graph.nodes[1].input_from.empty() && graph.nodes[3].input_from[0] == 7,
+              "connect by node and pin ID, excluding secondary tables from primary training evidence");
+        const auto linked = Build(graph);
+        Check(!linked.training.split && linked.training.dataset == "raw" &&
+                  linked.split_sets[0].parts.size() == 1 && linked.split_sets[0].parts.front().split == "test",
+              "only the wired primary output is used for training and split evidence");
+        ConnectInputs(graph.nodes, nodes, {});
+        Check(Build(graph).training.node_id == -1, "removing links clears the training source");
     }
     Input in;
     in.graph_name = "berean_v3_tier1_paragraphs";
