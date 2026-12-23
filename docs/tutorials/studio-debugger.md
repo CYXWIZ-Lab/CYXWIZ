@@ -23,9 +23,8 @@ then check how that value changed during training.
 
 Allow about 20 minutes. Use a build with **Runtime > Watches** and the
 [Digits sequence example](../../examples/cyxgraph/digits_sequence/README.md).
-A CPU is enough. The example runs for three epochs. The screenshots show
-a longer, 60-epoch run of the same architecture. Use your final epoch
-where the screenshots show epoch 60. Your values can differ.
+A CPU is enough. Use epoch 3, the final epoch in this example, wherever
+the screenshots show epoch 60. Your values can differ.
 
 ![Model view with seven recorded layers, Cyx Attention selected and a histogram of 64 values for one digit](images/studio-debugger-layers-1.0.8.jpg)
 
@@ -75,7 +74,8 @@ on the same sample.
    project and time, then choose **Compare** on its row. Check the run ID
    and snapshot count in **Inspector**. **Snapshots** lists the recorded epochs.
 3. In **Training > Loss & metrics**, select the last epoch on the curve.
-   A point with metrics alone cannot supply tensor values.
+   The point summarizes the epoch. It cannot identify which digit
+   contributed most to the loss. You need a snapshot to inspect tensors.
 4. In **Model > Layers**, select **Cyx Attention** and **Item** 1.
    Set **Compare with** to the first epoch. Compare **Values**, **Weights**
    and **Gradients** for that layer.
@@ -85,10 +85,11 @@ on the same sample.
    inspector.
 
 The batch dimensions in this example are `8 × 4 × 16` at attention.
-Each digit contributes 64 numbers to the histogram. A training snapshot
-evaluates fixed examples with the current weights. Its gradients belong
-to that evaluation pass. The training batch that updated the weights
-may contain different digits.
+Each digit contributes 64 numbers to the histogram. Compare **Item** 1
+across epochs to follow the same digit. Its gradients come from a fixed
+evaluation pass. To inspect gradients from the first training batch,
+enable [**Record backward history**](studio-debugger-backward.md) before
+training. The first digit in that batch can differ from **Item** 1.
 
 ## 4. Follow a value through the recording
 
@@ -129,9 +130,8 @@ two training runs](studio-debugger-differences.md). Save **Activations** and
 **Gradients** to compare both forward outputs and parameter gradients.
 Use the same project, graph, device and seeds for both runs.
 
-To see how two loss heads contribute to one gradient,
-[follow a backward pass through a branching classifier](studio-debugger-backward.md).
-Enable **Record backward history** before you train.
+To see how two loss heads contribute to one gradient, follow the
+[branching classifier tutorial](studio-debugger-backward.md).
 
 Keep the project copy and recording for [Watch tensors and pause training](studio-debugger-watches.md).
 To finish here, restore your [layer capture settings](../user-guide/training/layer-capture.md)

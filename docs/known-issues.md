@@ -25,6 +25,19 @@ the most common of them ships in every release package as `KNOWN_ISSUES.md`, nex
 An entry is removed when its fix ships. Problems that are not bugs but
 limits of a feature are described on the feature's page.
 
+## Training
+
+### Review sentiment can skip stratification
+
+In `examples/cyxgraph/review_sentiment_classifier.cyxgraph`, **Data Split**
+can miss the `sentiment` column configured for text. The preparation log
+then says `its partition is not stratified`. Training can continue on CPU
+or CUDA with a shuffled split that does not preserve class proportions.
+
+Check the class counts in each split before you compare runs. The overall
+80/10/10 sizes can still be correct. If a run reuses prepared data, check
+the log from the original preparation.
+
 ## GPU runtimes
 
 ### OpenCL on macOS (Intel GPU): the provider's fused small networks give wrong results
