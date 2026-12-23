@@ -5,7 +5,7 @@ CyxWiz documentation: `docs/known-issues.md` in the source repository
 (https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
 release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-12-22.
+Last updated: 2026-12-23.
 
 ## GPU runtimes
 
@@ -60,6 +60,12 @@ Last updated: 2026-12-22.
   builds made with Visual Studio 2022, MSVC toolset 14.44 or older). Affects Tools > Utilities > Regex
   Tester, the Regex Tester node and `pycyxwiz.utilities`. To match only the start or end of the whole
   text, do not rely on `^` / `$`, or use Python's `re` without `re.M`.
+
+## CyxWiz Studio
+
+- **Train marks a saved graph as changed.** Open a saved graph and press Train: the Studio title
+  shows the unsaved mark at once and keeps it after the run, with no edit. The data Train loads
+  for the run is counted as a change to the graph. Nothing is lost; Save clears the mark.
 
 ## Reporting a new issue
 

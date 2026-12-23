@@ -302,6 +302,8 @@ enum class NodeExecutionState {
 };
 
 class NodeEditor {
+    // tests/test_saved_graph_unsaved.cpp: the unsaved check without a frame loop.
+    friend struct SavedGraphTestAccess;
 public:
     // The window's id. Its title ("CyxWiz Studio · mnist_mlp •") follows the
     // graph; everything that finds, docks or focuses the window uses this.

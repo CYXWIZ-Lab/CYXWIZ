@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-23
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -303,6 +303,21 @@ limits of a feature are described on the feature's page.
   finds nothing in a graph with layers between its input and its output.
 - **What to do:** write the path one link at a time, for example
   `(a)-[]->(b)-[]->(c)`.
+- **Status:** open.
+
+## CyxWiz Studio
+
+### Train marks a saved graph as changed
+
+- **Affects:** [CyxWiz Studio](main-window/node-editor.md), a saved graph
+  whose Data Input has not loaded its data in this session.
+- **What happens:** pressing **Train** puts the unsaved mark in the Studio
+  title at once, and the mark stays after the run with no edit. Train loads
+  the Data Input's data first, and what that load notes in the node (that the
+  data is loaded, its rows and size, the line under the node) is counted as a
+  change to the graph.
+- **What to do:** nothing is lost. **Save** clears the mark; the saved graph
+  is the same graph.
 - **Status:** open.
 
 ## Report a new issue
