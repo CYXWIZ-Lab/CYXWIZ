@@ -118,6 +118,9 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/rl/dqn_trainer.cpp
     ${_cyxwiz_engine_src}/core/rl/rl_reference.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_check_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_rules_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_python_presentation.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_task.cpp
     ${_cyxwiz_engine_src}/core/rl_task_presentation.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_compile.cpp

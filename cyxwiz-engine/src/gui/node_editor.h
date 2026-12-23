@@ -1664,6 +1664,8 @@ private:
 
     // ===== RL Training State =====
     std::shared_ptr<cyxwiz::TrainingDashboardPanel> rl_dashboard_;
+    int rl_rules_node_ = -1;  // the Environment node whose rules were asked for; -1: the one trained on
+    void EnsureRLDashboard();
 
     // Plot nodes (TOFIX134 P2): the result lane and one Plot window per
     // opened Plot node (node_editor_plot.cpp).
@@ -1788,6 +1790,8 @@ public:
     bool IsRLTrainingActive() const;
     // Train > RL Training Dashboard: shows the dashboard (with no run it says how to start one)
     void ShowRLDashboard();
+    // Its Task rules tab, for this Environment node
+    void ShowRLTaskRules(int environment_node_id);
     void StopRLTraining();
 
     // The trained RL policy (TOFIX195 S5): play it, save it, load one.

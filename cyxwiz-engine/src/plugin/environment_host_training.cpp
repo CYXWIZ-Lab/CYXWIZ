@@ -1,0 +1,523 @@
+// Training from Python (TOFIX273 4n step 3): the Engine's graph compiler,
+// training run and saved policy, handed to Python. Nothing here trains: a
+// graph trains as on the dashboard, on the device Preferences > Devices chose.
+
+#include "environment_host_training.h"
+
+#include "../core/arrayfire_backend_discovery_isolation.h"
+#include "../core/compute_path_evidence.h"
+#include "../core/compute_runtime_paths.h"
+#include "../core/graph_compiler.h"
+#include "../core/machine_compute_preference.h"
+#include "../core/rl/registry_environment_lookup.h"
+#include "../core/rl/rl_training_run.h"
+#include "../core/rl/trained_policy.h"
+#include "../core/rl_graph_presentation.h"
+#include "../core/rl_python_presentation.h"
+#include "../core/route_qualification_snapshot.h"
+#include "../gui/graph_file.h"
+#include "registries/plugin_environment_registry.h"
+
+#include <cyxwiz/cyxwiz.h>
+
+#include <pybind11/numpy.h>
+#include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace py = pybind11;
+
+namespace cyxwiz::plugin {
+namespace {
+
+std::vector<std::weak_ptr<rl::RLTrainingRun>> started_runs;  // with the GIL held
+
+// Ends a run and joins its worker. One caller at a time, whatever threads
+// Python has; never with the GIL held.
+void EndRun(rl::RLTrainingRun& run) {
+    static std::mutex mutex;
+    const std::lock_guard<std::mutex> lock(mutex);
+    run.StopAndWait();
+}
+
+// What the Engine does at its start, before a graph compiles or a network is
+// built: ArrayFire, this machine's verified devices and the one chosen in
+// Preferences > Devices. Once per process.
+void PrepareDevices() {
+    static bool prepared = false;
+    if (prepared) return;
+    // The Engine marks its own Python (python_engine.cpp). This module's plugins, device choice and
+    // guard of one run at a time are not the Engine's, so the two would train over each other.
+    if (py::hasattr(py::module_::import("sys"), "cyxwiz_engine"))
+        throw std::runtime_error("A script inside the Engine cannot train or load a policy with pycyxwiz.rl: run it "
+                                 "with a Python of its own, outside the Engine. In the Engine, use Train and Policy "
+                                 "Playback.");
+    if (!IsInitialized()) {
+        ScopedArrayFireBackendDiscoveryIsolation isolation;
+        std::string error;
+        if (!isolation.Apply(error)) throw std::runtime_error("ArrayFire's devices could not be looked up: " + error);
+        if (!Initialize()) throw std::runtime_error("The compute backend did not start.");
+    }
+    LoadAndInstallRouteQualificationSnapshot(GetRouteQualificationCachePath());
+    ApplyMachineComputePreference();
+    const auto devices = Device::GetAvailableDevices();
+    RefreshExecutionRouteResolution(devices);
+    if (const auto snapshot = GetRouteQualificationSnapshot()) ApplyComputePathEvidence(*snapshot, devices);
+    rl::UseRegistryEnvironments();
+    prepared = true;
+}
+
+std::string Joined(const std::vector<std::string>& names) {
+    std::string out;
+    for (const auto& name : names) out += (out.empty() ? "" : ", ") + name;
+    return out;
+}
+
+// A Python value as the node keeps it. True and False, numpy's and the words
+// too, follow what the parameter holds now or by default: 1 and 0, or true and
+// false. A parameter that is true or false takes nothing else.
+std::string ParameterText(const std::string& key, const py::handle& value, const std::string& now) {
+    if (value.is_none()) throw std::invalid_argument("'" + key + "' needs a value, not None.");
+    const auto text = py::str(value).cast<std::string>();
+    std::string word = text;
+    std::transform(word.begin(), word.end(), word.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (word == "true" || word == "false") {
+        const bool on = word == "true";
+        if (now == "0" || now == "1") return on ? "1" : "0";
+        return word;
+    }
+    if (now == "true" || now == "false") throw std::invalid_argument("'" + key + "' is True or False, not " + text + ".");
+    return text;
+}
+
+// One parameter of `node`: refused when nothing reads it, so that a misspelt
+// name never trains something else.
+void ChangeParameter(gui::MLNode& node, const std::string& key, const py::handle& value) {
+    const auto it = node.parameters.find(key);
+    const std::string prefix = rl_graph::kSettingPrefix;
+    if (node.type == gui::NodeType::RLEnvironment && key.rfind(prefix, 0) == 0) {
+        PluginEnvironmentRegistry::Environment environment;
+        const std::string chosen = node.parameters.count("environment") ? node.parameters.at("environment") : "";
+        if (!PluginEnvironmentRegistry::Instance().Find(chosen, environment))
+            throw std::invalid_argument("'" + key + "' is a setting of the environment '" + chosen +
+                                        "', which no loaded plugin offers. Load its plugin first (load_plugin).");
+        std::vector<std::string> known;
+        for (const auto& setting : environment.info.settings) {
+            known.push_back(prefix + setting.key);
+            if (known.back() != key) continue;
+            node.parameters[key] = ParameterText(key, value, it != node.parameters.end() ? it->second : setting.default_value);
+            return;
+        }
+        throw std::invalid_argument(environment.info.id + " has no setting '" + key + "'. It has: " + Joined(known));
+    }
+    if (it == node.parameters.end()) {
+        std::vector<std::string> known;
+        for (const auto& [name, unused] : node.parameters) known.push_back(name);
+        throw std::invalid_argument("The node '" + node.name + "' has no parameter '" + key + "'. It has: " + Joined(known));
+    }
+    it->second = ParameterText(key, value, it->second);
+}
+
+// {node name: {parameter: value}}
+void ApplyChanges(std::vector<gui::MLNode>& nodes, const py::dict& changes) {
+    for (const auto& [name_object, parameters] : changes) {
+        const auto name = py::str(name_object).cast<std::string>();
+        std::vector<gui::MLNode*> named;
+        std::vector<std::string> names;
+        for (auto& node : nodes) {
+            names.push_back(node.name);
+            if (node.name == name) named.push_back(&node);
+        }
+        if (named.empty())
+            throw std::invalid_argument("The graph has no node named '" + name + "'. It has: " + Joined(names));
+        if (named.size() > 1)
+            throw std::invalid_argument(std::to_string(named.size()) + " nodes are named '" + name +
+                                        "': give the one to change a name of its own in the Engine.");
+        const auto values = parameters.cast<std::map<std::string, py::object>>();
+        // The environment before its settings, which are the new one's
+        if (const auto it = values.find("environment"); it != values.end()) {
+            auto& held = named[0]->parameters;
+            const std::string before = held.count("environment") ? held.at("environment") : "";
+            ChangeParameter(*named[0], it->first, it->second);
+            // Another environment starts from its own defaults, as when it is picked in Properties
+            if (named[0]->type == gui::NodeType::RLEnvironment && held.at("environment") != before)
+                std::erase_if(held, [](const auto& p) { return p.first.rfind(rl_graph::kSettingPrefix, 0) == 0; });
+        }
+        for (const auto& [key, value] : values)
+            if (key != "environment") ChangeParameter(*named[0], key, value);
+    }
+}
+
+// A mean over no episodes yet is None
+py::object Mean(float value) { return std::isnan(value) ? py::object(py::none()) : py::object(py::float_(value)); }
+
+// What PPO's updates and the other learners' reports both have
+template <typename Metrics>
+void CommonNumbers(py::dict& d, const Metrics& m) {
+    d["steps"] = m.timesteps;
+    d["episodes"] = m.episodes;
+    d["mean_return"] = Mean(m.mean_episode_return);
+    d["mean_length"] = Mean(m.mean_episode_length);
+    d["steps_per_second"] = m.steps_per_second;
+    d["reached_target"] = m.reached_target;
+    d["compute_path"] = m.compute_path;
+    py::dict terms, endings, environment;
+    for (const auto& term : m.reward_terms) terms[py::str(term.name)] = term.per_episode;
+    for (const auto& ending : m.endings) endings[py::str(ending.name)] = ending.share;
+    for (const auto& stat : m.environment_stats) environment[py::str(stat.label)] = stat.value;
+    d["reward_terms"] = terms;
+    d["endings"] = endings;
+    d["environment"] = environment;
+}
+
+py::dict Numbers(const rl::PpoUpdateMetrics& m) {
+    py::dict d;
+    d["update"] = m.update;
+    CommonNumbers(d, m);
+    d["loss"] = m.loss;
+    d["policy_loss"] = m.policy_loss;
+    d["value_loss"] = m.value_loss;
+    d["entropy_loss"] = m.entropy_loss;
+    d["approx_kl"] = m.approx_kl;
+    d["clip_fraction"] = m.clip_fraction;
+    d["explained_variance"] = m.explained_variance;
+    d["std"] = m.std;
+    return d;
+}
+
+py::dict Numbers(const rl::OffPolicyUpdateMetrics& m, RLAlgorithm algorithm) {
+    py::dict d;
+    d["update"] = m.report;
+    CommonNumbers(d, m);
+    d["gradient_steps"] = m.updates;
+    d["learning"] = m.learning;
+    d["critic_loss"] = m.critic_loss;
+    d["mean_q"] = m.mean_q;
+    d["buffer_size"] = m.buffer_size;
+    if (algorithm == RLAlgorithm::DQN) {
+        d["exploration_rate"] = m.exploration_rate;
+    } else {
+        d["actor_loss"] = m.actor_loss;
+    }
+    if (algorithm == RLAlgorithm::SAC) {
+        d["ent_coef"] = m.ent_coef;
+        d["ent_coef_loss"] = m.ent_coef_loss;
+    }
+    return d;
+}
+
+class Policy {
+public:
+    explicit Policy(std::shared_ptr<rl::TrainedPolicy> policy) : policy_(std::move(policy)) {}
+
+    static Policy Load(const std::filesystem::path& file) {
+        PrepareDevices();
+        std::string error;
+        std::shared_ptr<rl::TrainedPolicy> loaded;
+        {
+            py::gil_scoped_release release;
+            loaded = rl::LoadTrainedPolicy(file, error);
+        }
+        if (!loaded) throw std::runtime_error(error);
+        return Policy(std::move(loaded));
+    }
+
+    void Save(const std::filesystem::path& file) const {
+        std::string error;
+        bool saved = false;
+        {
+            py::gil_scoped_release release;
+            saved = rl::SaveTrainedPolicy(*policy_, file, error);
+        }
+        if (!saved) throw std::runtime_error(error);
+    }
+
+    // One observation, or a row for each copy; the actions in the same form
+    py::object Act(const py::array_t<float, py::array::c_style | py::array::forcecast>& observations, bool best,
+                   uint64_t seed) const {
+        const auto size = static_cast<py::ssize_t>(policy_->config.observation_size);
+        const bool one = observations.ndim() == 1;
+        if ((!one && observations.ndim() != 2) || observations.shape(observations.ndim() - 1) != size)
+            throw std::invalid_argument("The policy takes observations of " + std::to_string(size) +
+                                        " numbers: one, or a row for each copy.");
+        const py::ssize_t rows = one ? 1 : observations.shape(0);
+        std::vector<float> values(observations.data(), observations.data() + observations.size());
+        std::vector<float> actions;
+        if (rows > 0) {
+            py::gil_scoped_release release;
+            actions = rl::PolicyActions(*policy_, std::move(values), static_cast<size_t>(rows), best, seed);
+        }
+        const auto& environment = policy_->config.environment;
+        if (environment.discrete_actions) {
+            if (one) return py::int_(static_cast<int64_t>(std::lround(actions.at(0))));
+            py::array_t<int64_t> chosen(rows);
+            for (py::ssize_t i = 0; i < rows; ++i)
+                chosen.mutable_data()[i] = static_cast<int64_t>(std::lround(actions.at(static_cast<size_t>(i))));
+            return chosen;
+        }
+        const py::ssize_t width = environment.action_size;
+        py::array_t<float> out(one ? std::vector<py::ssize_t>{width} : std::vector<py::ssize_t>{rows, width});
+        if (static_cast<py::ssize_t>(actions.size()) != out.size())
+            throw std::runtime_error("The policy gave " + std::to_string(actions.size()) + " numbers for " +
+                                     std::to_string(out.size()) + ".");
+        std::copy(actions.begin(), actions.end(), out.mutable_data());
+        return out;
+    }
+
+    const RLTrainingConfiguration& Config() const { return policy_->config; }
+    int64_t Steps() const { return policy_->steps; }
+    py::object MeanReturn() const { return Mean(policy_->mean_return); }
+
+private:
+    std::shared_ptr<rl::TrainedPolicy> policy_;
+};
+
+class Run {
+public:
+    Run(std::shared_ptr<const RLTrainingConfiguration> config, const std::string& graph_json)
+        : algorithm_(config->algorithm), run_(std::make_shared<rl::RLTrainingRun>()) {
+        std::string error;
+        bool started = false;
+        {
+            py::gil_scoped_release release;
+            started = run_->Start(std::move(config), graph_json, error);
+        }
+        if (!started) throw std::runtime_error(error);
+        started_runs.erase(std::remove_if(started_runs.begin(), started_runs.end(),
+                                          [](const auto& run) { return run.expired(); }),
+                           started_runs.end());
+        started_runs.push_back(run_);
+    }
+    ~Run() {
+        if (!run_) return;
+        py::gil_scoped_release release;
+        EndRun(*run_);
+    }
+    Run(const Run&) = delete;
+    Run& operator=(const Run&) = delete;
+
+    std::string State() const {
+        Active();
+        switch (run_->GetState()) {
+            case rl::RLTrainingRun::State::Running: return run_->Paused() ? "paused" : "running";
+            case rl::RLTrainingRun::State::Finished: return "finished";
+            case rl::RLTrainingRun::State::Stopped: return "stopped";
+            case rl::RLTrainingRun::State::Failed: return "failed";
+            case rl::RLTrainingRun::State::Idle: break;
+        }
+        return "idle";
+    }
+    // Why it failed or how it ended; while it waits for its GPU, for what
+    std::string Message() const {
+        const std::string waiting = run_->Waiting();
+        return waiting.empty() ? run_->Message() : waiting;
+    }
+    py::object Device() const {
+        const auto device = run_->Device();
+        if (!device.valid) return py::none();
+        py::dict d;
+        d["name"] = device.device_name;
+        d["backend"] = device.effective_backend;
+        d["id"] = device.effective_device_id;
+        d["requested_backend"] = device.requested_backend;
+        d["fallback_reason"] = device.selection_fallback_applied ? device.selection_fallback_reason : std::string();
+        return d;
+    }
+    void Pause() { run_->Pause(); }
+    void Resume() { run_->Resume(); }
+    void Stop() {
+        py::gil_scoped_release release;
+        run_->Stop();
+    }
+
+    // The next update's numbers, waiting for them; the end of the run ends
+    // the iteration, or raises why it failed
+    py::dict Next() {
+        while (true) {
+            // The state first: what the run reported before it ended is still taken
+            const bool active = Active();
+            Take();
+            if (!waiting_.empty()) {
+                py::dict numbers = std::move(waiting_.front());
+                waiting_.pop_front();
+                return numbers;
+            }
+            if (!active) {
+                RaiseFailure();
+                throw py::stop_iteration();
+            }
+            Rest();
+        }
+    }
+    // Returns once the run has ended; a paused run is refused, as it would never end
+    std::string Wait() {
+        while (Active()) {
+            if (run_->Paused()) throw std::runtime_error("The run is paused: resume or stop it before waiting for its end.");
+            Rest();
+        }
+        RaiseFailure();
+        return State();
+    }
+    Policy Trained() const {
+        if (run_->Active()) throw std::runtime_error("The run is still training: wait for its end, or stop it, first.");
+        auto policy = run_->Trained();
+        if (!policy) {
+            const std::string why = run_->Message();
+            throw std::runtime_error("The run left no policy" + (why.empty() ? std::string(".") : ": " + why));
+        }
+        return Policy(std::move(policy));
+    }
+
+private:
+    // Whether it still trains. Once it does not, its worker has ended too: the
+    // copies, the device and the one run at a time are free for the next.
+    bool Active() const {
+        if (run_->Active()) return true;
+        py::gil_scoped_release release;
+        EndRun(*run_);
+        return false;
+    }
+    void Take() {
+        if (IsOffPolicy(algorithm_)) {
+            for (const auto& m : run_->TakeOffPolicyReports()) waiting_.push_back(Numbers(m, algorithm_));
+        } else {
+            for (const auto& m : run_->TakeUpdates()) waiting_.push_back(Numbers(m));
+        }
+    }
+    void RaiseFailure() const {
+        if (run_->GetState() == rl::RLTrainingRun::State::Failed) throw std::runtime_error(run_->Message());
+    }
+    // A short wait that lets other Python threads run and Ctrl+C through
+    static void Rest() {
+        {
+            py::gil_scoped_release release;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        if (PyErr_CheckSignals() != 0) throw py::error_already_set();
+    }
+
+    RLAlgorithm algorithm_;
+    std::shared_ptr<rl::RLTrainingRun> run_;
+    std::deque<py::dict> waiting_;
+};
+
+class Graph {
+public:
+    Graph(const std::filesystem::path& file, const py::dict& changes) {
+        PrepareDevices();
+        GraphDocument graph;
+        std::string error;
+        if (!gui::ReadGraphFile(file, graph, error)) throw std::runtime_error(rl_python::PathText(file) + ": " + error);
+        ApplyChanges(graph.nodes, changes);
+        text_ = gui::GraphFileText(graph);
+        const auto compiled = GraphCompiler().Compile(graph.nodes, graph.links, true);
+        for (const auto& issue : compiled.issues) {
+            if (issue.level == IssueLevel::Error) first_error_ = first_error_.empty() ? issue.message : first_error_;
+            problems_.emplace_back(issue.level, issue.node_name, issue.message);
+        }
+        if (first_error_.empty()) first_error_ = compiled.error_message;
+        config_ = compiled.rl;
+        valid_ = compiled.is_valid && config_;
+        if (!config_ && first_error_.empty())
+            first_error_ = "it has no reinforcement learning node (PPO, SAC, TD3 or DQN)";
+    }
+
+    bool Valid() const { return valid_; }
+    py::list Problems() const {
+        py::list out;
+        for (const auto& [level, node, message] : problems_) {
+            py::dict d;
+            d["level"] = level == IssueLevel::Error ? "error" : level == IssueLevel::Warning ? "warning" : "info";
+            d["node"] = node;
+            d["message"] = message;
+            out.append(d);
+        }
+        return out;
+    }
+    const RLTrainingConfiguration& Config() const {
+        if (!config_) throw std::runtime_error("The graph does not train a policy: " + first_error_);
+        return *config_;
+    }
+    std::unique_ptr<Run> Train() const {
+        if (!valid_) throw std::runtime_error("The graph cannot train: " + first_error_);
+        return std::make_unique<Run>(config_, text_);
+    }
+
+private:
+    std::string text_;
+    std::string first_error_;
+    std::vector<std::tuple<IssueLevel, std::string, std::string>> problems_;
+    std::shared_ptr<const RLTrainingConfiguration> config_;
+    bool valid_ = false;
+};
+
+// What a graph and a policy both say about their environment
+template <typename T>
+void BindConfiguration(py::class_<T>& c) {
+    c.def_property_readonly("learner", [](const T& t) { return std::string(RLAlgorithmName(t.Config().algorithm)); },
+                            "PPO, SAC, TD3 or DQN")
+        .def_property_readonly("environment", [](const T& t) { return t.Config().environment_key; },
+                               "The environment's key, for Env or VectorEnv")
+        .def_property_readonly("settings", [](const T& t) { return t.Config().environment_settings; },
+                               "The environment's settings, for Env or VectorEnv")
+        .def_property_readonly("observation_size", [](const T& t) { return t.Config().observation_size; });
+}
+
+}  // namespace
+
+void StopHostRuns() {
+    std::vector<std::shared_ptr<rl::RLTrainingRun>> runs;
+    for (const auto& weak : started_runs)
+        if (auto run = weak.lock()) runs.push_back(std::move(run));
+    started_runs.clear();
+    py::gil_scoped_release release;
+    for (const auto& run : runs) EndRun(*run);
+}
+
+void BindHostTraining(py::module_& m) {
+    py::class_<Policy> policy(m, "Policy", "A trained policy: what a run learned, or a saved .cyxmodel");
+    BindConfiguration(policy);
+    policy.def_property_readonly("steps", &Policy::Steps, "Environment steps it was trained for")
+        .def_property_readonly("mean_return", &Policy::MeanReturn, "Mean return of the run's last 100 episodes, or None")
+        .def("act", &Policy::Act, py::arg("observations"), py::arg("best") = true, py::arg("seed") = 0,
+             "The actions for one observation or a row for each copy. best=False samples them, from `seed`")
+        .def("save", &Policy::Save, py::arg("file"), "Save it as a .cyxmodel, which the Engine's Policy Playback opens");
+    m.def("load_policy", &Policy::Load, py::arg("file"));
+
+    py::class_<Run>(m, "Run", "A training run; iterate it for each update's numbers")
+        .def_property_readonly("state", &Run::State, "running, paused, finished, stopped or failed")
+        .def_property_readonly("message", &Run::Message, "Why it waits or failed, or how it ended")
+        .def_property_readonly("device", &Run::Device, "The device it trains on, None before it is chosen")
+        .def("pause", &Run::Pause)
+        .def("resume", &Run::Resume)
+        .def("stop", &Run::Stop, "Ask it to end after the current update; it keeps its policy")
+        .def("wait", &Run::Wait, "Return its last state once it has ended; raises when it failed")
+        .def("policy", &Run::Trained, "The policy of an ended run")
+        .def("__iter__", [](py::object self) { return self; })
+        .def("__next__", &Run::Next);
+
+    py::class_<Graph> graph(m, "Graph", "A reinforcement learning graph, compiled as the Engine compiles it");
+    graph.def(py::init<const std::filesystem::path&, const py::dict&>(), py::arg("file"), py::arg("changes") = py::dict())
+        .def_property_readonly("valid", &Graph::Valid, "Whether it can train")
+        .def_property_readonly("problems", &Graph::Problems, "What Compile says: level, node and message of each")
+        .def("train", &Graph::Train, "Start training and return the Run");
+    BindConfiguration(graph);
+}
+
+}  // namespace cyxwiz::plugin

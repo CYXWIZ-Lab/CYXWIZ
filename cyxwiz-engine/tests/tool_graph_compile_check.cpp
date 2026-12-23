@@ -16,11 +16,9 @@
 // Input the shape one sample has (what Apply sets from the data): without it,
 // --parameters counts nothing for a graph whose input shape is unknown.
 #include "../src/core/graph_compiler.h"
-#include "../src/core/graph_document.h"
-#include "../src/core/graph_node_factory.h"
 #include "../src/core/model_builder.h"
+#include "../src/gui/graph_file.h"
 #include "../src/gui/loaders/data_loader.h"
-#include "../src/gui/patterns/pattern_library.h"
 
 #include <nlohmann/json.hpp>
 
@@ -46,40 +44,6 @@ namespace {
 
 using json = nlohmann::json;
 
-// The shared loader (the editor's): node factory pins, parameter migrations
-// and links resolved by pin index, so unwired pins are reported as in the Engine.
-bool LoadGraph(const std::filesystem::path& path, std::vector<gui::MLNode>& nodes,
-               std::vector<gui::NodeLink>& links, std::string& error) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        error = "cannot open file";
-        return false;
-    }
-    std::stringstream buffer;
-    buffer << in.rdbuf();
-    // A pattern template is instantiated as the Engine opens one: through the
-    // pattern library (its parameter defaults, its checks), nodes from the
-    // node factory.
-    const json root = json::parse(buffer.str(), nullptr, false);
-    if (root.is_object() && root.contains("template")) {
-        auto& library = gui::patterns::PatternLibrary::Instance();
-        gui::patterns::Pattern pattern;
-        int factory_node_id = 1, next_pin_id = 1;  // the library numbers the nodes itself
-        const auto create = [&](gui::NodeType type, const std::string& name) {
-            return gui::CreateGraphNode(type, name, factory_node_id, next_pin_id);
-        };
-        int next_node_id = 1, next_link_id = 1;
-        return library.ReadPatternFile(path.string(), pattern, &error) &&
-               library.InstantiatePatternWithCreator(pattern, {}, nodes, links, next_node_id, next_link_id,
-                                                     ImVec2(0, 0), create, &error);
-    }
-    cyxwiz::GraphDocument document;
-    if (!cyxwiz::ParseGraphDocument(buffer.str(), document, error)) return false;
-    nodes = std::move(document.nodes);
-    links = std::move(document.links);
-    return true;
-}
-
 struct Compiled {
     cyxwiz::TrainingConfiguration config;
     std::vector<std::string> issue_keys;  // level + message, node names normalized
@@ -98,9 +62,11 @@ const char* LevelName(cyxwiz::IssueLevel level);
 
 bool CompileGraph(const std::filesystem::path& path, const std::string& input_shape, Compiled& out,
                   std::string& error) {
-    std::vector<gui::MLNode> nodes;
-    std::vector<gui::NodeLink> links;
-    if (!LoadGraph(path, nodes, links, error)) return false;
+    // As the Engine opens it, so unwired pins are reported as there
+    cyxwiz::GraphDocument graph;
+    if (!gui::ReadGraphFile(path, graph, error)) return false;
+    auto& nodes = graph.nodes;
+    const auto& links = graph.links;
     out.has_data_input = false;
     for (auto& node : nodes) {
         if (node.type != gui::NodeType::DataInput) continue;

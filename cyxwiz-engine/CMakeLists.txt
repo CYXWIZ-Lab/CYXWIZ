@@ -104,6 +104,7 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/interfaces/i_node_provider.h
     plugin/interfaces/i_simulation_provider.h
     plugin/interfaces/i_environment_provider.h
+    plugin/interfaces/i_environment_rules_provider.h
     plugin/interfaces/i_task_provider.h
     plugin/interfaces/i_panel_provider.h
     plugin/interfaces/i_preferences_provider.h
@@ -148,6 +149,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/plugin_fingerprint.cpp
     src/plugin/plugin_programs.cpp
     src/core/child_process.cpp
+    src/core/rl/task_check.cpp  # holds an environment against its contract
 )
 # The Engine reads the same headers from src/ (never also from the SDK copy).
 target_include_directories(cyxwiz-plugin-host PUBLIC
@@ -183,7 +185,6 @@ set(ENGINE_SOURCES
     src/core/installer_catalog_arguments.cpp
     src/core/engine_instance.cpp
     src/core/settings_folder_move.cpp
-    src/core/arrayfire_backend_discovery_isolation.cpp
     src/core/route_qualification_service.cpp
     src/core/route_recommendation.cpp
     src/core/compute_device_presentation.cpp
@@ -298,10 +299,8 @@ set(ENGINE_SOURCES
     src/core/dataset_lineage.cpp
     src/core/sql_transform.cpp  # TOFIX101 package C SQL step
     src/core/pipeline_execution_task.cpp  # Task-backed Data Studio execution
-    src/core/preparation_recipe.cpp  # TOFIX101 package B recipe lowering
     src/core/node_palette.cpp  # TOFIX157 palette curation
     src/core/nodes_panel_presentation.cpp  # TOFIX129 the Nodes panel's model
-    src/core/pattern_browser_presentation.cpp  # TOFIX178 4e the Pattern Browser's model
     src/core/prepared_data_cache.cpp
     src/core/training_input_preparation.cpp
     src/core/prepared_step_run.cpp
@@ -325,12 +324,9 @@ set(ENGINE_SOURCES
     src/core/graph_executor.cpp
     src/core/graph_simulation_session.cpp
     src/core/simulation_commands.cpp
-    src/core/rl/rl_training_run.cpp
-    src/core/rl/trained_policy.cpp
     src/core/rl/policy_playback.cpp
     src/core/rl/policy_stress_test.cpp
     src/core/rl/training_watch.cpp
-    src/core/rl_playback_presentation.cpp
     src/core/rl_device_presentation.cpp
     src/core/task_list_presentation.cpp
     src/core/tutorial_content.cpp
@@ -468,8 +464,6 @@ set(ENGINE_SOURCES
     src/core/language_model_training.cpp
     src/core/model_converter.cpp
     src/core/file_dialogs.cpp
-    src/core/formats/cyxmodel_format.cpp
-    src/core/formats/cyxmodel_archive.cpp
     src/core/formats/text_dataset.cpp
     src/core/formats/timeseries_dataset.cpp
     src/gui/graph_training_launcher.cpp
@@ -494,7 +488,6 @@ set(ENGINE_SOURCES
     src/gui/node_editor_io.cpp
     src/gui/node_editor_subgraph.cpp
     src/gui/node_editor_save_pattern.cpp
-    src/gui/subgraph_document.cpp
     src/gui/subgraph_presentation.cpp
     src/gui/training_flow_canvas.cpp  # the node canvas during a run
     src/gui/studio_canvas_cards.cpp
@@ -502,13 +495,15 @@ set(ENGINE_SOURCES
     src/gui/studio_navigation.cpp
     src/gui/studio_model.cpp
     src/gui/studio_node_buttons.cpp
-    src/gui/node_type_import_registry.cpp
     src/gui/node_editor_nodes.cpp
     src/gui/node_editor_validation.cpp
     src/gui/tensor_shape_inference_contract.cpp
     src/gui/node_editor_skip.cpp
     src/gui/node_editor_task_nodes.cpp
     src/gui/rl_task_view.cpp
+    src/gui/rl_check_card.cpp
+    src/gui/rl_rules_view.cpp
+    src/gui/rl_python_view.cpp
     src/gui/node_editor_add_search.cpp
     src/gui/node_editor_icons.cpp
     src/gui/node_documentation.cpp
@@ -831,8 +826,6 @@ set(ENGINE_SOURCES
     src/core/data_analyzer.cpp
     src/gui/tutorial/tutorial_system.cpp
     src/gui/panels/query_console.cpp
-    src/gui/patterns/pattern_library.cpp
-    src/core/recycle_bin.cpp
     src/gui/query/cyxql_types.cpp
     src/gui/query/cyxql_lexer.cpp
     src/gui/query/cyxql_parser.cpp
@@ -1218,6 +1211,33 @@ target_link_libraries(cyxwiz-image-cv PUBLIC
     cyxwiz-training-core ${OpenCV_LIBS} spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json)
 set_target_properties(cyxwiz-image-cv PROPERTIES CXX_STANDARD 20)
 
+# A reinforcement learning run without the window (TOFIX273 4n): a graph file
+# read as the Engine opens it, the training run and its saved policy. The
+# Engine links it, and so does the Python module _cyxwiz_envs, so a script
+# trains with the code the dashboard trains with.
+add_library(cyxwiz-rl-run STATIC
+    src/core/rl/registry_environment_lookup.cpp
+    src/core/arrayfire_backend_discovery_isolation.cpp
+    src/gui/graph_file.cpp
+    src/core/rl/rl_training_run.cpp
+    src/core/rl/trained_policy.cpp
+    src/core/rl_playback_presentation.cpp
+    src/core/formats/cyxmodel_format.cpp
+    src/core/formats/cyxmodel_archive.cpp
+    src/core/preparation_recipe.cpp  # TOFIX101 package B recipe lowering
+    src/core/pattern_browser_presentation.cpp  # TOFIX178 4e the Pattern Browser's model
+    src/core/recycle_bin.cpp
+    src/gui/subgraph_document.cpp
+    src/gui/node_type_import_registry.cpp
+    src/gui/patterns/pattern_library.cpp
+)
+target_include_directories(cyxwiz-rl-run PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(cyxwiz-rl-run PUBLIC cyxwiz-training-core cyxwiz-plugin-host imgui::imgui nlohmann_json::nlohmann_json)
+set_target_properties(cyxwiz-rl-run PROPERTIES CXX_STANDARD 20 POSITION_INDEPENDENT_CODE ON)
+if(WIN32)
+    target_compile_definitions(cyxwiz-rl-run PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+
 # The Engine's code is compiled once, into cyxwiz-engine-objects. The Engine
 # links those objects (all of them, as when it compiled its own sources), and
 # cyxwiz-engine-lib archives the same objects for the tests and tools, which
@@ -1237,7 +1257,7 @@ endif()
 add_library(cyxwiz-engine-lib STATIC $<TARGET_OBJECTS:cyxwiz-engine-objects>)
 target_link_libraries(cyxwiz-engine-lib INTERFACE cyxwiz-engine-objects)
 target_link_libraries(cyxwiz-engine-objects PUBLIC
-    cyxwiz-implot3d cyxwiz-runtime-bootstrap cyxwiz-image-cv)
+    cyxwiz-implot3d cyxwiz-runtime-bootstrap cyxwiz-image-cv cyxwiz-rl-run)
 
 add_executable(cyxwiz-engine src/main.cpp)
 target_link_libraries(cyxwiz-engine PRIVATE cyxwiz-engine-objects)
@@ -1484,6 +1504,9 @@ if(TARGET pycyxwiz)
     # name (pycyxwiz.cpython-312-*.so) that the Engine and packaging expect.
     if(WIN32)
         set(_cyxwiz_pycyxwiz_name "pycyxwiz.pyd")
+        # Python prefers the ABI-tagged name: one left beside it would load instead of pycyxwiz.pyd
+        add_custom_command(TARGET cyxwiz-engine POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE_DIR:cyxwiz-engine>/$<TARGET_FILE_NAME:pycyxwiz>")
     else()
         set(_cyxwiz_pycyxwiz_name "$<TARGET_FILE_NAME:pycyxwiz>")
     endif()
@@ -8360,6 +8383,14 @@ target_link_libraries(test_rl_engine_terms PRIVATE cyxwiz-plugin-host cyxwiz-bac
 target_include_directories(test_rl_engine_terms PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME rl_engine_terms COMMAND test_rl_engine_terms)
 
+# ===== Test: an environment held against its contract before a training, on scripted environments =====
+add_executable(test_rl_task_check
+    tests/test_rl_task_check.cpp
+)
+target_link_libraries(test_rl_task_check PRIVATE cyxwiz-plugin-host cyxwiz-backend imgui::imgui spdlog::spdlog)
+target_include_directories(test_rl_task_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rl_task_check COMMAND test_rl_task_check)
+
 add_executable(test_rl_task_document
     tests/test_rl_task_document.cpp
 )
@@ -8575,6 +8606,11 @@ if(WIN32)
     target_compile_definitions(test_rl_dashboard_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 add_test(NAME rl_dashboard_presentation COMMAND test_rl_dashboard_presentation)
+
+# ===== Test: the Python SDK tab's scripts (TOFIX273 4n) =====
+add_executable(test_rl_python_presentation tests/test_rl_python_presentation.cpp)
+target_link_libraries(test_rl_python_presentation PRIVATE cyxwiz-training-core)
+add_test(NAME rl_python_presentation COMMAND test_rl_python_presentation)
 
 # ===== Test: reopening the last project (TOFIX129 B9-3) =====
 add_executable(test_project_session
@@ -9591,13 +9627,14 @@ add_dependencies(test_plugin_tensor_nodes activation_nodes)
 if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
     pybind11_add_module(_cyxwiz_envs
         src/plugin/environment_host_module.cpp
+        src/plugin/environment_host_training.cpp
         src/plugin/plugin_manager.cpp
         src/plugin/plugin_pack_trust.cpp
         src/plugin/engine_plugin_context.cpp
         src/plugin/plugin_loader.cpp
     )
     # An installed runtime's add-ons load checked against their signed inventory.
-    target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
+    target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-rl-run cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
         cyxwiz-backend-pack-service cyxwiz-runtime-bootstrap)
     # The static libraries go into a Python module (a shared object): on
     # Linux their code must be position independent (GCC's default -fPIE is
@@ -9607,8 +9644,24 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         cyxwiz-backend-pack-maintenance PROPERTIES POSITION_INDEPENDENT_CODE ON)
     # Beside pycyxwiz and the backend DLLs it loads
     set_target_properties(_cyxwiz_envs PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    # Every Engine build brings it, so its plugin API is the Engine's and the packages carry it
+    add_dependencies(cyxwiz-engine _cyxwiz_envs)
     if(WIN32)
         target_compile_definitions(_cyxwiz_envs PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    endif()
+    # Its import, its environments and what it says when something does not fit; needs no numpy or gymnasium
+    if(Python3_EXECUTABLE)
+        add_test(NAME pycyxwiz_python_rl_host
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_host.py
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs>)
+        set_tests_properties(pycyxwiz_python_rl_host PROPERTIES LABELS gpu)
+        # A graph trained from Python gives the numbers of the Engine's own run
+        add_executable(tool_rl_run_reference tests/tool_rl_run_reference.cpp)
+        target_link_libraries(tool_rl_run_reference PRIVATE cyxwiz-rl-run)
+        add_test(NAME pycyxwiz_python_rl_training
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_training.py
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs> $<TARGET_FILE:tool_rl_run_reference>
+                         ${CMAKE_SOURCE_DIR}/examples/cyxgraph/rl)
     endif()
     # The oracle checks need a Python with numpy and gymnasium (the Engine's
     # python-embed, which also has mujoco and stable_baselines3).
@@ -9617,6 +9670,11 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         add_test(NAME classic_control_gymnasium
                  COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_classic_control_gymnasium.py
                          $<TARGET_FILE_DIR:_cyxwiz_envs>)
+        # With numpy it also checks what the trained policy does
+        add_test(NAME pycyxwiz_python_rl_training_numpy
+                 COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_training.py
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs> $<TARGET_FILE:tool_rl_run_reference>
+                         ${CMAKE_SOURCE_DIR}/examples/cyxgraph/rl)
     endif()
 endif()
 

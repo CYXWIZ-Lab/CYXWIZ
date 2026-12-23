@@ -1,7 +1,6 @@
 #include "plugin_environment_registry.h"
 
 #include "../../core/extension_node_contract.h"
-#include "../../core/rl/engine_terms.h"
 #include "../builtin/classic_control_environments.h"
 #include "../security/safe_execute.h"
 
@@ -80,6 +79,37 @@ std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
             info.action_high.size() != static_cast<size_t>(info.action_size))
             return "its action bounds do not match its action size";
     }
+    return {};
+}
+
+PluginEnvironmentRules CopyRules(const PluginEnvironmentRules& in) {
+    PluginEnvironmentRules out;
+    out.physics = std::string(in.physics.c_str());
+    out.source = std::string(in.source.c_str());
+    for (const auto& rule : in.rules)
+        out.rules.push_back({rule.kind, std::string(rule.name.c_str()), std::string(rule.text.c_str()),
+                             std::string(rule.unit.c_str()), rule.size});
+    return out;
+}
+
+// What makes rules wrong for the environment they are about; empty when they fit
+std::string RulesProblem(const PluginEnvironmentRules& rules, const PluginEnvironmentInfo& info) {
+    int64_t observed = 0, acted = 0;
+    for (const auto& rule : rules.rules) {
+        if (rule.name.empty()) return "a rule has no name";
+        if (rule.kind < PluginRuleKind::Start || rule.kind > PluginRuleKind::During)
+            return "the rule '" + rule.name + "' is of no kind the Engine knows";
+        if (rule.size < 1) return "the rule '" + rule.name + "' covers no numbers (its size must be 1 or more)";
+        if (rule.kind == PluginRuleKind::Observation) observed += rule.size;
+        if (rule.kind == PluginRuleKind::Action) acted += rule.size;
+    }
+    // No rule of a kind: the plugin does not describe it, which is not wrong
+    if (observed > 0 && observed != info.observation_size)
+        return "its observation rules cover " + std::to_string(observed) + " numbers, but the environment observes " +
+               std::to_string(info.observation_size);
+    if (acted > 0 && acted != info.action_size)
+        return "its action rules cover " + std::to_string(acted) + " numbers, but the environment takes " +
+               std::to_string(info.action_size);
     return {};
 }
 
@@ -342,7 +372,8 @@ bool EnvironmentBatch::ReadQuantities(float* values, float* final_values, std::s
 
 PluginEnvironmentRegistry::PluginEnvironmentRegistry() {
     auto& builtin = ClassicControlEnvironments();
-    for (const auto& info : builtin.GetEnvironments()) Register(kBuiltinEnvironmentProviderId, info, &builtin, nullptr);
+    for (const auto& info : builtin.GetEnvironments())
+        Register(kBuiltinEnvironmentProviderId, info, &builtin, nullptr, &ClassicControlRules());
 }
 
 PluginEnvironmentRegistry& PluginEnvironmentRegistry::Instance() {
@@ -351,7 +382,8 @@ PluginEnvironmentRegistry& PluginEnvironmentRegistry::Instance() {
 }
 
 void PluginEnvironmentRegistry::Register(const std::string& plugin_id, const PluginEnvironmentInfo& info,
-                                         IEnvironmentProvider* provider, std::shared_ptr<void> library_lease) {
+                                         IEnvironmentProvider* provider, std::shared_ptr<void> library_lease,
+                                         IEnvironmentRulesProvider* rules) {
     if (!provider) return;
     Registered entry;
     entry.environment.info = CopyInfo(info);
@@ -366,6 +398,7 @@ void PluginEnvironmentRegistry::Register(const std::string& plugin_id, const Plu
     entry.environment.plugin_id = plugin_id;
     entry.environment.key = MakeExtensionTypeId(plugin_id, entry.environment.info.id);
     entry.provider = provider;
+    entry.rules = rules;
     entry.library_lease = std::move(library_lease);
     std::lock_guard lock(mutex_);
     if (environments_.count(entry.environment.key)) {
@@ -374,6 +407,7 @@ void PluginEnvironmentRegistry::Register(const std::string& plugin_id, const Plu
     }
     const std::string key = entry.environment.key;
     environments_[key] = std::move(entry);
+    ++changes_;
 }
 
 void PluginEnvironmentRegistry::RemoveByPlugin(const std::string& plugin_id) {
@@ -381,6 +415,7 @@ void PluginEnvironmentRegistry::RemoveByPlugin(const std::string& plugin_id) {
     for (auto it = environments_.begin(); it != environments_.end();) {
         it = it->second.environment.plugin_id == plugin_id ? environments_.erase(it) : std::next(it);
     }
+    ++changes_;
 }
 
 std::vector<PluginEnvironmentRegistry::Environment> PluginEnvironmentRegistry::Environments() const {
@@ -447,9 +482,63 @@ bool PluginEnvironmentRegistry::DescribePlugin(const std::string& key, const std
     return true;
 }
 
+bool PluginEnvironmentRegistry::DescribeRules(const std::string& key, const std::map<std::string, std::string>& all_settings,
+                                              Rules& out, std::string& error) const {
+    out = {};
+    std::string engine_terms;
+    const auto settings = PluginSettings(all_settings, engine_terms);
+    Environment environment;
+    if (!DescribePlugin(key, settings, environment, error)) return false;
+    // The Python terms must fit the environment, as when it is described or made
+    PluginEnvironmentInfo with_terms = environment.info;
+    if (!rl::ReadEngineTerms(engine_terms, out.engine_terms, error) ||
+        !rl::EngineTermRun::Describe(out.engine_terms, with_terms, error))
+        return false;
+    out.info = std::move(environment.info);
+
+    IEnvironmentRulesProvider* provider = nullptr;
+    std::shared_ptr<void> lease;
+    {
+        std::lock_guard lock(mutex_);
+        const auto it = environments_.find(key);
+        if (it == environments_.end() || !it->second.rules) return true;
+        provider = it->second.rules;
+        lease = it->second.library_lease;  // the library stays loaded while the plugin is called
+    }
+    const std::string who = "The plugin " + environment.plugin_id;
+    PluginEnvironmentRules rules;
+    std::string reason;
+    bool ok = false;
+    const auto result = security::SafeExecute(environment.plugin_id, "DescribeEnvironmentRules", [&]() {
+        ok = provider->DescribeRules(out.info.id, settings, rules, reason);
+    });
+    if (!result.success) {
+        out.problem = who + " failed to describe the rules of " + out.info.name + ": " + result.error_message;
+        return true;
+    }
+    if (!ok) {
+        const std::string why(reason.c_str());
+        out.problem = who + " did not describe the rules of " + out.info.name + (why.empty() ? "." : ": " + why);
+        return true;
+    }
+    rules = CopyRules(rules);
+    if (const std::string problem = RulesProblem(rules, out.info); !problem.empty()) {
+        out.problem = who + " described the rules of " + out.info.name + " wrongly: " + problem + ".";
+        return true;
+    }
+    out.rules = std::move(rules);
+    out.described = true;
+    return true;
+}
+
 size_t PluginEnvironmentRegistry::GetCount() const {
     std::lock_guard lock(mutex_);
     return environments_.size();
+}
+
+uint64_t PluginEnvironmentRegistry::Changes() const {
+    std::lock_guard lock(mutex_);
+    return changes_;
 }
 
 std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::string& key,
