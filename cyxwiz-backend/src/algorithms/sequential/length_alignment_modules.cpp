@@ -54,6 +54,13 @@ const char* TypeName(DataType type) {
     return "another type";
 }
 
+void RequireDurationScale(float duration_scale) {
+    if (!(duration_scale >= 0.25f && duration_scale <= 4.0f)) {
+        throw std::invalid_argument("The Length Regulator's duration scale must be between 0.25 and 4, got " +
+                                    std::to_string(duration_scale));
+    }
+}
+
 // A [batch, frames, tokens], 1 where frame j falls in token t's span
 // [end - d, end), end the inclusive sum of the durations up to t. A padded
 // token (d = 0) has an empty span, so its column is 0; a frame past a row's
@@ -71,10 +78,12 @@ af::array AlignmentMatrix(const af::array& durations, const af::array& end, size
 
 LengthRegulatorModule::LengthRegulatorModule(PredictedForm predicted_form, float duration_scale)
     : predicted_form_(predicted_form), duration_scale_(duration_scale) {
-    if (!(duration_scale >= 0.25f && duration_scale <= 4.0f)) {
-        throw std::invalid_argument("The Length Regulator's duration scale must be between 0.25 and 4, got " +
-                                    std::to_string(duration_scale));
-    }
+    RequireDurationScale(duration_scale);
+}
+
+void LengthRegulatorModule::SetDurationScale(float duration_scale) {
+    RequireDurationScale(duration_scale);
+    duration_scale_ = duration_scale;
 }
 
 Tensor LengthRegulatorModule::Forward(const Tensor& /*input*/) {
@@ -98,7 +107,8 @@ void LengthRegulatorModule::SetSequenceLengthsAt(size_t slot, std::shared_ptr<co
 }
 
 Tensor LengthRegulatorModule::SpeakDurations(const Tensor& predicted, const SequenceLengths* token_lengths,
-                                             PredictedForm predicted_form, float duration_scale) {
+                                             PredictedForm predicted_form, float duration_scale,
+                                             size_t max_frames) {
     const auto& shape = predicted.Shape();
     const bool trailing_one = shape.size() == 3 && shape[2] == 1;
     if ((shape.size() != 2 && !trailing_one) || shape[0] == 0 || shape[1] == 0) {
@@ -111,10 +121,7 @@ Tensor LengthRegulatorModule::SpeakDurations(const Tensor& predicted, const Sequ
                                                 "duration head's output), got ") +
                                     TypeName(predicted.GetDataType()));
     }
-    if (!(duration_scale >= 0.25f && duration_scale <= 4.0f)) {
-        throw std::invalid_argument("The Length Regulator's duration scale must be between 0.25 and 4, got " +
-                                    std::to_string(duration_scale));
-    }
+    RequireDurationScale(duration_scale);
     const size_t batch = shape[0], tokens = shape[1];
     if (token_lengths && (token_lengths->Batch() != batch || token_lengths->MaxLength() != tokens)) {
         throw std::invalid_argument("The Length Regulator's token lengths are for [" +
@@ -130,7 +137,27 @@ Tensor LengthRegulatorModule::SpeakDurations(const Tensor& predicted, const Sequ
         // every real token (a double bound, never af::max with an int).
         frames = af::round(frames * static_cast<double>(duration_scale));
         frames = af::select(frames < 1.0, 1.0, frames);
-        if (token_lengths) frames = af::select(token_lengths->Valid().GetSemanticArray() > 0.0, frames, 0.0);
+        // Neither a NaN nor an infinity is a length. A finite prediction can
+        // still be too large for a float (e^p): infinite frames, too many.
+        af::array unusable = af::isNaN(p) || af::isInf(p);
+        if (token_lengths) {
+            const af::array real = token_lengths->Valid().GetSemanticArray() > 0.0;
+            frames = af::select(real, frames, 0.0);
+            unusable = unusable && real;
+        }
+        if (af::anyTrue<bool>(unusable)) {
+            throw std::domain_error("The Length Regulator's Predicted durations hold values that are not finite "
+                                    "numbers (NaN or infinity)");
+        }
+        // Summed as floats, before the cast to int32 that a large value would
+        // overflow.
+        const float longest = af::max<float>(af::flat(af::sum(frames, 1)));
+        if (!(static_cast<double>(longest) <= static_cast<double>(max_frames))) {
+            throw std::length_error("The Length Regulator's Predicted durations add up to " +
+                                    (std::isfinite(longest) ? std::to_string(static_cast<long long>(longest))
+                                                            : std::string("more than 1e38")) +
+                                    " frames; at most " + std::to_string(max_frames) + " are made at once");
+        }
         af::array durations = frames.as(s32);
         durations.eval();
         return Tensor::FromSemanticArray(durations, {batch, tokens});
@@ -191,7 +218,8 @@ Tensor LengthRegulatorModule::ForwardInputs(const std::vector<Tensor>& inputs) {
         af::array durations =
             HasValue(given)
                 ? given.GetSemanticArray().as(s32)
-                : SpeakDurations(inputs[2], token_lengths.get(), predicted_form_, duration_scale_).GetSemanticArray();
+                : SpeakDurations(inputs[2], token_lengths.get(), predicted_form_, duration_scale_, max_speak_frames_)
+                      .GetSemanticArray();
         durations.eval();
         af::array end = af::accum(durations, 1);
         end.eval();

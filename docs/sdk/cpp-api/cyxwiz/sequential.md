@@ -1551,7 +1551,17 @@ Lengths (SequenceLengthsBySlotReader, one forward each): slot kTokenLengthsSlot,
 
 - `std::shared_ptr<const SequenceLengths> MadeSequenceLengths() const override`
 
-- `static Tensor SpeakDurations(const Tensor& predicted, const SequenceLengths* token_lengths, PredictedForm predicted_form, float duration_scale)`: The frames per token Speak reads from a duration head's prediction `predicted` [batch, tokens] (or [batch, tokens, 1]): on a real token max(1, round(scale x (e^p - 1))) for Log1p, max(1, round(scale x p)) for Frames, rounding halves away from zero; 0 on a padded token (`token_lengths`; null: every token is real). Int32 [batch, tokens], computed on the device.
+- `static constexpr size_t kMaxSpeakFrames = size_t{1} << 20`: The most frames one row may be spoken as, unless told otherwise.
+
+- `static Tensor SpeakDurations(const Tensor& predicted, const SequenceLengths* token_lengths, PredictedForm predicted_form, float duration_scale, size_t max_frames = kMaxSpeakFrames)`: The frames per token Speak reads from a duration head's prediction `predicted` [batch, tokens] (or [batch, tokens, 1]): on a real token max(1, round(scale x (e^p - 1))) for Log1p, max(1, round(scale x p)) for Frames, rounding halves away from zero; 0 on a padded token (`token_lengths`; null: every token is real). Int32 [batch, tokens], computed on the device. Checked before anything as long as the frames is made (two values read back): a prediction that is not a finite number on a real token throws std::domain_error, a row of more than `max_frames` frames std::length_error.
+
+- `void SetDurationScale(float duration_scale)`: Speak's settings, from the next forward on: the duration scale (range as in the constructor) and the most frames a row may get.
+
+- `float DurationScale() const`
+
+- `void SetMaxSpeakFrames(size_t max_frames)`
+
+- `const Tensor& LastDurations() const`: The last forward's frames per token (int32 [batch, tokens]), as given or as SpeakDurations made them. Empty before a forward.
 
 ## MonotonicAlignmentModule
 

@@ -23,6 +23,7 @@
 #include "api_export.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace af {
@@ -333,6 +334,11 @@ CYXWIZ_API af::array UnscaleFeatures(const af::array& features, const AudioFeatu
 // once per spec and device, then reused.
 CYXWIZ_API af::array InverseMelScale(const af::array& mel, const AudioFeatureSpec& spec, int refine_steps = 50);
 
+// Called before each Griffin-Lim step (step 0 .. steps - 1) once the device has
+// finished the step before it, for a progress line and a Stop button. False
+// stops there: the result is an empty array.
+using GriffinLimCallback = std::function<bool(int step, int steps)>;
+
 // torchaudio.functional.griffinlim(rand_init=False): the sound (samples, clips)
 // whose spectrogram is close to `magnitudes` (bins, frames, clips), |STFT|^power
 // of the spec, 0 or more. The phase starts at 0, so the same input gives the
@@ -340,15 +346,17 @@ CYXWIZ_API af::array InverseMelScale(const af::array& mel, const AudioFeatureSpe
 // `momentum` (0 .. below 1; 0 is the plain Griffin-Lim). `length` as in
 // InverseStft; a length whose STFT has another number of frames is refused.
 // Each step is one inverse and one forward STFT; the memory it needs grows with
-// n_fft x frames x clips, not with the steps.
+// n_fft x frames x clips, not with the steps. `on_step` changes no value.
 CYXWIZ_API af::array GriffinLim(const af::array& magnitudes, const AudioFeatureSpec& spec, int steps = 32,
-                                float momentum = 0.99f, int64_t length = 0);
+                                float momentum = 0.99f, int64_t length = 0,
+                                const GriffinLimCallback& on_step = {});
 
 // MelToAudio's settings: InverseMelScale's and GriffinLim's.
 struct MelToAudioOptions {
     int refine_steps = 50;
     int griffin_lim_steps = 32;
     float momentum = 0.99f;
+    GriffinLimCallback on_step = {};
 };
 
 // Features as MelSpectrogram gives them for `spec` (its scale included) back

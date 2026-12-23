@@ -435,8 +435,9 @@ Tensor PositionalEncodingModule::ForwardAt(const Tensor& input, size_t position_
             "PositionalEncodingModule: input must be Float32 [batch, seq_len, d_model]");
     }
     if (shape[1] + position_offset > max_sequence_length_) {
-        throw std::runtime_error(
-            "PositionalEncodingModule: sequence length exceeds max_sequence_length");
+        throw std::runtime_error("PositionalEncodingModule: sequence length " +
+                                 std::to_string(shape[1] + position_offset) + " exceeds max_sequence_length " +
+                                 std::to_string(max_sequence_length_));
     }
 
     try {
@@ -596,7 +597,9 @@ Tensor LearnedPositionalEmbeddingModule::ForwardAt(const Tensor& input, size_t p
         throw std::runtime_error("LearnedPositionalEmbedding: input must be Float32 [batch, seq_len, d_model]");
     }
     if (shape[1] + position_offset > max_sequence_length_) {
-        throw std::runtime_error("LearnedPositionalEmbedding: sequence length exceeds max_sequence_length");
+        throw std::runtime_error("LearnedPositionalEmbedding: sequence length " +
+                                 std::to_string(shape[1] + position_offset) + " exceeds max_sequence_length " +
+                                 std::to_string(max_sequence_length_));
     }
     cached_seq_len_ = shape[1];
     try {

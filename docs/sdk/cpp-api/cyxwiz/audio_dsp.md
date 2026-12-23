@@ -125,6 +125,13 @@ MelToAudio's settings: InverseMelScale's and GriffinLim's.
 - `int refine_steps = 50`
 - `int griffin_lim_steps = 32`
 - `float momentum = 0.99f`
+- `GriffinLimCallback on_step = {}`
+
+## Type aliases
+
+In `cyxwiz::audio`:
+
+- `using GriffinLimCallback = std::function<bool(int step, int steps)>`: Called before each Griffin-Lim step (step 0 .. steps - 1) once the device has finished the step before it, for a progress line and a Stop button. False stops there: the result is an empty array.
 
 ## Functions
 
@@ -165,7 +172,7 @@ In `cyxwiz::audio`:
 - `af::array InverseStft(const af::array& spectra, const AudioFeatureSpec& spec, int64_t length = 0)`: torch.istft(normalized=False, onesided=True) of complex spectra (bins, frames, clips) -> (samples, clips): the inverse FFT of each frame, windowed and added up hop_length apart, over the sum of the squared windows. `length` is the samples returned; 0 is every sample the frames hold of the clip: hop (frames - 1) with center (one more for an odd n_fft), n_fft + hop (frames - 1) without. Past the last frame's end the samples are 0. Refused, as torch does: a hop above win_length, and settings whose squared windows add up to about 0 (below 1e-11) at a sample returned, as a Hann window without center, whose first value is 0.
 - `af::array UnscaleFeatures(const af::array& features, const AudioFeatureSpec& spec)`: ScaleFeatures undone: Linear returns the features, Log exp(x), Decibel 10^(x / m) with m = 10 for power 2 and 20 for power 1 (another power is refused). What the floor and top_db cut off does not come back: a value they raised returns as the raised one.
 - `af::array InverseMelScale(const af::array& mel, const AudioFeatureSpec& spec, int refine_steps = 50)`: The spectrogram (bins, frames, clips), 0 or more, behind a linear mel spectrogram (n_mels, frames, clips). With refine_steps 0 it is torchaudio.transforms.InverseMelScale: the least-squares solution of least norm, its negative values set to 0 (all-zero and dependent bands allowed, torchaudio's driver "gelsd"). Setting them to 0 leaves the mel spectrogram 6 to 10 % off on speech; each refinement step brings the solution's own mel spectrogram closer (Lee and Seung's multiplicative update for the squared error, which never makes it larger), 50 steps to about 1 %. A mel value below 0, which no spectrogram has, counts as 0 there. A value that is not finite, and more than 2048 mels, are refused. The inverse of the filterbank is made once per spec and device, then reused.
-- `af::array GriffinLim(const af::array& magnitudes, const AudioFeatureSpec& spec, int steps = 32, float momentum = 0.99f, int64_t length = 0)`: torchaudio.functional.griffinlim(rand_init=False): the sound (samples, clips) whose spectrogram is close to `magnitudes` (bins, frames, clips), |STFT|^power of the spec, 0 or more. The phase starts at 0, so the same input gives the same sound; each step takes the phase of the last sound's STFT, sped up by `momentum` (0 .. below 1; 0 is the plain Griffin-Lim). `length` as in InverseStft; a length whose STFT has another number of frames is refused. Each step is one inverse and one forward STFT; the memory it needs grows with n_fft x frames x clips, not with the steps.
+- `af::array GriffinLim(const af::array& magnitudes, const AudioFeatureSpec& spec, int steps = 32, float momentum = 0.99f, int64_t length = 0, const GriffinLimCallback& on_step = {})`: torchaudio.functional.griffinlim(rand_init=False): the sound (samples, clips) whose spectrogram is close to `magnitudes` (bins, frames, clips), |STFT|^power of the spec, 0 or more. The phase starts at 0, so the same input gives the same sound; each step takes the phase of the last sound's STFT, sped up by `momentum` (0 .. below 1; 0 is the plain Griffin-Lim). `length` as in InverseStft; a length whose STFT has another number of frames is refused. Each step is one inverse and one forward STFT; the memory it needs grows with n_fft x frames x clips, not with the steps. `on_step` changes no value.
 - `af::array MelToAudio(const af::array& features, const AudioFeatureSpec& spec, const MelToAudioOptions& options = {}, int64_t length = 0)`: Features as MelSpectrogram gives them for `spec` (its scale included) back into sound (samples, clips): UnscaleFeatures, InverseMelScale, GriffinLim. The features as the DSP core made them: undo any later normalization first.
 
 ## Constants and variables

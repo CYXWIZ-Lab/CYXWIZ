@@ -45,6 +45,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -409,6 +410,26 @@ void CheckGriffinLim(const json& fixture, const af::array& sounds) {
     }
     Expect(af::allTrue<bool>(together(af::span, 2) == 0.0f), "a silent clip beside loud ones stays silent");
     Expect(af::allTrue<bool>(audio::GriffinLim(magnitudes, linear) == together), "the same input gives the same sound");
+
+    // Told of each step, it gives the same sound; stopped before a step, none.
+    std::vector<int> told;
+    const auto telling = [&told](int stop_at) {
+        told.clear();
+        return [&told, stop_at](int step, int steps) {
+            told.push_back(steps == 32 ? step : -1);
+            return step != stop_at;
+        };
+    };
+    std::vector<int> every(32);
+    std::iota(every.begin(), every.end(), 0);
+    const af::array heard = audio::GriffinLim(magnitudes, linear, 32, 0.99f, 0, telling(-1));
+    Expect(told == every && af::allTrue<bool>(heard == together), "each step is told once, before it, and changes nothing");
+    const af::array stopped = audio::GriffinLim(magnitudes, linear, 32, 0.99f, 0, telling(5));
+    Expect(stopped.isempty() && told == std::vector<int>({0, 1, 2, 3, 4, 5}), "a step told to stop is not made");
+    audio::MelToAudioOptions options;
+    options.on_step = telling(0);
+    Expect(audio::MelToAudio(af::constant(0.5f, linear.n_mels, 20), linear, options).isempty() && told.size() == 1,
+           "MelToAudio hands the callback on");
     const af::array features = audio::MelSpectrogram(sounds, spec);
     const af::array both = audio::MelToAudio(features, spec);
     for (int clip = 0; clip < 2; ++clip)

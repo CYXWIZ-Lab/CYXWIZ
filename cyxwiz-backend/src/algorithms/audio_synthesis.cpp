@@ -261,7 +261,7 @@ af::array InverseMelScale(const af::array& mel, const AudioFeatureSpec& spec, in
 }
 
 af::array GriffinLim(const af::array& magnitudes, const AudioFeatureSpec& spec, int steps, float momentum,
-                     int64_t length) {
+                     int64_t length, const GriffinLimCallback& on_step) {
     RequireValid(spec);
     if (steps < 0) Refuse("the Griffin-Lim steps must be 0 or more, not " + std::to_string(steps));
     if (!(momentum >= 0.0f && momentum < 1.0f))
@@ -287,6 +287,12 @@ af::array GriffinLim(const af::array& magnitudes, const AudioFeatureSpec& spec, 
     af::array spectra = af::complex(magnitude, af::constant(0.0f, magnitude.dims(), f32));
     af::array previous;
     for (int step = 0; step < steps; ++step) {
+        if (on_step) {
+            // ArrayFire queues its work: without the wait every call would
+            // come at once, and a stop would save nothing.
+            af::sync();
+            if (!on_step(step, steps)) return af::array();
+        }
         af::array rebuilt = Stft(Synthesise(spectra, spec, cut), spec);
         rebuilt.eval();
         const af::array phase = step > 0 && carry > 0.0f ? rebuilt - carry * previous : rebuilt;
@@ -300,7 +306,8 @@ af::array GriffinLim(const af::array& magnitudes, const AudioFeatureSpec& spec, 
 af::array MelToAudio(const af::array& features, const AudioFeatureSpec& spec, const MelToAudioOptions& options,
                      int64_t length) {
     const af::array spectrogram = InverseMelScale(UnscaleFeatures(features, spec), spec, options.refine_steps);
-    return GriffinLim(spectrogram, spec, options.griffin_lim_steps, options.momentum, length);
+    return GriffinLim(spectrogram, spec, options.griffin_lim_steps, options.momentum, length,
+                      options.on_step);
 }
 
 }  // namespace cyxwiz::audio

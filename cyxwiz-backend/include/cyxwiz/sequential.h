@@ -1304,18 +1304,35 @@ public:
     void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override;
     std::shared_ptr<const SequenceLengths> MadeSequenceLengths() const override { return made_lengths_; }
 
+    // The most frames one row may be spoken as, unless told otherwise.
+    static constexpr size_t kMaxSpeakFrames = size_t{1} << 20;
+
     // The frames per token Speak reads from a duration head's prediction
     // `predicted` [batch, tokens] (or [batch, tokens, 1]): on a real token
     // max(1, round(scale x (e^p - 1))) for Log1p, max(1, round(scale x p))
     // for Frames, rounding halves away from zero; 0 on a padded token
     // (`token_lengths`; null: every token is real). Int32 [batch, tokens],
-    // computed on the device.
+    // computed on the device. Checked before anything as long as the frames
+    // is made (two values read back): a prediction that is not a finite
+    // number on a real token throws std::domain_error, a row of more than
+    // `max_frames` frames std::length_error.
     static Tensor SpeakDurations(const Tensor& predicted, const SequenceLengths* token_lengths,
-                                 PredictedForm predicted_form, float duration_scale);
+                                 PredictedForm predicted_form, float duration_scale,
+                                 size_t max_frames = kMaxSpeakFrames);
+
+    // Speak's settings, from the next forward on: the duration scale (range as
+    // in the constructor) and the most frames a row may get.
+    void SetDurationScale(float duration_scale);
+    float DurationScale() const { return duration_scale_; }
+    void SetMaxSpeakFrames(size_t max_frames) { max_speak_frames_ = max_frames; }
+    // The last forward's frames per token (int32 [batch, tokens]), as given or
+    // as SpeakDurations made them. Empty before a forward.
+    const Tensor& LastDurations() const { return durations_; }
 
 private:
     PredictedForm predicted_form_;
     float duration_scale_;
+    size_t max_speak_frames_ = kMaxSpeakFrames;
     std::shared_ptr<const SequenceLengths> token_lengths_;  // for the next forward only
     std::shared_ptr<const SequenceLengths> frame_lengths_;  // for the next forward only
     std::shared_ptr<const SequenceLengths> made_lengths_;
