@@ -78,13 +78,17 @@ void ImageDatasetBatcher::Split(const std::vector<size_t>& usable) {
     // A file the index read but that does not decode (a truncated JPEG):
     // out of its own part, so the other images stay where the split put them.
     const std::unordered_set<std::string> broken(images_->Unreadable().begin(), images_->Unreadable().end());
-    size_t dropped = 0;
+    decode_failures_.clear();
     for (auto* part : {&parts.train, &parts.val, &parts.test}) {
         const auto end = std::remove_if(part->begin(), part->end(),
-                                        [&](size_t i) { return broken.count(images_->Files()[i]) > 0; });
-        dropped += static_cast<size_t>(part->end() - end);
+                                        [&](size_t i) {
+                                            if (!broken.count(images_->Files()[i])) return false;
+                                            decode_failures_.push_back(i);
+                                            return true;
+                                        });
         part->erase(end, part->end());
     }
+    const size_t dropped = decode_failures_.size();
     if (dropped > 0)
         spdlog::warn("ImageDatasetBatcher: {} image(s) the index read cannot be decoded; left out of their part", dropped);
     train_indices_ = std::move(parts.train);
@@ -109,7 +113,9 @@ const std::vector<size_t>& ImageDatasetBatcher::Part(BatcherPhase phase) const {
 }
 
 void ImageDatasetBatcher::ExcludeFiles(const std::vector<std::string>& files) {
-    if (!images_ || files.empty()) return;
+    // An empty index exclusion list still matters when decoding found
+    // unreadable files. Assign those rows first, then drop them in Split().
+    if (!images_ || (files.empty() && images_->Unreadable().empty())) return;
     const auto kept = UsableImages(*images_, files);
     const size_t left_out = images_->Count() - kept.size();
     Split(kept);

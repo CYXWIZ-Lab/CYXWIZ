@@ -5,6 +5,31 @@
 #include <limits>
 
 namespace cyxwiz::sample_trace {
+Comparison Compare(const Facts& active, const Facts& reference) {
+    if (!active.available || !reference.available)
+        return {"Split capture unavailable", "Choose two runs with saved split evidence."};
+    const bool missing = active.membership.empty() || reference.membership.empty();
+    const bool same = active.membership == reference.membership;
+    if (active.dataset.empty() || reference.dataset.empty() || active.dataset != reference.dataset) {
+        std::string why = active.dataset.empty() || reference.dataset.empty() ?
+            "A dataset key is missing. " : "Dataset keys differ. ";
+        why += missing ? "A full assignment key is missing. " :
+            same ? "Ordered roles match by position only. " : "The role sequences differ. ";
+        return {"Rows cannot be aligned", why + "A row number alone cannot identify the same sample."};
+    }
+    if (missing) return {"Full split unverified",
+        "An assignment key is missing. Check individual saved roles in the sample inspector."};
+    if (!same) return {"Assignments differ", "The keys cannot identify which individual items moved."};
+    return {"Recorded split matches", "Dataset and ordered role keys match. Compare batch order separately.", true};
+}
+
+std::string Coverage(const Facts& f) {
+    const auto n = std::min(f.evaluation_rows.size(), f.evaluation_parts.size());
+    const auto saved = std::count_if(f.evaluation_parts.begin(), f.evaluation_parts.begin()+n,
+                                    [](int role) { return role >= 0 && role < 3; });
+    return std::to_string(saved) + " of " + std::to_string(f.evaluation_rows.size());
+}
+
 float Scale(const std::vector<float>& saved) {
     float peak = 0;
     for (const float x : saved) if (std::isfinite(x)) peak = std::max(peak, std::abs(x));

@@ -132,6 +132,7 @@ two training runs](studio-debugger-differences.md). Save **Activations** and
 Use the same project, graph, device and seeds for both runs.
 
 To inspect the rows behind a training point, [trace a sample in Replay](studio-debugger-sample-trace.md).
+Use [Split audit](studio-debugger-sample-trace.md#check-split-evidence) to compare recordings and check which source supplied an item.
 To see how two loss heads contribute to one gradient, follow the
 [branching classifier tutorial](studio-debugger-backward.md).
 

@@ -1,6 +1,6 @@
 #include "dataset_batcher.h"
 #include "sample_trace_presentation.h"
-#include "sha256_digest.h"
+#include "sample_trace_partition.h"
 #include "batch_uploads.h"
 #include "label_vocabulary.h"
 #include "label_policy.h"
@@ -437,11 +437,8 @@ void ArrowDatasetBatcher::DescribePartition(sample_trace::Facts& facts) const {
     facts.assigned.assign(3, 0);
     for (auto part : parts) if (part >= 0 && part < 3) ++facts.assigned[part];
     // The ordered vector covers the whole prepared source, before rebalancing.
-    Sha256Hasher hash;
+    sample_trace::RecordPartition(facts, parts.data(), parts.size());
     std::string error;
-    if (hash.Update("cyxwiz.prepared-roles.v1", error) &&
-        hash.Update(std::string_view(reinterpret_cast<const char*>(parts.data()), parts.size()), error))
-        hash.Finish(facts.membership, error);
     if (!label_policy_ || label_policy_->mode != LabelMode::ClassIndex ||
         !label_policy_->num_classes || label_policy_->num_classes > 128 || parts.size() > 250000) return;
     std::vector<std::vector<int64_t>> counts(3, std::vector<int64_t>(label_policy_->num_classes));

@@ -14,6 +14,26 @@ struct Facts {
     std::vector<int64_t> counts, assigned, evaluation_rows;
     std::vector<int> evaluation_parts;
     std::vector<std::vector<int64_t>> classes;
+    // Optional v1 extensions. Source indices are local to the bound reader.
+    std::string dataset;
+    std::vector<int> source_nodes;
+    int evaluation_source = -1;
+    // Parallel to source_nodes. Roles for the same local indices in other
+    // supplied files, without copying their data or evaluating them.
+    std::vector<std::vector<int>> source_parts;
+    int64_t indexed = -1, before_split = -1, after_split = -1;
+    std::vector<int64_t> excluded_before, excluded_after;
+};
+struct Comparison {
+    std::string title, explanation;
+    bool matches = false;
+};
+Comparison Compare(const Facts& active, const Facts& reference);
+std::string Coverage(const Facts& facts);
+struct Reference {
+    std::string run;
+    Facts facts;
+    bool loading = true, failed = false;
 };
 struct Prediction {
     int target = -1, best = -1;

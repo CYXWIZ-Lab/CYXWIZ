@@ -56,8 +56,8 @@ epoch. It cannot tell you which row caused a change in loss.
 
 Backward history keeps batch 1 of epochs 1 through 8, with at most 128
 gradient values per pin. For ten scores per row, that covers twelve whole
-rows and eight entries of the thirteenth. Amber stripes mark partial rows.
-Gray stripes mean no values were saved. Treat missing values as unknown.
+rows and eight entries of the thirteenth. An amber striped cell with a
+`~` marks partial coverage. A gray striped `x` means no values were saved. Treat missing values as unknown.
 
 Training targets and scores require a supported single-head cross-entropy
 batch with a two-dimensional output and at most 4,096 scores. Older runs
@@ -97,12 +97,36 @@ predictions will depend on the run.
    | Validation | 150 | 150 | 300 |
    | Test | 150 | 150 | 300 |
 
-3. Open an older recording if you have one. **Shuffled** describes the
-   assignment made in that run. An earlier run had 1,205 negative and 1,195
-   positive training rows, even though its total was also 2,400. Changing
-   the graph keeps saved results intact. **Unverified** means the recording
-   lacks evidence of the method. Resampling can change loader counts.
-4. Return to **Node replay** to inspect saved calls. Clear **Record
+3. Under **Compare splits**, select a reference by time and run ID.
+   Hover over a choice for the graph name. Your active epoch and item stay
+   selected. In a narrow dock, choose **Compare**.
+4. Read the verdict before comparing totals. **Rows cannot be aligned**
+   means a dataset key is missing or different. Even matching ordered
+   roles cannot identify the same sample across these runs.
+   **Assignments differ** means the same dataset key has a different
+   sequence of roles. **Recorded split matches** still allows a different
+   batch order. Expand **Full recording keys** to check both runs.
+5. In **Inspector**, choose **Fixed evaluation**. Read the source index,
+   source node when recorded, and split. Separate files can each have
+   row zero. Follow the saved graph connections to see which input
+   supplied each role. When **Source file** appears, switch between the
+   recorded inputs to check the same local index in each. A row can be
+   unknown in a shorter file. Only the input marked **(evaluated)** has
+   saved predictions. **Full split unverified** can still mean all eight
+   fixed items have a recorded role.
+6. Choose **Training batch**. Select a slot and check the recorded values
+   under **Loss input gradient**. When the selected row occurs more than
+   once, **Slots in this batch** lists up to 16 occurrences.
+7. In **Audit**, open **What was recorded?**. For supported single-source
+   image and audio runs, check the indexed total and exclusions. A quality
+   check can exclude an image before assignment. Decoding can fail after
+   assignment. For example, if the index accepts a truncated image and
+   decoding fails later, only its assigned split loses an item. The
+   other images keep their roles even when the index rejected nothing.
+   Each list retains up to 64 source indices. Older runs can
+   lack this evidence. **Graph** shows saved connections for the selected
+   loss when its backward call is available.
+8. Return to **Node replay** to inspect saved calls. Clear **Record
    backward history** in **Layer capture** when finished.
 
 If preparation cannot find the requested label, inspect the connected

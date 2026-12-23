@@ -585,7 +585,27 @@ int main() {
             run.epochs = {{1}, {2}};
             run.label_values = {1};
             run.label_shape = {1};
+            run.trace.available = true;
+            run.trace.dataset = "source-key";
+            run.trace.source_nodes = {1, 5, 9};
+            run.trace.evaluation_source = 5;
+            run.trace.source_parts = {{0, 0}, {}, {2, -1}};
+            run.trace.evaluation_parts = {1};
+            run.trace.evaluation_rows = {0};
+            run.trace.indexed = 12;
+            run.trace.before_split = 1;
+            run.trace.after_split = 1;
+            run.trace.excluded_before = {11};
+            run.trace.excluded_after = {7};
             Check(SaveTrainingRunRecord(run), "save numerical difference run");
+            const auto restored = LoadTrainingRunRecord(id);
+            Check(restored && restored->trace.dataset == run.trace.dataset &&
+                  restored->trace.source_nodes == run.trace.source_nodes &&
+                  restored->trace.source_parts == run.trace.source_parts &&
+                  restored->trace.evaluation_source == 5 && restored->trace.indexed == 12 &&
+                  restored->trace.excluded_before == run.trace.excluded_before &&
+                  restored->trace.excluded_after == run.trace.excluded_after,
+                  "preserve split sources and exclusions across restart");
             for (int epoch : {1, 2}) {
                 std::vector<CapturedLayer> layers;
                 for (size_t call : {0, 1, 2}) {

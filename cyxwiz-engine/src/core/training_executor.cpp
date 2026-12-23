@@ -45,7 +45,8 @@
 #include "runtime_log_run_context.h"
 #include "sequence_tag_metrics.h"
 #include "training_batcher_setup.h"
-#include "prefetch_batcher.h"
+#include "sample_trace_sources.h"
+#include "sample_trace_partition.h"
 #include "training_parameter_contract.h"
 #include "../plugin/registries/plugin_training_hook_manager.h"
 #include <spdlog/spdlog.h>
@@ -1336,11 +1337,7 @@ void TrainingExecutor::Train(
     snapshot_run_record_ = {};
     snapshot_run_record_.run_id = training_run_id;
     auto& trace_facts = snapshot_run_record_.trace;
-    const auto prepared_arrow = [](const IBatcher* source) {
-        if (const auto* wrapper = dynamic_cast<const PrefetchBatcher*>(source))
-            return wrapper->PreparedArrowSource();
-        return dynamic_cast<const ArrowDatasetBatcher*>(source);
-    };
+    const sample_trace::Sources trace_sources{roles.train.get(), roles.dev.get(), roles.test.get()};
     const bool trace_enabled = studio_live_ && studio_live_->record_history &&
                                (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save);
     if (trace_enabled) {
@@ -1351,13 +1348,29 @@ void TrainingExecutor::Train(
         trace_facts.objective = config_.GetLossName();
         try {
             if (active_train_ibatcher) snapshot_run_record_.class_names = active_train_ibatcher->ClassNames();
-            const auto* arrow = prepared_arrow(active_train_ibatcher);
-            const auto shares = [arrow, &prepared_arrow](IBatcher* source) {
-                const auto* other = prepared_arrow(source);
-                return !source || (other && arrow->SharesSource(*other));
+            const auto& bindings = config_.dataset_roles;
+            const auto& train = bindings.train;
+            const auto source_id = [&](const DatasetSourceRef& part) {
+                return part.IsSupplied() && !part.joined_to_training ? part.source_node_id : train.source_node_id;
             };
-            if (arrow && shares(active_val_ibatcher) && shares(active_test_ibatcher))
-                arrow->DescribePartition(trace_facts);
+            trace_facts.source_nodes = {train.source_node_id, source_id(bindings.dev), source_id(bindings.test)};
+            const auto* first = sample_trace::Prepared(active_train_ibatcher);
+            const auto shares = [first](const IBatcher* source) {
+                return !source || sample_trace::Shares(first, sample_trace::Prepared(source));
+            };
+            if (shares(roles.dev.get()) && shares(roles.test.get())) {
+                if (const auto* arrow = dynamic_cast<const ArrowDatasetBatcher*>(first))
+                    arrow->DescribePartition(trace_facts);
+                else if (const auto* disk = dynamic_cast<const ParquetArrowBatcher*>(first)) {
+                    if (const auto* split = disk->RowSplit()) {
+                        trace_facts.assigned.assign(split->counts.begin(), split->counts.end());
+                        sample_trace::RecordPartition(trace_facts, split->bucket.data(), split->bucket.size());
+                    }
+                } else if (roles.describe_split) roles.describe_split(trace_facts);
+            } else if ((bindings.dev.IsSupplied() && !bindings.dev.joined_to_training) ||
+                       (bindings.test.IsSupplied() && !bindings.test.joined_to_training)) {
+                trace_facts.policy = "Separate sources";
+            }
         } catch (const std::exception&) {
             spdlog::warn("Studio Debugger: incomplete split evidence");
         }
@@ -1394,25 +1407,37 @@ void TrainingExecutor::Train(
                     names.clear();
                 snapshot_run_record_.class_names = source->ClassNames();
                 if (trace_enabled && taken <= 64) {
+                    for (size_t r = 0; r < trace_facts.source_nodes.size(); ++r)
+                        if (trace_sources[r] == source) {
+                            trace_facts.evaluation_source = trace_facts.source_nodes[r];
+                            break;
+                        }
                     for (size_t i = 0; i < taken; ++i) {
                         const size_t index = schedule.source_index + i;
                         trace_facts.evaluation_rows.push_back(static_cast<int64_t>(index));
                         int part = -1;
                         try {
-                            const auto* arrow = prepared_arrow(source);
-                            IBatcher* trace_sources[] = {active_train_ibatcher, active_val_ibatcher, active_test_ibatcher};
-                            for (int r = 0; r < 3; ++r) {
-                                auto* candidate = trace_sources[r];
-                                const auto* other = prepared_arrow(candidate);
-                                if (!candidate || (candidate != source && !(arrow && other && arrow->SharesSource(*other)))) continue;
-                                const auto role = candidate->SourceSamplePart(index);
-                                if (role) {
-                                    part = arrow ? r : (*role == BatcherPhase::Train ? 0 : *role == BatcherPhase::Val ? 1 : 2);
-                                    break;
-                                }
-                            }
+                            part = sample_trace::BoundRole(trace_sources, source, index);
                         } catch (...) { part = -1; }
                         trace_facts.evaluation_parts.push_back(part);
+                    }
+                    const auto& nodes = trace_facts.source_nodes;
+                    if (trace_facts.evaluation_source >= 0 && nodes.size() == trace_sources.size()) {
+                        for (size_t r = 0; r < nodes.size(); ++r) {
+                            if (!trace_sources[r] || nodes[r] < 0 || nodes[r] == trace_facts.evaluation_source ||
+                                std::find(nodes.begin(), nodes.begin() + r, nodes[r]) != nodes.begin() + r)
+                                continue;
+                            trace_facts.source_parts.resize(nodes.size());
+                            auto& parts = trace_facts.source_parts[r];
+                            for (auto index : trace_facts.evaluation_rows) {
+                                int part = -1;
+                                try {
+                                    part = sample_trace::BoundRole(trace_sources, trace_sources[r],
+                                                                   static_cast<size_t>(index));
+                                } catch (...) { /* This reader has no usable role information. */ }
+                                parts.push_back(part);
+                            }
+                        }
                     }
                 }
                 found = true;
@@ -1685,6 +1710,8 @@ void TrainingExecutor::Train(
         resume_identity_.dataset_fingerprint =
             Utilities::HashText(resume_identity_.dataset_manifest_json, "sha256").sha256_hash;
     }
+
+    if (trace_enabled) trace_facts.dataset = resume_identity_.dataset_fingerprint;
 
     // Warm start (TOFIX143): a new run that begins from another run's weights.
     // Unlike resume, the optimizer, schedule, data order and epochs start fresh.

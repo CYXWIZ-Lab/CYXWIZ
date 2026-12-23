@@ -233,6 +233,8 @@ private:
         bool samples = false;
         int trace_tab = 0;
         size_t trace_item = 0;
+        bool audit_batch = false;
+        std::string audit_reference;
         bool playing = false;
         bool detail = false;
         bool values_tab = false;

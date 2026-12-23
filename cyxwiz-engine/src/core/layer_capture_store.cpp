@@ -17,7 +17,8 @@
 namespace cyxwiz {
 namespace sample_trace {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Facts, available, stratified, shuffled, seed,
-    policy, membership, objective, counts, assigned, evaluation_rows, evaluation_parts, classes)
+    policy, membership, objective, counts, assigned, evaluation_rows, evaluation_parts, classes,
+    dataset, source_nodes, evaluation_source, source_parts, indexed, before_split, after_split, excluded_before, excluded_after)
 } // namespace sample_trace
 
 namespace fs = std::filesystem;

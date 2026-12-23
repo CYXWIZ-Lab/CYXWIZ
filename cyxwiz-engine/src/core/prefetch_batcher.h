@@ -44,9 +44,7 @@ public:
         , activate_device_(std::move(activate_device)) {}
 
     // Inspect the prepared source during setup, before GetNextBatch starts the worker.
-    const ArrowDatasetBatcher* PreparedArrowSource() const {
-        return dynamic_cast<const ArrowDatasetBatcher*>(source_);
-    }
+    const IBatcher* PreparedSource() const { return source_; }
 
     ~PrefetchBatcher() override {
         StopWorker();

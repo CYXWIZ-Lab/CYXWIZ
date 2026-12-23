@@ -1059,6 +1059,14 @@ void CheckImageSplit() {
                 same += n == counted.parts[part] ? 1 : 0;
             }
             Check(smaller == 1 && same == 2, "an image that does not decode leaves only its own part");
+            const auto& failed = cut_batcher.DecodeFailures();
+            Check(failed.size() == 1 && failed.front() < cut_images->Files().size() &&
+                      cut_images->Files()[failed.front()] == cut_images->Unreadable().front() &&
+                      !cut_batcher.SourceSamplePart(failed.front()),
+                  "Split audit retains the source index of a post-split decode failure");
+            cut_batcher.ExcludeFiles(cut_images->Unreadable());
+            Check(cut_batcher.DecodeFailures().empty(),
+                  "A pre-split exclusion cannot also be a post-split failure after repartitioning");
         } else {
             std::cout << "note: this OpenCV decodes or the index rejects the truncated BMP; case skipped\n";
         }

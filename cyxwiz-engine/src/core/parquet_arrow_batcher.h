@@ -125,6 +125,10 @@ public:
                           std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
+    bool SharesSource(const ParquetArrowBatcher& other) const {
+        return dataset_ && dataset_ == other.dataset_;
+    }
+    const ParquetRowSplit* RowSplit() const { return row_split_.get(); }
     // Not with a partition column (its values are not read here).
     std::optional<std::vector<size_t>> TrainSourceItems() const override;
 

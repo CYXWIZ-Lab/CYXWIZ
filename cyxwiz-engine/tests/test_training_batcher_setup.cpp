@@ -13,6 +13,7 @@
 #include "../src/core/sparse_feature_dataset.h"
 #include "../src/core/test_dataset_selection.h"
 #include "../src/core/training_batcher_setup.h"
+#include "../src/core/sample_trace_sources.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/worker_defaults.h"
 
@@ -802,6 +803,10 @@ void TestParquetRowSplit(const std::filesystem::path& work_dir) {
             if (!part) part = batcher->SourceSamplePart(picks[i]);
         Check(part && static_cast<int>(*part) == static_cast<int>(split->bucket[picks[i]]),
               "a picked row names its part of the row split");
+        const cyxwiz::sample_trace::Sources parts{batchers.parquet_train.get(),
+            batchers.parquet_val.get(), batchers.parquet_test.get()};
+        Check(cyxwiz::sample_trace::BoundRole(parts, parts[1], picks[i]) == split->bucket[picks[i]],
+              "fixed Parquet roles follow the actual row map even from the validation reader");
     }
     bool refused = false;
     try {
@@ -2725,6 +2730,15 @@ int main(int argc, char** argv) {
     Check(resolved_external_role.test != nullptr &&
               resolved_external_role.test->GetNumSamples() == 4,
           "typed external Test handoff must retain its Parquet owner");
+    // Whole supplied tables use a Train reader even when bound to the Test pin.
+    Check(resolved_external_role.test->SourceSamplePart(0) == cyxwiz::BatcherPhase::Train,
+          "supplied Parquet fixture must exercise the internal Train reader");
+    const cyxwiz::sample_trace::Sources readers{resolved_external_role.train.get(),
+        resolved_external_role.dev.get(), resolved_external_role.test.get()};
+    Check(cyxwiz::sample_trace::BoundRole(readers, readers[2], 0) == 2,
+          "the graph Test binding takes priority over its internal Train phase");
+    Check(cyxwiz::sample_trace::BoundRole(readers, readers[2], 4) == -1,
+          "an absent supplied row must not borrow the role of a training row");
     auto resolved_external_test_batch =
         resolved_external_role.test->GetNextBatch();
     CheckFeatureAndLabelShapes(resolved_external_test_batch, 2, 2, 0,
@@ -2764,6 +2778,18 @@ int main(int argc, char** argv) {
               train_dev_build.batchers.num_val_samples == 4 &&
               train_dev_build.batchers.num_test_samples == 1,
           "Train+Dev typed partitions must preserve Dev and derive Test only from Train");
+    {
+        const auto& built = train_dev_build.batchers;
+        const cyxwiz::sample_trace::Sources parts{built.train, built.val, built.test};
+        Check(cyxwiz::sample_trace::BoundRole(parts, parts[1], 0) == 1, "supplied validation row");
+        int held_out = 0;
+        for (size_t row = 0; row < 4; ++row) {
+            const int role = cyxwiz::sample_trace::BoundRole(parts, parts[0], row);
+            Check(role == 0 || role == 2, "derived holdout is bound to Test");
+            if (role == 2) ++held_out;
+        }
+        Check(held_out == 1, "one held-out source row");
+    }
 
     auto all_external_config = MakeConfig();
     all_external_config.dataset_roles.train = {
@@ -2786,6 +2812,13 @@ int main(int argc, char** argv) {
               all_external_build.batchers.num_val_samples == 4 &&
               all_external_build.batchers.num_test_samples == 4,
           "Train+Dev+Test typed partitions must preserve every external role in full");
+    {
+        const auto& built = all_external_build.batchers;
+        const cyxwiz::sample_trace::Sources parts{built.train, built.val, built.test};
+        for (int role = 0; role < 3; ++role)
+            Check(cyxwiz::sample_trace::BoundRole(parts, parts[role], 0) == role,
+                  "row zero is local to each separately supplied source");
+    }
 
     // A regression graph's supplied Validation (Arrow) and Test (Parquet)
     // tables read their targets as Train does: the label values themselves,

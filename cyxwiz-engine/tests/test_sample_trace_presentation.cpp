@@ -26,5 +26,21 @@ int main() {
     Check(Predict({1,2},"value",0).best<0 && Predict({1,2},"probabilities",0).best<0, "unsupported");
     Check(Point(1,0,2,8)==Hit::Choose && Point(29,0,30,8)==Hit::Validation &&
           Point(15,15,NAN,8)==Hit::Training, "aligned points");
+    Facts a, b;
+    Check(Compare(a,b).title=="Split capture unavailable", "legacy recording");
+    a.available=b.available=true;
+    a.dataset="A"; b.dataset="B"; a.membership="1"; b.membership="2";
+    Check(Compare(a,b).title=="Rows cannot be aligned", "incompatible takes precedence");
+    b.membership="1";
+    Check(!Compare(a,b).matches, "same ordered roles on different sources");
+    b.dataset="A";
+    Check(Compare(a,b).matches, "matching split");
+    b.membership="2";
+    Check(Compare(a,b).title=="Assignments differ", "same data, different roles");
+    b.membership.clear();
+    b.evaluation_rows={0,1,2,3}; b.evaluation_parts={1,2,-1};
+    Check(Compare(a,b).title=="Full split unverified" && Coverage(b)=="2 of 4", "partial fixed roles");
+    b.dataset.clear();
+    Check(Compare(a,b).title=="Rows cannot be aligned", "no identity");
     std::puts("Sample trace presentation passed");
 }

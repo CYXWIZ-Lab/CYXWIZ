@@ -84,6 +84,7 @@ public:
     std::vector<int> ClassesOf(BatcherPhase phase) const;
     // The image numbers of a part, in set order (row ids of the prepared set).
     const std::vector<size_t>& Part(BatcherPhase phase) const;
+    const std::vector<size_t>& DecodeFailures() const { return decode_failures_; }
     // Each image's file, by image number (a batch's row ids).
     const std::vector<std::string>& Files() const;
     // A lookup by original row ID, independent of the batcher and mapped pixels.
@@ -100,6 +101,7 @@ private:
 
     std::shared_ptr<const PreparedImageSet> images_;
     SampleSplitSettings split_;
+    std::vector<size_t> decode_failures_;
 
     int batch_size_;
     bool shuffle_;
