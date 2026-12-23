@@ -77,7 +77,13 @@ std::vector<float> HostValues(const af::array& values, const char* what) {
 }  // namespace
 
 SpeakModel::SpeakModel() = default;
-SpeakModel::~SpeakModel() = default;
+SpeakModel::~SpeakModel() {
+    // The weights are freed on the device that holds them, whatever this thread was on.
+    try {
+        if (model_) ActivateDevice();
+    } catch (const std::exception&) {  // the device is gone, and its memory with it
+    }
+}
 
 void SpeakModel::ActivateDevice() const {
     const auto activation = Device(device_.type, device_.device_id).ActivateExact(false);

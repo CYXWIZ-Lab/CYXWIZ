@@ -258,6 +258,10 @@ set(ENGINE_SOURCES
     src/core/asset_preview.cpp
     src/core/asset_preview_task.cpp
     src/core/audio_player.cpp  # the one place miniaudio is compiled
+    src/core/clip_preview.cpp
+    src/core/sound_presentation.cpp
+    src/core/speak_presentation.cpp
+    src/core/speak_session.cpp
     src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp
@@ -6263,6 +6267,22 @@ configure_training_executor_harness(test_speak_model)
 target_compile_definitions(test_speak_model PRIVATE
     CYXWIZ_SPEAK_MEL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/speak_mel_pytorch.json")
 
+# ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
+add_executable(test_speak_session
+    tests/test_speak_session.cpp
+)
+target_link_libraries(test_speak_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speak_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speak_session)
+
+# ===== Test: what the Speak window and a recording's preview say and draw (TOFIX251 251.19) =====
+add_executable(test_sound_presentation
+    tests/test_sound_presentation.cpp
+)
+target_link_libraries(test_sound_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_presentation)
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -10140,6 +10160,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_speech_batcher
     test_speech_training
     test_speak_model
+    test_speak_session
+    test_sound_presentation
     test_audio_training
     test_audio_clip_policy
     test_audio_normalize

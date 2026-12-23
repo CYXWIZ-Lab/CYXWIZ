@@ -29,6 +29,7 @@
 #include "audio_file_test_util.h"
 #include "oracle/training_oracle_test.h"
 #include "paired_speech_graph_test_util.h"
+#include "speak_checkpoint_test_util.h"
 
 #include "../src/core/audio_features.h"
 #include "../src/core/audio_manifest.h"
@@ -79,6 +80,9 @@ using cyxwiz::SpeakOptions;
 using cyxwiz::SpokenAudio;
 using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
 using json = nlohmann::json;
+using cyxwiz::test::speak_checkpoint::kRate;
+using cyxwiz::test::speak_checkpoint::kSpeakers;
+using cyxwiz::test::speak_checkpoint::Made;
 using T = gui::NodeType;
 
 namespace {
@@ -104,12 +108,10 @@ bool Has(const std::string& text, const std::string& part) { return text.find(pa
 
 // The Mel against PyTorch, relative to its largest value.
 constexpr double kMelTolerance = 1e-5;
-constexpr int kRate = 8000;
 constexpr size_t kBins = 12;
 const std::vector<std::string> kTexts = {"the cat",  "a dog",   "hello",   "ok then", "bird song", "sea",
                                          "go home",  "red",     "blue sky", "x y z",  "mind",      "fin",
                                          "low tide", "an owl",  "rain",    "quiet"};
-const std::vector<std::string> kSpeakers = {"ann", "bob", "cid"};
 
 // --- Graphs -------------------------------------------------------------
 
@@ -459,77 +461,6 @@ void TestTrained(Case c, const fs::path& root) {
     const std::string a = Bytes(here), b = Bytes(fresh);
     Check(!a.empty() && a == b, "both WAV files hold the same " + std::to_string(a.size()) + " bytes");
 }
-
-// --- Checkpoints made without training ----------------------------------
-
-const std::vector<std::string> kTokens = {"[PAD]", "[UNK]", "[BOS]", "[EOS]", " ", "a", "b", "c", "t"};
-
-// A checkpoint of `g` as a run would keep it: the graph, the Mel's record, the
-// vocabulary and the speaker map, and the model's first weights.
-struct Made {
-    paired::Graph g;
-    cyxwiz::TrainingCheckpointState state;
-    std::function<void(std::map<std::string, cyxwiz::Tensor>&)> weights;  // by node name and parameter
-
-    explicit Made(paired::Graph graph, const std::vector<std::string>& tokens = kTokens) : g(std::move(graph)) {
-        state.identity.run_id = "made";
-        state.identity.graph_json = paired::SavedGraphJson(g);
-        cyxwiz::AudioPreparation audio;
-        audio.feature = cyxwiz::AudioFeatureType::MelSpectrogram;
-        for (const auto& node : g.nodes)
-            if (node.type == T::MelSpectrogram) {
-                cyxwiz::AudioPreprocessingConfig mel;
-                cyxwiz::ReadAudioFeatureNode(node, mel);
-                audio.spec = cyxwiz::AudioFeatureSpecOf(mel, kRate);
-            }
-        audio.clip = "whole";
-        state.preparation.audio = audio;
-        state.preparation.role_transform = cyxwiz::RoleTransform{};
-        state.preparation.fitted_steps = {
-            {cyxwiz::kTextCharacters, "Speech", 8, {{"version", {1.0}}, {"lowercase", {1.0}}}, {{"tokens", tokens}}},
-            {cyxwiz::kSpeakerMap, "Speech", 8, {{"version", {1.0}}}, {{"speakers", kSpeakers}}}};
-    }
-    // Every value of a node's parameter.
-    void Fill(const std::string& parameter, float value) {
-        const auto before = weights;
-        weights = [before, parameter, value](std::map<std::string, cyxwiz::Tensor>& all) {
-            if (before) before(all);
-            cyxwiz::Tensor& t = all.at(parameter);
-            const std::vector<float> values(t.NumElements(), value);
-            t = cyxwiz::Tensor(t.Shape(), values.data());
-        };
-    }
-    void Drop(const std::string& kind) {
-        std::erase_if(state.preparation.fitted_steps, [&](const auto& step) { return step.kind == kind; });
-    }
-
-    fs::path Save(const fs::path& folder) const {
-        const auto config =
-            cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true, cyxwiz::GraphCompiler::Purpose::ModelImport);
-        auto built = cyxwiz::BuildExecutableFromConfig(config);
-        if (!built.ok()) throw std::runtime_error("the made graph does not build: " + built.error_message);
-        if (weights) {
-            std::map<std::string, cyxwiz::Tensor> named, back;
-            std::map<std::string, std::string> names;
-            for (const auto& [name, tensor] : built.model->GetParameters()) {
-                const size_t dot = name.find('.');
-                const std::string by_node = config.layers.at(std::stoul(name.substr(5, dot - 5))).name + name.substr(dot);
-                names[by_node] = name;
-                named[by_node] = tensor;
-            }
-            weights(named);
-            for (const auto& [by_node, tensor] : named) back[names.at(by_node)] = tensor;
-            built.model->SetParameters(back);
-        }
-        static int next = 0;
-        const fs::path checkpoint = folder / ("made" + std::to_string(next++));
-        std::string error;
-        if (!cyxwiz::SaveTrainingCheckpoint(checkpoint, cyxwiz::CheckpointKind::Best, *built.model, *built.optimizer,
-                                            state, error))
-            throw std::runtime_error("the made checkpoint is not saved: " + error);
-        return checkpoint;
-    }
-};
 
 // --- PyTorch ------------------------------------------------------------
 
