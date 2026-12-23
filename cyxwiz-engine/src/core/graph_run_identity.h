@@ -7,6 +7,8 @@
 #include "graph_model.h"
 #include "training_checkpoint.h"
 
+#include <nlohmann/json.hpp>
+
 #include <string>
 #include <vector>
 
@@ -40,6 +42,19 @@ std::string EarlierTrainingGraphFingerprint(const std::vector<gui::MLNode>& node
 // saved before the data a Data Input loaded stopped counting -- that graph's
 // fingerprint by today's rule. Anything else is `recorded` unchanged.
 std::string SavedGraphFingerprint(const std::string& recorded, const std::string& graph_json);
+
+// A saved-graph document (a .cyxgraph as CyxWiz Studio writes it) without
+// what a data load writes into it about this session, which a run does too
+// (Train loads each Data Input it needs first): the load state every node
+// records (data_loaded, loaded_rows, memory_bytes, configured, audit_*,
+// keys starting with "_"), and for a Data Input what its Apply writes
+// without changing what is read (the dataset's registry name, settings at
+// the value their absence means, another kind of data's settings) and the
+// line it puts under the node, which starts with the node's file, folder or
+// CyxCloud file name. A description that starts otherwise is the user's and
+// stays. The canvas's unsaved mark compares this, so a run is not an edit;
+// the file itself keeps everything. Subgraphs' nodes too.
+nlohmann::json WithoutSessionState(nlohmann::json graph_document);
 
 // The run's identity: the graph's JSON (kept as graph.cyxgraph), its
 // fingerprint, and each Data Input's file (path, bytes, modification time;

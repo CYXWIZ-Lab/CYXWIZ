@@ -297,20 +297,25 @@ void CyxWizApp::OpenStartupGraphIfRequested() {
         return;
     }
 
-    if (main_window_->OpenGraphInNodeEditor(startup_graph_path_)) {
+    // The window is new, so its canvas holds nothing to save; `opened` runs
+    // once the graph is open all the same (OpenGraphInNodeEditor).
+    const auto opened = [window = main_window_.get(), path = startup_graph_path_,
+                         from_command_line = startup_graph_from_command_line_,
+                         last_project = reopening_last_project_]() {
         // A starter is a copy to work on: Save asks for a name instead of
         // overwriting the example next to the Engine, and its data paths keep
         // working wherever it is saved. A graph named on the command line is
         // the user's own file, and so is the last project's graph.
-        if (!startup_graph_from_command_line_ && !reopening_last_project_) {
-            if (auto* editor = main_window_->GetNodeEditor()) editor->DetachFromExample();
+        if (!from_command_line && !last_project) {
+            if (auto* editor = window->GetNodeEditor()) editor->DetachFromExample();
         }
         spdlog::info("Opened {} graph: {}",
-                     startup_graph_from_command_line_ ? "command-line"
-                     : reopening_last_project_        ? "the last project's"
-                                                      : "starter",
-                     startup_graph_path_);
-    } else {
+                     from_command_line ? "command-line"
+                     : last_project    ? "the last project's"
+                                       : "starter",
+                     path);
+    };
+    if (!main_window_->OpenGraphInNodeEditor(startup_graph_path_, opened)) {
         spdlog::error("Failed to open graph: {}", startup_graph_path_);
     }
 }

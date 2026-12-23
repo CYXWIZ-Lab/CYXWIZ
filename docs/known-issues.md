@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-23
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md

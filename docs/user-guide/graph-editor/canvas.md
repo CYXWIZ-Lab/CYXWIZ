@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-23
 related:
   - find-and-add-nodes.md
   - connect-nodes.md
@@ -168,6 +168,28 @@ and **Ctrl+Shift+S** saves it under a new name. On an empty canvas the
 Engine says **Nothing to save yet**. **File > Save** in the menu bar saves
 the graph together with your scripts, layout and project settings.
 
+The dot in the tab counts only changes to the graph itself: its settings,
+nodes, links, names, notes, positions, and a description you typed. A run
+does not add it. When **Train** loads a Data Input's data first, what the
+load notes in the node (that the data is loaded, its rows and size, the line
+under the node with the file's name) is not a change; the file still records
+it the next time you save.
+
+Opening another graph replaces the one on the canvas, and **Ctrl+Z** does
+not bring it back. So when the graph has unsaved changes, opening another
+one (double-click or **Open in CyxWiz Studio** in the Asset Browser,
+**Load...** in the Studio's graph menu, **File > Open Model File...**)
+asks **Save changes to (graph)?** first:
+
+| Answer | What happens |
+| --- | --- |
+| **Save** | Saves the graph, then opens the other one. An untitled graph shows **Save...**, which asks for a file name. If the save fails or you cancel the file name, nothing is replaced and the question says so. |
+| **Don't save** | Opens the other graph; the changes are lost. |
+| **Keep working** (or Escape) | Nothing happens; the graph stays as it was. |
+
+While a run keeps the graph busy, nothing asks: the graph cannot be
+replaced then, and Studio says why.
+
 ## Organise a large graph
 
 Groups, frames, notes and node names keep a big graph readable. See
@@ -185,6 +207,9 @@ the links carry the run's batch shapes and loss. See
   buttons.
 - Changed in 1.0.8: while a graph trains, lights run along its training
   path instead of every link pulsing.
+- Changed in 1.0.8: a run no longer puts the unsaved dot on a saved graph.
+- Changed in 1.0.8: opening another graph over unsaved changes asks
+  **Save changes to (graph)?** first.
 
 ## Related
 

@@ -5231,6 +5231,19 @@ endif()
 set_target_properties(test_studio_toolbar_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME studio_toolbar_presentation COMMAND test_studio_toolbar_presentation)
 
+# The canvas graph's unsaved mark: a run's data load is not an edit.
+add_executable(test_saved_graph_unsaved
+    tests/test_saved_graph_unsaved.cpp
+)
+target_link_libraries(test_saved_graph_unsaved PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_saved_graph_unsaved PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_saved_graph_unsaved PRIVATE cyxwiz-training-core nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_compile_definitions(test_saved_graph_unsaved PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_saved_graph_unsaved PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME saved_graph_unsaved COMMAND test_saved_graph_unsaved)
+
 # The node canvas during a training run: the wires' motion, tags, readout and cycle.
 add_executable(test_training_flow_presentation
     tests/test_training_flow_presentation.cpp

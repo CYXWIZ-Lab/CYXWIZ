@@ -603,6 +603,28 @@ int main() {
               WindowTitle("mnist_mlp", true) == "CyxWiz Studio" + dot + "mnist_mlp \xE2\x80\xA2" &&
               WindowTitle("", false) == "CyxWiz Studio" + dot + "Untitled",
           "the tab names the graph and its unsaved mark");
+
+    // Opening another graph over unsaved changes.
+    Check(ReplaceAsks(true, 5, "") && !ReplaceAsks(false, 5, "") && !ReplaceAsks(true, 0, ""),
+          "only a graph with unsaved changes and nodes asks before it is replaced");
+    Check(!ReplaceAsks(true, 5, "training is active"), "a busy graph is refused with its reason, not asked about");
+    const ReplaceQuestion named = ReplaceQuestionFor("e7_linear", "survival.cyxgraph");
+    Check(named.title == "Save changes to e7_linear?" &&
+              named.message == "The graph has changes that are not saved. Opening survival.cyxgraph replaces it." &&
+              named.save_label == "Save" && named.discard_label == "Don't save" && named.keep_label == "Keep working",
+          "the question names the graph and what replaces it");
+    const ReplaceQuestion untitled = ReplaceQuestionFor("", "");
+    Check(untitled.title == "Save the untitled graph?" && untitled.save_label == "Save..." &&
+              Has(untitled.message, "Opening another graph replaces it."),
+          "an untitled graph's Save asks for a file name");
+    const ReplaceStep save_ok = AfterReplaceAnswer(ReplaceAnswer::Save, true);
+    const ReplaceStep save_failed = AfterReplaceAnswer(ReplaceAnswer::Save, false);
+    Check(save_ok.replace && !save_ok.ask_again && save_ok.error.empty(), "a graph that saved is replaced");
+    Check(!save_failed.replace && save_failed.ask_again && Has(save_failed.error, "not replaced"),
+          "a failed or cancelled save keeps the graph and asks again, saying why");
+    Check(AfterReplaceAnswer(ReplaceAnswer::DontSave, false).replace, "Don't save replaces the graph");
+    const ReplaceStep keep = AfterReplaceAnswer(ReplaceAnswer::KeepWorking, false);
+    Check(!keep.replace && !keep.ask_again, "Keep working leaves everything as it was");
     Check(CountsText(11, 11) == "11 nodes" + dot + "11 links" && CountsText(1, 1) == "1 node" + dot + "1 link", "counts");
     Check(SelectionText(0).empty() && SelectionText(2) == "2 selected", "selection");
     Check(FooterFor(Mode::CodeGen, "PyTorch", "").text == "Code Gen mode" + dot + "Generate writes PyTorch code" &&
