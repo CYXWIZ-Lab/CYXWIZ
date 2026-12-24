@@ -301,6 +301,67 @@ nlohmann::json WithoutSessionState(nlohmann::json graph_document) {
     return graph_document;
 }
 
+namespace {
+std::string Short(const nlohmann::json& value) {
+    std::string text = value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    if (text.size() > 60) text = text.substr(0, 57) + "...";
+    return text;
+}
+
+// "/nodes/3/parameters/per" -> "node 'Normalize' parameters/per" (the name
+// from whichever document has that node); other paths as they are.
+std::string PathWords(const std::string& path, const nlohmann::json& before, const nlohmann::json& after) {
+    static const std::string kNodes = "/nodes/";
+    if (path.rfind(kNodes, 0) != 0) return path;
+    const size_t end = path.find('/', kNodes.size());
+    const std::string index = path.substr(kNodes.size(), end == std::string::npos ? std::string::npos : end - kNodes.size());
+    if (index.empty() || index.find_first_not_of("0123456789") != std::string::npos) return path;
+    const std::string rest = end == std::string::npos ? std::string() : path.substr(end + 1);
+    std::string name;
+    const nlohmann::json::json_pointer at("/nodes/" + index);
+    for (const auto* document : {&before, &after}) {
+        if (!document->contains(at)) continue;
+        const auto& node = document->at(at);
+        if (node.is_object() && node.contains("name") && node["name"].is_string()) {
+            name = node["name"].get<std::string>();
+            break;
+        }
+    }
+    const std::string who = name.empty() ? "node #" + index : "node '" + name + "'";
+    return rest.empty() ? who : who + " " + rest;
+}
+}  // namespace
+
+std::string GraphDocumentChanges(const std::string& before, const std::string& after, size_t max_changes) {
+    const nlohmann::json a = nlohmann::json::parse(before, nullptr, false);
+    const nlohmann::json b = nlohmann::json::parse(after, nullptr, false);
+    if (a.is_discarded() || b.is_discarded()) return "the graph could not be read to compare";
+    const nlohmann::json patch = nlohmann::json::diff(a, b);
+    if (patch.empty()) return "no difference";
+    std::string out;
+    size_t shown = 0;
+    for (const auto& op : patch) {
+        if (shown == max_changes) {
+            out += "; and " + std::to_string(patch.size() - shown) + " more";
+            break;
+        }
+        const std::string kind = op.value("op", "");
+        const std::string path = op.value("path", "");
+        const std::string where = PathWords(path, a, b);
+        const nlohmann::json::json_pointer pointer(path);
+        std::string words;
+        if (kind == "replace")
+            words = where + ": " + (a.contains(pointer) ? Short(a.at(pointer)) : "?") + " -> " + Short(op["value"]);
+        else if (kind == "add")
+            words = where + ": added " + Short(op["value"]);
+        else
+            words = where + ": removed " + (a.contains(pointer) ? Short(a.at(pointer)) : std::string());
+        out += (shown ? "; " : "") + words;
+        ++shown;
+    }
+    return out;
+}
+
 RunIdentity GraphRunIdentity(const std::string& graph_json, const std::vector<gui::MLNode>& nodes,
                              const std::vector<gui::NodeLink>& links, const std::string& project_root) {
     RunIdentity identity;

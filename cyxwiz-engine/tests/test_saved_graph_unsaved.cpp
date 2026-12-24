@@ -284,10 +284,31 @@ void CheckDocumentRule() {
           "the line a CyxCloud source's Apply writes is left out");
 }
 
+// When the mark appears, the log names what differs from the last save or
+// load, so a change nobody typed (a run or a panel writing into the graph)
+// can be traced to what wrote it.
+void CheckChangeWords() {
+    const fs::path table = "survival.csv";
+    const std::string before = cyxwiz::WithoutSessionState(nlohmann::json::parse(GraphText(table))).dump();
+    nlohmann::json edited = nlohmann::json::parse(before);
+    edited["nodes"][1]["parameters"]["units"] = "4";
+    edited["nodes"][1]["pos_x"] = 320.0;
+    const std::string words = cyxwiz::GraphDocumentChanges(before, edited.dump());
+    Check(words.find("node 'Dense' parameters/units: \"1\" -> \"4\"") != std::string::npos &&
+              words.find("node 'Dense' pos_x: 300.0 -> 320.0") != std::string::npos,
+          "the change is named by node and setting: " + words);
+    Check(cyxwiz::GraphDocumentChanges(before, before) == "no difference", "the same graph: no difference");
+    edited["nodes"][0]["parameters"]["delimiter"] = ";";
+    edited["nodes"][0]["parameters"]["has_header"] = "false";
+    Check(cyxwiz::GraphDocumentChanges(before, edited.dump(), 2).find("; and 2 more") != std::string::npos,
+          "at most the asked number, then how many more: " + cyxwiz::GraphDocumentChanges(before, edited.dump(), 2));
+}
+
 }  // namespace
 
 int main() {
     CheckDocumentRule();
+    CheckChangeWords();
     ImGui::CreateContext();
     ImNodes::CreateContext();
     {
