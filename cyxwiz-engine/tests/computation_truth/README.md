@@ -448,6 +448,17 @@ as the spectrogram's (`center=False` on frames numpy has padded). PCEN over 5000
 frames is also compared with the plain recursion, and a later frame must not
 change an earlier one.
 
+`test_oracle_audio_activity` (ctest `oracle_oracle_audio_activity_<device>`)
+checks `VoiceActivity` and `TrimSilence`. No library computes this rule, so the
+reference is the rule written out frame by frame in float64 with none of the
+Engine's shortcuts (`fixtures/audio_activity_reference.json`,
+`reference/generate_audio_activity_fixtures.py`). Twelve thresholds from 0.05 to 3000
+pin every frame's score down from both sides; no threshold lies within 0.1 % of a
+score, so every mark must be equal. Then: a clip is judged on its own samples
+alone, its level does not matter, five minutes of sound are marked right across
+the edge of a block, and the samples left after trimming are compared by a
+checksum of their bytes.
+
 The tolerances of these tests are about ten times the error of the same steps in
 numpy's float32; marks, noise pieces and trimmed clips must be equal.
 

@@ -5,17 +5,17 @@
 // Audio features on the ArrayFire device, batched over clips: the short-time
 // Fourier transform, power or magnitude spectrograms, the mel filterbank, log
 // and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN,
-// chroma, energy and spectral values per frame,
-// band-limited resampling, the training
-// augmentations (gain, noise at an SNR, masks, room echo), and a mel spectrogram back
-// into sound.
-// torchaudio is the oracle: every default and option follows torchaudio.functional /
-// torchaudio.transforms 2.10, or librosa 1.1 where the function says so, and test_oracle_audio_dsp and test_oracle_audio_synthesis
-// check them against its fixtures on CPU, CUDA and OpenCL. Everything computes in
-// float32 on the device the calling thread is on (ArrayFire's backend and device
-// are per thread); no features and no sound come back to the host. A function that
-// cannot run throws std::invalid_argument naming the setting (the spec or the clip
-// length), or ArrayFire's af::exception from the device.
+// chroma, energy and spectral values per frame, band-limited resampling, the
+// training augmentations (gain, noise at an SNR, masks, room echo), voice
+// activity and silence trimming, and a mel spectrogram back into sound.
+// torchaudio is the oracle: every default and option follows
+// torchaudio.functional / torchaudio.transforms 2.10, or librosa 1.1 or a rule
+// written out in float64 where the function says so, and the test_oracle_audio_*
+// tests check them against fixtures on CPU, CUDA and OpenCL. Everything computes
+// in float32 on the device the calling thread is on (ArrayFire's backend and
+// device are per thread); no features and no sound come back to the host. A
+// function that cannot run throws std::invalid_argument naming the setting (the
+// spec or the clip length), or ArrayFire's af::exception from the device.
 //
 // Layout (column-major ArrayFire dimensions): waveforms are (samples, clips),
 // one clip per column, every clip the same length. Features are
@@ -498,6 +498,66 @@ struct CYXWIZ_API RecordingPiece {
 // recording's beginning, as often as needed; the seam is not smoothed.
 CYXWIZ_API af::array RecordingPieces(const af::array& recordings, const std::vector<RecordingPiece>& pieces,
                                      int64_t samples);
+
+// ---- Voice activity ----
+
+// What VoiceActivity takes for sound.
+struct CYXWIZ_API VoiceActivitySpec {
+    // How far a frame must stand above the background: the mean over the bands
+    // of r - 1 - ln r, r = the band's power over its background (at least 1).
+    // Steady noise stays under about 0.35; 0.4 is 3.4 dB more in every band, or
+    // 6 dB more in a quarter of them.
+    float threshold = 0.4f;
+    // 1 .. 120: the background counts as at most this far below the clip's
+    // loudest frame, so a faint hiss after digital silence is no sound.
+    float range_db = 60.0f;
+    // An activity shorter than this is dropped. A click is as long as the
+    // window that sees it plus 40 ms: only a longer setting drops it.
+    float shortest_ms = 60.0f;
+    // Frames this close to an active one are active too, on both sides: soft
+    // beginnings and ends stay, and short pauses are bridged.
+    float hold_ms = 100.0f;
+};
+
+// Empty when voice activity can be decided on these frames with these settings,
+// otherwise why not.
+CYXWIZ_API std::string ValidateVoiceActivity(const VoiceActivitySpec& activity, const AudioFeatureSpec& spec);
+
+// Which frames of each clip hold sound that stands out from the clip's own
+// background, 1 or 0: (1, frames, clips), the frames being those of
+// Spectrogram(waveforms, spec). Of `spec` the sample rate, n_fft, the window,
+// the hop and center are used; at a clip's ends it is mirrored whatever pad_mode
+// says. Each clip is judged on its first lengths[c] samples as if it were
+// alone: nothing after them is read, and the frames after its own are 0.
+// `lengths` is an integer or float vector, one value per clip, taken as 0 to
+// samples.
+//
+// The power in 40 mel bands from 80 Hz to 8 kHz (or half the sample rate), each
+// averaged over the 20 ms on both sides; the background is each band's mean over
+// the quietest tenth of the clip's frames; a frame is active when it stands far
+// enough above it (VoiceActivitySpec). Neither the clip's level nor the colour
+// of a steady noise matters. It does not tell speech from other sounds; a
+// sound that goes on through the whole clip is background; noise that swings by
+// 8 dB or more passes as sound.
+//
+// No library computes this: the reference is the same rule written out frame by
+// frame in float64.
+CYXWIZ_API af::array VoiceActivity(const af::array& waveforms, const af::array& lengths, const AudioFeatureSpec& spec,
+                                   const VoiceActivitySpec& activity = {});
+
+// What TrimSilence takes away: Ends the silence before the first and after the
+// last active frame, All every inactive stretch.
+enum class SilenceTrim { Ends, All };
+
+// Each clip without its silence, moved to the front: waveforms (samples, clips)
+// and their own `lengths` in, (samples, clips) out with zeros after what is
+// left, and `kept` (s32, one value per clip) the samples left. `activity` (1,
+// frames, clips) marks the frames of `spec` above 0, as VoiceActivity gives it;
+// a sample belongs to the frame whose centre is nearest. The samples kept are
+// not changed, and no cross-fade is put where two stretches meet. A clip with
+// no active frame has 0 samples left.
+CYXWIZ_API af::array TrimSilence(const af::array& waveforms, const af::array& lengths, const af::array& activity,
+                                 const AudioFeatureSpec& spec, SilenceTrim trim, af::array& kept);
 
 // ---- A mel spectrogram back into sound ----
 

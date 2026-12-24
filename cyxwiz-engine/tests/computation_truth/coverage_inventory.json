@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 91,
+  "covered": 93,
   "gap": 30,
   "partial": 73
  },
@@ -4323,6 +4323,30 @@
    "gap": ""
   },
   {
+   "component": "audio::TrimSilence",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "the nearest frame of every sample found by a search in Python: lengths and a checksum of the samples left, ends and all; 2 x 700,000 samples across the runs' edges; marks for other frames refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_activity",
+     "fixture": "audio_activity_reference.json",
+     "cases": [
+      "trim/8k_256_80_ends",
+      "trim/8k_256_80_all",
+      "trim/16k_512_400_160_no_center_ends",
+      "trim/16k_512_400_160_no_center_all",
+      "trim/8k_200_77_ends",
+      "trim/8k_200_77_all",
+      "trim/16k_128_100_empty_bands_ends",
+      "trim/16k_128_100_empty_bands_all"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "audio::UnscaleFeatures",
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
@@ -4335,6 +4359,26 @@
      "cases": [
       "mel_to_audio/ln",
       "mel_to_audio/dB"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::VoiceActivity",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "no library computes it: the rule written out frame by frame in float64; twelve thresholds from 0.05 to 3000 and five sets of hold, shortest and range on four frame settings (one with all-zero mel bands) and five clips (pink and white noise, a hiss under digital silence, silence, a clip shorter than a frame), every mark equal; NaN after a clip's own samples, a clip alone, 36 dB softer, other feature settings; five minutes across the blocks' edge; settings that cannot work refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_activity",
+     "fixture": "audio_activity_reference.json",
+     "cases": [
+      "marks/8k_256_80",
+      "marks/16k_512_400_160_no_center",
+      "marks/8k_200_77",
+      "marks/16k_128_100_empty_bands"
      ]
     }
    ],
