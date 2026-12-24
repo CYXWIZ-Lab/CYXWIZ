@@ -334,9 +334,9 @@
    "generator_sha256": "ce36c0ad5cc5b45a4860e21f36e6741eb925720cc4e5bb6f105167038e907159"
   },
   "regularization_node_pytorch.json": {
-   "fixture_sha256": "52b3990fb9d2fa41eb2e35a5f217af79c3b777d64973afdd92a11772530cf1dc",
+   "fixture_sha256": "94b02a867d6e273953ba6868604cb8b02e05986e90f9cac8d832a832f65f9cb8",
    "generator": "reference/generate_regularization_node_fixtures.py",
-   "generator_sha256": "b86ad756f3c8e8e7879aa4e84053f9d835c4990ef4d3afd183b125dedebfeaa3"
+   "generator_sha256": "e81e3921c16154c5cb8e8e97f218d766a9ca867929cbdb7e591b86fa7f73eab6"
   },
   "resnet18_imagenet.cyxgraph": {
    "fixture_sha256": "13ae686185378c6fbe235e2d44888ba67af0b4651a165d8a57493607e0358f85",
