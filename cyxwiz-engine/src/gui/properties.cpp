@@ -1162,9 +1162,9 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         }
     } else if (param.type == "column") {
         // A column of the data reaching the node (TOFIX178 S0-e); empty keeps
-        // the Data Input's label.
+        // the Data Input's label, or means what the parameter says.
         const auto columns = node_editor_ ? node_editor_->InputColumns(node.id) : std::vector<std::string>{};
-        constexpr const char* kSourceLabel = "(the Data Input's label)";
+        const char* kSourceLabel = cyxwiz::ColumnParameterEmptyChoice(node.type, param.name);
         ImGui::SetNextItemWidth(editor_width);
         if (!columns.empty()) {
             if (ImGui::BeginCombo("##value", value.empty() ? kSourceLabel : value.c_str())) {

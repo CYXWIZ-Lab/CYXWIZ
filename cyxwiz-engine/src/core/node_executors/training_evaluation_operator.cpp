@@ -67,10 +67,15 @@ bool TrainingEvaluationOperator::SettingsFromParameters(bool learning_curve, con
             return false;
         }
         settings.validation_part = part == "on" ? ValidationPart::On : part == "off" ? ValidationPart::Off : ValidationPart::ByTarget;
-        // "" the Cox Loss's strata column, kNoStrata none, else a column.
-        const auto strata = params.find("strata_column");
-        if (strata != params.end() && !strata->second.empty())
-            settings.strata_column = strata->second == kNoStrata ? std::string() : strata->second;
+        // by_strata off: no strata; on: strata_column, or the Cox Loss's when empty.
+        const std::string by_strata = Param(params, "by_strata", "true");
+        if (by_strata != "true" && by_strata != "false") {
+            error = name + ": 'by_strata' must be true or false (got '" + by_strata + "')";
+            return false;
+        }
+        const std::string strata = Param(params, "strata_column", "");
+        if (by_strata == "false") settings.strata_column = std::string();
+        else if (!strata.empty()) settings.strata_column = strata;
     }
     results_table = Param(params, "results_table", DefaultResultsTable(learning_curve));
     return true;
@@ -89,7 +94,8 @@ std::map<std::string, std::string> TrainingEvaluationOperator::ParametersFromSet
         params["validation_part"] = settings.validation_part == ValidationPart::On    ? "on"
                                     : settings.validation_part == ValidationPart::Off ? "off"
                                                                                        : "auto";
-        params["strata_column"] = !settings.strata_column ? std::string() : settings.strata_column->empty() ? kNoStrata : *settings.strata_column;
+        params["by_strata"] = settings.strata_column && settings.strata_column->empty() ? "false" : "true";
+        params["strata_column"] = settings.strata_column.value_or(std::string());
     }
     return params;
 }

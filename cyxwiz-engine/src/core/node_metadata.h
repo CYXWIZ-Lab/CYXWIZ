@@ -353,4 +353,11 @@ inline std::string GetCategoryDisplayName(NodeCategory category) {
  */
 const char* GetCategoryIcon(NodeCategory category);
 
+/**
+ * The words for an empty value of a "column" parameter, the list's first
+ * choice: what the node reads when no column is picked (defined in
+ * node_metadata_registry.cpp beside the parameters it names).
+ */
+const char* ColumnParameterEmptyChoice(NodeType type, const std::string& parameter);
+
 } // namespace cyxwiz

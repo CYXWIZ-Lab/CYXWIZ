@@ -267,6 +267,14 @@ const std::vector<NodeCategory> NodeMetadataRegistry::category_order_ = {
     NodeCategory::Plugin
 };
 
+const char* ColumnParameterEmptyChoice(NodeType type, const std::string& parameter) {
+    if (parameter == "strata_column") {
+        if (type == NodeType::CoxLoss) return "(none)";
+        if (type == NodeType::CrossValidationNode) return "(the Cox Loss's strata column)";
+    }
+    return "(the Data Input's label)";
+}
+
 const char* GetCategoryIcon(NodeCategory category) {
     switch (category) {
         // Data I/O
@@ -2747,13 +2755,18 @@ void NodeMetadataRegistry::InitializeEvaluationNodes() {
           "Keep each fold's class shares; for a time-to-event graph, its share of events (stratified by the event column).",
           {}, ""},
          {"validation_part", "enum", "auto",
-          "Carve a validation part from each fold's training rows (the Data Split's validation share) that picks the "
-          "best epoch and drives early stopping; the fold is scored with that epoch's weights. auto: on for a "
-          "time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs).",
+          "Carve a validation part from each fold's training rows (the Data Split's validation share of its training "
+          "and validation rows) that picks the best epoch and drives early stopping; the fold is scored with that "
+          "epoch's weights. A time-to-event graph's part keeps the event share even with stratified off. auto: on for "
+          "a time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs).",
           {"auto", "on", "off"}, ""},
-         {"strata_column", "string", "",
-          "Time to event: a column whose groups each C-index is scored inside, then averaged, with one score per group "
-          "in the table. Empty: the Cox Loss's strata column; (none): no groups.", {}, ""},
+         {"by_strata", "bool", "true",
+          "Time to event: score each C-index inside the groups of a strata column (Strata column, else the Cox Loss's), "
+          "then average them. Off: one C-index over all the rows.", {}, "", "By strata"},
+         {"strata_column", "column", "",
+          "Time to event, with By strata on: the column whose groups each C-index is scored inside, then averaged, "
+          "with one score per group in the table. Empty: the Cox Loss's strata column.",
+          {}, "", "Strata column"},
          {"seed", "int", "42", "Seed for the folds (repeat n uses seed + n - 1).", {}, ""},
          {"results_table", "string", "cross_validation_results", "Name the last run's table is published under", {}, ""}},
         NodeImplementationStatus::Implemented});

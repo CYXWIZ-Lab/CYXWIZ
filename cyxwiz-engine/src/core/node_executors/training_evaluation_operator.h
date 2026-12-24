@@ -40,14 +40,14 @@ public:
     // validation: folds (2 .. 20), repeats (1 .. 10), stratified (true /
     // false: class shares, or event shares for time to event),
     // validation_part (auto: on for time to event only; on; off),
-    // strata_column ("" the Cox Loss's, kNoStrata none, else a column), seed;
+    // by_strata (false: no strata) and strata_column ("" the Cox Loss's, else
+    // a column), seed;
     // learning curve: folds, seed, train_sizes ("10%, 25%, 50%, 100%"). Both:
     // results_table, the name the last run's table is published under.
     static bool SettingsFromParameters(bool learning_curve, const std::map<std::string, std::string>& params,
                                        CrossValidationSettings& settings, std::string& results_table, std::string& error);
     static std::map<std::string, std::string> ParametersFromSettings(bool learning_curve, const CrossValidationSettings& settings,
                                                                      const std::string& results_table);
-    static constexpr const char* kNoStrata = "(none)";
     static const char* DefaultResultsTable(bool learning_curve) {
         return learning_curve ? "learning_curve_results" : "cross_validation_results";
     }
