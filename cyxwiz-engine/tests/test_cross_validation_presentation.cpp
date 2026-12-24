@@ -195,6 +195,19 @@ void CheckProgressAndShares() {
     took.seconds = 18.0;
     const std::string line = ProgressLine(p, 40.0, {took, took});
     Check(line == "Fold 3 of 5 \xC2\xB7 epoch 22 of 40 \xC2\xB7 about 50 s left", "progress: " + line);
+    // The same run after 30 s of compiling and preparing its data: the clock
+    // starts at the first fold, so the running fold still counts (not
+    // "about 40 s left", as when the preparation counted as time in it).
+    FoldClock clock;
+    CrossValidationProgress preparing;  // no run yet
+    clock.Progress(preparing, 10.0);
+    CrossValidationProgress fold1 = p;
+    fold1.run = 1;
+    clock.Progress(fold1, 30.0);
+    clock.Progress(p, 66.0);  // a later fold does not move it
+    const std::string after_preparation = ProgressLine(p, clock.InFolds(70.0), {took, took});
+    Check(clock.InFolds(70.0) == 40.0 && after_preparation == line, "time left after a long preparation: " + after_preparation);
+    Check(FoldClock{}.InFolds(70.0) == 0.0, "no fold yet: no time in folds");
     // The first training of 15, 114 of 300 epochs in 18 s: at most about 12 min
     // more, "up to" since its validation part may stop it early.
     CrossValidationProgress first;

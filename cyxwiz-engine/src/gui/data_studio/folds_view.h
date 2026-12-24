@@ -100,6 +100,7 @@ private:
     mutable std::mutex mutex_;
     bool running_ = false;
     std::chrono::steady_clock::time_point started_;
+    folds_view::FoldClock fold_clock_;  // from the first fold, for the time left
     CrossValidationProgress progress_;
     std::vector<CrossValidationRun> live_;  // folds finished in the running job
     std::optional<CrossValidationOutcome> outcome_;

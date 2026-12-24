@@ -8,6 +8,7 @@
 
 #include "cross_validation_runner.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -110,12 +111,25 @@ struct FinishedRunLine {
 };
 FinishedRunLine FinishedRun(const CrossValidationOutcome& outcome, bool learning_curve);
 
+// The time the folds have been running, for ProgressLine: a run starts with
+// compiling the graph and preparing its data, which no fold's seconds count,
+// so the clock starts at the first fold (the first progress of a run).
+// Seconds are any steady clock's.
+struct FoldClock {
+    std::optional<double> first_fold;
+    void Progress(const CrossValidationProgress& progress, double now) {
+        if (!first_fold && progress.run >= 1) first_fold = now;
+    }
+    double InFolds(double now) const { return first_fold ? std::max(0.0, now - *first_fold) : 0.0; }
+};
+
 // "Fold 3 of 5 (training rows 50%) - epoch 22 of 40 - about 1 min left";
 // with repeats "Repeat 2 of 3 - fold 3 of 5 - ..."; time to event adds the
 // running fold's validation C-index ("val C-index 0.731").
 // Time left: once a training has finished, from the mean time of the
 // finished ones (`finished`, their seconds); before that from the epochs,
-// "up to" when a validation part may stop the fold early.
+// "up to" when a validation part may stop the fold early. `elapsed_seconds`
+// counts from the first fold (FoldClock), not from the run's start.
 std::string ProgressLine(const CrossValidationProgress& progress, double elapsed_seconds,
                          const std::vector<CrossValidationRun>& finished = {});
 

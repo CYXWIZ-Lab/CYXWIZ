@@ -58,6 +58,7 @@ void FoldsView::Started() {
     std::lock_guard<std::mutex> lock(mutex_);
     running_ = true;
     started_ = std::chrono::steady_clock::now();
+    fold_clock_ = {};
     progress_ = {};
     live_.clear();
     note_.clear();
@@ -66,6 +67,7 @@ void FoldsView::Started() {
 void FoldsView::Progress(const CrossValidationProgress& progress) {
     std::lock_guard<std::mutex> lock(mutex_);
     progress_ = progress;
+    fold_clock_.Progress(progress, std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count());
 }
 
 void FoldsView::FoldDone(const CrossValidationRun& done) {
@@ -304,7 +306,8 @@ void FoldsView::RenderSettings(bool running) {
 
 void FoldsView::RenderRunning() {
     const ui::Tokens& t = ui::CurrentTokens();
-    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count();
+    const double elapsed =
+        fold_clock_.InFolds(std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count());
     if (progress_.runs == 0) {
         ImGui::TextColored(t.text_dim, ICON_FA_SPINNER " Compiling the graph and preparing its data...");
         return;
