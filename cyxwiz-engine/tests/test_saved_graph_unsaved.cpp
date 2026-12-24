@@ -11,6 +11,7 @@
 #include "../src/core/data_registry.h"
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/graph_model.h"
+#include "../src/gui/data_studio/prepare_view.h"
 #include "../src/gui/node_config_dialog.h"
 #include "../src/gui/node_editor.h"
 #include "../src/gui/node_import_guardrails.h"
@@ -30,6 +31,14 @@
 
 namespace gui {
 struct SavedGraphTestAccess {
+    static std::string OpenStep(cyxwiz::PrepareView& view, int id) {
+        view.Select(id);
+        view.LoadStep(view.selected_);
+        return view.pane_.Text();
+    }
+    static void Edit(cyxwiz::PrepareView& view, const std::string& text) { view.pane_.Editor().SetText(text); }
+    static bool SaveStep(cyxwiz::PrepareView& view) { return view.SaveDraft(); }
+    static void LeaveSql(cyxwiz::PrepareView& view) { view.LoadStep(-1); }
     static void AddExpandedGroupWithDeletedStep(NodeEditor& editor) {
         MLNode wrapper{};
         wrapper.id = 901;
@@ -161,6 +170,75 @@ bool StillFirstGraph(gui::NodeEditor& editor) {
 
 // Opening another graph while the canvas has unsaved changes does not
 // replace them before the user answers.
+void CheckPrepareSwitches() {
+    using gui::NodeType;
+    using cyxwiz::studio::GraphNode;
+    using json = nlohmann::json;
+    auto doc = gui::detail::CreateSerializedGraphDocument("2.1");
+    const auto node = [](int id, NodeType type, const char* name, json params) {
+        return json{{"id", id}, {"type", static_cast<int>(type)}, {"name", name}, {"parameters", params},
+                    {"pos_x", 200.0 * id}, {"pos_y", 0.0}};
+    };
+    const auto sql = [&](int id, const char* name, const char* query) {
+        return node(id, NodeType::SQLQuery, name,
+                    {{"sql_contract_version", "1"}, {"input_alias", "input"}, {"query", query}});
+    };
+    const auto group = [](int owner, bool expanded, const json& step) {
+        const auto pins = json::array({{{"node_id", step.at("id")}, {"pin_index", 0}}});
+        return json{{"node_id", owner}, {"expanded", expanded}, {"nodes", json::array({step})},
+                    {"links", json::array()}, {"inputs", pins}, {"outputs", pins}};
+    };
+    const json recipe{{"recipe_role", "preparation_recipe"}, {"recipe_contract_version", "2"}};
+    const char* original = "SELECT * FROM input WHERE f0 >= 32";
+    const char* draft = "SELECT * FROM input WHERE f0 >= 3";
+    const char* beta = "SELECT * FROM input LIMIT 8";
+    doc["nodes"] = json::array({node(2, NodeType::Subgraph, "A", recipe), node(3, NodeType::Subgraph, "B", recipe),
+                                sql(4, "Loose", "SELECT * FROM input LIMIT 3")});
+    doc["links"] = json::array();
+    doc["subgraph_contract_version"] = 1;
+    doc["subgraphs"] = json::array({group(2, false, sql(12, "Alpha", original)), group(3, true, sql(13, "Beta", beta))});
+    gui::NodeEditor editor;
+    Check(editor.LoadGraphFromString(doc.dump()), "load collapsed, expanded and loose SQL steps");
+    std::vector<GraphNode> rows;
+    for (int id : {2, 3, 4, 12, 13}) {
+        const auto* live = editor.FindStep(id);
+        Check(live != nullptr, "step is available");
+        auto& row = rows.emplace_back();
+        row.id = id;
+        row.type = live->type;
+        row.name = live->name;
+        if (row.type == NodeType::Subgraph) {
+            const auto summary = editor.GetSubgraphSummary(id);
+            row.recipe = summary.recipe;
+            for (const auto& step : summary.steps) row.recipe_steps.push_back(step.id);
+        }
+    }
+    const cyxwiz::studio::GraphSnapshot snapshot(std::move(rows));
+    cyxwiz::PrepareView view;
+    const auto refresh = [&] { view.SetGraph(&editor, snapshot, {2, 3, 4, 12, 13}); };
+    refresh();
+    const auto open = [&](int id) { return SavedGraphTestAccess::OpenStep(view, id); };
+    Check(open(12) == original, "load collapsed Alpha");
+    SavedGraphTestAccess::Edit(view, draft);
+    SavedGraphTestAccess::LeaveSql(view);
+    refresh();
+    Check(open(12) == draft, "visiting a non-SQL step parks Alpha before refreshing");
+    Check(open(13) == beta, "switch to expanded Beta without carrying over Alpha's query");
+    SavedGraphTestAccess::Edit(view, "SELECT * FROM input LIMIT 5");
+    refresh();
+    Check(open(4) == "SELECT * FROM input LIMIT 3", "loose SQL step is independent");
+    Check(open(12) == draft && editor.FindStep(12)->parameters.at("query") == original,
+          "returning to Alpha restores its edits without writing the graph");
+    Check(SavedGraphTestAccess::SaveStep(view) && editor.FindStep(12)->parameters.at("query") == draft,
+          "explicit save updates the collapsed step");
+    Check(open(13) == "SELECT * FROM input LIMIT 5" && editor.FindStep(13)->parameters.at("query") == beta,
+          "Beta has its own unsaved draft");
+    Check(editor.SetStepParameters(13, {{"query", "SELECT 42"}}, {}, ""), "simulate an external edit");
+    Check(!SavedGraphTestAccess::SaveStep(view) && editor.FindStep(13)->parameters.at("query") == "SELECT 42",
+          "saving a stale draft does not overwrite a newer query");
+    Check(open(13) == "SELECT 42" && open(12) == draft, "reset accepts the external edit and keeps saved Alpha");
+}
+
 void CheckOpeningAsksFirst(const fs::path& table, const fs::path& other) {
     using cyxwiz::studio_toolbar::ReplaceAnswer;
     const auto is_other = [](gui::NodeEditor& editor) {
@@ -346,6 +424,7 @@ int main() {
             Check(SavedGraphTestAccess::Save(written, other.string()), "the other graph saves");
         }
         CheckOpeningAsksFirst(table, other);
+        CheckPrepareSwitches();
         {
             gui::NodeEditor editor;
             SavedGraphTestAccess::AddExpandedGroupWithDeletedStep(editor);

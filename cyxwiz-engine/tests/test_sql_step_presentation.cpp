@@ -152,6 +152,10 @@ void TestTrickyText() {
 
 void TestChecksAndInputs() {
     using cyxwiz::sqlstep::DescribeRowCountRule;
+    using cyxwiz::sqlstep::LastRunLabel;
+    Check(LastRunLabel("", false) == "not run in this session", "no previous run");
+    Check(LastRunLabel("14:51:39", true) == "rerun needed", "changed input supersedes the previous run");
+    Check(LastRunLabel("14:52:49", false) == "last run at 14:52", "a rerun restores the time");
     using cyxwiz::sqlstep::FormatCount;
     Check(FormatCount(15349) == "15,349" && FormatCount(7) == "7" && FormatCount(1000000) == "1,000,000" &&
               FormatCount(-1234) == "-1,234",

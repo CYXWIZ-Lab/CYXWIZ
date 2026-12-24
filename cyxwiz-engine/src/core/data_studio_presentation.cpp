@@ -146,7 +146,7 @@ bool IsExport(const GraphNode& n) {
     Job job;
     return JobOf(n.type, job) && job == Job::Publish;
 }
-bool CheckPassed(const GraphNode& n) { return n.ran && n.error.empty() && n.outcome.rfind("passed", 0) == 0; }
+bool CheckPassed(const GraphNode& n) { return n.ran && !n.stale && n.error.empty() && n.outcome.rfind("passed", 0) == 0; }
 
 std::string Plural(size_t n, const char* one, const char* many) {
     return std::to_string(n) + " " + (n == 1 ? one : many);
@@ -245,7 +245,7 @@ TrainingReader TrainingReaderOf(const Input& in, const ViewIndex& lookup) {
     reader.data_input = IsDataInput(*feeder);
     if (IsDataInput(*feeder)) {
         if (const Dataset* d = lookup.Source(*feeder)) reader.dataset = d->name;
-    } else if (feeder->ran && feeder->error.empty() && lookup.Named(feeder->output_dataset)) {
+    } else if (feeder->ran && !feeder->stale && feeder->error.empty() && lookup.Named(feeder->output_dataset)) {
         reader.dataset = feeder->output_dataset;
     }
     return reader;
@@ -267,6 +267,7 @@ SplitSource TraceSplitSource(const ViewIndex& lookup, int from) {
     std::set<int> seen;
     const GraphNode* n = lookup.Node(from);
     while (n && seen.insert(n->id).second) {
+        if (n->stale) return {nullptr, n->name, n->name + " needs a new run because an input changed"};
         if (!n->error.empty()) return {nullptr, n->name, "\"" + n->name + "\" failed in its last run"};
         if (IsDataInput(*n)) {
             SplitSource out;
@@ -347,7 +348,11 @@ StepRow StepRowOf(const GraphNode& n) {
     r.name = n.name;
     r.kind = kind ? kind : "step node";
     r.sql = n.type == NodeType::SQLQuery;
-    if (!n.error.empty()) {
+    if (n.stale) {
+        r.meta = "Rerun";
+        r.tip = "An input changed. Run this step again to refresh its result.";
+        r.tone = Tone::Warn;
+    } else if (!n.error.empty()) {
         r.meta = "failed";
         r.tip = n.error;
         r.tone = Tone::Error;
@@ -488,7 +493,7 @@ View Build(const Input& in) {
         if (IsImageStepType(n.type) && n.type != NodeType::Resize) ++image_steps;
         if (IsCheck(n)) {
             ++checks;
-            if (n.ran) ++checks_ran;
+            if (n.ran && !n.stale) ++checks_ran;
             if (CheckPassed(n)) ++checks_passed;
         }
     }
@@ -640,12 +645,22 @@ View Build(const Input& in) {
     }
     RailSection results{"Node results", {}};
     for (const auto& n : in.nodes) {
-        if (IsDataInput(n) || IsExport(n) || n.type == NodeType::Subgraph || !n.ran) continue;
+        if (IsDataInput(n) || IsExport(n) || n.type == NodeType::Subgraph || (!n.ran && !n.stale)) continue;
         RailItem item;
         item.kind = RailItem::Kind::NodeResult;
         item.label = n.name;
         item.node_id = n.id;
         item.training = n.id == v.training.node_id;
+        if (n.stale) {
+            item.meta = "Rerun";
+            item.tone = Tone::Warn;
+            item.tip = "An input changed. Run this step again to refresh its result.";
+            item.training = false;
+            shown.insert(n.output_dataset);
+            for (const auto& pin : n.pin_tables) shown.insert(pin.second);
+            results.items.push_back(std::move(item));
+            continue;
+        }
         if (!n.error.empty()) {
             item.meta = "failed";
             item.tone = Tone::Error;
@@ -691,7 +706,11 @@ View Build(const Input& in) {
         item.label = n.file_path.empty() ? n.name : FileName(n.file_path);
         item.node_id = n.id;
         item.tip = n.file_path.empty() ? n.name : n.file_path;
-        if (!n.error.empty()) {
+        if (n.stale) {
+            item.meta = "Rerun";
+            item.tone = Tone::Warn;
+            item.tip += "\nAn input changed. Run the output again.";
+        } else if (!n.error.empty()) {
             item.meta = "failed";
             item.tone = Tone::Error;
             item.tip += "\n" + n.error;
@@ -701,7 +720,7 @@ View Build(const Input& in) {
         } else {
             item.meta = "not written";
         }
-        if (n.error.empty() && lookup.Named(n.output_dataset)) item.dataset = n.output_dataset;
+        if (!n.stale && n.error.empty() && lookup.Named(n.output_dataset)) item.dataset = n.output_dataset;
         published.items.push_back(std::move(item));
     }
     RailSection other{"Other datasets", {}};
@@ -780,7 +799,7 @@ View Build(const Input& in) {
     // separately, exports are in the rail), or the failure.
     const GraphNode* last = nullptr;
     for (const auto& n : in.nodes) {
-        if (!n.ran || n.finished_at.empty() || IsCheck(n) || (IsExport(n) && n.error.empty())) continue;
+        if (n.stale || !n.ran || n.finished_at.empty() || IsCheck(n) || (IsExport(n) && n.error.empty())) continue;
         if (n.error.empty() && n.rows < 0) continue;
         if (n.completion_id || (last && last->completion_id)) {
             // Cached results keep the original completion. A prior error

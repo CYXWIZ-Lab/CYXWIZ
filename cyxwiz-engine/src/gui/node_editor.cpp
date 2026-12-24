@@ -4772,6 +4772,7 @@ NodeEditor::DataStepContext NodeEditor::GetDataStepContext(int node_id) const {
 }
 
 bool NodeEditor::NodeRunOutOfDate(int node_id) const {
+    if (const auto it = node_run_facts_.find(node_id); it != node_run_facts_.end() && it->second.stale) return true;
     const auto it = run_settings_hash_.find(node_id);
     return it != run_settings_hash_.end() && it->second != cyxwiz::NodeRunSettingsHash(nodes_, links_, node_id);
 }
@@ -4902,7 +4903,7 @@ void NodeEditor::SyncPipelineExecutionVisualization() {
     // failed) is still pending at the end: its earlier facts go, so it
     // reads "not run" instead of an old "pass".
     if (pipeline_executor_) {
-        for (auto& [id, facts] : pipeline_executor_->GetNodeRunFacts()) node_run_facts_[id] = std::move(facts);
+        pipeline_executor_->SyncNodeRunFacts(node_run_facts_);
         pipeline_facts_final_ = !pipeline_execution_active_;
         if (pipeline_facts_final_) {
             for (const auto& [node_id, event] : snapshot.node_states)
