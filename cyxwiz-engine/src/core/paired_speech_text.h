@@ -26,9 +26,6 @@ namespace cyxwiz {
 
 struct AudioManifest;
 struct SampleSplitSettings;
-namespace audio {
-struct AudioFeatureSpec;
-}
 
 // The batch fields of a paired speech set, in this order (Batch::fields).
 inline constexpr const char* kSpeechTextField = "text";
@@ -186,7 +183,8 @@ std::string AudioDurationsCountText(const AudioDurationsCount& count);
 std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> durations, int64_t frames);
 // The durations of `rows`, counted as `count` says, against their Mel frames
 // (`frames`, one per row: a batcher passes its prepared set's, where the
-// batch's frames come from). Rows without durations are not checked.
+// batch's frames come from), `hop` samples apart at `rate` (AudioFeatureHop).
+// Rows without durations are not checked.
 struct SpeechDurationsCheck {
     struct Off {
         size_t row = 0;  // in the manifest
@@ -199,19 +197,19 @@ struct SpeechDurationsCheck {
 };
 SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                           const std::vector<int64_t>& frames, const AudioDurationsCount& count,
-                                          const audio::AudioFeatureSpec& spec, int rate);
+                                          int hop, int rate);
 // Why they cannot be read: how many rows are further off, the first three by
-// line with both numbers, the hop of `spec` at `rate`; empty when they can.
+// line with both numbers, `hop` and `rate`; empty when they can.
 std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                    const std::vector<int64_t>& frames, const AudioDurationsCount& count,
-                                   const audio::AudioFeatureSpec& spec, int rate);
+                                   int hop, int rate);
 // A common hop and sample rate at which the whole numbers of every row add up
 // to its Mel frames, the closest one in all; nullopt when there is none, or a
 // number is not whole. A guess to offer, never to use unasked.
 std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const AudioManifest& manifest,
                                                                const std::vector<size_t>& rows,
                                                                const std::vector<int64_t>& frames,
-                                                               const audio::AudioFeatureSpec& spec, int rate);
+                                                               int hop, int rate);
 // Why `rows` cannot be aligned by a Monotonic Alignment node (TOFIX251
 // 251.16a, design tofix251_s16 A7): the first row whose text (read with
 // `lowercase`, as the vocabulary reads it) has more characters than its Mel

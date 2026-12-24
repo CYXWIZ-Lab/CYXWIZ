@@ -43,7 +43,7 @@ PreparedAudioReader::PreparedAudioReader(
       preprocessing_(preprocess_config)
 {
     // Loading settings come from the Data Input entry; the features come only
-    // from the graph's Spectrogram / Mel Spectrogram / MFCC node (TOFIX129 B-9),
+    // from the graph's feature node (TOFIX129 B-9),
     // and without one the model reads the raw waveform (TOFIX251 251.10d).
     if (!preprocess_config.has_feature_node && preprocess_config.has_augmentation &&
         preprocess_config.augmentation.OnFeatures())
@@ -59,7 +59,7 @@ PreparedAudioReader::PreparedAudioReader(
     feature_shape_ = AudioFeatureShapeOf(preprocessing_, sample_rate_, clip_samples_);
     if (!feature_shape_.error.empty())
         throw std::invalid_argument("the recordings give no features: " + feature_shape_.error);
-    minimum_samples_ = preprocessing_.has_feature_node ? MinimumClipSamples(AudioFeatureSpecOf(preprocessing_, sample_rate_))
+    minimum_samples_ = preprocessing_.has_feature_node ? AudioFeatureLeastSamples(preprocessing_, sample_rate_)
                                                        : 1;
     set_kind_ = PreparedAudioKindFor(clip_mode_, preprocessing_);
 }
@@ -285,8 +285,9 @@ af::array PreparedAudioReader::Scale(const af::array& features, const std::vecto
     if (statistics_ == "per_clip") {
         // The population mean and std of each clip's own frames; a clip whose
         // values are all the same is only centred. With deltas, each block
-        // (the feature, its deltas, its delta-deltas) by its own: their values
-        // lie on other scales.
+        // (the feature, its deltas, its delta-deltas) by its own, and each
+        // extra value (a loudness, a frequency in Hz) by its own: their
+        // values lie on other scales.
         const auto per_clip = [&](const af::array& block, const af::array& block_mask) {
             const auto over = [&](const af::array& per) {
                 return af::tile(per, static_cast<unsigned>(block.dims(0)), static_cast<unsigned>(frames));
@@ -297,16 +298,20 @@ af::array PreparedAudioReader::Scale(const af::array& features, const std::vecto
             const af::array variance = af::sum(af::sum(centred * centred, 0), 1) / count;
             return centred / over(af::select(variance > 1e-8f, af::sqrt(variance), 1.0));
         };
-        const auto blocks = static_cast<dim_t>(AudioFeatureBlocks(preprocessing_));
-        if (blocks == 1) {
+        const auto width = static_cast<dim_t>(AudioFeatureBaseBins(preprocessing_));
+        const dim_t in_blocks = preprocessing_.has_feature_node
+                                    ? width * static_cast<dim_t>(AudioFeatureBlocks(preprocessing_))
+                                    : bins;
+        if (bins == width || !preprocessing_.has_feature_node) {
             scaled = per_clip(features, mask);
         } else {
-            const dim_t width = bins / blocks;
-            for (dim_t block = 0; block < blocks; ++block) {
-                const af::seq rows(static_cast<double>(block * width), static_cast<double>((block + 1) * width - 1));
+            for (dim_t first = 0; first < bins;) {
+                const dim_t next = first + (first < in_blocks ? width : 1);
+                const af::seq rows(static_cast<double>(first), static_cast<double>(next - 1));
                 af::array part = per_clip(features(rows, af::span, af::span), mask(rows, af::span, af::span));
                 part.eval();
-                scaled = block == 0 ? part : af::join(0, scaled, part);
+                scaled = first == 0 ? part : af::join(0, scaled, part);
+                first = next;
             }
         }
     } else if (statistics_ == "per_bin") {
@@ -429,7 +434,9 @@ void PreparedAudioReader::RecordFeatureDevice(bool from_cache) {
     const std::string line =
         std::string(AudioFeatureName(preprocessing_.feature_type)) + " of " + std::to_string(set_->Count()) +
         " clips x " + (clip_mode_ == AudioClipMode::Whole ? "up to " : "") + std::to_string(clip_samples_) +
-        " samples (FFT size " + std::to_string(preprocessing_.spec.n_fft) + ", " +
+        " samples (" + (preprocessing_.feature_type == AudioFeatureType::KaldiFilterbank
+                            ? "a frame every " + std::to_string(AudioFeatureHop(preprocessing_, sample_rate_)) + " samples"
+                            : "FFT size " + std::to_string(preprocessing_.spec.n_fft)) + ", " +
         (clip_mode_ == AudioClipMode::Whole ? "up to " : "") + std::to_string(feature_shape_.frames) + " frames a clip) on " +
         NeuralDevicePlatformName(device.platform) + ":" + std::to_string(device.device_id) +
         (once ? from_cache ? ", computed once before (prepared audio set)" : ", computed once into the prepared audio set"

@@ -108,12 +108,13 @@ af::array AugmentAudioWaveforms(const af::array& waveforms, const std::vector<in
 
 af::array MaskAudioFeatures(const af::array& features, const std::vector<int32_t>& own_frames,
                             const std::vector<int64_t>& rows, uint64_t round, const AudioAugmentationSpec& spec,
-                            size_t blocks, const char* uploader) {
+                            size_t blocks, size_t extra, const char* uploader) {
     const size_t clips = rows.size();
-    if (blocks < 1 || features.dims(0) % static_cast<dim_t>(blocks) != 0)
-        throw std::invalid_argument("audio masks: " + std::to_string(features.dims(0)) + " bins are not " +
+    const int64_t in_blocks = features.dims(0) - static_cast<int64_t>(extra);
+    if (blocks < 1 || in_blocks < 1 || in_blocks % static_cast<int64_t>(blocks) != 0)
+        throw std::invalid_argument("audio masks: " + std::to_string(in_blocks) + " bins are not " +
                                     std::to_string(blocks) + " blocks of one width");
-    const int64_t bins = features.dims(0) / static_cast<dim_t>(blocks);  // one block's
+    const int64_t bins = in_blocks / static_cast<int64_t>(blocks);  // one block's
     std::vector<AudioMaskDraws> draws(clips);
     size_t most_bins = 0, most_frames = 0;
     for (size_t c = 0; c < clips; ++c) {

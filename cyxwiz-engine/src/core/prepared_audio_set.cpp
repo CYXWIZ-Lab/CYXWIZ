@@ -97,9 +97,28 @@ std::string Number(double value) {
     return text;
 }
 
-// Every setting of the feature node, in words: another value is another set.
-// The deltas are named only when there are some, so the sets made before them
+const char* OnOff(bool on) { return on ? "1" : "0"; }
+
+// The options that are on, each named only then: the sets made before them
 // keep their keys.
+std::string OptionsText(const AudioFeatureOptions& options) {
+    std::string text;
+    if (options.preemphasis != 0.0f) text += " preemphasis=" + Number(options.preemphasis);
+    if (options.pcen) {
+        const audio::PcenSpec& p = *options.pcen;
+        text += " pcen_gain=" + Number(p.gain) + " pcen_bias=" + Number(p.bias) + " pcen_power=" + Number(p.power) +
+                " pcen_time_constant=" + Number(p.time_constant) + " pcen_epsilon=" + Number(p.epsilon);
+    }
+    const auto values = AudioFrameValueFlags(options.frame_values);
+    for (size_t i = 0; i < values.size(); ++i)
+        if (values[i]) text += std::string(" add=") + kAudioFrameValueWords[i];
+    if (options.frame_values.rolloff) text += " rolloff_share=" + Number(options.frame_values.rolloff_share);
+    return text;
+}
+
+// Every setting of the feature node, in words: another value is another set.
+// The deltas and the options are named only when there are some, so the sets
+// made before them keep their keys.
 std::string FeatureText(const AudioPreprocessingConfig& features) {
     const audio::AudioFeatureSpec& s = features.spec;
     if (features.feature_type == AudioFeatureType::Pitch) {
@@ -112,6 +131,24 @@ std::string FeatureText(const AudioPreprocessingConfig& features) {
                " f_max=" + Number(p.f_max) + " threshold=" + Number(p.threshold) +
                " pitch_version=" + std::to_string(p.pitch_version);
     }
+    if (features.feature_type == AudioFeatureType::KaldiFilterbank) {
+        const audio::KaldiFbankSpec& k = features.options.kaldi;
+        return std::string("feature=") + AudioFeatureName(features.feature_type) +
+               " frame_length_ms=" + Number(k.frame_length_ms) + " frame_shift_ms=" + Number(k.frame_shift_ms) +
+               " window=" + kAudioKaldiWindowWords.at(static_cast<size_t>(k.window)) +
+               " preemphasis=" + Number(k.preemphasis) + " remove_dc_offset=" + OnOff(k.remove_dc_offset) +
+               " round_to_power_of_two=" + OnOff(k.round_to_power_of_two) + " snip_edges=" + OnOff(k.snip_edges) +
+               " n_mels=" + std::to_string(k.n_mels) + " f_min=" + Number(k.f_min) + " f_max=" + Number(k.f_max) +
+               " power=" + OnOff(k.use_power) + " log=" + OnOff(k.use_log) +
+               " sixteen_bit=" + OnOff(features.options.kaldi_sixteen_bit);
+    }
+    if (features.feature_type == AudioFeatureType::Chroma)
+        return std::string("feature=") + AudioFeatureName(features.feature_type) + " n_fft=" + std::to_string(s.n_fft) +
+               " win_length=" + std::to_string(s.WinLength()) + " hop=" + std::to_string(s.HopLength()) +
+               " window=" + kAudioWindowWords.at(static_cast<size_t>(s.window)) + " center=" + OnOff(s.center) +
+               " pad=" + kAudioPadWords.at(static_cast<size_t>(s.pad_mode)) +
+               " classes=" + std::to_string(features.options.chroma_classes) +
+               " tuning=" + Number(features.options.chroma_tuning);
     const std::string deltas = features.deltas == AudioDeltas::None
                                    ? std::string()
                                    : std::string(" deltas=") + kAudioDeltaWords.at(static_cast<size_t>(features.deltas)) +
@@ -124,7 +161,7 @@ std::string FeatureText(const AudioPreprocessingConfig& features) {
            " mel_scale=" + kAudioMelScaleWords.at(static_cast<size_t>(s.mel_scale)) +
            " mel_norm=" + kAudioMelNormWords.at(static_cast<size_t>(s.mel_norm)) +
            " scale=" + kAudioScaleWords.at(static_cast<size_t>(s.scale)) + " floor=" + Number(s.floor) +
-           " top_db=" + Number(s.top_db) + " n_mfcc=" + std::to_string(s.n_mfcc) + deltas;
+           " top_db=" + Number(s.top_db) + " n_mfcc=" + std::to_string(s.n_mfcc) + deltas + OptionsText(features.options);
 }
 
 std::shared_ptr<const arrow::KeyValueMetadata> Metadata(std::vector<std::string> keys, std::vector<std::string> values) {
@@ -203,9 +240,12 @@ uint64_t PreparedAudioClipWorkingBytes(int64_t samples, const PreparedAudioSpec&
     const auto n = static_cast<uint64_t>(std::max<int64_t>(1, samples));
     uint64_t bytes = n * sizeof(float) * 3;  // decoded, uploaded, resampled
     if (spec.kind != PreparedAudioKind::Features) return bytes;
-    const audio::AudioFeatureSpec& s = spec.features.spec;
-    const auto fft = static_cast<uint64_t>(std::max(1, s.n_fft));
-    const auto hop = static_cast<uint64_t>(std::max(1, s.HopLength()));
+    // A Kaldi Filterbank frames in blocks it bounds itself: counted as if it
+    // held every frame at once.
+    const bool kaldi = spec.features.feature_type == AudioFeatureType::KaldiFilterbank;
+    const auto fft = static_cast<uint64_t>(std::max(
+        1, kaldi ? AudioKaldiSpecOf(spec.features.options, spec.sample_rate).FftSize() : spec.features.spec.n_fft));
+    const auto hop = static_cast<uint64_t>(std::max(1, AudioFeatureHop(spec.features, spec.sample_rate)));
     const uint64_t frames = n / hop + 1;
     if (spec.features.feature_type == AudioFeatureType::Pitch) {
         // MeasurePitch frames the clips in blocks it bounds itself: beside
@@ -220,6 +260,9 @@ uint64_t PreparedAudioClipWorkingBytes(int64_t samples, const PreparedAudioSpec&
     // Deltas: the joined features (every block) and a working pair per block.
     const uint64_t blocks = AudioFeatureBlocks(spec.features);
     if (blocks > 1) bytes += frames * spectrum * sizeof(float) * blocks * 3;
+    // The values measured on the spectrum: it is kept beside the feature, with
+    // its magnitude and a working copy.
+    if (spec.features.options.frame_values.Spectral()) bytes += frames * spectrum * sizeof(float) * 3;
     return bytes;
 }
 
@@ -488,7 +531,7 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
         }
         bins = shape.bins;
         if (spec.clip_mode != AudioClipMode::Whole) fixed_frames = shape.frames;
-        minimum = MinimumClipSamples(AudioFeatureSpecOf(node, rate));
+        minimum = AudioFeatureLeastSamples(node, rate);
     }
     const size_t fixed = fixed_frames * bins;
     const auto item = arrow::field("item", arrow::float32(), false);

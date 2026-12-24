@@ -83,6 +83,10 @@ std::string FeatureNodeKey(const std::vector<::gui::MLNode>& nodes, FeatureAfter
 // Features row.
 std::string FeatureFacts(const AudioPreprocessingConfig& feature);
 
+// "The model reads 82 values per frame: 80 Mel bands and 2 extra values.":
+// under a feature node's Extra values per frame.
+std::string FrameValuesLine(const AudioPreprocessingConfig& feature);
+
 // Normalize's statistics, in the order Properties lists them.
 struct StatisticsChoice {
     std::string word;   // the node's `statistics` value

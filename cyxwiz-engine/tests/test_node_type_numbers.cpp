@@ -419,9 +419,11 @@ static_assert(Number(NodeType::CoxModel) == 398);
 static_assert(Number(NodeType::MelToAudio) == 399);
 static_assert(Number(NodeType::Pitch) == 400);
 static_assert(Number(NodeType::DurationAverage) == 401);
+static_assert(Number(NodeType::KaldiFilterbank) == 402);
+static_assert(Number(NodeType::Chroma) == 403);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 402);
+static_assert(Number(NodeType::Unknown) == 404);
 
 }  // namespace
 

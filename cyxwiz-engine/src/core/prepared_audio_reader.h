@@ -112,7 +112,7 @@ private:
     int sample_rate_ = 0;                     // Hz
     AudioClipMode clip_mode_ = AudioClipMode::Head;
     int64_t clip_samples_ = 0;                // the length cap, or in Whole mode the longest recording
-    int64_t minimum_samples_ = 1;             // MinimumClipSamples of the feature node
+    int64_t minimum_samples_ = 1;             // AudioFeatureLeastSamples of the feature node
     AudioPreprocessingConfig preprocessing_;  // the graph's feature and augmentation nodes
 
     AudioFeatureShape feature_shape_;

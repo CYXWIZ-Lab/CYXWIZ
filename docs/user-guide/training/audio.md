@@ -64,8 +64,9 @@ class names can use any language's letters.
 Several channels are averaged into one. The classes are numbered in the order
 of their names (`2` before `10`), the same for class folders and a labels CSV.
 
-Next, add a **Mel Spectrogram**, **Spectrogram** or **MFCC** node after the
-Data Loader: it turns the sound into the features the model reads. A compile
+Next, add a **Mel Spectrogram**, **Spectrogram**, **MFCC**, **Kaldi
+Filterbank** or **Chroma** node after the Data Loader: it turns the sound into
+the features the model reads. A compile
 without one is refused, and its message offers to add one.
 
 ## What the model reads
@@ -78,6 +79,8 @@ The feature node cuts each clip into frames of **n_fft** samples,
 | **Spectrogram** | `n_fft / 2 + 1` frequencies |
 | **Mel Spectrogram** | `n_mels` mel bands, spaced as the ear hears them |
 | **MFCC** | `n_mfcc` cepstral coefficients, the cosine transform of the mel bands |
+| **Kaldi Filterbank** | Mel bands as the Kaldi speech toolkit computes them (see [Match a model trained with Kaldi](#match-a-model-trained-with-kaldi)) |
+| **Chroma** | How much of each note of the octave sounds (see [Read the notes of music](#read-the-notes-of-music)) |
 
 Each clip's features are computed from that clip alone: the edge of a
 shorter clip is mirrored at its own end, the dB floor is below its own
@@ -232,7 +235,7 @@ audio graph starts at **Per bin, fitted on Train**:
 - **Per clip**: each clip by the mean and standard deviation of its own
   frames. With the feature node's **Deltas**, the values, the deltas and the
   delta-deltas each by their own mean and standard deviation, since they lie
-  on other scales. Nothing is kept. An older Engine did much the same to every audio
+  on other scales; each of the **Extra values per frame** by its own too. Nothing is kept. An older Engine did much the same to every audio
   graph without being asked (it counted the padding too); choose this to
   keep that.
 - **Same for every channel**: the one mean and standard deviation typed on
@@ -247,7 +250,8 @@ display immediately. **What it does** says what the node computes.
 
 ## Set the feature node
 
-Select the node: its settings are in **Properties**. They are torchaudio's
+Select the node: its settings are in **Properties**. This section is about
+**Spectrogram**, **Mel Spectrogram** and **MFCC**. They are torchaudio's
 (`Spectrogram`, `MelSpectrogram`, `MFCC` and `AmplitudeToDB`), with
 torchaudio's defaults and the same results. A new node gives dB, as
 torchaudio's `MFCC` does; its `Spectrogram` and `MelSpectrogram` give plain
@@ -261,18 +265,97 @@ values and leave dB to `AmplitudeToDB`.
 | **Window** | How a frame fades in and out: Hann, Hamming or Rectangular. | Hann |
 | **Centre frames** | Frames are centred on every hop, the clip extended by half of N FFT at each end. Off, only whole frames inside the clip. | On |
 | **Padding** | What the clip is extended with: its reflection, zeros or its edge sample. | Reflection |
+| **Pre-emphasis** | Lifts the high frequencies of the clip before its frames are cut; speech commonly uses 0.97. `0` is off. | 0 |
 | **Power** | The magnitude of a frequency, or its square, the power. | Power |
 | **N Mels**, **F min**, **F max** | The number of mel bands and the frequencies they span. An F max of `0` is half the sample rate. | 128, 0, 0 |
 | **Mel scale**, **Mel norm** | HTK or Slaney (librosa's) spacing; Slaney norm gives every band the same area. | HTK, none |
 | **N MFCC** | The coefficients kept, at most N Mels. | 40 |
-| **Scale** | dB, the natural logarithm, or the plain (linear) values. On an **MFCC** it is **Mel input**, what the transform reads: dB or the natural logarithm. | dB |
+| **Scale** | dB, the natural logarithm, the plain (linear) values, or [PCEN](#even-out-the-loudness-with-pcen). On an **MFCC** it is **Mel input**, what the transform reads: dB or the natural logarithm. | dB |
 | **Top dB** | The quietest value kept, below the clip's own loudest. `0` keeps all. | 80 |
 | **Floor** | The smallest value a logarithm is taken of. | 1e-10 |
+| **Extra values per frame** | Loudness and what the spectrum looks like, one value each, after the others: see [Add values to every frame](#add-values-to-every-frame). | None |
 | **Deltas** | Each value's change over time, appended after the values: **Delta** doubles the values per frame, **Delta and delta-delta** (the deltas' own change) triples them. | None |
 | **Delta window** | Frames each delta reads: odd, 3 to 99. | 5 |
 
 To repeat a torchaudio or librosa pipeline, give the node the same numbers.
 Speech at 16 kHz is often read with N FFT 400, Hop length 160 and 80 mels.
+
+### Even out the loudness with PCEN
+
+Set **Scale** to **PCEN** on a **Spectrogram** or **Mel Spectrogram** to read
+sound recorded near and far, or over a steady hum. PCEN (per-channel energy
+normalization) divides each band by its own loudness of the moment before,
+then takes a root, instead of a logarithm:
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| **Gain** | `1` takes the loudness out, `0` leaves it. | 0.98 |
+| **Bias** | Added before the root and taken off after it. | 2 |
+| **PCEN power** | The root: lower squeezes more. | 0.5 |
+| **Time constant (s)** | How long the loudness is averaged over. | 0.4 |
+| **Epsilon** | What counts as silence, as an energy. | 0.000001 |
+
+They are librosa's `pcen` settings, and the numbers are librosa's but for the
+start: the average starts at each clip's first frame, not at 1. A silent band
+is 0, so an **Audio Augmentation**'s masks need no Normalize after it. An
+**MFCC** has no PCEN, because its transform is of a logarithm.
+
+### Add values to every frame
+
+**Extra values per frame** adds one value a frame for each box you check, on
+the node's own frames:
+
+| Box | What it measures |
+| --- | --- |
+| **Loudness (RMS)** | The root of the mean square of the frame's samples |
+| **Zero crossings** | The share of samples where the sound changes sign: high for hiss, low for a hum |
+| **Spectral centroid** | The mean frequency of the frame's magnitude spectrum, in Hz: how bright it sounds |
+| **Spectral bandwidth** | How far the frequencies spread around it, in Hz |
+| **Spectral rolloff** | The frequency below which **Rolloff share** of the magnitude lies, in Hz |
+
+They are librosa's. The line under the boxes says what the model then reads:
+"The model reads 82 values per frame: 80 Mel bands and 2 extra values."
+
+- They come last, after the values and their deltas, and have no deltas of
+  their own.
+- The last three are in Hz, thousands beside values of a few tens. Put a
+  **Normalize** after the node: **Per bin** and **Per clip** scale each by its
+  own mean and standard deviation. **Compile** warns when none follows.
+- With **Pre-emphasis** they are measured on the lifted clip.
+- An **Audio Augmentation**'s frequency masks leave them, since they are no
+  bins; a time mask covers them with the rest of its frames.
+
+A model that Speak runs, or a **Mel to Audio** node, needs the plain Mel:
+extra values, deltas, PCEN and Pre-emphasis are refused there by name.
+
+### Match a model trained with Kaldi
+
+**Kaldi Filterbank** gives the log mel energies that models trained with
+Kaldi, ESPnet or WeNet read (torchaudio's `compliance.kaldi.fbank` without
+its random dither). No setting of a Mel Spectrogram gives the same numbers:
+frames are set in milliseconds and start with the clip, each frame loses its
+mean and is pre-emphasised by itself, and the mel scale and window are
+Kaldi's own.
+
+Give the node the model's numbers; its defaults are Kaldi's (25 ms frames
+every 10 ms, 23 bands from 20 Hz). Set **Sample scale** to **Times 32768** for
+a model that Kaldi itself trained, which reads samples as 16-bit numbers. With
+**Only whole frames** off there is a frame for every shift, and the clip is
+mirrored at its ends. The logarithm's silence is not 0, so use an **Audio
+Augmentation**'s masks with a **Normalize** after the node.
+
+### Read the notes of music
+
+**Chroma** says which notes of the octave sound in a frame, the same note in
+every octave counted together: 12 values from 0 to 1, C first, the loudest
+note 1 (librosa's `chroma_stft`). It suits chords, keys and cover songs, and
+says little about speech.
+
+- A long **N FFT** tells low notes apart: 2048 at 22,050 Hz does so from about
+  180 Hz up.
+- **Tuning** says how far the music is from A = 440 Hz, in classes. librosa
+  guesses it from each recording; here it is a setting, the same for all.
+- A silent frame is 0.
 
 ### Deltas
 
@@ -437,7 +520,7 @@ in the CSV, **Train** and **Run Test** stop and name the change: open the
 
 A model only understands the features it learned from, so a run's checkpoints
 record them: the sample rate, the clip mode and length, every setting of the
-feature node (its **Deltas** and window included), the Normalize statistics and, for **Per bin**, the fitted
+feature node (its **Deltas** and window, PCEN and extra values included), the Normalize statistics and, for **Per bin**, the fitted
 values. **Run Test**, a warm start and a resumed run compare them with
 the graph and the recordings as they are now, and stop when one differs, with
 its name: "the Mel Spectrogram's scale is now log; the model trained with db".
@@ -522,6 +605,14 @@ holds its recordings directly while **Labels from** is **Class folders**.
 clips are no longer than half of **n_fft**, so there is nothing to mirror past
 their ends. Set a longer **Length** on the Data Input, or a smaller **n_fft**
 on the feature node.
+
+**"adds frequencies in Hz to every frame"**: the feature node has a spectral
+centroid, bandwidth or rolloff on and no **Normalize** brings them to the
+scale of its other values. Add one with **Per bin** or **Per clip**.
+
+**"... a frame here needs ..."**: the clips are shorter than one frame of the
+**Kaldi Filterbank**. Set a longer **Length** on the Data Input, or a shorter
+**Frame length** on the node.
 
 **"both turn the clips into features"**: the graph has two feature nodes.
 Keep one: an **MFCC** makes its own mel bands, so it needs no **Mel

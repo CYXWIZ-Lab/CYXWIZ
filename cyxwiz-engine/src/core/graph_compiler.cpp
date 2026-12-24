@@ -2171,10 +2171,6 @@ void ApplyAudioFeatureShape(const gui::MLNode& node, TrainingConfiguration& conf
     }
 }
 
-bool IsAudioFeatureNode(gui::NodeType type) {
-    return type == gui::NodeType::Spectrogram || type == gui::NodeType::MelSpectrogram || type == gui::NodeType::MFCC;
-}
-
 // The model's steps in words: a clip's frames (a feature node) or its samples
 // (the raw waveform).
 const char* AudioStepsWord(const TrainingConfiguration& config) {
@@ -3865,7 +3861,7 @@ void ApplyAudioWaveformShape(TrainingConfiguration& config, const std::vector<gu
     if (shape.error.empty()) ApplyAudioInputShape(shape, config);
 }
 
-// The Spectrogram, Mel Spectrogram and MFCC nodes linked straight from the
+// The feature nodes linked straight from the
 // audio pin of a Data Loader that gives a paired speech set's parts, in link
 // order (TOFIX251 251.14, Q15 R1; 251.13b). One the model does not read gives
 // the frames a run counts the durations in; its output can stay unlinked.
@@ -7787,7 +7783,8 @@ TrainingConfiguration GraphCompiler::Compile(
     if (const auto& sound = config.audio_preprocessing;
         config.preprocessing_domain == PreprocessingDomain::Audio && sound.has_feature_node &&
         sound.has_augmentation && sound.augmentation.OnFeatures() &&
-        (sound.feature_type == AudioFeatureType::MFCC || sound.spec.scale != audio::FeatureScale::Linear) &&
+        (sound.feature_type == AudioFeatureType::MFCC || sound.spec.scale != audio::FeatureScale::Linear ||
+         (sound.feature_type == AudioFeatureType::KaldiFilterbank && sound.options.kaldi.use_log)) &&
         (!config.preprocessing.has_normalization || config.preprocessing.norm_statistics == "same")) {
         const auto augmentation = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
             return node.type == gui::NodeType::AudioAugmentation && ContainsWhenFiltered(training_path_ids, node.id);
@@ -7803,6 +7800,19 @@ TrainingConfiguration GraphCompiler::Compile(
                  "instead of hiding one: add a Normalize with per-clip or per-bin statistics after the feature "
                  "node, or set both mask probabilities to 0",
                  augmentation != nodes.end() ? augmentation->id : -1, name);
+    }
+    // The spectral values are in Hz: thousands, beside bands of a few tens.
+    if (const auto& sound = config.audio_preprocessing;
+        config.preprocessing_domain == PreprocessingDomain::Audio && sound.has_feature_node &&
+        sound.options.frame_values.Spectral() &&
+        (!config.preprocessing.has_normalization || config.preprocessing.norm_statistics == "same")) {
+        const gui::MLNode* feature = FindNodeById(nodes, sound.feature_node_id);
+        const std::string name = feature ? feature->name : std::string("The feature node");
+        AddIssue(config, IssueLevel::Warning,
+                 "'" + name + "' adds frequencies in Hz to every frame, thousands beside values of a few tens, and no "
+                 "Normalize brings them to one scale: the model would learn from little else. Add a Normalize with "
+                 "Per bin (or Per clip) after it",
+                 sound.feature_node_id, name);
     }
 
     // Data Input only loads text (TOFIX129 B-8); a node turns it into
@@ -9688,6 +9698,8 @@ static const PreprocessingNodeSpec kPreprocessingSpecs[] = {
     {gui::NodeType::Spectrogram,        PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::MelSpectrogram,     PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::MFCC,               PreprocessingDomain::Audio,       ExtractAudioFeature},
+    {gui::NodeType::KaldiFilterbank,    PreprocessingDomain::Audio,       ExtractAudioFeature},
+    {gui::NodeType::Chroma,             PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::AudioAugmentation,  PreprocessingDomain::Audio,       ExtractAudioAugmentation},
     {gui::NodeType::Pitch,              PreprocessingDomain::Audio,       nullptr},  // CompilePitch reads it
     // Text (Arrow materializer path; extract shape only)
@@ -11270,11 +11282,21 @@ void GraphCompiler::CompilePitch(const std::vector<gui::MLNode>& nodes, const st
         if (waveform && !on_audio)
             issue(IssueLevel::Error, name + " measures the recordings: wire it from the Data Loader's audio pin.",
                   errors::Compiler::InvalidConnectivity);
-        if (on_audio && std::none_of(nodes.begin(), nodes.end(), [&](const gui::MLNode& other) {
-                return IsAudioFeatureNode(other.type) && ComesFromPin(LinkInto(other, 0, links), audio->pin_id, links);
-            }))
+        const auto feature = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& other) {
+            return on_audio && IsAudioFeatureNode(other.type) &&
+                   ComesFromPin(LinkInto(other, 0, links), audio->pin_id, links);
+        });
+        if (on_audio && feature == nodes.end())
             issue(IssueLevel::Error,
                   name + " needs a Mel Spectrogram on the same audio pin: it measures one pitch per Mel frame.",
+                  errors::Compiler::InvalidConnectivity);
+        // Its frames start with the clip and are set in milliseconds: a pitch
+        // measured on a Mel's frames would lie beside them.
+        const bool kaldi = feature != nodes.end() && feature->type == gui::NodeType::KaldiFilterbank;
+        if (kaldi)
+            issue(IssueLevel::Error,
+                  name + " is measured on the frames of a Mel Spectrogram, and '" + feature->name +
+                      "' places its frames otherwise: use a Mel Spectrogram there, or delete the Pitch.",
                   errors::Compiler::InvalidConnectivity);
 
         AudioPitchConfig pitch;
@@ -11313,7 +11335,7 @@ void GraphCompiler::CompilePitch(const std::vector<gui::MLNode>& nodes, const st
 
         // Off the training path nothing reads it, and nothing is measured.
         const auto& planned = config.graph_plan.nodes;
-        if (!on_audio || std::none_of(planned.begin(), planned.end(),
+        if (!on_audio || kaldi || std::none_of(planned.begin(), planned.end(),
                                       [&](const CompiledGraphNode& n) { return n.node_id == node.id; }))
             continue;
         config.audio_preprocessing.pitch = pitch;

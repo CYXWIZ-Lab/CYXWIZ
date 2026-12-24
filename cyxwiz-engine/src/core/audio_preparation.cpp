@@ -30,6 +30,7 @@ constexpr const char* kWaveformWord = "waveform";
 // The node's name as the canvas shows it; the raw waveform without one.
 std::string FeatureLabel(AudioFeatureType type) {
     if (type == AudioFeatureType::None) return "raw waveform";
+    if (type == AudioFeatureType::KaldiFilterbank) return "Kaldi Filterbank";
     return type == AudioFeatureType::MelSpectrogram ? "Mel Spectrogram" : AudioFeatureName(type);
 }
 
@@ -62,6 +63,24 @@ std::string DeltaPart(AudioDeltas deltas) {
     return "none";
 }
 
+// The extra values in words, "loudness (RMS), spectral centroid", or "none".
+std::string FrameValuesPart(const AudioFrameValues& values) {
+    static constexpr std::array<const char*, 5> kNames{"loudness (RMS)", "zero crossings", "spectral centroid",
+                                                       "spectral bandwidth", "spectral rolloff"};
+    const auto on = AudioFrameValueFlags(values);
+    std::string text;
+    for (size_t i = 0; i < on.size(); ++i)
+        if (on[i]) text += (text.empty() ? "" : ", ") + std::string(kNames[i]);
+    return text.empty() ? "none" : text;
+}
+
+// A double setting as the node shows it.
+std::string ShownExact(double value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.12g", value);
+    return text;
+}
+
 // What the feature is made with, in words: only the settings it uses, and a 0
 // that means "follow another setting" as the value it gives.
 using Settings = std::vector<std::pair<std::string, std::string>>;
@@ -69,14 +88,37 @@ using Settings = std::vector<std::pair<std::string, std::string>>;
 Settings SettingsOf(const AudioPreparation& p) {
     if (p.feature == AudioFeatureType::None) return {};  // the waveform: no feature settings
     const auto& s = p.spec;
-    const bool mel = p.feature != AudioFeatureType::Spectrogram;
+    const bool mel = p.feature == AudioFeatureType::MelSpectrogram || p.feature == AudioFeatureType::MFCC;
     const auto whole = [](int64_t value) { return std::to_string(value); };
+    const auto on_off = [](bool on) { return std::string(on ? "on" : "off"); };
+    if (p.feature == AudioFeatureType::KaldiFilterbank) {
+        const audio::KaldiFbankSpec k = AudioKaldiSpecOf(p.options, s.sample_rate);
+        return {{"frame length", ShownExact(k.frame_length_ms) + " ms"},
+                {"frame shift", ShownExact(k.frame_shift_ms) + " ms"},
+                {"window", Word(kAudioKaldiWindowWords, k.window)},
+                {"pre-emphasis", Shown(k.preemphasis)},
+                {"remove each frame's mean", on_off(k.remove_dc_offset)},
+                {"only whole frames", on_off(k.snip_edges)},
+                {"FFT length to a power of two", on_off(k.round_to_power_of_two)},
+                {"bands", whole(k.n_mels)},
+                {"lowest frequency", Shown(k.f_min) + " Hz"},
+                {"highest frequency", Shown(k.FMax()) + " Hz"},
+                {"spectrum", k.use_power ? "power" : "magnitude"},
+                {"logarithm", on_off(k.use_log)},
+                {"sample scale", p.options.kaldi_sixteen_bit ? "times 32768" : "as recorded"}};
+    }
     Settings out = {{"n_fft", whole(s.n_fft)},
                     {"window length", whole(s.WinLength())},
                     {"hop length", whole(s.HopLength())},
                     {"window", Word(kAudioWindowWords, s.window)},
                     {"centre frames", s.center ? "on" : "off"}};
     if (s.center) out.push_back({"padding", Word(kAudioPadWords, s.pad_mode)});
+    if (p.feature == AudioFeatureType::Chroma) {
+        out.push_back({"classes", whole(p.options.chroma_classes)});
+        out.push_back({"tuning", Shown(p.options.chroma_tuning)});
+        return out;
+    }
+    out.push_back({"pre-emphasis", Shown(p.options.preemphasis)});
     if (mel) {
         out.push_back({"n_mels", whole(s.n_mels)});
         out.push_back({"fmin", Shown(s.f_min)});
@@ -85,12 +127,22 @@ Settings SettingsOf(const AudioPreparation& p) {
         out.push_back({"mel norm", Word(kAudioMelNormWords, s.mel_norm)});
     }
     out.push_back({"power", Shown(s.power)});
-    out.push_back({"scale", Word(kAudioScaleWords, s.scale)});
+    out.push_back({"scale", p.options.pcen ? std::string(kAudioPcenWord) : Word(kAudioScaleWords, s.scale)});
+    if (p.options.pcen) {
+        const audio::PcenSpec& pcen = *p.options.pcen;
+        out.push_back({"PCEN gain", Shown(pcen.gain)});
+        out.push_back({"PCEN bias", Shown(pcen.bias)});
+        out.push_back({"PCEN power", Shown(pcen.power)});
+        out.push_back({"PCEN time constant", Shown(pcen.time_constant) + " s"});
+        out.push_back({"PCEN epsilon", Shown(pcen.epsilon)});
+    }
     if (s.scale == audio::FeatureScale::Decibel) out.push_back({"top dB", Shown(s.top_db > 0.0f ? s.top_db : 0.0f)});
     if (s.scale != audio::FeatureScale::Linear) out.push_back({"floor", Shown(s.floor)});
     if (p.feature == AudioFeatureType::MFCC) out.push_back({"n_mfcc", whole(s.n_mfcc)});
     out.push_back({"deltas", DeltaPart(p.deltas)});
     if (p.deltas != AudioDeltas::None) out.push_back({"delta window", whole(p.delta_win_length) + " frames"});
+    out.push_back({"extra values per frame", FrameValuesPart(p.options.frame_values)});
+    if (p.options.frame_values.rolloff) out.push_back({"rolloff share", Shown(p.options.frame_values.rolloff_share)});
     return out;
 }
 
@@ -140,6 +192,7 @@ std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration&
     preparation.spec = audio.spec;
     preparation.deltas = audio.deltas;
     preparation.delta_win_length = audio.delta_win_length;
+    preparation.options = audio.options;
     preparation.clip_samples = audio.clip_samples;
     preparation.clip = AudioClipModeWord(audio.clip_mode);
     preparation.normalization = config.preprocessing.has_normalization ? config.preprocessing.norm_statistics : "none";
@@ -203,6 +256,82 @@ std::string CheckpointAudioRefusal(const std::optional<AudioPreparation>& record
 
 namespace {
 
+// A Kaldi Filterbank's settings: nothing of the spec's.
+nlohmann::json KaldiToJson(const AudioFeatureOptions& options) {
+    const audio::KaldiFbankSpec& k = options.kaldi;
+    return {{"type", AudioFeatureName(AudioFeatureType::KaldiFilterbank)},
+            {"frame_length_ms", k.frame_length_ms},
+            {"frame_shift_ms", k.frame_shift_ms},
+            {"window", Word(kAudioKaldiWindowWords, k.window)},
+            {"preemphasis", k.preemphasis},
+            {"remove_dc_offset", k.remove_dc_offset},
+            {"round_to_power_of_two", k.round_to_power_of_two},
+            {"snip_edges", k.snip_edges},
+            {"n_mels", k.n_mels},
+            {"fmin", k.f_min},
+            {"fmax", k.f_max},
+            {"use_power", k.use_power},
+            {"use_log", k.use_log},
+            {"sixteen_bit", options.kaldi_sixteen_bit}};
+}
+
+void KaldiFromJson(const nlohmann::json& f, AudioFeatureOptions& options) {
+    audio::KaldiFbankSpec& k = options.kaldi;
+    k.frame_length_ms = f.at("frame_length_ms").get<double>();
+    k.frame_shift_ms = f.at("frame_shift_ms").get<double>();
+    k.window = FromWord<audio::KaldiWindow>(kAudioKaldiWindowWords, f, "window");
+    k.preemphasis = f.at("preemphasis").get<float>();
+    k.remove_dc_offset = f.at("remove_dc_offset").get<bool>();
+    k.round_to_power_of_two = f.at("round_to_power_of_two").get<bool>();
+    k.snip_edges = f.at("snip_edges").get<bool>();
+    k.n_mels = f.at("n_mels").get<int>();
+    k.f_min = f.at("fmin").get<float>();
+    k.f_max = f.at("fmax").get<float>();
+    k.use_power = f.at("use_power").get<bool>();
+    k.use_log = f.at("use_log").get<bool>();
+    options.kaldi_sixteen_bit = f.at("sixteen_bit").get<bool>();
+}
+
+// The options that are on, into the feature's fields: a record without them
+// is the one an Engine before them wrote.
+void OptionsToJson(const AudioFeatureOptions& options, nlohmann::json& f) {
+    if (options.preemphasis != 0.0f) f["preemphasis"] = options.preemphasis;
+    if (options.pcen)
+        f["pcen"] = {{"gain", options.pcen->gain},
+                     {"bias", options.pcen->bias},
+                     {"power", options.pcen->power},
+                     {"time_constant", options.pcen->time_constant},
+                     {"epsilon", options.pcen->epsilon}};
+    const AudioFrameValues& values = options.frame_values;
+    if (values.Count() == 0) return;
+    const auto on = AudioFrameValueFlags(values);
+    for (size_t i = 0; i < on.size(); ++i)
+        if (on[i]) f["frame_values"].push_back(kAudioFrameValueWords[i]);
+    if (values.rolloff) f["rolloff_share"] = values.rolloff_share;
+}
+
+void OptionsFromJson(const nlohmann::json& f, AudioFeatureOptions& options) {
+    if (f.contains("preemphasis")) options.preemphasis = f.at("preemphasis").get<float>();
+    if (f.contains("pcen")) {
+        const auto& pcen = f.at("pcen");
+        options.pcen = audio::PcenSpec{pcen.at("gain").get<float>(), pcen.at("bias").get<float>(),
+                                       pcen.at("power").get<float>(), pcen.at("time_constant").get<float>(),
+                                       pcen.at("epsilon").get<float>()};
+    }
+    if (!f.contains("frame_values")) return;
+    AudioFrameValues& values = options.frame_values;
+    const std::array<bool*, 5> flags{&values.rms, &values.zero_crossings, &values.centroid, &values.bandwidth,
+                                     &values.rolloff};
+    for (const auto& word : f.at("frame_values")) {
+        const std::string name = word.get<std::string>();
+        size_t i = 0;
+        while (i < flags.size() && name != kAudioFrameValueWords[i]) ++i;
+        if (i == flags.size()) throw std::runtime_error("unknown audio value per frame '" + name + "'");
+        *flags[i] = true;
+    }
+    if (values.rolloff) values.rolloff_share = f.at("rolloff_share").get<float>();
+}
+
 nlohmann::json FeatureToJson(const AudioPreparation& p) {
     const auto& s = p.spec;
     if (p.feature == AudioFeatureType::None)
@@ -211,30 +340,43 @@ nlohmann::json FeatureToJson(const AudioPreparation& p) {
                 {"clip", {{"samples", p.clip_samples}, {"part", p.clip}}},
                 {"feature", {{"type", kWaveformWord}}},
                 {"normalization", p.normalization}};
-    return {{"dsp_version", s.dsp_version},
-            {"decode", {{"sample_rate", s.sample_rate}, {"channels", p.channels}}},
-            {"clip", {{"samples", p.clip_samples}, {"part", p.clip}}},
-            {"feature",
-             {{"type", AudioFeatureName(p.feature)},
-              {"n_fft", s.n_fft},
-              {"win_length", s.win_length},
-              {"hop_length", s.hop_length},
-              {"window", Word(kAudioWindowWords, s.window)},
-              {"center", s.center},
-              {"pad_mode", Word(kAudioPadWords, s.pad_mode)},
-              {"power", s.power},
-              {"n_mels", s.n_mels},
-              {"fmin", s.f_min},
-              {"fmax", s.f_max},
-              {"mel_scale", Word(kAudioMelScaleWords, s.mel_scale)},
-              {"mel_norm", Word(kAudioMelNormWords, s.mel_norm)},
-              {"scale", Word(kAudioScaleWords, s.scale)},
-              {"floor", s.floor},
-              {"top_db", s.top_db},
-              {"n_mfcc", s.n_mfcc},
-              {"deltas", Word(kAudioDeltaWords, p.deltas)},
-              {"delta_win_length", p.delta_win_length}}},
-            {"normalization", p.normalization}};
+    if (p.feature == AudioFeatureType::KaldiFilterbank)
+        return {{"dsp_version", s.dsp_version},
+                {"decode", {{"sample_rate", s.sample_rate}, {"channels", p.channels}}},
+                {"clip", {{"samples", p.clip_samples}, {"part", p.clip}}},
+                {"feature", KaldiToJson(p.options)},
+                {"normalization", p.normalization}};
+    nlohmann::json j = {
+        {"dsp_version", s.dsp_version},
+        {"decode", {{"sample_rate", s.sample_rate}, {"channels", p.channels}}},
+        {"clip", {{"samples", p.clip_samples}, {"part", p.clip}}},
+        {"feature",
+         {{"type", AudioFeatureName(p.feature)},
+          {"n_fft", s.n_fft},
+          {"win_length", s.win_length},
+          {"hop_length", s.hop_length},
+          {"window", Word(kAudioWindowWords, s.window)},
+          {"center", s.center},
+          {"pad_mode", Word(kAudioPadWords, s.pad_mode)},
+          {"power", s.power},
+          {"n_mels", s.n_mels},
+          {"fmin", s.f_min},
+          {"fmax", s.f_max},
+          {"mel_scale", Word(kAudioMelScaleWords, s.mel_scale)},
+          {"mel_norm", Word(kAudioMelNormWords, s.mel_norm)},
+          {"scale", Word(kAudioScaleWords, s.scale)},
+          {"floor", s.floor},
+          {"top_db", s.top_db},
+          {"n_mfcc", s.n_mfcc},
+          {"deltas", Word(kAudioDeltaWords, p.deltas)},
+          {"delta_win_length", p.delta_win_length}}},
+        {"normalization", p.normalization}};
+    if (p.feature == AudioFeatureType::Chroma) {
+        j["feature"]["n_chroma"] = p.options.chroma_classes;
+        j["feature"]["tuning"] = p.options.chroma_tuning;
+    }
+    OptionsToJson(p.options, j["feature"]);
+    return j;
 }
 
 }  // namespace
@@ -272,9 +414,19 @@ AudioPreparation AudioPreparationFromJson(const nlohmann::json& j) {
         p.pitch = read;
     }
     if (type == kWaveformWord) return p;  // the raw waveform: no feature settings
-    for (const auto known : {AudioFeatureType::Spectrogram, AudioFeatureType::MelSpectrogram, AudioFeatureType::MFCC})
+    for (const auto known : {AudioFeatureType::Spectrogram, AudioFeatureType::MelSpectrogram, AudioFeatureType::MFCC,
+                             AudioFeatureType::KaldiFilterbank, AudioFeatureType::Chroma})
         if (type == AudioFeatureName(known)) p.feature = known;
     if (p.feature == AudioFeatureType::None) throw std::runtime_error("unknown audio feature '" + type + "'");
+    if (p.feature == AudioFeatureType::KaldiFilterbank) {
+        KaldiFromJson(f, p.options);
+        return p;
+    }
+    if (p.feature == AudioFeatureType::Chroma) {
+        p.options.chroma_classes = f.at("n_chroma").get<int>();
+        p.options.chroma_tuning = f.at("tuning").get<float>();
+    }
+    OptionsFromJson(f, p.options);
     s.n_fft = f.at("n_fft").get<int>();
     s.win_length = f.at("win_length").get<int>();
     s.hop_length = f.at("hop_length").get<int>();

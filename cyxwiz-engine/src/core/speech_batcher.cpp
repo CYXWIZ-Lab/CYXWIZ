@@ -199,15 +199,15 @@ void SpeechBatcher::PrepareData(const std::function<bool()>& stopped) {
     // the set: the frames its audio field carries.
     const std::vector<size_t> usable = manifest_->UsableRows();
     const std::vector<int64_t> frames = PreparedFrames(usable);
-    const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(reader_.Preprocessing(), reader_.SampleRate());
-    if (const std::string refusal = SpeechDurationsRefusal(*manifest_, usable, frames, durations_count_, spec, reader_.SampleRate());
+    const int hop = AudioFeatureHop(reader_.Preprocessing(), reader_.SampleRate());
+    if (const std::string refusal = SpeechDurationsRefusal(*manifest_, usable, frames, durations_count_, hop, reader_.SampleRate());
         !refusal.empty())
         throw std::runtime_error(refusal);
     durations_.clear();
     durations_start_.assign(manifest_->rows.size(), -1);
     for (size_t i = 0; i < usable.size(); ++i) {
         const auto fitted = FitSpeechDurations(
-            SpeechDurationsToMelFrames(manifest_->rows[usable[i]].durations, durations_count_, spec.HopLength(),
+            SpeechDurationsToMelFrames(manifest_->rows[usable[i]].durations, durations_count_, hop,
                                        reader_.SampleRate()),
             frames[i]);
         if (!fitted)  // a row without durations: the Data Input left none usable without them

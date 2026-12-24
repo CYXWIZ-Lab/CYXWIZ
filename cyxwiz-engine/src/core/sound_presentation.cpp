@@ -136,10 +136,10 @@ const char* ScaleWord(audio::FeatureScale scale) {
     return "linear";
 }
 
-std::string MelSettingsText(const audio::AudioFeatureSpec& spec) {
+std::string MelSettingsText(const audio::AudioFeatureSpec& spec, const char* scale) {
     std::string text = "n_fft " + std::to_string(spec.n_fft) + ", hop " + std::to_string(spec.HopLength()) + ", " +
                        std::to_string(spec.n_mels) + (spec.mel_scale == audio::MelScale::Slaney ? " Slaney" : " HTK") +
-                       " bins, " + ScaleWord(spec.scale);
+                       " bins, " + (scale ? scale : ScaleWord(spec.scale));
     if (spec.scale == audio::FeatureScale::Decibel && spec.top_db > 0.0f) text += Printed(" top %g", spec.top_db);
     return text;
 }

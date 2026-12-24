@@ -102,6 +102,17 @@ TEST_CASE("Pitch prepares the batch and Duration Average is a layer of the train
     }
 }
 
+TEST_CASE("Kaldi Filterbank and Chroma prepare the batch as a Mel Spectrogram does",
+          "[pipeline_runtime_capabilities][audio]") {
+    const auto mel = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::MelSpectrogram);
+    for (const auto type : {gui::NodeType::KaldiFilterbank, gui::NodeType::Chroma}) {
+        const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
+        REQUIRE(support.compile_supported == mel.compile_supported);
+        REQUIRE(support.training_supported == mel.training_supported);
+        REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(type));
+    }
+}
+
 TEST_CASE("Cross Attention is a supported trainable model layer",
           "[pipeline_runtime_capabilities][attention]") {
     const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::CrossAttention);

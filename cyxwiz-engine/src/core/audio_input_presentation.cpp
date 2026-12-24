@@ -15,6 +15,7 @@
 #include "../gui/node_editor.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -54,19 +55,26 @@ const char* NodeName(AudioFeatureType type) {
         case AudioFeatureType::MelSpectrogram: return "Mel Spectrogram";
         case AudioFeatureType::MFCC: return "MFCC";
         case AudioFeatureType::Pitch: return "Pitch";
+        case AudioFeatureType::KaldiFilterbank: return "Kaldi Filterbank";
+        case AudioFeatureType::Chroma: return "Chroma";
         case AudioFeatureType::None: break;
     }
     return "";
 }
 
 const char* BinWord(AudioFeatureType type) {
-    return type == AudioFeatureType::MFCC ? "coefficients"
-           : type == AudioFeatureType::MelSpectrogram ? "mel bins"
-                                                      : "frequency bins";
+    switch (type) {
+        case AudioFeatureType::MFCC: return "coefficients";
+        case AudioFeatureType::MelSpectrogram:
+        case AudioFeatureType::KaldiFilterbank: return "mel bins";
+        case AudioFeatureType::Chroma: return "pitch classes";
+        default: return "frequency bins";
+    }
 }
 
-const char* ScaleWord(audio::FeatureScale scale) {
-    switch (scale) {
+const char* ScaleWord(const AudioPreprocessingConfig& feature) {
+    if (feature.options.pcen) return "PCEN";
+    switch (feature.spec.scale) {
         case audio::FeatureScale::Decibel: return "dB";
         case audio::FeatureScale::Log: return "natural log";
         case audio::FeatureScale::Linear: break;
@@ -92,8 +100,30 @@ const char* PadWord(audio::PadMode mode) {
     return "reflection";
 }
 
+// "a", "a and b", "a, b and c".
+std::string Listed(const std::vector<std::string>& parts) {
+    std::string text;
+    for (size_t i = 0; i < parts.size(); ++i)
+        text += (i == 0 ? "" : i + 1 == parts.size() ? " and " : ", ") + parts[i];
+    return text;
+}
+
+// A number as short as it reads: "0.98", "1e-06".
+std::string Plain(double value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%g", value);
+    return text;
+}
+
 // "in dB, values more than 80 dB below the clip's peak raised to it"
-std::string ScalePart(const audio::AudioFeatureSpec& spec) {
+std::string ScalePart(const AudioPreprocessingConfig& feature) {
+    const audio::AudioFeatureSpec& spec = feature.spec;
+    if (feature.options.pcen) {
+        const audio::PcenSpec& p = *feature.options.pcen;
+        return "evened out by PCEN: (E / (" + Plain(p.epsilon) + " + M)^" + Plain(p.gain) + " + " + Plain(p.bias) +
+               ")^" + Plain(p.power) + " - " + Plain(p.bias) + "^" + Plain(p.power) +
+               ", M the mean of E over about " + Plain(p.time_constant) + " s so far";
+    }
     if (spec.scale == audio::FeatureScale::Decibel) {
         char text[96];
         if (spec.top_db > 0.0f)
@@ -129,13 +159,52 @@ std::string MelPart(const audio::AudioFeatureSpec& spec, int sample_rate) {
     return text;
 }
 
+std::string ExtraPart(int count) { return std::to_string(count) + (count == 1 ? " extra value" : " extra values"); }
+
+// A frame's values in the order it holds them: "40 coefficients", "their
+// deltas", "delta-deltas", "2 extra values".
+std::vector<std::string> ValueParts(const AudioPreprocessingConfig& feature, const char* bins) {
+    std::vector<std::string> parts{std::to_string(AudioFeatureBaseBins(feature)) + " " + bins};
+    if (feature.deltas != AudioDeltas::None) parts.push_back("their deltas");
+    if (feature.deltas == AudioDeltas::DeltaDelta) parts.push_back("delta-deltas");
+    if (const int extra = feature.options.frame_values.Count(); extra > 0) parts.push_back(ExtraPart(extra));
+    return parts;
+}
+
+// Where the frames lie: "n_fft 512, hop 256", "25 ms frames every 10 ms".
+std::string FramesPart(const AudioPreprocessingConfig& feature) {
+    const audio::KaldiFbankSpec& kaldi = feature.options.kaldi;
+    return feature.feature_type == AudioFeatureType::KaldiFilterbank
+               ? Plain(kaldi.frame_length_ms) + " ms frames every " + Plain(kaldi.frame_shift_ms) + " ms"
+               : "n_fft " + std::to_string(feature.spec.n_fft) + ", hop " + std::to_string(HopOf(feature.spec));
+}
+
+// "Each clip's frames of 25 ms every 10 ms, ...": the steps of
+// audio::KaldiFbank that are on.
+std::string KaldiPart(const AudioFeatureOptions& options, int sample_rate) {
+    const audio::KaldiFbankSpec& k = options.kaldi;
+    std::string text = "Each clip's frames of " + Plain(k.frame_length_ms) + " ms every " + Plain(k.frame_shift_ms) +
+                       " ms" + (k.snip_edges ? " that lie in the clip whole" : ", the clip mirrored at its ends");
+    if (options.kaldi_sixteen_bit) text += ", the samples times 32768";
+    if (k.remove_dc_offset) text += ", less their mean";
+    if (k.preemphasis != 0.0f) text += ", pre-emphasised by " + Plain(k.preemphasis);
+    static constexpr std::array<const char*, 4> kWindows{"Povey", "Hann", "Hamming", "rectangular"};
+    text += ", through a " + std::string(kWindows.at(static_cast<size_t>(k.window))) + " window; the " +
+            (k.use_power ? "power" : "magnitude") + " of their spectrum in " + std::to_string(k.n_mels) +
+            " Kaldi mel bands from " + Plain(k.f_min) + " Hz to " +
+            (k.f_max > 0.0f       ? Plain(k.f_max) + " Hz"
+             : sample_rate > 0 ? Plain(AudioKaldiSpecOf(options, sample_rate).FMax()) + " Hz"
+             : k.f_max == 0.0f ? std::string("half the rate")
+                               : Plain(-k.f_max) + " Hz below half the rate");
+    return text + (k.use_log ? ", as the natural log" : ", as computed (linear)");
+}
+
 // "120 values (40 coefficients, their deltas and delta-deltas)", or "40
-// coefficients" without deltas.
+// coefficients" with nothing appended.
 std::string ValuesPart(const AudioPreprocessingConfig& feature) {
-    const std::string base = std::to_string(AudioFeatureBaseBins(feature)) + " " + BinWord(feature.feature_type);
-    if (feature.deltas == AudioDeltas::None) return base;
-    return std::to_string(AudioFeatureBins(feature)) + " values (" + base +
-           (feature.deltas == AudioDeltas::Delta ? " and their deltas)" : ", their deltas and delta-deltas)");
+    const std::vector<std::string> parts = ValueParts(feature, BinWord(feature.feature_type));
+    return parts.size() == 1 ? parts.front()
+                             : std::to_string(AudioFeatureBins(feature)) + " values (" + Listed(parts) + ")";
 }
 
 // ", then the deltas of each value over 5 frames (and the deltas of those),
@@ -145,6 +214,20 @@ std::string DeltaPart(const AudioPreprocessingConfig& feature) {
     return "; then each value's deltas over " + std::to_string(feature.delta_win_length) + " frames" +
            (feature.deltas == AudioDeltas::DeltaDelta ? " and the deltas of those" : "") +
            ", over each clip's own frames (its first and last frame repeated past its ends), appended after them";
+}
+
+// "; then the loudness (RMS) and the spectral centroid of each frame, a value
+// each, appended"; empty with none.
+std::string FrameValuesPart(const AudioFrameValues& values) {
+    static constexpr std::array<const char*, 5> kNames{"the loudness (RMS)", "the share of zero crossings",
+                                                       "the spectral centroid (Hz)", "the spectral bandwidth (Hz)",
+                                                       "the spectral rolloff (Hz)"};
+    const auto on = AudioFrameValueFlags(values);
+    std::vector<std::string> names;
+    for (size_t i = 0; i < on.size(); ++i)
+        if (on[i]) names.push_back(kNames[i]);
+    if (names.empty()) return {};
+    return "; then " + Listed(names) + " of each frame, one value each, appended last";
 }
 
 }  // namespace
@@ -254,21 +337,23 @@ ClipView MakeClipView(AudioClipMode mode, double cap_seconds, int sample_rate, c
         }
         return view;
     }
-    audio::AudioFeatureSpec spec = feature->spec;
-    spec.sample_rate = sample_rate;
-    const std::string head = std::string(NodeName(feature->feature_type)) + " (n_fft " + std::to_string(spec.n_fft) +
-                             ", hop " + std::to_string(HopOf(spec)) + "): ";
+    const auto frames_of = [&](int64_t samples) { return AudioFeatureFrames(*feature, sample_rate, samples); };
+    const bool kaldi = feature->feature_type == AudioFeatureType::KaldiFilterbank;
+    const std::string frame = kaldi ? "a frame of " + Plain(feature->options.kaldi.frame_length_ms) + " ms"
+                                    : "n_fft " + std::to_string(feature->spec.n_fft);
+    const std::string head = std::string(NodeName(feature->feature_type)) + " (" + FramesPart(*feature) + "): ";
     const std::string bins = ValuesPart(*feature);
     if (mode != AudioClipMode::Whole) {
-        const int64_t frames = audio::FrameCount(spec, AudioClipSamples(sample_rate, static_cast<float>(cap_seconds)));
-        view.frame_text = frames < 1 ? head + "a " + cap + " clip is too short for n_fft " + std::to_string(spec.n_fft)
+        const int64_t frames = frames_of(AudioClipSamples(sample_rate, static_cast<float>(cap_seconds)));
+        view.frame_text = frames < 1 ? head + "a " + cap + " clip is too short for " + frame
                                      : head + std::to_string(frames) + " frames x " + bins + " for every clip.";
     } else if (known) {
         const auto [shortest, longest] = std::minmax_element(facts->seconds.begin(), facts->seconds.end());
-        const int64_t least = (std::max)(MinimumClipSamples(spec), AudioClipSamples(sample_rate, static_cast<float>(*shortest)));
+        const int64_t least = (std::max)(AudioFeatureLeastSamples(*feature, sample_rate),
+                                         AudioClipSamples(sample_rate, static_cast<float>(*shortest)));
         const int64_t most = (std::max)(least, AudioClipSamples(sample_rate, static_cast<float>(*longest)));
-        view.frame_text = head + std::to_string(audio::FrameCount(spec, least)) + " to " +
-                          std::to_string(audio::FrameCount(spec, most)) + " frames x " + bins + ", each clip's own.";
+        view.frame_text = head + std::to_string(frames_of(least)) + " to " + std::to_string(frames_of(most)) +
+                          " frames x " + bins + ", each clip's own.";
     } else {
         view.frame_text = head + "as many frames as each clip has, x " + bins + ".";
     }
@@ -286,8 +371,7 @@ FeatureAfterInput FindFeatureAfterInput(const std::vector<::gui::MLNode>& nodes,
             const auto next =
                 std::find_if(nodes.begin(), nodes.end(), [&](const ::gui::MLNode& n) { return n.id == link.to_node; });
             if (next == nodes.end()) continue;
-            if (next->type == ::gui::NodeType::Spectrogram || next->type == ::gui::NodeType::MelSpectrogram ||
-                next->type == ::gui::NodeType::MFCC) {
+            if (IsAudioFeatureNode(next->type)) {
                 if (node_id) *node_id = next->id;
                 return ReadAudioFeatureNode(*next, feature).empty() ? FeatureAfterInput::Feature
                                                                     : FeatureAfterInput::Invalid;
@@ -309,15 +393,31 @@ std::string FeatureNodeKey(const std::vector<::gui::MLNode>& nodes, FeatureAfter
 
 std::string FeatureFacts(const AudioPreprocessingConfig& feature) {
     const auto& spec = feature.spec;
+    const AudioFeatureOptions& options = feature.options;
     std::string text = std::string(NodeName(feature.feature_type)) + kDot;
     if (feature.feature_type == AudioFeatureType::MFCC)
         text += std::to_string(spec.n_mfcc) + " coefficients of " + std::to_string(spec.n_mels) + " mel bins, ";
-    else if (feature.feature_type == AudioFeatureType::MelSpectrogram)
-        text += std::to_string(spec.n_mels) + " mel bins, ";
-    text += "n_fft " + std::to_string(spec.n_fft) + ", hop " + std::to_string(HopOf(spec)) + ", " + ScaleWord(spec.scale);
+    else if (feature.feature_type != AudioFeatureType::Spectrogram)
+        text += std::to_string(AudioFeatureBaseBins(feature)) + " " + BinWord(feature.feature_type) + ", ";
+    text += FramesPart(feature);
+    if (feature.feature_type == AudioFeatureType::KaldiFilterbank)
+        return text + (options.kaldi.use_log ? ", natural log" : ", linear") +
+               (options.kaldi_sixteen_bit ? ", samples times 32768" : "");
+    if (feature.feature_type == AudioFeatureType::Chroma) return text;
+    text += std::string(", ") + ScaleWord(feature);
+    if (options.preemphasis != 0.0f) text += ", pre-emphasis " + Plain(options.preemphasis);
     if (feature.deltas == AudioDeltas::Delta) text += ", with deltas";
     if (feature.deltas == AudioDeltas::DeltaDelta) text += ", with deltas and delta-deltas";
+    if (options.frame_values.Count() > 0) text += ", " + ExtraPart(options.frame_values.Count());
     return text;
+}
+
+std::string FrameValuesLine(const AudioPreprocessingConfig& feature) {
+    return "The model reads " + std::to_string(AudioFeatureBins(feature)) + " values per frame: " +
+           Listed(ValueParts(feature, feature.feature_type == AudioFeatureType::MelSpectrogram
+                                          ? "Mel bands"
+                                          : BinWord(feature.feature_type))) +
+           ".";
 }
 
 const std::vector<StatisticsChoice>& StatisticsChoices() {
@@ -600,7 +700,7 @@ std::vector<Row> MelToAudioRows(const ::gui::MLNode& node, const TrainingConfigu
     if (mel) {
         const audio::AudioFeatureSpec& spec = compiled->audio_preprocessing.spec;
         const bool decibel = spec.scale == audio::FeatureScale::Decibel;
-        const std::string scale = decibel ? "dB" : spec.scale == audio::FeatureScale::Log ? "natural log" : "linear";
+        const std::string scale = ScaleWord(compiled->audio_preprocessing);
         // The rate is the recordings': known once they are loaded.
         const std::string rate = compiled->audio_preprocessing.clip_samples > 0 && spec.sample_rate > 0
                                      ? std::to_string(spec.sample_rate) + " Hz"
@@ -613,7 +713,9 @@ std::vector<Row> MelToAudioRows(const ::gui::MLNode& node, const TrainingConfigu
                 if (other.id == compiled->audio_preprocessing.feature_node_id)
                     settings += ", from the node '" + other.name + "'";
         const std::string power = spec.power == 1.0f ? "magnitude" : "power";
-        undoes = (spec.scale == audio::FeatureScale::Linear
+        undoes = (compiled->audio_preprocessing.options.pcen
+                      ? std::string("PCEN cannot be undone: choose dB or natural log")
+                  : spec.scale == audio::FeatureScale::Linear
                       ? std::string("Nothing: the Mel is linear")
                       : std::string(decibel ? "dB" : "Natural log") + ", back to " + power) +
                  ". A Normalize node too, when the graph has one";
@@ -706,6 +808,9 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                      "of its deltas" +
                      std::string(compiled->audio_preprocessing.deltas == AudioDeltas::DeltaDelta ? " and delta-deltas" : "") +
                      " (the Engine's rule; torchaudio has none for it)";
+        if (compiled && compiled->audio_preprocessing.options.frame_values.Count() > 0 &&
+            spec.freq_mask_probability > 0.0f && spec.freq_masks > 0)
+            where += "; the extra values per frame are no bins, and only a time mask sets them to 0";
         if (where.empty()) where = "nothing: every probability is 0";
         rows.push_back({"Runs on", "The run's training device (CUDA, OpenCL or the ArrayFire CPU): " + where + "."});
         rows.push_back({"Runs in", "Train only. Validation, Test, Run Test, Local Debug's sample and the per-bin "
@@ -714,9 +819,7 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                                    "silent clip is left as it is) and mask_along_axis"});
         return rows;
     }
-    if (node.type != ::gui::NodeType::Spectrogram && node.type != ::gui::NodeType::MelSpectrogram &&
-        node.type != ::gui::NodeType::MFCC)
-        return rows;
+    if (!IsAudioFeatureNode(node.type)) return rows;
     AudioPreprocessingConfig feature;
     if (!ReadAudioFeatureNode(node, feature).empty()) return rows;  // the settings say what is wrong
     const bool same_node = compiled && compiled->audio_preprocessing.feature_node_id == node.id &&
@@ -727,28 +830,40 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
     switch (feature.feature_type) {
         case AudioFeatureType::Spectrogram:
             computes = std::string(spec.power == 1.0f ? "The magnitude" : "The power") +
-                       " of each clip's short-time Fourier transform: " + StftPart(spec) + "; " + ScalePart(spec) + ".";
+                       " of each clip's short-time Fourier transform: " + StftPart(spec) + "; " + ScalePart(feature) + ".";
             break;
         case AudioFeatureType::MelSpectrogram:
             computes = std::string(spec.power == 1.0f ? "The magnitude" : "The power") + " spectrum of each clip (" +
-                       StftPart(spec) + ") folded into " + MelPart(spec, rate) + ", " + ScalePart(spec) + ".";
+                       StftPart(spec) + ") folded into " + MelPart(spec, rate) + ", " + ScalePart(feature) + ".";
+            break;
+        case AudioFeatureType::KaldiFilterbank:
+            computes = KaldiPart(feature.options, rate) + ".";
+            break;
+        case AudioFeatureType::Chroma:
+            computes = "The power of each clip's short-time Fourier transform: " + StftPart(spec) + "; summed into " +
+                       std::to_string(feature.options.chroma_classes) +
+                       " pitch classes, the same note in every octave together" +
+                       (feature.options.chroma_classes % 12 == 0 ? ", C first" : "") + ", A = 440 Hz moved by " +
+                       Plain(feature.options.chroma_tuning) + " classes; each frame divided by its largest value.";
             break;
         default:
             computes = "A mel spectrogram (" + MelPart(spec, rate) + ", " +
-                       (spec.scale == audio::FeatureScale::Log ? std::string("natural log") : ScalePart(spec)) +
+                       (spec.scale == audio::FeatureScale::Log ? std::string("natural log") : ScalePart(feature)) +
                        "), then a type-2 orthonormal DCT keeping " + std::to_string(spec.n_mfcc) + " coefficients.";
             break;
     }
     if (!computes.empty() && computes.back() == '.') computes.pop_back();
-    computes += DeltaPart(feature) + ".";
+    computes += DeltaPart(feature) + FrameValuesPart(feature.options.frame_values) + ".";
+    if (feature.options.preemphasis != 0.0f)
+        computes = "First " + Plain(feature.options.preemphasis) +
+                   " of each sample before is taken off each sample of the clip (pre-emphasis). " + computes;
     rows.push_back({"Computes", computes});
     std::string gives = "[frames x " + std::to_string(AudioFeatureBins(feature)) + "] per clip" +
-                        (feature.deltas == AudioDeltas::None ? std::string() : ": " + ValuesPart(feature)) +
+                        (AudioFeatureBins(feature) == AudioFeatureBaseBins(feature) ? std::string()
+                                                                                    : ": " + ValuesPart(feature)) +
                         ", each clip's own frames (0 after them, its length carried with the batch).";
     if (same_node) {
-        audio::AudioFeatureSpec at = spec;
-        at.sample_rate = rate;
-        const int64_t frames = audio::FrameCount(at, compiled->audio_preprocessing.clip_samples);
+        const int64_t frames = AudioFeatureFrames(feature, rate, compiled->audio_preprocessing.clip_samples);
         gives += compiled->audio_preprocessing.clip_mode == AudioClipMode::Whole
                      ? " Whole clips: up to " + std::to_string(frames) + " frames."
                      : " " + Seconds(static_cast<double>(compiled->audio_preprocessing.clip_samples) / rate) +
@@ -770,16 +885,27 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                                                       "reads the features)."});
     // "Matches": the oracle the features are tested against ("Checked
     // against" did not fit the facts table's label column).
+    if (feature.feature_type == AudioFeatureType::KaldiFilterbank || feature.feature_type == AudioFeatureType::Chroma) {
+        rows.push_back({"Matches", feature.feature_type == AudioFeatureType::Chroma
+                                       ? "librosa chroma_stft with the tuning given, clip by clip"
+                                       : "torchaudio compliance.kaldi.fbank without dither, clip by clip"});
+        return rows;
+    }
+    const AudioFeatureOptions& options = feature.options;
+    std::string more;
+    if (feature.deltas != AudioDeltas::None) more += "; the deltas torchaudio compute_deltas on each clip's own frames";
+    if (options.preemphasis != 0.0f) more += "; the pre-emphasis torchaudio's";
+    if (options.pcen) more += "; PCEN librosa's, its average started at the clip's first frame";
+    if (options.frame_values.Count() > 0) more += "; the extra values librosa's, on this node's frames";
     rows.push_back({"Matches",
                     std::string(feature.feature_type == AudioFeatureType::Spectrogram      ? "torchaudio Spectrogram"
                                 : feature.feature_type == AudioFeatureType::MelSpectrogram ? "torchaudio MelSpectrogram"
                                                                                            : "torchaudio MFCC") +
                         (feature.feature_type == AudioFeatureType::MFCC
                              ? ", clip by clip"
-                             : " and its scale (AmplitudeToDB or the natural log), clip by clip") +
-                        (feature.deltas == AudioDeltas::None
-                             ? std::string()
-                             : "; the deltas torchaudio compute_deltas on each clip's own frames")});
+                         : options.pcen ? ", clip by clip"
+                                        : " and its scale (AmplitudeToDB or the natural log), clip by clip") +
+                        more});
     return rows;
 }
 
@@ -1448,15 +1574,16 @@ PairedDurationsView MakePairedDurationsView(const AudioManifest& manifest, const
         return view;
     }
     // Each recording's frames as the prepared set has them.
-    const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(feature, sample_rate);
+    const int hop = AudioFeatureHop(feature, sample_rate);
+    const int64_t least = AudioFeatureLeastSamples(feature, sample_rate);
     const std::vector<size_t> rows = manifest.UsableRows();
     std::vector<int64_t> frames;
     frames.reserve(rows.size());
     for (const size_t row : rows)
-        frames.push_back(audio::FrameCount(
-            spec, std::max(RecordingSamples(manifest.rows[row], sample_rate), MinimumClipSamples(spec))));
+        frames.push_back(AudioFeatureFrames(
+            feature, sample_rate, std::max(RecordingSamples(manifest.rows[row], sample_rate), least)));
     const AudioDurationsCount& counted = settings.durations_count;
-    const SpeechDurationsCheck check = CheckSpeechDurations(manifest, rows, frames, counted, spec, sample_rate);
+    const SpeechDurationsCheck check = CheckSpeechDurations(manifest, rows, frames, counted, hop, sample_rate);
     const auto off_text = [&manifest](const SpeechDurationsCheck::Off& off) {
         return "Line " + std::to_string(manifest.rows[off.row].line) + " adds up to " +
                Count(static_cast<size_t>(off.sum), "frame", "frames") + " for a recording of " + std::to_string(off.frames);
@@ -1470,7 +1597,7 @@ PairedDurationsView MakePairedDurationsView(const AudioManifest& manifest, const
         view.refused = Count(off, "recording is", "recordings are") + " more than " +
                        std::to_string(kSpeechDurationsTolerance) + " frames off, so training will not start. " +
                        off_text(check.off.front()) + ".";
-        view.suggested = SuggestSpeechDurationsCount(manifest, rows, frames, spec, sample_rate);
+        view.suggested = SuggestSpeechDurationsCount(manifest, rows, frames, hop, sample_rate);
         if (view.suggested) {
             const std::string hop = std::to_string(view.suggested->hop), rate = std::to_string(view.suggested->rate);
             view.hint = "Every row adds up at " + hop + " samples and " + rate + " Hz (" +
@@ -1483,7 +1610,7 @@ PairedDurationsView MakePairedDurationsView(const AudioManifest& manifest, const
     for (size_t i = 0; i < rows.size() && view.rows.rows.size() < count; ++i) {
         const AudioManifestRow& row = manifest.rows[rows[i]];
         const std::vector<int32_t> converted =
-            SpeechDurationsToMelFrames(row.durations, counted, spec.HopLength(), sample_rate);
+            SpeechDurationsToMelFrames(row.durations, counted, hop, sample_rate);
         const int64_t sum = std::accumulate(converted.begin(), converted.end(), int64_t{0});
         const auto fitted = FitSpeechDurations(converted, frames[i]);
         const int64_t moved = std::llabs(frames[i] - sum);

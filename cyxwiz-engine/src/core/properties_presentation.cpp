@@ -1,5 +1,7 @@
 #include "properties_presentation.h"
 
+#include "audio_features.h"
+#include "audio_input_presentation.h"
 #include "graph_node_factory.h"
 #include "../gui/node_editor.h"
 #include "../gui/properties_parameter_rules.h"
@@ -125,6 +127,20 @@ bool MootInGraph(const Inputs& in, const gui::MLNode& node, const ParameterDefin
                    return n.id == l.to_node && (n.type == gui::NodeType::SAC || n.type == gui::NodeType::TD3);
                });
     });
+}
+
+SettingGroup* GroupNamed(View& view, const char* name) {
+    const auto it = std::find_if(view.groups.begin(), view.groups.end(),
+                                 [name](const SettingGroup& g) { return g.name == name; });
+    return it == view.groups.end() ? nullptr : &*it;
+}
+
+// A feature node says under its extra values how many the model reads.
+void AddFeatureNotes(const gui::MLNode& node, View& view) {
+    SettingGroup* extra = IsAudioFeatureNode(node.type) ? GroupNamed(view, "Extra values per frame") : nullptr;
+    AudioPreprocessingConfig feature;
+    if (!extra || !ReadAudioFeatureNode(node, feature).empty()) return;  // the settings say what is wrong
+    extra->notes.push_back({audio_input_view::FrameValuesLine(feature), GroupNote::Tone::Fact, extra->rows.size()});
 }
 
 }  // namespace
@@ -275,7 +291,7 @@ View Build(const Inputs& in) {
             for (auto& g : v.groups) {
                 if (g.name == name && g.advanced == advanced) return g;
             }
-            v.groups.push_back(SettingGroup{name, advanced, {}});
+            v.groups.push_back(SettingGroup{name, advanced, {}, {}});
             return v.groups.back();
         };
         for (const auto& param : in.metadata->parameters) {
@@ -300,6 +316,7 @@ View Build(const Inputs& in) {
             if (a.advanced != b.advanced) return !a.advanced;
             return a.name.empty() && !b.name.empty();
         });
+        AddFeatureNotes(node, v);
         // Every setting hidden: the dialog has them, when the node has one (a
         // Policy Head under SAC keeps none and has none)
         if (v.groups.empty() && in.has_dialog) v.settings_note = "Configure this node from its dialog.";

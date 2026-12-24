@@ -8,6 +8,7 @@
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
 #include "../core/loss_node_types.h"
+#include "../core/audio_features.h"
 #include "../core/audio_input_presentation.h"
 #include "../core/paired_speech_text.h"
 #include "../core/graph_node_factory.h"
@@ -3270,14 +3271,12 @@ static void AddMonotonicAlignmentTruth(NodeTruthReport& report, const MLNode& no
                             TruthStatus::Missing);
     }
 
-    // Frames: the audio part through a feature node (the compiler's Mel
-    // Spectrogram, Spectrogram or MFCC), no layer of the model on the way.
+    // Frames: the audio part through a feature node, no layer of the model on
+    // the way.
     const MLNode* features = nullptr;
     const std::string part =
         node.inputs.size() > 1 ? LoaderPartInto(node.id, node.inputs[1].id, context, &features) : std::string();
-    const bool through_features =
-        features && (features->type == NodeType::MelSpectrogram || features->type == NodeType::Spectrogram ||
-                     features->type == NodeType::MFCC);
+    const bool through_features = features && cyxwiz::IsAudioFeatureNode(features->type);
     if (part == cyxwiz::kSpeechAudioField && through_features) {
         AddCompilerPinTruth(report, "Frames", "pin.frames", features->name,
                             "The recordings' Mel frames: the Data Loader's audio pin through '" + features->name +

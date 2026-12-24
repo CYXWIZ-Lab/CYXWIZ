@@ -894,8 +894,7 @@ void DataInputDialog::RenderPreprocessingNodes() {
             return type == NodeType::TextTokenizer || type == NodeType::TFIDFVectorizer ||
                    type == NodeType::CountVectorizer || type == NodeType::WordEmbeddings;
         if (image) return type == NodeType::Resize || type == NodeType::Normalize;
-        return type == NodeType::Spectrogram || type == NodeType::MelSpectrogram || type == NodeType::MFCC ||
-               type == NodeType::Normalize;
+        return cyxwiz::IsAudioFeatureNode(type) || type == NodeType::Normalize;
     };
     const auto& nodes = node_editor_->GetNodes();
     const auto& links = node_editor_->GetLinks();
@@ -964,7 +963,7 @@ void DataInputDialog::RenderPreprocessingNodes() {
                     facts = "mean " + param(*n, "mean") + ", std " + param(*n, "std");
                 }
                 break;
-            default: {  // Spectrogram, Mel Spectrogram, MFCC
+            default: {  // an audio feature node
                 role = "Features";
                 cyxwiz::AudioPreprocessingConfig feature;
                 if (cyxwiz::ReadAudioFeatureNode(*n, feature).empty())

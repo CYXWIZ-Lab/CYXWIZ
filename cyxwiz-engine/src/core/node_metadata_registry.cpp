@@ -5165,7 +5165,8 @@ void NodeMetadataRegistry::InitializeTimeSeriesNodes() {
 namespace {
 
 // The parameters of the Spectrogram, Mel Spectrogram and MFCC nodes, read by
-// ReadAudioFeatureNode (audio_features.h). Their defaults are torchaudio's.
+// ReadAudioFeatureNode (audio_features.h). Their defaults are torchaudio's,
+// and librosa's for what torchaudio does not have.
 std::vector<ParameterDefinition> AudioFeatureParameters(gui::NodeType type) {
     const bool mel = type != gui::NodeType::Spectrogram;
     const bool mfcc = type == gui::NodeType::MFCC;
@@ -5205,6 +5206,11 @@ std::vector<ParameterDefinition> AudioFeatureParameters(gui::NodeType type) {
         {"reflect", "constant", "replicate"}, "", "Padding", frames, false, true};
     pad.enum_labels = {"Reflection", "Zeros", "Edge sample"};
     parameters.push_back(std::move(pad));
+    parameters.push_back({"preemphasis", "float", "0",
+        "Lifts the high frequencies of the clip; speech commonly uses 0.97. 0 = off. Each sample loses this share of "
+        "the one before it (torchaudio's preemphasis), over the clip's own samples, before anything else is computed: "
+        "the extra values per frame read the lifted clip too. Speak cannot make sound from a Mel made with it",
+        {}, "0-1", "Pre-emphasis", "Before the frames"});
     if (mel) {
         parameters.push_back({"n_mels", "int", "128",
             mfcc ? "Mel bands each frame is summed into before the DCT. More than N FFT can tell apart leaves bands "
@@ -5237,14 +5243,37 @@ std::vector<ParameterDefinition> AudioFeatureParameters(gui::NodeType type) {
     ParameterDefinition scale{"scale", "enum", "db",
         mfcc ? "What the DCT reads. dB: 10 log10 of the mel energies (torchaudio's MFCC). Natural log: ln of them"
              : "dB: 10 log10 of the power, 20 log10 of the magnitude (torchaudio's AmplitudeToDB). Natural log: ln. "
-               "Linear: the values as they are, where a few loud ones cover the rest",
+               "Linear: the values as they are, where a few loud ones cover the rest. PCEN evens out loudness over "
+               "time, instead of a logarithm: each band is divided by its own recent loudness, so a quiet recording "
+               "and a steady hum change it little (Wang et al. 2017). Speak cannot make sound from PCEN values",
         {"db", "log"}, "", mfcc ? "Mel input" : "Scale", values};
     scale.enum_labels = {"dB", "Natural log"};
     if (!mfcc) {
-        scale.enum_values.push_back("linear");
-        scale.enum_labels.push_back("Linear");
+        scale.enum_values.insert(scale.enum_values.end(), {"linear", "pcen"});
+        scale.enum_labels.insert(scale.enum_labels.end(), {"Linear", "PCEN"});
     }
     parameters.push_back(std::move(scale));
+    if (!mfcc) {
+        // Shown with PCEN only (properties_parameter_rules.cpp).
+        parameters.push_back({"pcen_gain", "float", "0.98",
+            "PCEN only. 1 takes the loudness out, 0 leaves it: the power its recent loudness is raised to before a "
+            "band is divided by it",
+            {}, "0-10", "Gain", values});
+        parameters.push_back({"pcen_bias", "float", "2",
+            "PCEN only. Added before the root and taken off after it: higher, and small values are squeezed less",
+            {}, "0-1000", "Bias", values});
+        parameters.push_back({"pcen_power", "float", "0.5",
+            "PCEN only. The root that squeezes what is left: 0.5 is the square root, lower squeezes more. Above 0",
+            {}, "0-10", "PCEN power", values});
+        parameters.push_back({"pcen_time_constant", "float", "0.4",
+            "PCEN only. How long the loudness is averaged over, in seconds, looking back only. It starts at each "
+            "clip's first frame (librosa starts as if every value before the clip had been 1)",
+            {}, ">0", "Time constant (s)", values});
+        parameters.push_back({"pcen_epsilon", "float", "0.000001",
+            "PCEN only. What counts as silence, as an energy: well under it nothing is lifted. Very quiet recordings "
+            "may need less",
+            {}, ">0", "Epsilon", values});
+    }
     parameters.push_back({"top_db", "float", "80",
         "dB only: values further below the clip's loudest are raised to this distance, so near-silence does not "
         "stretch the range. 0 = no limit",
@@ -5252,6 +5281,33 @@ std::vector<ParameterDefinition> AudioFeatureParameters(gui::NodeType type) {
     parameters.push_back({"floor", "float", "1e-10",
         "dB and natural log: smaller values are raised to this one first, since the log of 0 is minus infinity",
         {}, ">0", "Floor", values, false, true});
+    // The line under them says what the model reads (properties_presentation.cpp).
+    const char* extra = "Extra values per frame";
+    const std::string beside =
+        " One value a frame on this node's own frames, after the values above and their deltas; it has no deltas of its "
+        "own. Normalize Per bin or Per clip scales it by its own mean and std, and an Audio Augmentation's frequency "
+        "mask leaves it (librosa's)";
+    parameters.push_back({"rms", "bool", "false",
+        "How loud the frame is: the root of the mean square of its samples." + beside, {}, "", "Loudness (RMS)", extra});
+    parameters.push_back({"zero_crossings", "bool", "false",
+        "The share of the frame's samples where the sound changes sign: high for hiss and s sounds, low for a hum." +
+            beside,
+        {}, "", "Zero crossings", extra});
+    parameters.push_back({"spectral_centroid", "bool", "false",
+        "The mean frequency of the frame's magnitude spectrum in Hz: how bright it sounds." + beside +
+            ". In Hz: put a Normalize Per bin after this node",
+        {}, "", "Spectral centroid", extra});
+    parameters.push_back({"spectral_bandwidth", "bool", "false",
+        "How far the frequencies spread around the spectral centroid, in Hz: small for a clear tone, large for noise." +
+            beside + ". In Hz: put a Normalize Per bin after this node",
+        {}, "", "Spectral bandwidth", extra});
+    parameters.push_back({"spectral_rolloff", "bool", "false",
+        "The frequency in Hz below which the Rolloff share of the frame's magnitude lies." + beside +
+            ". In Hz: put a Normalize Per bin after this node",
+        {}, "", "Spectral rolloff", extra});
+    parameters.push_back({"rolloff_share", "float", "0.85",
+        "The frequency below which this share of the sound lies: above 0 and below 1. Read with Spectral rolloff only",
+        {}, "0-1", "Rolloff share", extra});
     const char* deltas_group = "Deltas";
     const std::string what = mfcc ? "coefficient" : mel ? "band" : "frequency bin";
     ParameterDefinition deltas{"deltas", "enum", "none",
@@ -5273,6 +5329,86 @@ std::vector<ParameterDefinition> AudioFeatureParameters(gui::NodeType type) {
     return parameters;
 }
 
+// ReadAudioFeatureNode's of a Kaldi Filterbank: the defaults are Kaldi's and
+// torchaudio.compliance.kaldi.fbank's, without dither.
+std::vector<ParameterDefinition> KaldiFilterbankParameters() {
+    const char* frames = "Frames";
+    const char* bands = "Mel bands";
+    const char* values = "Values";
+    ParameterDefinition window{"window", "enum", "povey",
+        "The weight of each sample in a frame, symmetric as Kaldi makes it. Povey: Kaldi's own, a Hann window raised to "
+        "0.85. Rectangular: every sample counts the same",
+        {"povey", "hann", "hamming", "rectangular"}, "", "Window", frames};
+    window.enum_labels = {"Povey", "Hann", "Hamming", "Rectangular"};
+    ParameterDefinition spectrum{"spectrum", "enum", "power",
+        "What a frequency's size is before the bands: its power (the squared magnitude) or its magnitude",
+        {"power", "magnitude"}, "", "Spectrum", values};
+    spectrum.enum_labels = {"Power", "Magnitude"};
+    ParameterDefinition samples{"sample_scale", "enum", "as_recorded",
+        "Models trained with Kaldi read samples as 16-bit numbers: choose Times 32768 to give such a model the values "
+        "it learned from. As recorded: the Engine's samples, -1 to 1; with the logarithm every value is then lower "
+        "by the same number",
+        {"as_recorded", "sixteen_bit"}, "", "Sample scale", values};
+    samples.enum_labels = {"As recorded (-1 to 1)", "Times 32768 (Kaldi models)"};
+    return {
+        {"frame_length_ms", "float", "25", "How long a frame is, in milliseconds, cut to whole samples", {}, ">0",
+         "Frame length (ms)", frames},
+        {"frame_shift_ms", "float", "10", "From one frame's start to the next, in milliseconds, cut to whole samples",
+         {}, ">0", "Frame shift (ms)", frames},
+        window,
+        {"preemphasis", "float", "0.97",
+         "Lifts the high frequencies within each frame. 0 = off. Each sample loses this share of the one before it", {},
+         "0-1", "Pre-emphasis", frames},
+        {"remove_dc_offset", "bool", "true", "Takes each frame's mean off it first, so a constant offset of the "
+         "recording does not reach the lowest band", {}, "", "Remove each frame's mean", frames},
+        {"snip_edges", "bool", "true",
+         "Only frames that lie in the clip whole: 1 + (samples - frame) / shift of them. Off: a frame for every shift, "
+         "the clip mirrored at its ends",
+         {}, "", "Only whole frames", frames},
+        {"round_to_power_of_two", "bool", "true",
+         "Zeros after each frame up to the next power of two before the Fourier transform, as Kaldi does. Off: a "
+         "transform as long as the frame, which must then have an even number of samples",
+         {}, "", "FFT length to a power of two", frames},
+        {"n_mels", "int", "23", "Mel bands each frame is summed into: the model's inputs per frame, 4 or more. Speech "
+         "models trained with Kaldi often use 80", {}, ">=4", "Bands", bands},
+        {"fmin", "float", "20", "The lowest band's lower edge in Hz", {}, ">=0", "Lowest frequency (Hz)", bands},
+        {"fmax", "float", "0",
+         "The highest band's upper edge in Hz. 0 = half the sample rate; below 0, this far under it, as Kaldi reads it",
+         {}, "", "Highest frequency (Hz)", bands},
+        spectrum,
+        {"log", "bool", "true", "The natural logarithm of each band, with Kaldi's floor of 1.19e-7. Off: the energies "
+         "as they are", {}, "", "Logarithm", values},
+        samples};
+}
+
+// ReadAudioFeatureNode's of Chroma: the defaults are librosa's chroma_stft,
+// but for the tuning, which librosa guesses from each clip.
+std::vector<ParameterDefinition> ChromaParameters() {
+    const char* frames = "Frames";
+    const char* classes = "Pitch classes";
+    ParameterDefinition window{"window", "enum", "hann", "The weight of each sample in a frame, periodic as "
+        "torch.hann_window and torch.hamming_window make them. Rectangular: every sample counts the same",
+        {"hann", "hamming", "rectangular"}, "", "Window", frames};
+    window.enum_labels = {"Hann", "Hamming", "Rectangular"};
+    return {
+        {"n_fft", "int", "2048",
+         "FFT size in samples: a frame's frequencies are the sample rate / n_fft apart. Low notes lie close together, "
+         "so use a long one: 2048 at 22050 Hz tells notes apart from about 180 Hz up",
+         {}, ">1", "N FFT", frames},
+        {"win_length", "int", "0", "Samples of the clip each frame looks at, at most N FFT (shorter: zeros on both "
+         "sides). 0 = N FFT", {}, ">=0", "Window length", frames},
+        {"hop_length", "int", "512", "Samples from one frame to the next: with Centre frames a clip gives 1 + samples / "
+         "hop of them. 0 = half the window", {}, ">=0", "Hop length", frames},
+        window,
+        {"center", "bool", "true", "Each frame is centred on its sample: the clip is mirrored past its ends by half of "
+         "N FFT. Off: the first frame starts at the first sample, and only whole frames count", {}, "",
+         "Centre frames", frames},
+        {"n_chroma", "int", "12", "12 = the notes of an octave, C first: the model's inputs per frame. 24 or 36 tell "
+         "quarter tones and finer apart. At most 1024", {}, "1-1024", "Classes", classes},
+        {"tuning", "float", "0", "How far the music is from A = 440 Hz, in classes: 0.5 is half a class higher. The same "
+         "for every recording", {}, "", "Tuning", classes}};
+}
+
 }  // namespace
 
 void NodeMetadataRegistry::InitializeAudioNodes() {
@@ -5282,11 +5418,11 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "default. Computed on the training device as torchaudio computes it, once when training starts into the "
         "project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), and read by Train, "
         "Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip"
-        " (2 or 3 times as many values with Deltas); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        " (2 or 3 times as many values with Deltas, one more for each of the Extra values per frame); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
         "the model does not read it: its settings give the frames the durations are counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1] (x 2 or x 3 with deltas)"}},
+        {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1] (x 2 or x 3 with deltas, + extra values)"}},
         AudioFeatureParameters(NodeType::Spectrogram),
         NodeImplementationStatus::Implemented});
 
@@ -5296,11 +5432,11 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "hearing is, in dB by default. Computed on the training device as torchaudio computes it, once when training "
         "starts into the project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), "
         "and read by Train, Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip"
-        " (2 or 3 times as many values with Deltas); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        " (2 or 3 times as many values with Deltas, one more for each of the Extra values per frame); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
         "the model does not read it: its settings give the frames the durations are counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels] (x 2 or x 3 with deltas)"}},
+        {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels] (x 2 or x 3 with deltas, + extra values)"}},
         AudioFeatureParameters(NodeType::MelSpectrogram),
         NodeImplementationStatus::Implemented});
 
@@ -5310,12 +5446,47 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "dB, a short description of the sound's shape. Computed on the training device as torchaudio computes them, "
         "once when training starts into the project's prepared audio set (on every batch with Random (Train) or an "
         "Audio Augmentation's gain or noise), and read by Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
-        "clip (2 or 3 times as many values with Deltas: 13 MFCCs with deltas and delta-deltas give 39); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        "clip (2 or 3 times as many values with Deltas: 13 MFCCs with deltas and delta-deltas give 39; one more for each of the Extra values per frame); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
         "the model does not read it: its settings give the frames the durations are counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc] (x 2 or x 3 with deltas)"}},
+        {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc] (x 2 or x 3 with deltas, + extra values)"}},
         AudioFeatureParameters(NodeType::MFCC),
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::KaldiFilterbank, NodeCategory::Audio, "Kaldi Filterbank", ICON_FA_CHART_AREA,
+        {"kaldi", "fbank", "filterbank", "mel", "audio", "speech", "log mel"}, 0, false,
+        "Mel bands as the Kaldi speech toolkit computes them",
+        "The log mel energies most speech models trained with Kaldi, ESPnet or WeNet read (torchaudio's "
+        "compliance.kaldi.fbank). It is not a Mel Spectrogram with other settings: frames are set in milliseconds and "
+        "start with the clip, each loses its mean and is pre-emphasised by itself, the window is Povey's, and the bands "
+        "lie on Kaldi's own mel scale. Use it to match such a model; for a new one a Mel Spectrogram does as well. "
+        "Computed on the training device, once when training starts into the project's prepared audio set (on every "
+        "batch with Random (Train) or an Audio Augmentation's gain or noise), and read by Train, Run Test and Local "
+        "Debug. Kaldi's random dither is left out: the same clip always gives the same values. The model reads "
+        "[frames, bands] per clip, each clip's own frames. Nothing scales them: put a Normalize after this node (Per "
+        "bin or Per clip). A Pitch node cannot be measured beside it, and Speak makes sound from a Mel Spectrogram "
+        "only.",
+        "Data Loader -> Kaldi Filterbank -> Normalize (Per bin) -> Conv1D or LSTM",
+        {{"Waveform", PinType::Tensor, true, "Waveform"}},
+        {{"Filterbank", PinType::Tensor, true, "[batch, frames, bands]"}},
+        KaldiFilterbankParameters(),
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::Chroma, NodeCategory::Audio, "Chroma", ICON_FA_CHART_AREA,
+        {"chroma", "chromagram", "music", "harmony", "chord", "key", "note", "pitch class"}, 0, false,
+        "How much of each note of the octave a frame holds",
+        "Every frequency of a frame's power spectrum is counted for the nearest notes, the same note in every octave "
+        "together, and the frame is divided by its largest value (librosa's chroma_stft): 12 values from 0 to 1 that "
+        "say which notes sound, not how loud or in which octave. For chords, keys and cover songs; it says little about "
+        "speech. librosa guesses the tuning from each recording; here Tuning is a setting, so a clip's values never "
+        "depend on its batch. Computed on the training device, once when training starts into the project's prepared "
+        "audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), and read by Train, Run "
+        "Test and Local Debug. The model reads [frames, classes] per clip, each clip's own frames; a silent frame is 0.",
+        "Data Loader -> Chroma -> Conv1D or LSTM -> Global Avg Pool -> Dense",
+        {{"Waveform", PinType::Tensor, true, "Waveform"}},
+        {{"Chroma", PinType::Tensor, true, "[batch, frames, classes]"}},
+        ChromaParameters(),
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::MelToAudio, NodeCategory::Audio, "Mel to Audio", ICON_FA_VOLUME_HIGH,
@@ -5415,7 +5586,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
           "0-1", "Frequency mask probability", "Frequency masks"},
          {"freq_masks", "int", "1", "Frequency masks a clip gets: bands of bins set to 0 in every frame. With the "
           "feature node's Deltas, each band is set to 0 in the values and at the same bins of the deltas and "
-          "delta-deltas (the Engine's rule: torchaudio has none for it), so the band is gone from all three", {}, "0-10",
+          "delta-deltas (the Engine's rule: torchaudio has none for it), so the band is gone from all three. The "
+          "Extra values per frame are no bins and stay", {}, "0-10",
           "Frequency masks", "Frequency masks"},
          {"freq_mask_bins", "int", "10", "The widest band, in bins (mel bands, frequency bins or coefficients; "
           "with Deltas, the feature's own bins, never the deltas appended to them); the width is drawn from 0 to this",

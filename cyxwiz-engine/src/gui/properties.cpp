@@ -863,9 +863,25 @@ void Properties::RenderMetadataRows(MLNode& node, const View& view) {
             continue;
         }
         if (!ImGui::TreeNodeEx(group.name.c_str(), group.advanced ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) continue;
-        {
-            properties_rows::Rows rows("##group");
-            if (rows.ok) for (const auto& row : group.rows) RenderMetadataRow(node, row);
+        // The rows in one table, or a table on each side of a note.
+        size_t note = 0;
+        for (size_t row = 0; row < group.rows.size() || note < group.notes.size();) {
+            for (; note < group.notes.size() && group.notes[note].before_row <= row; ++note) {
+                using Tone = cyxwiz::properties_view::GroupNote::Tone;
+                const auto& t = cyxwiz::ui::CurrentTokens();
+                const Tone tone = group.notes[note].tone;
+                Wrapped(tone == Tone::Warning ? t.warning : tone == Tone::Muted ? t.text_dim : t.text, group.notes[note].text);
+            }
+            const size_t end = note < group.notes.size() ? std::min(group.notes[note].before_row, group.rows.size())
+                                                         : group.rows.size();
+            if (row >= end) break;
+            ImGui::PushID(static_cast<int>(row));
+            {
+                properties_rows::Rows rows("##group");
+                for (; row < end; ++row)
+                    if (rows.ok) RenderMetadataRow(node, group.rows[row]);
+            }
+            ImGui::PopID();
         }
         ImGui::TreePop();
     }

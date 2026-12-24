@@ -1,0 +1,5 @@
+kind: added
+area: training
+page: user-guide/training/audio.md
+
+Two new audio feature nodes. **Kaldi Filterbank** gives the log mel energies that models trained with the Kaldi speech toolkit read (torchaudio's `compliance.kaldi.fbank`), with its frames in milliseconds, its Povey window and its 16-bit sample scale. **Chroma** gives how much of each note of the octave a frame holds (librosa's `chroma_stft`), for music. **Spectrogram**, **Mel Spectrogram** and **MFCC** gain a **Pre-emphasis** setting and the group **Extra values per frame**: loudness, zero crossings, spectral centroid, bandwidth and rolloff, one value a frame each, with a line that says how many values the model reads. **Spectrogram** and **Mel Spectrogram** can use **PCEN** as their Scale, which evens out loudness over time instead of taking a logarithm. **Normalize** scales each extra value by its own numbers, frequency masks leave them, checkpoints record every setting and name the one that changed. Speak and Mel to Audio refuse a Mel they cannot make sound from. Graphs saved before compute as before and keep their prepared audio sets.

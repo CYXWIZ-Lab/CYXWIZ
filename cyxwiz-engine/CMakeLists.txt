@@ -6365,6 +6365,14 @@ target_link_libraries(test_audio_deltas PRIVATE cyxwiz-engine-lib cyxwiz-build-i
 target_link_libraries(test_audio_deltas PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_deltas)
 
+# ===== Test: Kaldi Filterbank and Chroma nodes, pre-emphasis, PCEN, extra values per frame (TOFIX251 251.21a) =====
+add_executable(test_audio_feature_options
+    tests/test_audio_feature_options.cpp
+)
+target_link_libraries(test_audio_feature_options PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_audio_feature_options PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_feature_options)
+
 # Audio data-path benchmark (TOFIX251 251.8): manifest, prepared set, epochs.
 add_executable(cyxwiz-bench-audio-data tests/tool_bench_audio_data.cpp)
 target_include_directories(cyxwiz-bench-audio-data PRIVATE

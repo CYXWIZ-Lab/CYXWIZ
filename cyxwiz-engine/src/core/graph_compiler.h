@@ -170,7 +170,8 @@ struct GraphPreprocessingConfig {
 
 /**
  * Audio feature-extraction type. Driven by whichever preprocessing node
- * the user dropped on the canvas (Spectrogram / MelSpectrogram / MFCC).
+ * the user dropped on the canvas (Spectrogram / MelSpectrogram / MFCC /
+ * KaldiFilterbank / Chroma).
  * None means no feature node was found; the compiler and the audio batcher
  * refuse that (CW-C-0205).
  */
@@ -180,6 +181,8 @@ enum class AudioFeatureType {
     MelSpectrogram = 2,
     MFCC = 3,
     Pitch = 4,  // one value in Hz a frame of another feature, 0 where unvoiced (PitchFeatureOf)
+    KaldiFilterbank = 5,
+    Chroma = 6,
 };
 
 /**
@@ -204,10 +207,44 @@ enum class AudioDeltas {
 };
 
 /**
+ * Values a Spectrogram, Mel Spectrogram or MFCC node adds to every frame
+ * after its own (TOFIX251 251.21c), one each, in this order. All off: none.
+ */
+struct AudioFrameValues {
+    bool rms = false;
+    bool zero_crossings = false;
+    bool centroid = false;
+    bool bandwidth = false;
+    bool rolloff = false;
+    float rolloff_share = 0.85f;  // read with rolloff only
+
+    int Count() const { return int{rms} + int{zero_crossings} + int{centroid} + int{bandwidth} + int{rolloff}; }
+    bool Spectral() const { return centroid || bandwidth || rolloff; }  // in Hz, from the frame's spectrum
+};
+
+/**
+ * What a feature node computes beside its spec (TOFIX251 251.21c). As made:
+ * nothing of it, so a graph saved before these settings reads as it did.
+ */
+struct AudioFeatureOptions {
+    // Of the whole clip, before its frames (audio::Preemphasis); 0: none.
+    float preemphasis = 0.0f;
+    // Set: the node's Scale is PCEN, and the spec's scale is Linear.
+    std::optional<audio::PcenSpec> pcen;
+    AudioFrameValues frame_values;
+    // KaldiFilterbank's: it reads nothing of the spec but the sample rate.
+    audio::KaldiFbankSpec kaldi;
+    bool kaldi_sixteen_bit = false;  // the samples times 32768, as Kaldi's own models read them
+    // Chroma's: its frames are the spec's.
+    int chroma_classes = 12;
+    float chroma_tuning = 0.0f;
+};
+
+/**
  * Audio preprocessing configuration (Phase 2.1).
  *
  * Populated by audio-domain extractors in the graph compiler when a
- * Spectrogram / MelSpectrogram / MFCC / AudioAugmentation node is
+ * feature node (AudioFeatureType) or an AudioAugmentation node is
  * present in the graph. Audio training needs a feature node; the
  * AudioDatasetEntry carries only the loading settings.
  *
@@ -215,7 +252,7 @@ enum class AudioDeltas {
  * features' shape and the computation.
  */
 struct AudioPreprocessingConfig {
-    // True iff a Spectrogram/MelSpectrogram/MFCC node was found.
+    // True iff a feature node was found (IsAudioFeatureNode, audio_features.h).
     bool has_feature_node = false;
     AudioFeatureType feature_type = AudioFeatureType::None;
     int feature_node_id = -1;
@@ -228,6 +265,7 @@ struct AudioPreprocessingConfig {
     audio::AudioFeatureSpec spec;
     AudioDeltas deltas = AudioDeltas::None;
     int delta_win_length = 5;  // frames: odd, kMinDeltaWindow .. kMaxDeltaWindow (audio_features.h)
+    AudioFeatureOptions options;
     int64_t clip_samples = 0;
     AudioClipMode clip_mode = AudioClipMode::Head;
 

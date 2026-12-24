@@ -155,6 +155,8 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"MelToAudio", NodeType::MelToAudio},
         {"Pitch", NodeType::Pitch},
         {"MFCC", NodeType::MFCC},
+        {"KaldiFilterbank", NodeType::KaldiFilterbank},
+        {"Chroma", NodeType::Chroma},
         {"AudioAugmentation", NodeType::AudioAugmentation},
         {"LogTransform", NodeType::LogTransform},
         {"Differencing", NodeType::Differencing},

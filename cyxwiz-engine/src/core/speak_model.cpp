@@ -164,8 +164,8 @@ void SpeakModel::ReadPreparation(const CheckpointView& checkpoint) {
                                                             : std::string("the ") + AudioFeatureName(made.feature)) +
                     ", and only a Mel Spectrogram is turned back into sound. Use a Mel Spectrogram node and train "
                     "again");
-    if (made.deltas != AudioDeltas::None)
-        CannotSpeak("its Mel Spectrogram node adds deltas, which are no sound. Set its Deltas to none and train again");
+    if (const std::string no_sound = MelIsNoSound(made.deltas, made.options); !no_sound.empty())
+        CannotSpeak("its Mel Spectrogram node " + no_sound + " and train again");
     facts_.mel = made.spec;
 
     // Settings that lose what a sound needs (a hop past the window, no centre

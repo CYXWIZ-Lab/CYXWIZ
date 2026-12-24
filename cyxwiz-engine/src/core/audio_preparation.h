@@ -26,6 +26,10 @@ struct AudioPreparation {
     // before them has none.
     AudioDeltas deltas = AudioDeltas::None;
     int delta_win_length = 5;
+    // Pre-emphasis, PCEN, the extra values, and what a Kaldi Filterbank and
+    // Chroma are made with (TOFIX251 251.21c); a record written before them
+    // has none.
+    AudioFeatureOptions options;
     // 0: the recordings are not loaded, so their rate and length are not
     // known. Whole clip mode: the set's longest recording, not compared (each
     // batch has its own length).

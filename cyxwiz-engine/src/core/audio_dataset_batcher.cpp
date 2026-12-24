@@ -124,7 +124,8 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
         // The masks after Normalize: a masked value is the scaled features' 0.
         features = MaskAudioFeatures(features, own_frames, std::vector<int64_t>(indices, indices + actual_size),
                                      order_.AugmentationRound(), preprocessing.augmentation,
-                                     AudioFeatureBlocks(preprocessing), kUploader);
+                                     AudioFeatureBlocks(preprocessing),
+                                     static_cast<size_t>(preprocessing.options.frame_values.Count()), kUploader);
         reader_.RecordAugmentationDevice();
     }
     features.eval();
