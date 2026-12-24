@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <memory>
 #include <vector>
 
 namespace cyxwiz::studio {
@@ -35,7 +36,8 @@ struct GraphNode {
     std::string dataset_name;  // a Data Input's registry name once loaded ("documents_train")
     std::string time_column;   // a Data Input's time column (Explore > Series and Forecast take it first)
     bool recipe = false;       // a Preparation Recipe (a Subgraph)
-    int recipe_steps = 0;
+    std::vector<int> recipe_steps;  // display order, including steps needing repair
+    int recipe_output = -1;         // bound primary output, only for a usable recipe
     std::vector<int> input_from;  // the node linked to each input pin, in pin order (-1: none)
     std::string balance;       // a Data Loader's balance mode
     std::map<std::string, std::string> parameters;  // checks, validators and outputs: their settings (Validate, Publish)
@@ -50,6 +52,7 @@ struct GraphNode {
     // Model's ("Coefficients", "ds_operator_..._pin2").
     std::vector<std::pair<std::string, std::string>> pin_tables;
     uint64_t completion_id = 0;  // Process-local, stable across cache hits. The clock is display-only.
+    bool stale = false;  // Previous result only. Do not offer it as a current table.
     std::string ResultStamp() const { return completion_id ? std::to_string(completion_id) : finished_at; }
 };
 
@@ -175,7 +178,7 @@ struct View {
     TrainingReader training;   // what training reads
 };
 
-// Populate canvas links in pin order before recipe and pipeline overrides.
+// Populate canvas links in pin order, resolving recipe outputs for training.
 void ConnectInputs(std::vector<GraphNode>& rows, const std::vector<gui::MLNode>& nodes,
                    const std::vector<gui::NodeLink>& links);
 
@@ -196,7 +199,22 @@ struct StepRow {
     Tone tone = Tone::Plain;
     bool sql = false;          // edited in place (an SQL Query step)
 };
+StepRow StepRowOf(const GraphNode& node);
 std::vector<StepRow> StepRows(const std::vector<GraphNode>& steps);
+
+// Prepare and Validate share the immutable rows and index of a single
+// refresh. A view retaining the previous snapshot never borrows editor data.
+class GraphSnapshot {
+public:
+    explicit GraphSnapshot(std::vector<GraphNode> nodes = {});
+    const std::vector<GraphNode>& Nodes() const;
+    const GraphNode* Find(int id) const;
+    int RecipeOf(int id) const;
+
+private:
+    struct Storage;
+    std::shared_ptr<const Storage> storage_;
+};
 
 // The split a dataset name ends in ("documents_train" -> "train", stem
 // "documents"); "" when none.

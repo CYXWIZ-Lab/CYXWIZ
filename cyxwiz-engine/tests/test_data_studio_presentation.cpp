@@ -3,6 +3,9 @@
 // recipe tier1_paragraphs [SQL step + 4 Check nodes] -> Export Parquet).
 
 #include "../src/core/data_studio_presentation.h"
+#include "../src/core/preparation_recipe.h"
+#include "../src/core/prepare_drafts.h"
+#include "../src/core/subgraph_order.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -40,9 +43,162 @@ GraphNode Ran(GraphNode n, int64_t rows, int64_t cols, double seconds, std::stri
 }
 
 const JobView& JobOfView(const View& v, Job job) { return v.jobs[static_cast<size_t>(job)]; }
+
+void CheckPrepareDrafts() {
+    GraphNode wrapper = Node(2, NodeType::Subgraph, "A");
+    wrapper.recipe = true;
+    wrapper.recipe_steps = {12};
+    GraphSnapshot graph({wrapper, Node(12, NodeType::SQLQuery, "Alpha"), Node(4, NodeType::SQLQuery, "Loose")});
+    gui::MLNode alpha{};
+    alpha.id = 12;
+    alpha.type = NodeType::SQLQuery;
+    alpha.parameters["query"] = "SELECT * FROM input WHERE f0 >= 32";
+    const auto original = StepSource::Read(alpha);
+    PrepareDrafts drafts;
+    drafts.Put(12, {original, {"SELECT * FROM input WHERE f0 >= 3", ""}, 1});
+    drafts.Put(4, {{"SELECT 1", ""}, {"SELECT 2", ""}, 1});
+    drafts.Refresh(graph, false);
+    Check(drafts.HasAny(wrapper.recipe_steps) && drafts.HasAny({4}) && !drafts.HasAny({13}),
+          "recipe and loose drafts are separate across refreshes");
+    Check(!drafts.Take(13), "a new selection cannot inherit a draft from another step");
+    auto draft = drafts.Take(12);
+    Check(draft && draft->original.Matches(&alpha) && draft->edited.query.ends_with(">= 3") && draft->mode == 1 &&
+              !drafts.Has(12) && drafts.Has(4), "switch back restores only Alpha and consumes its parked draft");
+    alpha.parameters["guided_ops"] = "external";
+    Check(!draft->original.Matches(&alpha), "same SQL with changed operations conflicts");
+    alpha.parameters.erase("guided_ops");
+    alpha.parameters["query"] = "SELECT 3";
+    Check(!draft->original.Matches(&alpha) && !draft->original.Matches(nullptr), "edited and deleted steps conflict");
+    drafts.Put(12, std::move(*draft));
+    drafts.Refresh(GraphSnapshot({Node(4, NodeType::FilterRows, "Reused")}), false);
+    Check(!drafts.Has(4) && !drafts.Has(12), "type changes and deleted steps drop drafts");
+    drafts.Put(4, {{"SELECT 1", ""}, {"SELECT 2", ""}, 1});
+    drafts.Refresh(graph, true);
+    Check(!drafts.Has(4), "a graph replacement never inherits drafts for reused IDs");
+}
+
+void CheckRecipeSnapshot() {
+    auto step = [](int id, NodeType type) {
+        gui::MLNode node{};
+        node.id = id;
+        node.type = type;
+        node.inputs.resize(1);
+        node.inputs.front().id = id * 10;
+        node.outputs.resize(1);
+        node.outputs.front().id = id * 10 + 1;
+        return node;
+    };
+    auto wrapper = step(6, NodeType::Subgraph);
+    wrapper.parameters["recipe_role"] = "preparation_recipe";
+    wrapper.parameters["recipe_contract_version"] = "2";
+    gui::SubgraphData data{};
+    data.subgraph_node_id = wrapper.id;
+    data.internal_nodes = {step(3, NodeType::RowCountCheck), step(2, NodeType::SQLQuery)};
+    data.internal_links = {{1, 2, 21, 3, 30}};
+    data.input_pin_mappings = {20};
+    data.output_pin_mappings = {31};
+    std::vector<gui::MLNode> live;
+    std::vector<gui::NodeLink> links;
+    const auto output = [&] {
+        return cyxwiz::PreparationRecipeOutput(wrapper, data, cyxwiz::SubgraphIndex(live, links).Order(data));
+    };
+    const auto order = cyxwiz::SubgraphIndex(live, links).Order(data);
+    Check(order.steps.size() == 2 && order.steps[0] == &data.internal_nodes[1] &&
+              order.steps[1] == &data.internal_nodes[0] && output() == 3, "collapsed steps follow links and bound output");
+
+    Input graph;
+    auto recipe = Node(6, NodeType::Subgraph, "Recipe");
+    recipe.recipe = true;
+    recipe.recipe_steps = {2, 3};
+    recipe.recipe_output = output();
+    graph.nodes = {recipe, Node(2, NodeType::SQLQuery, "SQL"),
+                   Ran(Node(3, NodeType::RowCountCheck, "Check"), 7, 2, 0.1, "now", "checked"),
+                   Node(7, NodeType::DataSplit, "Split"), Node(8, NodeType::DataLoader, "Loader")};
+    graph.datasets = {{"checked", "Check", 7, 2}};
+    auto split = step(7, NodeType::DataSplit);
+    split.inputs.resize(3);
+    split.inputs[1].id = 71;
+    split.inputs[2].id = 72;
+    const auto connect = [&] {
+        ConnectInputs(graph.nodes, {wrapper, split, step(8, NodeType::DataLoader)},
+                      {{2, 6, 61, 7, 70}, {3, 6, 61, 7, 71}, {4, 6, 61, 7, 72}, {5, 6, 61, 8, 80}});
+    };
+    connect();
+    Check(graph.nodes[3].input_from == std::vector<int>({3, 3, 3}) && graph.nodes[4].input_from[0] == 3 &&
+              Build(graph).training.dataset == "checked", "all training pins read the bound recipe step");
+    GraphSnapshot snapshot(graph.nodes);
+    const auto retained = snapshot;
+    Check(snapshot.RecipeOf(2) == 6 && snapshot.RecipeOf(3) == 6 && snapshot.RecipeOf(7) < 0 &&
+              snapshot.Find(2) == &retained.Nodes()[1], "views share indexed recipe steps without copying rows");
+    wrapper.parameters.erase("recipe_role");
+    graph.nodes[0].recipe = false;
+    connect();
+    Check(output() < 0 && Build(graph).training.node_id < 0 && graph.nodes[3].input_from[2] < 0,
+          "visual groups never expose the last step as training data");
+    graph.nodes.erase(graph.nodes.begin());
+    snapshot = GraphSnapshot(std::move(graph.nodes));
+    Check(snapshot.RecipeOf(2) < 0 && !snapshot.Find(6) && snapshot.Find(2) == &snapshot.Nodes().front() &&
+              retained.RecipeOf(2) == 6 && retained.Find(6)->recipe,
+          "a new graph drops stale membership while previous views retain a consistent snapshot");
+
+    wrapper.parameters["recipe_role"] = "preparation_recipe";
+    wrapper.parameters["recipe_contract_version"] = "3";
+    Check(output() < 0, "unknown contract cannot supply training evidence");
+    wrapper.parameters["recipe_contract_version"] = "1";
+    Check(output() == 3, "legacy single-input recipe");
+    auto& sql = data.internal_nodes[1];
+    sql.parameters["input_aliases"] = "items, labels";
+    Check(output() < 0, "missing alias input cannot supply a result");
+    sql.inputs.resize(2);
+    sql.inputs.back().id = 22;
+    data.input_pin_mappings.push_back(22);
+    wrapper.inputs.resize(2);
+    wrapper.inputs.back().id = 62;
+    Check(output() < 0, "version one rejects a second input");
+    wrapper.parameters["recipe_contract_version"] = "2";
+    Check(output() == 3, "version two accepts both SQL inputs");
+    sql.parameters.clear();
+    sql.inputs.resize(1);
+    data.input_pin_mappings.pop_back();
+    wrapper.inputs.resize(1);
+    data.internal_nodes.front().outputs.resize(2);
+    data.internal_nodes.front().outputs.back().id = 32;
+    data.output_pin_mappings = {32};
+    Check(output() < 0, "the secondary result is not the step's primary training table");
+    data.output_pin_mappings = {21};
+    Check(output() < 0, "binding an upstream step does not make the sink an output");
+    data.output_pin_mappings = {31};
+    data.internal_links.push_back(data.internal_links.front());
+    Check(output() < 0, "double-bound input is not a training source");
+    data.internal_links.pop_back();
+    data.expanded = true;
+    live = data.internal_nodes;
+    links = data.internal_links;
+    live[0].name = "edited";
+    const auto expanded = cyxwiz::SubgraphIndex(live, links).Order(data);
+    Check(expanded.steps.back() == &live.front() && expanded.steps.back()->name == "edited" && output() == 3,
+          "expanded recipe borrows edited canvas nodes");
+    links.clear();
+    Check(output() < 0, "disconnected live steps override stored links");
+    live.pop_back();
+    Check(cyxwiz::SubgraphIndex(live, links).Order(data).steps.size() == 1 && output() < 0,
+          "do not resurrect deleted expanded steps");
+
+    data.expanded = false;
+    data.internal_nodes.push_back(step(4, NodeType::FilterRows));
+    auto tied = cyxwiz::SubgraphIndex(live, links).Order(data);
+    Check(tied.steps.size() == 3 && tied.steps[0]->id == 2 && tied.steps[1]->id == 3 &&
+              tied.steps[2]->id == 4 && tied.primary_sink < 0, "newly ready earlier slot wins, multiple sinks rejected");
+    data.internal_links.push_back({2, 3, 31, 2, 20});
+    auto cyclic = cyxwiz::SubgraphIndex(live, links).Order(data);
+    Check(cyclic.steps.size() == 3 && cyclic.steps[0]->id == 4 && cyclic.steps[1]->id == 3 &&
+              cyclic.steps[2]->id == 2 && cyclic.primary_sink < 0, "cycle remains inspectable in stable order");
+}
 }  // namespace
 
 int main() {
+    CheckPrepareDrafts();
+    CheckRecipeSnapshot();
     {
         Input graph;
         auto input = Node(10, NodeType::DataInput, "Shared");
@@ -72,6 +228,20 @@ int main() {
         graph.nodes[2].dataset_name = "loaded";
         Check(Build(graph).training.dataset == "loaded", "explicit registry identity wins over label ambiguity");
         graph.nodes[2] = Ran(Node(11, NodeType::SQLQuery, "Query"), 1, 1, 0.1, "12:00", "loaded");
+        graph.nodes[2].stale = true;
+        graph.nodes[2].pin_tables.emplace_back("extra", "older");
+        graph.datasets.push_back({"older", "Previous", 8, 2});
+        const auto stale = Build(graph);
+        const auto& item = stale.rail[1].items.at(0);
+        Check(item.tone == Tone::Warn && item.meta == "Rerun" && !item.training && item.dataset.empty() &&
+                  stale.training.dataset.empty() && stale.last_run.empty() && stale.split_sets[0].parts.empty(),
+              "stale output is not the training table or a current result");
+        Check(StepRowOf(graph.nodes[2]).meta == "Rerun" && stale.rail[1].items.size() == 1,
+              "stale step and its extra output do not expose old previews");
+        for (const auto& section : stale.rail)
+            for (const auto& row : section.items)
+                Check(row.dataset != "older", "a stale pin stays out of Other datasets");
+        graph.nodes[2].stale = false;
         graph.nodes[2].error = "query failed";
         const auto broken = Build(graph);
         Check(broken.rail[1].items[0].dataset.empty() && broken.training.dataset.empty() &&
@@ -129,7 +299,7 @@ int main() {
     input.file_path = "datasets/staging/base_expansion_v3/archives/tier1_books.zip";
     GraphNode recipe = Node(119, NodeType::Subgraph, "tier1_paragraphs");
     recipe.recipe = true;
-    recipe.recipe_steps = 5;
+    recipe.recipe_steps = {162, 347, 348, 349, 350};
     GraphNode out = Node(198, NodeType::ExportParquet, "Export tier1_paragraphs.parquet");
     out.file_path = "datasets/staging/base_expansion_v3/tier1_paragraphs.parquet";
 

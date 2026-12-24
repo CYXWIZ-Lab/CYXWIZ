@@ -146,7 +146,7 @@ bool IsExport(const GraphNode& n) {
     Job job;
     return JobOf(n.type, job) && job == Job::Publish;
 }
-bool CheckPassed(const GraphNode& n) { return n.ran && n.error.empty() && n.outcome.rfind("passed", 0) == 0; }
+bool CheckPassed(const GraphNode& n) { return n.ran && !n.stale && n.error.empty() && n.outcome.rfind("passed", 0) == 0; }
 
 std::string Plural(size_t n, const char* one, const char* many) {
     return std::to_string(n) + " " + (n == 1 ? one : many);
@@ -245,7 +245,7 @@ TrainingReader TrainingReaderOf(const Input& in, const ViewIndex& lookup) {
     reader.data_input = IsDataInput(*feeder);
     if (IsDataInput(*feeder)) {
         if (const Dataset* d = lookup.Source(*feeder)) reader.dataset = d->name;
-    } else if (feeder->ran && feeder->error.empty() && lookup.Named(feeder->output_dataset)) {
+    } else if (feeder->ran && !feeder->stale && feeder->error.empty() && lookup.Named(feeder->output_dataset)) {
         reader.dataset = feeder->output_dataset;
     }
     return reader;
@@ -267,6 +267,7 @@ SplitSource TraceSplitSource(const ViewIndex& lookup, int from) {
     std::set<int> seen;
     const GraphNode* n = lookup.Node(from);
     while (n && seen.insert(n->id).second) {
+        if (n->stale) return {nullptr, n->name, n->name + " needs a new run because an input changed"};
         if (!n->error.empty()) return {nullptr, n->name, "\"" + n->name + "\" failed in its last run"};
         if (IsDataInput(*n)) {
             SplitSource out;
@@ -340,31 +341,69 @@ std::string PinTableName(const gui::MLNode& node, int pin) {
     return "output " + std::to_string(pin + 1);
 }
 
+StepRow StepRowOf(const GraphNode& n) {
+    const char* kind = TypeLabel(n.type);
+    StepRow r;
+    r.id = n.id;
+    r.name = n.name;
+    r.kind = kind ? kind : "step node";
+    r.sql = n.type == NodeType::SQLQuery;
+    if (n.stale) {
+        r.meta = "Rerun";
+        r.tip = "An input changed. Run this step again to refresh its result.";
+        r.tone = Tone::Warn;
+    } else if (!n.error.empty()) {
+        r.meta = "failed";
+        r.tip = n.error;
+        r.tone = Tone::Error;
+    } else if (IsCheck(n) && n.ran) {
+        r.meta = CheckPassed(n) ? "pass" : "fail";
+        r.tip = n.outcome;
+        r.tone = CheckPassed(n) ? Tone::Ok : Tone::Error;
+    } else if (n.ran && n.rows >= 0) {
+        r.meta = Thousands(n.rows) + " rows \xC2\xB7 " + Seconds(n.seconds);
+    } else {
+        r.meta = "not run";
+    }
+    return r;
+}
+
 std::vector<StepRow> StepRows(const std::vector<GraphNode>& steps) {
     std::vector<StepRow> rows;
-    for (const auto& n : steps) {
-        const char* kind = TypeLabel(n.type);
-        StepRow r;
-        r.id = n.id;
-        r.name = n.name;
-        r.kind = kind ? kind : "step node";
-        r.sql = n.type == NodeType::SQLQuery;
-        if (!n.error.empty()) {
-            r.meta = "failed";
-            r.tip = n.error;
-            r.tone = Tone::Error;
-        } else if (IsCheck(n) && n.ran) {
-            r.meta = CheckPassed(n) ? "pass" : "fail";
-            r.tip = n.outcome;
-            r.tone = CheckPassed(n) ? Tone::Ok : Tone::Error;
-        } else if (n.ran && n.rows >= 0) {
-            r.meta = Thousands(n.rows) + " rows \xC2\xB7 " + Seconds(n.seconds);
-        } else {
-            r.meta = "not run";
-        }
-        rows.push_back(std::move(r));
-    }
+    rows.reserve(steps.size());
+    for (const auto& n : steps) rows.push_back(StepRowOf(n));
     return rows;
+}
+
+struct GraphSnapshot::Storage {
+    explicit Storage(std::vector<GraphNode> rows) : nodes(std::move(rows)) {
+        positions.reserve(nodes.size());
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            const auto& node = nodes[i];
+            positions.emplace(node.id, i);
+            if (node.recipe)
+                for (int step : node.recipe_steps) owners.emplace(step, node.id);
+        }
+    }
+
+    std::vector<GraphNode> nodes;
+    std::unordered_map<int, size_t> positions;
+    std::unordered_map<int, int> owners;
+};
+
+GraphSnapshot::GraphSnapshot(std::vector<GraphNode> nodes)
+    : storage_(std::make_shared<const Storage>(std::move(nodes))) {}
+
+const std::vector<GraphNode>& GraphSnapshot::Nodes() const { return storage_->nodes; }
+
+const GraphNode* GraphSnapshot::Find(int id) const {
+    const auto it = storage_->positions.find(id);
+    return it == storage_->positions.end() ? nullptr : &storage_->nodes[it->second];
+}
+
+int GraphSnapshot::RecipeOf(int id) const {
+    const auto it = storage_->owners.find(id);
+    return it == storage_->owners.end() ? -1 : it->second;
 }
 
 std::string SplitOfName(const std::string& name, std::string* stem) {
@@ -416,6 +455,14 @@ void ConnectInputs(std::vector<GraphNode>& rows, const std::vector<gui::MLNode>&
                 if (source == slots.end() || !source->second.node) break;
                 const auto& outputs = source->second.node->outputs;
                 if (outputs.empty() || outputs.front().id != link.from_pin) break;
+                const auto& producer = *source->second.row;
+                if (producer.type == NodeType::Subgraph) {
+                    // Visual groups have no executable result. Resolve each
+                    // split pin independently, including validation and test.
+                    if (producer.recipe && slots.count(producer.recipe_output) && row.input_from[i] < 0)
+                        row.input_from[i] = producer.recipe_output;
+                    break;
+                }
             }
             if (row.input_from[i] < 0) row.input_from[i] = link.from_node;
             break;
@@ -446,7 +493,7 @@ View Build(const Input& in) {
         if (IsImageStepType(n.type) && n.type != NodeType::Resize) ++image_steps;
         if (IsCheck(n)) {
             ++checks;
-            if (n.ran) ++checks_ran;
+            if (n.ran && !n.stale) ++checks_ran;
             if (CheckPassed(n)) ++checks_passed;
         }
     }
@@ -598,12 +645,22 @@ View Build(const Input& in) {
     }
     RailSection results{"Node results", {}};
     for (const auto& n : in.nodes) {
-        if (IsDataInput(n) || IsExport(n) || n.type == NodeType::Subgraph || !n.ran) continue;
+        if (IsDataInput(n) || IsExport(n) || n.type == NodeType::Subgraph || (!n.ran && !n.stale)) continue;
         RailItem item;
         item.kind = RailItem::Kind::NodeResult;
         item.label = n.name;
         item.node_id = n.id;
         item.training = n.id == v.training.node_id;
+        if (n.stale) {
+            item.meta = "Rerun";
+            item.tone = Tone::Warn;
+            item.tip = "An input changed. Run this step again to refresh its result.";
+            item.training = false;
+            shown.insert(n.output_dataset);
+            for (const auto& pin : n.pin_tables) shown.insert(pin.second);
+            results.items.push_back(std::move(item));
+            continue;
+        }
         if (!n.error.empty()) {
             item.meta = "failed";
             item.tone = Tone::Error;
@@ -649,7 +706,11 @@ View Build(const Input& in) {
         item.label = n.file_path.empty() ? n.name : FileName(n.file_path);
         item.node_id = n.id;
         item.tip = n.file_path.empty() ? n.name : n.file_path;
-        if (!n.error.empty()) {
+        if (n.stale) {
+            item.meta = "Rerun";
+            item.tone = Tone::Warn;
+            item.tip += "\nAn input changed. Run the output again.";
+        } else if (!n.error.empty()) {
             item.meta = "failed";
             item.tone = Tone::Error;
             item.tip += "\n" + n.error;
@@ -659,7 +720,7 @@ View Build(const Input& in) {
         } else {
             item.meta = "not written";
         }
-        if (n.error.empty() && lookup.Named(n.output_dataset)) item.dataset = n.output_dataset;
+        if (!n.stale && n.error.empty() && lookup.Named(n.output_dataset)) item.dataset = n.output_dataset;
         published.items.push_back(std::move(item));
     }
     RailSection other{"Other datasets", {}};
@@ -738,7 +799,7 @@ View Build(const Input& in) {
     // separately, exports are in the rail), or the failure.
     const GraphNode* last = nullptr;
     for (const auto& n : in.nodes) {
-        if (!n.ran || n.finished_at.empty() || IsCheck(n) || (IsExport(n) && n.error.empty())) continue;
+        if (n.stale || !n.ran || n.finished_at.empty() || IsCheck(n) || (IsExport(n) && n.error.empty())) continue;
         if (n.error.empty() && n.rows < 0) continue;
         if (n.completion_id || (last && last->completion_id)) {
             // Cached results keep the original completion. A prior error

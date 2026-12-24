@@ -207,9 +207,25 @@ void TestChecksBecomeNodes() {
     Check(guided::GenerateSql(step, context).ok, "checks as the last operation generate (the preview runs them)");
     gui::GuidedEditor editor;
     Check(editor.Load(guided::ToJson(step)), "open the guided editor");
+    editor.MarkSaved();
+    Check(!editor.Edited() && editor.Json() == guided::ToJson(editor.Step()), "guided baseline matches current operations");
     Check(editor.TakeChecks().size() == 4 && editor.CanUndo(), "taking checks creates an undo entry");
+    const auto after_checks = editor.Json();
+    Check(editor.Edited() && after_checks == guided::ToJson(editor.Step()), "changed operations refresh the cache");
     editor.Undo();
-    Check(editor.CanRedo(), "undo creates a redo entry");
+    Check(editor.CanRedo() && !editor.Edited() && editor.Json() == guided::ToJson(editor.Step()),
+          "undo restores saved operations and creates a redo entry");
+    editor.Redo();
+    Check(editor.Edited() && editor.Json() == after_checks, "redo restores the changed operation JSON");
+    Check(editor.Load(guided::ToJson(step)), "return to original guided step");
+    editor.MarkSaved();
+    Check(editor.RestoreDraft(after_checks) && editor.Edited() && editor.Json() == after_checks,
+          "a guided draft retains its unsaved status after switching away and back");
+    editor.MarkSaved();
+    Check(!editor.Edited() && editor.RestoreDraft("") && !editor.Active() && editor.Edited(),
+          "converting guided operations to SQL remains an unsaved change after switching");
+    editor.Start();
+    Check(editor.Active() && editor.Json() == guided::ToJson(editor.Step()), "starting a guided step refreshes the cache");
     Check(editor.Load(guided::ToJson(step)) && !editor.CanUndo() && !editor.CanRedo(),
           "loading another step starts fresh history");
     const auto make_table = [](const std::string& column) {
@@ -217,8 +233,10 @@ void TestChecksBecomeNodes() {
     };
     const auto first = make_table("chapter");
     const auto fresh = make_table("chapter");
-    Check(editor.SetInputs({{"input", first, "first.parquet", 9}}), "first schema generates the query");
-    Check(!editor.SetInputs({{"input", fresh, "second.parquet", 42}}) &&
+    bool changed = false;
+    Check(editor.SetInputs({{"input", first, "first.parquet", 9}}, &changed) && changed,
+          "first schema generates SQL and completion names");
+    Check(!editor.SetInputs({{"input", fresh, "second.parquet", 42}}, &changed) && !changed &&
               editor.Inputs().front().table == fresh && editor.Inputs().front().rows == 42,
           "same columns refresh data without rewriting the query");
     Check(editor.SetInputs({{"input", make_table("verse")}}), "a renamed column regenerates the query");
@@ -226,6 +244,11 @@ void TestChecksBecomeNodes() {
     editor.TakeChecks();
     Check(editor.CanUndo() && editor.Load("") && !editor.CanUndo() && editor.Inputs().empty(),
           "an SQL step cannot inherit operations or tables from the previous step");
+    Check(!editor.SetInputs({{"input", first}}, &changed) && changed,
+          "plain SQL refreshes completion names without generating SQL");
+    Check(!editor.SetInputs({{"input", fresh}}, &changed) && !changed,
+          "plain SQL keeps completion names on equal schemas");
+    Check(!editor.SetInputs({}, &changed) && changed, "removing an input clears completion names");
     const auto split = guided::SplitOffChecks(step);
     Check(split.step.ops.size() == 1 && split.step.ops[0].type == "keep_rows", "the checks leave the step");
     Check(split.checks.size() == 4, "one node per check, an empty row count skipped: " + std::to_string(split.checks.size()));

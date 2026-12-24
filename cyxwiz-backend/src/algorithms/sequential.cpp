@@ -1,5 +1,6 @@
 ﻿#include <cyxwiz/sequential.h>
 #include <cyxwiz/debug_hooks.h>
+#include <cyxwiz/device_memory.h>
 #include <cyxwiz/layers/linear.h>
 #include <cyxwiz/activations/relu.h>
 #include <cyxwiz/activations/sigmoid.h>
@@ -97,6 +98,7 @@ Tensor SequentialModel::ForwardModules(const Tensor& input, size_t first, size_t
                                 input_shape, current.Shape(), duration_ms);
         }
         if (forward_observer_) forward_observer_(i, *module, current);
+        BoundKeptDeviceMemory();
     }
 
     return current;
@@ -219,6 +221,7 @@ Tensor SequentialModel::BackwardModules(const Tensor& grad_output, size_t first,
                 std::chrono::steady_clock::now() - layer_start).count();
             EmitModelLayerTrace("ModelBackward", i, modules_[i]->GetName(), input_shape, grad.Shape(), duration_ms);
         }
+        BoundKeptDeviceMemory();
     }
 
     return grad;

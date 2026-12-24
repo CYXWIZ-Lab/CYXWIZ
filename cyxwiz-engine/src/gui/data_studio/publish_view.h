@@ -49,7 +49,6 @@ private:
     void LoadLineage(const std::string& path);
 
     ::gui::NodeEditor* editor_ = nullptr;
-    std::vector<studio::GraphNode> nodes_;
     std::vector<studio::OutputRow> rows_;
     std::vector<Target> targets_;      // the steps an output can read (Data Inputs, Prepare steps)
     int default_target_ = -1;

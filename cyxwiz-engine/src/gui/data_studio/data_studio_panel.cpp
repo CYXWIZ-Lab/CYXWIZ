@@ -12,6 +12,8 @@
 #include "../separate_windows.h"
 
 #include "../../core/data_studio_publish.h"
+#include "../../core/preparation_recipe.h"
+#include "../../core/subgraph_order.h"
 #include "../../core/explore_presentation.h"
 #include "../../core/guided_sql.h"
 #include "../../core/dataset_catalog.h"
@@ -348,7 +350,7 @@ void DataStudioPanel::AddTransformStep(::gui::NodeType type, std::map<std::strin
     const studio::GraphNode* from = NodeOfDataset(active_dataset_);
     if (!from) {
         std::vector<const studio::GraphNode*> inputs;
-        for (const auto& n : graph_nodes_)
+        for (const auto& n : snapshot_.Nodes())
             if (n.type == ::gui::NodeType::DataInput) inputs.push_back(&n);
         if (inputs.empty()) {
             prepare_->Notice("Nothing to transform yet: bring in data first (a Data Input node).");
@@ -423,7 +425,8 @@ void DataStudioPanel::RefreshView() {
                 if (type == ::gui::NodeType::DataLoader && mode != parameters->end()) n.balance = mode->second;
             }
             if (const auto f = facts.find(id); f != facts.end()) {
-                n.ran = true;
+                n.stale = f->second.stale;
+                n.ran = !n.stale;
                 n.rows = f->second.rows;
                 n.columns = f->second.columns;
                 n.seconds = f->second.seconds;
@@ -442,30 +445,31 @@ void DataStudioPanel::RefreshView() {
             in.nodes.push_back(std::move(n));
             return true;
         };
-        std::map<int, int> recipe_last_step;  // a recipe node -> its last step
+        std::unordered_map<int, const ::gui::SubgraphData*> groups;
+        for (const auto& data : node_editor_->GetSubgraphs()) groups.emplace(data.subgraph_node_id, &data);
+        SubgraphIndex index(nodes, node_editor_->GetLinks());
         for (const auto& node : nodes) {
             if (!add(node.id, node.type, node.name, &node)) continue;
             if (node.type != ::gui::NodeType::Subgraph) continue;
-            // A recipe's steps count as the graph's nodes too (checks inside
-            // it are Validate's); a collapsed recipe stands for them on the canvas.
-            const auto summary = node_editor_->GetSubgraphSummary(node.id);
-            const size_t at = in.nodes.size() - 1;
-            in.nodes[at].recipe = summary.recipe;
-            in.nodes[at].recipe_steps = static_cast<int>(summary.steps.size());
-            for (const auto& step : summary.steps) {
-                if (!summary.expanded) canvas_node_[step.id] = node.id;
-                const ::gui::MLNode* stored = node_editor_->FindStep(step.id);
-                add(step.id, step.type, step.name, stored);
+            const auto group = groups.find(node.id);
+            if (group == groups.end()) continue;
+            const auto& data = *group->second;
+            const auto order = index.Order(data);
+            const auto role = node.parameters.find(kRecipeRoleParameter);
+            if (role != node.parameters.end() && role->second == kPreparationRecipeRole) {
+                auto& wrapper = in.nodes.back();
+                wrapper.recipe = true;
+                wrapper.recipe_output = PreparationRecipeOutput(node, data, order);
+                wrapper.recipe_steps.reserve(order.steps.size());
+                for (const auto* step : order.steps) wrapper.recipe_steps.push_back(step->id);
             }
-            // A collapsed recipe feeding the Split stands for its last step (in
-            // run order; checks pass the table through), whose result training reads.
-            if (!summary.steps.empty()) recipe_last_step[node.id] = summary.steps.back().id;
+            // add() may reallocate in.nodes. Borrow only the editor's nodes.
+            for (const auto* step : order.steps) {
+                if (!data.expanded) canvas_node_[step->id] = node.id;
+                add(step->id, step->type, step->name, step);
+            }
         }
         studio::ConnectInputs(in.nodes, nodes, node_editor_->GetLinks());
-        for (auto& n : in.nodes) {
-            if ((n.type != ::gui::NodeType::DataSplit && n.type != ::gui::NodeType::DataLoader) || n.input_from.empty()) continue;
-            if (const auto last = recipe_last_step.find(n.input_from[0]); last != recipe_last_step.end()) n.input_from[0] = last->second;
-        }
     }
     for (const auto& entry : DatasetCatalog::Instance().List()) {
         studio::Dataset d;
@@ -508,19 +512,14 @@ void DataStudioPanel::RefreshView() {
         results_->graph_open = node_editor_ != nullptr;
     }
     view_ = studio::Build(in);
-    graph_nodes_ = std::move(in.nodes);
+    snapshot_ = studio::GraphSnapshot(std::move(in.nodes));
     // Nothing picked yet: Explore opens on what training reads (TOFIX129 D7a),
     // so the plots show the data the model sees, not the raw input.
     if (active_dataset_.empty() && !view_.training.dataset.empty()) SetActiveDataset(view_.training.dataset);
     else TellProfileItsNode();  // SetActiveDataset already updates Profile.
-    if (prepare_) prepare_->SetGraph(node_editor_, graph_nodes_, view_.jobs[static_cast<size_t>(studio::Job::Prepare)].node_ids);
-    if (validate_) {
-        std::vector<int> recipes;
-        for (const auto& n : graph_nodes_)
-            if (n.recipe) recipes.push_back(n.id);
-        validate_->SetGraph(node_editor_, graph_nodes_, recipes, active_dataset_, pipeline_error);
-    }
-    if (publish_) publish_->SetGraph(node_editor_, graph_nodes_, active_dataset_);
+    if (prepare_) prepare_->SetGraph(node_editor_, snapshot_, view_.jobs[static_cast<size_t>(studio::Job::Prepare)].node_ids);
+    if (validate_) validate_->SetGraph(node_editor_, snapshot_, active_dataset_, pipeline_error);
+    if (publish_) publish_->SetGraph(node_editor_, snapshot_.Nodes(), active_dataset_);
     if (readiness_) {
         readiness_->SetSplitSets(view_.split_sets, view_.balance);
         // The tab's caption says what the last check found ("5 · no leakage").
@@ -557,7 +556,7 @@ const studio::GraphNode* TableNode(const std::vector<studio::GraphNode>& nodes, 
 }  // namespace
 
 const studio::GraphNode* DataStudioPanel::NodeMaking(const std::string& table) const {
-    return TableNode(graph_nodes_, table, false);
+    return TableNode(snapshot_.Nodes(), table, false);
 }
 
 std::string DataStudioPanel::AddNodeReading(const std::string& dataset, const std::string& type, const std::string& name,
@@ -584,7 +583,7 @@ std::string DataStudioPanel::AddNodeReading(const std::string& dataset, const st
 }
 
 const studio::GraphNode* DataStudioPanel::NodeOfDataset(const std::string& dataset) const {
-    return TableNode(graph_nodes_, dataset, true);
+    return TableNode(snapshot_.Nodes(), dataset, true);
 }
 
 std::string DataStudioPanel::StepBlocker(const std::vector<std::string>& inputs) const {
