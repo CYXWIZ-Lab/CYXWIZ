@@ -238,6 +238,7 @@ private:
     Tensor step_embedding_;                          // [repeat, d_model]
     Tensor grad_step_embedding_;
     std::map<std::string, Tensor> loop_gradients_;   // grad_* keys, summed over passes
+    void ReleaseBlockGradients();                    // one pass's, once they are in the sum
     bool IsLooped() const { return !replicas_.empty(); }
     Tensor ForwardBlock(const Tensor& input);        // one pass (decoder-only)
     Tensor BackwardBlock(const Tensor& grad_output);

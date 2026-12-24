@@ -35,6 +35,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `Tensor GetAttentionWeights() const`
 - `Tensor GetLastKeyGradient() const`: Cross attention's key and value gradients of the last Backward. Empty after self-attention (one tensor as query, key and value): the input gradient Backward returned is the sum of all three.
 - `Tensor GetLastValueGradient() const`
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `void SetRotaryEmbedding(bool enabled, float base = 10000.0f, float fraction = 1.0f)`: Rotary position embedding (RoFormer, arXiv:2104.09864; LLaMA/GPT-NeoX half-split convention): Q and K of every head are rotated by position \* base^(-2i/head_dim) before the scores. Positions start at 0 for both query and key. Requires an even head_dim and the ArrayFire path. fraction &lt; 1 rotates only the first round_down_even(fraction \* head_dim) features of each head (partial RoPE, GPT-NeoX rotary_pct); the frequencies then use that rotary width.
 - `bool UsesRotaryEmbedding() const`
 - `float GetRotaryBase() const`

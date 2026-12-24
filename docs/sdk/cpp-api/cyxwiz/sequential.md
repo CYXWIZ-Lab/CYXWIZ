@@ -1377,7 +1377,7 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. The wrapped decoder la
 
 - `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
 
-- `size_t PassGradientElements() const`: The gradients of each pass of a looped block (repeat > 1), kept beside their sum: elements whatever the batch; 0 for one pass.
+- `size_t PassGradientElements() const`: The gradients of each pass of a looped block (repeat > 1), held beside their last sum until the backward pass has added them: elements whatever the batch; 0 for one pass.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 

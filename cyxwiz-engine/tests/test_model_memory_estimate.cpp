@@ -146,7 +146,7 @@ std::string Differences(const TrainingConfiguration& config, BuiltExecutableMode
     same("optimizer tensors", estimate.optimizer_tensors_per_parameter, built.optimizer->StateTensorsPerParameter());
 
     uint64_t outputs = config.input_shape.empty() ? config.input_size : Count(config.input_shape);
-    uint64_t caches = 0, working = 0, pass_gradients = 0, largest = 0;
+    uint64_t caches = 0, working = 0, largest = 0;
     std::map<size_t, uint64_t> backward, layer_working;  // each layer's two gradients, its modules' own values
     std::set<size_t> seen;
     same("modules", layers.provenance.size(), built.module_provenance.size());
@@ -169,14 +169,12 @@ std::string Differences(const TrainingConfiguration& config, BuiltExecutableMode
         const uint64_t own = module->BackwardWorkingElementsPerSample(entry.input_shape);
         working = (std::max)(working, own);
         layer_working[entry.compiled_layer_index] = (std::max)(layer_working[entry.compiled_layer_index], own);
-        if (const auto* decoder = dynamic_cast<const TransformerDecoderModule*>(module))
-            pass_gradients += decoder->PassGradientElements();
     }
     for (const int op : config.graph_op_node_ids)
         if (const auto shapes = config.graph_op_output_shapes.find(op); shapes != config.graph_op_output_shapes.end())
             for (const auto& shape : shapes->second) outputs += Count(shape);
     for (const auto& [layer, gradients] : backward) largest = (std::max)(largest, gradients + layer_working[layer]);
-    same("gradient bytes", estimate.gradient_bytes, (trained + frozen + pass_gradients) * 4);
+    same("gradient bytes", estimate.gradient_bytes, (trained + frozen) * 4);
     same("outputs", estimate.output_elements_per_sample, outputs);
     if (!RunsOnProvider(config)) {
         same("activations", estimate.activation_elements_per_sample, outputs + caches);
@@ -512,6 +510,17 @@ void CheckMeasured() {
     twice("decoder, 3 passes, step embedding", T::CyxTransformerDecoder,
           with({{"dropout", "0"}, {"norm_first", "true"}, {"repeat", "3"}, {"step_signal", "step_embedding"}}),
           many_steps, few_steps);
+    twice("decoder, 2 passes, input injected", T::CyxTransformerDecoder,
+          with({{"dropout", "0"}, {"norm_first", "true"}, {"repeat", "2"}, {"step_signal", "input_injection"}}),
+          many_steps, few_steps);
+    twice("decoder, parallel", T::CyxTransformerDecoder,
+          with({{"dropout", "0"}, {"norm_first", "true"}, {"block_layout", "parallel"}}), many_steps, few_steps);
+    twice("decoder, sandwich", T::CyxTransformerDecoder,
+          with({{"dropout", "0"}, {"norm_first", "true"}, {"sandwich_norm", "true"}}), many_steps, few_steps);
+    // Its weights are most of it: the gradients of each pass
+    const Layer wide{T::CyxTransformerDecoder,
+                     {{"num_heads", "4"}, {"dim_feedforward", "2048"}, {"dropout", "0"}, {"norm_first", "true"}, {"repeat", "4"}}};
+    cases.push_back({"decoder, 4 passes, wide", Chain("[8, 512]", {wide, flatten, head}), 4});
     // Two of a kind: the second holds the last step's values while the first runs
     const Layer encoder{T::TransformerEncoder, {{"d_model", "128"}, {"num_heads", "4"}, {"dim_feedforward", "512"}}};
     cases.push_back({"two encoders", Chain("[128, 128]", {encoder, encoder, flatten, head}), 32});

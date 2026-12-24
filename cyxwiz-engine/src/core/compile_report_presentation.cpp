@@ -251,7 +251,7 @@ void AddConfig(Report& r, const ConfigFacts& c) {
                                                 " parameters)");
         memory.rows.emplace_back("Gradients", FormatCompiledBytes(m.gradient_bytes) +
                                                   (m.gradient_bytes > m.parameter_bytes
-                                                       ? " (one per parameter; frozen layers keep theirs too, a looped block one set more per pass)"
+                                                       ? " (one per parameter; frozen layers keep theirs too)"
                                                        : " (one per parameter)"));
         memory.rows.emplace_back("Optimizer state",
                                  m.optimizer_tensors_per_parameter == 0

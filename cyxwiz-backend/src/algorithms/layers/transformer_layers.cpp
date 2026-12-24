@@ -757,6 +757,7 @@ Tensor TransformerDecoderLayer::Backward(const Tensor& grad_output) {
     for (const auto& [key, value] : GetBlockParameters()) {
         if (IsGradientKey(key) && !value.Shape().empty()) loop_gradients_[key] = value;
     }
+    ReleaseBlockGradients();
     for (auto& replica : replicas_) {
         for (const auto& [key, value] : replica->GetParameters()) {
             if (!IsGradientKey(key) || value.Shape().empty()) continue;
@@ -769,8 +770,22 @@ Tensor TransformerDecoderLayer::Backward(const Tensor& grad_output) {
                 throw std::runtime_error("TransformerDecoderLayer repeat: gradient shape mismatch for '" + key + "'");
             }
         }
+        replica->ReleaseBlockGradients();
     }
     return has_injected ? AddSameShape(grad, injected) : grad;
+}
+
+void TransformerDecoderLayer::ReleaseBlockGradients() {
+    // Only what every decoder-only Backward makes again: an unused
+    // cross-attention keeps its zero gradients.
+    self_attn_->ReleaseGradients();
+    linear1_->ReleaseGradients();
+    linear2_->ReleaseGradients();
+    if (ffn_gate_) ffn_gate_->ReleaseGradients();
+    for (Layer* norm : {norm1_.get(), norm2_.get(), post_attn_norm_.get(), post_ffn_norm_.get()}) {
+        if (auto* layer_norm = dynamic_cast<LayerNormLayer*>(norm)) layer_norm->ReleaseGradients();
+        if (auto* rms_norm = dynamic_cast<RMSNormLayer*>(norm)) rms_norm->ReleaseGradients();
+    }
 }
 
 Tensor TransformerDecoderLayer::BackwardBlock(const Tensor& grad_output) {

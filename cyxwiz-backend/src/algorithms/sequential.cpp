@@ -957,11 +957,10 @@ size_t RNNModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sa
 size_t TransformerEncoderModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     const size_t seq = SequenceLength(sample_input_shape), row = seq * d_model_;
     const FeedForwardSizes ffn(false, false, layer_->GetFeedForwardDropout() > 0.0f);
-    // Beside the attention: the first residual sum, each norm's normalized
-    // input and the first one's output, the row-major copy the first Dense
-    // reads (pre-norm), or the second residual sum (post-norm); each norm's
-    // scale a step; the two dropouts' masks.
-    return AttentionSizes(layer_->GetSelfAttention(), seq, d_model_).Kept() + 5 * row + 2 * seq +
+    // Beside the attention: each norm's normalized input and the first one's
+    // output, and the row-major copy the first Dense reads; each norm's scale a
+    // step; the two dropouts' masks.
+    return AttentionSizes(layer_->GetSelfAttention(), seq, d_model_).Kept() + 4 * row + 2 * seq +
            ffn.kept * seq * dim_feedforward_ + (dropout_ > 0.0f ? 2 * row : 0);
 }
 
@@ -987,20 +986,16 @@ size_t TransformerDecoderModule::CachedElementsPerSample(const std::vector<size_
     const bool parallel = options.block_layout == TransformerBlockLayout::Parallel;
     const FeedForwardSizes ffn(gated, options.ffn_activation != ActivationType::ReLU,
                                layer_->GetFeedForwardDropout() > 0.0f);
-    // As the encoder's. A parallel block has one norm and no sum in between;
-    // a sandwich block two norms more, with their inputs; a gated
-    // feed-forward's two Dense layers read one input in two layouts.
+    // As the encoder's. A parallel block has one norm, a sandwich block two
+    // more; a gated feed-forward's two Dense layers read one input in two
+    // layouts.
     size_t block = AttentionSizes(layer_->GetSelfAttention(), seq, d_model_).Kept() +
-                   (parallel ? 3 * row + seq : 5 * row + 2 * seq) + ffn.kept * seq * dim_feedforward_ +
+                   (parallel ? 3 * row + seq : 4 * row + 2 * seq) + ffn.kept * seq * dim_feedforward_ +
                    (dropout_ > 0.0f ? 2 * row : 0);
-    if (options.sandwich_norm) block += 4 * row + 2 * seq;
+    if (options.sandwich_norm) block += 2 * row + 2 * seq;
     if (gated) block += row;
-    // A looped block (repeat > 1) keeps one block's caches per pass, and each
-    // later pass's input. A step embedding makes the first pass's input too.
-    const size_t passes = static_cast<size_t>(options.repeat);
-    size_t between = (passes - 1) * row;
-    if (options.step_signal == TransformerStepSignal::StepEmbedding) between += row;
-    return passes * block + between;
+    // A looped block (repeat > 1) keeps one block's caches per pass.
+    return static_cast<size_t>(options.repeat) * block;
 }
 
 size_t TransformerDecoderModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {

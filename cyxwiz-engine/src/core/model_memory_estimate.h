@@ -62,7 +62,7 @@ struct ModelMemoryEstimate {
 
     // Held all through a step
     uint64_t parameter_bytes = 0;
-    uint64_t gradient_bytes = 0;         // a looped block's are kept for every pass
+    uint64_t gradient_bytes = 0;
     uint64_t optimizer_bytes = 0;
     uint64_t state_bytes = 0;
     uint64_t activation_bytes = 0;       // for the batch

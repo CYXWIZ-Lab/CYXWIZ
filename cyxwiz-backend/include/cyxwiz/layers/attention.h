@@ -54,6 +54,9 @@ public:
     // Backward returned is the sum of all three.
     Tensor GetLastKeyGradient() const { return cached_grad_key_; }
     Tensor GetLastValueGradient() const { return cached_grad_value_; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients();
 
     // Rotary position embedding (RoFormer, arXiv:2104.09864; LLaMA/GPT-NeoX
     // half-split convention): Q and K of every head are rotated by
