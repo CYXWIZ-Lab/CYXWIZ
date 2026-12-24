@@ -90,10 +90,6 @@ struct LearningCurveView {
 
 LearningCurveView BuildLearningCurveView(const CrossValidationOutcome& outcome, CurveScore score);
 
-// A finished run as Data Studio's Results stage and footer name it, as a
-// test run does: `stage` "cross-validation: 5 folds x 3 repeats" ("" when it
-// failed or was cancelled), `line` "Cross-validation - C-index 0.725 +- 0.023
-// over 5 folds - 2 min 41 s" or "Cross-validation failed: ...".
 // Which open graph a run belongs to: the project and the graph's
 // replacement count (a load, clear or new graph advances it), so the results
 // of one graph never show under another, or after a project switch.
@@ -102,6 +98,10 @@ std::string GraphIdentity(const std::string& project_root, uint64_t graph_genera
 // with no known graph ("") belongs to whatever is open.
 bool OutcomeBelongs(const std::string& run_graph, const std::string& open_graph);
 
+// A finished run as Data Studio's Results stage and footer name it, as a
+// test run does: `stage` "cross-validation: 5 folds x 3 repeats" ("" when it
+// failed or was cancelled), `line` "Cross-validation - C-index 0.725 +- 0.023
+// over 5 folds - 2 min 41 s" or "Cross-validation failed: ...".
 struct FinishedRunLine {
     std::string stage;
     std::string line;
