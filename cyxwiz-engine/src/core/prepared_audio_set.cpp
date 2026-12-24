@@ -15,6 +15,7 @@
 #include "cyxwiz/neural_provider.h"
 #include <cyxwiz/audio_dsp.h>
 #include <cyxwiz/audio_processing.h>
+#include <cyxwiz/device_memory.h>
 
 #include <arrayfire.h>
 #include <arrow/api.h>
@@ -101,6 +102,16 @@ std::string Number(double value) {
 // keep their keys.
 std::string FeatureText(const AudioPreprocessingConfig& features) {
     const audio::AudioFeatureSpec& s = features.spec;
+    if (features.feature_type == AudioFeatureType::Pitch) {
+        // Of the Mel only what places the frames: another Mel on the same
+        // frames has the same pitch.
+        const audio::PitchSpec& p = features.pitch.value().spec;
+        return std::string("feature=") + AudioFeatureName(features.feature_type) + " n_fft=" + std::to_string(s.n_fft) +
+               " hop=" + std::to_string(s.HopLength()) + " center=" + (s.center ? "1" : "0") +
+               " pad=" + kAudioPadWords.at(static_cast<size_t>(s.pad_mode)) + " f_min=" + Number(p.f_min) +
+               " f_max=" + Number(p.f_max) + " threshold=" + Number(p.threshold) +
+               " pitch_version=" + std::to_string(p.pitch_version);
+    }
     const std::string deltas = features.deltas == AudioDeltas::None
                                    ? std::string()
                                    : std::string(" deltas=") + kAudioDeltaWords.at(static_cast<size_t>(features.deltas)) +
@@ -196,6 +207,12 @@ uint64_t PreparedAudioClipWorkingBytes(int64_t samples, const PreparedAudioSpec&
     const auto fft = static_cast<uint64_t>(std::max(1, s.n_fft));
     const auto hop = static_cast<uint64_t>(std::max(1, s.HopLength()));
     const uint64_t frames = n / hop + 1;
+    if (spec.features.feature_type == AudioFeatureType::Pitch) {
+        // MeasurePitch frames the clips in blocks it bounds itself: beside
+        // them its own copies of the clip, and what it keeps for the path.
+        constexpr uint64_t kPathValues = 64;
+        return bytes + n * sizeof(float) * 3 + frames * kPathValues * sizeof(float);
+    }
     const uint64_t spectrum = fft / 2 + 1;
     bytes += frames * fft * sizeof(float) * 2;            // the framed and windowed signal
     bytes += frames * spectrum * 2 * sizeof(float) * 2;   // its complex spectrum and a working copy
@@ -580,6 +597,7 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
             }
             const std::string checksum = RowsChecksum(ids.data(), lengths.data(), values.data(), n, values.size());
             writer.Write(MakeBatch(schema, std::move(ids), std::move(lengths), std::move(values), offsets, fixed), checksum);
+            BoundKeptDeviceMemory();  // a chunk is as long as its longest recording: a new size nearly every time
             done += n;
             if (progress && !progress(done, rows.size())) {
                 result.error = "stopped";

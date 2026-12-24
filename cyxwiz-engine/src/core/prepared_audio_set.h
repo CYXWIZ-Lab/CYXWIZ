@@ -7,6 +7,10 @@
 // a warm start and a resume of the same settings on the same device read the
 // same file.
 //
+// The pitch of the recordings (AudioFeatureType::Pitch) is a set of its own, on
+// the frames of the Mel node's: the two files do not share a key, so asking for
+// pitch, or for another threshold, leaves the Mel's as it is.
+//
 // Two kinds:
 // - Features: each usable recording's clip (Head, Centre: its window at the
 //   length cap; Whole: all of it) decoded, resampled and given to the feature

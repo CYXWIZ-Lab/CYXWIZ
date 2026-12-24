@@ -179,6 +179,16 @@ enum class AudioFeatureType {
     Spectrogram = 1,
     MelSpectrogram = 2,
     MFCC = 3,
+    Pitch = 4,  // one value in Hz a frame of another feature, 0 where unvoiced (PitchFeatureOf)
+};
+
+/**
+ * What a graph asks of its recordings' pitch: how it is measured, on the
+ * feature node's frames, and what its mean and std are taken over.
+ */
+struct AudioPitchConfig {
+    audio::PitchSpec spec;
+    bool per_speaker = true;  // each speaker by their own; false: one pair for the whole set
 };
 
 /**
@@ -225,6 +235,9 @@ struct AudioPreprocessingConfig {
     // Train clips' waveforms, masks on their features (audio_augmentation.h).
     bool has_augmentation = false;
     AudioAugmentationSpec augmentation;
+
+    // Unset: the graph asks for no pitch, and none is measured.
+    std::optional<AudioPitchConfig> pitch;
 };
 
 /**

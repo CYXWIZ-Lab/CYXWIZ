@@ -35,6 +35,9 @@ inline constexpr const char* kSpeechTextField = "text";
 inline constexpr const char* kSpeechSpeakerField = "speaker";
 inline constexpr const char* kSpeechDurationsField = "durations";
 inline constexpr const char* kSpeechAudioField = "audio";
+// The recording's pitch on the audio's frames, for a graph with a Pitch node.
+inline constexpr const char* kSpeechPitchField = "pitch";
+inline constexpr const char* kSpeechVoicedField = "voiced";
 // The text's id after each row's characters: [PAD], the vocabulary's first
 // token. The speech batcher pads the text with it, and the PyTorch export
 // counts each row's characters from it (TOFIX251 251.13).

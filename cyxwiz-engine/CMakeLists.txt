@@ -247,6 +247,7 @@ set(ENGINE_SOURCES
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
     src/core/speech_batcher.cpp
+    src/core/pitch_statistics.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
     src/core/worker_pool.cpp

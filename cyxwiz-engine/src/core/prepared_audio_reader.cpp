@@ -72,11 +72,12 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
     spec.clip_mode = clip_mode_;
     spec.clip_samples = clip_samples_;
     spec.features = preprocessing_;
+    const char* what = preprocessing_.feature_type == AudioFeatureType::Pitch ? "pitch" : "audio";
     size_t reported = 0;
     PreparedAudioResult prepared = PrepareAudioSet(entry_, spec, 0, [&](size_t done, size_t total) {
         if (done * 10 / total != reported * 10 / total || done == total) {
             reported = done;
-            spdlog::info("Preparing audio: {} of {} recordings", done, total);
+            spdlog::info("Preparing {}: {} of {} recordings", what, done, total);
         }
         return !(stopped && stopped());
     });

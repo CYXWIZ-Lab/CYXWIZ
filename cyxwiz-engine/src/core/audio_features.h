@@ -70,6 +70,11 @@ size_t AudioFeatureBlocks(const AudioPreprocessingConfig& config);
 // read the width here.
 size_t AudioFeatureBins(const AudioPreprocessingConfig& config);
 
+// The configuration that computes config.pitch (set) on the frames of
+// config's own feature: AudioFeatureType::Pitch, one value in Hz a frame, 0
+// where unvoiced, nothing scaled or augmented.
+AudioPreprocessingConfig PitchFeatureOf(const AudioPreprocessingConfig& config);
+
 // One clip's features, [frames, bins]: bins are the frequency bins, the mel
 // bands or the coefficients, and their deltas (AudioFeatureBins). `error`: why these settings give none (a clip not
 // longer than half of n_fft has nothing to mirror past its ends). With no
@@ -120,6 +125,7 @@ af::array AudioFrameMask(const std::vector<int32_t>& own, int64_t rows, int64_t 
 // its own frames (audio::ComputeDeltas with its frame count: the last frame
 // repeated is its own) and appended after the feature's values: (bins x
 // blocks, frames, clips), 0 after its frames in every block.
+// Pitch is audio::MeasurePitch on each clip's own samples: (1, frames, clips).
 // Throws when the batch is shorter than MinimumClipSamples.
 af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_t>& lengths, int sample_rate,
                                const AudioPreprocessingConfig& config, std::vector<int32_t>& frames);

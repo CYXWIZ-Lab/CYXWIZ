@@ -98,6 +98,14 @@ std::string Changed(const std::string& what, const std::string& now, const std::
     return "the " + what + " is now " + now + "; the model trained with " + was;
 }
 
+// How the pitch is measured and scaled, in words.
+Settings PitchSettingsOf(const AudioPitchConfig& p) {
+    return {{"lowest pitch", Shown(p.spec.f_min) + " Hz"},
+            {"highest pitch", Shown(p.spec.f_max) + " Hz"},
+            {"voicing threshold", Shown(p.spec.threshold)},
+            {"normalization", p.per_speaker ? "per speaker" : "whole set"}};
+}
+
 // A clip word as a sentence part.
 std::string ClipPart(const std::string& word) {
     if (word == "head") return "its start, cut at the length (head)";
@@ -135,6 +143,7 @@ std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration&
     preparation.clip_samples = audio.clip_samples;
     preparation.clip = AudioClipModeWord(audio.clip_mode);
     preparation.normalization = config.preprocessing.has_normalization ? config.preprocessing.norm_statistics : "none";
+    preparation.pitch = audio.pitch;
     return preparation;
 }
 
@@ -167,6 +176,16 @@ std::string AudioPreparationChange(const AudioPreparation& trained, const AudioP
     if (trained.channels != now.channels) return Changed("way channels are mixed", now.channels, trained.channels);
     if (trained.normalization != now.normalization)
         return Changed("scaling of the features", Scaling(now.normalization), Scaling(trained.normalization));
+    if (trained.pitch.has_value() != now.pitch.has_value())
+        return now.pitch ? "the graph now reads the recordings' pitch; the model trained without it"
+                         : "the graph no longer reads the recordings' pitch; the model trained with it";
+    if (!now.pitch) return {};
+    if (trained.pitch->spec.pitch_version != now.pitch->spec.pitch_version)
+        return "this Engine measures pitch by version " + std::to_string(now.pitch->spec.pitch_version) +
+               "; the model trained with version " + std::to_string(trained.pitch->spec.pitch_version);
+    const Settings pitch_was = PitchSettingsOf(*trained.pitch), pitch_is = PitchSettingsOf(*now.pitch);
+    for (size_t i = 0; i < pitch_was.size(); ++i)
+        if (pitch_was[i] != pitch_is[i]) return Changed("Pitch's " + pitch_is[i].first, pitch_is[i].second, pitch_was[i].second);
     return {};
 }
 
@@ -182,7 +201,9 @@ std::string CheckpointAudioRefusal(const std::optional<AudioPreparation>& record
     return AudioPreparationChange(*recorded, *run);
 }
 
-nlohmann::json AudioPreparationToJson(const AudioPreparation& p) {
+namespace {
+
+nlohmann::json FeatureToJson(const AudioPreparation& p) {
     const auto& s = p.spec;
     if (p.feature == AudioFeatureType::None)
         return {{"dsp_version", s.dsp_version},
@@ -216,6 +237,19 @@ nlohmann::json AudioPreparationToJson(const AudioPreparation& p) {
             {"normalization", p.normalization}};
 }
 
+}  // namespace
+
+nlohmann::json AudioPreparationToJson(const AudioPreparation& p) {
+    nlohmann::json j = FeatureToJson(p);
+    if (p.pitch)
+        j["pitch"] = {{"version", p.pitch->spec.pitch_version},
+                      {"fmin", p.pitch->spec.f_min},
+                      {"fmax", p.pitch->spec.f_max},
+                      {"threshold", p.pitch->spec.threshold},
+                      {"per_speaker", p.pitch->per_speaker}};
+    return j;
+}
+
 AudioPreparation AudioPreparationFromJson(const nlohmann::json& j) {
     AudioPreparation p;
     auto& s = p.spec;
@@ -227,6 +261,16 @@ AudioPreparation AudioPreparationFromJson(const nlohmann::json& j) {
     const auto& f = j.at("feature");
     const std::string type = f.at("type").get<std::string>();
     p.normalization = j.at("normalization").get<std::string>();
+    if (j.contains("pitch")) {
+        const auto& pitch = j.at("pitch");
+        AudioPitchConfig read;
+        read.spec.pitch_version = pitch.at("version").get<int>();
+        read.spec.f_min = pitch.at("fmin").get<float>();
+        read.spec.f_max = pitch.at("fmax").get<float>();
+        read.spec.threshold = pitch.at("threshold").get<float>();
+        read.per_speaker = pitch.at("per_speaker").get<bool>();
+        p.pitch = read;
+    }
     if (type == kWaveformWord) return p;  // the raw waveform: no feature settings
     for (const auto known : {AudioFeatureType::Spectrogram, AudioFeatureType::MelSpectrogram, AudioFeatureType::MFCC})
         if (type == AudioFeatureName(known)) p.feature = known;
