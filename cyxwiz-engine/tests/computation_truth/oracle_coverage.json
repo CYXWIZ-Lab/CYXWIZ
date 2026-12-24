@@ -3329,6 +3329,107 @@
      ]
     }
    ]
+  },
+  "audio::Pcen": {
+   "checks": "librosa.pcen started from the first frame (zi): its defaults, 16-bit sample values, other settings, bias 0, one frame, a time constant below a frame, 2e-5; 5000 frames that jump by 76 dB against the recursion in float64; a later frame never changes an earlier one; settings that cannot work refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "pcen/defaults",
+      "pcen/samples_times_32768",
+      "pcen/other_settings",
+      "pcen/bias_0",
+      "pcen/one_frame",
+      "pcen/under_a_frame"
+     ]
+    }
+   ]
+  },
+  "audio::ChromaFilterbank": {
+   "checks": "librosa.filters.chroma: 12, 24 and 7 classes, tuned and not, an odd n_fft, 5e-6; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "chroma"
+     ]
+    }
+   ]
+  },
+  "audio::ChromaSpectrogram": {
+   "checks": "librosa.feature.chroma_stft of the same power spectrogram, 5e-6; 440 Hz is the class A; a silent frame is 0; no classes refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "chroma"
+     ]
+    }
+   ]
+  },
+  "audio::RmsEnergy": {
+   "checks": "librosa.feature.rms on frames padded by numpy: reflect, constant, edge, none, an odd n_fft, 5e-6; the spectrogram's frame count; a clip too short refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "waveform"
+     ]
+    }
+   ]
+  },
+  "audio::ZeroCrossingRate": {
+   "checks": "librosa.feature.zero_crossing_rate on the same frames, with exact zeros and values below its threshold, 5e-6; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "waveform"
+     ]
+    }
+   ]
+  },
+  "audio::SpectralCentroid": {
+   "checks": "librosa.feature.spectral_centroid of the same spectrogram, power 1 and 2, three rates, an odd n_fft, 5e-6; a silent frame is 0; another n_fft's spectrogram refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "spectral"
+     ]
+    }
+   ]
+  },
+  "audio::SpectralBandwidth": {
+   "checks": "librosa.feature.spectral_bandwidth(p=2) of the same spectrogram, 5e-6; a silent frame is 0; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "spectral"
+     ]
+    }
+   ]
+  },
+  "audio::SpectralRolloff": {
+   "checks": "librosa.feature.spectral_rolloff at 0.85 and 0.5: the same bin in every frame; a silent frame is 0; complex values and a share of 1 refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "spectral"
+     ]
+    }
+   ]
   }
  }
 }

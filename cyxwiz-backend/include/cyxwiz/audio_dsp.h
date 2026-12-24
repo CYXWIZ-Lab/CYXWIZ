@@ -4,12 +4,13 @@
 
 // Audio features on the ArrayFire device, batched over clips: the short-time
 // Fourier transform, power or magnitude spectrograms, the mel filterbank, log
-// and decibel scaling, MFCCs, delta features, Kaldi's filterbank features,
+// and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN,
+// chroma, energy and spectral values per frame,
 // band-limited resampling, the training
 // augmentations (gain, noise at an SNR, masks, room echo), and a mel spectrogram back
 // into sound.
 // torchaudio is the oracle: every default and option follows torchaudio.functional /
-// torchaudio.transforms 2.10, and test_oracle_audio_dsp and test_oracle_audio_synthesis
+// torchaudio.transforms 2.10, or librosa 1.1 where the function says so, and test_oracle_audio_dsp and test_oracle_audio_synthesis
 // check them against its fixtures on CPU, CUDA and OpenCL. Everything computes in
 // float32 on the device the calling thread is on (ArrayFire's backend and device
 // are per thread); no features and no sound come back to the host. A function that
@@ -253,6 +254,76 @@ CYXWIZ_API af::array Preemphasis(const af::array& waveforms, float coefficient =
 // without the lengths, the first sample of a batch's padding would become
 // -coefficient x the clip's last one.
 CYXWIZ_API af::array Preemphasis(const af::array& waveforms, const af::array& lengths, float coefficient = 0.97f);
+
+// Pcen's settings, librosa's defaults.
+struct CYXWIZ_API PcenSpec {
+    float gain = 0.98f;          // 0 or more: 1 takes the loudness out, 0 leaves it
+    float bias = 2.0f;           // 0 or more
+    float power = 0.5f;          // above 0: the root that squeezes what is left
+    float time_constant = 0.4f;  // seconds the loudness is averaged over
+    float epsilon = 1e-6f;       // what counts as silence, in the features' own unit
+};
+
+// Empty when Pcen takes these settings, otherwise why not.
+CYXWIZ_API std::string ValidatePcen(const PcenSpec& pcen);
+
+// Per-channel energy normalization (Wang et al., arXiv 1607.05666; librosa.pcen):
+// (E / (epsilon + M)^gain + bias)^power - bias^power for features (rows,
+// frames, clips) of 0 or more, as a linear Spectrogram or MelSpectrogram, in
+// place of their logarithm. M is E averaged over the frames so far, M_t =
+// (1 - s) M_{t-1} + s E_t; s comes from time_constant, the spec's sample rate
+// and its hop as in librosa. M starts at the clip's first frame; librosa starts
+// it as if every earlier value had been 1, which sinks the first frames of a
+// quiet clip (its `zi` set to the first frame gives this function's values).
+// A frame depends on no later one: a batch's padding never reaches a clip's own
+// frames. epsilon is an energy: with samples in -1 .. 1 a quiet recording can
+// lie near it (librosa's guide scales samples to 2^31).
+CYXWIZ_API af::array Pcen(const af::array& features, const AudioFeatureSpec& spec, const PcenSpec& pcen = {});
+
+// librosa.filters.chroma(sr, n_fft, n_chroma, tuning) with its other defaults:
+// (bins, n_chroma), how much each FFT bin counts for each pitch class, C first
+// (for 12 classes, or a multiple). `tuning` is how far the music is from A =
+// 440 Hz, in classes. Made on the host in float64 once per setting and device.
+CYXWIZ_API af::array ChromaFilterbank(const AudioFeatureSpec& spec, int n_chroma = 12, float tuning = 0.0f);
+
+// librosa.feature.chroma_stft(S, tuning) of a linear spectrogram (bins,
+// frames, clips), of power 2 as librosa: (n_chroma, frames, clips), each frame
+// divided by its largest value; a silent frame is 0. librosa guesses the tuning
+// from the audio when none is given; here it is 0.
+CYXWIZ_API af::array ChromaSpectrogram(const af::array& spectrogram, const AudioFeatureSpec& spec, int n_chroma = 12,
+                                       float tuning = 0.0f);
+
+// ---- One value per frame ----
+
+// Each gives (1, frames, clips). The frames are those of Spectrogram with the
+// same spec, so these values can stand beside its bins. A waveform is framed as
+// Stft frames it (n_fft samples, center, pad_mode) but not windowed. librosa's
+// defaults pad otherwise: `rms` as PadMode::Constant, `zero_crossing_rate` as
+// PadMode::Replicate.
+
+// librosa.feature.rms: the root of the mean square of each frame's n_fft
+// samples.
+CYXWIZ_API af::array RmsEnergy(const af::array& waveforms, const AudioFeatureSpec& spec);
+
+// librosa.feature.zero_crossing_rate: how many of a frame's samples have
+// another sign than the one before, over n_fft. The first sample never counts;
+// a sample within 1e-10 of 0 counts as positive.
+CYXWIZ_API af::array ZeroCrossingRate(const af::array& waveforms, const AudioFeatureSpec& spec);
+
+// librosa.feature.spectral_centroid(S): the mean frequency in Hz, each bin
+// weighted by its value in a linear spectrogram (bins, frames, clips) of 0 or
+// more. librosa's own default is a magnitude spectrogram (power 1). A silent
+// frame gives 0.
+CYXWIZ_API af::array SpectralCentroid(const af::array& spectrogram, const AudioFeatureSpec& spec);
+
+// librosa.feature.spectral_bandwidth(S, p=2): how far the frequencies spread
+// around the centroid, the root of their weighted mean square distance, in Hz.
+CYXWIZ_API af::array SpectralBandwidth(const af::array& spectrogram, const AudioFeatureSpec& spec);
+
+// librosa.feature.spectral_rolloff(S, roll_percent=share): the frequency of the
+// first bin up to which the frame holds at least `share` (above 0, below 1) of
+// its sum, in Hz. A silent frame gives 0.
+CYXWIZ_API af::array SpectralRolloff(const af::array& spectrogram, const AudioFeatureSpec& spec, float share = 0.85f);
 
 // ---- Resampling ----
 

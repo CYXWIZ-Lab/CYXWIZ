@@ -8905,6 +8905,20 @@ target_compile_definitions(test_oracle_audio_kaldi PRIVATE
     CYXWIZ_AUDIO_KALDI_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_kaldi_torchaudio.json")
 set_target_properties(test_oracle_audio_kaldi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: PCEN, chroma and values per frame against librosa (TOFIX251 251.21c) =====
+# cyxwiz/audio_dsp.h (Pcen, ChromaFilterbank, ChromaSpectrogram, RmsEnergy,
+# ZeroCrossingRate, SpectralCentroid, SpectralBandwidth, SpectralRolloff),
+# fixtures/audio_measures_librosa.json (reference/generate_audio_measures_fixtures.py,
+# run from the librosa venv).
+add_executable(test_oracle_audio_measures
+    tests/oracle/test_oracle_audio_measures.cpp
+)
+target_include_directories(test_oracle_audio_measures PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_measures PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_measures PRIVATE
+    CYXWIZ_AUDIO_MEASURES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_measures_librosa.json")
+set_target_properties(test_oracle_audio_measures PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Benchmark: Conv2D provider vs ArrayFire/native (TOFIX140 A1b), not a ctest =====
 add_executable(benchmark_conv2d_provider
     tests/benchmarks_conv2d_provider.cpp
@@ -10148,6 +10162,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_audio_synthesis
     test_oracle_audio_room
     test_oracle_audio_kaldi
+    test_oracle_audio_measures
     test_computation_truth_batchnorm1d
     test_computation_truth_classic_ml
     test_computation_truth_clustering

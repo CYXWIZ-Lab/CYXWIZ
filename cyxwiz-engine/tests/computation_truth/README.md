@@ -436,6 +436,18 @@ after them, a clip shorter than a frame (torchaudio refuses it; the fixture mirr
 it first), and ten minutes of sound against cuts of it, below 400 MB of device
 memory; and `Preemphasis` against `torchaudio.functional.preemphasis`.
 
+`test_oracle_audio_measures` (ctest `oracle_oracle_audio_measures_<device>`)
+checks what torchaudio does not have against librosa 1.1
+(`fixtures/audio_measures_librosa.json`,
+`reference/generate_audio_measures_fixtures.py`): `Pcen`, `ChromaFilterbank`,
+`ChromaSpectrogram`, `RmsEnergy`, `ZeroCrossingRate`, `SpectralCentroid`,
+`SpectralBandwidth` and `SpectralRolloff`. Where the Engine does otherwise on
+purpose, the generator asks librosa for the same: PCEN starts from the clip's first
+frame (`zi`; librosa's own start is 1), and the frames of a waveform are padded
+as the spectrogram's (`center=False` on frames numpy has padded). PCEN over 5000
+frames is also compared with the plain recursion, and a later frame must not
+change an earlier one.
+
 The tolerances of these tests are about ten times the error of the same steps in
 numpy's float32; marks, noise pieces and trimmed clips must be equal.
 
@@ -477,6 +489,10 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_kaldi_fixtures.py
 py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json
 ```
+
+`generate_audio_measures_fixtures.py` needs librosa: a venv of its own with
+Python 3.14.0, librosa 1.1.0, numpy 2.5.5 and scipy 1.18.1.
+`generate_audio_activity_fixtures.py` runs in any Python 3 with numpy.
 
 Initial target cases:
 

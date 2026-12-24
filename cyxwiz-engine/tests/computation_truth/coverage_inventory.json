@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 83,
+  "covered": 91,
   "gap": 30,
   "partial": 73
  },
@@ -3631,6 +3631,40 @@
    "gap": ""
   },
   {
+   "component": "audio::ChromaFilterbank",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "librosa.filters.chroma: 12, 24 and 7 classes, tuned and not, an odd n_fft, 5e-6; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "chroma"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::ChromaSpectrogram",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "librosa.feature.chroma_stft of the same power spectrogram, 5e-6; 440 Hz is the class A; a silent frame is 0; no classes refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "chroma"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "audio::ComputeDeltas",
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
@@ -4056,6 +4090,28 @@
    "gap": ""
   },
   {
+   "component": "audio::Pcen",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "librosa.pcen started from the first frame (zi): its defaults, 16-bit sample values, other settings, bias 0, one frame, a time constant below a frame, 2e-5; 5000 frames that jump by 76 dB against the recursion in float64; a later frame never changes an earlier one; settings that cannot work refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "pcen/defaults",
+      "pcen/samples_times_32768",
+      "pcen/other_settings",
+      "pcen/bias_0",
+      "pcen/one_frame",
+      "pcen/under_a_frame"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "audio::Preemphasis",
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
@@ -4112,6 +4168,23 @@
    "gap": ""
   },
   {
+   "component": "audio::RmsEnergy",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "librosa.feature.rms on frames padded by numpy: reflect, constant, edge, none, an odd n_fft, 5e-6; the spectrogram's frame count; a clip too short refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "waveform"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "audio::ScaleFeatures",
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
@@ -4142,6 +4215,57 @@
       "cases/mel, dB, top dB 30",
       "cases/mel, natural log, floor 0.001",
       "cases/MFCC, of the natural log"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::SpectralBandwidth",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "librosa.feature.spectral_bandwidth(p=2) of the same spectrogram, 5e-6; a silent frame is 0; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "spectral"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::SpectralCentroid",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "librosa.feature.spectral_centroid of the same spectrogram, power 1 and 2, three rates, an odd n_fft, 5e-6; a silent frame is 0; another n_fft's spectrogram refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "spectral"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::SpectralRolloff",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "librosa.feature.spectral_rolloff at 0.85 and 0.5: the same bin in every frame; a silent frame is 0; complex values and a share of 1 refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "spectral"
      ]
     }
    ],
@@ -4211,6 +4335,23 @@
      "cases": [
       "mel_to_audio/ln",
       "mel_to_audio/dB"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::ZeroCrossingRate",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "librosa.feature.zero_crossing_rate on the same frames, with exact zeros and values below its threshold, 5e-6; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_measures",
+     "fixture": "audio_measures_librosa.json",
+     "cases": [
+      "waveform"
      ]
     }
    ],
