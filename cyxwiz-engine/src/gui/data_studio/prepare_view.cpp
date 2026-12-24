@@ -112,20 +112,10 @@ PrepareView::PrepareView() {
 PrepareView::~PrepareView() = default;
 
 const studio::GraphNode* PrepareView::NodeById(int id) const {
-    for (const auto& n : nodes_)
-        if (n.id == id) return &n;
-    return nullptr;
+    return snapshot_.Find(id);
 }
 
-int PrepareView::RecipeOf(int step_id) const {
-    if (!editor_) return -1;
-    for (int r : recipes_)
-        for (const auto& s : editor_->GetSubgraphSummary(r).steps)
-            if (s.id == step_id) return r;
-    return -1;
-}
-
-void PrepareView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::GraphNode>& nodes, const std::vector<int>& prepare_nodes) {
+void PrepareView::SetGraph(::gui::NodeEditor* editor, const studio::GraphSnapshot& snapshot, const std::vector<int>& prepare_nodes) {
     const auto generation = editor ? editor->GraphGeneration() : 0;
     if (editor_ != editor || graph_generation_ != generation) {
         // IDs can be reused by a different project. Never offer to save the
@@ -141,29 +131,17 @@ void PrepareView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::
         guided_.Load({});
     }
     editor_ = editor;
-    nodes_ = nodes;
+    snapshot_ = snapshot;
     recipes_.clear();
     loose_.clear();
-    std::set<int> in_recipes;
-    for (const auto& n : nodes_)
-        if (n.recipe && editor_) {
-            recipes_.push_back(n.id);
-            for (const auto& s : editor_->GetSubgraphSummary(n.id).steps) in_recipes.insert(s.id);
-        }
-    for (int id : prepare_nodes)
-        if (!in_recipes.count(id) && std::find(recipes_.begin(), recipes_.end(), id) == recipes_.end()) loose_.push_back(id);
+    for (const auto& n : snapshot_.Nodes())
+        if (n.recipe && editor_) recipes_.push_back(n.id);
+    for (int id : prepare_nodes) {
+        const auto* node = NodeById(id);
+        if (node && !node->recipe && snapshot_.RecipeOf(id) < 0) loose_.push_back(id);
+    }
     if (recipe_ >= 0 && std::find(recipes_.begin(), recipes_.end(), recipe_) == recipes_.end()) recipe_ = -1;
     if (recipe_ < 0 && !recipes_.empty() && loose_.empty()) recipe_ = recipes_.front();
-
-    std::vector<studio::GraphNode> steps;
-    const auto add = [&](int id) {
-        if (const auto* n = NodeById(id)) steps.push_back(*n);
-    };
-    if (recipe_ >= 0)
-        for (const auto& s : editor_->GetSubgraphSummary(recipe_).steps) add(s.id);
-    else
-        for (int id : loose_) add(id);
-    steps_ = studio::StepRows(steps);
     const auto* loaded = NodeById(loaded_);
     if (loaded_ >= 0 && !loaded) loaded_ = -1;
     if (editor_ && loaded && loaded->type == ::gui::NodeType::SQLQuery) {
@@ -176,12 +154,23 @@ void PrepareView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::
     }
     // A step just added (Add a step, Data > Transform) is picked once it is on the canvas.
     if (pick_after_ != -2 && editor_ && editor_->LastAddedStep() != pick_after_ && NodeById(editor_->LastAddedStep())) {
-        Select(editor_->LastAddedStep());
+        selected_ = editor_->LastAddedStep();
+        recipe_ = snapshot_.RecipeOf(selected_);
         if (pick_compare_) transform_.CompareOn(selected_);
         pick_after_ = -2;
     }
     // A step replaced (a method switch) stays picked as its new node.
     if (selected_ >= 0 && !NodeById(selected_) && editor_ && editor_->ReplacedBy(selected_) >= 0) selected_ = editor_->ReplacedBy(selected_);
+    RefreshSteps();
+}
+
+void PrepareView::RefreshSteps() {
+    const auto* recipe = recipe_ >= 0 ? NodeById(recipe_) : nullptr;
+    const auto& ids = recipe ? recipe->recipe_steps : loose_;
+    steps_.clear();
+    steps_.reserve(ids.size());
+    for (const int id : ids)
+        if (const auto* node = NodeById(id)) steps_.push_back(studio::StepRowOf(*node));
     const bool still_there = std::any_of(steps_.begin(), steps_.end(), [&](const studio::StepRow& r) { return r.id == selected_; });
     if (!still_there) {
         selected_ = -1;
@@ -205,9 +194,9 @@ void PrepareView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::
 }
 
 void PrepareView::Select(int step_id) {
-    const int recipe = RecipeOf(step_id);
-    if (recipe >= 0) recipe_ = recipe;
     selected_ = step_id;
+    recipe_ = snapshot_.RecipeOf(step_id);
+    RefreshSteps();
 }
 
 void PrepareView::LoadStep(int step_id) {
@@ -305,7 +294,7 @@ void PrepareView::OpenInDialog(int step_id) {
         return;
     }
     // Inside a collapsed recipe: the canvas expands it, shows the step, then opens it.
-    const int recipe = RecipeOf(step_id);
+    const int recipe = snapshot_.RecipeOf(step_id);
     if (recipe >= 0) editor_->RequestSubgraphAction(recipe, ::gui::NodeEditor::SubgraphRequest::OpenStep, step_id);
 }
 
@@ -330,7 +319,7 @@ void PrepareView::AddStepAfter(int step_id, ::gui::NodeType type, bool guided) {
     PickWhenAdded(false);
     // A step is added on the canvas: a collapsed recipe opens first.
     if (!editor_->GetNodeForConfiguration(step_id)) {
-        const int recipe = RecipeOf(step_id);
+        const int recipe = snapshot_.RecipeOf(step_id);
         if (recipe >= 0) editor_->RequestSubgraphAction(recipe, ::gui::NodeEditor::SubgraphRequest::Expand);
     }
     if (type != ::gui::NodeType::SQLQuery) {
@@ -491,7 +480,7 @@ void PrepareView::RenderEmpty() {
     const ui::Tokens& t = ui::CurrentTokens();
     ImGui::TextColored(t.text_dim, "This graph has no preparation steps yet.");
     std::vector<const studio::GraphNode*> inputs;
-    for (const auto& n : nodes_)
+    for (const auto& n : snapshot_.Nodes())
         if (n.type == ::gui::NodeType::DataInput) inputs.push_back(&n);
     if (inputs.empty()) {
         ImGui::TextColored(t.text_faint, "Bring in data first: a Data Input node (Bring in).");
@@ -537,7 +526,10 @@ void PrepareView::RenderSteps(float height) {
             const std::string label = loose ? "Steps outside a recipe" : r ? r->name : "recipe";
             ImGui::PushID(id);
             ui::PushListRowColours();
-            if (ImGui::Selectable(label.c_str(), recipe_ == id)) recipe_ = id;
+            if (ImGui::Selectable(label.c_str(), recipe_ == id) && recipe_ != id) {
+                recipe_ = id;
+                RefreshSteps();
+            }
             ui::PopListRowColours();
             ImGui::PopID();
         }

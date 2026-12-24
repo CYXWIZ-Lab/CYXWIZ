@@ -364,6 +364,7 @@ public:
 
     // Access to graph data for compilation
     const std::vector<MLNode>& GetNodes() const { return nodes_; }
+    const std::vector<SubgraphData>& GetSubgraphs() const { return subgraphs_; }
     // Configure a node as a double-click does (Properties "Open Dialog...").
     void OpenNodeConfiguration(int node_id) { ConfigureNode(node_id); }
     // A Plot node on images (TOFIX137), for Properties: whether it shows

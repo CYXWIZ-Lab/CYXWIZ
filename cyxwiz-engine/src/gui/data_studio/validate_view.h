@@ -24,7 +24,7 @@ public:
     // The graph as Data Studio last read it (checks carry their parameters
     // and what feeds them); `active_dataset` is the rail's choice;
     // `pipeline_error` why the graph cannot run ("" when it can).
-    void SetGraph(::gui::NodeEditor* editor, const std::vector<studio::GraphNode>& nodes, const std::vector<int>& recipes,
+    void SetGraph(::gui::NodeEditor* editor, const studio::GraphSnapshot& snapshot,
                   const std::string& active_dataset, const std::string& pipeline_error);
     void Render();
     bool IsRunning() const;
@@ -54,8 +54,7 @@ private:
     int RecipeOf(int step_id) const;  // the recipe holding a step (-1: none)
 
     ::gui::NodeEditor* editor_ = nullptr;
-    std::vector<studio::GraphNode> nodes_;
-    std::vector<int> recipes_;
+    studio::GraphSnapshot snapshot_;
     std::vector<studio::CheckRow> rows_;
     std::vector<Target> targets_;      // the steps a check can follow (Data Inputs, Prepare steps)
     int default_target_ = -1;

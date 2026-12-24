@@ -39,7 +39,7 @@ public:
     ~PrepareView();
 
     // The graph as Data Studio last read it (twice a second).
-    void SetGraph(::gui::NodeEditor* editor, const std::vector<studio::GraphNode>& nodes, const std::vector<int>& prepare_nodes);
+    void SetGraph(::gui::NodeEditor* editor, const studio::GraphSnapshot& snapshot, const std::vector<int>& prepare_nodes);
     void Render();
     // Shows this step (a rail double-click, the node strip).
     void Select(int step_id);
@@ -75,11 +75,11 @@ private:
     void StartPartCounts(const studio::GraphNode& node);
     void OnGuidedChanged();  // the operations' SQL into the editor (read-only)
     const studio::GraphNode* NodeById(int id) const;
-    int RecipeOf(int step_id) const;  // the recipe holding a step (-1: none)
+    void RefreshSteps();
 
     ::gui::NodeEditor* editor_ = nullptr;
     uint64_t graph_generation_ = 0;
-    std::vector<studio::GraphNode> nodes_;
+    studio::GraphSnapshot snapshot_;
     std::vector<int> recipes_;       // Preparation Recipe nodes
     std::vector<int> loose_;         // Prepare's nodes outside any recipe
     int recipe_ = -1;                // the recipe shown (-1: the loose steps)
