@@ -98,17 +98,16 @@ Held HeldByModules(const TrainingConfiguration& config, const ModelLayers& layer
         held.pass_gradients += module.pass_gradients;
         uint64_t kept = module.kept, working = module.working, gradient_sums = module.gradient_sums;
         const gui::NodeType type = config.layers[module.compiled_layer_index].type;
-        // Conv2D's column buffers are its own on either path
-        const auto requests = type == gui::NodeType::Conv2D
-                                  ? std::vector<NeuralOpRequest>{}
-                                  : ProviderRequestsForLayer(config, module.compiled_layer_index, target);
+        const auto requests = ProviderRequestsForLayer(config, module.compiled_layer_index, target);
         if (const auto provider = SelectLayerProvider(requests).provider) {
             uint64_t workspace = 0;
             const bool recurrent =
                 type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN;
-            if (recurrent) {
-                // Its backward pass runs the forward again: nothing is kept
-                kept = working = gradient_sums = 0;
+            if (recurrent || type == gui::NodeType::Conv2D) {
+                // Its own buffers in place of the module's. A recurrent backward
+                // pass runs the forward again: nothing is kept
+                working = 0;
+                if (recurrent) kept = gradient_sums = 0;
                 for (const NeuralOpRequest& request : requests)
                     workspace = (std::max<uint64_t>)(workspace, provider->EstimateResources(request).workspace_bytes);
                 held.provider_bytes = (std::max)(held.provider_bytes, workspace);

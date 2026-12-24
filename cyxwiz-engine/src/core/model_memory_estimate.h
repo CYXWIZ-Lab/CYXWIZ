@@ -19,7 +19,8 @@
 // recurrent, attention and Transformer layers do. A layer that the device's
 // neural provider runs keeps other values: a recurrent one none, and it works
 // in the buffers the provider says it takes (what a bidirectional one keeps
-// around its two directions is named in `not_counted`); an attention one no
+// around its two directions is named in `not_counted`), as a Conv2D does, for as
+// many samples at a time as the provider takes; an attention one no
 // [heads, steps, steps] weights, and what its provider holds besides is named
 // too.
 //

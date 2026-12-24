@@ -88,6 +88,7 @@ public:
                   size_t total = 0, buffers = 0, in_use = 0, locked = 0;
                   af::deviceMemInfo(&total, &buffers, &in_use, &locked);
                   most_ = (std::max)(most_.load(), in_use);
+                  ++readings_;
                   std::this_thread::yield();
               }
           }) {}
@@ -97,22 +98,22 @@ public:
         if (thread_.joinable()) thread_.join();
         return most_;
     }
+    size_t Readings() const { return readings_; }
 
 private:
     int device_;
     af::Backend backend_;
     std::atomic<bool> stop_{false};
-    std::atomic<size_t> most_{0};
+    std::atomic<size_t> most_{0}, readings_{0};
     std::thread thread_;
 };
 
 // Whether the device's neural provider runs one of its layers, which then holds
-// other values than its module says. Conv2D's own are the same on either path.
+// other values than its module says.
 bool RunsOnProvider(const TrainingConfiguration& config) {
     const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
     for (size_t i = 0; i < config.layers.size(); ++i)
-        if (config.layers[i].type != T::Conv2D && SelectLayerProvider(ProviderRequestsForLayer(config, i, target)).provider)
-            return true;
+        if (SelectLayerProvider(ProviderRequestsForLayer(config, i, target)).provider) return true;
     return false;
 }
 
@@ -402,8 +403,10 @@ Measured MeasureSteps(const TrainingConfiguration& config) {
         settings.regularization_l2 = config.regularization_l2;
         settings.joint_adam = &route;
         // The first step makes the moments. Each step after the second has the
-        // same peak; a busy machine can keep the watch from seeing it in one.
-        for (int step = 0; step < 5; ++step) {
+        // same peak; a busy machine can keep the watch from seeing it in one, so
+        // there are more until it has read often enough.
+        size_t readings = 0;
+        for (int step = 0; step < 5 || (readings < 300 && step < 100); ++step) {
             if (step == 2) {
                 af::sync();
                 af::deviceGC();
@@ -418,7 +421,11 @@ Measured MeasureSteps(const TrainingConfiguration& config) {
             auto gradients = built.model->GetGradients();
             ApplyOptimizerStep(*built.model, *built.optimizer, gradients, settings);
             af::sync();
-            if (watch) most.in_use = (std::max)(most.in_use, static_cast<uint64_t>(watch->Stop() - before.in_use));
+            if (watch) {
+                const size_t seen = watch->Stop();
+                readings += watch->Readings();
+                if (seen > before.in_use) most.in_use = (std::max)(most.in_use, static_cast<uint64_t>(seen - before.in_use));
+            }
             if (step == 2) most.total = HeldBytes().total - before.total;
         }
     }
@@ -592,7 +599,7 @@ void CheckMeasured() {
     }
 }
 
-// Claims every recurrent and attention request of the CPU, and runs none.
+// Claims every recurrent, attention and convolution request of the CPU, and runs none.
 class ProviderStub final : public INeuralNetworkProvider {
 public:
     const char* ProviderId() const override { return "cyxwiz.test-memory"; }
@@ -607,6 +614,8 @@ public:
         NeuralResourceEstimate estimate;
         if (request.op == NeuralOp::LstmForward) estimate.workspace_bytes = 1000;
         if (request.op == NeuralOp::LstmBackward) estimate.workspace_bytes = 5000;
+        if (request.op == NeuralOp::Conv2dForward) estimate.workspace_bytes = 2000;
+        if (request.op == NeuralOp::Conv2dBackward) estimate.workspace_bytes = 7000;
         return estimate;
     }
     NeuralOpStatus Execute(const NeuralOpRequest&, NeuralOpBuffers&) override { return {}; }
@@ -650,6 +659,37 @@ void CheckProviderLayers() {
               arrayfire.not_counted.empty() && provider.not_counted.size() == 1 &&
               provider.not_counted[0].find("provider") != std::string::npos,
           "attention on a provider: no [heads, steps, steps] weights, and what the provider holds is named");
+
+    config = Chain("[8, 8, 3]", {{T::Conv2D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "1"}}}, {T::Flatten, {}}, head});
+    config.batch_size = 4;
+    const auto [conv_arrayfire, conv_provider] = both(config);
+    // Its output's and input's gradient, and the column matrices; without them
+    // the flattening layer's two are the most
+    const uint64_t on_arrayfire = 8 * 8 * (4 + 3) + 2 * 3 * 3 * 3 * 8 * 8, on_provider = 2 * 8 * 8 * 4;
+    const auto beside = [](const ModelMemoryEstimate& e) { return e.backward_bytes - e.backward_elements_per_sample * 4 * 4; };
+    Check(conv_arrayfire.backward_elements_per_sample == on_arrayfire &&
+              conv_provider.backward_elements_per_sample == on_provider &&
+              beside(conv_provider) == beside(conv_arrayfire) + 7000 &&
+              conv_provider.activation_elements_per_sample == conv_arrayfire.activation_elements_per_sample &&
+              conv_provider.not_counted.empty(),
+          "a convolution on a provider: the larger pass's buffers as the provider says, in place of its column matrices");
+}
+
+// A provider takes a convolution's batch in parts, so its buffers do not grow
+// with the images past its bound; ArrayFire's column matrices do.
+void CheckLargeImages() {
+    using Layer = std::pair<T, std::map<std::string, std::string>>;
+    auto config = Chain("[224, 224, 64]", {{T::Conv2D, {{"filters", "64"}, {"kernel_size", "3"}, {"padding", "1"}}},
+                                           Layer{T::Flatten, {}}, Layer{T::Dense, {{"units", "1"}}}});
+    config.batch_size = 32;
+    const auto estimate = EstimateTrainingMemory(config);
+    const uint64_t a_sample = estimate.backward_elements_per_sample, columns = 2ull * 3 * 3 * 64 * 224 * 224;
+    const uint64_t beside = estimate.backward_bytes - a_sample * 32 * 4;  // the provider's, and the largest gradient
+    const bool provider = RunsOnProvider(config);
+    std::printf("  a 224 x 224 convolution of 32 images: its backward pass %.0f MiB, on %s\n",
+                estimate.backward_bytes / kMiB, provider ? "the device's provider" : "ArrayFire");
+    Check(provider ? a_sample < columns && beside < (300ull << 20) : a_sample >= columns,
+          "a convolution's own buffers: within the provider's bound, or two column matrices on ArrayFire");
 }
 
 }  // namespace
@@ -671,6 +711,7 @@ int main() {
     };
     run("step settings", CheckStepSettings);
     run("layers on a provider", CheckProviderLayers);
+    run("large images", CheckLargeImages);
     run("a large model", CheckLargeModel);
     run("measured steps", CheckMeasured);
     run("every layer", CheckFamilies);
