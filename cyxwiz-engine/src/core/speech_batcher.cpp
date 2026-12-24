@@ -31,7 +31,10 @@ std::string SpeechEntryRefusal(const DataRegistry::AudioDatasetEntry& entry, con
     return PairedSpeechFeaturesRefusal(config.has_feature_node, config.has_augmentation);
 }
 
-// A batch tensor as wide as the batch's longest text: one upload, its
+// Texts longer than this many characters are padded to a multiple of kTextStep.
+constexpr size_t kTextStep = 16, kTextStepAbove = 64;
+
+// A batch tensor as wide as the batch's text: one upload, its
 // bytes counted without its shape, so the run's upload groups stay one per part.
 Tensor PaddedUpload(const char* part, size_t rows, size_t width, const void* data, DataType dtype) {
     RecordVariableBatchUpload(kUploader, part, BatchUploadReason::Batch, rows * width, dtype);
@@ -134,6 +137,7 @@ void SpeechBatcher::EncodeRows() {
         if (const std::string said = SpeechUnknownCharactersText(name, unknown); !said.empty())
             spdlog::warn("SpeechBatcher: {}", said);
     }
+    longest_text_ = count ? static_cast<size_t>(*std::max_element(text_length_.begin(), text_length_.end())) : 0;
     speaker_id_.assign(count, -1);
     if (has_speakers_) {
         const std::vector<size_t> usable = manifest_->UsableRows();
@@ -245,7 +249,8 @@ Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
                                  "and they were not prepared before the first batch");
     if (durations_from_column_ && !durations_fitted_) PrepareData();
 
-    // The text: each row's ids, padded with [PAD] (0) to the longest.
+    // The text: each row's ids, padded with [PAD] (0) to the longest (of long
+    // texts, rounded up: PaddedBatchSteps).
     std::vector<int32_t> text_lengths(n);
     size_t width = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -255,6 +260,7 @@ Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
         width = std::max(width, static_cast<size_t>(text_lengths[i]));
     }
     RefuseSpeechRowsWithoutSteps(*manifest_, rows, text_lengths, "text characters");
+    width = PaddedBatchSteps(width, longest_text_, kTextStep, kTextStepAbove);
     std::vector<int64_t> text(n * width, kSpeechTextPadId);
     for (size_t i = 0; i < n; ++i)
         std::copy_n(text_ids_.begin() + text_start_[rows[i]], text_lengths[i], text.begin() + i * width);

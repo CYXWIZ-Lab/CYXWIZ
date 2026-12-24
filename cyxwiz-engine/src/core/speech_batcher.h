@@ -146,6 +146,7 @@ private:
     std::vector<int32_t> text_ids_;
     std::vector<int64_t> text_start_;
     std::vector<int32_t> text_length_;
+    size_t longest_text_ = 0;  // of every usable row
     std::vector<int32_t> speaker_id_;
     // With durations from a column: every usable row's, fitted to its own
     // frames in the set (one per character), one after another, and where
