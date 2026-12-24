@@ -110,7 +110,8 @@
   "cross_validation_time_to_event.json": {
    "fixture_sha256": "bf89b5ebaaf37cc72e4c6965ad8af7ff3c06cfc48e30df3f3b1069dcfb8640e1",
    "generator": "reference/generate_cross_validation_time_to_event_fixtures.py",
-   "generator_sha256": "8fc2ae0ae8aa5a8411ac8e6cf41a0c07e9b110d62ec772c98b4c63c380c06d5f"
+   "generator_sha256": "8fc2ae0ae8aa5a8411ac8e6cf41a0c07e9b110d62ec772c98b4c63c380c06d5f",
+   "note": "also writes cross_validation_time_to_event_init.pth (the fixed starting weights, 'risk.weight' / 'risk.bias'). Held-out C-index: against the spread of 8 seeds (mean +- max(3 sd, 0.01); each stratum max(3 sd, 0.015)). The best epoch and the best validation C-index are not checked against the seeds: the best epoch is the first on a flat top of the validation curve and moves with the starting weights (epochs 2 .. 50 over the seeds in one fold), and the best validation C-index is a maximum over the epochs. They are checked against the run from the fixed starting weights ('exact'), which the Engine also starts from: the validation C-index after every epoch, the best epoch (or one tying the best) and the held-out C-index."
   },
   "data_parity_audio.json": {
    "fixture_sha256": "de8953f6b29b0fd8c8890aa55766c7c154a97b6f9528c5e2e525a06336949a3f",
