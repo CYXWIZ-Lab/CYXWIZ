@@ -90,6 +90,7 @@ const char* ToolbarPanel::IconForAction(const std::string& id) {
         {"tools.clustering", ICON_FA_CIRCLE_NODES}, {"tools.statistics", ICON_FA_CHART_BAR},
         {"tools.linear_algebra", ICON_FA_TABLE_CELLS}, {"tools.signal", ICON_FA_WAVE_SQUARE},
         {"tools.optimization", ICON_FA_ARROW_TREND_DOWN}, {"tools.time_series", ICON_FA_CHART_LINE},
+        {"tools.speak", ICON_FA_VOLUME_HIGH},
         {"tools.text", ICON_FA_FONT}, {"tools.utilities", ICON_FA_TOOLBOX}, {"tools.monitoring", ICON_FA_GAUGE_HIGH},
         {"tools.diagnostics", ICON_FA_STETHOSCOPE},
         {"script.run", ICON_FA_PLAY}, {"script.stop", ICON_FA_STOP}, {"script.python_console", ICON_FA_TERMINAL},
@@ -904,6 +905,7 @@ void ToolbarPanel::BuildActionHandlers() {
     call("tools.embeddings", open_embeddings_callback_);
     call("tools.sentiment", open_sentiment_callback_);
     call("tools.language_model", open_language_model_generation_callback_);
+    call("tools.speak", open_speak_callback_);
     for (const auto& [id, tab] : {std::pair<const char*, const char*>{"tools.calculator", "calculator"},
                                   {"tools.unit_converter", "units"}, {"tools.random_generator", "random"},
                                   {"tools.hash_generator", "hash"}, {"tools.json_viewer", "json"},

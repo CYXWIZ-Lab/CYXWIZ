@@ -13,6 +13,7 @@
 #include "../core/studio_toolbar_presentation.h"
 #include "../core/menu_presentation.h"
 #include "../core/graph_compiler.h"  // for cyxwiz::ValidationIssue
+#include "../core/clip_preview.h"
 #include "../core/compile_report_presentation.h"
 #include "../core/cross_validation_runner.h"
 #include "../core/model_format.h"
@@ -79,6 +80,8 @@ class LinearAlgebraPanel;
 class OptimizationPanel;
 // Text: Language Model Generation (the data tools are Explore > Text)
 class LanguageModelGenerationPanel;
+class SpeakPanel;
+class AudioPlayer;
 // Utilities panels (Phase 12)
 class UtilitiesPanel;
 // Plugin Manager panel
@@ -116,7 +119,12 @@ public:
     Console* GetConsole() { return console_.get(); }
     cyxwiz::ScriptEditorPanel* GetScriptEditor() { return script_editor_.get(); }
     NodeEditor* GetNodeEditor() { return node_editor_.get(); }
-    bool OpenGraphInNodeEditor(const std::string& path);
+    // Opens a .cyxgraph on the canvas and brings CyxWiz Studio to the front;
+    // `then` runs once it is open. A graph with unsaved changes asks first
+    // (NodeEditor::ConfirmReplaceUnsaved) and the answer opens it later. False
+    // only when it could not be opened (LoadGraph said why); true when it
+    // opened or waits for that answer.
+    bool OpenGraphInNodeEditor(const std::string& path, std::function<void()> then = {});
 
     // Set network components (called by Application after construction)
     void SetNetworkComponents(network::GRPCClient* client, network::JobManager* job_manager);
@@ -152,6 +160,9 @@ public:
     // Prepare for shutdown - stops all background threads before destruction
     // Call this before destroying MainWindow for faster, cleaner shutdown
     void PrepareForShutdown();
+
+    // A sound is playing: its playhead needs the full frame rate.
+    bool SoundPlaying() const;
 
     // Exit request callback (set by Application to trigger window close)
     using ExitRequestCallback = std::function<void()>;
@@ -235,6 +246,9 @@ private:
         std::shared_ptr<cyxwiz::FoldsView> view;
         cyxwiz::CrossValidationSettings settings;
         std::string results_table;  // where the finished run's table is published
+        // The graph launched, captured on the UI thread: each fold runs its
+        // data steps before the Data Split from it.
+        cyxwiz::CrossValidationGraph graph;
     };
     // The graph's Cross-Validation / Learning Curves node (the first one), read.
     struct FoldsNode {
@@ -306,6 +320,10 @@ private:
                                                 const cyxwiz::StudioDebuggerRunInputs* inputs = nullptr);
     void RecordArtifactConsistencyTrace(
         const cyxwiz::DebugArtifactConsistencyInput& input);
+    // File > Open Model File's graph on the canvas (weights not loaded), and
+    // the artifact check of what was read. False when Studio could not load it.
+    bool OpenModelFileGraph(const cyxwiz::ProbeResult& probe, const std::string& graph_json,
+                            const std::string& input_path);
 
     // Run Local Debug (F6) as a background Studio Debugger run: compile
     // gate, preflight, then one synthetic forward/backward pass.
@@ -443,6 +461,10 @@ private:
     // COMPILED card, link colours and tooltips follow it.
     std::unique_ptr<cyxwiz::LiveGraphCompile> live_compile_;
     uint64_t live_compile_serial_seen_ = 0;
+    // The open graph's Mel Spectrogram for a recording's preview, worked out
+    // when the graph changes.
+    std::string clip_graph_seen_;
+    std::optional<cyxwiz::clip::GraphMel> clip_graph_mel_;
     uint64_t live_compile_clears_seen_ = 0;  // the node editor's ValidationClears when its pins were last coloured
     // Scopes the dataset catalog subscription that recompiles the graph when a
     // dataset is added, replaced or removed (declared after live_compile_, so
@@ -466,6 +488,7 @@ private:
 
     // New panel system
     std::unique_ptr<cyxwiz::ToolbarPanel> toolbar_;
+    std::unique_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time; Speak and the Asset Browser use it
     std::unique_ptr<cyxwiz::AssetBrowserPanel> asset_browser_;
     std::shared_ptr<cyxwiz::TrainingPlotPanel> training_plot_panel_;
     std::unique_ptr<cyxwiz::ScriptEditorPanel> script_editor_;
@@ -521,6 +544,7 @@ private:
 
     // Text: Language Model Generation
     std::unique_ptr<cyxwiz::LanguageModelGenerationPanel> language_model_generation_panel_;
+    std::unique_ptr<cyxwiz::SpeakPanel> speak_panel_;
 
     // Utilities panels (Phase 12)
     std::unique_ptr<cyxwiz::UtilitiesPanel> utilities_panel_;

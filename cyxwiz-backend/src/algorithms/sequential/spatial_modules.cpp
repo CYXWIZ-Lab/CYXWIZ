@@ -17,14 +17,19 @@ void CopyIfPresent(std::map<std::string, Tensor>& destination,
     }
 }
 
+// Time first, the default, is not named: a chain's module names stay.
+const char* AxisName(SequenceTimeAxis axis) {
+    return axis == SequenceTimeAxis::BatchFirst ? ", batch first" : "";
+}
+
 } // namespace
 
 Conv1DModule::Conv1DModule(int in_channels, int out_channels, int kernel_size,
                            int stride, int padding, int dilation,
-                           bool use_bias, int groups)
+                           bool use_bias, int groups, SequenceTimeAxis axis)
     : layer_(std::make_unique<Conv1DLayer>(
           in_channels, out_channels, kernel_size, stride, padding, dilation,
-          use_bias, groups))
+          use_bias, groups, axis))
     , in_channels_(in_channels)
     , out_channels_(out_channels)
     , kernel_size_(kernel_size)
@@ -36,8 +41,7 @@ Conv1DModule::Conv1DModule(int in_channels, int out_channels, int kernel_size,
 
 Tensor Conv1DModule::Forward(const Tensor& input) {
     // The lengths serve this forward only (and its backward).
-    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
-    lengths_.reset();
+    layer_->SetSequenceLengths(TakeSequenceLengths());
     return layer_->Forward(input);
 }
 
@@ -74,7 +78,7 @@ std::string Conv1DModule::GetName() const {
         std::to_string(padding_) + ", dilation=" +
         std::to_string(dilation_) + ", groups=" +
         std::to_string(groups_) + ", bias=" +
-        (use_bias_ ? "true" : "false") + ")";
+        (use_bias_ ? "true" : "false") + AxisName(layer_->Axis()) + ")";
 }
 
 Conv2DModule::Conv2DModule(int in_channels, int out_channels, int kernel_size,
@@ -278,12 +282,11 @@ std::string MaxPool2DModule::GetName() const {
         ", padding=" + std::to_string(padding_) + ")";
 }
 
-MaxPool1DModule::MaxPool1DModule(int pool_size, int stride, int padding)
-    : layer_(std::make_unique<MaxPool1DLayer>(pool_size, stride, padding)) {}
+MaxPool1DModule::MaxPool1DModule(int pool_size, int stride, int padding, SequenceTimeAxis axis)
+    : layer_(std::make_unique<MaxPool1DLayer>(pool_size, stride, padding, axis)) {}
 
 Tensor MaxPool1DModule::Forward(const Tensor& input) {
-    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
-    lengths_.reset();
+    layer_->SetSequenceLengths(TakeSequenceLengths());
     return layer_->Forward(input);
 }
 
@@ -294,15 +297,14 @@ Tensor MaxPool1DModule::Backward(const Tensor& grad_output) {
 std::string MaxPool1DModule::GetName() const {
     const SequenceWindow window = layer_->Window();
     return "MaxPool1D(pool=" + std::to_string(window.kernel) + ", stride=" + std::to_string(window.stride) +
-           ", padding=" + std::to_string(window.padding) + ")";
+           ", padding=" + std::to_string(window.padding) + AxisName(layer_->Axis()) + ")";
 }
 
-AvgPool1DModule::AvgPool1DModule(int pool_size, int stride, int padding)
-    : layer_(std::make_unique<AvgPool1DLayer>(pool_size, stride, padding)) {}
+AvgPool1DModule::AvgPool1DModule(int pool_size, int stride, int padding, SequenceTimeAxis axis)
+    : layer_(std::make_unique<AvgPool1DLayer>(pool_size, stride, padding, axis)) {}
 
 Tensor AvgPool1DModule::Forward(const Tensor& input) {
-    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
-    lengths_.reset();
+    layer_->SetSequenceLengths(TakeSequenceLengths());
     return layer_->Forward(input);
 }
 
@@ -313,7 +315,7 @@ Tensor AvgPool1DModule::Backward(const Tensor& grad_output) {
 std::string AvgPool1DModule::GetName() const {
     const SequenceWindow window = layer_->Window();
     return "AvgPool1D(pool=" + std::to_string(window.kernel) + ", stride=" + std::to_string(window.stride) +
-           ", padding=" + std::to_string(window.padding) + ")";
+           ", padding=" + std::to_string(window.padding) + AxisName(layer_->Axis()) + ")";
 }
 
 AvgPool2DModule::AvgPool2DModule(int pool_size, int stride, int padding)
@@ -464,8 +466,7 @@ SequencePoolModule::SequencePoolModule(SequencePoolStatistic statistic, Sequence
 // The lengths given for this Forward (none: every step is real); the layer
 // keeps them for the Backward.
 Tensor SequencePoolModule::Forward(const Tensor& input) {
-    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
-    lengths_.reset();
+    layer_->SetSequenceLengths(TakeSequenceLengths());
     return layer_->Forward(input);
 }
 

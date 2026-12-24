@@ -44,6 +44,10 @@ int64_t AudioClipSamples(int sample_rate, float seconds);
 // used and why.
 std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
 
+// Reads a Mel to Audio node's Griffin-Lim steps, momentum and Mel refinement.
+// Empty, or the parameter that cannot be used and why.
+std::string ReadMelToAudioNode(const ::gui::MLNode& node, CompiledMelToAudio& compiled);
+
 // Reads an Audio Augmentation node into config.augmentation (audio_augmentation.h)
 // and sets has_augmentation. Probabilities are 0 to 1, a range's minimum at most
 // its maximum, mask counts 0 to kMaxAudioMasks and widths 1 or more. Empty, or

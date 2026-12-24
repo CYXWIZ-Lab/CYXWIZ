@@ -8,6 +8,7 @@
 #include "../src/plugin/plugin_manager.h"
 #include "../src/plugin/plugin_session.h"
 #include "../src/plugin/security/permission_store.h"
+#include "../src/plugin/security/safe_execute.h"
 #include "../src/plugin/registries/plugin_panel_registry.h"
 #include "../src/plugin/registries/plugin_command_registry.h"
 #include "../src/plugin/registries/plugin_preferences_registry.h"
@@ -665,6 +666,117 @@ public:
     std::string written;
 };
 
+// The words of FakeEnvironments' rules, right or wrong as `answer` says
+class FakeRules final : public cyxwiz::plugin::IEnvironmentRulesProvider {
+public:
+    enum class Answer { Right, Silent, Refuse, Throw, LongObservation, LongAction, Overflow, Nameless, Empty, Unknown };
+    Answer answer = Answer::Right;
+    std::map<std::string, std::string> last_settings;
+    int calls = 0;
+    bool DescribeRules(const std::string& id, const std::map<std::string, std::string>& settings,
+                       cyxwiz::plugin::PluginEnvironmentRules& rules, std::string& error) override {
+        using cyxwiz::plugin::PluginRuleKind;
+        ++calls;
+        last_settings = settings;
+        if (answer == Answer::Throw) throw std::runtime_error("the model is gone");
+        if (answer == Answer::Refuse) {
+            error = "No model for " + id;
+            return false;
+        }
+        if (answer == Answer::Silent) return true;  // it describes nothing
+        const auto wide = settings.find("wide");
+        const auto task = settings.find("task");
+        int seen = wide != settings.end() && wide->second == "1" ? 2 : 1;
+        if (task != settings.end()) seen = static_cast<int>(task->second.size());
+        rules.physics = "A point on a line";
+        rules.source = "line.xml";
+        rules.rules = {{PluginRuleKind::Start, "Middle", "At the middle of the line"},
+                       {PluginRuleKind::Observation, "Place", "Where the point is", "m", seen},
+                       {PluginRuleKind::Action, "Move", "How far it goes", "m", 1},
+                       {PluginRuleKind::Reward, "reach", "Nearer is better"},
+                       {PluginRuleKind::Ending, "left the line", "Beyond 1 m"}};
+        if (answer == Answer::LongObservation) rules.rules[1].size = seen + 1;
+        if (answer == Answer::LongAction) rules.rules[2].size = 2;
+        if (answer == Answer::Overflow) {  // sizes that come to 1 in 32 bits
+            rules.rules[1].size = 2147483647;
+            rules.rules.push_back(rules.rules[1]);
+            rules.rules.push_back({PluginRuleKind::Observation, "Rest", "", "", 3});
+        }
+        if (answer == Answer::Nameless) rules.rules[3].name.clear();
+        if (answer == Answer::Empty) rules.rules[4].size = 0;
+        if (answer == Answer::Unknown) rules.rules[0].kind = static_cast<PluginRuleKind>(9);
+        return true;
+    }
+};
+
+void CheckEnvironmentRules() {
+    using Answer = FakeRules::Answer;
+    auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
+    const std::string line = "com.example.rules:Line-v0";
+    FakeEnvironments fake;
+    FakeRules words;
+    const uint64_t before = environments.Changes();
+    for (const auto& info : fake.GetEnvironments()) environments.Register("com.example.rules", info, &fake, nullptr, &words);
+    environments.Register("com.example.old", fake.GetEnvironments()[0], &fake, nullptr);  // offers no rules
+    const uint64_t added = environments.Changes();
+    Check(added > before, "adding environments is counted");
+
+    cyxwiz::plugin::PluginEnvironmentRegistry::Rules rules;
+    std::string error;
+    Check(environments.DescribeRules(line, {}, rules, error) && rules.described && rules.problem.empty(),
+          "a plugin's rules reach the Engine: " + error + rules.problem);
+    Check(rules.info.observation_size == 1 && rules.rules.physics == "A point on a line" && rules.rules.source == "line.xml" &&
+              rules.rules.rules.size() == 5 && rules.rules.rules[1].name == "Place" && rules.rules.rules[1].unit == "m" &&
+              rules.rules.rules[4].text == "Beyond 1 m",
+          "with the environment's sizes, and every word");
+    Check(environments.DescribeRules(line, {{"wide", "1"}}, rules, error) && rules.described &&
+              rules.info.observation_size == 2 && rules.rules.rules[1].size == 2 && words.last_settings.at("wide") == "1",
+          "a setting that widens the observation widens its rule: " + error + rules.problem);
+    Check(environments.DescribeRules("com.example.rules:Graph-v0", {{"task", "abc"}}, rules, error) && rules.described &&
+              rules.info.observation_size == 3 && rules.rules.rules[1].size == 3,
+          "the rules of a task from the graph are the task's: " + error + rules.problem);
+
+    // An environment that cannot be described has no rules; its rules are not asked for
+    const int calls = words.calls;
+    Check(!environments.DescribeRules("com.example.rules:Graph-v0", {}, rules, error) &&
+              error == "Wire a task into the environment.",
+          "without its task the environment says why: " + error);
+    Check(!environments.DescribeRules(line, {{"wide", "maybe"}}, rules, error) && error == "Wide is 1 or 0.",
+          "settings it refuses say why: " + error);
+    Check(!environments.DescribeRules("com.example.rules:Gone-v0", {}, rules, error) && !error.empty(),
+          "an environment that is not here says so");
+    Check(words.calls == calls, "and the plugin was not asked for rules then");
+
+    // A plugin without the interface, and one that describes nothing
+    Check(environments.DescribeRules("com.example.old:Line-v0", {}, rules, error) && !rules.described &&
+              rules.problem.empty() && rules.info.reward_terms.size() == 2,
+          "an older plugin has a description and no rules, which is no problem");
+    words.answer = Answer::Silent;
+    Check(environments.DescribeRules(line, {}, rules, error) && rules.described && rules.rules.rules.empty(),
+          "a plugin may leave every kind undescribed");
+
+    // A plugin that fails or is wrong: its rules are left out and the reason kept
+    const auto problem = [&](Answer answer, const std::string& says) {
+        words.answer = answer;
+        Check(environments.DescribeRules(line, {}, rules, error) && !rules.described && rules.rules.rules.empty() &&
+                  rules.info.observation_size == 1 && rules.problem.find(says) != std::string::npos,
+              "expected '" + says + "', got '" + rules.problem + "' " + error);
+    };
+    problem(Answer::Refuse, "did not describe the rules of Line: No model for Line-v0");
+    problem(Answer::Throw, "failed to describe the rules of Line");
+    problem(Answer::LongObservation, "wrongly: its observation rules cover 2 numbers, but the environment observes 1");
+    problem(Answer::LongAction, "wrongly: its action rules cover 2 numbers, but the environment takes 1");
+    problem(Answer::Overflow, "wrongly: its observation rules cover 4294967297 numbers");
+    problem(Answer::Nameless, "wrongly: a rule has no name");
+    problem(Answer::Empty, "'left the line' covers no numbers");
+    problem(Answer::Unknown, "'Middle' is of no kind the Engine knows");
+
+    environments.RemoveByPlugin("com.example.rules");
+    environments.RemoveByPlugin("com.example.old");
+    Check(environments.Changes() > added, "removing them is counted");
+    Check(!environments.DescribeRules(line, {}, rules, error), "their rules go with them");
+}
+
 void CheckTaskRegistry() {
     using namespace cyxwiz::plugin;
     auto& tasks = PluginTaskRegistry::Instance();
@@ -741,6 +853,26 @@ void CheckBuiltinCartPole() {
     Check(!environments.Create(key, {{"speed", "1"}}, 1, error) && error == "Cart Pole has no setting 'speed'.",
           "an unknown CartPole setting is refused");
     Check(!environments.Create(key, {{"max_episode_steps", "-1"}}, 1, error), "a negative step limit is refused");
+    Check(environments.Describe(key, {{"max_episode_steps", "4"}}, cartpole, error) && cartpole.info.max_episode_steps == 4 &&
+              environments.Describe(key, {{"max_episode_steps", "0"}}, cartpole, error) &&
+              cartpole.info.max_episode_steps == 500,
+          "its description has the step limit of its setting: " + error);
+    Check(!environments.Describe(key, {{"max_episode_steps", "-1"}}, cartpole, error), "and refuses what a run would");
+    {
+        using cyxwiz::plugin::PluginRuleKind;
+        cyxwiz::plugin::PluginEnvironmentRegistry::Rules rules;
+        Check(environments.DescribeRules(key, {}, rules, error) && rules.described,
+              "CartPole describes its rules: " + error + rules.problem);
+        std::map<PluginRuleKind, int> of_kind;
+        for (const auto& rule : rules.rules.rules) ++of_kind[rule.kind];
+        Check(of_kind == std::map<PluginRuleKind, int>{{PluginRuleKind::Start, 1},
+                                                       {PluginRuleKind::Observation, 4},
+                                                       {PluginRuleKind::Action, 1},
+                                                       {PluginRuleKind::Reward, 1},
+                                                       {PluginRuleKind::Ending, 2}},
+              "a start, four observations, a push, a reward and two endings");
+        Check(!rules.rules.physics.empty() && !rules.rules.source.empty(), "with what simulates it and where that is written");
+    }
     auto batch = environments.Create(key, {{"max_episode_steps", "4"}}, 2, error);
     Check(batch != nullptr, "two CartPole copies: " + error);
     std::vector<float> obs(8), final_obs(8), rewards(2);
@@ -1003,6 +1135,7 @@ int main() {
     CheckPluginSettings();
     CheckSimulationRegistry();
     CheckEnvironmentRegistry();
+    CheckEnvironmentRules();
     CheckTaskRegistry();
     CheckBuiltinCartPole();
     CheckEnvironmentQuantities();
@@ -1052,6 +1185,22 @@ int main() {
     }
     spdlog::set_default_logger(previous_logger);
     Check(unloaded, "OnUnload runs after ShutdownAll at the Engine's exit");
+
+    // What a plugin throws ends its call, never the Engine, and is told in its own words
+    {
+        using namespace cyxwiz::plugin::security;
+        const auto threw = SafeExecute("com.example.sim", "Step", [] { throw std::runtime_error("the rail broke"); });
+        Check(!threw.success && threw.error_message == "Plugin 'com.example.sim' threw during Step: the rail broke",
+              "an exception is a failed call: " + threw.error_message);
+        const auto odd = SafeExecute("com.example.sim", "Step", [] { throw 7; });
+        Check(!odd.success && odd.error_message == "Plugin 'com.example.sim' threw unknown exception during Step",
+              "so is anything else thrown: " + odd.error_message);
+        bool answer = true;
+        const auto load = SafeExecuteBool("com.example.sim", "OnLoad", []() -> bool { throw std::runtime_error("no key"); }, answer);
+        Check(!load.success && !answer && load.error_message.find("no key") != std::string::npos,
+              "a start that throws answers false: " + load.error_message);
+        Check(SafeExecute("com.example.sim", "Step", [] {}).success, "the next call runs");
+    }
     Check(manager.GetLoadedPlugin(kPluginId) == nullptr, "UnloadAll unloads the shut-down plugin");
 
     // A plugin whose OnInitialize fails after a successful OnLoad still gets

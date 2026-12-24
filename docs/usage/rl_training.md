@@ -41,7 +41,7 @@ graph (choose the hidden width and the activation when you insert it).
 
 | Node | What it does |
 |---|---|
-| **Environment** | Picks an environment (the built-in CartPole-v1, or one a loaded plugin offers, such as the Simulation (MuJoCo) plugin's InvertedPendulum-v5 and HalfCheetah-v5; see [Environments](rl_environments.md)) and how many **Copies** step side by side. Properties lists the environment's facts (observation, actions, episode limit, step time) and its own settings, with the plugin's labels and checks. **Observation** feeds both networks; **Environment** goes to PPO. |
+| **Environment** | Picks an environment (the built-in CartPole-v1, or one a loaded plugin offers, such as the Simulation (MuJoCo) plugin's InvertedPendulum-v5 and HalfCheetah-v5; see [Environments](rl_environments.md)) and how many **Copies** step side by side. Properties lists the environment's facts (observation, actions, episode limit, step time) and its own settings, with the plugin's labels and checks; **Task rules** opens [what the task is](#the-task-rules-tab) in words. **Observation** feeds both networks; **Environment** goes to PPO. |
 | Layers | Ordinary layer nodes, the ones supervised graphs use: Dense, the activations, Layer Norm, Dropout. The policy and the value network are separate chains, as in SB3's MlpPolicy. |
 | **Policy Head** | Ends the policy layers. Adds the output layer sized from the environment: one logit per choice (categorical) for discrete actions, one mean per action (Gaussian, with one learned log standard deviation per action, **Log std at start**) for continuous ones. Properties shows what it adds. Do not put a Softmax before it. |
 | **Value Head** | Ends the value layers: adds the one-output layer (the expected return). |
@@ -208,7 +208,8 @@ run.
 The compile (F7, and the live check while you edit) says what is wrong, on
 the node it concerns:
 
-- an environment whose plugin is not loaded (load it in Plugin Manager);
+- an environment whose plugin is not loaded (load it in Plugin Manager) or does
+  not offer it, such as a task that was never saved;
 - a head nothing reaches from the Environment's Observation, or a broken chain;
 - a minibatch larger than one rollout (Copies x Steps per copy); for SAC, a
   batch larger than the replay buffer;
@@ -353,6 +354,72 @@ It opens with **Train** on an RL graph, and from **Train > RL Training
 Dashboard** at any time (with no run it says how to start one). It uses the
 same parts and words as the [Training Dashboard](../main-window/training-dashboard.md).
 
+The dashboard has three tabs. **Task rules** says what the task is. **Train**
+has the run, its figures and its charts, and is selected whenever a run starts.
+**Python SDK** has the scripts for the open graph.
+
+### The Task rules tab
+
+What the policy is asked to do, before and during training. Open it from the
+dashboard, or with **Task rules** in the Environment node's Properties.
+
+- **Whose rules.** While a run trains, its environment's, as they were when it
+  started. Otherwise, and whenever you open the tab from an Environment node,
+  those of the graph's node with its settings: the node you opened it from, else
+  the one the learner trains on. Without an Environment node, a line says to add one.
+- **At the top**: the environment, what simulates it and the time of one
+  action, then how many observations go to the policy, how many actions come
+  back, and the reward and the new state that follow.
+- **Check task** runs the task for a moment before you train; see
+  [Check a task before training](#check-a-task-before-training).
+- **What the environment controls**: how an episode starts, each observation
+  and action with its unit and bounds, what else happens during an episode
+  (pushes, sensor noise), what is rewarded, and what ends an episode, with the
+  step limit. A task's Python terms are marked as terms the
+  Engine runs.
+- **What the Engine learns**: what the graph's learner (PPO, SAC, TD3 or DQN)
+  does with them. A terminal state ends the return; an episode that is only cut
+  by a step limit could have gone on, so its return is estimated on.
+- **Where the rules come from**: the environment's key and where its plugin
+  says the rules are written.
+- **Review training plan** goes to the **Train** tab.
+
+The words come from the environment's plugin. "Not described by the plugin"
+means it does not tell; the Engine does not guess. If a plugin's rules cannot
+be read or do not fit its environment, the tab says why.
+
+#### Check a task before training
+
+**Check task** steps the graph's task with a short, fixed series of actions and
+says whether it keeps its rules. It makes four copies of its own: two runs of
+two copies, from the same seed. It takes at most 1,100 steps or about 20 s, and
+often far less. It is optional: training never waits for it.
+
+| It checks | That |
+|---|---|
+| **Starts**, **Steps** | The copies can be made, reset and stepped |
+| **Finite numbers** | Every observation and reward is a number, not missing or infinite |
+| **Same seed, same run** | Both runs give the same values; else results will not repeat |
+| **Range of actions** | The middle, the low and the high bound of each action, or each choice, were tried |
+| **Episode ends** | Episodes end by a reason the task names or at its step limit, with a final observation |
+| **Reward terms** | The named terms add up to the reward |
+
+- **Task checked**: no problems. It also says which copy ended first, at which
+  step and why. Open **What was checked** for each result.
+- **Problem found**: the list opens with the problem first, with the step, the
+  copy and the numbers. You can still train.
+- **No problem found, but not everything was checked**: a slow simulator ran out
+  of time, or no episode ended in the steps it took.
+- After you change a setting, the plugin or a Python term, the old result is no
+  longer shown as this task's: use **Check again**.
+
+**Cancel** stops it between two steps; a simulator that is slow to answer is
+waited for. The check is also listed in the background tasks. While anything
+trains it is not available. An RL run that starts stops it, and so does
+unloading the environment's plugin.
+
+### The Train tab
+
 **Header.** A pill says what is happening: **Starting**, **Training**,
 **Paused**, **Waiting for the GPU**, and after the run **Reached its target**
 (the mean return of the last 100 episodes reached the target return, so it
@@ -451,6 +518,20 @@ A script can report to the same window with `pycyxwiz.rl_update_metric`
 **Reporting** while values arrive, then **From a script**; the cards show the
 last episode reward (best, mean), episode length and policy loss.
 
+### The Python SDK tab
+
+- **Train this graph** is a script that [trains the graph from
+  Python](#train-from-python): it loads the environment's plugin, reads the
+  saved graph file, prints each update and saves the policy. The tab says when
+  the graph has never been saved or holds unsaved changes, and when a task has
+  Python terms, which run in the Engine only.
+- **Step the environment** is a script that makes one copy of the environment
+  with the graph's settings and sends it one random action.
+- **Copy** puts a script on the clipboard. Paste it into a `.py` file and run
+  it with a Python of its own, outside the Engine.
+- The topics under the scripts say what a script needs and how to pause,
+  change values and step many copies.
+
 ## Play, save and load the trained policy
 
 When a run finishes, or you stop it after at least one update, the Engine
@@ -506,6 +587,79 @@ Preferences > Simulation > Policy playback sets how the panel starts:
 
 Preferences > Simulation > Replay buffer size sets the buffer a new SAC, TD3
 or DQN node starts with (Tuned for sets the task's own).
+
+## Train from Python
+
+A script trains the same `.cyxgraph` file with the Engine's own learners. The
+compiler, the training run, the choice of device and the saved policy are the
+Engine's, so the same graph and seed on the same device give the same numbers
+as **Train**.
+
+```python
+from pycyxwiz import rl
+
+# rl.load_plugin("plugins/simulation/mujoco")   # when the environment is a plugin's
+
+graph = rl.load_graph("ppo_cartpole.cyxgraph", {"PPO": {"seed": 3}})
+print(graph.valid, graph.problems)                # what Compile says
+
+run = graph.train()
+for update in run:                                # each update's numbers, as they come
+    print(update["steps"], update["mean_return"])
+
+policy = run.policy()
+policy.save("cartpole.cyxmodel")                  # opens in Policy Playback
+```
+
+Before the first run, verify this computer's devices once in the Engine
+(**Preferences > Devices**). The script trains on the device chosen there.
+
+**The graph.** `load_graph(file, changes)` reads a saved graph or one of the
+example patterns. `changes` is `{node name: {parameter: value}}`, with the
+names the graph file uses. An environment's own setting is
+`setting.<name>`, for example `{"Environment": {"setting.max_episode_steps": 200}}`.
+A node, parameter or setting that does not exist is an error. The file stays
+as it is, and the policy keeps the changed graph. `graph.problems` lists each
+message with its `level` (`error`, `warning` or `info`) and `node`.
+
+**The run.** Training goes on in the background, and one run trains at a time.
+
+| `run.` | What it does |
+|---|---|
+| `for update in run` | gives each update's numbers and ends with the run; raises the reason when the run fails |
+| `wait()` | returns `"finished"` or `"stopped"` when the run has ended; raises the reason when it failed |
+| `pause()`, `resume()`, `stop()` | as on the dashboard; `stop()` ends after the current update and keeps the policy |
+| `state`, `message` | `running`, `paused`, `finished`, `stopped` or `failed`, and why |
+| `device` | the device it trains on, and why another than the chosen one when it had to change (`fallback_reason`) |
+| `policy()` | the trained policy, once the run has ended |
+
+An update holds `update`, `steps`, `episodes`, `mean_return` and `mean_length`
+(of the last 100 episodes, `None` before one ends), `steps_per_second`,
+`reward_terms`, `endings`, `environment` (such as a curriculum's difficulty),
+`compute_path` and the learner's own numbers: `policy_loss`, `value_loss`,
+`approx_kl` and others for PPO; `critic_loss`, `mean_q`, `buffer_size` and
+others for SAC, TD3 and DQN.
+
+**The policy.** `rl.load_policy(file)` loads a saved one. `policy.act(observations)`
+takes one observation or a row for each copy and gives the best actions;
+`best=False, seed=1` samples them. `rl.Env(policy.environment, policy.settings)`
+makes the environment it was trained in.
+
+What a script cannot do:
+
+- Train a task that has [Python terms](rl_task_nodes.md): those run in the
+  Engine only, and `graph.problems` says so.
+- Run in the Engine's Script Editor or Python console. There `load_graph` and
+  `load_policy` say so and stop, because the Engine would not know of the run;
+  use **Train** and **Policy Playback** instead.
+- Show its run on the RL Training Dashboard.
+- Train a graph that learns from a dataset.
+
+A template you open in the Engine also takes the node defaults you saved
+there; the script uses the template's own values. A saved graph is the same in
+both.
+
+Runnable example: `examples/python/train_rl_graph.py`.
 
 ## Code Gen
 

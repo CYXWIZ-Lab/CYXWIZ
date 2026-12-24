@@ -86,10 +86,13 @@ torch.nn.BatchNorm1d on a time-first [L, C, N] batch (the Conv1D section's layou
 
 Training normalises with the batch's biased variance and updates the running statistics with momentum, the variance unbiased by R / (R - 1) as torch does; evaluation uses the running statistics. A row with no real step adds nothing. A batch with one real step in all (R = 1), where torch raises, follows the other Batch Norm layers here: variance 0, so the output is beta, the running variance takes 0 with the factor 1, and the input gradient is 0. A batch with none (R = 0) gives 0 and leaves the running statistics as they are. The statistics are kept in float64 where the device has it.
 
-- `SequenceBatchNormLayer(int num_features, float eps = 1e-5f, float momentum = 0.1f)`
+BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and output turned on the device in Forward and in Backward, so the same bits.
+
+- `SequenceBatchNormLayer(int num_features, float eps = 1e-5f, float momentum = 0.1f, SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst)`
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Lengths of the input's steps for the next Forward; null: every step is real.
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `SequenceTimeAxis Axis() const`

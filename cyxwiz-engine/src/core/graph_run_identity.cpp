@@ -45,12 +45,14 @@ bool IsBoundaryContract(const gui::MLNode& node, const std::string& key) {
 
 // A Data Input setting at the value its absence means: a graph saved before
 // the setting existed, or before its Data Input was applied, is the same graph
-// (the audio clip mode, TOFIX251 251.7; no group column, 251.11; the rest of
+// (the audio clip mode, TOFIX251 251.7; no group column, 251.11; durations
+// in Mel frames, 251.16b; the rest of
 // the settings Apply writes are TOFIX251 F24). The CSV reader's settings are
 // here only where the dialog's default is the reader's.
 bool IsAbsentDefault(const std::string& key, const std::string& value) {
     static const std::map<std::string, std::set<std::string>> kDefaults = {
         {"audio_clip_mode", {"head"}},  {"audio_group_col", {""}},  {"audio_layout", {"0"}},
+        {"audio_durations_unit", {"mel_frames"}}, {"audio_durations_hop", {""}}, {"audio_durations_rate", {""}},
         {"audio_labels_csv", {""}},     {"audio_filename_col", {""}}, {"audio_label_col", {""}},
         {"selected_columns", {"", "[]"}}, {"force_disk_backed", {"false"}}, {"folder_path", {""}},
         {"archive_member", {""}},       {"json_path", {""}},          {"label_column", {""}},
@@ -112,6 +114,74 @@ bool CountsInFingerprint(const gui::MLNode& node, const std::string& key, const 
     return !IsAbsentDefault(key, value) && !IsUnreadDataInputSetting(node, key);
 }
 
+// The CSV reader's quote and missing-value settings at the value their
+// absence means to the reader (csv_ingestion_options.h), which Apply writes
+// whenever it runs. Not in IsAbsentDefault: run fingerprints already recorded
+// count them, and a resume compares those.
+bool IsCsvReaderDefault(const std::string& key, const std::string& value) {
+    return (key == "quote_char" && value == "\"") || (key == "missing_value_tokens" && value == "na");
+}
+
+// What a node holds about this session, not a setting of the saved graph
+// (WithoutSessionState): the load state, and what a Data Input's Apply
+// writes without changing what is read. Unlike CountsInFingerprint, the
+// Data Loader's run controls and the data boundary contract are settings of
+// the saved graph.
+bool IsSessionParameter(const gui::MLNode& node, const std::string& key, const std::string& value) {
+    if (IsLoadState(key)) return true;
+    if (node.type != gui::NodeType::DataInput) return false;
+    return key == "dataset_name" || IsAbsentDefault(key, value) || IsCsvReaderDefault(key, value) ||
+           IsUnreadDataInputSetting(node, key);
+}
+
+// The last part of a source path ("data/survival.csv" -> "survival.csv",
+// "data/images/" -> "images").
+std::string SourceName(const std::string& path) {
+    if (path.empty()) return {};
+    const std::filesystem::path source(path);
+    const std::filesystem::path name = source.filename();
+    return (name.empty() ? source.parent_path().filename() : name).string();
+}
+
+// The line a Data Input's Apply writes under the node: empty before any
+// Apply, then the source's name first ("survival.csv - label time", then
+// "survival.csv" and what loaded; "images/"; "file.csv (CyxCloud)").
+bool IsApplyDescription(const gui::MLNode& node, const std::string& description) {
+    if (description.empty()) return true;
+    for (const char* key : {"file_path", "folder_path", "cloud_file_name"}) {
+        const std::string name = SourceName(Parameter(node, key));
+        if (!name.empty() && description.compare(0, name.size(), name) == 0) return true;
+    }
+    return false;
+}
+
+void LeaveOutSessionState(nlohmann::json& nodes) {
+    if (!nodes.is_array()) return;
+    for (auto& entry : nodes) {
+        if (!entry.is_object()) continue;
+        gui::MLNode node{};
+        node.type = static_cast<gui::NodeType>(entry.value("type", -1));
+        const auto parameters = entry.find("parameters");
+        const bool has_parameters = parameters != entry.end() && parameters->is_object();
+        if (node.type == gui::NodeType::DataInput && has_parameters) {
+            for (const auto& [key, value] : parameters->items())
+                if (value.is_string()) node.parameters[key] = value.get<std::string>();
+        }
+        if (has_parameters) {
+            for (auto it = parameters->begin(); it != parameters->end();) {
+                if (it->is_string() && IsSessionParameter(node, it.key(), it->get_ref<const std::string&>()))
+                    it = parameters->erase(it);
+                else
+                    ++it;
+            }
+        }
+        const auto description = entry.find("description");
+        if (node.type == gui::NodeType::DataInput && description != entry.end() && description->is_string() &&
+            IsApplyDescription(node, description->get_ref<const std::string&>()))
+            entry.erase(description);
+    }
+}
+
 std::string Sha256Text(const std::string& text) {
     Sha256Hasher hasher;
     std::string digest, error;
@@ -122,7 +192,13 @@ std::string Sha256Text(const std::string& text) {
 std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                           FingerprintRule rule) {
     std::vector<const gui::MLNode*> sorted;
-    for (const auto& node : nodes) sorted.push_back(&node);
+    // A Mel to Audio node only says how Speak makes sound: with it, without it
+    // or with other settings it is the same run (TOFIX251 251.18).
+    std::set<int> speak_only;
+    for (const auto& node : nodes) {
+        if (node.type == gui::NodeType::MelToAudio) speak_only.insert(node.id);
+        else sorted.push_back(&node);
+    }
     std::sort(sorted.begin(), sorted.end(), [](const gui::MLNode* a, const gui::MLNode* b) { return a->id < b->id; });
     nlohmann::json graph = {{"nodes", nlohmann::json::array()}, {"links", nlohmann::json::array()}};
     for (const gui::MLNode* node : sorted) {
@@ -140,7 +216,9 @@ std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vect
     }
     std::vector<std::array<int, 5>> sorted_links;
     for (const auto& link : links)
-        sorted_links.push_back({link.from_node, link.from_pin, link.to_node, link.to_pin, static_cast<int>(link.type)});
+        if (!speak_only.count(link.from_node) && !speak_only.count(link.to_node))
+            sorted_links.push_back(
+                {link.from_node, link.from_pin, link.to_node, link.to_pin, static_cast<int>(link.type)});
     std::sort(sorted_links.begin(), sorted_links.end());
     for (const auto& link : sorted_links) graph["links"].push_back(link);
     return Sha256Text(graph.dump());
@@ -210,6 +288,17 @@ std::string SavedGraphFingerprint(const std::string& recorded, const std::string
     // graph: then the graph kept is the one it stands for.
     if (FingerprintBy(nodes, links, FingerprintRule::kBeforeApply) != recorded) return recorded;
     return FingerprintBy(nodes, links, FingerprintRule::kAfterApply);
+}
+
+nlohmann::json WithoutSessionState(nlohmann::json graph_document) {
+    if (!graph_document.is_object()) return graph_document;
+    if (const auto nodes = graph_document.find("nodes"); nodes != graph_document.end()) LeaveOutSessionState(*nodes);
+    if (const auto subgraphs = graph_document.find("subgraphs");
+        subgraphs != graph_document.end() && subgraphs->is_array()) {
+        for (auto& record : *subgraphs)
+            if (record.is_object() && record.contains("nodes")) LeaveOutSessionState(record["nodes"]);
+    }
+    return graph_document;
 }
 
 RunIdentity GraphRunIdentity(const std::string& graph_json, const std::vector<gui::MLNode>& nodes,

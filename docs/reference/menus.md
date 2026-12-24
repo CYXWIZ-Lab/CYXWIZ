@@ -88,7 +88,13 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
 - **Command Palette...** (**Ctrl+P**): Search every command by name. Works from any panel.
 - **Panels**: Show or hide panels, grouped by area.
   - Every panel, grouped by area; a tick marks the panels shown. **Ctrl+Shift+P** for Patterns panel.
-- **Layout**: Save or reset the panel arrangement.
+- **Layout**: Arrange the workspace and choose where the sidebar appears.
+  - **Studio**: Returns detached windows and rearranges the docks. Data Studio opens as a tab next to CyxWiz Studio.
+  - **Studio and data**: Returns detached windows and rearranges the docks. Both Studios open side by side.
+  - **Show sidebar** (check item): Show or hide the panel icons. Return here to bring them back.
+  - **Sidebar on left** (check item): Show the sidebar on the left in all projects.
+  - **Sidebar on right** (check item): Show the sidebar on the right in all projects.
+  - **Auto-hide sidebar** (check item): Move the pointer to the edge to reveal the sidebar.
   - **Save Layout**: Saves the current panel arrangement.
   - **Reset to Default**: Puts every panel back in its default place.
 - **Window**: The focused window out of the main window, or back.
@@ -232,6 +238,7 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
   - **Word Embeddings**: Opens the Text tab on Embeddings: word vectors learned from the column, nearest words and the word map.
   - **Sentiment Analysis**: Opens the Text tab on Sentiment: VADER on every row, per group too.
   - **Language Model Generation**: Opens the Language Model Generation tool.
+- **Speak**: Opens the Speak window: a trained speech model says a typed text, to play or to save as a WAV file.
 - **Utilities**: Small helper tools.
   - **Calculator**: Opens the Calculator tool.
   - **Unit Converter**: Opens the Unit Converter tool.

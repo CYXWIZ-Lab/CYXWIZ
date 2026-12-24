@@ -7,6 +7,9 @@
 #include "../../core/rl_playback_presentation.h"
 #include "../editor_fonts.h"
 #include "../icons.h"
+#include "../rl_check_card.h"
+#include "../rl_python_view.h"
+#include "../rl_rules_view.h"
 #include "../ui_buttons.h"
 #include "../ui_fonts.h"
 #include "../ui_tokens.h"
@@ -20,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <numeric>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -70,7 +74,10 @@ std::string TargetLabel(float target) {
 
 }  // namespace
 
-TrainingDashboardPanel::TrainingDashboardPanel() : Panel("RL Training Dashboard", true) {
+TrainingDashboardPanel::~TrainingDashboardPanel() = default;
+
+TrainingDashboardPanel::TrainingDashboardPanel()
+    : Panel("RL Training Dashboard", true), check_card_(std::make_unique<::gui::RLCheckCard>()) {
     // Registered up front: values that arrive before the first frame are
     // kept, not dropped as unknown metrics (TOFIX134 P0 item 7). The order
     // gives each its theme series colour.
@@ -165,11 +172,18 @@ void TrainingDashboardPanel::ResetRLMetrics() {
     last_script_value_ = {};
 }
 
+void TrainingDashboardPanel::StopCheckIfUses(const std::function<bool(const std::string& environment_key)>& uses) {
+    check_card_->StopIfUses(uses);
+}
+
 void TrainingDashboardPanel::BeginRun(RunInfo info, RunControls controls) {
     ResetRLMetrics();
     run_ = std::move(info);
     controls_ = std::move(controls);
     visible_ = true;
+    select_tab_ = Tab::Train;
+    rules_of_graph_ = false;
+    check_card_->Stop();
     const auto& config = core::EngineConfig::Instance();
     watch_ = config.WatchTrainingMode();
     watch_every_ = config.WatchTrainingEvery();
@@ -346,14 +360,24 @@ rd::RunFacts TrainingDashboardPanel::Facts() const {
     return f;
 }
 
-void TrainingDashboardPanel::Render() {
-    if (!visible_) return;
-    ImGui::SetNextWindowSize(ImVec2(760, 820), ImGuiCond_FirstUseEver);
-    // Collapsed or behind another dock tab: skip the body (TOFIX129 0.6).
-    if (!ImGui::Begin(GetName(), &visible_)) {
-        ImGui::End();
-        return;
-    }
+void TrainingDashboardPanel::ShowRules() {
+    visible_ = true;
+    select_tab_ = Tab::Rules;
+    rules_of_graph_ = true;
+    ImGui::SetWindowFocus(GetName());  // it may be behind another dock tab
+}
+
+void TrainingDashboardPanel::RenderRulesTab() {
+    const int frame = ImGui::GetFrameCount();
+    const bool opened = frame != rules_frame_ + 1;
+    rules_frame_ = frame;
+    bool train = false;
+    if (Running() && !rules_of_graph_) train = ::gui::RenderRules(run_->rules, *check_card_, true);
+    else if (graph_rules_) train = ::gui::RenderRules(graph_rules_(opened), *check_card_, Running());
+    if (train) select_tab_ = Tab::Train;
+}
+
+void TrainingDashboardPanel::RenderTrain() {
     const rd::RunFacts facts = Facts();
     const rd::Header header = rd::BuildHeader(facts);
     RenderHeader(facts, header);
@@ -362,6 +386,40 @@ void TrainingDashboardPanel::Render() {
         RenderReturnParts(rd::BuildReturnParts(facts));
         if (Running()) RenderWatch();
         RenderCharts();
+    }
+}
+
+void TrainingDashboardPanel::Render() {
+    if (!visible_) return;
+    ImGui::SetNextWindowSize(ImVec2(760, 820), ImGuiCond_FirstUseEver);
+    // Collapsed or behind another dock tab: skip the body (TOFIX129 0.6).
+    if (!ImGui::Begin(GetName(), &visible_)) {
+        ImGui::End();
+        return;
+    }
+    if (ImGui::BeginTabBar("##rl_dashboard_tabs", ImGuiTabBarFlags_DrawSelectedOverline)) {
+        const auto wanted = std::exchange(select_tab_, std::nullopt);
+        const auto flags = [&wanted](Tab tab) {
+            return wanted == tab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        };
+        const auto tab_item = [&flags](const char* name, const char* help, Tab tab) {
+            const bool shown = ImGui::BeginTabItem(name, nullptr, flags(tab));
+            ui::Tooltip(help);
+            return shown;
+        };
+        if (tab_item("Task rules", "What the environment does and what the policy learns, before you train", Tab::Rules)) {
+            RenderRulesTab();
+            ImGui::EndTabItem();
+        }
+        if (tab_item("Train", "The run: its figures, charts and policy", Tab::Train)) {
+            RenderTrain();
+            ImGui::EndTabItem();
+        }
+        if (python_page_ && tab_item("Python SDK", "Scripts that train this graph or step its environment from Python", Tab::Python)) {
+            ::gui::RenderPython(python_page_());
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
     ImGui::End();
 

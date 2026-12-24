@@ -185,6 +185,34 @@ void CheckRefusals() {
                                       "4, got '5'.") == "Regulator",
               "a duration scale above 4 is refused");
     }
+    // A Conv1D on the text (its longest row 11 characters) before the
+    // regulator, or before the duration head's loss: it must keep every one.
+    for (const bool same : {true, false}) {
+        for (const bool on_head : {false, true}) {
+            SpeechFrames s = SpeechFramesGraph(8, 12, on_head);
+            auto& g = s.g;
+            const int reader = on_head ? s.duration_head : s.regulator;
+            g.links.erase(std::remove_if(g.links.begin(), g.links.end(),
+                                         [&](const ::gui::NodeLink& l) { return l.to_node == reader && l.from_node == s.embedding; }),
+                          g.links.end());
+            const int conv = g.Add(T::Conv1D, "Text conv", {{"filters", "8"}, {"kernel_size", "3"},
+                                                            {"padding", same ? "same" : "valid"}});
+            g.Link(s.embedding, conv);
+            g.Link(conv, reader, 0, 0);
+            const auto config = Compile(g);
+            if (same) {
+                Check(!config.HasErrors(), "a Conv1D that keeps the characters compiles: " + ErrorsOf(config));
+                continue;
+            }
+            const std::string change = "but 'Text conv' changes the number of steps (11 to 9). Use padding 'same' and "
+                                       "stride 1";
+            Check(on_head ? ErrorNode(config, "'Duration head' needs one prediction per character, " + change) ==
+                                "Duration loss"
+                          : ErrorNode(config, "'Regulator' needs every character and frame of its inputs, " + change) ==
+                                "Regulator",
+                  "a Conv1D that drops characters is refused by name: " + ErrorsOf(config));
+        }
+    }
 }
 
 }  // namespace

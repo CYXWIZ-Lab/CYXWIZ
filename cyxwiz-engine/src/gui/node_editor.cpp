@@ -46,6 +46,8 @@
 #include "subgraph_document.h"
 #include "../core/pipeline_runtime_capabilities.h"
 #include "panels/training_dashboard.h"
+#include "rl_rules_view.h"
+#include "../core/rl/registry_environment_lookup.h"
 #include "../core/rl/rl_training_run.h"
 #include "../core/rl/training_watch.h"
 #include "../core/rl/trained_policy.h"
@@ -268,28 +270,12 @@ NodeEditor::NodeEditor()
         }
         // Its playback and its stress test (each steps its own copies)
         rl_playback_->StopIfUses(owned);
+        if (rl_dashboard_) rl_dashboard_->StopCheckIfUses(owned);
     });
 
     // An RL graph's Environment names an environment of the plugin
     // environment registry: the compiler finds it there (TOFIX195 S4.3)
-    cyxwiz::SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>& settings,
-                                      cyxwiz::plugin::PluginEnvironmentInfo& info, std::string& error) {
-        auto& registry = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
-        cyxwiz::plugin::PluginEnvironmentRegistry::Environment environment;
-        if (!registry.Find(key, environment)) return false;
-        // As the node's settings make it (an extra observation switched on)
-        if (!registry.Describe(key, settings, environment, error)) return false;
-        info = environment.info;
-        return true;
-    });
-    // An environment that takes its task from the graph's task nodes says so
-    // where it is listed
-    cyxwiz::SetRLTaskSettingLookup([](const std::string& key) {
-        cyxwiz::plugin::PluginEnvironmentRegistry::Environment environment;
-        return cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Find(key, environment)
-                   ? environment.info.task_setting
-                   : std::string();
-    });
+    cyxwiz::rl::UseRegistryEnvironments();
 }
 
 NodeEditor::~NodeEditor() {
@@ -391,7 +377,7 @@ void NodeEditor::Render() {
     if (scripting_engine_) {
         const auto samples = scripting_engine_->TakeRLMetrics();
         if (!samples.empty() && !rl_dashboard_) {
-            rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+            EnsureRLDashboard();
             rl_dashboard_->SetVisible(true);
         }
         for (const auto& sample : samples) rl_dashboard_->UpdateCustomMetric(sample.name, sample.value);
@@ -413,13 +399,17 @@ void NodeEditor::Render() {
     if (!pending_example_path_.empty()) {
         const std::string path = std::move(pending_example_path_);
         pending_example_path_.clear();
-        if (LoadGraph(path)) {
+        const auto open_example = [this, path]() {
+            if (!LoadGraph(path)) return;
             // A copy to work on: Save asks for a name instead of
             // overwriting the example next to the Engine, and its data paths
             // keep working wherever it is saved.
             DetachFromExample();
             spdlog::info("Opened the example graph {}", path);
-        }
+        };
+        // Picked on the empty canvas, so nothing unsaved is replaced; the
+        // rule every opening follows all the same.
+        if (ConfirmReplaceUnsaved(std::filesystem::path(path).filename().string(), open_example)) open_example();
     }
 
     // Handle full context reset (after ClearGraph)
@@ -1225,9 +1215,28 @@ void NodeEditor::RenderEmptyCanvas(float footer_height) {
     ::gui::EndCanvasOverlay();
 }
 
+// Opening another graph over unsaved changes (ConfirmReplaceUnsaved): Save,
+// Don't save or Keep working. A save that failed or was cancelled asks
+// again, saying so.
+void NodeEditor::DrawReplaceQuestion() {
+    namespace st = cyxwiz::studio_toolbar;
+    if (!replace_question_) return;
+    const st::ReplaceQuestion question =
+        st::ReplaceQuestionFor(current_file_path_.empty() ? std::string() : GetGraphStem(), replace_question_->opening);
+    const std::string title = question.title + "###replace_unsaved_graph";
+    if (!ImGui::IsPopupOpen(title.c_str())) ImGui::OpenPopup(title.c_str());
+    const ui::DialogResult result =
+        ui::ChoiceDialog(title.c_str(), question.message.c_str(), question.save_label.c_str(),
+                         question.discard_label.c_str(), question.keep_label.c_str(), replace_question_->error);
+    if (result == ui::DialogResult::Primary) AnswerReplaceQuestion(st::ReplaceAnswer::Save);
+    else if (result == ui::DialogResult::Danger) AnswerReplaceQuestion(st::ReplaceAnswer::DontSave);
+    else if (result == ui::DialogResult::Secondary) AnswerReplaceQuestion(st::ReplaceAnswer::KeepWorking);
+}
+
 // The Studio's notices and questions (TOFIX129 A3-8), on the shared dialog
 // helpers: one look, Escape cancels, the action on the right.
 void NodeEditor::DrawStudioDialogs() {
+    DrawReplaceQuestion();
     if (graph_busy_dialog_pending_) {
         ImGui::OpenPopup("Graph busy##GraphReplacement");
         graph_busy_dialog_pending_ = false;
@@ -1256,7 +1265,7 @@ void NodeEditor::DrawStudioDialogs() {
     ui::MessageDialog("Nothing to save yet##SaveRefusal", cyxwiz::studio_toolbar::SaveRefusal(0).c_str());
     DrawSavePatternDialog();
 
-    // A 4-D output wired into a layer that takes (batch, features): offer a
+    // A convolution or pool output wired into a layer that takes (batch, features): offer a
     // Flatten between them. Cancel leaves the graph as it was.
     const MLNode* from = FindNodeById(pending_flatten_from_node_);
     const MLNode* to = FindNodeById(pending_flatten_to_node_);
@@ -1266,10 +1275,14 @@ void NodeEditor::DrawStudioDialogs() {
     }
     const std::string to_name = to ? to->name : std::string("This layer");
     const std::string title = to_name + " needs a flat input###insert_flatten";
+    const bool steps = from && GivesSteps(from->type);
     const std::string message =
         (from ? from->name : std::string("The node before it")) +
-        " gives a 4-D output (batch, height, width, channels); " + to_name +
-        " takes a flat input (batch, features).\n\nInsert a Flatten between them? Ctrl+Z removes it.";
+        (steps ? " gives a sequence (batch, steps, channels); " : " gives a feature map (batch, height, width, channels); ") +
+        to_name + " takes a flat input (batch, features).\n\nInsert a Flatten between them? Ctrl+Z removes it." +
+        (steps ? "\nFor rows of different lengths use a Global Avg / Max Pool instead; for a Dense on every step, "
+                 "Time Distributed."
+               : "");
     if (ui::ConfirmDialog(title.c_str(), message.c_str(), "Insert Flatten") == ui::DialogResult::Primary) InsertFlatten();
 }
 
@@ -4086,10 +4099,11 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     rl_compute_path_.clear();
     rl_missing_provider_.clear();
 
-    if (!rl_dashboard_) rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+    EnsureRLDashboard();
     cyxwiz::TrainingDashboardPanel::RunInfo info;
     info.learner = learner;
     info.environment = c.environment.id;
+    info.rules = RunRules(c);
     info.copies = c.copies;
     info.continuous = !c.environment.discrete_actions;
     if (c.algorithm == cyxwiz::RLAlgorithm::DQN) {
@@ -4210,9 +4224,46 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
 
 bool NodeEditor::IsRLTrainingActive() const { return rl_run_ && rl_run_->Active(); }
 
+void NodeEditor::EnsureRLDashboard() {
+    if (rl_dashboard_) return;
+    rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+    rl_dashboard_->SetGraphRules([this](bool opened) -> const cyxwiz::rl_rules::Page& {
+        return GraphRules(nodes_, links_, rl_rules_node_, opened);
+    });
+    rl_dashboard_->SetPythonPage([this] {
+        cyxwiz::rl_python::Inputs in;
+        const auto& rules = GraphRules(nodes_, links_, rl_rules_node_, false);
+        // Rules the plugin described wrongly do not stop a script: only a missing environment does
+        in.empty = !rules.empty.empty()        ? "Add an Environment node to the graph to see its scripts here."
+                   : rules.target.key.empty() ? rules.problem
+                                               : std::string();
+        in.environment_key = rules.target.key;
+        in.environment = rules.title;
+        in.settings = rules.target.settings;
+        if (const size_t colon = in.environment_key.find(':'); colon != std::string::npos)
+            if (const auto* plugin =
+                    cyxwiz::plugin::PluginManager::Instance().GetLoadedPlugin(in.environment_key.substr(0, colon)))
+                in.plugin_folder = cyxwiz::rl_python::PathText(plugin->plugin_dir);
+        if (!current_file_path_.empty())
+            in.graph_file = cyxwiz::rl_python::PathText(std::filesystem::absolute(current_file_path_));
+        in.unsaved = HasUnsavedGraph();
+        const auto shown = cyxwiz::rl_graph::EnvironmentToShow(nodes_, links_, rl_rules_node_);
+        if (cyxwiz::IsRLLearnerNode(shown.learner))
+            in.learner = cyxwiz::RLAlgorithmName(cyxwiz::RLAlgorithmOf(shown.learner));
+        return cyxwiz::rl_python::BuildPage(in);
+    });
+}
+
 void NodeEditor::ShowRLDashboard() {
-    if (!rl_dashboard_) rl_dashboard_ = std::make_shared<cyxwiz::TrainingDashboardPanel>();
+    EnsureRLDashboard();
+    rl_rules_node_ = -1;
     rl_dashboard_->SetVisible(true);
+}
+
+void NodeEditor::ShowRLTaskRules(int environment_node_id) {
+    EnsureRLDashboard();
+    rl_rules_node_ = environment_node_id;
+    rl_dashboard_->ShowRules();
 }
 
 void NodeEditor::StopRLTraining() {
@@ -4721,6 +4772,7 @@ NodeEditor::DataStepContext NodeEditor::GetDataStepContext(int node_id) const {
 }
 
 bool NodeEditor::NodeRunOutOfDate(int node_id) const {
+    if (const auto it = node_run_facts_.find(node_id); it != node_run_facts_.end() && it->second.stale) return true;
     const auto it = run_settings_hash_.find(node_id);
     return it != run_settings_hash_.end() && it->second != cyxwiz::NodeRunSettingsHash(nodes_, links_, node_id);
 }
@@ -4851,7 +4903,7 @@ void NodeEditor::SyncPipelineExecutionVisualization() {
     // failed) is still pending at the end: its earlier facts go, so it
     // reads "not run" instead of an old "pass".
     if (pipeline_executor_) {
-        for (auto& [id, facts] : pipeline_executor_->GetNodeRunFacts()) node_run_facts_[id] = std::move(facts);
+        pipeline_executor_->SyncNodeRunFacts(node_run_facts_);
         pipeline_facts_final_ = !pipeline_execution_active_;
         if (pipeline_facts_final_) {
             for (const auto& [node_id, event] : snapshot.node_states)

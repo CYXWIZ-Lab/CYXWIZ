@@ -104,6 +104,7 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/interfaces/i_node_provider.h
     plugin/interfaces/i_simulation_provider.h
     plugin/interfaces/i_environment_provider.h
+    plugin/interfaces/i_environment_rules_provider.h
     plugin/interfaces/i_task_provider.h
     plugin/interfaces/i_panel_provider.h
     plugin/interfaces/i_preferences_provider.h
@@ -148,6 +149,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/plugin_fingerprint.cpp
     src/plugin/plugin_programs.cpp
     src/core/child_process.cpp
+    src/core/rl/task_check.cpp  # holds an environment against its contract
 )
 # The Engine reads the same headers from src/ (never also from the SDK copy).
 target_include_directories(cyxwiz-plugin-host PUBLIC
@@ -183,7 +185,6 @@ set(ENGINE_SOURCES
     src/core/installer_catalog_arguments.cpp
     src/core/engine_instance.cpp
     src/core/settings_folder_move.cpp
-    src/core/arrayfire_backend_discovery_isolation.cpp
     src/core/route_qualification_service.cpp
     src/core/route_recommendation.cpp
     src/core/compute_device_presentation.cpp
@@ -256,6 +257,11 @@ set(ENGINE_SOURCES
     src/core/query_result_cache.cpp
     src/core/asset_preview.cpp
     src/core/asset_preview_task.cpp
+    src/core/audio_player.cpp  # the one place miniaudio is compiled
+    src/core/clip_preview.cpp
+    src/core/sound_presentation.cpp
+    src/core/speak_presentation.cpp
+    src/core/speak_session.cpp
     src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp
@@ -298,10 +304,8 @@ set(ENGINE_SOURCES
     src/core/dataset_lineage.cpp
     src/core/sql_transform.cpp  # TOFIX101 package C SQL step
     src/core/pipeline_execution_task.cpp  # Task-backed Data Studio execution
-    src/core/preparation_recipe.cpp  # TOFIX101 package B recipe lowering
     src/core/node_palette.cpp  # TOFIX157 palette curation
     src/core/nodes_panel_presentation.cpp  # TOFIX129 the Nodes panel's model
-    src/core/pattern_browser_presentation.cpp  # TOFIX178 4e the Pattern Browser's model
     src/core/prepared_data_cache.cpp
     src/core/training_input_preparation.cpp
     src/core/prepared_step_run.cpp
@@ -325,12 +329,9 @@ set(ENGINE_SOURCES
     src/core/graph_executor.cpp
     src/core/graph_simulation_session.cpp
     src/core/simulation_commands.cpp
-    src/core/rl/rl_training_run.cpp
-    src/core/rl/trained_policy.cpp
     src/core/rl/policy_playback.cpp
     src/core/rl/policy_stress_test.cpp
     src/core/rl/training_watch.cpp
-    src/core/rl_playback_presentation.cpp
     src/core/rl_device_presentation.cpp
     src/core/task_list_presentation.cpp
     src/core/tutorial_content.cpp
@@ -382,6 +383,7 @@ set(ENGINE_SOURCES
     src/core/trial_runner.cpp
     src/core/active_model_use.cpp
     src/core/cross_validation_runner.cpp
+    src/core/cross_validation_folds.cpp
     src/core/cross_validation_presentation.cpp
     src/core/test_executor.cpp
     src/core/test_metrics.cpp
@@ -468,8 +470,6 @@ set(ENGINE_SOURCES
     src/core/language_model_training.cpp
     src/core/model_converter.cpp
     src/core/file_dialogs.cpp
-    src/core/formats/cyxmodel_format.cpp
-    src/core/formats/cyxmodel_archive.cpp
     src/core/formats/text_dataset.cpp
     src/core/formats/timeseries_dataset.cpp
     src/gui/graph_training_launcher.cpp
@@ -494,7 +494,6 @@ set(ENGINE_SOURCES
     src/gui/node_editor_io.cpp
     src/gui/node_editor_subgraph.cpp
     src/gui/node_editor_save_pattern.cpp
-    src/gui/subgraph_document.cpp
     src/gui/subgraph_presentation.cpp
     src/gui/training_flow_canvas.cpp  # the node canvas during a run
     src/gui/studio_canvas_cards.cpp
@@ -502,13 +501,15 @@ set(ENGINE_SOURCES
     src/gui/studio_navigation.cpp
     src/gui/studio_model.cpp
     src/gui/studio_node_buttons.cpp
-    src/gui/node_type_import_registry.cpp
     src/gui/node_editor_nodes.cpp
     src/gui/node_editor_validation.cpp
     src/gui/tensor_shape_inference_contract.cpp
     src/gui/node_editor_skip.cpp
     src/gui/node_editor_task_nodes.cpp
     src/gui/rl_task_view.cpp
+    src/gui/rl_check_card.cpp
+    src/gui/rl_rules_view.cpp
+    src/gui/rl_python_view.cpp
     src/gui/node_editor_add_search.cpp
     src/gui/node_editor_icons.cpp
     src/gui/node_documentation.cpp
@@ -796,6 +797,8 @@ set(ENGINE_SOURCES
     src/gui/panels/model_panel.cpp
     src/gui/panels/model_panel_boundary.cpp
     src/gui/model_images.cpp
+    src/gui/clip_view.cpp
+    src/gui/sound_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
     src/gui/panels/studio_debugger_runtime.cpp
@@ -826,13 +829,12 @@ set(ENGINE_SOURCES
     src/gui/panels/utilities_panel.cpp
     src/gui/panels/optimization_plots.cpp
     src/gui/panels/language_model_generation_panel.cpp
+    src/gui/panels/speak_panel.cpp
     src/gui/panels/language_model_load_dialog.cpp
     src/gui/panels/resume_run_dialog.cpp
     src/core/data_analyzer.cpp
     src/gui/tutorial/tutorial_system.cpp
     src/gui/panels/query_console.cpp
-    src/gui/patterns/pattern_library.cpp
-    src/core/recycle_bin.cpp
     src/gui/query/cyxql_types.cpp
     src/gui/query/cyxql_lexer.cpp
     src/gui/query/cyxql_parser.cpp
@@ -1117,6 +1119,7 @@ set(ENGINE_HEADERS
     src/gui/panels/utilities_panel.h
     src/gui/panels/optimization_plots.h
     src/gui/panels/language_model_generation_panel.h
+    src/gui/panels/speak_panel.h
     src/gui/panels/language_model_load_dialog.h
     src/gui/panels/resume_run_dialog.h
     src/gui/tutorial/tutorial_system.h
@@ -1218,6 +1221,33 @@ target_link_libraries(cyxwiz-image-cv PUBLIC
     cyxwiz-training-core ${OpenCV_LIBS} spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json)
 set_target_properties(cyxwiz-image-cv PROPERTIES CXX_STANDARD 20)
 
+# A reinforcement learning run without the window (TOFIX273 4n): a graph file
+# read as the Engine opens it, the training run and its saved policy. The
+# Engine links it, and so does the Python module _cyxwiz_envs, so a script
+# trains with the code the dashboard trains with.
+add_library(cyxwiz-rl-run STATIC
+    src/core/rl/registry_environment_lookup.cpp
+    src/core/arrayfire_backend_discovery_isolation.cpp
+    src/gui/graph_file.cpp
+    src/core/rl/rl_training_run.cpp
+    src/core/rl/trained_policy.cpp
+    src/core/rl_playback_presentation.cpp
+    src/core/formats/cyxmodel_format.cpp
+    src/core/formats/cyxmodel_archive.cpp
+    src/core/preparation_recipe.cpp  # TOFIX101 package B recipe lowering
+    src/core/pattern_browser_presentation.cpp  # TOFIX178 4e the Pattern Browser's model
+    src/core/recycle_bin.cpp
+    src/gui/subgraph_document.cpp
+    src/gui/node_type_import_registry.cpp
+    src/gui/patterns/pattern_library.cpp
+)
+target_include_directories(cyxwiz-rl-run PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(cyxwiz-rl-run PUBLIC cyxwiz-training-core cyxwiz-plugin-host imgui::imgui nlohmann_json::nlohmann_json)
+set_target_properties(cyxwiz-rl-run PROPERTIES CXX_STANDARD 20 POSITION_INDEPENDENT_CODE ON)
+if(WIN32)
+    target_compile_definitions(cyxwiz-rl-run PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+
 # The Engine's code is compiled once, into cyxwiz-engine-objects. The Engine
 # links those objects (all of them, as when it compiled its own sources), and
 # cyxwiz-engine-lib archives the same objects for the tests and tools, which
@@ -1237,7 +1267,7 @@ endif()
 add_library(cyxwiz-engine-lib STATIC $<TARGET_OBJECTS:cyxwiz-engine-objects>)
 target_link_libraries(cyxwiz-engine-lib INTERFACE cyxwiz-engine-objects)
 target_link_libraries(cyxwiz-engine-objects PUBLIC
-    cyxwiz-implot3d cyxwiz-runtime-bootstrap cyxwiz-image-cv)
+    cyxwiz-implot3d cyxwiz-runtime-bootstrap cyxwiz-image-cv cyxwiz-rl-run)
 
 add_executable(cyxwiz-engine src/main.cpp)
 target_link_libraries(cyxwiz-engine PRIVATE cyxwiz-engine-objects)
@@ -1253,6 +1283,7 @@ target_include_directories(cyxwiz-engine-objects BEFORE PUBLIC
 )
 # Vendored: its header's warnings are not ours (TOFIX187).
 target_include_directories(cyxwiz-engine-objects SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/external/ImGuiColorTextEdit)
+target_include_directories(cyxwiz-engine-objects SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/miniaudio)
 
 include(CyxWizInstallerTargets)
 
@@ -1484,6 +1515,9 @@ if(TARGET pycyxwiz)
     # name (pycyxwiz.cpython-312-*.so) that the Engine and packaging expect.
     if(WIN32)
         set(_cyxwiz_pycyxwiz_name "pycyxwiz.pyd")
+        # Python prefers the ABI-tagged name: one left beside it would load instead of pycyxwiz.pyd
+        add_custom_command(TARGET cyxwiz-engine POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE_DIR:cyxwiz-engine>/$<TARGET_FILE_NAME:pycyxwiz>")
     else()
         set(_cyxwiz_pycyxwiz_name "$<TARGET_FILE_NAME:pycyxwiz>")
     endif()
@@ -3732,6 +3766,8 @@ target_link_libraries(test_example_graphs_compile PRIVATE
     cyxwiz-training-core
     Arrow::arrow_shared
     Parquet::parquet_shared
+    duckdb
+    ${OpenCV_LIBS}
     imgui::imgui
     nlohmann_json::nlohmann_json
     spdlog::spdlog
@@ -5196,6 +5232,19 @@ endif()
 set_target_properties(test_studio_toolbar_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME studio_toolbar_presentation COMMAND test_studio_toolbar_presentation)
 
+# The canvas graph's unsaved mark: a run's data load is not an edit.
+add_executable(test_saved_graph_unsaved
+    tests/test_saved_graph_unsaved.cpp
+)
+target_link_libraries(test_saved_graph_unsaved PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_saved_graph_unsaved PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_saved_graph_unsaved PRIVATE cyxwiz-training-core nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_compile_definitions(test_saved_graph_unsaved PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_saved_graph_unsaved PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME saved_graph_unsaved COMMAND test_saved_graph_unsaved)
+
 # The node canvas during a training run: the wires' motion, tags, readout and cycle.
 add_executable(test_training_flow_presentation
     tests/test_training_flow_presentation.cpp
@@ -5453,6 +5502,13 @@ if(WIN32)
 endif()
 set_target_properties(test_separate_windows PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME separate_windows_contract COMMAND test_separate_windows)
+
+if(WIN32)
+    add_executable(test_glfw_activation tests/test_glfw_activation.cpp)
+    target_link_libraries(test_glfw_activation PRIVATE glfw user32)
+    set_target_properties(test_glfw_activation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME glfw_activation_contract COMMAND test_glfw_activation)
+endif()
 
 add_executable(test_data_preview_controls
     tests/test_data_preview_controls.cpp
@@ -5893,6 +5949,18 @@ target_link_libraries(test_cross_validation_presentation PRIVATE cyxwiz-training
 set_target_properties(test_cross_validation_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cross_validation_presentation COMMAND test_cross_validation_presentation)
 
+# Cross-validation refits the data steps before the Data Split in each fold (TOFIX272 272.1)
+add_executable(test_cross_validation_refit
+    tests/test_cross_validation_refit.cpp)
+target_link_libraries(test_cross_validation_refit PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_refit)
+
+# The cross-validation fold plan and the pipeline run's fold marks (TOFIX272 272.1)
+add_executable(test_cross_validation_folds
+    tests/test_cross_validation_folds.cpp)
+target_link_libraries(test_cross_validation_folds PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_folds)
+
 # Cross-validation and learning curves that train the graph, against PyTorch (TOFIX129 D4)
 add_executable(test_computation_truth_cross_validation
     tests/computation_truth/test_computation_truth_cross_validation.cpp)
@@ -6184,6 +6252,48 @@ target_link_libraries(test_speech_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speech_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speech_training)
 
+# ===== Test: a trained speech model speaks from its checkpoint folder alone (TOFIX251 251.18) =====
+add_executable(test_speak_model
+    tests/test_speak_model.cpp
+)
+target_link_libraries(test_speak_model PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speak_model PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speak_model)
+target_compile_definitions(test_speak_model PRIVATE
+    CYXWIZ_SPEAK_MEL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/speak_mel_pytorch.json")
+
+# ===== Test: a voice model with Conv1D on its characters and frames, 10 steps and speaking, against PyTorch (TOFIX251 251.20a) =====
+add_executable(test_speech_conv_training
+    tests/test_speech_conv_training.cpp
+)
+target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_conv_training)
+
+# ===== Test: the text to speech example: its corpus, 20 steps against PyTorch, trained and speaking (TOFIX251 251.20) =====
+add_executable(test_tiny_tts_example
+    tests/test_tiny_tts_example.cpp
+)
+target_link_libraries(test_tiny_tts_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_tiny_tts_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_tiny_tts_example)
+
+# ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
+add_executable(test_speak_session
+    tests/test_speak_session.cpp
+)
+target_link_libraries(test_speak_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speak_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speak_session)
+
+# ===== Test: what the Speak window and a recording's preview say and draw (TOFIX251 251.19) =====
+add_executable(test_sound_presentation
+    tests/test_sound_presentation.cpp
+)
+target_link_libraries(test_sound_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_presentation)
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -6199,6 +6309,11 @@ add_executable(test_audio_clip_policy
 target_link_libraries(test_audio_clip_policy PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_clip_policy PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_clip_policy)
+
+# ===== Test: a sequence's path along a branched graph's edges, its length rule in closed form (TOFIX251 251.20a) =====
+add_executable(test_sequence_paths tests/test_sequence_paths.cpp)
+configure_training_executor_harness(test_sequence_paths)
+add_test(NAME sequence_paths COMMAND test_sequence_paths)
 
 # ===== Test: Conv1D sections in branched graphs against their layers run by hand, audio and rows (TOFIX251 251.10d audit) =====
 add_executable(test_conv1d_branches
@@ -7191,6 +7306,16 @@ set_target_properties(test_asset_preview PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME asset_preview COMMAND test_asset_preview)
+
+# ===== Test: the sound player, on a device that plays nothing (TOFIX251 251.19) =====
+add_executable(test_audio_player tests/test_audio_player.cpp)
+target_link_libraries(test_audio_player PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_audio_player PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_audio_player PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME audio_player COMMAND test_audio_player)
 
 # ===== Test: a loaded dataset's first rows for the Table Viewer (TOFIX140) =====
 add_executable(test_dataset_table_slice
@@ -8339,6 +8464,14 @@ target_link_libraries(test_rl_engine_terms PRIVATE cyxwiz-plugin-host cyxwiz-bac
 target_include_directories(test_rl_engine_terms PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME rl_engine_terms COMMAND test_rl_engine_terms)
 
+# ===== Test: an environment held against its contract before a training, on scripted environments =====
+add_executable(test_rl_task_check
+    tests/test_rl_task_check.cpp
+)
+target_link_libraries(test_rl_task_check PRIVATE cyxwiz-plugin-host cyxwiz-backend imgui::imgui spdlog::spdlog)
+target_include_directories(test_rl_task_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rl_task_check COMMAND test_rl_task_check)
+
 add_executable(test_rl_task_document
     tests/test_rl_task_document.cpp
 )
@@ -8555,6 +8688,11 @@ if(WIN32)
 endif()
 add_test(NAME rl_dashboard_presentation COMMAND test_rl_dashboard_presentation)
 
+# ===== Test: the Python SDK tab's scripts (TOFIX273 4n) =====
+add_executable(test_rl_python_presentation tests/test_rl_python_presentation.cpp)
+target_link_libraries(test_rl_python_presentation PRIVATE cyxwiz-training-core)
+add_test(NAME rl_python_presentation COMMAND test_rl_python_presentation)
+
 # ===== Test: reopening the last project (TOFIX129 B9-3) =====
 add_executable(test_project_session
     tests/test_project_session.cpp
@@ -8715,6 +8853,20 @@ target_compile_definitions(test_oracle_audio_dsp PRIVATE
     CYXWIZ_AUDIO_AUGMENT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_augment_torchaudio.json"
     CYXWIZ_AUDIO_DELTAS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_deltas_torchaudio.json")
 set_target_properties(test_oracle_audio_dsp PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: a mel spectrogram back into sound against torchaudio (TOFIX251 251.17) =====
+# cyxwiz/audio_dsp.h (InverseStft, UnscaleFeatures, InverseMelScale, GriffinLim,
+# MelToAudio) and WAV files written by AudioProcessing, against
+# fixtures/audio_synthesis_torchaudio.json
+# (reference/generate_audio_synthesis_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_audio_synthesis
+    tests/oracle/test_oracle_audio_synthesis.cpp
+)
+target_include_directories(test_oracle_audio_synthesis PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_synthesis PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_synthesis PRIVATE
+    CYXWIZ_AUDIO_SYNTHESIS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_synthesis_torchaudio.json")
+set_target_properties(test_oracle_audio_synthesis PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # ===== Benchmark: Conv2D provider vs ArrayFire/native (TOFIX140 A1b), not a ctest =====
 add_executable(benchmark_conv2d_provider
@@ -9556,13 +9708,14 @@ add_dependencies(test_plugin_tensor_nodes activation_nodes)
 if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
     pybind11_add_module(_cyxwiz_envs
         src/plugin/environment_host_module.cpp
+        src/plugin/environment_host_training.cpp
         src/plugin/plugin_manager.cpp
         src/plugin/plugin_pack_trust.cpp
         src/plugin/engine_plugin_context.cpp
         src/plugin/plugin_loader.cpp
     )
     # An installed runtime's add-ons load checked against their signed inventory.
-    target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
+    target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-rl-run cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
         cyxwiz-backend-pack-service cyxwiz-runtime-bootstrap)
     # The static libraries go into a Python module (a shared object): on
     # Linux their code must be position independent (GCC's default -fPIE is
@@ -9572,8 +9725,24 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         cyxwiz-backend-pack-maintenance PROPERTIES POSITION_INDEPENDENT_CODE ON)
     # Beside pycyxwiz and the backend DLLs it loads
     set_target_properties(_cyxwiz_envs PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    # Every Engine build brings it, so its plugin API is the Engine's and the packages carry it
+    add_dependencies(cyxwiz-engine _cyxwiz_envs)
     if(WIN32)
         target_compile_definitions(_cyxwiz_envs PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    endif()
+    # Its import, its environments and what it says when something does not fit; needs no numpy or gymnasium
+    if(Python3_EXECUTABLE)
+        add_test(NAME pycyxwiz_python_rl_host
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_host.py
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs>)
+        set_tests_properties(pycyxwiz_python_rl_host PROPERTIES LABELS gpu)
+        # A graph trained from Python gives the numbers of the Engine's own run
+        add_executable(tool_rl_run_reference tests/tool_rl_run_reference.cpp)
+        target_link_libraries(tool_rl_run_reference PRIVATE cyxwiz-rl-run)
+        add_test(NAME pycyxwiz_python_rl_training
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_training.py
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs> $<TARGET_FILE:tool_rl_run_reference>
+                         ${CMAKE_SOURCE_DIR}/examples/cyxgraph/rl)
     endif()
     # The oracle checks need a Python with numpy and gymnasium (the Engine's
     # python-embed, which also has mujoco and stable_baselines3).
@@ -9582,6 +9751,11 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         add_test(NAME classic_control_gymnasium
                  COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_classic_control_gymnasium.py
                          $<TARGET_FILE_DIR:_cyxwiz_envs>)
+        # With numpy it also checks what the trained policy does
+        add_test(NAME pycyxwiz_python_rl_training_numpy
+                 COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_training.py
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs> $<TARGET_FILE:tool_rl_run_reference>
+                         ${CMAKE_SOURCE_DIR}/examples/cyxgraph/rl)
     endif()
 endif()
 
@@ -9962,10 +10136,13 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_data
     test_oracle_resume
     test_oracle_audio_dsp
+    test_oracle_audio_synthesis
     test_computation_truth_batchnorm1d
     test_computation_truth_classic_ml
     test_computation_truth_clustering
     test_computation_truth_cross_validation
+    test_cross_validation_refit
+    test_cross_validation_folds
     test_computation_truth_data_transform
     test_computation_truth_dimensionality_reduction
     test_computation_truth_gradient_clipping
@@ -10026,6 +10203,11 @@ set(CYXWIZ_ORACLE_TESTS
     test_paired_speech_source
     test_speech_batcher
     test_speech_training
+    test_speak_model
+    test_speak_session
+    test_speech_conv_training
+    test_tiny_tts_example
+    test_sound_presentation
     test_audio_training
     test_audio_clip_policy
     test_audio_normalize

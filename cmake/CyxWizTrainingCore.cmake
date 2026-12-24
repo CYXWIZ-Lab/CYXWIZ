@@ -118,6 +118,9 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/rl/dqn_trainer.cpp
     ${_cyxwiz_engine_src}/core/rl/rl_reference.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_check_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_rules_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_python_presentation.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_task.cpp
     ${_cyxwiz_engine_src}/core/rl_task_presentation.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_compile.cpp
@@ -198,8 +201,14 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/audio_clip_policy.cpp
     ${_cyxwiz_engine_src}/core/paired_speech_text.cpp
     ${_cyxwiz_engine_src}/core/audio_shortest_clip.cpp
+    ${_cyxwiz_engine_src}/core/sequence_paths.cpp
     ${_cyxwiz_engine_src}/core/audio_features.cpp
+    ${_cyxwiz_engine_src}/core/audio_normalize.cpp
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp
+    ${_cyxwiz_engine_src}/core/mel_to_audio_compile.cpp
+    ${_cyxwiz_engine_src}/core/model_graph_compile.cpp
+    ${_cyxwiz_engine_src}/core/speak_plan.cpp
+    ${_cyxwiz_engine_src}/core/speak_model.cpp
     ${_cyxwiz_engine_src}/core/fitted_step.cpp
     ${_cyxwiz_engine_src}/core/graph_node_factory.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_link.cpp

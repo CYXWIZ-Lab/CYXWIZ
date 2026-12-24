@@ -111,7 +111,15 @@ AssetBrowserPanel::AssetBrowserPanel()
 }
 
 void AssetBrowserPanel::Render() {
-    if (!visible_) return;
+    if (!visible_) {
+        if (clip_view_.Showing()) {
+            clip_view_.Close();
+            preview_key_ = {};
+        }
+        if (show_quick_preview_ && quick_clip_view_.Showing()) show_quick_preview_ = false;
+        quick_clip_view_.Close();
+        return;
+    }
 
     // Handle deferred refresh (after drag-drop operations complete)
     if (needs_refresh_) {
@@ -269,8 +277,9 @@ void AssetBrowserPanel::Render() {
         if (beside) ImGui::SameLine(0.0f, 0.0f);
         RenderFilePreview(*preview_item_, beside ? ImVec2(0.0f, -footer) : ImVec2(0.0f, preview_below_height_));
     }
-    if ((!show_dataset_preview_ || !preview_item_) && preview_task_.Pending()) {
+    if ((!show_dataset_preview_ || !preview_item_) && (preview_task_.Pending() || clip_view_.Showing())) {
         preview_task_.Cancel();
+        clip_view_.Close();
         preview_key_ = {};
     }
 
@@ -346,7 +355,7 @@ void AssetBrowserPanel::ApplyRescannedTree(std::unique_ptr<AssetItem> new_root) 
             quick_preview_renderer_.Invalidate();
         } else if (!quick_preview_key_.Matches(*current)) {
             quick_preview_key_.Capture(*current);
-            quick_preview_renderer_.Invalidate();
+            RefreshQuickPreview();
         }
     }
     if (!current_search_query_.empty()) assets::FilterTree(*directory_root_, current_search_query_);
@@ -438,7 +447,7 @@ void AssetBrowserPanel::StartScan(bool reload_previews) {
             have_disk_signature_ = true;
             if (reload_previews) {
                 preview_key_ = {};
-                quick_preview_renderer_.Invalidate();
+                RefreshQuickPreview();
             }
             ApplyRescannedTree(std::move(scan_->root));
         }, owner);
@@ -446,6 +455,8 @@ void AssetBrowserPanel::StartScan(bool reload_previews) {
 
 void AssetBrowserPanel::ClearPreviews() {
     preview_task_.Cancel();
+    clip_view_.Close();
+    quick_clip_view_.Close();
     preview_key_ = {};
     preview_source_.reset();
     preview_registry_name_.clear();
@@ -737,8 +748,14 @@ void AssetBrowserPanel::RenderAssetNode(AssetItem& item, int depth) {
         else if (OpensInTableViewer(item)) {
             on_open_in_table_viewer_(item.absolute_path);
         }
-        // Other dataset files (images, audio, ...) create a configured Data
-        // Input; only that node applies a load.
+        // A recording plays in the preview.
+        else if (assets::KindOfPath(item.absolute_path, false) == assets::FileKind::Audio) {
+            show_dataset_preview_ = true;
+            if (!preview_key_.Matches(item)) RefreshFilePreview(item);
+            clip_view_.Play();
+        }
+        // Other dataset files (images, ...) create a configured Data Input;
+        // only that node applies a load.
         else if (IsDatasetFile(item)) {
             CreateDataInputFromItem(item);
         }
@@ -798,7 +815,7 @@ void AssetBrowserPanel::RenderAssetNode(AssetItem& item, int depth) {
                 if (ImGui::MenuItem(ICON_FA_EYE " Quick Preview")) {
                     show_quick_preview_ = true;
                     quick_preview_key_.Capture(item);
-                    quick_preview_renderer_.Invalidate();
+                    RefreshQuickPreview();
                 }
             }
             // Open in CyxWiz Studio (for .cyxgraph files only)
@@ -1202,10 +1219,12 @@ void AssetBrowserPanel::RenameSelectedAsset() {
 }
 
 void AssetBrowserPanel::OpenInExplorer() {
-    if (!context_menu_item_) return;
+    if (context_menu_item_) ShowInFileBrowser(*context_menu_item_);
+}
 
-    const std::string target = context_menu_item_->absolute_path;
-    if (LaunchAssetInFileBrowser(target, context_menu_item_->is_directory)) {
+void AssetBrowserPanel::ShowInFileBrowser(const AssetItem& item) {
+    const std::string target = item.absolute_path;
+    if (LaunchAssetInFileBrowser(target, item.is_directory)) {
         spdlog::info("AssetBrowser: opened file browser for '{}'", target);
         asset_action_status_ = AssetActionStatus::Success;
         asset_action_message_ = "Opened in file browser";
@@ -1419,8 +1438,19 @@ bool AssetBrowserPanel::IsPreviewableFile(const AssetItem& item) const {
     return content_type != ::gui::PreviewContentType::Unknown;
 }
 
+void AssetBrowserPanel::RefreshQuickPreview() {
+    quick_preview_renderer_.Invalidate();
+    if (assets::KindOfPath(quick_preview_key_.path, false) == assets::FileKind::Audio)
+        quick_clip_view_.Show(quick_preview_key_.path);
+    else
+        quick_clip_view_.Close();
+}
+
 void AssetBrowserPanel::RenderQuickPreviewPopup() {
-    if (!show_quick_preview_) return;
+    if (!show_quick_preview_) {
+        quick_clip_view_.Close();
+        return;
+    }
 
     ImGui::SetNextWindowSize(ImVec2(600, 500), ImGuiCond_FirstUseEver);
 
@@ -1444,13 +1474,15 @@ void AssetBrowserPanel::RenderQuickPreviewPopup() {
             case ::gui::PreviewContentType::HexDump: type_str = "Binary"; break;
             default: break;
         }
+        if (quick_clip_view_.Showing()) type_str = "Audio";
         ImGui::TextDisabled("[%s]", type_str);
 
         ImGui::Separator();
 
         // Render preview content
         ImGui::BeginChild("##QuickPreviewContent", ImVec2(0, 0), false);
-        quick_preview_renderer_.RenderFilePreview(quick_preview_key_.path);
+        if (quick_clip_view_.Showing()) quick_clip_view_.Render();
+        else quick_preview_renderer_.RenderFilePreview(quick_preview_key_.path);
         ImGui::EndChild();
     }
     ImGui::End();
@@ -1506,6 +1538,11 @@ void AssetBrowserPanel::RefreshFilePreview(const AssetItem& item) {
         }
     }
     const auto kind = assets::KindOfPath(item.absolute_path, false);
+    if (kind == assets::FileKind::Audio) {
+        clip_view_.Show(item.absolute_path);
+        return;
+    }
+    clip_view_.Close();
     if (!preview_registry_name_.empty() || assets::PeeksAsTable(item.absolute_path) || assets::PeeksAsText(kind)) {
         preview_task_.Start(item.absolute_path, preview_registry_name_);
     } else {
@@ -1602,7 +1639,13 @@ void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& s
     ImGui::Spacing();
 
     // Body: rows, lines, a picture, or why there is nothing to show.
-    if (preview_task_.Pending()) {
+    if (clip_view_.Showing()) {
+        const float height =
+            std::max(160.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 1.5f);
+        ImGui::BeginChild("##clip_preview", ImVec2(0.0f, height));
+        clip_view_.Render();
+        ImGui::EndChild();
+    } else if (preview_task_.Pending()) {
         ImGui::TextDisabled("Reading preview...");
     } else if (!file_peek_.ok) {
         ImGui::PushTextWrapPos(0.0f);
@@ -1776,6 +1819,7 @@ void AssetBrowserPanel::RenderPreviewActions(const AssetItem& item) {
     if (kind == assets::FileKind::Graph && primary("Open in CyxWiz Studio") && on_open_in_node_editor_) {
         on_open_in_node_editor_(item.absolute_path);
     }
+    if (kind == assets::FileKind::Audio && secondary("Show in folder")) ShowInFileBrowser(item);
     if (kind == assets::FileKind::Python) {
         if (secondary("Open in Script Editor") && on_double_click_) on_double_click_(item);
     } else if (assets::OpensInScriptEditor(item.absolute_path) && on_double_click_) {

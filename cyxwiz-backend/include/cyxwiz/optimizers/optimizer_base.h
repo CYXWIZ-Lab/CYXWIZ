@@ -63,7 +63,11 @@ public:
                   const std::map<std::string, Tensor>& gradients,
                   const ParameterObserver& on_stepped);
 
-    /** A parameter of this many bytes or more is stepped one tensor at a time where an optimizer can (Adam, AdamW). */
+    /**
+     * A parameter of this many bytes or more is stepped one tensor at a time where
+     * an optimizer can (Adam, AdamW). If the device fails during such a step, that
+     * parameter's moments may be ahead of its value: start again from a checkpoint.
+     */
     static constexpr size_t kStepInTurnBytes = size_t{64} << 20;
 
     virtual void ZeroGrad() = 0;

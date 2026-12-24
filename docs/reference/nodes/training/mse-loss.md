@@ -88,4 +88,5 @@ Heavily penalizes large errors (outliers).
 
 Committed graphs in the Engine repository that use this node:
 
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
 - `examples/cyxgraph/timeseries/airline_passengers_dense_v3.cyxgraph`: Airline Passengers — Dense v3 (Log + Diff + Features + Multivariate Window)

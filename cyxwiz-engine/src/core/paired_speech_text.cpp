@@ -9,6 +9,8 @@
 #include <cyxwiz/tokenizer.h>
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -28,33 +30,47 @@ std::string NormalizeSpeechText(std::string_view cell, bool lowercase) {
     return lowercase ? TextProcessing::ToLowercase(text) : text;
 }
 
-std::optional<std::vector<int32_t>> ParseSpeechDurations(std::string_view cell) {
-    std::vector<int32_t> durations;
+std::optional<std::vector<double>> ParseSpeechDurations(std::string_view cell, AudioDurationsUnit unit) {
+    const bool decimals = unit == AudioDurationsUnit::Seconds || unit == AudioDurationsUnit::Milliseconds;
+    const auto blank = [](char c) { return c == ' ' || c == '\t'; };
+    std::vector<double> durations;
     size_t i = 0;
     while (i < cell.size()) {
-        if (cell[i] == ' ' || cell[i] == '\t') {
+        if (blank(cell[i])) {
             ++i;
             continue;
         }
-        int64_t value = 0;
-        size_t digits = 0;
-        while (i < cell.size() && cell[i] != ' ' && cell[i] != '\t') {
-            if (cell[i] < '0' || cell[i] > '9') return std::nullopt;
-            value = value * 10 + (cell[i] - '0');
-            if (value > std::numeric_limits<int32_t>::max()) return std::nullopt;
-            ++digits;
-            ++i;
+        const size_t start = i;
+        bool digit = false, point = false;
+        for (; i < cell.size() && !blank(cell[i]); ++i) {
+            if (cell[i] >= '0' && cell[i] <= '9') digit = true;
+            else if (decimals && cell[i] == '.' && !point) point = true;
+            else return std::nullopt;
         }
-        if (digits == 0) return std::nullopt;
-        durations.push_back(static_cast<int32_t>(value));
+        if (!digit) return std::nullopt;
+        // strtod, not from_chars: Apple's libc++ has no floating from_chars.
+        // Only digits and a point are here, so it reads the whole number.
+        const double value = std::strtod(std::string(cell.substr(start, i - start)).c_str(), nullptr);
+        if (value > std::numeric_limits<int32_t>::max()) return std::nullopt;
+        durations.push_back(value);
     }
     return durations;
 }
 
-std::string SpeechDurationsText(const std::vector<int32_t>& durations) {
+std::string SpeechDurationsText(const std::vector<double>& durations) {
     std::string text;
-    for (const int32_t d : durations) text += (text.empty() ? "" : " ") + std::to_string(d);
+    for (const double d : durations) {
+        // Fixed, so 100000 stays 100000 (the manifest's fingerprint is made of it).
+        char digits[400];
+        const auto written = std::to_chars(digits, digits + sizeof(digits), d, std::chars_format::fixed);
+        if (!text.empty()) text += ' ';
+        text.append(digits, written.ptr);
+    }
     return text;
+}
+
+std::string SpeechDurationsText(const std::vector<int32_t>& durations) {
+    return SpeechDurationsText(std::vector<double>(durations.begin(), durations.end()));
 }
 
 namespace {
@@ -139,13 +155,21 @@ std::string SpeechLowercaseChange(const CharacterVocabulary& vocabulary, bool lo
 
 SpeechTokenIds EncodeSpeechText(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                 const CharacterVocabulary& vocabulary, SpeechUnknownCharacters* unknown) {
+    std::vector<std::string> texts;
+    texts.reserve(rows.size());
+    for (const size_t row : rows) texts.push_back(manifest.rows.at(row).text);
+    return EncodeSpeechText(texts, vocabulary, unknown);
+}
+
+SpeechTokenIds EncodeSpeechText(const std::vector<std::string>& texts, const CharacterVocabulary& vocabulary,
+                                SpeechUnknownCharacters* unknown) {
     const Tokenizer tokenizer = CharacterTokenizer(vocabulary);
     const int unknown_id = tokenizer.GetVocabulary().UnkIndex();
     SpeechTokenIds out;
-    out.offsets.reserve(rows.size() + 1);
+    out.offsets.reserve(texts.size() + 1);
     out.offsets.push_back(0);
-    for (const size_t row : rows) {
-        const TokenizedText tokens = tokenizer.Tokenize(NormalizeSpeechText(manifest.rows.at(row).text, false));
+    for (const std::string& text : texts) {
+        const TokenizedText tokens = tokenizer.Tokenize(NormalizeSpeechText(text, false));
         for (size_t i = 0; i < tokens.token_ids.size(); ++i) {
             out.ids.push_back(static_cast<int32_t>(tokens.token_ids[i]));
             if (unknown && tokens.token_ids[i] == unknown_id) ++(*unknown)[tokens.tokens[i]];
@@ -319,6 +343,59 @@ std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmenta
     return {};
 }
 
+namespace {
+
+// `sum` of a row's numbers in seconds; not asked for Mel frames.
+double DurationSeconds(double sum, const AudioDurationsCount& count) {
+    switch (count.unit) {
+        case AudioDurationsUnit::Frames: return sum * count.hop / count.rate;
+        case AudioDurationsUnit::Milliseconds: return sum / 1000.0;
+        case AudioDurationsUnit::Seconds:
+        case AudioDurationsUnit::MelFrames: break;
+    }
+    return sum;
+}
+
+// The Mel frame `sum` ends at: halves to even, as NumPy's round.
+int64_t MelFrameOf(double sum, const AudioDurationsCount& count, int hop, int rate) {
+    return static_cast<int64_t>(std::nearbyint(DurationSeconds(sum, count) * rate / hop));
+}
+
+}  // namespace
+
+std::vector<int32_t> SpeechDurationsToMelFrames(const std::vector<double>& durations, const AudioDurationsCount& count,
+                                                int hop, int rate) {
+    if (hop < 1 || rate < 1 || (count.unit == AudioDurationsUnit::Frames && (count.hop < 1 || count.rate < 1)))
+        throw std::invalid_argument("durations are converted between hops and sample rates of 1 or more");
+    std::vector<int32_t> frames;
+    frames.reserve(durations.size());
+    if (count.unit == AudioDurationsUnit::MelFrames) {
+        for (const double d : durations) frames.push_back(static_cast<int32_t>(d));
+        return frames;
+    }
+    double sum = 0.0;
+    int64_t from = 0;
+    for (const double d : durations) {
+        sum += d;
+        const int64_t to = MelFrameOf(sum, count, hop, rate);
+        // A number no recording is as long as: its row is refused all the same.
+        frames.push_back(static_cast<int32_t>(std::min<int64_t>(to - from, std::numeric_limits<int32_t>::max())));
+        from = to;
+    }
+    return frames;
+}
+
+std::string AudioDurationsCountText(const AudioDurationsCount& count) {
+    switch (count.unit) {
+        case AudioDurationsUnit::Frames:
+            return std::to_string(count.hop) + "-sample frames at " + std::to_string(count.rate) + " Hz";
+        case AudioDurationsUnit::Seconds: return "seconds";
+        case AudioDurationsUnit::Milliseconds: return "milliseconds";
+        case AudioDurationsUnit::MelFrames: break;
+    }
+    return "Mel frames";
+}
+
 std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> durations, int64_t frames) {
     int64_t sum = 0;
     for (const int32_t d : durations) sum += d;
@@ -339,30 +416,100 @@ std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> dura
     return durations;  // excess is 0: the sum was larger than frames
 }
 
-std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                   const std::vector<int64_t>& frames_of, const audio::AudioFeatureSpec& spec, int rate) {
-    if (frames_of.size() != rows.size())
-        throw std::invalid_argument("SpeechDurationsRefusal: " + std::to_string(frames_of.size()) + " frame counts for " +
+SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                                          const std::vector<int64_t>& frames, const AudioDurationsCount& count,
+                                          const audio::AudioFeatureSpec& spec, int rate) {
+    if (frames.size() != rows.size())
+        throw std::invalid_argument("CheckSpeechDurations: " + std::to_string(frames.size()) + " frame counts for " +
                                     std::to_string(rows.size()) + " rows");
-    size_t off = 0;
-    std::string examples;
+    SpeechDurationsCheck check;
     for (size_t i = 0; i < rows.size(); ++i) {
-        const AudioManifestRow& row = manifest.rows.at(rows[i]);
-        if (row.durations.empty()) continue;
-        const int64_t frames = frames_of[i];
-        if (FitSpeechDurations(row.durations, frames)) continue;
+        const std::vector<double>& given = manifest.rows.at(rows[i]).durations;
+        if (given.empty()) continue;
+        ++check.checked;
+        const std::vector<int32_t> durations = SpeechDurationsToMelFrames(given, count, spec.HopLength(), rate);
         int64_t sum = 0;
-        for (const int32_t d : row.durations) sum += d;
-        if (++off <= 3)
-            examples += (examples.empty() ? "" : "; ") + std::string("line ") + std::to_string(row.line) + " ('" +
-                        row.path + "'): " + std::to_string(sum) + " frames of durations for " + std::to_string(frames);
+        for (const int32_t d : durations) sum += d;
+        const auto fitted = FitSpeechDurations(durations, frames[i]);
+        if (!fitted) {
+            check.off.push_back({rows[i], sum, frames[i]});
+            continue;
+        }
+        if (sum != frames[i]) ++check.moved;
+        for (size_t c = 0; c < given.size(); ++c)
+            if (given[c] > 0.0 && (*fitted)[c] == 0) ++check.emptied;
     }
+    return check;
+}
+
+std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                                   const std::vector<int64_t>& frames, const AudioDurationsCount& count,
+                                   const audio::AudioFeatureSpec& spec, int rate) {
+    const SpeechDurationsCheck check = CheckSpeechDurations(manifest, rows, frames, count, spec, rate);
+    const size_t off = check.off.size();
     if (off == 0) return {};
-    return std::to_string(off) + (off == 1 ? " recording has" : " recordings have") + " durations more than " + std::to_string(kSpeechDurationsTolerance) +
-           " frames from their Mel frames (hop " + std::to_string(spec.HopLength()) + " samples at " +
-           std::to_string(rate) + " Hz), e.g. " + examples +
-           ". The durations were made with another hop or centring: make them with this Mel node's settings, or "
-           "let the Engine align them";
+    std::string examples;
+    for (size_t i = 0; i < off && i < 3; ++i) {
+        const auto& at = check.off[i];
+        const AudioManifestRow& row = manifest.rows[at.row];
+        examples += (examples.empty() ? "" : "; ") + std::string("line ") + std::to_string(row.line) + " ('" + row.path +
+                    "'): " + std::to_string(at.sum) + " frames of durations for " + std::to_string(at.frames);
+    }
+    const bool mel = count.unit == AudioDurationsUnit::MelFrames;
+    return std::to_string(off) + (off == 1 ? " recording has" : " recordings have") + " durations" +
+           (mel ? std::string() : ", read as " + AudioDurationsCountText(count) + ",") + " more than " +
+           std::to_string(kSpeechDurationsTolerance) + " frames from their Mel frames (hop " +
+           std::to_string(spec.HopLength()) + " samples at " + std::to_string(rate) + " Hz), e.g. " + examples +
+           (mel ? ". The durations were made with another hop, sample rate or centring: on the Data Input, say what "
+                  "they are counted in, or let the Engine align them"
+                : ". They are counted in something else, or were made from other recordings: on the Data Input, "
+                  "change what they are counted in, or let the Engine align them");
+}
+
+std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const AudioManifest& manifest,
+                                                               const std::vector<size_t>& rows,
+                                                               const std::vector<int64_t>& frames,
+                                                               const audio::AudioFeatureSpec& spec, int rate) {
+    if (frames.size() != rows.size())
+        throw std::invalid_argument("SuggestSpeechDurationsCount: " + std::to_string(frames.size()) +
+                                    " frame counts for " + std::to_string(rows.size()) + " rows");
+    // Only a row's sum says whether it adds up: its last character ends there.
+    std::vector<std::pair<double, int64_t>> sums;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const std::vector<double>& given = manifest.rows.at(rows[i]).durations;
+        if (given.empty()) continue;
+        double sum = 0.0;
+        for (const double d : given) {
+            if (d != std::floor(d)) return std::nullopt;
+            sum += d;
+        }
+        sums.emplace_back(sum, frames[i]);
+    }
+    if (sums.empty()) return std::nullopt;
+    // The usual speech settings first: of two that fit alike (256 at 22050 is
+    // 512 at 44100), the first is named.
+    static constexpr int kRates[] = {22050, 24000, 16000, 44100, 48000, 8000};
+    static constexpr int kHops[] = {256, 300, 200, 160, 128, 512, 240, 320, 275, 441, 480, 1024, 64, 80};
+    std::optional<AudioDurationsCount> best;
+    int64_t best_off = 0;
+    for (const int source_rate : kRates) {
+        for (const int source_hop : kHops) {
+            const AudioDurationsCount count{AudioDurationsUnit::Frames, source_hop, source_rate};
+            int64_t total = 0;
+            bool fits = true;
+            for (const auto& [sum, have] : sums) {
+                const int64_t off = std::llabs(have - MelFrameOf(sum, count, spec.HopLength(), rate));
+                fits = off <= kSpeechDurationsTolerance;
+                if (!fits) break;
+                total += off;
+            }
+            if (fits && (!best || total < best_off)) {
+                best = count;
+                best_off = total;
+            }
+        }
+    }
+    return best;
 }
 
 std::string SpeechAlignRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,

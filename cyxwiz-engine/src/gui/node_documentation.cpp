@@ -361,7 +361,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Conv1D",
         "1D convolution over a sequence: slides a kernel along the length to extract local "
         "patterns. Put it first for time-series windows, audio features or table rows (channel-major "
-        "rows), or after an Embedding for text. End with Flatten or Global Avg / Max Pool before Dense. "
+        "rows), or after an Embedding for text or any other layer that gives steps. An LSTM, attention or Layer "
+        "Norm can read its steps; end them with Flatten or Global Avg / Max Pool before Dense. "
         "When the batch carries each row's length (Whole clip audio, padded token rows) a row reads only its "
         "own steps and its outputs after its own are 0.",
         "[L, C] -> [floor((L + 2p - d(k - 1) - 1) / s) + 1, filters], as torch.nn.Conv1d on (batch, "
@@ -376,8 +377,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"use_bias", "A learned value per output channel; off when a BatchNorm follows"}
         },
         {
-            "Use padding='same' to preserve sequence length",
-            "Good for NLP when combined with embeddings"
+            "padding='same' with stride 1 keeps the sequence length (odd kernels); an even kernel needs 'valid'",
+            "Text CNN: kernels 3, 4 and 5 side by side over one Embedding, each into a Global Max Pool, joined by a "
+            "Concatenate"
         },
         "Convolutional"
     };
@@ -482,8 +484,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::MaxPool1D] = {
         "Max Pool 1D",
-        "Downsamples a Conv1D's output along its steps by keeping each window's largest value. Runs inside "
-        "the Conv1D section, before the Flatten or global pool that ends it.",
+        "Downsamples a sequence along its steps by keeping each window's largest value: a Conv1D's output, "
+        "or the steps of any other layer.",
         "[L, C] -> [floor((L + 2p - k) / s) + 1, C], as torch.nn.MaxPool1d; the gradient goes to the first "
         "step holding the window's maximum. With each row's length in the batch, a row's windows read only "
         "its own steps.",
@@ -501,8 +503,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::AvgPool1D] = {
         "Avg Pool 1D",
-        "Downsamples a Conv1D's output along its steps by averaging each window. Runs inside the Conv1D "
-        "section, before the Flatten or global pool that ends it.",
+        "Downsamples a sequence along its steps by averaging each window: a Conv1D's output, or the steps of "
+        "any other layer.",
         "[L, C] -> [floor((L + 2p - k) / s) + 1, C], as torch.nn.AvgPool1d (zero padding counted: the sum "
         "over pool_size). With each row's length in the batch, a row's windows read only its own steps.",
         {
@@ -575,9 +577,10 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Batch Normalization",
         "Normalizes activations by mini-batch statistics. Stabilizes training, "
         "allows higher learning rates, and provides slight regularization.",
-        "Place after convolution/dense, before or after activation (debated).",
+        "Place after convolution/dense, before or after activation (debated). The channels or features come from its "
+        "input. After a Conv1D: one mean and variance per channel over the batch and the steps, each row's own "
+        "steps only when the batch carries the lengths.",
         {
-            {"num_features", "Number of features/channels to normalize"},
             {"momentum", "Running statistics momentum (default: 0.1)"},
             {"eps", "Small constant for numerical stability"}
         },
@@ -679,7 +682,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Flatten",
         "Reshapes multi-dimensional input to 1D. Required between Conv layers "
         "and Dense layers to convert spatial features to a vector.",
-        "Preserves batch dimension: (N, C, H, W) -> (N, C*H*W).",
+        "Preserves batch dimension: (N, C, H, W) -> (N, C*H*W); a Conv1D's (N, C, L) -> (N, C*L).",
         {},
         {
             "Place between last Conv/Pool and first Dense",
@@ -700,8 +703,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked LSTM layers"},
-            {"bidirectional", "Run explicit forward and reverse LSTM branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
-            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"bidirectional", "Run explicit forward and reverse LSTM branches (with padded rows the reverse branch reads each row backwards from its last real step)"},
+            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; with padded rows each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
@@ -722,8 +725,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked GRU layers"},
-            {"bidirectional", "Run explicit forward and reverse GRU branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
-            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"bidirectional", "Run explicit forward and reverse GRU branches (with padded rows the reverse branch reads each row backwards from its last real step)"},
+            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; with padded rows each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
@@ -743,8 +746,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Input feature size per timestep (auto-derived)"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked layers"},
-            {"bidirectional", "Run explicit forward and reverse RNN branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
-            {"return_sequences", "Return every timestep instead of the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"bidirectional", "Run explicit forward and reverse RNN branches (with padded rows the reverse branch reads each row backwards from its last real step)"},
+            {"return_sequences", "Return every timestep instead of the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; with padded rows each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"},
             {"nonlinearity", "Cell activation: tanh or relu"}
         },
@@ -880,6 +883,30 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "on the Mel node gives more frames"
         },
         "Core Layers"
+    };
+
+    docs_[NodeType::MelToAudio] = {
+        "Mel to Audio",
+        "Turns the model's Mel frames into sound.",
+        "One input, Mel, and no output. Wire it from the layer whose loss reads the Data Loader's audio pin, beside "
+        "that loss. Speak runs a typed text through the model to that layer, undoes the Normalize and the Mel node's "
+        "scale, finds the frequencies back from the Mel bands and lets Griffin-Lim find a phase that fits. The bins, "
+        "N FFT, hop length and sample rate come from the Mel Spectrogram node. Training leaves the node out: "
+        "results, speed and saved weights are the same with and without it, and adding it or changing its settings "
+        "does not stop a run from being resumed. A model with one output trained against the recordings speaks "
+        "without it.",
+        {
+            {"griffin_lim_steps", "Phase corrections, 0 or more (more: closer, slower)"},
+            {"momentum", "How far each step carries on from the one before, 0 to below 1"},
+            {"refine_steps", "Steps that fit the frequencies to the Mel bands; 0 = off"}
+        },
+        {
+            "With two outputs trained against the recordings (before and after a post-net), wire it from the one to "
+            "hear",
+            "Do not wire the Mel Spectrogram node itself: that is the recording's Mel, and Speak has only a text",
+            "One Mel to Audio node per graph"
+        },
+        "Audio"
     };
 
     docs_[NodeType::LinearAttention] = {
@@ -1307,11 +1334,12 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "All tensors must have same shape except in the concat dimension.",
         "Common for skip connections (DenseNet) and merging branches.",
         {
-            {"dim", "Dimension to concatenate along"}
+            {"dim", "Batched dimension to join on: 1 the features of rows, 2 the channels of a Conv1D's steps, -1 the last"}
         },
         {
             "Use for DenseNet-style skip connections",
-            "Increases channel count"
+            "Increases channel count",
+            "Conv1D branches: dim 1 after their global pools; dim 2 on their steps, the same for every row"
         },
         "Merge Operations"
     };
@@ -1326,6 +1354,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "Use for ResNet-style skip connections",
             "Doesn't increase channel count",
+            "A residual around a Conv1D: padding 'same', stride 1 and as many filters as its input has channels",
             "Add a speaker's [1, D] to every token of a [T, D] text: Unsqueeze gives [D] its size-1 axis"
         },
         "Merge Operations"

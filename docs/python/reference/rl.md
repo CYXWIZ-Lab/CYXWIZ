@@ -99,11 +99,13 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 
 ## pycyxwiz.rl
 
-Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md.
+Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. load_graph(file) trains a graph with the Engine's own learners, and load_policy(file) plays what one learned. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md.
 
 ### Functions
 
 | Function | What it does |
 |---|---|
 | `environments()` | The environments the loaded plugins offer: one dict each. key, id, name, sizes, action range and settings; reward_terms (the parts of its reward: name, note) and endings (the names of what ends an episode before its step limit). The environment_info of an Env or VectorEnv has the same, worked out with its settings, and quantities: what it can measure (name, label, group, description, size, unit); here that list is empty. |
+| `load_graph(file, changes=None)` | Reads a reinforcement learning graph (.cyxgraph) and compiles it as the Engine does. changes: {node name: {parameter: value}}, used for this graph object and kept in the policy it trains; the file is not changed. The result has valid, problems, learner, environment, settings and observation_size. train() starts the run on the device chosen in the Engine's Preferences > Devices: iterate it for each update's numbers, or wait() for its end; pause(), resume(), stop(), state, message, device and, after its end, policy(). Load the plugin of the graph's environment first. Not for a script inside the Engine, which trains with Train. |
 | `load_plugin(folder)` | Loads and starts the plugin in `folder` (the one holding plugin.json); returns its id. |
+| `load_policy(file)` | Loads a saved policy (.cyxmodel): act(observations), save(file), environment, settings, steps, mean_return. The plugin of its environment must be loaded. |

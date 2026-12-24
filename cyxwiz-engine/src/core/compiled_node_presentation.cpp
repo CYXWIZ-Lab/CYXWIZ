@@ -584,6 +584,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         const bool gives_frames = !on_path && config->audio_preprocessing.has_feature_node &&
                                   config->audio_preprocessing.feature_node_id == node_id;
         card.role = on_path        ? "On the training path; not a model layer"
+                    : node->type == gui::NodeType::MelToAudio ? "Speak only"
                     : gives_frames ? "Gives each recording's frames, which durations are counted in; the model does "
                                      "not read them"
                                    : "Not on the training path";

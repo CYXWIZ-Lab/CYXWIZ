@@ -17,6 +17,8 @@ related:
 
 Add tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)
 
+Branches on a sequence's steps need the same steps of every row: Conv1D and pool layers with one stride, and padding that keeps as many steps in each branch, or Compile refuses the merge and names both. A residual around a Conv1D: padding 'same', stride 1 and as many filters as its input has channels.
+
 | | |
 | --- | --- |
 | Category | [Merge Ops](../categories/merge-ops.md) |
@@ -77,4 +79,11 @@ Standard for residual/skip connections (ResNet).
 
 - Use for ResNet-style skip connections.
 - Doesn't increase channel count.
+- A residual around a Conv1D: padding 'same', stride 1 and as many filters as its input has channels.
 - Add a speaker's [1, D] to every token of a [T, D] text: Unsqueeze gives [D] its size-1 axis.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech

@@ -453,7 +453,30 @@ bool BuildSequential(
     size_t current_input_size = config.input_size;
     size_t current_sequence_length = config.input_size > 0 ? config.input_size : 1;
     const auto spatial_head = ResolveSpatialSequentialHead(config);
+    // The 1-D layers (Conv1D, its pools, Batch Norm and global pool) run on a
+    // Conv1D section's [L,C,N], or on [N,L,C], each with the windows of its own
+    // path (sequence_paths.h): a graph that branches, and a chain without such a
+    // section. The recurrent and attention layers after them read their rows'
+    // lengths through the same windows.
+    const bool on_paths = RunsOnSequencePaths(config);
     const auto sequence_section = ResolveSequenceConvSection(config);
+    const SequencePaths sequence_paths = ResolveSequencePaths(config);
+    const SequenceTimeAxis sequence_axis = on_paths ? SequenceTimeAxis::BatchFirst : SequenceTimeAxis::TimeFirst;
+    const auto sequence_sample = [&](size_t i) -> std::vector<size_t> {  // [L, C], or empty
+        if (on_paths) return config.layers[i].input_shape;
+        return sequence_section && i < sequence_section->input_shapes.size() ? sequence_section->input_shapes[i]
+                                                                             : std::vector<size_t>{};
+    };
+    const auto windows_before = [&](size_t i) -> std::vector<SequenceWindow> {
+        if (on_paths) return sequence_paths.inputs[i].LengthWindows();
+        return sequence_section && i < sequence_section->windows.size() ? sequence_section->windows[i]
+                                                                        : std::vector<SequenceWindow>{};
+    };
+    // Adds layer i's module, which reads its rows' lengths through the windows before it.
+    const auto add_length_reader = [&](size_t i, auto module) {
+        module->SetLengthWindows(windows_before(i));
+        model.AddModule(std::move(module));
+    };
 
     // Audio features are [N, frames, bins]: the layer that reads them first
     // takes one frame's bins (LSTM / GRU / RNN, attention, Layer Norm), unless
@@ -523,26 +546,24 @@ bool BuildSequential(
         }
 
         // A branched graph (TOFIX140 A2): a layer reads the width of the pin
-        // that feeds it, not the output of the layer before it in sort order.
-        if (config.RunsOnGraphRuntime() && !layer_cfg.input_shape.empty() && layer_cfg.input_shape.size() <= 2) {
+        // that feeds it, not the output of the layer before it in sort order. So
+        // does a chain on sequence paths, whose layers keep their steps.
+        if (on_paths && !layer_cfg.input_shape.empty() && layer_cfg.input_shape.size() <= 2) {
             current_input_size = layer_cfg.input_shape.back();
         }
 
         // Rows that hold an [L, C] sequence channel-major (time-series windows:
-        // torch [N, C, L]) reach a first recurrent layer as
-        // [N, L, C] time steps, as torch's x.view(N, C, L).transpose(1, 2)
-        // (TOFIX223 0.20, audit SEQ-01: they reached LSTM / GRU / RNN as
-        // [N, L*C] rows and the layer threw on the first batch).
-        const bool recurrent = layer_cfg.type == gui::NodeType::LSTM || layer_cfg.type == gui::NodeType::GRU ||
-                               layer_cfg.type == gui::NodeType::RNN;
-        if (i == 0 && recurrent && config.sequence_input_shape.size() == 2 &&
-            config.sequence_input_shape[0] * config.sequence_input_shape[1] == current_input_size) {
-            const size_t steps = config.sequence_input_shape[0];
-            const size_t channels = config.sequence_input_shape[1];
-            model.Add<ReshapeModule>(std::vector<size_t>{channels, steps});
+        // torch [N, C, L]) reach a first recurrent layer, or a first Conv1D or
+        // 1-D pool on sequence paths, as [N, L, C] time steps, as torch's
+        // x.view(N, C, L).transpose(1, 2) (TOFIX223 0.20, audit SEQ-01: they
+        // reached LSTM / GRU / RNN as [N, L*C] rows and the layer threw on the
+        // first batch). A graph that branches turns them on the edge
+        // (CompiledGraphEdge::rows_as_steps).
+        if (const auto rows = i == 0 ? ChainRowsAsSteps(config) : std::vector<size_t>{}; !rows.empty()) {
+            model.Add<ReshapeModule>(std::vector<size_t>{rows[1], rows[0]});
             model.Add<PermuteModule>(std::vector<int>{1, 0});
-            current_input_size = channels;
-            CYXWIZ_BUILDER_INFO("  [{}] rows -> [{} steps, {} features]", i, steps, channels);
+            current_input_size = rows[1];
+            CYXWIZ_BUILDER_INFO("  [{}] rows -> [{} steps, {} features]", i, rows[0], rows[1]);
         }
 
         switch (layer_cfg.type) {
@@ -768,9 +789,9 @@ bool BuildSequential(
                 if (num_layers < 1) num_layers = 1;
 
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
-                model.Add<LSTMModule>(current_input_size, hidden_size,
-                                      num_layers, bidirectional,
-                                      return_sequences, RecurrentDropout(layer_cfg.parameters));
+                add_length_reader(i, std::make_unique<LSTMModule>(current_input_size, hidden_size, num_layers,
+                                                                  bidirectional, return_sequences,
+                                                                  RecurrentDropout(layer_cfg.parameters)));
 
                 const size_t output_features = hidden_size *
                                                (bidirectional ? 2 : 1);
@@ -814,9 +835,9 @@ bool BuildSequential(
                 if (num_layers < 1) num_layers = 1;
 
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
-                model.Add<GRUModule>(current_input_size, hidden_size,
-                                     num_layers, bidirectional,
-                                     return_sequences, RecurrentDropout(layer_cfg.parameters));
+                add_length_reader(i, std::make_unique<GRUModule>(current_input_size, hidden_size, num_layers,
+                                                                 bidirectional, return_sequences,
+                                                                 RecurrentDropout(layer_cfg.parameters)));
 
                 const size_t output_features = hidden_size *
                                                (bidirectional ? 2 : 1);
@@ -864,10 +885,9 @@ bool BuildSequential(
                 if (num_layers < 1) num_layers = 1;
 
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
-                model.Add<RNNModule>(current_input_size, hidden_size,
-                                     num_layers, return_sequences,
-                                     nonlinearity, bidirectional,
-                                     RecurrentDropout(layer_cfg.parameters));
+                add_length_reader(i, std::make_unique<RNNModule>(current_input_size, hidden_size, num_layers,
+                                                                 return_sequences, nonlinearity, bidirectional,
+                                                                 RecurrentDropout(layer_cfg.parameters)));
 
                 const size_t output_features =
                     hidden_size * (bidirectional ? 2 : 1);
@@ -897,13 +917,13 @@ bool BuildSequential(
                         "divisible by num_heads");
                 }
 
-                model.Add<TransformerEncoderModule>(
+                add_length_reader(i, std::make_unique<TransformerEncoderModule>(
                     d_model,
                     transformer_configuration.num_heads,
                     transformer_configuration.feedforward_width,
                     transformer_configuration.dropout,
                     transformer_configuration.norm_first,
-                    transformer_configuration.ffn_dropout);
+                    transformer_configuration.ffn_dropout));
 
                 bool next_is_transformer = false;
                 if (i + 1 < config.layers.size()) {
@@ -1007,11 +1027,11 @@ bool BuildSequential(
                 if (feature_map != "elu" && feature_map != "relu") {
                     throw std::runtime_error("LinearAttention feature_map must be elu or relu");
                 }
-                model.Add<LinearAttentionModule>(
+                add_length_reader(i, std::make_unique<LinearAttentionModule>(
                     embed_dim, heads,
                     feature_map == "relu" ? LinearAttentionModule::FeatureMap::Relu
                                           : LinearAttentionModule::FeatureMap::EluPlusOne,
-                    eps, causal == "true" || causal == "1", bias != "false" && bias != "0");
+                    eps, causal == "true" || causal == "1", bias != "false" && bias != "0"));
                 bool next_is_sequence_layer = false;
                 if (i + 1 < config.layers.size()) {
                     next_is_sequence_layer =
@@ -1045,12 +1065,12 @@ bool BuildSequential(
                         "divisible by num_heads");
                 }
 
-                model.Add<MultiHeadAttentionModule>(
+                add_length_reader(i, std::make_unique<MultiHeadAttentionModule>(
                     embed_dim,
                     transformer_configuration.num_heads,
                     transformer_configuration.dropout,
                     transformer_configuration.use_bias,
-                    ToMultiHeadAttentionOptions(transformer_configuration));
+                    ToMultiHeadAttentionOptions(transformer_configuration)));
 
                 bool next_is_sequence_layer = false;
                 if (i + 1 < config.layers.size()) {
@@ -1476,14 +1496,13 @@ bool BuildSequential(
             }
 
             case gui::NodeType::Conv1D: {
-                if (!sequence_section || i >= sequence_section->input_shapes.size() ||
-                    sequence_section->input_shapes[i].size() != 2) {
+                const std::vector<size_t> in_shape = sequence_sample(i);
+                if (in_shape.size() != 2) {
                     throw std::runtime_error(
                         "Conv1D at index " + std::to_string(i) +
                         " needs its [L, C] input sample (the input rows' length is not known yet)");
                 }
-                const auto& in_shape = sequence_section->input_shapes[i];
-                if (i == sequence_section->open_index) {
+                if (sequence_section && i == sequence_section->open_index) {
                     if (sequence_section->from_rows) {
                         model.Add<SequenceRowsModule>(in_shape[0], in_shape[1]);
                     } else {
@@ -1491,39 +1510,25 @@ bool BuildSequential(
                     }
                 }
                 const auto g = spatial::ResolveGeometry(layer_cfg.type, layer_cfg.parameters, in_shape[1]);
-                auto conv = std::make_unique<Conv1DModule>(static_cast<int>(in_shape[1]), g.channels_out, g.kernel,
-                                                           g.stride, g.padding, g.dilation, g.use_bias, g.groups);
-                conv->SetLengthWindows(sequence_section->windows[i]);
-                model.AddModule(std::move(conv));
+                add_length_reader(i, std::make_unique<Conv1DModule>(static_cast<int>(in_shape[1]), g.channels_out,
+                                                                    g.kernel, g.stride, g.padding, g.dilation,
+                                                                    g.use_bias, g.groups, sequence_axis));
                 CYXWIZ_BUILDER_INFO("  [{}] Conv1D({} -> {}, k={}, s={}, p={}, d={}, groups={}) on [L={}, C={}]", i,
                                     in_shape[1], g.channels_out, g.kernel, g.stride, g.padding, g.dilation, g.groups,
                                     in_shape[0], in_shape[1]);
                 break;
             }
 
-            // Max / Avg Pool 1D inside the Conv1D section ([L,C,N], torch
-            // MaxPool1d / AvgPool1d); they read the rows' lengths through the
-            // windows before them, as Conv1D does.
+            // Max / Avg Pool 1D (torch MaxPool1d / AvgPool1d): they read the
+            // rows' lengths through the windows before them, as Conv1D does.
             case gui::NodeType::MaxPool1D:
             case gui::NodeType::AvgPool1D: {
-                if (!sequence_section || i <= sequence_section->open_index ||
-                    i >= sequence_section->windows.size()) {
-                    throw std::runtime_error(layer_cfg.name + " at index " + std::to_string(i) +
-                                             " runs on a Conv1D's [L, C] output: put it after a Conv1D");
-                }
                 const auto g = spatial::ResolveGeometry(layer_cfg.type, layer_cfg.parameters, 0);
                 const bool max = layer_cfg.type == gui::NodeType::MaxPool1D;
-                std::unique_ptr<Module> pool;
-                if (max) {
-                    auto typed = std::make_unique<MaxPool1DModule>(g.kernel, g.stride, g.padding);
-                    typed->SetLengthWindows(sequence_section->windows[i]);
-                    pool = std::move(typed);
-                } else {
-                    auto typed = std::make_unique<AvgPool1DModule>(g.kernel, g.stride, g.padding);
-                    typed->SetLengthWindows(sequence_section->windows[i]);
-                    pool = std::move(typed);
-                }
-                model.AddModule(std::move(pool));
+                if (max)
+                    add_length_reader(i, std::make_unique<MaxPool1DModule>(g.kernel, g.stride, g.padding, sequence_axis));
+                else
+                    add_length_reader(i, std::make_unique<AvgPool1DModule>(g.kernel, g.stride, g.padding, sequence_axis));
                 CYXWIZ_BUILDER_INFO("  [{}] {}(pool={}, s={}, p={})", i, max ? "MaxPool1D" : "AvgPool1D", g.kernel,
                                     g.stride, g.padding);
                 break;
@@ -1534,6 +1539,10 @@ bool BuildSequential(
                     model.Add<SequenceFlattenModule>();
                     current_input_size = sequence_section->features;
                     CYXWIZ_BUILDER_INFO("  [{}] SequenceFlatten [L,C,N] -> [N,{}]", i, current_input_size);
+                } else if (BuildsSequenceStepsFlatten(config, i)) {
+                    add_length_reader(i, std::make_unique<SequenceStepsFlattenModule>());
+                    if (layer_cfg.output_shape.size() == 1) current_input_size = layer_cfg.output_shape[0];
+                    CYXWIZ_BUILDER_INFO("  [{}] SequenceFlatten [N,L,C] -> [N,{}]", i, current_input_size);
                 } else if (spatial_head && spatial_head->flatten_index == i) {
                     model.Add<SpatialFlattenModule>(spatial_head->sample_shape);
                     current_input_size = spatial_head->features;
@@ -1735,23 +1744,21 @@ bool BuildSequential(
             }
 
             case gui::NodeType::BatchNorm: {
-                // Inside the Conv1D section (TOFIX251 251.10d) it normalises
-                // each channel of [L,C,N] over the rows' real steps (torch
+                // On a Conv1D's steps (TOFIX251 251.10d) it normalises
+                // each channel over the rows' real steps (torch
                 // BatchNorm1d on [N,C,L], the padding left out), reading the
                 // lengths through the windows before it.
-                if (sequence_section && IsSequenceSectionBatchNorm(*sequence_section, i)) {
-                    const auto& in_shape = sequence_section->input_shapes[i];
+                if (BuildsSequenceBatchNorm(config, i)) {
+                    const std::vector<size_t> in_shape = sequence_sample(i);
                     if (in_shape.size() != 2) {
                         throw std::runtime_error("BatchNorm at index " + std::to_string(i) +
                                                  " needs its [L, C] input sample (the input rows' length is not "
                                                  "known yet)");
                     }
                     const int channels = static_cast<int>(in_shape[1]);
-                    auto norm = std::make_unique<SequenceBatchNormModule>(
+                    add_length_reader(i, std::make_unique<SequenceBatchNormModule>(
                         channels, normalization_regularization_configuration.epsilon,
-                        normalization_regularization_configuration.momentum);
-                    norm->SetLengthWindows(sequence_section->windows[i]);
-                    model.AddModule(std::move(norm));
+                        normalization_regularization_configuration.momentum, sequence_axis));
                     CYXWIZ_BUILDER_INFO("  [{}] SequenceBatchNorm(channels={}, eps={}, momentum={}) on [L={}, C={}]",
                                         i, channels, normalization_regularization_configuration.epsilon,
                                         normalization_regularization_configuration.momentum, in_shape[0], channels);
@@ -1871,13 +1878,12 @@ bool BuildSequential(
                 if (sequence_section && sequence_section->close_index == i) {
                     // The Conv1D section's [L,C,N]: each row's steps after the
                     // section's windows when the batch carries lengths.
-                    auto close = std::make_unique<SequencePoolModule>(statistic, SequenceTimeAxis::TimeFirst,
-                                                                      kSequencePoolStdEpsilon);
-                    close->SetLengthWindows(sequence_section->windows[i]);
-                    model.AddModule(std::move(close));
+                    add_length_reader(i, std::make_unique<SequencePoolModule>(statistic, SequenceTimeAxis::TimeFirst,
+                                                                              kSequencePoolStdEpsilon));
                     current_input_size = sequence_section->features;
                 } else if (PoolsSequenceSteps(config, i)) {
-                    model.Add<SequencePoolModule>(statistic, SequenceTimeAxis::BatchFirst, kSequencePoolStdEpsilon);
+                    add_length_reader(i, std::make_unique<SequencePoolModule>(statistic, SequenceTimeAxis::BatchFirst,
+                                                                              kSequencePoolStdEpsilon));
                     current_input_size =
                         widths * (layer_cfg.input_shape.empty() ? current_input_size : layer_cfg.input_shape.back());
                 } else if (spatial_head && spatial_head->flatten_index == i && widths == 1) {

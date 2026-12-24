@@ -10,8 +10,8 @@
 // nodes it registers, and for each trainable node check its output shape and
 // its gradients with the node's default settings, as the Plugin Manager's
 // "Check gradient" does; list its dataset formats and analytics (TOFIX181);
-// create two copies of each environment it offers, reset them and step them
-// with mid-range actions, every value finite (TOFIX195); list its panels
+// step two copies of each environment it offers, twice from one seed, and hold
+// what they do against the environment contract (core/rl/task_check.h); list its panels
 // (they are not drawn: the check has no window) and its programs (each file
 // is there; none is started).
 // With --open, read each file through the plugin's dataset format as Data
@@ -24,6 +24,7 @@
 // environment passes, and every file opens and every analytic answers.
 #include <cyxwiz/gradient_check.h>
 #include "../src/core/extension_node_registry.h"
+#include "../src/core/rl/task_check.h"
 #include "../src/core/user_folders.h"
 #include "../src/plugin/plugin_loader.h"
 #include "../src/plugin/plugin_manager.h"
@@ -270,12 +271,7 @@ bool CheckEnvironmentQuantities(const cyxwiz::plugin::PluginEnvironmentRegistry:
         width += static_cast<size_t>(q.size);
     }
     const size_t obs_size = static_cast<size_t>(info.observation_size);
-    const size_t act_size = static_cast<size_t>(info.action_size);
-    std::vector<float> actions(kCopies * act_size, 0.0f);
-    if (!info.discrete_actions) {
-        for (size_t i = 0; i < actions.size(); ++i)
-            actions[i] = 0.5f * (info.action_low[i % act_size] + info.action_high[i % act_size]);
-    }
+    const std::vector<float> actions = cyxwiz::rl::TaskCheckActions(info, kCopies, 0);  // the middle, or the first choice
     struct Side {
         std::unique_ptr<cyxwiz::plugin::EnvironmentBatch> batch;
         std::vector<float> obs, final_obs, rewards, values, final_values;
@@ -355,12 +351,8 @@ bool CheckEnvironmentRestarts(const cyxwiz::plugin::PluginEnvironmentRegistry::E
     };
     constexpr int kCopies = 2;
     constexpr float kUntouched = -12345.5f;
-    const size_t obs_size = static_cast<size_t>(info.observation_size), act_size = static_cast<size_t>(info.action_size);
-    std::vector<float> actions(kCopies * act_size, 0.0f);
-    if (!info.discrete_actions) {
-        for (size_t i = 0; i < actions.size(); ++i)
-            actions[i] = 0.5f * (info.action_low[i % act_size] + info.action_high[i % act_size]);
-    }
+    const size_t obs_size = static_cast<size_t>(info.observation_size);
+    const std::vector<float> actions = cyxwiz::rl::TaskCheckActions(info, kCopies, 0);  // the middle, or the first choice
     struct Side {
         std::unique_ptr<cyxwiz::plugin::EnvironmentBatch> batch;
         std::vector<float> obs, final_obs, rewards;
@@ -411,69 +403,49 @@ bool CheckEnvironmentRestarts(const cyxwiz::plugin::PluginEnvironmentRegistry::E
     return true;
 }
 
-// Two copies of the environment, reset and stepped 20 times with the middle
-// of each action's range (the first choice when discrete).
+// The environment held against its contract, as the Engine's own check does it (core/rl/task_check.h)
 bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
+    using cyxwiz::rl::TaskCheckOutcome;
     const auto& info = environment.info;
     if (!info.task_setting.empty()) return CheckTaskEnvironment(environment);
-    const auto fail = [&](const std::string& why) {
-        std::cout << "  FAIL environment " << info.id << ": " << why << "\n";
-        return false;
-    };
-    constexpr int kCopies = 2;
-    std::string error;
-    auto batch = cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Create(environment.key, {}, kCopies, error);
-    if (!batch) return fail(error);
-    const size_t obs_size = static_cast<size_t>(info.observation_size);
-    const size_t act_size = static_cast<size_t>(info.action_size);
-    std::vector<float> obs(kCopies * obs_size), final_obs(kCopies * obs_size), rewards(kCopies);
-    std::vector<uint8_t> terminated(kCopies), truncated(kCopies);
-    std::vector<float> actions(kCopies * act_size, 0.0f);
-    if (!info.discrete_actions) {
-        for (size_t i = 0; i < actions.size(); ++i)
-            actions[i] = 0.5f * (info.action_low[i % act_size] + info.action_high[i % act_size]);
+    const std::string who = "environment " + info.id;
+    cyxwiz::rl::TaskCheckSpec spec;
+    spec.environment_key = environment.key;
+    spec.seed = 7;
+    spec.time = std::chrono::minutes(2);  // no one waits at a screen: a slow simulator gets its steps
+    const auto result = cyxwiz::rl::RunTaskCheck(spec);
+    for (const auto& finding : result.findings) {
+        if (finding.outcome == TaskCheckOutcome::Failed)
+            std::cout << "  FAIL " << who << ", " << finding.checked << ": " << finding.text << "\n";
+        else if (finding.outcome == TaskCheckOutcome::NotChecked && result.steps > 0)  // one that never ran says so once
+            std::cout << "  note " << who << ", " << finding.checked << ": " << finding.text << "\n";
     }
-    const auto finite = [](const std::vector<float>& values) {
-        return std::all_of(values.begin(), values.end(), [](float v) { return std::isfinite(v); });
-    };
-    if (!batch->Reset(7, obs.data(), error)) return fail("reset: " + error);
-    if (!finite(obs)) return fail("reset gave an observation that is not a number");
-    // An environment that names its reward terms and endings writes them each step (plugin API 1.7)
-    const size_t term_count = batch->Info().reward_terms.size();
-    const int ending_count = static_cast<int>(batch->Info().endings.size());
-    std::vector<float> terms(kCopies * term_count);
-    std::vector<int32_t> ended_by(ending_count > 0 ? kCopies : 0, -1);
-    const cyxwiz::plugin::PluginEnvironmentStepBuffers out{obs.data(),
-                                                           rewards.data(),
-                                                           terminated.data(),
-                                                           truncated.data(),
-                                                           final_obs.data(),
-                                                           terms.empty() ? nullptr : terms.data(),
-                                                           ended_by.empty() ? nullptr : ended_by.data()};
-    int episodes = 0;
-    for (int step = 0; step < 20; ++step) {
-        const std::string at = "step " + std::to_string(step);
-        if (!batch->Step(actions.data(), out, error)) return fail(at + ": " + error);
-        if (!finite(obs) || !finite(rewards) || !finite(terms)) return fail(at + " gave a value that is not a number");
-        for (int i = 0; i < kCopies; ++i) episodes += (terminated[i] || truncated[i]) ? 1 : 0;
-        const std::string problem = cyxwiz::plugin::EnvironmentStepProblem(
-            kCopies, static_cast<int>(term_count), ending_count, rewards.data(), terminated.data(),
-            terms.empty() ? nullptr : terms.data(), ended_by.empty() ? nullptr : ended_by.data());
-        if (!problem.empty()) return fail(at + ": " + problem);
+    if (result.Verdict() == cyxwiz::rl::TaskCheckVerdict::Failed) return false;
+    if (result.steps == 0) {  // out of time before the first one: nothing is known of it
+        std::cout << "  FAIL " << who << ": it took no step in " << std::setprecision(3) << result.seconds << " s\n";
+        return false;
+    }
+
+    std::string error;
+    auto described = environment;  // the listing has no quantities; the description does
+    if (!cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Describe(environment.key, {}, described, error)) {
+        std::cout << "  FAIL " << who << ": " << error << "\n";
+        return false;
     }
     const auto count = [](int n, const char* one, const char* many) {
         return std::to_string(n) + " " + (n == 1 ? one : many);
     };
-    std::cout << "  ok   environment " << info.id << " (observes " << info.observation_size << ", "
-              << (info.discrete_actions ? count(info.action_count, "choice", "choices")
-                                        : count(info.action_size, "action", "actions"))
-              << ", 2 copies x 20 steps, " << count(episodes, "episode", "episodes") << " ended";
-    if (term_count > 0 || ending_count > 0)
-        std::cout << ", " << count(static_cast<int>(term_count), "reward term", "reward terms") << " and "
-                  << count(ending_count, "ending", "endings") << " by name";
+    const int terms = static_cast<int>(described.info.reward_terms.size());
+    const int endings = static_cast<int>(described.info.endings.size());
+    std::cout << "  ok   " << who << " (observes " << described.info.observation_size << ", "
+              << (described.info.discrete_actions ? count(described.info.action_count, "choice", "choices")
+                                                  : count(described.info.action_size, "action", "actions"))
+              << ", " << cyxwiz::rl::kTaskCheckCopies << " copies x " << count(result.steps, "step", "steps") << " twice, "
+              << count(result.episodes, "episode", "episodes") << " ended";
+    if (terms > 0 || endings > 0)
+        std::cout << ", " << count(terms, "reward term", "reward terms") << " and "
+                  << count(endings, "ending", "endings") << " by name";
     std::cout << ")\n";
-    auto described = environment;  // the listing has no quantities; the batch's description does
-    described.info = batch->Info();
     const bool measured = described.info.quantities.empty() || CheckEnvironmentQuantities(described);
     return (!described.info.restarts_copies || CheckEnvironmentRestarts(described)) && measured;
 }

@@ -17,7 +17,7 @@ related:
 
 Concatenate tensors along a dimension.
 
-Word + part-of-speech tagging: a Word Embedding into Input 1 and a POS Embedding into Input 2, both reading the DataLoader's Data output and feeding only this node, with dim = -1 and the POS column set in the Data Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate fed by an Embedding is refused, and Properties says what to rewire.
+Word + part-of-speech tagging: a Word Embedding into Input 1 and a POS Embedding into Input 2, both reading the DataLoader's Data output and feeding only this node, with dim = -1 and the POS column set in the Data Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate that an Embedding feeds directly, with no layer between them, is refused, and Properties says what to rewire. Branches of Conv1D layers join after their global pools or Flatten with dim = 1, or before them with dim = 2 (the channels side by side, when every branch keeps the same steps of every row).
 
 | | |
 | --- | --- |
@@ -44,7 +44,7 @@ Word + part-of-speech tagging: a Word Embedding into Input 1 and a POS Embedding
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| dim | `dim` | Integer | `1` |   | The run | Dimension. |
+| dim | `dim` | Integer | `1` |   | The run | Batched dimension the inputs are joined on; they must agree on every other one. 1: the values of [batch, features] rows, or the steps of [batch, steps, channels]; 2: the channels of steps; -1: the last dimension. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 
@@ -72,6 +72,10 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 ## Usage
 
 ```text
+Embedding -> three branches of Conv1D (kernel 3, 4 or 5) -> ReLU -> Global Max Pool -> Concatenate -> Dense
+```
+
+```text
 Common for skip connections (DenseNet) and merging branches.
 ```
 
@@ -79,6 +83,7 @@ Common for skip connections (DenseNet) and merging branches.
 
 - Use for DenseNet-style skip connections.
 - Increases channel count.
+- Conv1D branches: dim 1 after their global pools; dim 2 on their steps, the same for every row.
 
 ## Examples
 

@@ -7,6 +7,7 @@
 #include "recurrent_configuration_policy.h"
 #include "sequence_conv_section.h"
 #include "sequence_length_readers.h"
+#include "sequence_pool_layers.h"
 #include "sha256_digest.h"
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
@@ -351,7 +352,8 @@ struct Flow {
 
 class Description {
 public:
-    explicit Description(const TrainingConfiguration& config) : config_(config) {}
+    explicit Description(const TrainingConfiguration& config)
+        : config_(config), on_paths_(RunsOnSequencePaths(config)) {}
 
     ModelCutContract Describe() {
         contract_.engine_version = GetVersionString();
@@ -439,7 +441,7 @@ private:
     }
 
     // Names carry the module's position, and the builder puts reshaping
-    // modules before two kinds of opening layer.
+    // modules before some opening layers.
     void AddState() {
         const auto spatial_head = ResolveSpatialSequentialHead(config_);
         const auto section = ResolveSequenceConvSection(config_);
@@ -453,11 +455,14 @@ private:
             if (section && i < section->input_shapes.size() && section->input_shapes[i].size() == 2 &&
                 (layer.type == T::Conv1D || IsSequenceSectionBatchNorm(*section, i)))
                 channels = Known(section->input_shapes[i][1]);
+            if (on_paths_ && layer.input_shape.size() == 2 &&
+                (layer.type == T::Conv1D || BuildsSequenceBatchNorm(config_, i)))
+                channels = Known(layer.input_shape[1]);
 
             Width width = InputWidth(layer);
-            if (OpensWithRowSteps(layer, i)) {
+            if (const auto rows = i == 0 ? ChainRowsAsSteps(config_) : std::vector<size_t>{}; !rows.empty()) {
                 module += 2;
-                width = Known(config_.sequence_input_shape[1]);
+                width = channels = Known(rows[1]);
             }
             if (section && layer.type == T::Conv1D && i == section->open_index) ++module;
 
@@ -490,20 +495,11 @@ private:
         if (layer.input_shape.empty()) return std::nullopt;
         // In a plain stack a Dense or Batch Norm on [steps, features] takes
         // the whole sample or one step, as the layers around it decide in the
-        // builder; the compiled layer does not say which.
+        // builder; the compiled layer does not say which. On sequence paths it
+        // takes one step.
         const bool row_layer = layer.type == T::Dense || layer.type == T::BatchNorm;
-        if (row_layer && layer.input_shape.size() > 1 && !config_.RunsOnGraphRuntime()) return std::nullopt;
+        if (row_layer && layer.input_shape.size() > 1 && !on_paths_) return std::nullopt;
         return Known(layer.input_shape.back());
-    }
-
-    bool OpensWithRowSteps(const CompiledLayer& layer, size_t i) const {
-        const auto& steps = config_.sequence_input_shape;
-        if (i != 0 || steps.size() != 2 || (layer.type != T::LSTM && layer.type != T::GRU && layer.type != T::RNN))
-            return false;
-        size_t row = config_.input_size;
-        if (ReadsFrameSequences(config_)) row = config_.input_shape[1];
-        if (config_.RunsOnGraphRuntime() && !layer.input_shape.empty()) row = layer.input_shape.back();
-        return steps[0] * steps[1] == row;
     }
 
     // ---- values
@@ -827,6 +823,7 @@ private:
     }
 
     const TrainingConfiguration& config_;
+    const bool on_paths_;  // 1-D layers run batch first, each on its own path
     ModelCutContract contract_;
     std::vector<Source> sources_;  // one per unit
     std::map<size_t, size_t> unit_of_layer_;

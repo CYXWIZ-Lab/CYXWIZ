@@ -24,7 +24,7 @@ struct AudioClip {
     // speaker and durations (when those columns are read).
     std::string text;
     std::string speaker;
-    std::vector<int32_t> durations;
+    std::vector<double> durations;
     size_t line = 0;  // paired speech: the row's line in the file, for messages
 };
 
@@ -51,8 +51,8 @@ struct AudioClipList {
 // text, and its speaker, group and durations when those columns are read; no
 // classes. A row is unusable, with "line N: " and the reason, when it has too
 // few or too many fields, no file, no text, an empty speaker or group cell,
-// cells that are not UTF-8, durations that are not whole numbers of 0 or more
-// or not one per character. Also thrown: a UTF-16 file, no text column, one
+// cells that are not UTF-8, durations that are not numbers of 0 or more (whole
+// ones in frames) or not one per character. Also thrown: a UTF-16 file, no text column, one
 // file given another text, speaker, group or durations on a later line.
 AudioClipList ListAudioClips(const DataRegistry::AudioDatasetEntry& entry);
 

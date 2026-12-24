@@ -1293,7 +1293,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "read. Train fits the character vocabulary and speaker map on the Train rows and keeps them with the "
         "model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
         "Durations in Align mode come from a Monotonic Alignment node in the graph, which finds them while "
-        "training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Properties "
+        "training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Durations "
+        "From a column may count this Mel's frames, other frames, seconds or milliseconds. Properties "
         "has a Parts row naming "
         "the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches "
         "and removes their links, each link named.",
@@ -2704,7 +2705,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
     RegisterNode({NodeType::LearningCurvesNode, NodeCategory::Analytics, "Learning Curves", ICON_FA_CHART_LINE,
         {"learning", "curves", "training", "rows"}, 0, false, "Train on shares of the rows: does more data help?",
         "Holds the settings of Train > Learning curve: the graph is trained on shares of each fold's training rows and "
-        "scored on those rows and on the fold. Data passes through unchanged, so Train trains as usual; Results' table is "
+        "scored on those rows and on the fold. The data steps before the Data Split run again in each fold and learn "
+        "from its training rows only. Data passes through unchanged, so Train trains as usual; Results' table is "
         "the second output after a run.", "",
         {{"Data", PinType::Dataset, true, "Data"}},
         {{"Data", PinType::Dataset, true, "The same data, for the rest of the graph"},
@@ -2718,8 +2720,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
     RegisterNode({NodeType::CrossValidationNode, NodeCategory::Analytics, "Cross-Validation", ICON_FA_ROTATE,
         {"cross", "validation", "cv", "folds"}, 0, false, "Train once per fold; score each fold once",
         "Holds the settings of Train > Cross-validate: the graph is trained once per fold with fresh weights and scored "
-        "on the fold it did not see. Data passes through unchanged, so Train trains as usual; the fold table is the "
-        "second output after a run.", "",
+        "on the fold it did not see. The data steps before the Data Split run again in each fold and learn from its "
+        "training rows only, so the fold never shapes them. Data passes through unchanged, so Train trains as usual; "
+        "the fold table is the second output after a run.", "",
         {{"Data", PinType::Dataset, true, "Data"}},
         {{"Data", PinType::Dataset, true, "The same data, for the rest of the graph"},
          {"Results", PinType::Dataset, false, "The last run: one row per fold (rows, scores)"}},
@@ -2987,19 +2990,27 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "torch.nn.Conv1d on [N, C, L]: L_out = floor((L + 2p - dilation (kernel_size - 1) - 1) / stride) + 1. "
         "First in the model it reads the input rows as channel-major sequences (time-series windows: one "
         "channel per feature; audio features: one channel per frequency bin; table rows: one channel); after "
-        "an Embedding it convolves over the tokens with one channel per embedding dimension. Dilation spaces "
+        "a layer that gives steps (an Embedding, a Transformer Encoder, an LSTM that returns its sequences) it "
+        "convolves over them with one channel per feature. Dilation spaces "
         "the taps (TCN, x-vector / TDNN layers); groups splits the channels (groups = input channels is a "
         "depthwise convolution, and a Conv1D with kernel 1 after it makes it depthwise-separable). When the "
         "batch carries each row's length (Whole clip audio, padded token rows) a row reads only its own steps "
-        "(the padding is read as zeros, as torch pads the row alone) and its outputs after its own are 0. End "
-        "the sequence layers with Flatten or Global Avg / Max Pool before Dense. In a graph that branches (Add, "
-        "Concatenate, Split, Cross Attention) Compile refuses it. Runs on the run's device.",
+        "(the padding is read as zeros, as torch pads the row alone) and its outputs after its own are 0. An LSTM, "
+        "GRU, RNN, attention, Layer Norm, Time Distributed or Length Regulator can read its steps; a Dense needs "
+        "a Flatten or Global Avg / Max Pool first. A layer that needs every step (a Length Regulator, a loss with "
+        "a target per step) needs padding 'same' and stride 1. In a graph that branches (Add, "
+        "Concatenate, Split, Cross Attention) each branch has its own kernels and strides (kernels 3, 4 and 5 over "
+        "one text, a residual Add); an Add, Multiply, Average or Concatenate with dim 2 needs its branches to keep "
+        "the same steps of every row, or Compile refuses it and names both. A row shorter than the kernel keeps no "
+        "step with padding 'valid': Global Max Pool, Global Avg Pool's mean and an LSTM, GRU or RNN then give 0 for it. The kernel "
+        "reads the steps after each one too: Compile warns when the targets are the next tokens. Runs on the run's "
+        "device.",
         "MFCC -> Normalize -> Conv1D (dilation 2) -> ReLU -> Global Avg Pool (Mean + std) -> Dense",
         {{"Input", PinType::Tensor, true,
-          "[L, C] sequence: the model's input rows, or an Embedding's [L, E] output"}},
+          "[L, C] sequence: the model's input rows, or the steps of any layer that gives them"}},
         {{"Output", PinType::Tensor, true,
-          "[L_out, filters] sequence; connect Conv1D, Max / Avg Pool 1D, an activation, Flatten or Global Avg "
-          "/ Max Pool"}},
+          "[L_out, filters] sequence; connect any layer that reads steps, or Flatten or Global Avg / Max Pool "
+          "before a Dense"}},
         {{"filters", "int", "32", "Output channels; a multiple of groups", {}, "1-1048576",
           "Output Channels", "Convolution", true, false},
          {"kernel_size", "int", "3", "Kernel width along the sequence", {}, "1-1048576",
@@ -3007,7 +3018,7 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
          {"stride", "int", "1", "Step along the sequence", {}, "1-1048576",
           "Stride", "Convolution", true, false},
          {"padding", "enum", "same", "same: dilation (kernel_size - 1) / 2 zeros each side (odd kernels), "
-          "keeps L at stride 1; valid: none",
+          "keeps L at stride 1; valid: none, for a kernel of any size, an even one (4) included",
           {"same", "valid"}, "", "Padding", "Convolution", true, false},
          {"dilation", "int", "1", "Steps between the kernel's taps (torch dilation): a kernel of k taps spans "
           "dilation (k - 1) + 1 steps. 1: neighbouring steps. TCN and x-vector / TDNN layers grow it layer by "
@@ -3082,7 +3093,10 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "GPU pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
-          "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
+          "Sequence tensor [batch, sequence, features]; features is derived as input_size. A Time Series Window's "
+          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches. "
+          "When the batch carries each row's length (padded tokens, Whole clip audio) it reads the row's own steps, "
+          "after a Conv1D or 1-D pool the steps those leave of it; a row with no step left gives 0."}},
         {{"Output", PinType::Tensor, true,
           "Full sequence [batch, sequence, hidden] when return_sequences=true; otherwise [batch, hidden]."},
          {"Hidden", PinType::Tensor, false,
@@ -3093,13 +3107,14 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse LSTM branches. On padded tokens the reverse branch reads each row "
-          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse LSTM branches. With padded rows (tokens, Whole clip audio, a Conv1D's "
+          "steps of either) the reverse branch reads each row backwards from its last real step, as PyTorch's packed "
+          "sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
          {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
           "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
-          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
-          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). With padded rows the "
+          "last step is each row's last real one, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
          {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
           "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
@@ -3118,7 +3133,10 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "GPU pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
-          "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
+          "Sequence tensor [batch, sequence, features]; features is derived as input_size. A Time Series Window's "
+          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches. "
+          "When the batch carries each row's length (padded tokens, Whole clip audio) it reads the row's own steps, "
+          "after a Conv1D or 1-D pool the steps those leave of it; a row with no step left gives 0."}},
         {{"Output", PinType::Tensor, true,
           "Full sequence [batch, sequence, hidden * directions] when return_sequences=true; otherwise [batch, hidden * directions]."},
          {"Hidden", PinType::Tensor, false,
@@ -3129,13 +3147,14 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse GRU branches. On padded tokens the reverse branch reads each row "
-          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse GRU branches. With padded rows (tokens, Whole clip audio, a Conv1D's "
+          "steps of either) the reverse branch reads each row backwards from its last real step, as PyTorch's packed "
+          "sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
          {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
           "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
-          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
-          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). With padded rows the "
+          "last step is each row's last real one, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
          {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
           "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
@@ -3154,7 +3173,10 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
         {{"Input", PinType::Tensor, true,
-          "Sequence tensor [batch, sequence, features]; features is derived as input_size."}},
+          "Sequence tensor [batch, sequence, features]; features is derived as input_size. A Time Series Window's "
+          "rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches. "
+          "When the batch carries each row's length (padded tokens, Whole clip audio) it reads the row's own steps, "
+          "after a Conv1D or 1-D pool the steps those leave of it; a row with no step left gives 0."}},
         {{"Output", PinType::Tensor, true,
           "Full sequence [batch, sequence, hidden] when return_sequences=true; otherwise [batch, hidden]."},
          {"Hidden", PinType::Tensor, false,
@@ -3165,13 +3187,14 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse RNN branches. On padded tokens the reverse branch reads each row "
-          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse RNN branches. With padded rows (tokens, Whole clip audio, a Conv1D's "
+          "steps of either) the reverse branch reads each row backwards from its last real step, as PyTorch's packed "
+          "sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
          {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
           "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
-          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
-          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). With padded rows the "
+          "last step is each row's last real one, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
          {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
           "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
@@ -3210,13 +3233,14 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Normalize activations with batch statistics and running estimates",
         "Before Flatten or a global pool (after Conv2D, in [H, W, C] images) it is BatchNorm2D: one mean and "
         "variance per channel over the batch and every pixel (torch BatchNorm2d). After Flatten it is "
-        "BatchNorm1D: one per feature of [batch, features]. Inside a Conv1D section (after its first Conv1D, "
-        "[L, C] per sample) it is BatchNorm1d on [N, C, L]: one per channel over the batch and the steps, and "
+        "BatchNorm1D: one per feature of [batch, features]. In a model with Conv1D or 1-D pool layers, on the steps of "
+        "one or of the layers after it ([L, C] per sample), it is BatchNorm1d on [N, C, L]: one per channel over "
+        "the batch and the steps, and "
         "when the batches carry each row's length, over the real steps only, the padding left 0. Training "
         "updates the running mean and variance; evaluation and testing reuse those estimates.", "",
         {{"Input", PinType::Tensor, true,
-          "Float32 activations: [H, W, C] images per sample before Flatten, [L, C] steps inside a Conv1D "
-          "section, [batch, features] after."}},
+          "Float32 activations: [H, W, C] images per sample before Flatten, [L, C] steps of a Conv1D, "
+          "[batch, features] after."}},
         {{"Output", PinType::Tensor, true, "The same shape, normalized and scaled per channel or feature."}},
         {{"eps", "float", "1e-5", "Positive numerical stability term", {}, "0.000000001-3.402823e38",
           "Epsilon", "Normalization", true, false},
@@ -3655,17 +3679,19 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
 
     RegisterNode({NodeType::MaxPool1D, NodeCategory::Pooling, "Max Pool 1D", ICON_FA_COMPRESS,
         {"maxpool", "pooling", "1d", "sequence", "audio", "conv1d"}, 0, false,
-        "Keeps the largest value of each window along a Conv1D's steps: [L, C] -> [L_out, C]",
+        "Keeps the largest value of each window along a sequence's steps: [L, C] -> [L_out, C]",
         "torch.nn.MaxPool1d(pool_size, stride, padding) on [N, C, L]: L_out = floor((L + 2p - pool_size) / "
-        "stride) + 1, the channels stay (ceil_mode off). Runs inside a Conv1D section: after a Conv1D, before "
-        "the Flatten or Global Avg / Max Pool that ends it. The gradient goes to the first step holding the "
+        "stride) + 1, the channels stay (ceil_mode off). Runs after a Conv1D or on any other sequence; an LSTM, "
+        "attention or another layer that reads steps can follow it, and a Dense after a Flatten or Global Avg / "
+        "Max Pool. The gradient goes to the first step holding the "
         "window's maximum, as torch. When the batch carries each row's length (Whole clip audio, padded token "
         "rows) a row's windows read only its own steps, so the padding never wins, and its outputs after its "
         "own are 0. Runs on the run's device.",
         "Mel Spectrogram -> Normalize -> Conv1D -> ReLU -> Max Pool 1D -> Conv1D -> Global Max Pool -> Dense",
-        {{"Input", PinType::Tensor, true, "[L, C] sequence from a Conv1D (or an activation after it)"}},
+        {{"Input", PinType::Tensor, true, "[L, C] sequence: a Conv1D's output, the model's input rows, or any layer's steps"}},
         {{"Output", PinType::Tensor, true,
-          "[L_out, C] sequence; connect Conv1D, an activation, Flatten or Global Avg / Max Pool"}},
+          "[L_out, C] sequence; connect any layer that reads steps, or Flatten or Global Avg / Max Pool before a "
+          "Dense"}},
         {{"pool_size", "int", "2", "Window width along the sequence", {}, "1-1048576",
           "Pool Size", "Pooling", true, false},
          {"stride", "int", "2", "Step between windows (torch's default is the pool size)", {}, "1-1048576",
@@ -3676,17 +3702,19 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
 
     RegisterNode({NodeType::AvgPool1D, NodeCategory::Pooling, "Avg Pool 1D", ICON_FA_COMPRESS,
         {"avgpool", "average", "pooling", "1d", "sequence", "audio", "conv1d"}, 0, false,
-        "Averages each window along a Conv1D's steps: [L, C] -> [L_out, C]",
+        "Averages each window along a sequence's steps: [L, C] -> [L_out, C]",
         "torch.nn.AvgPool1d(pool_size, stride, padding) on [N, C, L]: L_out = floor((L + 2p - pool_size) / "
         "stride) + 1, the channels stay (ceil_mode off, count_include_pad on: the window's sum over pool_size, "
-        "zero padding included). Runs inside a Conv1D section: after a Conv1D, before the Flatten or Global "
-        "Avg / Max Pool that ends it. When the batch carries each row's length (Whole clip audio, padded token "
+        "zero padding included). Runs after a Conv1D or on any other sequence; an LSTM, attention or another "
+        "layer that reads steps can follow it, and a Dense after a Flatten or Global Avg / Max Pool. When the "
+        "batch carries each row's length (Whole clip audio, padded token "
         "rows) a row's windows read only its own steps (the padding counts as zeros, as torch pads the row "
         "alone), and its outputs after its own are 0. Runs on the run's device.",
         "MFCC -> Normalize -> Conv1D -> ReLU -> Avg Pool 1D -> Conv1D -> Global Avg Pool -> Dense",
-        {{"Input", PinType::Tensor, true, "[L, C] sequence from a Conv1D (or an activation after it)"}},
+        {{"Input", PinType::Tensor, true, "[L, C] sequence: a Conv1D's output, the model's input rows, or any layer's steps"}},
         {{"Output", PinType::Tensor, true,
-          "[L_out, C] sequence; connect Conv1D, an activation, Flatten or Global Avg / Max Pool"}},
+          "[L_out, C] sequence; connect any layer that reads steps, or Flatten or Global Avg / Max Pool before a "
+          "Dense"}},
         {{"pool_size", "int", "2", "Window width along the sequence", {}, "1-1048576",
           "Pool Size", "Pooling", true, false},
          {"stride", "int", "2", "Step between windows (torch's default is the pool size)", {}, "1-1048576",
@@ -3819,7 +3847,10 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Flatten, NodeCategory::ShapeOps, "Flatten", ICON_FA_ARROWS_LEFT_RIGHT,
-        {"flatten", "reshape"}, 0, false, "Collapse each sample to one feature dimension", "", "",
+        {"flatten", "reshape"}, 0, false, "Collapse each sample to one feature dimension",
+        "On a Conv1D's [L, C] steps the output is one channel after another, torch.flatten(1) of [N, C, L]. It needs "
+        "every row to have the same number of steps: on Whole clip audio use a Global Avg / Max Pool. "
+        "Padded token rows keep one width, and the steps after a row's own are 0.", "",
         {{"Input", PinType::Tensor, true, "Tensor with one or more sample dimensions"}},
         {{"Output", PinType::Tensor, true, "Tensor with sample dimensions flattened to one"}},
         {}, NodeImplementationStatus::Implemented});
@@ -3875,30 +3906,42 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"concatenate", "concat", "cat", "merge", "tensor"}, 0, false, "Concatenate tensors along a dimension",
         "Word + part-of-speech tagging: a Word Embedding into Input 1 and a POS Embedding into Input 2, both reading "
         "the DataLoader's Data output and feeding only this node, with dim = -1 and the POS column set in the Data "
-        "Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate fed by an Embedding is "
-        "refused, and Properties says what to rewire.", "",
+        "Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate that an Embedding feeds "
+        "directly, with no layer between them, is refused, and Properties says what to rewire. "
+        "Branches of Conv1D layers join after their global pools or Flatten with dim = 1, or before them with dim = 2 "
+        "(the channels side by side, when every branch keeps the same steps of every row).",
+        "Embedding -> three branches of Conv1D (kernel 3, 4 or 5) -> ReLU -> Global Max Pool -> Concatenate -> Dense",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Concatenated"}},
-        {{"dim", "int", "1", "Dimension", {}, ""}},
+        {{"dim", "int", "1", "Batched dimension the inputs are joined on; they must agree on every other one. 1: the "
+          "values of [batch, features] rows, or the steps of [batch, steps, channels]; 2: the channels of steps; -1: "
+          "the last dimension", {}, ""}},
         NodeImplementationStatus::Implemented});
 
+    // Add, Multiply and Average of branches on steps (sequence_paths.cpp
+    // SequenceMergeRefusal).
+    constexpr const char* kMergeOfSteps =
+        "Branches on a sequence's steps need the same steps of every row: Conv1D and pool layers with one stride, and "
+        "padding that keeps as many steps in each branch, or Compile refuses the merge and names both. A residual "
+        "around a Conv1D: padding 'same', stride 1 and as many filters as its input has channels.";
+
     RegisterNode({NodeType::Add, NodeCategory::MergeOps, "Add", ICON_FA_PLUS,
-        {"add", "sum", "merge", "tensor"}, 0, false, "Add tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
+        {"add", "sum", "merge", "tensor"}, 0, false, "Add tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", kMergeOfSteps, "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Sum"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Multiply, NodeCategory::MergeOps, "Multiply", ICON_FA_XMARK,
-        {"multiply", "mul", "product", "merge", "tensor"}, 0, false, "Multiply tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
+        {"multiply", "mul", "product", "merge", "tensor"}, 0, false, "Multiply tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", kMergeOfSteps, "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Product"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Average, NodeCategory::MergeOps, "Average", ICON_FA_CALCULATOR,
-        {"average", "mean", "merge", "tensor"}, 0, false, "Average tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
+        {"average", "mean", "merge", "tensor"}, 0, false, "Average tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", kMergeOfSteps, "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Average"}},
@@ -5242,6 +5285,34 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc] (x 2 or x 3 with deltas)"}},
         AudioFeatureParameters(NodeType::MFCC),
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::MelToAudio, NodeCategory::Audio, "Mel to Audio", ICON_FA_VOLUME_HIGH,
+        {"mel", "audio", "sound", "speech", "speak", "tts", "griffin-lim", "vocoder", "synthesis"}, 0, false,
+        "Turns the model's Mel frames into sound",
+        "Names the output of a speech model that is its Mel, and how Speak turns that Mel into sound: the Mel node's "
+        "scale (and a Normalize) undone, the frequencies found back from the Mel bands, then Griffin-Lim finds a "
+        "phase that fits (torchaudio's, momentum included). Wire it from the layer whose loss reads the Data Loader's "
+        "audio pin. The Mel's own settings come from the Mel Spectrogram node. It takes no part in training: no loss "
+        "reads it, and a run's results and speed are the same with and without it. A model with one output trained "
+        "against the recordings speaks without this node; with two, it says which one to hear.",
+        "Text Embedding -> Length Regulator -> Time Distributed (Mel bins) -> L1 Loss on the audio, and the same Time "
+        "Distributed -> Mel to Audio",
+        {{"Mel", PinType::Tensor, true,
+          "The Mel frames the model makes [frames, bins]: the layer trained against the recordings' Mel."}},
+        {},
+        {{"griffin_lim_steps", "int", "32",
+          "How often Griffin-Lim corrects the phase, 0 or more. More: closer to the Mel, slower. Speak starts from it; "
+          "training does not read it.",
+          {}, ">=0", "Griffin-Lim steps", "Sound"},
+         {"momentum", "float", "0.99",
+          "How far each Griffin-Lim step carries on from the one before, 0 to below 1. 0 is the plain Griffin-Lim. "
+          "Speak starts from it; training does not read it.",
+          {}, "0.0-0.999", "Momentum", "Sound"},
+         {"refine_steps", "int", "50",
+          "Steps that fit the frequencies to the Mel bands before Griffin-Lim; 0 = off. Speak starts from it; training "
+          "does not read it.",
+          {}, ">=0", "Mel refinement", "Sound"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", ICON_FA_WAND_MAGIC_SPARKLES,

@@ -334,6 +334,12 @@ int ErrorLine(std::string_view error) {
     return parsed.ec == std::errc{} && parsed.ptr < error.data() + error.size() && *parsed.ptr == ':' ? line : 0;
 }
 
+std::string LastRunLabel(std::string_view finished_at, bool stale) {
+    if (stale) return "rerun needed";
+    if (finished_at.size() < 5) return "not run in this session";
+    return "last run at " + std::string(finished_at.substr(0, 5));
+}
+
 std::string FormatCount(int64_t value) {
     const bool negative = value < 0;
     std::string digits = std::to_string(negative ? -value : value);

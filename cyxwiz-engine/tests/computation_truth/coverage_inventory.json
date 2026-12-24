@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 72,
+  "covered": 77,
   "gap": 30,
   "partial": 73
  },
@@ -310,6 +310,13 @@
       "section/cases/section_mean_std",
       "section/cases/section_max"
      ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/conv1d_flatten_branches"
+     ]
     }
    ],
    "gap": "no multi-step training trajectory vs PyTorch; float32 only"
@@ -539,16 +546,39 @@
       "section/cases/section_mean_std",
       "section/cases/section_max"
      ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/conv1d_into_lstm",
+      "cases/conv1d_into_transformer",
+      "cases/conv1d_after_transformer"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_conv_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "held",
+      "spoken/one speed",
+      "spoken/fast",
+      "spoken/slow",
+      "spoken/one character"
+     ]
     }
    ],
-   "gap": "checked only through its Module wrapper; no multi-step training trajectory vs PyTorch"
+   "gap": "checked only through its Module wrapper; float32 only"
   },
   {
    "component": "Conv1DModule",
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "forward, input gradient, parameter gradients vs PyTorch (4 cases, one forward/backward each); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); also 3 Conv1D graph cases (output, parameter gradients); dilation 2 and 3, groups 2, depthwise (groups = channels) and depthwise multiplier 2, strides 1 to 3 vs F.conv1d (float64): output, input gradient, dL/dW, dL/db, 9 cases; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside a whole section (Conv1D d2 -> ReLU -> MaxPool1D -> Conv1D groups 2 s2 -> AvgPool1D -> masked close) against each row alone through torch; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits, lengths all L give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "forward, input gradient, parameter gradients vs PyTorch (4 cases, one forward/backward each); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); also 3 Conv1D graph cases (output, parameter gradients); dilation 2 and 3, groups 2, depthwise (groups = channels) and depthwise multiplier 2, strides 1 to 3 vs F.conv1d (float64): output, input gradient, dL/dW, dL/db, 9 cases; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside a whole section (Conv1D d2 -> ReLU -> MaxPool1D -> Conv1D groups 2 s2 -> AvgPool1D -> masked close) against each row alone through torch; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits, lengths all L give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); in graphs that branch, 20 training steps against torch running each row alone: output, every gradient, the losses, every parameter",
    "evidence": [
     {
      "test": "test_computation_truth_spatial_layers",
@@ -584,6 +614,31 @@
       "cases/conv_short_row",
       "section/cases/section_mean_std",
       "section/cases/section_max"
+     ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/text_cnn_345_padded",
+      "cases/conv1d_residual_padded",
+      "cases/conv1d_residual_strided",
+      "cases/flatten_two_branches",
+      "cases/lstm_beside_conv1d"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/text_cnn_branches",
+      "models/conv1d_residual",
+      "models/conv1d_flatten_branches",
+      "models/conv1d_lstm",
+      "models/conv1d_attention",
+      "models/encoder_conv1d_recurrent",
+      "models/window_branches",
+      "models/speech_conv_voice"
      ]
     }
    ],
@@ -1200,7 +1255,9 @@
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/gru_regressor"
+      "models/gru_regressor",
+      "models/encoder_conv1d_recurrent",
+      "models/window_branches"
      ]
     },
     {
@@ -1589,16 +1646,24 @@
       "cases/lstm_l2_zero",
       "cases/lstm_l2_h0"
      ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/conv1d_into_lstm",
+      "cases/conv1d_after_transformer"
+     ]
     }
    ],
-   "gap": "no multi-step trajectory vs PyTorch"
+   "gap": "float32 only"
   },
   {
    "component": "LSTMModule",
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.LSTM (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a bidirectional LSTM after an embedding, 5 steps vs PyTorch running the Engine's export (Adam, clip); dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.LSTM(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences); padded rows (lengths 6, 2, 1, 4 of 6 steps, uni / bi, 1-2 levels): outputs, the last real step and every gradient vs pack_padded_sequence, each row alone gives its padded output, a one-direction layer returning every step is bit for bit unchanged at the real steps; level 2: a bidirectional tagger and an LSTM classifier on padded token rows (the Text Tokenizer's lengths) vs PyTorch packing them",
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.LSTM (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a bidirectional LSTM after an embedding, 5 steps vs PyTorch running the Engine's export (Adam, clip); dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.LSTM(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences); padded rows (lengths 6, 2, 1, 4 of 6 steps, uni / bi, 1-2 levels): outputs, the last real step and every gradient vs pack_padded_sequence, each row alone gives its padded output, a one-direction layer returning every step is bit for bit unchanged at the real steps; level 2: a bidirectional tagger and an LSTM classifier on padded token rows (the Text Tokenizer's lengths) vs PyTorch packing them; in graphs that branch, 20 training steps against torch running each row alone: output, every gradient, the losses, every parameter",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1621,7 +1686,11 @@
      "cases": [
       "models/bilstm_classifier",
       "models/bilstm_tagger",
-      "models/lstm_text_padded"
+      "models/lstm_text_padded",
+      "models/lstm_windows",
+      "models/conv1d_lstm",
+      "models/encoder_conv1d_recurrent",
+      "models/window_branches"
      ]
     },
     {
@@ -1630,6 +1699,13 @@
      "cases": [
       "cases/lstm_l2_dropout",
       "cases/lstm_bi_l2_dropout"
+     ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/lstm_beside_conv1d"
      ]
     }
    ],
@@ -1644,6 +1720,27 @@
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/conv1d_after_transformer"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_conv_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "held",
+      "spoken/one speed",
+      "spoken/fast",
+      "spoken/slow",
+      "spoken/one character"
+     ]
     }
    ],
    "gap": "no standalone LayerNormLayer case: TestLayerNormParity checks the free functions LayerNormForwardCpu/LayerNormBackwardCpu, not this class"
@@ -1697,7 +1794,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "token vectors repeated by their durations vs torch.repeat_interleave per row padded with zero frames to the frame count and cut there, and dL/dx through autograd, within 1e-6 (float64 reference), 7 cases: padded tokens (0 frames), a real token of 0 frames, one token holding every frame, a single token, a row cut at the frame count, the frame count given (the recordings') or the longest row's, the regulator reading the Speak rule's durations; the lengths it makes (min(sum, frame count)) exactly; the Speak rule on a duration head's prediction exactly (log1p and frames forms, duration scale 0.25 to 4, [B,T] and [B,T,1], at least one frame on a real token, none on a padded one), 5 cases; engine vs engine: a padded token's gradient exactly 0, no gradient for Durations and Predicted, Durations read over Predicted, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a Length Regulator graph (a text encoder, the regulator on the durations pin, a transformer encoder over the frames reading the lengths the regulator makes, an L1 loss on the audio's Mel bands and a log1p duration loss) trained 20 steps from the Engine's own PyTorch export: the running loss and every parameter within 1e-4, the first step's outputs, losses and gradients within 1e-5",
+   "checks": "token vectors repeated by their durations vs torch.repeat_interleave per row padded with zero frames to the frame count and cut there, and dL/dx through autograd, within 1e-6 (float64 reference), 7 cases: padded tokens (0 frames), a real token of 0 frames, one token holding every frame, a single token, a row cut at the frame count, the frame count given (the recordings') or the longest row's, the regulator reading the Speak rule's durations; the lengths it makes (min(sum, frame count)) exactly; the Speak rule on a duration head's prediction exactly (log1p and frames forms, duration scale 0.25 to 4, [B,T] and [B,T,1], at least one frame on a real token, none on a padded one), 5 cases; engine vs engine: a padded token's gradient exactly 0, no gradient for Durations and Predicted, Durations read over Predicted, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a Length Regulator graph (a text encoder, the regulator on the durations pin, a transformer encoder over the frames reading the lengths the regulator makes, an L1 loss on the audio's Mel bands and a log1p duration loss) trained 20 steps from the Engine's own PyTorch export: the running loss and every parameter within 1e-4, the first step's outputs, losses and gradients within 1e-5; speaking (SpeakModel, no Durations): a model with a learned position table, a speaker Embedding, two transformer encoders, a duration scale of 1.25 and per-bin Normalize undone, from typed text to Mel at speeds 0.5, 1 and 2, the frames per character exactly and the Mel within 1e-5 of its largest value (float64 reference), 4 cases",
    "evidence": [
     {
      "test": "test_computation_truth_length_regulator",
@@ -1718,10 +1815,35 @@
      ]
     },
     {
+     "test": "test_speak_model",
+     "fixture": "speak_mel_pytorch.json",
+     "cases": [
+      "cases/one_speed",
+      "cases/fast",
+      "cases/slow",
+      "cases/unknown_characters"
+     ]
+    },
+    {
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/speech_length_regulator"
+      "models/speech_length_regulator",
+      "models/speech_conv_voice"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_conv_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "held",
+      "spoken/one speed",
+      "spoken/fast",
+      "spoken/slow",
+      "spoken/one character"
      ]
     }
    ],
@@ -1918,7 +2040,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "vs F.max_pool1d (float64, ceil_mode off): output and input gradient, 8 cases: overlapping windows, padding 1, a tie case (the first step of the window takes the gradient, by construction on every backend), NaN in a window (the last NaN takes it, torch's CPU rule), real steps equal to the padding's value; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "vs F.max_pool1d (float64, ceil_mode off): output and input gradient, 8 cases: overlapping windows, padding 1, a tie case (the first step of the window takes the gradient, by construction on every backend), NaN in a window (the last NaN takes it, torch's CPU rule), real steps equal to the padding's value; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); in graphs that branch, 20 training steps against torch running each row alone: output, every gradient, the losses, every parameter",
    "evidence": [
     {
      "test": "test_computation_truth_sequence_windows",
@@ -1934,6 +2056,21 @@
       "cases/max_ties_padded",
       "section/cases/section_mean_std",
       "section/cases/section_max"
+     ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/flatten_two_branches"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/conv1d_residual",
+      "models/encoder_conv1d_recurrent"
      ]
     }
    ],
@@ -2050,7 +2187,22 @@
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/speech_aligner"
+      "models/speech_aligner",
+      "models/speech_conv_voice"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_conv_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "held",
+      "spoken/one speed",
+      "spoken/fast",
+      "spoken/slow",
+      "spoken/one character"
      ]
     }
    ],
@@ -2090,7 +2242,8 @@
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/mha_text_padded"
+      "models/mha_text_padded",
+      "models/conv1d_attention"
      ]
     },
     {
@@ -2742,6 +2895,13 @@
       "cases/masked_near_eps",
       "sections/section_conv_bn_pool"
      ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/conv1d_residual"
+     ]
     }
    ],
    "gap": "no multi-step training trajectory of a whole model vs PyTorch; small shapes, float32 only"
@@ -2810,7 +2970,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "covered",
-   "checks": "the SequencePoolLayer checks through the module (one-shot lengths, SetSequenceLengths); closing the Conv1D section (time-first, the lengths after the section's windows): the section cases against each row alone through torch (mean + std, max; a row with no step left pools to 0, std sqrt(1e-5)); without lengths the max is af::max's bit for bit and the mean's difference from af::mean is measured",
+   "checks": "the SequencePoolLayer checks through the module (one-shot lengths, SetSequenceLengths); closing the Conv1D section (time-first, the lengths after the section's windows): the section cases against each row alone through torch (mean + std, max; a row with no step left pools to 0, std sqrt(1e-5)); without lengths the max is af::max's bit for bit and the mean's difference from af::mean is measured; in graphs that branch, 20 training steps against torch running each row alone: output, every gradient, the losses, every parameter",
    "evidence": [
     {
      "test": "test_computation_truth_sequence_pool",
@@ -2841,6 +3001,26 @@
      "cases": [
       "section/cases/section_mean_std",
       "section/cases/section_max"
+     ]
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/text_cnn_345_padded",
+      "cases/conv1d_residual_padded",
+      "cases/conv1d_residual_strided",
+      "cases/lstm_beside_conv1d"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/text_cnn_branches",
+      "models/conv1d_residual",
+      "models/conv1d_attention",
+      "models/window_branches"
      ]
     }
    ],
@@ -2982,7 +3162,7 @@
    "kind": "batcher",
    "header": "cyxwiz-engine/src/core/speech_batcher.h",
    "status": "partial",
-   "checks": "level 3 batch level: on Python's pipe file of 12 recordings (4 speakers, a durations column with rows 1 frame short, 2 over and 1 over with a last character of 0) every batch of Train epochs 1-2 (the order from the epoch's seed), Validation and Test vs Python, field by field: rows, last, text ids padded with 0 and their lengths, speaker ids (-1 for a speaker without Train rows), the durations fitted to each row's frames padded with 0, each row's own frames and the Mel (torchaudio's) scaled per bin by the Train rows' real frames' statistics (float64), 0 after them; batches of 4 and with drop-last (the short Train batch left out, the batch count one less); a run resumed at each epoch and inside epoch 2 serves the straight run's rows and every field's values (test_oracle_data replay); unit: every field against what its rows give on their own (test_speech_batcher)",
+   "checks": "level 3 batch level: on Python's pipe file of 12 recordings (4 speakers, a durations column with rows 1 frame short, 2 over and 1 over with a last character of 0) every batch of Train epochs 1-2 (the order from the epoch's seed), Validation and Test vs Python, field by field: rows, last, text ids padded with 0 and their lengths, speaker ids (-1 for a speaker without Train rows), the durations fitted to each row's frames padded with 0, each row's own frames and the Mel (torchaudio's) scaled per bin by the Train rows' real frames' statistics (float64), 0 after them; batches of 4 and with drop-last (the short Train batch left out, the batch count one less); a run resumed at each epoch and inside epoch 2 serves the straight run's rows and every field's values (test_oracle_data replay); unit: every field against what its rows give on their own (test_speech_batcher); durations counted in frames of another hop or rate, seconds or milliseconds become Mel frames as NumPy's rounded running sums give them (174 cells of 1 to 180 characters, equal)",
    "evidence": [
     {
      "test": "test_paired_speech_source",
@@ -2999,6 +3179,13 @@
      "fixture": "data_parity_speech.json",
      "cases": [
       "batching/batch_size"
+     ]
+    },
+    {
+     "test": "test_paired_speech_source",
+     "fixture": "speech_durations_numpy.json",
+     "cases": [
+      "cases"
      ]
     }
    ],
@@ -3254,6 +3441,28 @@
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
+    },
+    {
+     "test": "test_conv1d_branches",
+     "fixture": "conv1d_paths_pytorch.json",
+     "cases": [
+      "cases/conv1d_into_transformer",
+      "cases/conv1d_after_transformer"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_conv_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "held",
+      "spoken/one speed",
+      "spoken/fast",
+      "spoken/slow",
+      "spoken/one character"
+     ]
     }
    ],
    "gap": "checked through its Module wrapper only; test_transformer_constructor / test_transformer_dropout are engine vs engine (the dropout PyTorch driver verify_transformer_dropout.py is not run by ctest)"
@@ -3273,7 +3482,10 @@
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/transformer_classifier",
-      "models/transformer_text_padded"
+      "models/transformer_text_padded",
+      "models/conv1d_attention",
+      "models/encoder_conv1d_recurrent",
+      "models/speech_conv_voice"
      ]
     }
    ],
@@ -3521,6 +3733,83 @@
    "gap": ""
   },
   {
+   "component": "audio::GriffinLim",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torchaudio.functional.griffinlim(rand_init=False), momentum 0.99 and 0, power 1 and 2, 0 to 32 steps, with and without a length, within 10 times torchaudio's own float32 rounding; a tone comes back at its frequency and level; a clip alone and in a batch; a silent clip stays 0; negative and not finite values, a momentum outside 0 .. 1 and a length of other frames refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_synthesis",
+     "fixture": "audio_synthesis_torchaudio.json",
+     "cases": [
+      "griffinlim/power1_256_64",
+      "griffinlim/power2_256_64",
+      "griffinlim/power1_no_momentum",
+      "griffinlim/power2_no_momentum_400_160",
+      "griffinlim/hamming_win_lt_nfft",
+      "griffinlim/prime_257",
+      "griffinlim/one_step",
+      "griffinlim/no_step"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::InverseMelScale",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torchaudio.transforms.InverseMelScale(driver gelsd) without refinement: full rank, an all-zero band, more bands than bins, and a mel no spectrogram has; the refinement against the same update in numpy float64 after 50 steps and its error after 0 to 1000, near scipy.optimize.nnls's least error; the error never grows; the same at 1e-9 of the level; silence gives 0; wrong shapes and values that are not finite refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_synthesis",
+     "fixture": "audio_synthesis_torchaudio.json",
+     "cases": [
+      "inverse_mel/full_rank_256_24",
+      "inverse_mel/slaney_1024_80",
+      "inverse_mel/one_empty_band_512_128",
+      "inverse_mel/more_bands_than_bins_128_90",
+      "inverse_mel/no_spectrograms_256_24",
+      "refine/full_rank_256_24",
+      "refine/slaney_1024_80",
+      "refine/one_empty_band_512_128",
+      "refine/more_bands_than_bins_128_90",
+      "refine/no_spectrograms_256_24"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::InverseStft",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torch.istft of spectra that are no sound's STFT: Hann, Hamming and rectangular windows, win_length < n_fft, center on and off, n_fft 256, 400, 512, 257 (prime), 262 (2 x 131) and 375 (odd), no length, a shorter one, one in the last frame's tail and one past it; istft(stft(x)) gives x back; a hop above win_length, windows that add up to 0, a wrong shape and real values refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_synthesis",
+     "fixture": "audio_synthesis_torchaudio.json",
+     "cases": [
+      "istft/hann_400",
+      "istft/hann_400_shorter",
+      "istft/hann_400_in_the_tail",
+      "istft/hann_400_past_the_tail",
+      "istft/hamming_256",
+      "istft/hann_win_lt_nfft",
+      "istft/hann_257_prime",
+      "istft/hann_262_even_prime_factor",
+      "istft/hann_375_odd",
+      "istft/rectangular_no_center",
+      "istft/hamming_no_center"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "audio::MaskAlongAxis",
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
@@ -3613,6 +3902,24 @@
       "cases/mel, ends padded with zeros",
       "cases/mel, ends padded with the edge sample",
       "cases/mel, Slaney scale and norm, 100 to 3000 Hz, magnitude"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::MelToAudio",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "ln and dB mel spectrograms through torchaudio's own steps (InverseMelScale, griffinlim); its defaults are 50 refinement steps, 32 Griffin-Lim steps and momentum 0.99; the refinement brings the sound's mel spectrogram closer; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_synthesis",
+     "fixture": "audio_synthesis_torchaudio.json",
+     "cases": [
+      "mel_to_audio/ln",
+      "mel_to_audio/dB"
      ]
     }
    ],
@@ -3769,6 +4076,24 @@
       "cases/stft/rectangular_no_center",
       "cases/stft/hann_reflect_257_prime",
       "cases/stft/hann_replicate_375_odd"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::UnscaleFeatures",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "ln and dB features back to the linear mel spectrogram, against torchaudio's DB_to_amplitude and exp; undoes ScaleFeatures at power 1 and 2 down to the floor, each value on its own; decibels at power 3 refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_synthesis",
+     "fixture": "audio_synthesis_torchaudio.json",
+     "cases": [
+      "mel_to_audio/ln",
+      "mel_to_audio/dB"
      ]
     }
    ],

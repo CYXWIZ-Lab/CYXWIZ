@@ -274,6 +274,42 @@ void CheckRecurrentAndLoss() {
 // Add broadcasts a size-1 axis as torch does, so its PyTorch line is the
 // same whatever the shapes; the width after it is the input's that is not 1
 // (a [T, 1] gate per step added to [T, 12] tokens gives 12, not 1).
+// A Time Series Window's rows hold one column's steps after another's; the
+// model reads them as [steps, columns] before its first LSTM / GRU / RNN.
+// Fail-first: no framework wrote that turn, so the layer got the plain row.
+void CheckRecurrentOnWindowRows() {
+    for (const auto type : {gui::NodeType::LSTM, gui::NodeType::GRU, gui::NodeType::RNN}) {
+        Graph g;
+        const int data = g.Add(gui::NodeType::DataInput, "Series",
+                               {{"file_category", "timeseries"}, {"dataset_name", "series"}, {"label_column", ""}});
+        const int window = g.Add(gui::NodeType::TimeSeriesWindow, "Window",
+                                 {{"value_col", "value"}, {"feature_cols", "other"}, {"input_width", "6"}, {"label_width", "1"}});
+        const int loader = g.Add(gui::NodeType::DataLoader, "Loader");
+        const int reader = g.Add(type, "Reader", {{"hidden_size", "4"}});
+        const int out = g.Add(gui::NodeType::Dense, "Out", {{"units", "1"}});
+        const int loss = g.Add(gui::NodeType::MSELoss, "Loss");
+        g.Connect(data, window);
+        g.Connect(window, loader);
+        g.Connect(loader, reader);
+        g.Connect(reader, out);
+        g.Connect(out, loss);
+        g.Connect(loader, loss, 1, 1);
+        const std::string code = PyTorchOf(g);
+        Check(Contains(code, "        x = x.reshape(x.size(0), 2, -1).transpose(1, 2)  # each row holds a channel's steps "
+                             "after another's: [batch, steps, channels]\n") &&
+                  Contains(code, "(input_size=2, hidden_size=4"),
+              "a recurrent layer on window rows: the rows turned into 6 steps of 2 columns, input_size 2");
+        for (const auto framework : {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras,
+                                     cyxwiz::CodeFramework::PyCyxWiz}) {
+            const std::string refused = cyxwiz::ExportGraphCode(g.nodes, g.links, framework).code;
+            Check(Contains(refused, "rows as time steps, and code export writes that for PyTorch only yet") &&
+                      Contains(refused, "Reader reads the data") &&
+                      Contains(refused, "raise ValueError"),
+                  "another framework refuses it by name instead of handing the layer the plain row");
+        }
+    }
+}
+
 void CheckBroadcastingAdd() {
     const auto tokens_plus = [](const std::string& gate_width) {
         Graph g;
@@ -977,6 +1013,99 @@ Graph WithLastActivation(gui::NodeType activation, gui::NodeType loss_type, cons
         g.Connect(opt, out);
     }
     return g;
+}
+
+// Conv1D and the 1-D pools on sequence paths (TOFIX251 251.20a): the steps stay
+// batch-first and each reader works out its rows' own steps from the tokens'
+// lengths by its own branch's rule, with a row that has none handled. The
+// numbers are test_oracle_train's.
+void CheckConv1DOnPaths() {
+    const auto conv = [](Graph& g, const std::string& name, const char* kernel, const char* stride, const char* padding) {
+        return g.Add(gui::NodeType::Conv1D, name,
+                     {{"filters", "8"}, {"kernel_size", kernel}, {"stride", stride}, {"padding", padding}});
+    };
+    Graph g;
+    const int tokens = g.Add(gui::NodeType::DataInput, "Tokens", {{"shape", "[12]"}});
+    const int embed = g.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "6"}});
+    const int half = conv(g, "Half", "5", "2", "valid");
+    const int lstm = g.Add(gui::NodeType::LSTM, "Reader", {{"hidden_size", "4"}});
+    const int encoder = g.Add(gui::NodeType::TransformerEncoder, "Encoder", {{"d_model", "8"}, {"num_heads", "2"}});
+    const int attention = g.Add(gui::NodeType::MultiHeadAttention, "Attention", {{"embed_dim", "8"}, {"num_heads", "2"}});
+    const int pool = g.Add(gui::NodeType::GlobalMaxPool, "Pool");
+    const int four = conv(g, "Four", "4", "1", "valid");
+    const int norm = g.Add(gui::NodeType::BatchNorm, "Norm");
+    const int flat = g.Add(gui::NodeType::Flatten, "Flat");
+    const int joined = g.Add(gui::NodeType::Concatenate, "Joined", {{"dim", "1"}});
+    const int all = g.Add(gui::NodeType::Concatenate, "All", {{"dim", "1"}});
+    const int out = g.Add(gui::NodeType::Dense, "Out", {{"units", "2"}});
+    g.Connect(tokens, embed);
+    g.Connect(embed, half);
+    g.Connect(half, lstm);
+    g.Connect(half, encoder);
+    g.Connect(encoder, attention);
+    g.Connect(attention, pool);
+    g.Connect(embed, four);
+    g.Connect(four, norm);
+    g.Connect(norm, flat);
+    g.Connect(lstm, joined);
+    g.Connect(pool, joined, 0, 1);
+    g.Connect(joined, all);
+    g.Connect(flat, all, 0, 1);
+    g.Connect(all, out);
+    Check(Contains(PyTorchOf(g), "cannot follow the steps it reads; give the graph a loss"),
+          "without a loss the graph has no plan to read the steps from, and the export says so");
+    g.Connect(out, g.Add(gui::NodeType::CrossEntropyLoss, "Loss"));
+    const std::string plain = PyTorchOf(g);
+    Check(Contains(plain, "(x.transpose(1, 2)).transpose(1, 2)  # over [batch, channels, steps]") &&
+              Contains(plain, "nn.LSTM(input_size=8") &&
+              Contains(plain, "x = torch.flatten(x.transpose(1, 2), 1)  # one channel's steps after another's") &&
+              !Contains(plain, "def steps_after") && !Contains(plain, "def past_steps") &&
+              !Contains(plain, "export is blocked"),
+          "a graph that branches with every step real: the windows over the steps, no masks and no helpers");
+
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.token_pad_id = 0;
+    options.packed_layer_nodes = {half, lstm, encoder, attention, pool, four, norm, flat};
+    const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    const std::string halved = "steps_after(lengths, -3, 2, 5)", fours = "steps_after(lengths, -3, 1, 4)";
+    Check(Contains(code, "def steps_after(lengths, add, stride, shortest):") &&
+              Contains(code, "x = x.masked_fill(past_steps(x, lengths)[..., None], 0.0)") &&
+              Contains(code, "x = x.masked_fill(past_steps(x, " + halved + ")[..., None], 0.0)") &&
+              Contains(code, "x = x.masked_fill(past_steps(x, " + fours + ")[..., None], 0.0)") &&
+              !Contains(code, "conv_lengths"),
+          "padded rows: each branch's steps from the rows' lengths by its own windows, not from the branch beside it");
+    Check(Contains(code, "own = " + halved) && Contains(code, "pack_padded_sequence(x, own.clamp(min=1)") &&
+              Contains(code, "x = torch.where(own.to(x.device)[:, None] > 0, x, 0.0)"),
+          "the LSTM packs a row with no step as one step and gives 0 for it");
+    Check(Contains(code, "x = encode_steps(self.layer") && Contains(code, "x = attend_steps(self.layer") &&
+              Contains(code, "none = hidden.all(dim=1)") && !Contains(code, "key_padding = "),
+          "the attention layers hide the steps after the windows, a row with none apart");
+    Check(Contains(code, "real = ~past_steps(x, " + fours + ")") && Contains(code, "index_put((real,), self.layer"),
+          "Batch Norm over the branch's own real steps");
+
+    // Kernel 3, stride 2, padding 1 beside a pool of 2, stride 2: one count of
+    // steps for rows of 8, another for a shorter row.
+    Graph merge;
+    const int ids = merge.Add(gui::NodeType::DataInput, "Tokens", {{"shape", "[8]"}});
+    const int vectors = merge.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "8"}});
+    const int strided = conv(merge, "Strided", "3", "2", "1");
+    const int halves = merge.Add(gui::NodeType::MaxPool1D, "Halves", {{"pool_size", "2"}, {"stride", "2"}});
+    const int sum = merge.Add(gui::NodeType::Add, "Sum");
+    const int close = merge.Add(gui::NodeType::GlobalAvgPool, "Close");
+    merge.Connect(ids, vectors);
+    merge.Connect(vectors, strided);
+    merge.Connect(vectors, halves);
+    merge.Connect(strided, sum);
+    merge.Connect(halves, sum, 0, 1);
+    merge.Connect(sum, close);
+    merge.Connect(close, merge.Add(gui::NodeType::CrossEntropyLoss, "Loss"));
+    Check(Contains(PyTorchOf(merge), "class GeneratedModel"), "rows of one length: the two paths meet");
+    options.packed_layer_nodes = {strided, halves, close};
+    const std::string refused =
+        cyxwiz::ExportGraphCode(merge.nodes, merge.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    Check(!Contains(refused, "class GeneratedModel") && Contains(refused, "Strided") && Contains(refused, "Halves"),
+          "padded rows: the merge is refused, both layers named");
 }
 
 void CheckLeftOutActivation() {
@@ -1752,6 +1881,19 @@ void CheckMonotonicAlignmentExport() {
     options.padded_targets = {"audio"};
     const auto out = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options);
     const std::string& code = out.code;
+    {
+        // Speak only: the code is the same but for the line that says so.
+        auto speaking = g;
+        const int sound = speaking.Add(gui::NodeType::MelToAudio, "Speech\nimport os");
+        speaking.Link(a.frames_head, sound);
+        for (const auto framework : {cyxwiz::CodeFramework::PyTorch, cyxwiz::CodeFramework::Keras}) {
+            const auto with = cyxwiz::ExportGraphCode(speaking.nodes, speaking.links, framework, options).code;
+            const auto without = cyxwiz::ExportGraphCode(g.nodes, g.links, framework, options).code;
+            Check(!without.empty() && with == "# Mel to Audio 'Speech import os' is left out: it turns the Mel into sound "
+                                              "in Speak only and takes no part in training.\n" + without,
+                  "a Mel to Audio node is left out of the code, with a comment");
+        }
+    }
     const auto v = [](int id) { return "v" + std::to_string(id); };
     Check(Contains(code, "class MonotonicAlignment(nn.Module):\n") && Contains(code, "        with torch.no_grad():\n") &&
               Contains(code, "torch.bmm(y, mu.transpose(1, 2))") &&
@@ -1807,6 +1949,7 @@ int main() {
         CheckOtherFrameworks();
         CheckRefusals();
         CheckRecurrentAndLoss();
+        CheckRecurrentOnWindowRows();
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckBroadcastingAdd();
@@ -1814,6 +1957,7 @@ int main() {
         CheckPoolsAndUnwrittenLayers();
         CheckSequencePools();
         CheckConv1DSection();
+        CheckConv1DOnPaths();
         CheckSplitAndChainOnlyExports();
         CheckLeftOutActivation();
         CheckCyxTransformerDecoder();

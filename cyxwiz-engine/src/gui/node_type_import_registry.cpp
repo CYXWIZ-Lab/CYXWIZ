@@ -151,6 +151,7 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"TimeSeriesCSV", NodeType::TimeSeriesCSV, true},
         {"Spectrogram", NodeType::Spectrogram},
         {"MelSpectrogram", NodeType::MelSpectrogram},
+        {"MelToAudio", NodeType::MelToAudio},
         {"MFCC", NodeType::MFCC},
         {"AudioAugmentation", NodeType::AudioAugmentation},
         {"LogTransform", NodeType::LogTransform},

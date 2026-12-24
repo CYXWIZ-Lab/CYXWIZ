@@ -8,8 +8,6 @@
 
 namespace cyxwiz::rl_graph {
 
-namespace {
-
 std::string Number(double value) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%g", value);
@@ -19,6 +17,8 @@ std::string Number(double value) {
 std::string Plural(int n, const char* one, const char* many) {
     return std::to_string(n) + " " + (n == 1 ? one : many);
 }
+
+namespace {
 
 // 8000 as "8,000"
 std::string Grouped(int64_t n) {
@@ -47,7 +47,7 @@ std::vector<EnvironmentChoice> EnvironmentChoices(const std::vector<ListedEnviro
         current_listed = current_listed || e.key == current_key;
     }
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.label < b.label; });
-    if (!current_listed) out.insert(out.begin(), {current_key, current_key + " · not loaded"});
+    if (!current_listed) out.insert(out.begin(), {current_key, current_key + " · not available"});
     return out;
 }
 
@@ -208,6 +208,22 @@ const gui::MLNode* UpstreamEnvironment(const std::vector<gui::MLNode>& nodes, co
         for (const int from : Inputs(links, id)) stack.push_back(from);
     }
     return nullptr;
+}
+
+ShownEnvironment EnvironmentToShow(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                   int preferred) {
+    ShownEnvironment shown;
+    if (const gui::MLNode* node = FindNode(nodes, preferred); node && node->type == gui::NodeType::RLEnvironment)
+        shown.node = node;
+    for (const auto& n : nodes) {
+        if (!IsRLLearnerNode(n.type)) continue;
+        const gui::MLNode* trained = UpstreamEnvironment(nodes, links, n.id);
+        if (!trained || (shown.node && shown.node != trained)) continue;
+        return {trained, n.type};
+    }
+    for (const auto& n : nodes)
+        if (!shown.node && n.type == gui::NodeType::RLEnvironment) shown.node = &n;
+    return shown;
 }
 
 size_t UpstreamUnits(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int node_id) {

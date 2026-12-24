@@ -633,6 +633,7 @@ void DataInputDialog::ApplyToNode() {
             ctx.audio_group_col      = paired_.group_column;
             ctx.audio_durations_col  = paired_.durations_column;
             ctx.audio_durations_mode = paired_.durations;
+            ctx.audio_durations_count = paired_.durations_count;
             ctx.audio_lowercase      = paired_.lowercase;
             ctx.delimiter            = paired_.delimiter;
             ctx.has_header           = paired_.has_header;

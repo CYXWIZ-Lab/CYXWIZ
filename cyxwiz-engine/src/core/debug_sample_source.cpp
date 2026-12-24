@@ -1,5 +1,6 @@
 #include "debug_sample_source.h"
 
+#include "arrow_dataset.h"
 #include "audio_dataset_batcher.h"
 #include "data_registry.h"
 #include "debug_executor.h"
@@ -88,6 +89,7 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
     DebugSample sample;
     auto& registry = DataRegistry::Instance();
     std::string dataset = config.dataset_name;
+    int prepared_node = -1;
     if (config.training_data_needs_pipeline_run && request.nodes && request.links) {
         const int feeder = TrainingInputFeeder(*request.nodes, *request.links);
         if (feeder >= 0) {
@@ -102,6 +104,8 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
                 return sample;
             }
             dataset = prepared.dataset;
+            // PrepareStepResult may pass the source through unchanged.
+            if (prepared.ran || prepared.from_disk) prepared_node = feeder;
         }
     }
     // In memory, on disk (Parquet) or sparse features, as Train picks them.
@@ -152,6 +156,14 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
         }
         sample = Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()}, request,
                       "row", dataset, std::move(split));
+        if (sample.ok() && prepared_node >= 0) {
+            const auto output = table->GetArrowTable();
+            if (output) {
+                sample.prepared_table = DebugPreparedTable{
+                    prepared_node, config.data_source_node_id, request.index,
+                    static_cast<size_t>(output->num_rows()), static_cast<size_t>(output->num_columns())};
+            }
+        }
     } else if (set.parquet_val)
         sample = Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
                       request, "row", dataset);

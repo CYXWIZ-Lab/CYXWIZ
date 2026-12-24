@@ -4,15 +4,15 @@
 
 // Audio features on the ArrayFire device, batched over clips: the short-time
 // Fourier transform, power or magnitude spectrograms, the mel filterbank, log
-// and decibel scaling, MFCCs, delta features, band-limited resampling, and the training
-// augmentations (gain, noise at an SNR, masks). torchaudio is the oracle: every default and
-// option follows torchaudio.functional / torchaudio.transforms 2.10, and
-// test_oracle_audio_dsp checks them against its fixtures on CPU, CUDA and
-// OpenCL. Everything computes in float32 on the device the calling thread is
-// on (ArrayFire's backend and device are per thread); nothing comes back to
-// the host. A function that cannot run throws std::invalid_argument naming
-// the setting (the spec or the clip length), or ArrayFire's af::exception
-// from the device.
+// and decibel scaling, MFCCs, delta features, band-limited resampling, the training
+// augmentations (gain, noise at an SNR, masks), and a mel spectrogram back into sound.
+// torchaudio is the oracle: every default and option follows torchaudio.functional /
+// torchaudio.transforms 2.10, and test_oracle_audio_dsp and test_oracle_audio_synthesis
+// check them against its fixtures on CPU, CUDA and OpenCL. Everything computes in
+// float32 on the device the calling thread is on (ArrayFire's backend and device
+// are per thread); no features and no sound come back to the host. A function that
+// cannot run throws std::invalid_argument naming the setting (the spec or the clip
+// length), or ArrayFire's af::exception from the device.
 //
 // Layout (column-major ArrayFire dimensions): waveforms are (samples, clips),
 // one clip per column, every clip the same length. Features are
@@ -23,6 +23,7 @@
 #include "api_export.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace af {
@@ -296,6 +297,73 @@ CYXWIZ_API MaskSpan MaskSpanOf(float u_width, float u_start, int mask_param, int
 // first masks nothing; masks may overlap. Other values are unchanged.
 CYXWIZ_API af::array MaskAlongAxis(const af::array& features, const af::array& firsts, const af::array& ends, int axis,
                                    float value = 0.0f);
+
+// ---- A mel spectrogram back into sound ----
+//
+// The steps back, each on its own and in a row (MelToAudio). `spec` is the one
+// the features were made with. The clips of a batch have one length and never
+// touch each other.
+
+// torch.istft(normalized=False, onesided=True) of complex spectra (bins,
+// frames, clips) -> (samples, clips): the inverse FFT of each frame, windowed
+// and added up hop_length apart, over the sum of the squared windows. `length`
+// is the samples returned; 0 is every sample the frames hold of the clip:
+// hop (frames - 1) with center (one more for an odd n_fft), n_fft + hop
+// (frames - 1) without. Past the last frame's end the samples are 0. Refused,
+// as torch does: a hop above win_length, and settings whose squared windows add
+// up to about 0 (below 1e-11) at a sample returned, as a Hann window without
+// center, whose first value is 0.
+CYXWIZ_API af::array InverseStft(const af::array& spectra, const AudioFeatureSpec& spec, int64_t length = 0);
+
+// ScaleFeatures undone: Linear returns the features, Log exp(x), Decibel
+// 10^(x / m) with m = 10 for power 2 and 20 for power 1 (another power is
+// refused). What the floor and top_db cut off does not come back: a value they
+// raised returns as the raised one.
+CYXWIZ_API af::array UnscaleFeatures(const af::array& features, const AudioFeatureSpec& spec);
+
+// The spectrogram (bins, frames, clips), 0 or more, behind a linear mel
+// spectrogram (n_mels, frames, clips). With refine_steps 0 it is
+// torchaudio.transforms.InverseMelScale: the least-squares solution of least
+// norm, its negative values set to 0 (all-zero and dependent bands allowed,
+// torchaudio's driver "gelsd"). Setting them to 0 leaves the mel spectrogram
+// 6 to 10 % off on speech; each refinement step brings the solution's own mel
+// spectrogram closer (Lee and Seung's multiplicative update for the squared
+// error, which never makes it larger), 50 steps to about 1 %. A mel value below
+// 0, which no spectrogram has, counts as 0 there. A value that is not finite,
+// and more than 2048 mels, are refused. The inverse of the filterbank is made
+// once per spec and device, then reused.
+CYXWIZ_API af::array InverseMelScale(const af::array& mel, const AudioFeatureSpec& spec, int refine_steps = 50);
+
+// Called before each Griffin-Lim step (step 0 .. steps - 1) once the device has
+// finished the step before it, for a progress line and a Stop button. False
+// stops there: the result is an empty array.
+using GriffinLimCallback = std::function<bool(int step, int steps)>;
+
+// torchaudio.functional.griffinlim(rand_init=False): the sound (samples, clips)
+// whose spectrogram is close to `magnitudes` (bins, frames, clips), |STFT|^power
+// of the spec, 0 or more. The phase starts at 0, so the same input gives the
+// same sound; each step takes the phase of the last sound's STFT, sped up by
+// `momentum` (0 .. below 1; 0 is the plain Griffin-Lim). `length` as in
+// InverseStft; a length whose STFT has another number of frames is refused.
+// Each step is one inverse and one forward STFT; the memory it needs grows with
+// n_fft x frames x clips, not with the steps. `on_step` changes no value.
+CYXWIZ_API af::array GriffinLim(const af::array& magnitudes, const AudioFeatureSpec& spec, int steps = 32,
+                                float momentum = 0.99f, int64_t length = 0,
+                                const GriffinLimCallback& on_step = {});
+
+// MelToAudio's settings: InverseMelScale's and GriffinLim's.
+struct MelToAudioOptions {
+    int refine_steps = 50;
+    int griffin_lim_steps = 32;
+    float momentum = 0.99f;
+    GriffinLimCallback on_step = {};
+};
+
+// Features as MelSpectrogram gives them for `spec` (its scale included) back
+// into sound (samples, clips): UnscaleFeatures, InverseMelScale, GriffinLim.
+// The features as the DSP core made them: undo any later normalization first.
+CYXWIZ_API af::array MelToAudio(const af::array& features, const AudioFeatureSpec& spec,
+                                const MelToAudioOptions& options = {}, int64_t length = 0);
 
 }  // namespace audio
 }  // namespace cyxwiz

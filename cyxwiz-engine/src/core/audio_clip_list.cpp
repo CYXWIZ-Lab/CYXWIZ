@@ -192,7 +192,9 @@ const char* const kRowNotUtf8 = "the row is not UTF-8 text";
 const char* const kRowNoFile = "the row gives no audio file";
 const char* const kRowNoText = "the row gives no text";
 const char* const kRowFileMissing = "the file is not in the paired speech file's folder";
-const char* const kRowDurationsNotWhole = "the durations are not whole numbers of 0 or more";
+const char* const kRowDurationsNotWhole =
+    "the durations are not whole numbers of 0 or more; seconds or milliseconds are chosen under Counted in";
+const char* const kRowDurationsNotNumbers = "the durations are not numbers of 0 or more, such as 0.081";
 const char* const kRowDurationsFor = " durations for ";
 const char* const kRowFields = "it has ";
 const char* const kSpeakerColumnTail = " (the speaker column)";
@@ -475,10 +477,14 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
         const std::string group = group_column == none ? std::string() : cell(group_column);
         if (group_column != none && group.empty())
             return unusable(name, "the row gives no " + entry.group_col + kGroupColumnTail);
-        std::vector<int32_t> durations;
+        std::vector<double> durations;
         if (durations_column != none) {
-            const auto parsed = ParseSpeechDurations(row[durations_column]);
-            if (!parsed) return unusable(name, kRowDurationsNotWhole);
+            const auto parsed = ParseSpeechDurations(row[durations_column], entry.durations_count.unit);
+            if (!parsed) {
+                const bool frames = entry.durations_count.unit == AudioDurationsUnit::MelFrames ||
+                                    entry.durations_count.unit == AudioDurationsUnit::Frames;
+                return unusable(name, frames ? kRowDurationsNotWhole : kRowDurationsNotNumbers);
+            }
             const size_t characters = SpeechCharacterCount(text);
             if (parsed->size() != characters)
                 return unusable(name, std::to_string(parsed->size()) + kRowDurationsFor + std::to_string(characters) +
@@ -580,7 +586,8 @@ PairedSpeechProblem PairedSpeechProblemOf(const std::string& unusable) {
     if (why == kRowFileMissing) return PairedSpeechProblem::Audio;
     if (ends(kSpeakerColumnTail)) return PairedSpeechProblem::NoSpeaker;
     if (ends(kGroupColumnTail)) return PairedSpeechProblem::NoGroup;
-    if (why == kRowDurationsNotWhole || why.find(kRowDurationsFor) != std::string::npos) return PairedSpeechProblem::Durations;
+    if (why == kRowDurationsNotWhole || why == kRowDurationsNotNumbers ||
+        why.find(kRowDurationsFor) != std::string::npos) return PairedSpeechProblem::Durations;
     return PairedSpeechProblem::Unreadable;  // not UTF-8, fields, no file named
 }
 

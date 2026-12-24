@@ -240,8 +240,9 @@ void CheckExamples() {
           "every example loads, and one that compiles has a contract");
     // Three need the length of a loaded clip, one the word vectors file.
     Check(outcome["not built"].size() <= 4, "at most 4 examples compile and cannot be built without their data");
-    // Analyses without a loss, graphs that are wrong on purpose, an extension that is not installed.
-    Check(outcome["does not compile"].size() <= 13, "at most 13 examples do not compile without their data");
+    // Analyses without a loss, graphs that are wrong on purpose, an extension that is not installed,
+    // a speech graph whose clips are not loaded.
+    Check(outcome["does not compile"].size() <= 14, "at most 14 examples do not compile without their data");
     std::cout << files.size() << " examples, " << tally.tensors << " tensors compared, " << tally.unknown_shapes
               << " of unknown shape\n";
 }
@@ -261,6 +262,13 @@ const CutState& StateNamed(const ModelCutContract& contract, const std::string& 
     throw std::runtime_error("'" + unit + "' has no " + ending);
 }
 
+void CheckConvShapesKnown(const std::string& name, const ModelCutContract& contract) {
+    for (const auto& unit : contract.units)
+        if (unit.type == T::Conv1D)
+            for (const auto& state : unit.state)
+                Check(state.shape.has_value(), name + ": the shape of " + state.name + " of '" + unit.name + "' is known");
+}
+
 // Every layer type with parameters, with the settings that change them, so
 // that no table of the contract is only read.
 void CheckEveryLayer() {
@@ -273,7 +281,9 @@ void CheckEveryLayer() {
         if (!described) continue;
         CheckSound(name, contract);
         CheckAgrees(name, config, contract, tally);
+        CheckConvShapesKnown(name, contract);
     }
+    CheckConvShapesKnown("text CNN", DescribeExample("branching/text_cnn_word_order.cyxgraph"));
     // Two layers open on flat rows cut into steps: a reshaping module or two come first.
     auto rows = Chain("[16]", {{T::LSTM, {{"hidden_size", "5"}, {"return_sequences", "false"}}}, {T::Dense, {{"units", "2"}}}});
     rows.sequence_input_shape = {8, 2};

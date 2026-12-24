@@ -1014,6 +1014,7 @@ MLNode CreateGraphNode(NodeType type,
 
         case NodeType::Spectrogram:
         case NodeType::MelSpectrogram:
+        case NodeType::MelToAudio:
         case NodeType::MFCC: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;

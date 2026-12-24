@@ -28,8 +28,8 @@ void Mix(uint64_t& h, int v) {
 
 }  // namespace
 
-bool IsVisualizationNode(gui::NodeType type) {
-    return type == gui::NodeType::Plot || type == gui::NodeType::Dashboard;
+bool IsOutsideTheModel(gui::NodeType type) {
+    return type == gui::NodeType::Plot || type == gui::NodeType::Dashboard || type == gui::NodeType::MelToAudio;
 }
 
 namespace {
@@ -44,7 +44,7 @@ struct GraphView {
         std::set<int> left_out;
         sorted_nodes.reserve(nodes.size());
         for (const auto& n : nodes) {
-            if (IsVisualizationNode(n.type)) left_out.insert(n.id);
+            if (IsOutsideTheModel(n.type)) left_out.insert(n.id);
             else sorted_nodes.push_back(&n);
         }
         const auto by_id = [](const gui::MLNode* a, const gui::MLNode* b) { return a->id < b->id; };

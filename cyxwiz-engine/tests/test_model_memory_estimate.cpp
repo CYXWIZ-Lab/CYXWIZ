@@ -451,6 +451,14 @@ void CheckMeasured() {
     cases.push_back({"convolutions",
                      Chain("[32, 32, 8]", {conv("32"), relu, conv("32"), relu, conv("32"), relu, flatten, head}), 32, 0.9, 1.05});
 
+    // Batch first: the layers after it read its steps
+    const Layer last_step{T::LSTM, {{"hidden_size", "4"}, {"return_sequences", "false"}}};
+    const auto conv1d = [](const char* filters) {
+        return Layer{T::Conv1D, {{"filters", filters}, {"kernel_size", "3"}, {"padding", "1"}}};
+    };
+    cases.push_back({"Conv1D into an LSTM, 1 channel", Chain("[1024]", {conv1d("64"), last_step, head}), 32});
+    cases.push_back({"Conv1D x 2 into an LSTM", Chain("[512]", {conv1d("32"), relu, conv1d("64"), last_step, head}), 32});
+
     // A layer on [steps, width] sequences, twice: the second time the steps,
     // the width and the batch all differ, each by another factor.
     struct Sequences {

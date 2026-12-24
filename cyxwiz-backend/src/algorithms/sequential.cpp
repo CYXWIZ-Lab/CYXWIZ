@@ -691,13 +691,21 @@ size_t ConvOutput(size_t in, int kernel, int stride, int padding, int dilation =
 
 }  // namespace
 
+size_t Conv1DModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
+    // Batch first it keeps its input turned: a copy the module before does not hold.
+    return layer_->Axis() == SequenceTimeAxis::BatchFirst ? ElementCount(sample_input_shape) : 0;
+}
+
 // Convolutions run as matrix products over unfolded input columns; backward
 // holds the columns and their gradient together.
 size_t Conv1DModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     // [length, channels]
     if (sample_input_shape.size() < 2) return 0;
     const size_t out = ConvOutput(sample_input_shape[0], kernel_size_, stride_, padding_, dilation_);
-    return 2 * static_cast<size_t>(in_channels_) * kernel_size_ * out;
+    const size_t windows = 2 * static_cast<size_t>(in_channels_) * kernel_size_ * out;
+    if (layer_->Axis() == SequenceTimeAxis::TimeFirst) return windows;
+    // Batch first it turns the output's gradient, and the input's back.
+    return windows + static_cast<size_t>(out_channels_) * out + ElementCount(sample_input_shape);
 }
 
 size_t Conv2DModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {

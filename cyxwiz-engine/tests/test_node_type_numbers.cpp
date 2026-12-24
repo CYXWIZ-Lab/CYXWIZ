@@ -416,9 +416,10 @@ static_assert(Number(NodeType::LengthRegulator) == 395);
 static_assert(Number(NodeType::CoxLoss) == 396);
 static_assert(Number(NodeType::MonotonicAlignment) == 397);
 static_assert(Number(NodeType::CoxModel) == 398);
+static_assert(Number(NodeType::MelToAudio) == 399);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 399);
+static_assert(Number(NodeType::Unknown) == 400);
 
 }  // namespace
 

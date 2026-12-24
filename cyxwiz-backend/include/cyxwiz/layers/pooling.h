@@ -87,10 +87,14 @@ private:
 // on are 0 and no gradient flows from or to a padded step, so the row gives
 // at its own steps what it gives alone. Overlapping windows add their
 // gradients.
+//
+// BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and
+// output turned on the device in Forward and in Backward, so the same bits.
 class CYXWIZ_API MaxPool1DLayer : public Layer {
 public:
     // stride -1: the pool size.
-    MaxPool1DLayer(int pool_size, int stride = -1, int padding = 0);
+    MaxPool1DLayer(int pool_size, int stride = -1, int padding = 0,
+                   SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst);
 
     // Lengths of the input's steps for the next Forward; null: every step is real.
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
@@ -101,11 +105,16 @@ public:
     void SetParameters(const std::map<std::string, Tensor>&) override {}
     std::string GetName() const override { return "MaxPool1D"; }
     SequenceWindow Window() const;
+    SequenceTimeAxis Axis() const { return axis_; }
 
 private:
+    Tensor ForwardTimeFirst(const Tensor& input);
+    Tensor BackwardTimeFirst(const Tensor& grad_output);
+
     int pool_size_;
     int stride_;
     int padding_;
+    SequenceTimeAxis axis_;
     std::shared_ptr<const SequenceLengths> lengths_;
     // What the last Forward kept for its Backward.
     std::shared_ptr<const SequenceLengths> forward_lengths_;
@@ -120,10 +129,11 @@ private:
 // sequence, divided by pool_size (the zero padding counts). With lengths, as
 // MaxPool1DLayer: a padded step is read as 0 (the clip alone has zero padding
 // there), the output steps after a row's own are 0, no gradient flows from or
-// to a padded step.
+// to a padded step. BatchFirst: [N, L, C], as MaxPool1DLayer.
 class CYXWIZ_API AvgPool1DLayer : public Layer {
 public:
-    AvgPool1DLayer(int pool_size, int stride = -1, int padding = 0);
+    AvgPool1DLayer(int pool_size, int stride = -1, int padding = 0,
+                   SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst);
 
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
 
@@ -133,11 +143,16 @@ public:
     void SetParameters(const std::map<std::string, Tensor>&) override {}
     std::string GetName() const override { return "AvgPool1D"; }
     SequenceWindow Window() const;
+    SequenceTimeAxis Axis() const { return axis_; }
 
 private:
+    Tensor ForwardTimeFirst(const Tensor& input);
+    Tensor BackwardTimeFirst(const Tensor& grad_output);
+
     int pool_size_;
     int stride_;
     int padding_;
+    SequenceTimeAxis axis_;
     std::shared_ptr<const SequenceLengths> lengths_;
     std::shared_ptr<const SequenceLengths> forward_lengths_;
     std::shared_ptr<const SequenceLengths> output_lengths_;
@@ -215,12 +230,6 @@ enum class SequencePoolStatistic {
     Mean,     // [N,F]: the mean
     Max,      // [N,F]: the maximum; the gradient goes to the first step holding it
     MeanStd,  // [N,2F]: the means, then the standard deviations (statistics pooling, x-vector)
-};
-
-// Where the time axis is in the input.
-enum class SequenceTimeAxis {
-    BatchFirst,  // [N,T,F]: audio frames, token vectors, a recurrent or attention layer's steps
-    TimeFirst,   // [T,F,N]: a 1-D convolution's [L,C,N]
 };
 
 // Pools each row of a padded batch over its own steps only; without lengths

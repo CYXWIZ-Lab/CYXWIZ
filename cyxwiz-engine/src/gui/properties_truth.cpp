@@ -3003,6 +3003,7 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::WordEmbeddings,
         NodeType::LengthRegulator,
         NodeType::MonotonicAlignment,
+        NodeType::MelToAudio,
     };
     return node_types;
 }
@@ -3233,6 +3234,23 @@ static void AddLengthRegulatorTruth(NodeTruthReport& report, const MLNode& node,
         part.empty() ? TruthStatus::Missing : TruthStatus::OK);
 }
 
+// Mel to Audio (TOFIX251 251.18): what its Mel pin is wired from. Whether that
+// is an output Speak can use is Compile's to say (the AS COMPILED card).
+static void AddMelToAudioTruth(NodeTruthReport& report, const MLNode& node, const NodeTruthContext& context) {
+    const NodeLink* mel = LinkIntoInput(node, 0, context);
+    if (mel) {
+        const MLNode* source = CanvasNode(context, mel->from_node);
+        const std::string from = source ? source->name : std::string("its source");
+        AddCompilerPinTruth(report, "Mel", "pin.mel", from, "The Mel frames Speak turns into sound, from '" + from + "'.",
+                            TruthStatus::OK);
+    } else {
+        AddCompilerPinTruth(report, "Mel", "pin.mel", "Not wired",
+                            "Mel to Audio '" + node.name + "' has nothing on its Mel pin: wire the layer trained against "
+                                                           "the Mel, or delete the node.",
+                            TruthStatus::Missing);
+    }
+}
+
 // A Monotonic Alignment's pins (TOFIX251 251.16a, design tofix251_s16
 // sections 12, 15, 17 and 22): where its Means and Frames come from, what
 // reads its Durations, and the prior loss that trains its Means, in
@@ -3399,6 +3417,13 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
             TruthStatus::Unsupported);
     else
         add("Durations", "audio_durations", "from the column '" + durations_column + "'", {});
+    if (settings.durations == cyxwiz::AudioDurationsMode::Column) {
+        const bool mel = settings.durations_count.unit == cyxwiz::AudioDurationsUnit::MelFrames;
+        add("Counted in", "audio_durations_unit",
+            mel ? "this Mel's frames" : cyxwiz::AudioDurationsCountText(settings.durations_count),
+            mel ? "The column's numbers are read as they are."
+                : "The Engine converts the column's numbers to the Mel node's frames.");
+    }
     add("Lower case", "audio_lowercase", settings.lowercase ? "true" : "false", "Texts are read in lower case.");
 }
 
@@ -3568,6 +3593,7 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
 
     if (node.type == NodeType::LengthRegulator) AddLengthRegulatorTruth(report, node, context);
     if (node.type == NodeType::MonotonicAlignment) AddMonotonicAlignmentTruth(report, node, context);
+    if (node.type == NodeType::MelToAudio) AddMelToAudioTruth(report, node, context);
 
     if (node.type == NodeType::MultiHeadAttention ||
         node.type == NodeType::TransformerEncoder ||

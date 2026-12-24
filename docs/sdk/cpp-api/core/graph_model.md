@@ -845,6 +845,10 @@ Node types for ML model building.
 **Appended classic time-to-event model**
 
 - `CoxModel`: penalised Cox proportional hazards fit (Newton-Raphson): risk, coefficients, Model
+
+**Appended speech output**
+
+- `MelToAudio`: the model's Mel frames into sound (Griffin-Lim), in Speak only
 - `Unknown`: Special sentinel value.
 
 ## PinType

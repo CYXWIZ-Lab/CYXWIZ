@@ -54,7 +54,8 @@ SpeechBatcher::SpeechBatcher(const DataRegistry::AudioDatasetEntry& entry,
       reader_(entry, preprocess_config, batch_size, kUploader),
       order_(*entry.manifest, split, batch_size, shuffle, shuffle_seed),
       lowercase_(entry.lowercase),
-      durations_from_column_(entry.durations_mode == AudioDurationsMode::Column) {
+      durations_from_column_(entry.durations_mode == AudioDurationsMode::Column),
+      durations_count_(entry.durations_count) {
     for (const size_t row : manifest_->UsableRows())
         has_speakers_ = has_speakers_ || !manifest_->rows[row].speaker.empty();
     Reset();
@@ -69,9 +70,7 @@ SpeechBatcher::~SpeechBatcher() = default;
 
 void SpeechBatcher::SetRoleTransform(const RoleTransform& transform) {
     if (transform.normalize && transform.statistics == "per_clip")
-        throw std::invalid_argument(
-            "Normalize Per clip is not read for paired speech: a generated clip has no statistics of its own to undo "
-            "it with. Use Per bin or Same");
+        throw std::invalid_argument(kSpeechPerClipRefusal);
     transform_ = transform;
     reader_.SetNormalize(transform);
 }
@@ -163,18 +162,21 @@ void SpeechBatcher::PrepareData(const std::function<bool()>& stopped) {
         align_checked_ = true;
     }
     if (!durations_from_column_ || durations_fitted_) return;
-    // Every usable row's durations against its own frames in the set: the
-    // frames its audio field carries.
+    // Every usable row's durations, made Mel frames, against its own frames in
+    // the set: the frames its audio field carries.
     const std::vector<size_t> usable = manifest_->UsableRows();
     const std::vector<int64_t> frames = PreparedFrames(usable);
     const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(reader_.Preprocessing(), reader_.SampleRate());
-    if (const std::string refusal = SpeechDurationsRefusal(*manifest_, usable, frames, spec, reader_.SampleRate());
+    if (const std::string refusal = SpeechDurationsRefusal(*manifest_, usable, frames, durations_count_, spec, reader_.SampleRate());
         !refusal.empty())
         throw std::runtime_error(refusal);
     durations_.clear();
     durations_start_.assign(manifest_->rows.size(), -1);
     for (size_t i = 0; i < usable.size(); ++i) {
-        const auto fitted = FitSpeechDurations(manifest_->rows[usable[i]].durations, frames[i]);
+        const auto fitted = FitSpeechDurations(
+            SpeechDurationsToMelFrames(manifest_->rows[usable[i]].durations, durations_count_, spec.HopLength(),
+                                       reader_.SampleRate()),
+            frames[i]);
         if (!fitted)  // a row without durations: the Data Input left none usable without them
             throw std::runtime_error("line " + std::to_string(manifest_->rows[usable[i]].line) + " ('" +
                                      manifest_->rows[usable[i]].path + "') has no durations");

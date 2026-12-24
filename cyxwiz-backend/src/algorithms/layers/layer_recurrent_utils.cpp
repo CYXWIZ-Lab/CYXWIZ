@@ -72,9 +72,13 @@ af::array AsRows(const af::array& values, const std::vector<size_t>& shape) {
 }
 
 // Each row's last real step as a row of AsRows: b + batch * (length[b] - 1).
+// A row with no step left after the windows (LastIndex -1) names its step 0,
+// which the layer holds at 0 and whose gradient it drops, as every step past
+// a row's length.
 af::array LastStepRows(const SequenceLengths& lengths) {
+    const af::array last = lengths.LastIndex().GetSemanticArray();
     return (af::range(af::dim4(static_cast<dim_t>(lengths.Batch())), 0, s32) +
-            static_cast<int>(lengths.Batch()) * lengths.LastIndex().GetSemanticArray())
+            static_cast<int>(lengths.Batch()) * af::select(last > 0, last, 0.0).as(s32))
         .as(s32);
 }
 

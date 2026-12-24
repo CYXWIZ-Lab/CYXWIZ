@@ -72,18 +72,17 @@ std::string ValidatorReads(const std::vector<studio::GraphNode>& nodes, int targ
 
 }  // namespace
 
-void ValidateView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::GraphNode>& nodes, const std::vector<int>& recipes,
+void ValidateView::SetGraph(::gui::NodeEditor* editor, const studio::GraphSnapshot& snapshot,
                             const std::string& active_dataset, const std::string& pipeline_error) {
     editor_ = editor;
     pipeline_error_ = pipeline_error;
-    nodes_ = nodes;
-    recipes_ = recipes;
-    rows_ = studio::CheckRows(nodes_);
+    snapshot_ = snapshot;
+    rows_ = studio::CheckRows(snapshot_.Nodes());
 
     // The steps a check can follow: Data Inputs and Prepare's steps.
     targets_.clear();
     int active = -1, last_step = -1;
-    for (const auto& n : nodes_) {
+    for (const auto& n : snapshot_.Nodes()) {
         studio::Job job;
         if (!studio::JobOf(n.type, job) || n.type == ::gui::NodeType::Subgraph) continue;
         if (n.type != ::gui::NodeType::DataInput && job != studio::Job::Prepare) continue;
@@ -112,11 +111,7 @@ void ValidateView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio:
 bool ValidateView::IsRunning() const { return editor_ && editor_->IsDataPipelineRunning(); }
 
 int ValidateView::RecipeOf(int step_id) const {
-    if (!editor_) return -1;
-    for (int r : recipes_)
-        for (const auto& s : editor_->GetSubgraphSummary(r).steps)
-            if (s.id == step_id) return r;
-    return -1;
+    return editor_ ? snapshot_.RecipeOf(step_id) : -1;
 }
 
 void ValidateView::LoadColumns() {
@@ -125,7 +120,7 @@ void ValidateView::LoadColumns() {
         for (const auto& r : rows_)
             if (r.id == editing_) id = r.reads_id;
     const studio::GraphNode* node = nullptr;
-    for (const auto& n : nodes_)
+    for (const auto& n : snapshot_.Nodes())
         if (n.id == id) node = &n;
     const std::string dataset = !node ? std::string() : !node->output_dataset.empty() ? node->output_dataset : node->dataset_name;
     const std::string key = std::to_string(id) + "@" + dataset + "@" + (node ? node->ResultStamp() : std::string());
@@ -590,7 +585,7 @@ void ValidateView::RenderValidatorForm() {
             }
             ImGui::EndCombo();
         }
-        const std::string what = ValidatorReads(nodes_, target_, RecipeOf(target_));
+        const std::string what = ValidatorReads(snapshot_.Nodes(), target_, RecipeOf(target_));
         if (what.rfind("the recipe", 0) == 0) {
             Next(ImGui::CalcTextSize(what.c_str()).x + 60.0f);
             ImGui::AlignTextToFramePadding();
@@ -650,7 +645,7 @@ void ValidateView::SubmitValidator() {
         }
         message_ = "Saved the Data Validator's rules (Ctrl+Z on the canvas undoes it). Run checks to see its issues.";
     } else {
-        const std::string what = ValidatorReads(nodes_, target_, RecipeOf(target_));
+        const std::string what = ValidatorReads(snapshot_.Nodes(), target_, RecipeOf(target_));
         editor_->RequestBranchAfter(target_, ::gui::NodeType::DataValidator, parameters);
         message_ = "Added a Data Validator reading " + what + " (Ctrl+Z on the canvas undoes it). Run checks to see its issues.";
     }

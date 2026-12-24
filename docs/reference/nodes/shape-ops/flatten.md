@@ -17,6 +17,8 @@ related:
 
 Collapse each sample to one feature dimension.
 
+On a Conv1D's [L, C] steps the output is one channel after another, torch.flatten(1) of [N, C, L]. It needs every row to have the same number of steps: on Whole clip audio use a Global Avg / Max Pool. Padded token rows keep one width, and the steps after a row's own are 0.
+
 | | |
 | --- | --- |
 | Category | [Shape Ops](../categories/shape-ops.md) |
@@ -63,7 +65,7 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 ## Usage
 
 ```text
-Preserves batch dimension: (N, C, H, W) -> (N, C*H*W).
+Preserves batch dimension: (N, C, H, W) -> (N, C*H*W); a Conv1D's (N, C, L) -> (N, C*L).
 ```
 
 ## Tips

@@ -425,6 +425,7 @@ void PythonEngine::ConfigureCustomPythonPath() {
     try {
         py::gil_scoped_acquire acquire;
         py::object sys = py::module_::import("sys");
+        sys.attr("cyxwiz_engine") = true;  // pycyxwiz.rl does not train in this process (environment_host_training.cpp)
         py::list sys_path = sys.attr("path").cast<py::list>();
         py::object version_info = sys.attr("version_info");
         [[maybe_unused]] int major = py::int_(version_info.attr("major"));  // POSIX stdlib path only

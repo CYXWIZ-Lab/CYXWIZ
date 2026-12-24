@@ -196,13 +196,13 @@ Modules are the objects owned by SequentialModel. They provide the stable runtim
 
 ## Conv1DModule
 
-`class cyxwiz::Conv1DModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::Conv1DModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
 
-SequentialModel adapter for Conv1DLayer ([L,C,N] -> [L_out,F,N], torch Conv1d with dilation and groups).
+SequentialModel adapter for Conv1DLayer ([L,C,N] -> [L_out,F,N], torch Conv1d with dilation and groups; BatchFirst: [N,L,C] -> [N,L_out,F]).
 
-Reads a padded batch's lengths (SequenceLengthReader, one-shot): the model gives the lengths of its input's steps, and SetLengthWindows names the 1-D windows (the convolutions and pools) between that input and this module, so the module reads each row's own steps after them (SequenceLengthsAfterWindows).
+Reads a padded batch's lengths, one-shot, through the windows before it (WindowedSequenceLengthReader).
 
-- `Conv1DModule(int in_channels, int out_channels, int kernel_size, int stride = 1, int padding = 0, int dilation = 1, bool use_bias = true, int groups = 1)`
+- `Conv1DModule(int in_channels, int out_channels, int kernel_size, int stride = 1, int padding = 0, int dilation = 1, bool use_bias = true, int groups = 1, SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst)`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -238,11 +238,9 @@ Reads a padded batch's lengths (SequenceLengthReader, one-shot): the model gives
 
 - `std::string GetName() const override`: Get module name for debugging.
 
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
 - `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
-
-- `void SetLengthWindows(std::vector<SequenceWindow> windows)`: The windows between the model's input and this module, in order.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -552,11 +550,11 @@ Studio remains blocked until the current ArrayFire/native fallback path has comp
 
 ## MaxPool1DModule
 
-`class cyxwiz::MaxPool1DModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::MaxPool1DModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
 
-Parameter-free SequentialModel adapters for MaxPool1DLayer and AvgPool1DLayer ([L,C,N] -> [L_out,C,N], torch MaxPool1d / AvgPool1d). They read a padded batch's lengths as Conv1DModule does: the lengths of the model's input steps, through the windows SetLengthWindows names.
+Parameter-free SequentialModel adapters for MaxPool1DLayer and AvgPool1DLayer ([L,C,N] -> [L_out,C,N], torch MaxPool1d / AvgPool1d; BatchFirst: [N,L,C] -> [N,L_out,C]). They read a padded batch's lengths as Conv1DModule does.
 
-- `MaxPool1DModule(int pool_size, int stride = -1, int padding = 0)`
+- `MaxPool1DModule(int pool_size, int stride = -1, int padding = 0, SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst)`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -575,16 +573,12 @@ Parameter-free SequentialModel adapters for MaxPool1DLayer and AvgPool1DLayer ([
   Returns: Gradient w.r.t input
 
 - `std::string GetName() const override`: Get module name for debugging.
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
-
-- `void SetLengthWindows(std::vector<SequenceWindow> windows)`
 
 ## AvgPool1DModule
 
-`class cyxwiz::AvgPool1DModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::AvgPool1DModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
 
-- `AvgPool1DModule(int pool_size, int stride = -1, int padding = 0)`
+- `AvgPool1DModule(int pool_size, int stride = -1, int padding = 0, SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst)`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -603,10 +597,6 @@ Parameter-free SequentialModel adapters for MaxPool1DLayer and AvgPool1DLayer ([
   Returns: Gradient w.r.t input
 
 - `std::string GetName() const override`: Get module name for debugging.
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
-
-- `void SetLengthWindows(std::vector<SequenceWindow> windows)`
 
 ## GlobalAvgPool2DModule
 
@@ -662,7 +652,7 @@ Parameter-free SequentialModel adapter for GlobalMaxPool2DLayer: [H,W,C,N] in, [
 
 ## SequencePoolModule
 
-`class cyxwiz::SequencePoolModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::SequencePoolModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
 
 Parameter-free SequentialModel adapter for SequencePoolLayer: pools a sequence over time into [N,F] rows ([N,2F] for MeanStd), each row over its own steps when the batch's lengths are given before the Forward (one-shot, as the recurrent modules: no other forward inherits them; null: every step is real). Batch-first [N,T,F] (audio frames, token vectors, a recurrent or attention layer's steps) or time-first [T,F,N] (a 1-D convolution's [L,C,N]).
 
@@ -683,10 +673,6 @@ Parameter-free SequentialModel adapter for SequencePoolLayer: pools a sequence o
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
-
-- `void SetLengthWindows(std::vector<SequenceWindow> windows)`: The 1-D windows (convolutions, pools) between the model's input and this module, in order: it pools each row's steps after them (time first, closing a Conv1D section).
 
 - `std::string GetName() const override`: Get module name for debugging.
 
@@ -1094,7 +1080,7 @@ Learned absolute position embeddings (GPT-2): output = input + P[0:seq_len].
 
 ## LSTMModule
 
-`class cyxwiz::LSTMModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::LSTMModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
 
 Wrapper for LSTMLayer — recurrent sequence processor.
 
@@ -1106,6 +1092,8 @@ Consumes `[batch, seq_len, input_size]` float tensors and produces either:
 The underlying `cyxwizLSTMLayer` always returns the full sequence output; this wrapper slices out the last timestep per-sample when `return_sequences=false` so a Dense classification head can sit directly after the LSTM without an intervening Flatten.
 
 For `Backward` with `return_sequences=false`, the incoming `[batch, hidden]` gradient is re-expanded to `[batch, seq_len, hidden]` with zeros everywhere except the last timestep — which is the correct dL/d(full_output) because only the last timestep affected the downstream loss.
+
+Given a padded batch's lengths, its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step.
 
 - `LSTMModule(size_t input_size, size_t hidden_size, size_t num_layers = 1, bool bidirectional = false, bool return_sequences = false, float dropout = 0.0f)`: dropout: on every stacked level's output but the last, while training (PyTorch's nn.LSTM dropout); 0 &lt;= dropout &lt; 1.
 
@@ -1124,8 +1112,6 @@ For `Backward` with `return_sequences=false`, the incoming `[batch, hidden]` gra
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step. Null: every step is real.
 
 - `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
@@ -1157,11 +1143,13 @@ For `Backward` with `return_sequences=false`, the incoming `[batch, hidden]` gra
 
 ## GRUModule
 
-`class cyxwiz::GRUModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::GRUModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
 
 Module wrapper around GRULayer.
 
 Mirrors LSTMModule: the underlying GRULayer always returns the full sequence output [batch, seq_len, hidden_size \* num_directions]. When `return_sequences == false`, this wrapper slices out the final timestep so the Module yields [batch, hidden_size \* num_directions] — the shape a downstream Dense classifier expects without an intervening Flatten. Backward re-expands the [batch, hidden] gradient back to the full [batch, seq_len, hidden] shape with zeros at every non-terminal step before delegating to GRULayer::Backward.
+
+Given a padded batch's lengths, its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step.
 
 - `GRUModule(size_t input_size, size_t hidden_size, size_t num_layers = 1, bool bidirectional = false, bool return_sequences = false, float dropout = 0.0f)`: dropout: as LSTMModule's (PyTorch's nn.GRU dropout).
 
@@ -1180,8 +1168,6 @@ Mirrors LSTMModule: the underlying GRULayer always returns the full sequence out
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step. Null: every step is real.
 
 - `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
@@ -1213,11 +1199,13 @@ Mirrors LSTMModule: the underlying GRULayer always returns the full sequence out
 
 ## RNNModule
 
-`class cyxwiz::RNNModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::RNNModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
 
 Wrapper around RNNLayer (vanilla Elman RNN, tanh|relu).
 
 Mirrors LSTMModule: Keras-style `return_sequences=false` reduction to the last timestep with symmetric gradient re-expansion in Backward. Batch-first only; bidirectional runs inside the layer, on the device.
+
+Given a padded batch's lengths, its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step.
 
 - `RNNModule(size_t input_size, size_t hidden_size, size_t num_layers = 1, bool return_sequences = false, const std::string& nonlinearity = "tanh", bool bidirectional = false, float dropout = 0.0f)`: dropout: as LSTMModule's (PyTorch's nn.RNN dropout).
 
@@ -1236,8 +1224,6 @@ Mirrors LSTMModule: Keras-style `return_sequences=false` reduction to the last t
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: its layer gives each row PyTorch's packed result, and return_sequences=false reads each row's last real step. Null: every step is real.
 
 - `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
@@ -1269,11 +1255,11 @@ Mirrors LSTMModule: Keras-style `return_sequences=false` reduction to the last t
 
 ## TransformerEncoderModule
 
-`class cyxwiz::TransformerEncoderModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::TransformerEncoderModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
 
 Wrapper around TransformerEncoderLayer.
 
-Consumes and returns `[batch, seq_len, d_model]` tensors. Use a Flatten or pooling module after this wrapper before a Dense classification head. Attention/transformer module dimensions must fit a positive int. Invalid widths, head counts and dropout throw; construction never repairs architecture.
+Consumes and returns `[batch, seq_len, d_model]` tensors. Use a Flatten or pooling module after this wrapper before a Dense classification head. Given a padded batch's lengths, its self-attention gives padded keys no attention (PyTorch's src_key_padding_mask). Attention/transformer module dimensions must fit a positive int. Invalid widths, head counts and dropout throw; construction never repairs architecture.
 
 - `TransformerEncoderModule(size_t d_model, size_t num_heads, size_t dim_feedforward = 2048, float dropout = 0.1f, bool norm_first = false)`
 
@@ -1294,8 +1280,6 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. Use a Flatten or pooli
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: its self-attention gives padded keys no attention (PyTorch's src_key_padding_mask). Null: every key is real.
 
 - `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
@@ -1408,7 +1392,9 @@ Consumes and returns `[batch, seq_len, embed_dim]` tensors. Cross attention (sep
 
 ## MultiHeadAttentionModule
 
-`class cyxwiz::MultiHeadAttentionModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::MultiHeadAttentionModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
+
+Given a padded batch's lengths, padded keys get no attention (PyTorch's key_padding_mask). A causal attention's real queries see no later pad anyway, so they are unchanged; its padded queries attend to the real keys only (is_causal with key_padding_mask); with a sliding window it ignores the lengths (a padded query past the window would see no key).
 
 - `MultiHeadAttentionModule(size_t embed_dim, size_t num_heads, float dropout = 0.0f, bool use_bias = true)`
 
@@ -1429,8 +1415,6 @@ Consumes and returns `[batch, seq_len, embed_dim]` tensors. Cross attention (sep
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: padded keys get no attention (PyTorch's key_padding_mask). A causal attention's real queries see no later pad anyway, so they are unchanged; its padded queries attend to the real keys only (is_causal with key_padding_mask); with a sliding window it ignores them (a padded query past the window would see no key). Null: every key is real.
 
 - `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
@@ -1573,7 +1557,17 @@ Lengths (SequenceLengthsBySlotReader, one forward each): slot kTokenLengthsSlot,
 
 - `std::shared_ptr<const SequenceLengths> MadeSequenceLengths() const override`
 
-- `static Tensor SpeakDurations(const Tensor& predicted, const SequenceLengths* token_lengths, PredictedForm predicted_form, float duration_scale)`: The frames per token Speak reads from a duration head's prediction `predicted` [batch, tokens] (or [batch, tokens, 1]): on a real token max(1, round(scale x (e^p - 1))) for Log1p, max(1, round(scale x p)) for Frames, rounding halves away from zero; 0 on a padded token (`token_lengths`; null: every token is real). Int32 [batch, tokens], computed on the device.
+- `static constexpr size_t kMaxSpeakFrames = size_t{1} << 20`: The most frames one row may be spoken as, unless told otherwise.
+
+- `static Tensor SpeakDurations(const Tensor& predicted, const SequenceLengths* token_lengths, PredictedForm predicted_form, float duration_scale, size_t max_frames = kMaxSpeakFrames)`: The frames per token Speak reads from a duration head's prediction `predicted` [batch, tokens] (or [batch, tokens, 1]): on a real token max(1, round(scale x (e^p - 1))) for Log1p, max(1, round(scale x p)) for Frames, rounding halves away from zero; 0 on a padded token (`token_lengths`; null: every token is real). Int32 [batch, tokens], computed on the device. Checked before anything as long as the frames is made (two values read back): a prediction that is not a finite number on a real token throws std::domain_error, a row of more than `max_frames` frames std::length_error.
+
+- `void SetDurationScale(float duration_scale)`: Speak's settings, from the next forward on: the duration scale (range as in the constructor) and the most frames a row may get.
+
+- `float DurationScale() const`
+
+- `void SetMaxSpeakFrames(size_t max_frames)`
+
+- `const Tensor& LastDurations() const`: The last forward's frames per token (int32 [batch, tokens]), as given or as SpeakDurations made them. Empty before a forward.
 
 ## MonotonicAlignmentModule
 
@@ -1631,11 +1625,13 @@ Lengths (SequenceLengthsBySlotReader, one forward each): slot kTokenLengthsSlot,
 
 ## LinearAttentionModule
 
-`class cyxwiz::LinearAttentionModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::LinearAttentionModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
 
 Linear (kernel) self-attention (Katharopoulos et al. 2020).
 
 Input and output [batch, seq_len, embed_dim]. Per head, with learned projections Q, K, V and feature map phi (elu(x) + 1 or relu(x)): out_i = phi(q_i) . sum_j phi(k_j) v_j^T / (phi(q_i) . sum_j phi(k_j) + eps) No softmax and no 1/sqrt(d) scale. Non-causal attention costs O(T d^2) (the key/value summary is built once); causal attention (j &lt;= i) uses the masked T x T form, O(T^2 d), the same result. Parameters W_q, b_q, ..., W_o, b_o with weights [out, in] as torch.nn.Linear.
+
+Given a padded batch's lengths, padded keys are left out of the sums (their phi(K) rows count 0). A causal one's real queries see no later pad anyway; its padded queries read the real keys only.
 
 - `enum class FeatureMap`
 
@@ -1659,8 +1655,6 @@ Input and output [batch, seq_len, embed_dim]. Per head, with learned projections
   - `grad_output`: Gradient from next layer
 
   Returns: Gradient w.r.t input
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`: A padded batch's lengths for the next Forward: padded keys are left out of the sums (their phi(K) rows count 0). A causal one's real queries see no later pad anyway; its padded queries read the real keys only.
 
 - `std::map<std::string, Tensor> GetParameters() override`: Get trainable parameters.
 
@@ -2560,11 +2554,11 @@ BatchNorm2D (torch.nn.BatchNorm2d) on `[H,W,C,N]`: per-channel batch statistics 
 
 ## SequenceBatchNormModule
 
-`class cyxwiz::SequenceBatchNormModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+`class cyxwiz::SequenceBatchNormModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
 
-Batch Norm inside a Conv1D section: SequenceBatchNormLayer on `[L,C,N]` (torch.nn.BatchNorm1d on [N,C,L]), each channel's batch statistics over the rows' real steps only. Reads a padded batch's lengths as Conv1DModule does (SequenceLengthReader, one-shot): the lengths of the model's input steps, through the windows SetLengthWindows names. Parameters, gradients and running statistics use BatchNormModule's keys.
+Batch Norm inside a Conv1D section: SequenceBatchNormLayer on `[L,C,N]` (torch.nn.BatchNorm1d on [N,C,L]), each channel's batch statistics over the rows' real steps only (BatchFirst: on `[N,L,C]`). Reads a padded batch's lengths as Conv1DModule does. Parameters, gradients and running statistics use BatchNormModule's keys.
 
-- `SequenceBatchNormModule(int num_features, float eps = 1e-5f, float momentum = 0.1f)`
+- `SequenceBatchNormModule(int num_features, float eps = 1e-5f, float momentum = 0.1f, SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst)`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -2603,10 +2597,6 @@ Batch Norm inside a Conv1D section: SequenceBatchNormLayer on `[L,C,N]` (torch.n
 - `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
 - `std::vector<std::string> GetStateNames() const override`: The names among GetParameters() that are state the module keeps, not trained (torch buffers, such as BatchNorm's running statistics): they have no gradient and the optimizer leaves them; checkpoints save them with the weights.
-
-- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
-
-- `void SetLengthWindows(std::vector<SequenceWindow> windows)`: The windows between the model's input and this module, in order.
 
 - `void SetKeepStatisticsWhenFrozen(bool keep)`: As BatchNormModule's: a frozen module that keeps its running statistics runs as in evaluation while the model trains.
 

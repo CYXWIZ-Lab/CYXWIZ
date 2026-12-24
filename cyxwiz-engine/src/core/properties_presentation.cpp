@@ -249,6 +249,14 @@ View Build(const Inputs& in) {
         v.header.primary_tip_detail = "(Configure all settings with preview)";
     }
 
+    if (node.type == gui::NodeType::MelToAudio && in.compiled && in.compiled->config) {
+        for (const CompiledMelToAudio& compiled : in.compiled->config->mel_to_audio) {
+            if (compiled.node_id != node.id) continue;
+            v.header.state_ok = compiled.problem.empty();
+            v.header.state = v.header.state_ok ? "Ready for Speak" : "Needs a fix";
+        }
+    }
+
     // Truths
     for (const auto& property : in.truth.properties) v.truths.push_back(TruthFrom(property));
 
@@ -295,6 +303,8 @@ View Build(const Inputs& in) {
         // Every setting hidden: the dialog has them, when the node has one (a
         // Policy Head under SAC keeps none and has none)
         if (v.groups.empty() && in.has_dialog) v.settings_note = "Configure this node from its dialog.";
+        if (node.type == gui::NodeType::MelToAudio)
+            v.settings_note = "Speak starts from these. Changing them never needs training again.";
     }
 
     // The steps inside a composite layer, sized from the node's compiled input.
