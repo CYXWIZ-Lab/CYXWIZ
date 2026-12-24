@@ -3294,6 +3294,41 @@
      ]
     }
    ]
+  },
+  "audio::KaldiFbank": {
+   "checks": "torchaudio.compliance.kaldi.fbank(dither=0): its defaults, frames past the ends, Hann, Hamming and rectangular windows, |X| and no logarithm, no rounding to a power of two, f_max from the Nyquist frequency, 8, 16 and 22.05 kHz, 16-bit sample values, 4e-5; clips of three lengths in a batch against each alone, with NaN after them; a clip shorter than a frame; silence at the floor; ten minutes against cuts of them, below 400 MB; every setting that cannot work refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_kaldi",
+     "fixture": "audio_kaldi_torchaudio.json",
+     "cases": [
+      "fbank/defaults",
+      "fbank/frames_past_the_ends",
+      "fbank/hann_40_mels_f_max_from_nyquist",
+      "fbank/hamming_magnitude_linear",
+      "fbank/rectangular_frame_400",
+      "fbank/rate_8000",
+      "fbank/rate_22050_ends",
+      "fbank/shift_above_half_a_frame",
+      "fbank/samples_times_32768",
+      "lengths/snip",
+      "lengths/ends",
+      "short"
+     ]
+    }
+   ]
+  },
+  "audio::Preemphasis": {
+   "checks": "torchaudio.functional.preemphasis at 0.97 and 0.5, 1e-6; 0 changes nothing; with lengths the samples after a clip's own are 0 and its own do not change; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_kaldi",
+     "fixture": "audio_kaldi_torchaudio.json",
+     "cases": [
+      "preemphasis"
+     ]
+    }
+   ]
   }
  }
 }

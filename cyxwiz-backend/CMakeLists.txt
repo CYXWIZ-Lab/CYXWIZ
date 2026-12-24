@@ -275,6 +275,7 @@ set(BACKEND_SOURCES
     src/algorithms/tokenizer/byte_bpe.cpp
     src/algorithms/audio_processing.cpp
     src/algorithms/audio_dsp.cpp
+    src/algorithms/audio_kaldi.cpp
     src/algorithms/audio_resample.cpp
     src/algorithms/audio_room.cpp
     src/algorithms/audio_synthesis.cpp

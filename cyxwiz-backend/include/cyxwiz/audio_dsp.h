@@ -4,7 +4,8 @@
 
 // Audio features on the ArrayFire device, batched over clips: the short-time
 // Fourier transform, power or magnitude spectrograms, the mel filterbank, log
-// and decibel scaling, MFCCs, delta features, band-limited resampling, the training
+// and decibel scaling, MFCCs, delta features, Kaldi's filterbank features,
+// band-limited resampling, the training
 // augmentations (gain, noise at an SNR, masks, room echo), and a mel spectrogram back
 // into sound.
 // torchaudio is the oracle: every default and option follows torchaudio.functional /
@@ -185,6 +186,73 @@ CYXWIZ_API af::array ComputeDeltas(const af::array& features, int win_length = 5
 // `lengths` is an integer or float vector, one value per clip, taken as 0 to
 // frames (0: the clip's deltas are all 0).
 CYXWIZ_API af::array ComputeDeltas(const af::array& features, const af::array& lengths, int win_length = 5);
+
+// ---- More features ----
+
+// The window of a KaldiFbank frame, symmetric (its last value equals its
+// first): Povey = Hann^0.85, Kaldi's own default.
+enum class KaldiWindow { Povey, Hann, Hamming, Rectangular };
+
+// KaldiFbank's settings; the defaults are Kaldi's and
+// torchaudio.compliance.kaldi.fbank's, but for the dither, which is 0 here: the
+// same clip always gives the same features.
+struct CYXWIZ_API KaldiFbankSpec {
+    int sample_rate = 16000;            // Hz
+    double frame_length_ms = 25.0;      // cut to whole samples
+    double frame_shift_ms = 10.0;       // cut to whole samples
+    KaldiWindow window = KaldiWindow::Povey;
+    float preemphasis = 0.97f;          // 0 .. 1, within each frame; 0: none
+    bool remove_dc_offset = true;       // take each frame's mean off it
+    bool round_to_power_of_two = true;  // zeros after the frame up to a power of two
+    // True: only frames that lie in the clip. False: a frame for every shift,
+    // the clip mirrored at its ends (the edge sample repeated).
+    bool snip_edges = true;
+    int n_mels = 23;                    // 4 or more
+    float f_min = 20.0f;                // Hz
+    float f_max = 0.0f;                 // Hz; 0 or less: this much from half the sample rate (-400: 400 Hz below it)
+    bool use_power = true;              // |X|^2; false: |X|
+    bool use_log = true;                // ln(max(x, 1.1920929e-07))
+
+    int FrameLength() const;            // samples
+    int FrameShift() const;             // samples
+    int FftSize() const;                // the FFT's length
+    float FMax() const;                 // f_max in Hz
+};
+
+// Empty when these features can be computed, otherwise why not.
+CYXWIZ_API std::string ValidateKaldiFbank(const KaldiFbankSpec& spec);
+
+// Frames of a clip of `samples` samples, 0 when it is too short for one: with
+// snip_edges 1 + (samples - FrameLength()) / FrameShift(), without (samples +
+// FrameShift() / 2) / FrameShift().
+CYXWIZ_API int64_t KaldiFrameCount(const KaldiFbankSpec& spec, int64_t samples);
+
+// torchaudio.compliance.kaldi.fbank(dither=0, use_energy=False) of each clip:
+// waveforms (samples, clips) -> (n_mels, frames, clips). Each frame loses its
+// mean, is pre-emphasised and windowed; triangles on the scale 1127 ln(1 + f /
+// 700) sum its spectrum, which leaves out the bin at half the sample rate.
+// Kaldi reads samples as 16-bit numbers: for features that match a model
+// trained with Kaldi, give waveforms in -1 .. 1 times 32768. Not here: dither,
+// the energy column, VTLN, subtract_mean, the Blackman window. A clip shorter
+// than a frame, which torchaudio refuses, goes on mirroring back and forth
+// without snip_edges and is refused with it.
+CYXWIZ_API af::array KaldiFbank(const af::array& waveforms, const KaldiFbankSpec& spec);
+
+// KaldiFbank on each clip's own first lengths[c] samples, as if the clip were
+// alone: it is mirrored at its own end, nothing after it is read, and the
+// frames after KaldiFrameCount(lengths[c]) are 0. `lengths` is an integer or
+// float vector, one value per clip, taken as 0 to samples.
+CYXWIZ_API af::array KaldiFbank(const af::array& waveforms, const af::array& lengths, const KaldiFbankSpec& spec);
+
+// torchaudio.functional.preemphasis: y_i = x_i - coefficient x_{i - 1}, the
+// first sample unchanged, on each clip of waveforms (samples, clips). It lifts
+// the high frequencies, which speech has little of.
+CYXWIZ_API af::array Preemphasis(const af::array& waveforms, float coefficient = 0.97f);
+
+// Preemphasis with every sample after a clip's own first lengths[c] set to 0:
+// without the lengths, the first sample of a batch's padding would become
+// -coefficient x the clip's last one.
+CYXWIZ_API af::array Preemphasis(const af::array& waveforms, const af::array& lengths, float coefficient = 0.97f);
 
 // ---- Resampling ----
 

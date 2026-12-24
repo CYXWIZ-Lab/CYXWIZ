@@ -427,6 +427,15 @@ and recorded noise (`fixtures/audio_room_torchaudio.json`,
 - 5,000,000 samples, 40 clips of 65,536 taps and 2 x 700,000 samples, which are
   computed in blocks, against the same without blocks; every refusal by name.
 
+`test_oracle_audio_kaldi` (ctest `oracle_oracle_audio_kaldi_<device>`) checks
+`KaldiFbank` against `torchaudio.compliance.kaldi.fbank` without dither
+(`fixtures/audio_kaldi_torchaudio.json`,
+`reference/generate_audio_kaldi_fixtures.py`): every setting of the struct, clips of
+several lengths in a batch against each alone (torchaudio has no lengths) with NaN
+after them, a clip shorter than a frame (torchaudio refuses it; the fixture mirrors
+it first), and ten minutes of sound against cuts of it, below 400 MB of device
+memory; and `Preemphasis` against `torchaudio.functional.preemphasis`.
+
 The tolerances of these tests are about ten times the error of the same steps in
 numpy's float32; marks, noise pieces and trimmed clips must be equal.
 
@@ -465,7 +474,8 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_node_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_synthesis_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_room_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_kaldi_fixtures.py
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json
 ```
 
 Initial target cases:

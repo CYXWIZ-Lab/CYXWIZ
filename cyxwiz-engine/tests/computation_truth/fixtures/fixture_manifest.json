@@ -26,6 +26,11 @@
    "generator": "reference/generate_audio_dsp_fixtures.py",
    "generator_sha256": "ce6006ec9181964a8e34b52f5f5f3c9d0a168f2cac8eb84a463b3eaf4631d777"
   },
+  "audio_kaldi_torchaudio.json": {
+   "fixture_sha256": "bc9a5e69945a83a03bb1452fc0b53386dbfc78a5630108cec7898a29ca687632",
+   "generator": "reference/generate_audio_kaldi_fixtures.py",
+   "generator_sha256": "c798144fb6c6a8f389fad5ca0597ca147de46c3f72c35818b7b487bf6a6e271f"
+  },
   "audio_nodes_torchaudio.json": {
    "fixture_sha256": "1747ab348ec5df9260901ae1b25e985222ded676c1b2f14e36e0d6decf0dc89c",
    "generator": "reference/generate_audio_node_fixtures.py",
