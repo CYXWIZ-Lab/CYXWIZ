@@ -413,20 +413,21 @@ own float32 result is from its float64 one (`float32_noise`), and a case may be
 (1e-4, 3e-5 measured): the last samples are divided by a window that is nearly 0.
 
 `test_oracle_audio_pitch` (ctest `oracle_oracle_audio_pitch_<device>`) checks
-`MeasurePitch` against YIN's sums from the paper, written as straight loops in
-float64 (`fixtures/audio_pitch_reference.json`,
+`MeasurePitch` against YIN's sums and the path over the frames, written as
+straight loops in float64 (`fixtures/audio_pitch_reference.json`,
 `reference/generate_audio_pitch_fixtures.py`, plain Python): the same frames
 voiced and the same period, Hz within 1e-3. Then against tones of a known pitch
-at four sample rates, a glide that shows where each frame lies, sounds without a
-pitch, a clip alone and in a batch, and the mel spectrogram's frame counts.
+at four sample rates, a glide that shows where each frame lies, a jump of an
+octave, sounds without a pitch, a clip alone and in a batch, and the mel spectrogram's frame counts.
 
 `test_oracle_audio_pitch_digits` (ctest
 `oracle_oracle_audio_pitch_digits_<device>`) compares it with librosa's pYIN on
 the 400 clips of `examples/datasets/spoken_digits`
 (`fixtures/audio_pitch_digits_librosa.json`,
 `reference/generate_audio_pitch_digits_fixtures.py`, in a venv with librosa
-1.1.0): how many frames are far apart and how many are voiced in only one,
-per speaker and over all, with a bound on each. With `--score` the generator
+1.1.0): how many frames are far apart, and how many of those pYIN is sure of
+are voiced wrongly, with a bound on each: for the two speakers the path's costs
+were chosen on, the two held out, and all. With `--score` the generator
 does the same with the straight loops, without the Engine.
 
 `test_audio_ingress` (ctest `oracle_audio_ingress_<device>`) checks what comes

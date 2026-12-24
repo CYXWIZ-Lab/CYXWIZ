@@ -32,9 +32,9 @@
    "generator_sha256": "396982cc3518d097363ebd9867b2780495f165deb4410821cbfb29fd34ced094"
   },
   "audio_pitch_digits_librosa.json": {
-   "fixture_sha256": "e60cfa06d1976f0660f6992613fbbe55bdcfedc045c1d5f546b4ceec08c876f1",
+   "fixture_sha256": "62d90cf8a71496bccc1b7838f52d42d8ba46d502a800990085adcb7466724ddb",
    "generator": "reference/generate_audio_pitch_digits_fixtures.py",
-   "generator_sha256": "61f8b9073a7bd1943101713d414dcaab743cf55254e3850c34ee74cf5217acdc"
+   "generator_sha256": "0af11301d09c06c845663a66e847dbd7e0ebf95b79c3041478b768644ca97fb1"
   },
   "audio_pitch_reference.json": {
    "fixture_sha256": "09f07239ae5075af8575bdfaa76da4323fefc501f15d5318f1d495125ec98e00",

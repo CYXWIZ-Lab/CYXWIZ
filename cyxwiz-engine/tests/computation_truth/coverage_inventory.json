@@ -3859,7 +3859,7 @@
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
    "status": "covered",
-   "checks": "YIN against the paper's sums as straight loops in float64: the same frames voiced and Hz within 1e-3, 18 cases: tones, a tone in noise, vibrato, a glide, noise, a random walk, silence, an offset, silent ends, a hum after a loud tone, the ends of the range, periods of 5.6 samples, 22050 Hz, center on and off, a hop that does not divide n_fft; tones of 70 to 550 Hz at 8000 to 44100 Hz with and without their fundamental within 0.5 %; a glide read off its frames' centres; white noise, silence and a 50 Hz hum have no pitch; a clip alone and in a batch with NaN after its end; the mel spectrogram's frame count for clips of 1 to 5000 samples; every refusal; the 400 spoken digits against librosa pYIN: the share of frames far apart and voiced in only one, each with a bound; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "YIN's minima and the path of least cost through them against the same sums and recurrence as straight loops in float64: the same frames voiced and Hz within 1e-3, 22 cases: octave jumps up and down, sounds voiced to the clip's end, tones, a tone in noise, vibrato, a glide, noise, a random walk, silence, an offset, silent ends, a hum after a loud tone, the ends of the range, periods of 5.6 samples, 22050 Hz, center on and off, a hop that does not divide n_fft; tones of 70 to 550 Hz at 8000 to 44100 Hz with and without their fundamental within 0.5 %; a glide read off its frames' centres; white noise, silence and a 50 Hz hum have no pitch; a clip alone and in a batch with NaN after its end; the mel spectrogram's frame count for clips of 1 to 5000 samples; every refusal; a jump of an octave followed at four hops; the 400 spoken digits against librosa pYIN: at most 3 % of the frames both call voiced more than 20 % apart, at most 10 % wrong voicing where pYIN is sure, for the speakers the path's costs were chosen on, those held out, and all; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
    "evidence": [
     {
      "test": "test_oracle_audio_pitch",
@@ -3881,6 +3881,10 @@
       "cases/highest",
       "cases/below_range",
       "cases/short_periods",
+      "cases/octave_up",
+      "cases/octave_up_short",
+      "cases/octave_down",
+      "cases/ends_voiced",
       "cases/rate_22050",
       "cases/one_frame"
      ]
