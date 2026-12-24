@@ -33,9 +33,12 @@ namespace cyxwiz {
 
 class CheckpointView;
 class GraphExecutableModel;
+struct PitchStatistics;
 
 // The most sound one Speak makes.
 inline constexpr int kMaxSpokenSeconds = 60;
+// SpeakOptions::pitch_semitones is from minus this to this.
+inline constexpr float kMaxPitchShift = 12.0f;
 
 // True: stop. Asked between the stages and before each Griffin-Lim step.
 using SpeakCancel = std::function<bool()>;
@@ -48,6 +51,9 @@ struct SpeakOptions {
     int griffin_lim_steps = 32;
     float momentum = 0.99f;  // of Griffin-Lim, 0 .. below 1
     int refine_steps = 50;   // of the inverse mel scale
+    // Added to the pitch the model predicts for every character: 12 an octave
+    // up, 0 the model's own. Another value needs Facts::predicts_pitch.
+    float pitch_semitones = 0.0f;
 };
 
 struct SpokenAudio {
@@ -79,14 +85,15 @@ public:
         std::string mel_output;                // the node that gives the Mel
         SpeakOptions start;                    // the Mel to Audio node's settings, or the defaults
         float min_speed = 0.25f, max_speed = 4.0f;
+        bool predicts_pitch = false;           // a pitch per character: pitch_semitones moves the voice
         size_t max_characters = 0, max_frames = 0;  // of one Speak
     };
 
     // Reads a checkpoint folder, or a run's best checkpoint, on the selected
     // device. Refused by name: a model that is not speech, has no Mel Spectrogram
     // input, was made by another version of the audio features, has no Predicted
-    // durations (BuildSpeakPlan's rules), or whose Normalize or Mel settings
-    // cannot be undone.
+    // durations or no Predicted pitch (BuildSpeakPlan's rules), or whose
+    // Normalize or Mel settings cannot be undone.
     static std::unique_ptr<SpeakModel> Load(const std::filesystem::path& checkpoint, const SpeakCancel& cancel = {},
                                             const SpeakProgress& progress = {});
     ~SpeakModel();
@@ -108,6 +115,7 @@ private:
     void ActivateDevice() const;
     int64_t SpeakerId(const std::string& speaker) const;
     void SetSpeed(float speed);
+    void SetPitch(float semitones, int64_t speaker);
     af::array MakeMel(const std::vector<int32_t>& ids, int64_t speaker, SpokenAudio& spoken);
 
     Facts facts_;
@@ -117,6 +125,8 @@ private:
     std::unique_ptr<GraphExecutableModel> model_;
     std::vector<LengthRegulatorModule*> regulators_;  // of model_, as speak_.regulators
     std::vector<float> duration_scales_;              // theirs, as the graph sets them
+    std::vector<DurationAverageModule*> averages_;    // of model_, as speak_.averages
+    std::unique_ptr<const PitchStatistics> pitch_scale_;  // of the pitch they give; null without them
     CharacterVocabulary vocabulary_;
     // Normalize as the run applied it; undone on the Mel.
     enum class Scaling { None, Same, PerBin } scaling_ = Scaling::None;

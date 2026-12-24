@@ -900,6 +900,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Wire Values and Weights from the Pitch node's two outputs",
             "The pitch head, the duration head and the aligner's Means read the text before the Add",
             "Give only the decoder's Length Regulator the sum, not the aligner's prior",
+            "Without Predicted the model trains and Speak refuses it: add the pitch head before a long training",
             "0.1 is a good first weight for the pitch loss"
         },
         "Core Layers"

@@ -628,8 +628,10 @@ Warnings: no **Weights** (unvoiced frames count as average pitch), no
 **Predicted** (the model trains, and Speak cannot run it), and several
 speakers normalized each on their own while the **speaker** pin is not wired.
 
-A graph with these two nodes trains, evaluates and resumes. Speak does not
-run it yet, and **Code** refuses it by name.
+A graph with these two nodes trains, evaluates and resumes, and
+[Speak](#hear-the-model-speak) runs it: there is no recording to measure, so
+each character gets the pitch the pitch head predicts for it. **Code** refuses
+it by name.
 
 ### Name the Mel to hear
 
@@ -676,6 +678,14 @@ you type. It needs a graph whose Length Regulator reads **Predicted
 durations**, trained on a paired speech set through a Mel Spectrogram. It
 reads the checkpoint folder alone, not the recordings or the graph on the
 canvas.
+
+A model that learnt the [recordings' pitch](#give-the-model-the-recordings-pitch)
+speaks with the pitch its own pitch head predicts for each character, in the
+voice of the speaker you pick. Without a pitch head it is refused, by the name
+of its Duration Average: wire a **Time Distributed** with 1 unit into
+**Predicted** and into an **MSE Loss** on the node's output, and train again. A
+checkpoint that does not hold the scale of the pitch it was trained on is
+refused too.
 
 1. Open the window. It loads the last model trained or loaded in this session,
    when that run kept a best checkpoint. For another model, choose **Change
