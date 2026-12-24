@@ -4,6 +4,7 @@
 
 #include "../src/core/data_studio_presentation.h"
 #include "../src/core/preparation_recipe.h"
+#include "../src/core/prepare_drafts.h"
 #include "../src/core/subgraph_order.h"
 
 #include <cstdlib>
@@ -42,6 +43,39 @@ GraphNode Ran(GraphNode n, int64_t rows, int64_t cols, double seconds, std::stri
 }
 
 const JobView& JobOfView(const View& v, Job job) { return v.jobs[static_cast<size_t>(job)]; }
+
+void CheckPrepareDrafts() {
+    GraphNode wrapper = Node(2, NodeType::Subgraph, "A");
+    wrapper.recipe = true;
+    wrapper.recipe_steps = {12};
+    GraphSnapshot graph({wrapper, Node(12, NodeType::SQLQuery, "Alpha"), Node(4, NodeType::SQLQuery, "Loose")});
+    gui::MLNode alpha{};
+    alpha.id = 12;
+    alpha.type = NodeType::SQLQuery;
+    alpha.parameters["query"] = "SELECT * FROM input WHERE f0 >= 32";
+    const auto original = StepSource::Read(alpha);
+    PrepareDrafts drafts;
+    drafts.Put(12, {original, {"SELECT * FROM input WHERE f0 >= 3", ""}, 1});
+    drafts.Put(4, {{"SELECT 1", ""}, {"SELECT 2", ""}, 1});
+    drafts.Refresh(graph, false);
+    Check(drafts.HasAny(wrapper.recipe_steps) && drafts.HasAny({4}) && !drafts.HasAny({13}),
+          "recipe and loose drafts are separate across refreshes");
+    Check(!drafts.Take(13), "a new selection cannot inherit a draft from another step");
+    auto draft = drafts.Take(12);
+    Check(draft && draft->original.Matches(&alpha) && draft->edited.query.ends_with(">= 3") && draft->mode == 1 &&
+              !drafts.Has(12) && drafts.Has(4), "switch back restores only Alpha and consumes its parked draft");
+    alpha.parameters["guided_ops"] = "external";
+    Check(!draft->original.Matches(&alpha), "same SQL with changed operations conflicts");
+    alpha.parameters.erase("guided_ops");
+    alpha.parameters["query"] = "SELECT 3";
+    Check(!draft->original.Matches(&alpha) && !draft->original.Matches(nullptr), "edited and deleted steps conflict");
+    drafts.Put(12, std::move(*draft));
+    drafts.Refresh(GraphSnapshot({Node(4, NodeType::FilterRows, "Reused")}), false);
+    Check(!drafts.Has(4) && !drafts.Has(12), "type changes and deleted steps drop drafts");
+    drafts.Put(4, {{"SELECT 1", ""}, {"SELECT 2", ""}, 1});
+    drafts.Refresh(graph, true);
+    Check(!drafts.Has(4), "a graph replacement never inherits drafts for reused IDs");
+}
 
 void CheckRecipeSnapshot() {
     auto step = [](int id, NodeType type) {
@@ -163,6 +197,7 @@ void CheckRecipeSnapshot() {
 }  // namespace
 
 int main() {
+    CheckPrepareDrafts();
     CheckRecipeSnapshot();
     {
         Input graph;
