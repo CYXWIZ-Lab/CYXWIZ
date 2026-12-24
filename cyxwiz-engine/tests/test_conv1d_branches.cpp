@@ -700,6 +700,32 @@ void CheckPadding() {
     }
 }
 
+// A graph's Flatten writes 0 after each row's own steps, whatever is there (a
+// Sigmoid makes 0.5 of a Conv1D's 0), and passes no gradient back to them.
+void CheckFlattenPadding() {
+    constexpr size_t kRows = 2, kLong = 4, kChannels = 3;
+    const std::vector<int32_t> own = {4, 1};
+    std::vector<float> steps(kRows * kLong * kChannels), up(steps.size()), flat(steps.size(), 0.0f), back(steps.size(), 0.0f);
+    for (size_t i = 0; i < steps.size(); ++i) {
+        steps[i] = static_cast<float>(i + 1);
+        up[i] = static_cast<float>(100 + i);
+    }
+    for (size_t b = 0; b < kRows; ++b)
+        for (size_t t = 0; t < static_cast<size_t>(own[b]); ++t)
+            for (size_t c = 0; c < kChannels; ++c) {
+                const size_t step = (b * kLong + t) * kChannels + c, column = (b * kChannels + c) * kLong + t;
+                flat[column] = steps[step];
+                back[step] = up[column];
+            }
+    cyxwiz::SequenceStepsFlattenModule flatten;
+    flatten.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+        cyxwiz::Tensor({kRows}, own.data(), cyxwiz::DataType::Int32), kLong));
+    Check(Host(flatten.Forward(cyxwiz::Tensor({kRows, kLong, kChannels}, steps.data()))) == flat,
+          "a Flatten on steps writes 0 after each row's own");
+    Check(Host(flatten.Backward(cyxwiz::Tensor({kRows, kLong * kChannels}, up.data()))) == back,
+          "and passes them no gradient");
+}
+
 constexpr size_t kWindow = 6, kHidden = 4;
 
 // Data Input (a series of `channels` columns) -> Time Series Window (kWindow
@@ -1234,6 +1260,7 @@ int main() {
             Check(facts.right, c.name + " gives the numbers of its layers run by hand (" + facts.outcome + ")");
         CheckRefusals();
         CheckPadding();
+        CheckFlattenPadding();
         cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("conv1d_branches");
         CheckRecurrentOnWindows();
         CheckChainsOnWindows();
