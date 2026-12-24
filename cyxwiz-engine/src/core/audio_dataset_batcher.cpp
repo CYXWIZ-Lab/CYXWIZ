@@ -1,4 +1,5 @@
 #include "audio_dataset_batcher.h"
+#include "sample_transform_history.h"
 #include "audio_augmentation.h"
 #include "audio_clip_policy.h"
 #include "batch_uploads.h"
@@ -140,6 +141,29 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     // Clip numbers in the dataset: test results name the clips with them.
     batch.row_ids.assign(indices, indices + actual_size);
     batch.size = actual_size;
+    if (TakeTrace(actual_size)) try {
+        auto trace=std::make_shared<backward_history::BatchReceipt>();
+        trace->rows=batch.row_ids;
+        const bool reuse=reader_.SetKind()==PreparedAudioKind::Features;
+        const auto shape=std::to_string(frames)+" frames x "+std::to_string(reader_.FeatureShape().bins)+" bins";
+        if (!reuse && augment && preprocessing.has_augmentation && preprocessing.augmentation.OnWaveforms())
+            trace->Add("Waveform augmentation","Waveform","Augmentation stage",[](size_t) {
+                return std::string("Training stage ran. Individual draws unavailable.");
+            });
+        trace->Add("Audio features",reuse?"Prepared features":"Waveforms",shape,[&](size_t i) {
+            return std::string(reuse?"Reused":"Computed")+"   Clip "+std::to_string(indices[i])+
+                "   "+std::to_string(own_frames.at(i))+" valid frames   "+
+                std::to_string(frames-own_frames.at(i))+" padded";
+        });
+        if (reader_.Statistics()!="none") trace->Add("Normalize",shape,shape,[&](size_t) {
+            return "Statistics   "+reader_.Statistics();
+        });
+        if (augment && preprocessing.has_augmentation && preprocessing.augmentation.OnFeatures())
+            trace->Add("Feature masking",shape,shape,[](size_t) {
+                return std::string("Training stage ran. Individual masks unavailable.");
+            });
+        batch.trace=std::move(trace);
+    } catch (...) {}
     return batch;
 }
 

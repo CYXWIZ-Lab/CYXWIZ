@@ -26,7 +26,7 @@ void TokenRowLengths::Configure(const std::optional<TokenPadding>& padding,
     padding_ = padding;
 }
 
-std::vector<int32_t> TokenRowLengths::Count(const float* ids, size_t rows, size_t width, const int64_t* row_ids) {
+std::vector<int32_t> TokenRowLengths::Count(const float* ids, size_t rows, size_t width, const int64_t* row_ids, bool clamp) {
     std::vector<int32_t> lengths(rows, 1);
     if (!padding_) return lengths;
     const float pad = static_cast<float>(padding_->pad_id);
@@ -45,7 +45,7 @@ std::vector<int32_t> TokenRowLengths::Count(const float* ids, size_t rows, size_
                 ": rows must be padded at the end; pad the text after its tokens");
         }
         if (tokens == 0) ++empty_rows_;
-        lengths[r] = ClampedTokenLength(tokens, width);
+        lengths[r] = clamp ? ClampedTokenLength(tokens, width) : static_cast<int32_t>(tokens);
     }
     return lengths;
 }

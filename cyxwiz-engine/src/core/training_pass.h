@@ -94,6 +94,7 @@ public:
     bool Sequences() const { return kind_ != StepKind::Rows; }
     size_t NumBatches() const { return batcher_->GetNumBatches(); }
     const IBatcher* Batcher() const { return batcher_; }
+    void TracePrefix(size_t rows);
     bool Complete() const { return batcher_->IsEpochComplete(); }
     void Reset() { batcher_->Reset(); }
     // A run resumed inside an epoch skips the batches its checkpoint trained
@@ -359,6 +360,8 @@ Tensor EvaluateStep(IExecutableModel& model, Loss& loss, const TrainingConfigura
 // The same for every loss of the objective: each loss's sums in `pass`, the
 // targets the model makes read into `step` after the forward
 // (batches.ReadMadeTargets). Returns the first head's output.
+std::vector<Tensor> EvaluateHeads(IExecutableModel& model, const TrainingConfiguration& config,
+                                  TrainingPassBatches& batches, TrainingStepInput& step, ObjectivePass& pass);
 Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, TrainingPassBatches& batches,
                     TrainingStepInput& step, ObjectivePass& pass);
 

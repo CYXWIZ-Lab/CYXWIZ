@@ -3882,13 +3882,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         const bool trace_batch = batch_num == 0 && studio_live_ && studio_live_->record_history &&
             epoch >= 1 && epoch <= backward_history::kEpochs && !preference_reference_ &&
             !studio_graph_.empty() && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save);
-        std::shared_ptr<backward_history::ImageReceipt> image_receipt;
-        if (trace_batch) {
-            if (const auto* images=dynamic_cast<const ImageDatasetBatcher*>(sample_trace::Prepared(batches.Batcher()))) {
-                image_receipt=std::make_shared<backward_history::ImageReceipt>();
-                images->TraceFirstBatch(image_receipt);
-            }
-        }
+        if (trace_batch) batches.TracePrefix(1);
         const auto fetch_start = std::chrono::steady_clock::now();
         if (!batches.Next(step)) break;
         TrainingProfileStageFence();
@@ -3940,8 +3934,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     ? resume_identity_.partition_fingerprint : "roles-v1:" + snapshot_run_record_.trace.membership;
                 record.device = GetLiveMetrics().randomness.execution_device;
                 if (step.batch->row_ids.size() <= 65536) record.rows = step.batch->row_ids;
-                if (image_receipt && !record.rows.empty() && image_receipt->rows==record.rows)
-                    record.transforms=std::move(image_receipt->steps);
+                const auto& receipt=step.batch->trace;
+                if (receipt && !record.rows.empty() && receipt->rows==record.rows)
+                    record.transforms=std::move(receipt->steps);
                 history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
             }
             // Preserve existing instrumentation through the entire observed step.
@@ -4248,7 +4243,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     return pass_samples;
 }
 
-ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batches) {
+ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batches, int validation_epoch) {
     // The pass's loss and metrics summed on the device, read once at its end
     // (TOFIX242 2.2a); one pass for every kind of data (2.2c).
     if (!objective_) throw std::runtime_error("TrainingExecutor: the loss is not built");
@@ -4260,6 +4255,16 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     double fetch_max_ms = 0.0;
 
     batches.Reset();
+    std::optional<backward_history::Validation> trace;
+    if (validation_epoch>0 && validation_epoch<=backward_history::kEpochs &&
+        studio_live_ && studio_live_->record_history && !preference_reference_ && !batches.Sequences() &&
+        !studio_graph_.empty() && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save) &&
+        objective_->Count()<=16) {
+        trace.emplace();
+        trace->run=snapshot_run_record_.run_id;
+        trace->epoch=validation_epoch;
+    }
+    batches.TracePrefix(trace ? backward_history::kValidationRows : 0);
     TrainingStepInput step;
     while (!batches.Complete()) {
         if (ShouldStop()) break;
@@ -4286,7 +4291,25 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
                 pair_margins.Add(pairs.margins);
                 last_predictions_ = std::move(pairs.chosen_logits);
             } else {
-                last_predictions_ = EvaluateStep(*model_, config_, batches, step, pass);
+                if (trace && trace->processed<backward_history::kValidationRows &&
+                    (!step.batch || step.batch->HasSparseFeatures() || !step.Rows() || step.size>4096 ||
+                     step.batch->row_ids.size()!=step.size)) trace.reset();
+                if (trace && trace->processed<backward_history::kValidationRows) {
+                    backward_history::Pass observed;
+                    observed.rows=step.batch->row_ids;
+                    std::optional<backward_history::LossCapture> tap;
+                    tap.emplace(*objective_,observed);
+                    auto heads=EvaluateHeads(*model_,config_,batches,step,pass);
+                    tap.reset();
+                    trace->Append(*objective_,step,heads,observed);
+                    last_predictions_=std::move(heads.front());
+                } else {
+                    last_predictions_=EvaluateStep(*model_,config_,batches,step,pass);
+                }
+                if (trace) {
+                    trace->processed+=step.size;
+                    ++trace->batches;
+                }
             }
         } catch (...) {
             RethrowNamingBatch("Batch " + std::to_string(evaluation.batches) + " of the evaluation after epoch " +
@@ -4303,6 +4326,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     }
     // The total: early stopping and the best checkpoint follow it (design section 17).
     evaluation.loss = pass.Total();
+    if (trace && !ShouldStop() && batches.Complete()) trace->Finish(*objective_,pass);
     if (pass.Count() > 1)
         for (size_t i = 0; i < pass.Count(); ++i) evaluation.losses.push_back(pass.Loss(i));
     evaluation.accuracy = metrics.Accuracy();
@@ -4338,7 +4362,7 @@ bool TrainingExecutor::RunValidation(TrainingPassBatches& batches) {
         const PassMark validating(
             [this](TrainingRunPass pass) { UpdateMetrics([pass](TrainingMetrics& m) { m.pass = pass; }); },
             TrainingRunPass::Validation);
-        return Evaluate(batches);
+        return Evaluate(batches,GetLiveMetrics().current_epoch);
     }();
     const bool sequences = batches.Sequences();
     if (evaluation.batches == 0 || (sequences && evaluation.token_count == 0)) return NoValidation();

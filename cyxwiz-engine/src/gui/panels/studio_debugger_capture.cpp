@@ -93,7 +93,7 @@ void StudioDebuggerPanel::RenderCaptureControl() {
     ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
     ImGui::SetItemTooltip("Session only. Records the next training runs independently of evaluation snapshots. Excludes sparse CSR and preference training.");
     if (StudioLiveDebug::record_next_runs)
-        WrappedNote("Batch 1 of epochs 1-8. Up to 512 observations and 128 values per pin. Sample trace can store row IDs, split evidence, image transform decisions, class targets, scores and loss contributions. Device reads may slow these batches.");
+        WrappedNote("Epochs 1-8. Training batch 1 stores up to 512 observations and 128 values per pin. Sample trace also saves up to 128 validation rows per epoch. Includes row IDs, splits, transforms, targets, predictions and supported loss terms. Device reads can slow these batches.");
     ImGui::SeparatorText("Evaluation snapshots");
     if (RenderLayerCaptureControls(settings)) capture_session_ = settings;
 

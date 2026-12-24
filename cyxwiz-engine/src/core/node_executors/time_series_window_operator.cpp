@@ -153,7 +153,8 @@ TimeSeriesWindowOperator::InferOutputSchema(
     if (!segment_col_.empty()) {
         fields.push_back(arrow::field("__segment_id", arrow::int64()));
     }
-    return arrow::schema(fields);
+    return arrow::schema(fields, arrow::key_value_metadata({"cyxwiz.input_width","cyxwiz.shift"},
+                         {std::to_string(input_width_),std::to_string(shift_)}));
 }
 
 arrow::Result<std::shared_ptr<arrow::Table>>

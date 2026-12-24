@@ -18,6 +18,8 @@ struct LossTrace {
     virtual void OnCrossEntropy(const Loss* owner, const af::array& terms,
         const af::array& mass, const af::array& valid, const af::array* denominator,
         const af::array& reduced, float smoothing) noexcept = 0;
+    virtual void OnRowReduction(const Loss*, const char*, const af::array&, const af::array&,
+        const af::array&, const af::array*, const af::array&) noexcept {}
 };
 struct ImageTrace {
     virtual void OnOperation(const image::ImageOp&, const image::ImageOpDraws&,

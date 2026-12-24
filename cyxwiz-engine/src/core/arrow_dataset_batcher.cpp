@@ -1,4 +1,5 @@
 #include "dataset_batcher.h"
+#include "sample_transform_history.h"
 #include "sample_trace_presentation.h"
 #include "sample_trace_partition.h"
 #include "batch_uploads.h"
@@ -661,6 +662,7 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
         // converted and normalised once per run, one lookup on the device per
         // batch instead of a host gather, a copy and an upload.
         bool resident = false;
+        std::vector<int32_t> counts;
         auto& sample = batch.loader;
         sample.allowed = num_workers_;
         sample.columns = static_cast<int>(feature_cols_.size());
@@ -677,10 +679,9 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
                 positions[b] = position;
             }
             if (resident && token_lengths_.Active()) {
-                std::vector<int32_t> lengths(actual_batch_size);
+                counts.resize(actual_batch_size);
                 for (size_t b = 0; b < actual_batch_size; ++b)
-                    lengths[b] = resident_lengths_[static_cast<size_t>(positions[b])];
-                batch.lengths = token_lengths_.Upload(lengths);
+                    counts[b] = resident_lengths_[static_cast<size_t>(positions[b])];
             }
             if (resident && !resident_host_.empty()) {
                 // ArrayFire's CPU backend: the rows are already float and
@@ -708,8 +709,46 @@ Batch ArrowDatasetBatcher::AssembleBatch(const int64_t* batch_rows, size_t actua
             GatherFeatures(table, batch_rows, actual_batch_size, batch_data.data(), sample);
             // The real tokens of each row, from the ids before Normalize
             if (token_lengths_.Active())
-                batch.lengths = token_lengths_.Upload(
-                    token_lengths_.Count(batch_data.data(), actual_batch_size, num_features_, batch_rows));
+                counts=token_lengths_.Count(batch_data.data(), actual_batch_size, num_features_, batch_rows, false);
+        }
+
+        if (TakeTrace(actual_batch_size)) try {
+            auto trace=std::make_shared<backward_history::BatchReceipt>();
+            trace->rows=batch.row_ids;
+            const auto start=table->GetColumnByName("__target_start_index");
+            const auto end=table->GetColumnByName("__target_end_index");
+            const auto segment=table->GetColumnByName("__segment_id");
+            if (start && end && start->type()->id()==arrow::Type::INT64 && end->type()->id()==arrow::Type::INT64) {
+                auto integer=[](const auto& col,int64_t row)->std::optional<int64_t> {
+                    if (!col || col->type()->id()!=arrow::Type::INT64) return {};
+                    const auto s=col->GetScalar(row);
+                    if (!s.ok() || !(*s)->is_valid) return {};
+                    return static_cast<const arrow::Int64Scalar&>(**s).value;
+                };
+                const auto metadata=table->schema()->metadata();
+                trace->Add("Forecast window","Source indices","Prepared window",[&](size_t i) {
+                    const auto row=batch_rows[i];
+                    const auto a=integer(start,row), b=integer(end,row), seg=integer(segment,row);
+                    if (!a || !b) return std::string("Target span unavailable");
+                    std::string detail;
+                    if (metadata && metadata->Contains("cyxwiz.input_width") && metadata->Contains("cyxwiz.shift")) {
+                        const auto width=std::stoll(metadata->Get("cyxwiz.input_width").ValueOrDie());
+                        const auto shift=std::stoll(metadata->Get("cyxwiz.shift").ValueOrDie());
+                        if (shift>0 && width>0 && *a>=shift && *a-shift+1>=width)
+                            detail="Input "+std::to_string(*a-shift+1-width)+" to "+std::to_string(*a-shift)+"   ";
+                    }
+                    return detail+"Target "+std::to_string(*a)+" to "+std::to_string(*b)+
+                           (seg?"   Segment "+std::to_string(*seg):"");
+                });
+            }
+            trace->Table(num_features_,resident?"Resident lookup":"Gathered for this batch",
+                         normalize_.active,float_targets && !target_scales_.empty());
+            if (!counts.empty()) trace->Tokens(counts,num_features_);
+            batch.trace=std::move(trace);
+        } catch (...) { /* Optional metadata cannot change the batch. */ }
+        if (!counts.empty()) {
+            for (auto& n:counts) if (!n) n=1;
+            batch.lengths=token_lengths_.Upload(counts);
         }
 
         // The label and any further regression targets through the one typed
@@ -922,7 +961,7 @@ bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::T
         GatherFeatures(table, base_indices_.data(), rows, values.data(), sample);
         sample.prepared = true;
         if (token_lengths_.Active())
-            resident_lengths_ = token_lengths_.Count(values.data(), rows, num_features_, base_indices_.data());
+            resident_lengths_ = token_lengths_.Count(values.data(), rows, num_features_, base_indices_.data(), false);
         NormalizeInPlace(values);
         std::vector<int32_t> position(static_cast<size_t>(table->num_rows()), -1);
         for (size_t i = 0; i < rows; ++i) {

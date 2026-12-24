@@ -45,6 +45,7 @@ public:
 
     // Inspect the prepared source during setup, before GetNextBatch starts the worker.
     const IBatcher* PreparedSource() const { return source_; }
+    void TraceSourcePrefix(size_t rows) { source_->TracePrefix(rows); }
 
     ~PrefetchBatcher() override {
         StopWorker();

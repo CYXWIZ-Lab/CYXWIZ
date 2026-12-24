@@ -719,7 +719,7 @@ private:
     // Returns the samples this pass trained (its batches' sizes summed).
     size_t RunTrainingEpoch(TrainingPassBatches& batches, int epoch, BatchCallback batch_cb);
     // One evaluation pass (forward only), read once at its end.
-    ObjectiveEvaluationMetrics Evaluate(TrainingPassBatches& batches);
+    ObjectiveEvaluationMetrics Evaluate(TrainingPassBatches& batches, int validation_epoch = 0);
     // Validation into the metrics; false when nothing was evaluated (an empty
     // validation part, warned once a run).
     bool RunValidation(TrainingPassBatches& batches);

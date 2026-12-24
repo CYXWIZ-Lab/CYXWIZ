@@ -35,6 +35,32 @@ LossTrace* ExchangeLossTrace(LossTrace* next) noexcept {
     return prior;
 }
 
+void loss_detail::TraceRows(const Loss* owner, const char* kind, const af::array& terms,
+                            const af::array* mask, const af::array& reduced, Reduction reduction) noexcept try {
+    if (!loss_trace || reduction == Reduction::None || terms.dims(0) > 4096 || !terms.elements()) return;
+    // Semantic dimension 0 is the batch. Reduce features on the producing device.
+    const auto n = terms.dims(0), width = terms.elements() / n;
+    const auto sumRows = [=](const af::array& a) -> af::array {
+        return af::sum(af::moddims(a, n, width), 1);
+    };
+    const auto mass = mask ? sumRows(*mask) : af::constant(static_cast<float>(width), n, f32);
+    const auto valid = (mass > 0).as(f32);
+    af::array divisor;
+    if (reduction == Reduction::Mean)
+        divisor = mask ? af::sum(af::flat(mass)) : af::constant(static_cast<float>(terms.elements()), 1, f32);
+    loss_trace->OnRowReduction(owner, kind, sumRows(terms), mass, valid,
+                               reduction == Reduction::Mean ? &divisor : nullptr, reduced);
+} catch (...) {
+    // No observer failure can replace a loss or select another backend.
+}
+
+af::array loss_detail::ReduceAndTrace(const Loss* owner, const char* kind, const af::array& terms,
+                                     Reduction reduction) {
+    auto reduced = ApplyReduction(terms, reduction);
+    if (loss_trace) TraceRows(owner, kind, terms, nullptr, reduced, reduction);
+    return reduced;
+}
+
 CrossEntropyLoss::CrossEntropyLoss(Reduction reduction, int ignore_index)
     : CrossEntropyLoss(reduction, ignore_index, {}) {}
 
@@ -637,6 +663,8 @@ Tensor NLLLoss::Forward(const Tensor& predictions, const Tensor& targets) {
             loss = loss / af::sum(af::flat(valid_rows));
         }
         loss.eval();
+        if (loss_trace && predictions.Shape().size()==2)
+            TraceRows(this, "NLL", per_sample_loss, &valid_rows, loss, reduction_);
         return Tensor::FromSemanticArray(loss, {1});
     } catch (const af::exception& e) {
         loss_detail::ThrowLossDeviceError("NLLLoss::Forward", e);

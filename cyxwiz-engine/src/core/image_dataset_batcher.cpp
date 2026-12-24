@@ -179,14 +179,15 @@ Tensor ImageDatasetBatcher::GatherRows(const size_t* indices, size_t n) {
 }
 
 namespace {
-// Created on the producing thread only for the scheduled first batch.
+// Created on the producing thread only for the scheduled capture prefix.
 // Keep host-side draw metadata, never pixels or generated noise arrays.
 class TraceImages final : public ImageTrace {
-    backward_history::ImageReceipt& receipt_;
+    backward_history::BatchReceipt& receipt_;
     const image::ImageAugmentation& plan_;
     ImageTrace* previous_;
     size_t total_;
     const size_t* rows_;
+    bool training_;
     bool failed_ = false;
 
     static std::string Dimensions(image::ImageShape s) {
@@ -208,13 +209,13 @@ class TraceImages final : public ImageTrace {
     }
     void Fail() noexcept { failed_=true; receipt_.steps.clear(); }
 public:
-    TraceImages(backward_history::ImageReceipt& receipt, const image::ImageAugmentation& plan,
-                const size_t* rows, size_t total, image::ImageShape shape, std::optional<uint32_t> seed) noexcept
-        : receipt_(receipt), plan_(plan), previous_(ExchangeImageTrace(this)), total_(total), rows_(rows) {
+    TraceImages(backward_history::BatchReceipt& receipt, const image::ImageAugmentation& plan,
+                const size_t* rows, size_t total, image::ImageShape shape, bool training, std::optional<uint32_t> seed) noexcept
+        : receipt_(receipt), plan_(plan), previous_(ExchangeImageTrace(this)), total_(total), rows_(rows), training_(training) {
         try {
             receipt_.rows.assign(rows,rows+total);
             Append("Prepared image",shape,shape,[&](size_t i) {
-                return "Index "+std::to_string(rows[i])+(seed?"   Epoch augmentation seed "+std::to_string(*seed):"");
+                return "Index "+std::to_string(rows[i])+(training && seed?"   Epoch augmentation seed "+std::to_string(*seed):"");
             });
         } catch (...) { Fail(); }
     }
@@ -222,10 +223,15 @@ public:
     void OnOperation(const image::ImageOp& op, const image::ImageOpDraws& d,
                      const image::ImageShape& in, const image::ImageShape& out) noexcept override try {
         Append(ImageOpText(op),in,out,[&](size_t i) {
+            // Validation draws centered coordinates for crops and no draw for training-only ops.
+            const bool centered=!training_ && (op.kind==image::ImageOpKind::RandomCrop ||
+                                                op.kind==image::ImageOpKind::RandomResizedCrop);
+            if (!training_ && !centered && image::IsRandomImageOp(op.kind))
+                return std::string("Skipped for validation");
             if (i<d.apply.size() && !d.apply[i]) return std::string("Skipped");
             if (i<d.box_height.size() && !d.box_height[i]) return std::string("Unchanged");
             std::ostringstream s;
-            s << "Applied";
+            s << (centered?"Center crop":"Applied");
             if (i<d.top.size()) {
                 s << "   x " << d.left.at(i) << "   y " << d.top[i];
                 if (op.padding) s << "   padding " << op.padding;
@@ -278,13 +284,17 @@ Batch ImageDatasetBatcher::GetNextBatch() {
     if (!images_ || IsEpochComplete()) return {};
     const size_t actual_size = std::min(static_cast<size_t>(batch_size_), epoch_order_.size() - current_idx_);
     if (actual_size == 0) return {};
-    auto receipt=std::move(first_trace_);
+    std::shared_ptr<backward_history::BatchReceipt> receipt;
     std::optional<TraceImages> trace;
-    if (receipt && current_idx_==0 && current_phase_==BatcherPhase::Train && actual_size<=65536)
-        trace.emplace(*receipt,augmentation_,epoch_order_.data(),actual_size,decoded_shape_,augmentation_seed_);
+    if (TakeTrace(actual_size)) {
+        receipt=std::make_shared<backward_history::BatchReceipt>();
+        trace.emplace(*receipt,augmentation_,epoch_order_.data()+current_idx_,actual_size,decoded_shape_,
+                      current_phase_==BatcherPhase::Train,augmentation_seed_);
+    }
     Batch batch = AssembleBatch(epoch_order_.data() + current_idx_, actual_size,
                                 current_phase_ == BatcherPhase::Train);
     if (trace) trace->Finish(sample_shape_);
+    batch.trace=std::move(receipt);
     current_idx_ += actual_size;
     batch.last = IsEpochComplete();
     return batch;
@@ -369,7 +379,7 @@ Batch ImageDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
 }
 
 void ImageDatasetBatcher::Reset() {
-    first_trace_.reset();
+    TracePrefix(0);
     augmentation_seed_.reset();
     // The current phase's part; only train batches are shuffled.
     epoch_order_ = Part(current_phase_);

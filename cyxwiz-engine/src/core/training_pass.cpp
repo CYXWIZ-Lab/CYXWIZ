@@ -1,4 +1,5 @@
 #include "training_pass.h"
+#include "prefetch_batcher.h"
 
 #include "classification_decision.h"
 #include "label_policy.h"
@@ -601,8 +602,14 @@ Tensor ObjectivePass::BatchTotal(const std::vector<Tensor>& batch_losses) const 
     return total;
 }
 
-Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, TrainingPassBatches& batches,
-                    TrainingStepInput& step, ObjectivePass& pass) {
+void TrainingPassBatches::TracePrefix(size_t rows) {
+    if (!batcher_) return;
+    if (auto* prefetch=dynamic_cast<PrefetchBatcher*>(batcher_)) prefetch->TraceSourcePrefix(rows);
+    else batcher_->TracePrefix(rows);
+}
+
+std::vector<Tensor> EvaluateHeads(IExecutableModel& model, const TrainingConfiguration& config,
+                                  TrainingPassBatches& batches, TrainingStepInput& step, ObjectivePass& pass) {
     std::vector<Tensor> heads;
     heads.reserve(pass.Count());
     heads.push_back(ForwardStep(model, config, step));
@@ -610,6 +617,12 @@ Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config
     // The other heads of a graph with several losses (RunObjective::Predictions).
     for (size_t i = 1; i < pass.Count(); ++i) heads.push_back(model.Prediction(i));
     pass.AddStep(heads, step, true);
+    return heads;
+}
+
+Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, TrainingPassBatches& batches,
+                    TrainingStepInput& step, ObjectivePass& pass) {
+    auto heads=EvaluateHeads(model,config,batches,step,pass);
     return std::move(heads.front());
 }
 

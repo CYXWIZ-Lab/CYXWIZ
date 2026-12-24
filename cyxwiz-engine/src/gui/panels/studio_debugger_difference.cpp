@@ -719,8 +719,8 @@ void StudioDebuggerPanel::RenderNumericalDifferences() {
     q.kind = history ? td::Kind::History : v.mode == 1 ? td::Kind::Gradients : td::Kind::Outputs;
     if (history) {
         ImGui::Checkbox("Record backward history", &StudioLiveDebug::record_next_runs);
-        ImGui::SetItemTooltip("Applies to future training runs in this session. Includes sample IDs, supported image transforms, targets, scores and losses. Device reads can slow a batch. Excludes sparse CSR and preference training.");
-        ImGui::TextWrapped("Batch 1 of epochs 1-8. Up to 512 observations and 128 values per pin.");
+        ImGui::SetItemTooltip("Applies to future training runs in this session. Includes sample IDs, supported transforms, targets, scores and losses. Device reads can slow a batch. Excludes sparse CSR and preference training.");
+        ImGui::TextWrapped("Epochs 1-8. Training batch 1 stores up to 512 observations and 128 values per pin. Also saves up to 128 validation rows per epoch.");
     } else if (q.kind == td::Kind::Gradients)
         ImGui::TextWrapped("Backward pass on the fixed evaluation batch. Compare how sensitive the loss was to each parameter.");
     else ImGui::TextWrapped("Forward calls in A order. Only recorded epochs are compared.");

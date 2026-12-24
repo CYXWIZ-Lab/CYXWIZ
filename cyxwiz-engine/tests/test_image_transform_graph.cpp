@@ -643,7 +643,12 @@ void CheckBatcher() {
 
     batcher.SetPhase(cyxwiz::BatcherPhase::Val);
     batcher.Reset();
+    batcher.TracePrefix(2);
     const auto val = batcher.GetNextBatch();
+    Check(val.trace && val.trace->rows==val.row_ids && val.trace->steps.size()>=3 &&
+          val.trace->steps[1].decisions.at(0)=="Skipped for validation" &&
+          val.trace->steps[2].decisions.at(1)=="Center crop   x 1   y 1",
+          "validation history reports the actual center crop and disabled training-only flip");
     Check(val.size == 2 && val.data.Shape() == std::vector<size_t>({2, 2, 2, 3}),
           "validation batch is [2, 2, 2, 3]");
     const float* v = val.data.ReadData<float>();
@@ -682,9 +687,9 @@ void CheckBatcher() {
     }
     Check(refused, "an image number past the set is refused");
 
-    auto receipt=std::make_shared<cyxwiz::backward_history::ImageReceipt>();
-    batcher.TraceFirstBatch(receipt);
+    batcher.TracePrefix(1);
     const auto train = batcher.GetNextBatch();
+    auto receipt=train.trace;
     Check(receipt->rows==train.row_ids && receipt->steps.size()>=3 &&
           receipt->steps[1].decisions.at(0)=="Applied" &&
           receipt->steps[2].decisions.at(1).find("x ")!=std::string::npos,
@@ -707,9 +712,9 @@ void CheckBatcher() {
           "validation labels stay one-hot");
     mixing.SetPhase(cyxwiz::BatcherPhase::Train);
     mixing.Reset();
-    receipt=std::make_shared<cyxwiz::backward_history::ImageReceipt>();
-    mixing.TraceFirstBatch(receipt);
+    mixing.TracePrefix(1);
     const auto mixed = mixing.GetNextBatch();
+    receipt=mixed.trace;
     Check(receipt->rows==mixed.row_ids && receipt->steps.at(1).name=="MixUp" &&
           receipt->steps[1].decisions.size()==2,"mix decisions belong to individual batch slots");
     Check(mixed.labels.Shape() == std::vector<size_t>({2, 2}), "mixed labels keep [N, C]");

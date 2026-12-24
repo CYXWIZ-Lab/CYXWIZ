@@ -78,8 +78,10 @@ share of the loss, [inspect a training slot](studio-debugger-sample-detail.md).
 2. Select **Next epoch**. Compare the same item. This pass evaluates
    fixed inputs with the saved model. The training batch can contain
    different rows. A missing snapshot leaves the item unavailable.
-3. Select a validation point. **Validation** shows aggregate metrics only.
-   A fixed item can come from any split.
+3. Select a validation point. **Validation** shows the epoch summary
+   and, when captured, individual rows from that pass.
+   [Compare validation heads](studio-debugger-sample-detail.md#compare-validation-heads)
+   to inspect the predictions and loss shares. A fixed item can come from any split.
 
 For example, in a two-epoch sentiment recording, **Next mismatch** selected
 item 3, source index 2. The positive target rose from 44.40% to 46.96%.

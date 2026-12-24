@@ -1,6 +1,7 @@
 #include "studio_debugger_panel.h"
 #include "studio_debugger_widgets.h"
 #include "../../core/backward_history.h"
+#include "../../core/validation_trace_presentation.h"
 #include "../../core/layer_tensor_reader.h"
 #include "../../core/project_manager.h"
 #include "../../core/studio_recording.h"
@@ -13,14 +14,21 @@
 namespace cyxwiz {
 namespace st = sample_trace;
 namespace bh = backward_history;
+namespace vt = validation_trace;
 
 struct PinCursor {
     int section = 0;
     size_t event = SIZE_MAX, element = 0, stage = 0, resolved = SIZE_MAX;
 };
 
+using ValidationTrend=std::vector<std::vector<bh::ValidationHead>>;
+
 struct StudioDebuggerPanel::SampleTraceView {
-    PinCursor pin;
+    ValidationTrend trend;
+    PinCursor pin, validation_pin;
+    vt::Cursor selection;
+    std::optional<bh::Validation> validation, prior;
+    std::string validation_error;
     std::string project, run, error;
     int epoch = 0;
     size_t slot = 0, head = 0;
@@ -381,7 +389,7 @@ void AllHeads(const bh::Pass& pass,size_t slot) {
 }
 
 void LossDetail(const bh::Pass& pass,const bh::Event& ev,size_t& slot) {
-    CardHeading("Cross-entropy contribution");
+    CardHeading("Loss contribution");
     Note(ev.name+" #"+std::to_string(ev.node),DebuggerBright());
     const auto h=static_cast<size_t>(-2LL-ev.module);
     const auto* loss=RowTerms(pass,ev);
@@ -394,8 +402,11 @@ void LossDetail(const bh::Pass& pass,const bh::Event& ev,size_t& slot) {
     if (!value) { Note("Reduction is undefined or non-finite.",DebuggerWarning()); return; }
     Note(!loss->valid[slot]?"Ignored by this head":loss->mass[slot]==0?"Zero target weight":"Included",
          !loss->valid[slot]?DebuggerMuted():DebuggerSuccess());
-    Fact("Weighted row term",Number(loss->terms[slot]));
-    Tip("Cross-entropy after class weighting and smoothing, before batch reduction.");
+    Fact("Objective",loss->kind);
+    if (loss->kind=="Smooth L1" || loss->kind=="Huber") Fact("Transition",Number(loss->parameter));
+    if (loss->kind=="BCE with logits") Fact("Positive weight",Number(loss->parameter));
+    Fact("Row term",Number(loss->terms[slot]));
+    Tip("Sum of this slot's included terms before the batch reduction and head weight.");
     if (loss->mean) {
         Fact("Row share of divisor",Number(loss->mass[slot]));
         Tip("Amount this row adds to the mean divisor before smoothing. A zero weight can still leave a smoothed term.");
@@ -406,7 +417,7 @@ void LossDetail(const bh::Pass& pass,const bh::Event& ev,size_t& slot) {
         if (loss->class_weight_count>loss->class_weights.size()) Note("Showing the first 128 class weights.");
         ImGui::TreePop();
     }
-    Fact("Label smoothing",Percent(loss->smoothing));
+    if (loss->kind=="Cross-entropy") Fact("Label smoothing",Percent(loss->smoothing));
     Fact(loss->mean?"Mean divisor":"Sum divisor",Number(loss->denominator));
     Fact("Head weight",Number(weight));
     Fact("Row contribution",Number(*value));
@@ -433,19 +444,19 @@ void LossDetail(const bh::Pass& pass,const bh::Event& ev,size_t& slot) {
     Tip("Select the slot with the largest absolute contribution in this head.");
 }
 
-void TransformDetail(const bh::Pass& pass,size_t slot,PinCursor& pin) {
+void TransformDetail(const std::vector<bh::TransformStep>& transforms,size_t slot,PinCursor& pin) {
     CardHeading("Recorded transformations");
-    if (pass.transforms.empty() || slot>=pass.transforms.front().decisions.size()) {
+    if (transforms.empty() || slot>=transforms.front().decisions.size()) {
         Note("No per-draw history for this slot. Saved connections show only the graph route.");
         return;
     }
-    if (pass.transforms.size()==32) Note("History is limited to the first 32 stages.");
-    if (pin.stage>=pass.transforms.size()) pin.stage=0;
+    if (transforms.size()==32) Note("History is limited to the first 32 stages.");
+    if (pin.stage>=transforms.size()) pin.stage=0;
     ImGui::PushID("stages");
-    Pager(pin.stage,pass.transforms.size());
+    Pager(pin.stage,transforms.size());
     ImGui::PopID();
-    for (size_t i=0;i<pass.transforms.size();++i) {
-        const auto& step=pass.transforms[i];
+    for (size_t i=0;i<transforms.size();++i) {
+        const auto& step=transforms[i];
         ImGui::PushID(static_cast<int>(i));
         if (ImGui::Selectable((std::to_string(i+1)+"   "+step.name).c_str(),i==pin.stage)) pin.stage=i;
         if (i==pin.stage) {
@@ -642,7 +653,7 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
         Fact("Slots in this batch",order+(repeats>16?" ...":""));
     }
     if (pin.section==1) {
-        TransformDetail(pass,slot,pin);
+        TransformDetail(pass.transforms,slot,pin);
         AuditPath(graph,run.trace,&pass,head,&pin,slot);
         return;
     }
@@ -694,6 +705,7 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
     }
     if (end<s.width) Note("Only the first 128 positions can be displayed.");
 }
+#include "studio_validation_trace.inl"
 } // namespace
 
 void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
@@ -710,6 +722,8 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             view->section=cursor.trace->section;
             view->pin.section=cursor.trace->pin.section;
             view->head=cursor.trace->head;
+            view->selection=cursor.trace->selection;
+            view->trend=cursor.trace->trend;
         }
         cursor.trace=view;
         view->epoch=cursor.epoch;
@@ -718,17 +732,38 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
         view->active=r.trace;
         if (view->epoch<=bh::kEpochs) {
             view->loading=true;
-            auto data=std::make_shared<std::optional<bh::Pass>>();
-            AsyncTaskManager::Instance().RunAsync("Studio Debugger: read training batch",
-                [data,id=view->run,epoch=view->epoch](LambdaTask&) { *data=bh::Load(id,epoch); },nullptr,
+            auto data=std::make_shared<SampleTraceView>();
+            data->trend=view->trend;
+            AsyncTaskManager::Instance().RunAsync("Studio Debugger: read sample history",
+                [data,id=view->run,epoch=view->epoch](LambdaTask&) {
+                    try { data->batch=bh::Load(id,epoch); }
+                    catch (...) { data->error="Could not read the training batch."; }
+                    try { data->validation=bh::LoadValidation(id,epoch); }
+                    catch (...) { data->validation_error="Could not read validation history."; }
+                    if (epoch>1 && data->validation) try { data->prior=bh::LoadValidation(id,epoch-1); }
+                    catch (...) { data->prior.reset(); }
+                    // Cache only the head summaries. Never retain extra sample pages for plotting.
+                    if (data->validation && data->validation->heads.size()>1 && data->trend.empty()) {
+                        data->trend.resize(bh::kEpochs);
+                        for (int i=1;i<=bh::kEpochs;++i) try {
+                            if (i==epoch) data->trend[i-1]=data->validation->heads;
+                            else if (i==epoch-1 && data->prior) data->trend[i-1]=data->prior->heads;
+                            else if (auto page=bh::LoadValidation(id,i)) data->trend[i-1]=std::move(page->heads);
+                        } catch (...) { /* Leave a gap for an unreadable epoch. */ }
+                        while (!data->trend.empty() && data->trend.back().empty()) data->trend.pop_back();
+                    }
+                },nullptr,
                 [data,weak=std::weak_ptr<SampleTraceView>(view)](bool ok,const std::string&) {
                     if (auto v=weak.lock()) {
                         v->loading=false;
-                        if (ok) {
-                            v->batch=std::move(*data);
-                            if (v->batch && v->active.dataset.empty()) v->active.dataset=v->batch->dataset;
-                        }
-                        else v->error="Could not read this batch. Check the recording.";
+                        if (!ok) { v->error=v->validation_error="Could not read sample history."; return; }
+                        v->batch=std::move(data->batch);
+                        v->validation=std::move(data->validation);
+                        v->prior=std::move(data->prior);
+                        v->trend=std::move(data->trend);
+                        v->error=std::move(data->error);
+                        v->validation_error=std::move(data->validation_error);
+                        if (v->batch && v->active.dataset.empty()) v->active.dataset=v->batch->dataset;
                     }
                 });
         }
@@ -831,6 +866,19 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             Tip("Open the full training batch for this epoch.");
         }
         if (tab==2) {
+            if (view.loading) { Note("Reading validation samples..."); return; }
+            if (!view.validation_error.empty()) Note(view.validation_error,DebuggerWarning());
+            if (view.validation) {
+                int seek=0;
+                ValidationSamples(*view.validation,view.prior,view.selection,view.validation_pin,inspector,view.trend,seek);
+                if (seek) {
+                    cursor.playing=false;
+                    SeekReplayEpoch(seek);
+                    return;
+                }
+                if (inspector && ui::SecondaryButton("Fixed evaluation")) tab=1;
+                return;
+            }
             if (inspector) {
                 CardHeading("Inspect individual predictions");
                 Note("Use a fixed evaluation item to follow one prediction across epochs. Its split can differ from validation.");
@@ -843,7 +891,7 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
                 Fact(r.regression?"Mean absolute error":"Accuracy",
                      row.val_metric ? (r.regression?Number(*row.val_metric):Percent(*row.val_metric)):"Not captured");
             }
-            Note("Epoch aggregate only. The recording has no individual validation predictions here.");
+            Note("No individual validation samples saved for this epoch. Record backward history before a supported run.");
             return;
         }
         if (tab==0 || (tab==3 && cursor.audit_batch)) {

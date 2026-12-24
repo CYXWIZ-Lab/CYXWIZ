@@ -104,7 +104,8 @@ StepMask MakeStepMask(const SequenceLengths& lengths, const af::array& like) {
 // The masked reduction of each element's loss: Mean over the real elements
 // (their count kept as the loss's device denominator), Sum, or None (0 on a
 // pad).
-Tensor MaskedForward(const af::array& per_element, const std::vector<size_t>& shape, const SequenceLengths& lengths,
+Tensor MaskedForward(const Loss* owner, const char* kind, const af::array& per_element,
+                     const std::vector<size_t>& shape, const SequenceLengths& lengths,
                      Reduction reduction, Tensor& denominator, bool& has_denominator) {
     const StepMask step = MakeStepMask(lengths, per_element);
     af::array masked = per_element * step.mask;
@@ -115,11 +116,13 @@ Tensor MaskedForward(const af::array& per_element, const std::vector<size_t>& sh
     af::array total = af::sum(af::flat(masked));
     total.eval();
     if (reduction != Reduction::Mean) {
+        loss_detail::TraceRows(owner, kind, masked, &step.mask, total, reduction);
         return Tensor::FromSemanticArray(total, {1});
     }
     af::array mean = total / step.divisor;
     mean.eval();
     denominator = Tensor::FromSemanticArray(step.count, {1});
+    loss_detail::TraceRows(owner, kind, masked, &step.mask, mean, reduction);
     has_denominator = true;
     return Tensor::FromSemanticArray(mean, {1});
 }
@@ -169,10 +172,10 @@ Tensor MSELoss::Forward(const Tensor& predictions, const Tensor& targets) {
         af::array squared = diff * diff;
         squared.eval();
         if (lengths_) {
-            return MaskedForward(squared, predictions.Shape(), *lengths_, reduction_, last_denominator_,
+            return MaskedForward(this, "MSE", squared, predictions.Shape(), *lengths_, reduction_, last_denominator_,
                                  has_last_denominator_);
         }
-        af::array loss = loss_detail::ApplyReduction(squared, reduction_);
+        af::array loss = loss_detail::ReduceAndTrace(this, "MSE", squared, reduction_);
 
         return reduction_ == Reduction::None
                    ? loss_detail::AfToTensor(loss, predictions.Shape())
@@ -221,10 +224,10 @@ Tensor L1Loss::Forward(const Tensor& predictions, const Tensor& targets) {
         af::array diff = af::abs(pred - target);
         diff.eval();
         if (lengths_) {
-            return MaskedForward(diff, predictions.Shape(), *lengths_, reduction_, last_denominator_,
+            return MaskedForward(this, "L1", diff, predictions.Shape(), *lengths_, reduction_, last_denominator_,
                                  has_last_denominator_);
         }
-        af::array loss = loss_detail::ApplyReduction(diff, reduction_);
+        af::array loss = loss_detail::ReduceAndTrace(this, "L1", diff, reduction_);
 
         return reduction_ == Reduction::None
                    ? loss_detail::AfToTensor(loss, predictions.Shape())
@@ -287,10 +290,10 @@ Tensor SmoothL1Loss::Forward(const Tensor& predictions, const Tensor& targets) {
         }
         loss.eval();
         if (lengths_) {
-            return MaskedForward(loss, predictions.Shape(), *lengths_, reduction_, last_denominator_,
+            return MaskedForward(this, "Smooth L1", loss, predictions.Shape(), *lengths_, reduction_, last_denominator_,
                                  has_last_denominator_);
         }
-        loss = loss_detail::ApplyReduction(loss, reduction_);
+        loss = loss_detail::ReduceAndTrace(this, "Smooth L1", loss, reduction_);
 
         return reduction_ == Reduction::None
                    ? loss_detail::AfToTensor(loss, predictions.Shape())
@@ -359,10 +362,10 @@ Tensor HuberLoss::Forward(const Tensor& predictions, const Tensor& targets) {
         af::array loss = af::select(abs_diff < delta_, quadratic, linear);
         loss.eval();
         if (lengths_) {
-            return MaskedForward(loss, predictions.Shape(), *lengths_, reduction_, last_denominator_,
+            return MaskedForward(this, "Huber", loss, predictions.Shape(), *lengths_, reduction_, last_denominator_,
                                  has_last_denominator_);
         }
-        loss = loss_detail::ApplyReduction(loss, reduction_);
+        loss = loss_detail::ReduceAndTrace(this, "Huber", loss, reduction_);
         return reduction_ == Reduction::None
                    ? loss_detail::AfToTensor(loss, predictions.Shape())
                    : loss_detail::AfToTensor(loss);

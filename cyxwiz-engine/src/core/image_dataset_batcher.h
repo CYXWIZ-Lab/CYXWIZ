@@ -13,7 +13,7 @@
 #include <random>
 
 namespace cyxwiz {
-namespace backward_history { struct ImageReceipt; }
+
 
 // Batches of an image Data Input from its prepared image set (TOFIX178 1.3b):
 // the images were decoded once (PrepareImageSet); a batch gathers its uint8
@@ -35,10 +35,6 @@ public:
                         uint32_t shuffle_seed = 42);
 
     Batch GetNextBatch() override;
-    // Only before the first fetch, while the prefetch worker is stopped.
-    void TraceFirstBatch(std::shared_ptr<backward_history::ImageReceipt> receipt) const {
-        first_trace_ = std::move(receipt);
-    }
     void Reset() override;
     // The next Train Reset orders the epoch from `seed` alone (the epoch's
     // seed from the executor), so a resumed run replays its order (TOFIX228
@@ -127,7 +123,6 @@ private:
 
     std::vector<size_t> epoch_order_;
     size_t current_idx_ = 0;
-    mutable std::shared_ptr<backward_history::ImageReceipt> first_trace_;
     std::optional<uint32_t> augmentation_seed_;
 
     // The decoded [H, W, 3] image and the sample the model receives.

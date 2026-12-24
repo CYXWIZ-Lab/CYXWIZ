@@ -1,6 +1,6 @@
 ---
-title: Follow a training slot through Studio Debugger
-description: Trace a gradient across pins, inspect image transformations and check how much a row contributed to a loss.
+title: Follow training and validation samples in Studio Debugger
+description: Trace a gradient across pins, inspect transformations and compare validation outcomes across loss heads.
 type: tutorial
 area: training
 audience: user
@@ -15,7 +15,7 @@ related:
 ---
 
 Use this walkthrough when a batch loss jumps or two appearances of a
-sample behave differently. The inspector reads the saved training pass.
+sample behave differently. The inspector reads the selected recorded pass.
 It does not rerun the model or draw another random crop.
 
 ## Record a batch
@@ -70,8 +70,8 @@ IDs have no derivative. Follow **Inspect output** to see the next tensor.
 1. Select **Loss contribution**. Switch between the main and auxiliary
    heads. Check **Head weight** for each. In this example their weights
    are 1 and 0.3.
-2. Read the weighted row term, which already includes class weighting
-   and label smoothing. Divide it by the saved mean divisor, or by 1
+2. Read **Row term**. For cross-entropy it already includes the configured
+   class weighting and label smoothing. Divide it by the saved mean divisor, or by 1
    for a sum. Multiply by the head weight once. For example, a row
    term of 0.8, divisor of 4 and head weight of 0.3 contribute 0.06.
    An ignored row contributes zero to that head.
@@ -81,8 +81,15 @@ IDs have no derivative. Follow **Inspect output** to see the next tensor.
    cover the recorded batch before separate regularization. The point
    on the curve summarizes the epoch.
 
-The debugger records supported two-dimensional cross-entropy inputs on
-the ArrayFire training path, up to 4,096 rows and 16 heads. It shows up
+The debugger records row terms from the ArrayFire loss calculation for
+two-dimensional cross-entropy and negative log likelihood (NLL), MSE,
+L1, Smooth L1, Huber, binary cross-entropy (BCE) and BCE with logits.
+For a multi-value target the term sums the included elements in that
+row. **Row share of divisor** shows how much the row adds to a mean.
+For example, two real steps with three features each add six to the
+divisor. Padded positions add nothing. A zero divisor has no defined
+share. See **Transition** for Smooth L1 and Huber and **Positive weight**
+for BCE with logits. The limit is 4,096 rows per batch and 16 heads. It shows up
 to 128 class weights. Unreduced losses, unsupported objectives and
 undefined reductions have no exact scalar attribution. **Derived
 cross-entropy** uses saved class scores alone and can differ from the
@@ -101,11 +108,75 @@ training term. A missing gradient does not invalidate a saved loss.
 3. Expand **Prediction route** in **Saved graph**. **Inspect event**
    opens a unique backward call. An image operation can run without a
    backward event. A saved connection alone cannot establish a draw.
+4. Select **Validation** and choose a row. In **Sample inspector**,
+   expand **Transform history**. In this example the 64 by 64 crop
+   uses the center of the padded image at x 4, y 4. The flip reads
+   **Skipped for validation**. The graph still contains both operations.
+   Their recorded decisions depend on which pass ran.
 
 This history starts at the prepared image. It covers up to 32 stages
 and the first 128 slots, including recorded mixing partners when
-available. Earlier preparation, other data types and older recordings
+available. Earlier preparation and older recordings
 can have graph connections alone. No raw image is saved by this feature.
 When the recording exceeds the 4 MiB limit, optional details are dropped
 first. Device reads can slow the captured batch. Clear **Record backward
 history** when finished.
+
+## Follow other inputs
+
+Open **Training batch > Transform history**. Choose a stage to see the
+recorded input, output and decision. Compare the same reader row at two
+slots before concluding that the model saw identical inputs.
+
+| Input | What to look for |
+| --- | --- |
+| Table | A resident lookup, a gather for this batch or streamed Parquet. Check whether feature normalization or target scaling ran. |
+| Text | Compare real token count, pad count and runtime length. A table row containing only padding can have runtime length 1. |
+| Audio | Compare newly computed features with reused features. Check valid and padded frames and the normalization mode. |
+| Forecast | Read the target span and, when available, the source window and segment. A prepared row number can differ from its first input index. |
+
+A prepared token table does not establish how many tokens the tokenizer
+removed. An audio augmentation stage can run without a saved draw for
+each clip. Use the reported stages only. The debugger stores no raw text,
+audio or images in this history.
+
+## Compare validation heads
+
+1. Record the branching example above. Select **Replay > Sample trace**,
+   then a validation point on the curve. Choose **Validation** if the
+   two series overlap. Check **Captured rows** before interpreting counts.
+2. Choose **Head 1**, then a reader row. Under **Sample inspector**, compare
+   target, prediction and target probability. Switch to **Head 2**.
+   Follow the same reader and occurrence. The small loss curves share a
+   scale. Hover for the head's loss and metric, or click a point to
+   inspect that epoch and head. The main loss curve keeps the combined
+   result. A correct main prediction can
+   coexist with an incorrect auxiliary prediction.
+3. Select **Mismatches** and **Next mismatch**. For scalar regression,
+   set the absolute error threshold and select **Large errors**. Navigation
+   stops when the only flagged sample is selected. If a sample leaves
+   the filter, use **Show all captured rows**. **First batch only** changes
+   the list without changing the recorded totals.
+4. Open **Transform history** in the inspector. Check the batch and slot.
+   Change epochs using the replay curve. When the same reader occurrence
+   and loss input were saved in the previous epoch, compare the two
+   terms and the previous prediction. A missing occurrence stays unavailable.
+5. Open **Check the epoch reduction**. The debugger divides the row term
+   by the batch divisor and multiplies by the head weight to give
+   **Weighted batch share**. It multiplies that share by the batch's
+   weight in the pass and divides by the epoch divisor to get
+   **Weighted epoch share**. **All heads** adds that row's shares when
+   all terms are available. The weighted epoch loss covers the full pass.
+
+The first 128 validation rows in epochs 1 through 8 can be saved with
+**Record backward history**. A partial list cannot verify the full sum.
+This view supports row batches with reader IDs. It excludes sparse CSR,
+preference pairs and sequence tagging or next-token passes. A multi-value
+regression target can have a loss term without a single predicted value.
+Regression predictions use the units seen by the loss. The epoch MAE can
+use the original scale.
+
+Validation runs forward only. **Fixed evaluation** uses a separate set
+of examples. Held-out test results do not enter this view. An older
+recording can show the epoch summary alone. Enabling capture later
+cannot recover missing predictions.

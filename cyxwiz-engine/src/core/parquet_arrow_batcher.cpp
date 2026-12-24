@@ -1,4 +1,5 @@
 #include "parquet_arrow_batcher.h"
+#include "sample_transform_history.h"
 #include "batch_uploads.h"
 
 #include "data_budget.h"
@@ -907,10 +908,21 @@ Batch ParquetArrowBatcher::GetNextBatch() {
         }
     }
 
-    // The real tokens of each row, from the ids before Normalize
+    // Count before Normalize and before the runtime clamp on all-padding rows.
+    std::vector<int32_t> counts;
     if (token_lengths_.Active())
-        batch.lengths = token_lengths_.Upload(
-            token_lengths_.Count(batch_data.data(), rows_filled, num_features_, batch.row_ids.data()));
+        counts=token_lengths_.Count(batch_data.data(),rows_filled,num_features_,batch.row_ids.data(),false);
+    if (TakeTrace(rows_filled)) try {
+        auto trace=std::make_shared<backward_history::BatchReceipt>();
+        trace->rows=batch.row_ids;
+        trace->Table(num_features_,"Streamed Parquet",normalize_.active,!target_scales_.empty());
+        if (!counts.empty()) trace->Tokens(counts,num_features_);
+        batch.trace=std::move(trace);
+    } catch (...) {}
+    if (!counts.empty()) {
+        for (auto& n:counts) if (!n) n=1;
+        batch.lengths=token_lengths_.Upload(counts);
+    }
     FinishBatch(batch, rows_filled, batch_data, batch_labels, batch_labels_float);
     batch.last = IsEpochComplete();
     if (batch.last) token_lengths_.EndPass();

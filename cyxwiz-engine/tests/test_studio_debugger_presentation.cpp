@@ -10,7 +10,9 @@
 #include "../src/core/layer_capture_store.h"
 #include "../src/core/debug_run_paths.h"
 #include <chrono>
-#include <cyxwiz/losses/classification.h>
+#include <cyxwiz/loss.h>
+#include "../src/core/validation_trace_presentation.h"
+#include "../src/core/classification_argmax.h"
 #include <arrayfire.h>
 #include "../src/core/studio_optimizer_presentation.h"
 #include "../src/gui/panels/studio_evaluation_notice.h"
@@ -553,8 +555,17 @@ static void TestEvaluationDetails() {
 
 // Exercise both class-index paths through the real device reduction.
 void TestLossTrace() {
+    const float tied[]={2.f,0.f,2.f,3.f,1.f,3.f};
+    int32_t chosen[2]={};
+    FirstArgmaxRows(af::array(2,3,tied)).host(chosen);
+    Check(chosen[0]==0 && chosen[1]==1,"retained decisions break ties like the epoch metric");
     struct Probe final : LossTrace {
         int calls=0;
+        void OnRowReduction(const Loss* owner,const char*,const af::array& rows,const af::array& weights,
+                            const af::array& mask,const af::array* denominator,
+                            const af::array& reduced) noexcept override {
+            OnCrossEntropy(owner,rows,weights,mask,denominator,reduced,0.f);
+        }
         float terms[3]{}, mass[3]{}, valid[3]{}, divisor=0, scalar=0, smooth=0;
         void OnCrossEntropy(const Loss*,const af::array& rows,const af::array& weights,
                             const af::array& mask,const af::array* denominator,
@@ -591,9 +602,91 @@ void TestLossTrace() {
               actual.ReadData<float>()[0]==baseline.ReadData<float>()[0],
               "mean and sum preserve smoothing, ignored rows, class weights and the original loss");
     }
+    const float values[]={.1f,.2f,.3f,.4f,.5f,.6f};
+    const float zeros[6]={};
+    const int32_t lens[]={2,0,1};
+    const Tensor predicted({3,2},values,DataType::Float32), target({3,2},zeros,DataType::Float32);
+    const auto lengths=std::make_shared<SequenceLengths>(Tensor({3},lens,DataType::Int32),2);
+    for (auto mode:{Reduction::Mean,Reduction::Sum,Reduction::None}) {
+        const auto verify=[&](Loss& loss,const Tensor& y,float first,float mass,bool ignored) {
+            probe.calls=0;
+            const auto baseline=loss.Forward(predicted,y);
+            auto* prior=ExchangeLossTrace(&probe);
+            const auto observed=loss.Forward(predicted,y);
+            ExchangeLossTrace(prior);
+            const auto* a=baseline.ReadData<float>();
+            const auto* b=observed.ReadData<float>();
+            Check(baseline.Shape()==observed.Shape() && std::equal(a,a+baseline.NumElements(),b),
+                  "trace preserves "+loss.GetName());
+            if (mode==Reduction::None) {
+                Check(!probe.calls,"no invented scalar for "+loss.GetName());
+                return;
+            }
+            const auto denom=mode==Reduction::Mean?mass:1.f;
+            Check(probe.calls==1 && probe.divisor==denom &&
+                  std::abs(probe.terms[0]-first)<1.e-5f &&
+                  (!ignored || (probe.valid[1]==0 && probe.terms[1]==0)) &&
+                  std::abs((probe.terms[0]+probe.terms[1]+probe.terms[2])/denom-probe.scalar)<1.e-5f,
+                  "observed row order, valid count and reduction for "+loss.GetName());
+        };
+        MSELoss mse(mode);
+        L1Loss l1(mode);
+        HuberLoss huber(2.f,mode);
+        SmoothL1Loss smooth(2.f,mode);
+        BCELoss bce(mode);
+        BCEWithLogitsLoss logits_loss(mode);
+        NLLLoss nll(mode,-100);
+        for (bool mask:{false,true}) {
+            for (RegressionLoss* loss:std::vector<RegressionLoss*>{&mse,&l1,&smooth,&huber})
+                loss->SetSequenceLengths(mask?lengths:nullptr);
+            const float mass=mask?3.f:6.f;
+            verify(mse,target,.05f,mass,mask);
+            verify(l1,target,.3f,mass,mask);
+            verify(smooth,target,.0125f,mass,mask);
+            verify(huber,target,.025f,mass,mask);
+        }
+        verify(bce,target,-std::log(.9f*.8f),6,false);
+        verify(logits_loss,target,std::log1p(std::exp(.1f))+std::log1p(std::exp(.2f)),6,false);
+        verify(nll,labels,-.1f,2,true);
+    }
+}
+
+void TestValidationList() {
+    namespace bh=backward_history;
+    namespace vt=validation_trace;
+    bh::Validation v;
+    v.processed=3;
+    v.heads.push_back({9,19,"Main",.3f,1.f,.5f,3.,false});
+    auto& b=v.prefix.emplace_back();
+    b.batch=1;
+    b.rows={5,9,5};
+    auto& in=b.inputs.emplace_back();
+    in.targets={1,1,0};
+    in.predictions={1,0,0};
+    in.reduction.node=9;
+    in.reduction.pin=19;
+    in.reduction.terms={2,2,2};
+    in.reduction.valid={1,1,1};
+    in.reduction.denominator=6;
+    in.pass_weight=3;
+    vt::Cursor c;
+    c.node=9; c.pin=19; c.row=5; c.occurrence=1;
+    vt::List list(v,vt::HeadIndex(v,c),c);
+    Check(list.selected==2 && list.Next()==1 && list.complete && std::abs(list.sum-.3)<1.e-6,
+          "duplicate occurrence and separate batch and epoch weights");
+    c.filtered=true;
+    Check(!list.Visible(c),"filter clears hidden values");
+    list.items[1].Select(c);
+    Check(vt::List(v,0,c).Next()==SIZE_MAX,"sole mismatch disabled");
+    v.processed=4;
+    c.row=50;
+    Check(!vt::List(v,0,c).complete && vt::List(v,0,c).selected==SIZE_MAX,"missing retained row");
+    c.pin=20;
+    Check(vt::HeadIndex(v,c)==SIZE_MAX,"pin mismatch is not silently remapped");
 }
 
 int main() {
+    TestValidationList();
     TestLossTrace();
     namespace diff = cyxwiz::training_difference;
     diff::Request q;
