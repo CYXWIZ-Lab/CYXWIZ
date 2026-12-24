@@ -5,7 +5,8 @@
 // Audio features on the ArrayFire device, batched over clips: the short-time
 // Fourier transform, power or magnitude spectrograms, the mel filterbank, log
 // and decibel scaling, MFCCs, delta features, band-limited resampling, the training
-// augmentations (gain, noise at an SNR, masks), and a mel spectrogram back into sound.
+// augmentations (gain, noise at an SNR, masks, room echo), and a mel spectrogram back
+// into sound.
 // torchaudio is the oracle: every default and option follows torchaudio.functional /
 // torchaudio.transforms 2.10, and test_oracle_audio_dsp and test_oracle_audio_synthesis
 // check them against its fixtures on CPU, CUDA and OpenCL. Everything computes in
@@ -25,6 +26,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace af {
 class array;
@@ -299,6 +301,64 @@ CYXWIZ_API MaskSpan MaskSpanOf(float u_width, float u_start, int mask_param, int
 // first masks nothing; masks may overlap. Other values are unchanged.
 CYXWIZ_API af::array MaskAlongAxis(const af::array& features, const af::array& firsts, const af::array& ends, int axis,
                                    float value = 0.0f);
+
+// ---- Rooms and recorded noise, for training ----
+
+// torchaudio.functional.fftconvolve(mode="full") along the samples: each clip
+// of waveforms (samples, clips) convolved with its kernel, kernels (taps,
+// clips) or (taps, 1) for one kernel for all: (samples + taps - 1, clips). At
+// most 2^20 taps. The transforms follow the kernel's length, not the clip's,
+// and go over the clips in blocks, so the working memory beside input and
+// output stays bounded for a long clip.
+CYXWIZ_API af::array Convolve(const af::array& waveforms, const af::array& kernels);
+
+// A room's echo on each clip of waveforms (samples, clips): `responses` are
+// room impulse responses, (taps, clips) or (taps, 1) for one room for all, at
+// the waveforms' sample rate, shorter ones ending in zeros. The direct sound is
+// a response's largest value by size: the response is divided by it and starts
+// at it, and what lies before it is dropped. The result is the clip plus the
+// clip convolved with the rest of the response, so the direct sound is the clip
+// itself, sample for sample: the clean clip stays the exact target for a
+// network that removes the echo. The loudness is not set back to what it was. A
+// response with nothing after its direct sound, or all zeros, leaves the clip
+// as it is, bit for bit.
+//
+// Only a clip's first lengths[c] samples sound and get an echo; the samples
+// after them are left as they are, and an echo that rings on past them is cut.
+// `lengths` is an integer or float vector, one value per clip.
+CYXWIZ_API af::array AddRoomEcho(const af::array& waveforms, const af::array& responses, const af::array& lengths);
+
+// A made room, for MakeRoomResponses.
+struct CYXWIZ_API MadeRoom {
+    float rt60_seconds = 0.4f;       // the time in which the echo falls by 60 dB; above 0
+    float direct_to_echo_db = 6.0f;  // the direct sound's energy over the whole echo's; infinity: no echo
+    uint64_t key = 0;                // the noise the echo is made of (CounterNormal)
+};
+
+// Room impulse responses made from noise that dies away, (taps, rooms): value 0
+// is the direct sound, 1; value i is g n_i 10^(-3 i / (sample_rate
+// rt60_seconds)) with n_i = CounterNormal's value i for the room's key, and g
+// such that the values from 1 on have the energy 10^(-direct_to_echo_db / 10)
+// exactly. rt60_seconds x sample_rate taps hold all of the echo that counts.
+// The same key gives the same room on every device, up to float32 rounding. All
+// frequencies die away at the same rate; in a real room the high ones die
+// faster. At most 2^20 taps.
+CYXWIZ_API af::array MakeRoomResponses(int64_t taps, int sample_rate, const std::vector<MadeRoom>& rooms);
+
+// A piece of a recording, for RecordingPieces.
+struct CYXWIZ_API RecordingPiece {
+    int64_t first = 0;   // where the recording starts in the samples given
+    int64_t length = 0;  // the recording's samples, 1 or more
+    int64_t start = 0;   // where the piece starts in the recording, 0 .. length - 1
+};
+
+// Pieces of recordings, for AddNoise: `recordings` is one vector with any number
+// of recordings one after another (at most 2^30 samples), and column c of the
+// result (samples, pieces) is `samples` samples of its recording from the
+// piece's start. A piece that reaches its recording's end goes on at the
+// recording's beginning, as often as needed; the seam is not smoothed.
+CYXWIZ_API af::array RecordingPieces(const af::array& recordings, const std::vector<RecordingPiece>& pieces,
+                                     int64_t samples);
 
 // ---- A mel spectrogram back into sound ----
 

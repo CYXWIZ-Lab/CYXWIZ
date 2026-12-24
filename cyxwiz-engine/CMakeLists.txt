@@ -8879,6 +8879,19 @@ target_compile_definitions(test_oracle_audio_synthesis PRIVATE
     CYXWIZ_AUDIO_SYNTHESIS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_synthesis_torchaudio.json")
 set_target_properties(test_oracle_audio_synthesis PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: rooms and recorded noise against torchaudio (TOFIX251 251.21a) =====
+# cyxwiz/audio_dsp.h (Convolve, AddRoomEcho, MakeRoomResponses, RecordingPieces),
+# fixtures/audio_room_torchaudio.json (reference/generate_audio_room_fixtures.py,
+# run from the oracle venv).
+add_executable(test_oracle_audio_room
+    tests/oracle/test_oracle_audio_room.cpp
+)
+target_include_directories(test_oracle_audio_room PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_room PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_room PRIVATE
+    CYXWIZ_AUDIO_ROOM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_room_torchaudio.json")
+set_target_properties(test_oracle_audio_room PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Benchmark: Conv2D provider vs ArrayFire/native (TOFIX140 A1b), not a ctest =====
 add_executable(benchmark_conv2d_provider
     tests/benchmarks_conv2d_provider.cpp
@@ -10120,6 +10133,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_resume
     test_oracle_audio_dsp
     test_oracle_audio_synthesis
+    test_oracle_audio_room
     test_computation_truth_batchnorm1d
     test_computation_truth_classic_ml
     test_computation_truth_clustering

@@ -412,6 +412,24 @@ own float32 result is from its float64 one (`float32_noise`), and a case may be
 10 times that off (4 times measured). `torch.istft` past the frames is wide too
 (1e-4, 3e-5 measured): the last samples are divided by a window that is nearly 0.
 
+`test_oracle_audio_room` (ctest `oracle_oracle_audio_room_<device>`) checks rooms
+and recorded noise (`fixtures/audio_room_torchaudio.json`,
+`reference/generate_audio_room_fixtures.py`):
+
+- `Convolve` against `torchaudio.functional.fftconvolve`: one tap, a kernel per
+  clip or one for all, more taps than samples, a clip of several transforms.
+- `AddRoomEcho` against the clip plus `fftconvolve` with the response after its
+  direct sound, each clip cut at its own length. A response with nothing after
+  its direct sound gives the clip back bit for bit: a training target stays exact.
+- `MakeRoomResponses` against its formula in numpy float64. The generator checks
+  that a line through Schroeder's backward sum falls 60 dB in `rt60` seconds.
+- `RecordingPieces` against index arithmetic, bit for bit.
+- 5,000,000 samples, 40 clips of 65,536 taps and 2 x 700,000 samples, which are
+  computed in blocks, against the same without blocks; every refusal by name.
+
+The tolerances of these tests are about ten times the error of the same steps in
+numpy's float32; marks, noise pieces and trimmed clips must be equal.
+
 `test_audio_ingress` (ctest `oracle_audio_ingress_<device>`) checks what comes
 before: `AudioProcessing::ReadAudio` against `scipy.io.wavfile`
 (`fixtures/audio_decode_scipy.json`, same generator: 8, 16, 24 and 32 bit and
@@ -446,7 +464,8 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_dsp_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_node_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_synthesis_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_room_fixtures.py
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json
 ```
 
 Initial target cases:

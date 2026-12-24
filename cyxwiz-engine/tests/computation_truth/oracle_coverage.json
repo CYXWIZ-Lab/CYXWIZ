@@ -3242,6 +3242,58 @@
      ]
     }
    ]
+  },
+  "audio::Convolve": {
+   "checks": "torchaudio.functional.fftconvolve(mode=full): one tap, a kernel per clip, one kernel for all, more taps than samples, several transforms, 1.5e-6; a silent clip beside a loud one stays 0; the end of 5,000,000 samples and clips of a batch of 40 with 65,536 taps against the same computed alone; kernels of another count and whole numbers refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_room",
+     "fixture": "audio_room_torchaudio.json",
+     "cases": [
+      "convolve/one_tap",
+      "convolve/a_kernel_per_clip",
+      "convolve/one_kernel_for_all",
+      "convolve/more_taps_than_samples",
+      "convolve/several_transforms"
+     ]
+    }
+   ]
+  },
+  "audio::AddRoomEcho": {
+   "checks": "the clip plus fftconvolve of its own samples with the response after its direct sound: a direct sound that is late, negative or last, each clip cut at its own length, 1.5e-6; the samples after a clip's own unchanged and unheard; a response with nothing after its direct sound gives the clip back bit for bit; one room for all; 2 x 700,000 samples; responses and lengths of another count refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_room",
+     "fixture": "audio_room_torchaudio.json",
+     "cases": [
+      "echo"
+     ]
+    }
+   ]
+  },
+  "audio::MakeRoomResponses": {
+   "checks": "the formula in numpy float64 from the noise of the same keys (1e-5); the generator checks the decay with Schroeder's backward sum, 60 dB in rt60 within a tenth; the direct sound exactly 1 and the direct-to-echo ratio within 0.001 dB; infinity gives no echo; a room is the same alone and among others; impossible times, ratios and tap counts refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_room",
+     "fixture": "audio_room_torchaudio.json",
+     "cases": [
+      "made"
+     ]
+    }
+   ]
+  },
+  "audio::RecordingPieces": {
+   "checks": "index arithmetic in numpy, bit for bit: pieces that go round their recording's end once and many times, recordings of 5, 40 and 301 samples; 2 x 700,000 samples across the runs' edges; pieces outside the recordings refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_room",
+     "fixture": "audio_room_torchaudio.json",
+     "cases": [
+      "pieces"
+     ]
+    }
+   ]
   }
  }
 }
