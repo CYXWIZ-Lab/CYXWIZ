@@ -7,6 +7,7 @@
 #include "../ui_fonts.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
+#include "../variables_view.h"
 
 #include <imgui.h>
 #include <implot.h>
@@ -31,6 +32,17 @@ void Label(const char* text) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(ui::CurrentTokens().text_dim, "%s", text);
     ImGui::SameLine();
+}
+
+// A table that may be wider than the panel: it scrolls sideways (the Repeat
+// and Fold columns stay in view) and is as tall as its rows, so no column is
+// ever cut off at a narrow width.
+constexpr ImGuiTableFlags kWideTable = ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX;
+
+ImVec2 WideTableSize(size_t body_rows) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float row = ImGui::GetTextLineHeight() + 2.0f * style.CellPadding.y;
+    return ImVec2(0.0f, static_cast<float>(body_rows + 1) * row + style.ScrollbarSize + 2.0f * style.CellPadding.y);
 }
 
 }  // namespace
@@ -62,9 +74,29 @@ void FoldsView::FoldDone(const CrossValidationRun& done) {
 }
 
 void FoldsView::Finished(CrossValidationOutcome outcome) {
+    LastRun last{folds_view::FinishedRun(outcome, mode_ == Mode::LearningCurve), ClockNow()};
     std::lock_guard<std::mutex> lock(mutex_);
     running_ = false;
     outcome_ = std::move(outcome);
+    last_run_ = std::move(last);
+    ++outcome_version_;
+}
+
+std::optional<FoldsView::LastRun> FoldsView::LastFinished() const {
+    const std::string open_graph = graph_identity ? graph_identity() : std::string();
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!folds_view::OutcomeBelongs(run_graph_, open_graph)) return std::nullopt;
+    return last_run_;
+}
+
+void FoldsView::DropOtherGraphsOutcome() {
+    if (running_ || !graph_identity || (!outcome_ && !last_run_)) return;
+    if (folds_view::OutcomeBelongs(run_graph_, graph_identity())) return;
+    outcome_.reset();
+    last_run_.reset();
+    live_.clear();
+    note_.clear();
+    run_graph_.clear();
     ++outcome_version_;
 }
 
@@ -86,6 +118,7 @@ CrossValidationSettings FoldsView::Settings() {
 void FoldsView::Render() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        DropOtherGraphsOutcome();
         RenderLocked();
     }
     // Run and Cancel call into MainWindow, which reports back into this view:
@@ -93,6 +126,12 @@ void FoldsView::Render() {
     if (pending_run_) {
         const CrossValidationSettings settings = *pending_run_;
         pending_run_.reset();
+        {
+            // The run (or the reason it cannot start) belongs to the graph open now.
+            const std::string open_graph = graph_identity ? graph_identity() : std::string();
+            std::lock_guard<std::mutex> lock(mutex_);
+            run_graph_ = open_graph;
+        }
         if (run) run(settings);
     }
     if (pending_cancel_) {
@@ -181,8 +220,8 @@ void FoldsView::RenderSettings(bool running) {
                                                       : "Classes: each fold keeps the table's class shares (stratified)");
         }
         // The validation part: on by default for time to event (owner D6).
-        const std::string share = target_.split_validation > 0.0
-                                      ? std::to_string(static_cast<int>(std::lround(target_.split_validation * 100.0))) + "%"
+        const std::string share = target_.validation_share > 0.0
+                                      ? std::to_string(static_cast<int>(std::lround(target_.validation_share * 100.0))) + "%"
                                       : std::string("On");
         const char* const parts[] = {share.c_str(), "Off"};
         int part = validation_part_ >= 0 ? validation_part_ : UsesValidationPart(ValidationPart::ByTarget, target_.kind) ? 0 : 1;
@@ -192,11 +231,11 @@ void FoldsView::RenderSettings(bool running) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip(time_to_event
                                   ? "Each fold keeps part of its training rows to pick the best epoch by its C-index (and stop "
-                                    "early as the graph does); the fold is scored with that epoch. The share is the graph's Data "
-                                    "Split validation share (%s)"
+                                    "early as the graph does); the fold is scored with that epoch. It takes %s of the fold's "
+                                    "training rows: the Data Split's validation share of its training and validation rows"
                                   : "Each fold keeps part of its training rows to pick the best epoch by its loss (and stop "
-                                    "early as the graph does); the fold is scored with that epoch. The share is the graph's Data "
-                                    "Split validation share (%s)",
+                                    "early as the graph does); the fold is scored with that epoch. It takes %s of the fold's "
+                                    "training rows: the Data Split's validation share of its training and validation rows",
                               share.c_str());
         if (time_to_event) {
             // The strata the C-index is scored inside: the Cox Loss's until chosen.
@@ -270,7 +309,7 @@ void FoldsView::RenderRunning() {
         ImGui::TextColored(t.text_dim, ICON_FA_SPINNER " Compiling the graph and preparing its data...");
         return;
     }
-    ImGui::TextColored(t.accent_text, ICON_FA_SPINNER " %s", folds_view::ProgressLine(progress_, elapsed).c_str());
+    ImGui::TextColored(t.accent_text, ICON_FA_SPINNER " %s", folds_view::ProgressLine(progress_, elapsed, live_).c_str());
     const float done = (static_cast<float>(progress_.run - 1) +
                         (progress_.epochs > 0 ? static_cast<float>(progress_.epoch) / static_cast<float>(progress_.epochs) : 0.0f)) /
                        static_cast<float>(std::max(1, progress_.runs));
@@ -279,7 +318,8 @@ void FoldsView::RenderRunning() {
     ImGui::PopStyleColor();
     if (live_.empty()) return;
     const folds_view::LiveTable live = folds_view::BuildLiveTable(live_, progress_, mode_ == Mode::LearningCurve);
-    if (ImGui::BeginTable("##live", static_cast<int>(live.headers.size()), ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+    if (ImGui::BeginTable("##live", static_cast<int>(live.headers.size()), kWideTable, WideTableSize(live.rows.size()))) {
+        ImGui::TableSetupScrollFreeze(live.frozen_columns, 0);
         for (const auto& h : live.headers) ImGui::TableSetupColumn(h.c_str());
         ImGui::TableHeadersRow();
         for (const auto& r : live.rows) {
@@ -366,7 +406,8 @@ void FoldsView::RenderCrossValidation(const CrossValidationOutcome& o) {
     if (!cv_.filters.empty())
         ImGui::TextColored(t.text_faint, "Repeat 1, then repeat 2 and on, folds 1-%d each; the line is the mean of all.", o.folds);
     if (side) ImGui::TableNextColumn();
-    if (ImGui::BeginTable("##folds", static_cast<int>(cv_.headers.size()), ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+    if (ImGui::BeginTable("##folds", static_cast<int>(cv_.headers.size()), kWideTable, WideTableSize(cv_.rows.size() + 1))) {
+        ImGui::TableSetupScrollFreeze(cv_.frozen_columns, 0);
         for (const auto& h : cv_.headers) ImGui::TableSetupColumn(h.c_str());
         ImGui::TableHeadersRow();
         const auto line = [&](const folds_view::FoldRow& r, bool total) {

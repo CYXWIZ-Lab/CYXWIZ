@@ -533,6 +533,8 @@ View Build(const Input& in) {
                 std::vector<std::string> parts;
                 if (in.test_rows > 0) parts.push_back("test: " + Thousands(in.test_rows) + (in.test_rows == 1 ? " row" : " rows"));
                 if (in.preview_runs) parts.push_back(Plural(in.preview_runs, "preview run", "preview runs"));
+                for (const auto& e : in.evaluations)
+                    if (!e.stage.empty()) parts.push_back(e.stage);
                 if (count) parts.push_back(Plural(count, "evaluation node", "evaluation nodes"));
                 for (size_t i = 0; i < parts.size(); ++i) jv.state += (i ? " \xC2\xB7 " : "") + parts[i];
                 if (parts.empty()) jv.state = "nothing yet";
@@ -804,6 +806,15 @@ View Build(const Input& in) {
         if (checks_ran) v.last_run += " \xC2\xB7 " + std::to_string(checks_passed) + "/" + std::to_string(checks_ran) + " checks";
         v.last_run += " \xC2\xB7 " + Seconds(last->seconds) + " \xC2\xB7 at " + last->finished_at;
         v.last_run_tone = checks_ran && checks_passed < checks_ran ? Tone::Warn : Tone::Ok;
+    }
+    // A cross-validation or learning curve that finished after the last node
+    // run is the last run (Data Studio started it).
+    const Input::FinishedEvaluation* evaluation = nullptr;
+    for (const auto& e : in.evaluations)
+        if (!evaluation || e.finished_at >= evaluation->finished_at) evaluation = &e;
+    if (evaluation && (!last || evaluation->finished_at >= last->finished_at)) {
+        v.last_run = evaluation->line + " \xC2\xB7 at " + evaluation->finished_at;
+        v.last_run_tone = evaluation->failed ? Tone::Error : evaluation->cancelled ? Tone::Warn : Tone::Ok;
     }
     return v;
 }

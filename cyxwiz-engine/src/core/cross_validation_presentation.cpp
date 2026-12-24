@@ -1,6 +1,7 @@
 #include "cross_validation_presentation.h"
 
 #include "compiled_node_presentation.h"
+#include "csv_records.h"
 #include "test_executor.h"
 
 #include <algorithm>
@@ -216,10 +217,14 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
     else if (o.test_rows_left_out > 0)
         v.rows_line = FormatCompiledCount(o.rows) + " rows used; the graph's " + FormatCompiledCount(o.test_rows_left_out) +
                       " test rows were left out.";
+    if (o.validation_part && o.validation_share > 0.0)
+        v.rows_line += std::string(v.rows_line.empty() ? "" : " ") + "Each fold's validation part: " +
+                       Fixed(o.validation_share * 100.0, 0) + "% of its training rows.";
 
     // The table's columns.
     if (repeats) v.headers.push_back("Repeat");
     v.headers.push_back("Fold");
+    v.frozen_columns = static_cast<int>(v.headers.size());
     v.headers.push_back("training rows");
     v.headers.push_back("validation rows");
     if (o.validation_part) v.headers.push_back("held-out rows");
@@ -233,7 +238,10 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
         v.watch_column = static_cast<int>(v.headers.size()) - 1;
         for (const auto& s : strata) v.headers.push_back(o.strata_column + " " + s);
     } else {
-        if (o.validation_part) v.headers.push_back("best epoch");
+        if (o.validation_part) {
+            v.headers.push_back("best epoch");
+            v.headers.push_back("best val loss");
+        }
         const size_t first = v.headers.size();
         static const char* const kNumbers[] = {"MAE", "RMSE", "R\xC2\xB2"};
         static const char* const kClasses[] = {"accuracy", "macro F1", "val loss"};
@@ -296,7 +304,10 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
                 row.cells.push_back(index ? Fixed(*index, 3) : std::string("-"));
             }
         } else {
-            if (o.validation_part) row.cells.push_back(std::to_string(r->best_epoch));
+            if (o.validation_part) {
+                row.cells.push_back(std::to_string(r->best_epoch));
+                row.cells.push_back(r->best_val_loss ? Fixed(*r->best_val_loss, 3) : std::string("-"));
+            }
             const size_t at = static_cast<size_t>(i);
             if (numbers) {
                 row.cells.insert(row.cells.end(), {Num(main[at]), Num(second[at]), Fixed(third[at], 3)});
@@ -337,7 +348,10 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
             v.mean.cells.push_back(
                 shown_text(mean_over_shown([&s](const CrossValidationRun& r) { return StratumIndex(r.val, s); }), 3));
     } else {
-        if (o.validation_part) v.mean.cells.push_back("median " + std::to_string(Median(shown_epochs)));
+        if (o.validation_part) {
+            v.mean.cells.push_back("median " + std::to_string(Median(shown_epochs)));
+            v.mean.cells.push_back(shown_text(mean_over_shown([](const CrossValidationRun& r) { return r.best_val_loss; }), 3));
+        }
         const auto m1 = mean_over_shown([&](const CrossValidationRun& r) { return std::optional<double>(numbers ? r.val.mae : r.val.accuracy); });
         const auto m2 = mean_over_shown([&](const CrossValidationRun& r) { return std::optional<double>(numbers ? r.val.rmse : r.val.macro_f1); });
         const auto m3 = mean_over_shown([&](const CrossValidationRun& r) { return std::optional<double>(numbers ? r.val.r2 : r.val.loss); });
@@ -452,7 +466,44 @@ LearningCurveView BuildLearningCurveView(const CrossValidationOutcome& o, CurveS
     return v;
 }
 
-std::string ProgressLine(const CrossValidationProgress& p, double elapsed) {
+std::string GraphIdentity(const std::string& project_root, uint64_t graph_generation) {
+    return project_root + "\n" + std::to_string(graph_generation);
+}
+
+bool OutcomeBelongs(const std::string& run_graph, const std::string& open_graph) {
+    return run_graph.empty() || run_graph == open_graph;
+}
+
+FinishedRunLine FinishedRun(const CrossValidationOutcome& o, bool learning_curve) {
+    FinishedRunLine out;
+    const std::string what = learning_curve ? "Learning curve" : "Cross-validation";
+    if (o.cancelled) {
+        out.cancelled = true;
+        out.line = what + " cancelled";
+        return out;
+    }
+    if (!o.ok) {
+        out.failed = true;
+        out.line = what + " failed: " + o.error;
+        return out;
+    }
+    if (learning_curve) {
+        std::vector<double> shares;
+        for (const auto& r : o.runs)
+            if (std::find(shares.begin(), shares.end(), r.share) == shares.end()) shares.push_back(r.share);
+        const std::string count = std::to_string(shares.size()) + (shares.size() == 1 ? " share" : " shares") + " \xC3\x97 " +
+                                  std::to_string(o.folds) + " folds";
+        out.stage = "learning curve: " + count;
+        out.line = what + " \xC2\xB7 " + count + " \xC2\xB7 " + Duration(o.seconds);
+        return out;
+    }
+    out.stage = "cross-validation: " + std::to_string(o.folds) + " folds" +
+                (o.repeats > 1 ? " \xC3\x97 " + std::to_string(o.repeats) + " repeats" : std::string());
+    out.line = what + " \xC2\xB7 " + BuildCrossValidationView(o).headline + " \xC2\xB7 " + Duration(o.seconds);
+    return out;
+}
+
+std::string ProgressLine(const CrossValidationProgress& p, double elapsed, const std::vector<CrossValidationRun>& finished) {
     std::string line = p.repeats > 1 ? "Repeat " + std::to_string(p.repeat) + " of " + std::to_string(p.repeats) + " \xC2\xB7 fold "
                                      : std::string("Fold ");
     line += std::to_string(p.fold) + " of " + std::to_string(p.folds);
@@ -460,15 +511,27 @@ std::string ProgressLine(const CrossValidationProgress& p, double elapsed) {
     if (!p.waiting.empty()) return line + " \xC2\xB7 " + p.waiting;  // no epoch or time left until it starts
     if (p.epochs > 0) line += " \xC2\xB7 epoch " + std::to_string(std::max(p.epoch, 0)) + " of " + std::to_string(p.epochs);
     if (p.val_c_index) line += " \xC2\xB7 val C-index " + Fixed(*p.val_c_index, 3);
-    // Time left from the share of the work done (runs x epochs).
-    const double done = (static_cast<double>(p.run - 1) + (p.epochs > 0 ? static_cast<double>(p.epoch) / p.epochs : 0.0)) /
-                        std::max(1, p.runs);
-    if (done > 0.02 && elapsed > 1.0) {
-        const double left = elapsed * (1.0 - done) / done;
-        line += " \xC2\xB7 about " + (left < 60.0 ? std::to_string(static_cast<int>(std::ceil(left / 5.0) * 5.0)) + " s"
-                                                  : std::to_string(static_cast<int>(std::ceil(left / 60.0))) + " min") +
-                " left";
+    const auto words = [](double left) {
+        return left < 60.0 ? std::to_string(static_cast<int>(std::ceil(std::max(left, 1.0) / 5.0) * 5.0)) + " s"
+                           : std::to_string(static_cast<int>(std::ceil(left / 60.0))) + " min";
+    };
+    if (!finished.empty()) {
+        // The trainings that finished took this long each (early stopping
+        // included); the running one has been going since the last ended.
+        double spent = 0.0;
+        for (const auto& r : finished) spent += r.seconds;
+        const double each = spent / static_cast<double>(finished.size());
+        const double into = std::max(0.0, elapsed - spent);
+        const int remaining = std::max(0, p.runs - static_cast<int>(finished.size()));
+        line += " \xC2\xB7 about " + words(std::max(0.0, each * remaining - std::min(into, each))) + " left";
+        return line;
     }
+    // The first training: from the share of its epochs done, an upper bound
+    // when a validation part may stop it early.
+    const double done = (p.epochs > 0 ? static_cast<double>(p.epoch) / p.epochs : 0.0) / std::max(1, p.runs);
+    if (done > 0.0 && elapsed > 1.0)
+        line += std::string(" \xC2\xB7 ") + (p.validation_part ? "up to " : "about ") + words(elapsed * (1.0 - done) / done) +
+                " left";
     return line;
 }
 
@@ -479,6 +542,7 @@ LiveTable BuildLiveTable(const std::vector<CrossValidationRun>& runs, const Cros
     const bool numbers = p.kind == CrossValidationTarget::Numbers;
     if (repeats) t.headers.push_back("Repeat");
     t.headers.push_back("Fold");
+    t.frozen_columns = static_cast<int>(t.headers.size());
     if (curve) t.headers.push_back("training share");
     t.headers.push_back("training rows");
     t.headers.push_back("validation rows");
@@ -551,7 +615,7 @@ std::string OutcomeCsv(const CrossValidationOutcome& o) {
     std::ostringstream out;
     out.precision(10);
     const std::vector<OutcomeColumn> columns = OutcomeColumns(o);
-    for (size_t c = 0; c < columns.size(); ++c) out << (c ? "," : "") << columns[c].name;
+    for (size_t c = 0; c < columns.size(); ++c) out << (c ? "," : "") << csv::Field(columns[c].name);
     out << "\n";
     for (size_t row = 0; row < o.runs.size(); ++row) {
         for (size_t c = 0; c < columns.size(); ++c) {
@@ -566,8 +630,9 @@ std::string OutcomeCsv(const CrossValidationOutcome& o) {
     const char* kind = o.kind == CrossValidationTarget::TimeToEvent ? "time_to_event"
                        : o.kind == CrossValidationTarget::Numbers    ? "numbers"
                                                                      : "classes";
-    out << "\n# target," << o.target << "\n# kind," << kind;
-    if (o.kind == CrossValidationTarget::TimeToEvent) out << "\n# strata column," << o.strata_column;
+    out << "\n# target," << csv::Field(o.target) << "\n# kind," << kind;
+    if (o.kind == CrossValidationTarget::TimeToEvent) out << "\n# strata column," << csv::Field(o.strata_column);
+    if (o.validation_part) out << "\n# validation share," << o.validation_share;
     out << "\n# rows used," << o.rows << "\n# graph test rows left out," << o.test_rows_left_out << "\n";
     return out.str();
 }
@@ -600,7 +665,7 @@ GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes) {
                 };
                 const double train = read("train_ratio", 0.8), val = read("val_ratio", 0.1), test = read("test_ratio", 0.1);
                 const double total = train + val + test;
-                target.split_validation = total > 0.0 ? val / total : 0.0;
+                target.validation_share = train + val > 0.0 ? val / (train + val) : 0.0;
                 target.split_test = total > 0.0 ? test / total : 0.0;
                 split = true;
                 break;
@@ -610,7 +675,10 @@ GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes) {
         }
     }
     // Without a Data Split, the default shares (80 / 10 / 10).
-    if (!split) target.split_validation = target.split_test = 0.1;
+    if (!split) {
+        target.validation_share = 0.1 / 0.9;
+        target.split_test = 0.1;
+    }
     return target;
 }
 
@@ -631,7 +699,7 @@ std::string NodeSettingsLine(const std::string& node_name, const CrossValidation
         if (s.stratified && target.kind != CrossValidationTarget::Numbers)
             line += time_to_event ? ", event shares kept" : ", class shares kept";
         if (UsesValidationPart(s.validation_part, target.kind))
-            line += ", validation part " + Fixed(target.split_validation * 100.0, 0) + "%";
+            line += ", validation part " + Fixed(target.validation_share * 100.0, 0) + "% of the training rows";
         if (time_to_event) {
             const std::string strata = s.strata_column.value_or(target.loss_strata_column);
             line += strata.empty() ? ", no strata" : ", strata " + strata;

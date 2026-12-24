@@ -507,6 +507,12 @@ void DataStudioPanel::RefreshView() {
     if (results_) {
         in.preview_runs = results_->PreviewRunCount();
         in.test_rows = results_->TestRowCount();
+        // A finished cross-validation or learning curve, as a test run.
+        for (const auto& folds : {results_->CrossValidation(), results_->LearningCurve()}) {
+            if (const auto last = folds->LastFinished())
+                in.evaluations.push_back({last->words.stage, last->words.line, last->finished_at, last->words.failed,
+                                          last->words.cancelled});
+        }
         results_->graph_name = in.graph_name;
         results_->graph_open = node_editor_ != nullptr;
     }

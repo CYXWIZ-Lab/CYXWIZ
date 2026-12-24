@@ -80,6 +80,17 @@ struct Input {
     // generation previews, and the latest test run's rows (test_predictions).
     size_t preview_runs = 0;
     int64_t test_rows = 0;
+    // Cross-validation and learning-curve runs finished this session: the
+    // Results stage's words ("" for a failed or cancelled run), the footer's
+    // line and the clock time it finished ("HH:MM:SS", as a node's).
+    struct FinishedEvaluation {
+        std::string stage;
+        std::string line;
+        std::string finished_at;
+        bool failed = false;
+        bool cancelled = false;
+    };
+    std::vector<FinishedEvaluation> evaluations;
 };
 
 enum class Tone { Plain, Ok, Warn, Error };

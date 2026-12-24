@@ -59,13 +59,25 @@ public:
     // Add to the graph: the node with these settings after the Data Input; a
     // word on what happened.
     std::function<std::string(const CrossValidationSettings& settings)> add_to_graph;
+    // The open graph's identity (folds_view::GraphIdentity): a run's results
+    // show only while the graph it ran on is open, and are dropped once
+    // another graph is loaded, the graph is cleared or the project changes.
+    std::function<std::string()> graph_identity;
     // Train > Cross-validate / Learning curve: Run on the next frame.
     void RequestRun() { run_requested_ = true; }
     bool IsLearningCurve() const { return mode_ == Mode::LearningCurve; }
+    // The last finished run as Data Studio's Results stage and footer name
+    // it, with the clock time it finished ("HH:MM:SS"); none before a run.
+    struct LastRun {
+        folds_view::FinishedRunLine words;
+        std::string finished_at;
+    };
+    std::optional<LastRun> LastFinished() const;
 
 private:
     CrossValidationSettings Settings();
     void RenderLocked();
+    void DropOtherGraphsOutcome();  // under the lock, on the UI thread
     void RenderSettings(bool running);
     void RenderRunning();
     void RenderCrossValidation(const CrossValidationOutcome& o);
@@ -92,6 +104,8 @@ private:
     std::vector<CrossValidationRun> live_;  // folds finished in the running job
     std::optional<CrossValidationOutcome> outcome_;
     uint64_t outcome_version_ = 0;
+    std::optional<LastRun> last_run_;
+    std::string run_graph_;  // the identity of the graph the last run was started on
 
     // Drawn from the outcome (rebuilt when it or the score changes).
     uint64_t drawn_version_ = UINT64_MAX;

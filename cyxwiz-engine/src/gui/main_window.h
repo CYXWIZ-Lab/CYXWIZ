@@ -266,10 +266,13 @@ private:
     // split shares, and (time to event) its training table's columns and the
     // events the folds would use, counted once per table.
     cyxwiz::folds_view::GraphTarget FoldsGraphTarget();
+    // Keyed by the dataset's name, the table itself (weakly: a table freed and
+    // another made at its address is not the same one) and the event column.
     struct FoldsEventCount {
-        const void* table = nullptr;
+        std::string dataset;
+        std::weak_ptr<const arrow::Table> table;
         std::string event_column;
-        int64_t events = 0;
+        int64_t events = -1;
         std::vector<std::string> columns;
     };
     FoldsEventCount folds_event_count_;
