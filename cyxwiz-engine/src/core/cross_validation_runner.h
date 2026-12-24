@@ -5,9 +5,10 @@
 // runner then trains it k times, each time with fresh weights on k-1 folds,
 // and scores the fold it did not see. It uses the Engine's training, not a
 // copy: each fold's rows go to the training batchers as the supplied
-// training and validation tables (BuildResolvedTabularTrainingBatchers), a
-// new TrainingExecutor trains them, and TestExecutor scores the fold with the
-// test code (accuracy, macro F1, loss; MAE, RMSE, R-squared).
+// training table (BuildResolvedTabularTrainingBatchers), a new
+// TrainingExecutor trains them, and TestExecutor scores the fold with the
+// test code (accuracy, macro F1, loss; MAE, RMSE, R-squared; the C-index of a
+// time-to-event graph).
 //
 // The rows are the prepared table's, less the graph's own test split (read
 // from the Engine's test batcher, so they stay unseen). Text labels are
@@ -16,24 +17,33 @@
 // random subset) and scores both those rows and the fold.
 //
 // Each fold's rows are marked by the fold plan (cross_validation_folds.h):
-// 0 its training rows, 2 the rows it holds out. When the graph has data
-// steps before its Data Split, each fold runs them again with its own marks
-// (PrepareStepResult with a StepRunOverride), so the steps that learn
-// (scalers, Missing Value, encoders, the Cox Model, ...) learn from the
-// fold's training rows only (TOFIX272 272.1); otherwise the prepared table in
-// memory is marked. The fold's training table goes to training marked (its
-// Train batcher reads every row marked 0), the held-out table is scored
-// whole.
+// 0 its training rows, 1 its validation part, 2 the rows it holds out. When
+// the graph has data steps before its Data Split, each fold runs them again
+// with its own marks (PrepareStepResult with a StepRunOverride), so the steps
+// that learn (scalers, Missing Value, encoders, the Cox Model, ...) learn
+// from the fold's training rows only (TOFIX272 272.1); otherwise the prepared
+// table in memory is marked. The fold's training table goes to training
+// marked (its Train batcher reads every row marked 0, its validation batcher
+// every row marked 1), the held-out table is scored whole.
+//
+// A time-to-event graph (Cox Loss; TOFIX272 272.2) keeps each fold's share of
+// events, and its validation part (on by default, owner D6) picks the best
+// epoch by its C-index; early stopping uses it and the fold is scored with the
+// best epoch's weights. Each fold's score is the held-out rows' C-index,
+// inside each group of a strata column when there is one. Repeats draw the
+// folds again, each with the next seed.
 //
 // It never touches TrainingManager: the trained model in use, the Training
 // Dashboard's runs and the checkpoints stay as they are.
 
+#include "concordance_index.h"
 #include "graph_compiler.h"
 #include "training_input_preparation.h"
 
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,38 +55,86 @@ namespace cyxwiz {
 
 class ArrowDataset;
 
+// What a graph's folds are scored by: its target's kind.
+enum class CrossValidationTarget { Classes, Numbers, TimeToEvent };
+
+// The kind of a compiled graph: a time-to-event target, a continuous one, or
+// classes.
+CrossValidationTarget CrossValidationTargetOf(const TrainingConfiguration& config);
+
+// Whether each fold carves a validation part from its training rows (the
+// rows that pick the best epoch and drive early stopping): by the target
+// (on for time to event only, owner D6), or as asked.
+enum class ValidationPart { ByTarget, On, Off };
+bool UsesValidationPart(ValidationPart part, CrossValidationTarget target);
+
+inline constexpr int kMaxCrossValidationRepeats = 10;
+
 struct CrossValidationSettings {
     int folds = 5;                     // 2 .. 20
-    bool stratified = true;            // classes: keep each fold's class shares
+    int repeats = 1;                   // 1 .. kMaxCrossValidationRepeats: each draws the folds again (seed + repeat)
+    bool stratified = true;            // classes: each fold keeps the class shares; time to event: the event shares
+    ValidationPart validation_part = ValidationPart::ByTarget;
+    // Time to event: the column whose groups the C-index is scored inside
+    // (then averaged). Unset: the Cox Loss's strata column; "": none.
+    std::optional<std::string> strata_column;
     uint32_t seed = 42;                // folds and learning-curve subsets
     std::vector<double> train_shares;  // empty: cross-validation; else a learning curve over these (0, 1]
     // Given folds (1 .. folds per row of the rows used, in table order) instead
-    // of drawing them: a column of fold numbers, or a test's fixed folds.
+    // of drawing them: a column of fold numbers, or a test's fixed folds. One
+    // repeat only.
     std::vector<int> fold_of_row;
+    // With given folds and a validation part: each fold's validation part,
+    // as positions (0-based) in the rows used, instead of drawing it (a
+    // test's fixed parts). Empty: drawn.
+    std::vector<std::vector<int>> validation_rows_of_fold;
 };
+
+// "Too few events for 5 folds: the smallest fold would hold 1 event", or ""
+// when the smallest fold holds 2 events or more (a fold with fewer has no
+// pair to compare, so its C-index is not defined).
+std::string TooFewEventsReason(int folds, int64_t smallest_fold_events);
 
 struct CrossValidationScores {
     double accuracy = 0.0, macro_f1 = 0.0, loss = 0.0;  // classes
     double mae = 0.0, rmse = 0.0, r2 = 0.0;             // numbers
+    // Time to event: the C-index (inside each stratum, then their mean, when
+    // the run has a strata column), its text, each stratum's, and the events
+    // among the rows scored.
+    std::optional<double> c_index;
+    std::string c_index_text;
+    std::vector<StratumConcordance> strata;
+    int64_t events = 0;
 };
 
 // One training: a fold, at a share of its training rows (1 for cross-validation).
 struct CrossValidationRun {
-    int fold = 0;  // 1-based
+    int fold = 0;    // 1-based
+    int repeat = 1;  // 1-based
     double share = 1.0;
-    int64_t train_rows = 0, val_rows = 0;
+    int64_t train_rows = 0;      // the rows it trained on (marked 0)
+    int64_t fit_val_rows = 0;    // its validation part (marked 1), 0 without one
+    int64_t val_rows = 0;        // the rows it held out and was scored on
     CrossValidationScores val;
     CrossValidationScores train;  // learning curve only: the rows it trained on
-    int epochs = 0;
+    int epochs = 0;               // epochs run (fewer than asked after an early stop)
+    // With a validation part: the epoch whose weights were scored, and its
+    // validation part's C-index (time to event) or loss.
+    int best_epoch = 0;
+    std::optional<double> best_val_c_index;
+    std::optional<double> best_val_loss;
     double seconds = 0.0;
 };
 
 struct CrossValidationProgress {
     int run = 0, runs = 0;  // 1-based run of all
     int fold = 0, folds = 0;
+    int repeat = 1, repeats = 1;
     double share = 1.0;
     int epoch = 0, epochs = 0;
-    bool regression = false;
+    CrossValidationTarget kind = CrossValidationTarget::Classes;
+    bool validation_part = false;       // each fold carves a validation part
+    std::optional<double> val_c_index;  // time to event: the running fold's validation part's C-index, latest epoch
     std::string waiting{};  // why the fold waits for another training run's GPU, while it does
 };
 
@@ -85,11 +143,15 @@ struct CrossValidationProgress {
 // batcher served (each epoch) and its scoring read.
 struct CrossValidationFoldData {
     int fold = 0;  // 1-based
+    int repeat = 1;
     double share = 1.0;
     std::shared_ptr<arrow::Table> train;
     std::shared_ptr<arrow::Table> held_out;
     int64_t trained_rows = 0;
     int64_t scored_rows = 0;
+    int64_t validated_rows = 0;  // the validation part's rows its validation batcher served
+    std::vector<double> val_c_index_history;  // time to event: the validation part's C-index each epoch
+    int restored_epoch = 0;                   // the best epoch restored before scoring (0: none)
 };
 
 struct CrossValidationCallbacks {
@@ -103,13 +165,18 @@ struct CrossValidationOutcome {
     bool ok = false;
     bool cancelled = false;
     std::string error;
-    bool regression = false;
+    CrossValidationTarget kind = CrossValidationTarget::Classes;
     std::string target;                    // the label column
     std::vector<std::string> class_names;  // classes, when text
+    std::string strata_column;             // time to event: the C-index's strata column ("" none)
     int64_t rows = 0;                      // rows used (the table less the graph's test rows)
+    int64_t events = 0;                    // time to event: the events among them
     int64_t test_rows_left_out = 0;
     int folds = 0;
-    std::vector<CrossValidationRun> runs;  // fold order; a learning curve share by share
+    int repeats = 1;
+    bool validation_part = false;          // each fold carved a validation part
+    double validation_share = 0.0;         // of a fold's training rows
+    std::vector<CrossValidationRun> runs;  // repeat by repeat, fold order; a learning curve share by share
     double seconds = 0.0;
 };
 
@@ -132,11 +199,22 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                                          const CrossValidationCallbacks& callbacks = {},
                                          const CrossValidationGraph* graph = nullptr);
 
-// The outcome as a table, one row per training: fold, share, train_rows,
-// val_rows, the validation scores (classes: val_accuracy, val_macro_f1,
-// val_loss; numbers: val_mae, val_rmse, val_r2), for a learning curve the
-// training rows' scores (train_...), epochs, seconds. Published when a run
-// finishes; the Cross-Validation / Learning Curves node's second pin.
+// The outcome's columns, one value per training, as the published table and
+// Export CSV hold them: repeat, fold, share, train_rows, val_rows; with a
+// validation part fit_val_rows and best_epoch; the held-out scores (classes:
+// val_accuracy, val_macro_f1, val_loss; numbers: val_mae, val_rmse, val_r2;
+// time to event: val_events, val_c_index, one val_c_index_<stratum> per
+// stratum and, with a validation part, best_val_c_index); for a learning
+// curve the training rows' scores (train_...); epochs, seconds.
+struct OutcomeColumn {
+    std::string name;
+    bool whole = false;  // whole numbers
+    std::vector<double> values;  // NaN: none (a stratum a fold had no pair in)
+};
+std::vector<OutcomeColumn> OutcomeColumns(const CrossValidationOutcome& outcome);
+
+// The outcome as a table of OutcomeColumns. Published when a run finishes;
+// the Cross-Validation / Learning Curves node's second pin.
 std::shared_ptr<arrow::Table> CrossValidationTable(const CrossValidationOutcome& outcome);
 
 // Mean and (sample) standard deviation of one score over the runs at `share`.

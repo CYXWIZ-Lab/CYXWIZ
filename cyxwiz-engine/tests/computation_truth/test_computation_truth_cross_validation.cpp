@@ -190,7 +190,8 @@ int main() {
             Check(r.ok && r.runs.size() == 5, "five folds trained" + (r.error.empty() ? "" : ": " + r.error));
             Check(highest_epoch == epochs && last_epoch == epochs,
                   "progress counts epochs 1.." + std::to_string(epochs) + " (highest " + std::to_string(highest_epoch) + ")");
-            Check(r.rows == static_cast<int64_t>(folds.size()) && r.test_rows_left_out == 0 && !r.regression,
+            Check(r.rows == static_cast<int64_t>(folds.size()) && r.test_rows_left_out == 0 &&
+                      r.kind == cyxwiz::CrossValidationTarget::Classes && !r.validation_part,
                   "every row used, none held out (a Split with no test share)");
             for (size_t k = 0; k < r.runs.size() && k < 5; ++k) {
                 const auto& want = fixture.at("folds").at(k);
@@ -335,6 +336,23 @@ int main() {
         Check(TrainingEvaluationOperator::SettingsFromParameters(true, params, s, table, error) && s.folds == 4 && s.seed == 9 &&
                   s.train_shares.size() == 3 && s.train_shares[0] == 0.25 && table == "curve_here",
               "learning-curve settings round trip: " + params.at("train_sizes"));
+        Check(TrainingEvaluationOperator::SettingsFromParameters(
+                  false, {{"folds", "5"}, {"repeats", "3"}, {"validation_part", "on"}, {"strata_column", "variant"}}, s, table,
+                  error) &&
+                  s.repeats == 3 && s.validation_part == cyxwiz::ValidationPart::On && s.strata_column == std::string("variant"),
+              "repeats, validation part and strata column read from the node");
+        cyxwiz::CrossValidationSettings none;
+        none.strata_column = std::string();
+        none.validation_part = cyxwiz::ValidationPart::Off;
+        const auto none_params = TrainingEvaluationOperator::ParametersFromSettings(false, none, "");
+        Check(TrainingEvaluationOperator::SettingsFromParameters(false, none_params, s, table, error) && s.strata_column &&
+                  s.strata_column->empty() && s.validation_part == cyxwiz::ValidationPart::Off &&
+                  TrainingEvaluationOperator::SettingsFromParameters(false, {}, s, table, error) && !s.strata_column &&
+                  s.validation_part == cyxwiz::ValidationPart::ByTarget && s.repeats == 1,
+              "no strata and the defaults round trip: strata_column '" + none_params.at("strata_column") + "'");
+        Check(!TrainingEvaluationOperator::SettingsFromParameters(false, {{"repeats", "11"}}, s, table, error) &&
+                  error.find("'repeats' must be a whole number from 1 to 10") != std::string::npos,
+              "eleven repeats refused");
         Check(!TrainingEvaluationOperator::SettingsFromParameters(false, {{"folds", "1"}}, s, table, error) &&
                   error.find("'folds' must be a whole number from 2 to 20") != std::string::npos,
               "one fold refused");

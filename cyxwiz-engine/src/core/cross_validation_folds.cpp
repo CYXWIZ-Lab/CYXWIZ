@@ -62,6 +62,17 @@ std::vector<int> FoldOfRows(const std::vector<char>& out, const std::vector<int>
         for (size_t k = 0; k < splits.size(); ++k)
             for (const int i : splits[k].second) fold_of_row[pool[static_cast<size_t>(i)]] = static_cast<int>(k);
     }
+    if (!settings.given_validation.empty()) {
+        if (settings.given_folds.empty()) return fail("given validation parts need given folds");
+        if (settings.given_validation.size() != static_cast<size_t>(settings.folds))
+            return fail("the given validation parts name " + std::to_string(settings.given_validation.size()) + " folds, not " +
+                        std::to_string(settings.folds));
+        for (size_t k = 0; k < settings.given_validation.size(); ++k)
+            for (const int at : settings.given_validation[k])
+                if (at < 0 || static_cast<size_t>(at) >= pool.size() || fold_of_row[pool[static_cast<size_t>(at)]] == static_cast<int>(k))
+                    return fail("fold " + std::to_string(k + 1) + "'s given validation part names a row that is not one of "
+                                "its training rows");
+    }
     std::vector<size_t> sizes(static_cast<size_t>(settings.folds), 0);
     for (const int f : fold_of_row)
         if (f >= 0) ++sizes[static_cast<size_t>(f)];
@@ -85,6 +96,17 @@ std::vector<int8_t> FoldMarks(const std::vector<int>& fold_of_row, const std::ve
         }
     }
     if (settings.validation_share <= 0.0 || training.empty()) return marks;
+    if (!settings.given_validation.empty()) {
+        // Positions in the pool rows, in row order.
+        std::vector<size_t> pool;
+        for (size_t row = 0; row < fold_of_row.size(); ++row)
+            if (fold_of_row[row] >= 0) pool.push_back(row);
+        if (fold >= 0 && static_cast<size_t>(fold) < settings.given_validation.size())
+            for (const int at : settings.given_validation[static_cast<size_t>(fold)])
+                if (at >= 0 && static_cast<size_t>(at) < pool.size() && marks[pool[static_cast<size_t>(at)]] == kFoldTrain)
+                    marks[pool[static_cast<size_t>(at)]] = kFoldValidation;
+        return marks;
+    }
     // The validation part by the shared split rule: strata numbered in order
     // of first appearance, as the rule takes them.
     std::vector<uint32_t> class_of_row;
@@ -170,6 +192,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<
     settings.seed = fold.seed;
     settings.validation_share = fold.validation_share;
     settings.given_folds = fold.given_folds;
+    settings.given_validation = fold.given_validation;
     std::string error;
     const std::vector<int> fold_of_row = FoldOfRows(out, strata, settings, fold.repeat, error);
     if (fold_of_row.empty()) return arrow::Status::Invalid("cross-validation: " + error);

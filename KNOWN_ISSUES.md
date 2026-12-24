@@ -54,12 +54,6 @@ Last updated: 2026-12-23.
 - **PyCyxWiz code's training loop does not run** (it calls names pycyxwiz does not have). Keep the
   exported model and write the loop as the Python library's training-loop guide shows.
 
-## Evaluation
-
-- **Cross-validation refuses time-to-event graphs** (a graph with a Cox Loss). Train > Cross-validate
-  stops with a message that the C-index is not reported yet. Train the graph with a Data Split and
-  read the validation C-index on the Training Dashboard.
-
 ## Tools
 
 - **Regular expressions: `^` and `$` may match at every line on Windows without Multiline** (Windows

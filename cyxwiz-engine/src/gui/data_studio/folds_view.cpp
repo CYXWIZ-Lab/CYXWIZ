@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 
@@ -70,9 +71,15 @@ void FoldsView::Finished(CrossValidationOutcome outcome) {
 CrossValidationSettings FoldsView::Settings() {
     CrossValidationSettings s;
     s.folds = folds_;
-    s.stratified = stratified_ == 0;
     s.seed = static_cast<uint32_t>(std::max(seed_, 0));
-    if (mode_ == Mode::LearningCurve) folds_view::ParseShares(shares_text_, s.train_shares, shares_error_);
+    if (mode_ == Mode::LearningCurve) {
+        folds_view::ParseShares(shares_text_, s.train_shares, shares_error_);
+        return s;
+    }
+    s.repeats = repeats_;
+    s.stratified = stratified_ == 0;
+    s.validation_part = validation_part_ < 0 ? ValidationPart::ByTarget : validation_part_ == 0 ? ValidationPart::On : ValidationPart::Off;
+    s.strata_column = strata_;
     return s;
 }
 
@@ -126,19 +133,18 @@ void FoldsView::RenderLocked() {
 
 void FoldsView::RenderSettings(bool running) {
     const ui::Tokens& t = ui::CurrentTokens();
+    target_ = graph_target ? graph_target() : folds_view::GraphTarget{};
+    const bool time_to_event = target_.kind == CrossValidationTarget::TimeToEvent;
     // The graph's node holds the settings when it has one.
     const std::optional<GraphNode> node = graph_node ? graph_node() : std::nullopt;
     if (node) {
-        const auto& s = node->settings;
-        std::string line = "From the graph's node \"" + node->name + "\": ";
-        line += std::to_string(s.folds) + " folds";
-        if (mode_ == Mode::LearningCurve) line += ", training rows " + folds_view::SharesText(s.train_shares);
-        else line += s.stratified ? ", class shares kept" : "";
-        line += ", seed " + std::to_string(s.seed) + ". Edit them in the node.";
+        const std::string line = folds_view::NodeSettingsLine(node->name, node->settings, target_, mode_ == Mode::LearningCurve);
         Wrapped(node->error.empty() ? t.text : t.error, node->error.empty() ? line : "The graph's node \"" + node->name + "\": " + node->error);
         ImGui::Spacing();
         const std::string blocker = running ? std::string("It is running") : run_blocker ? run_blocker() : std::string();
-        const std::string why = !blocker.empty() ? blocker : node->error;
+        const std::string why = !blocker.empty()       ? blocker
+                                : !node->error.empty() ? node->error
+                                                       : folds_view::FoldSettingsBlocker(target_, node->settings);
         if (ui::PrimaryButton(outcome_ && !running ? "Run again" : "Run", why.empty() && run, why.c_str()) || (run_requested_ && why.empty()))
             pending_run_ = node->settings;
         run_requested_ = false;
@@ -159,11 +165,56 @@ void FoldsView::RenderSettings(bool running) {
     Label("Folds");
     ui::NumberField("##folds", &folds_, 2, 20, 1, 40.0f, "Folds, 2 to 20");
     if (mode_ == Mode::CrossValidation) {
-        static const char* const kShares[] = {"Yes", "No"};
-        row.Next(ImGui::CalcTextSize("Keep class shares Yes No").x + 40.0f);
-        Label("Keep class shares");
-        ui::SegmentedControl("##stratified", kShares, 2, &stratified_);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Classes: each fold keeps the table's class shares (stratified)");
+        row.Next(ImGui::CalcTextSize("Repeats").x + field);
+        Label("Repeats");
+        ui::NumberField("##repeats", &repeats_, 1, kMaxCrossValidationRepeats, 1, 40.0f,
+                        "Repeats, 1 to 10: each draws new folds and trains every fold again");
+        // Numbers have no shares to keep.
+        if (target_.kind != CrossValidationTarget::Numbers) {
+            static const char* const kShares[] = {"Yes", "No"};
+            const char* label = time_to_event ? "Keep event shares" : "Keep class shares";
+            row.Next(ImGui::CalcTextSize(label).x + ui::SegmentedControlWidth(kShares, 2) + 16.0f);
+            Label(label);
+            ui::SegmentedControl("##stratified", kShares, 2, &stratified_);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", time_to_event ? "Each fold keeps the table's share of events (stratified by the event column)"
+                                                      : "Classes: each fold keeps the table's class shares (stratified)");
+        }
+        // The validation part: on by default for time to event (owner D6).
+        const std::string share = target_.split_validation > 0.0
+                                      ? std::to_string(static_cast<int>(std::lround(target_.split_validation * 100.0))) + "%"
+                                      : std::string("On");
+        const char* const parts[] = {share.c_str(), "Off"};
+        int part = validation_part_ >= 0 ? validation_part_ : UsesValidationPart(ValidationPart::ByTarget, target_.kind) ? 0 : 1;
+        row.Next(ImGui::CalcTextSize("Validation part").x + ui::SegmentedControlWidth(parts, 2) + 16.0f);
+        Label("Validation part");
+        if (ui::SegmentedControl("##validation_part", parts, 2, &part)) validation_part_ = part;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(time_to_event
+                                  ? "Each fold keeps part of its training rows to pick the best epoch by its C-index (and stop "
+                                    "early as the graph does); the fold is scored with that epoch. The share is the graph's Data "
+                                    "Split validation share (%s)"
+                                  : "Each fold keeps part of its training rows to pick the best epoch by its loss (and stop "
+                                    "early as the graph does); the fold is scored with that epoch. The share is the graph's Data "
+                                    "Split validation share (%s)",
+                              share.c_str());
+        if (time_to_event) {
+            // The strata the C-index is scored inside: the Cox Loss's until chosen.
+            const std::string current = strata_.value_or(target_.loss_strata_column);
+            const std::string shown = current.empty() ? std::string("None") : current;
+            row.Next(ImGui::CalcTextSize("Strata column").x + 150.0f);
+            Label("Strata column");
+            ImGui::SetNextItemWidth(140.0f);
+            if (ImGui::BeginCombo("##strata", shown.c_str())) {
+                if (ImGui::Selectable("None", current.empty())) strata_ = std::string();
+                for (const auto& column : target_.columns)
+                    if (ImGui::Selectable(column.c_str(), column == current)) strata_ = column;
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Scores are also given per value of this column%s; None: one score per fold",
+                                  target_.loss_strata_column.empty() ? "" : " (it starts at the Cox Loss's)");
+        }
     }
     row.Next(ImGui::CalcTextSize("Seed").x + 90.0f);
     Label("Seed");
@@ -181,7 +232,9 @@ void FoldsView::RenderSettings(bool running) {
     }
     ImGui::Spacing();
     const std::string blocker = running ? std::string("It is running") : run_blocker ? run_blocker() : std::string();
-    const std::string why = !blocker.empty() ? blocker : shares_error_;
+    const std::string why = !blocker.empty()        ? blocker
+                            : !shares_error_.empty() ? shares_error_
+                                                     : folds_view::FoldSettingsBlocker(target_, Settings());
     if (ui::PrimaryButton(outcome_ && !running ? "Run again" : "Run", why.empty() && run, why.c_str()) || (run_requested_ && why.empty())) {
         CrossValidationSettings settings = Settings();
         if (shares_error_.empty() && run) pending_run_ = settings;
@@ -225,28 +278,16 @@ void FoldsView::RenderRunning() {
     ImGui::ProgressBar(std::clamp(done, 0.0f, 1.0f), ImVec2(-FLT_MIN, 0.0f), "");
     ImGui::PopStyleColor();
     if (live_.empty()) return;
-    const bool regression = progress_.regression;
-    const bool curve = mode_ == Mode::LearningCurve;
-    if (ImGui::BeginTable("##live", curve ? 5 : 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
-        ImGui::TableSetupColumn("Fold");
-        if (curve) ImGui::TableSetupColumn("training share");
-        for (const char* c : {"training rows", "validation rows", regression ? "MAE" : "accuracy"}) ImGui::TableSetupColumn(c);
+    const folds_view::LiveTable live = folds_view::BuildLiveTable(live_, progress_, mode_ == Mode::LearningCurve);
+    if (ImGui::BeginTable("##live", static_cast<int>(live.headers.size()), ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+        for (const auto& h : live.headers) ImGui::TableSetupColumn(h.c_str());
         ImGui::TableHeadersRow();
-        for (const auto& r : live_) {
+        for (const auto& r : live.rows) {
             ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::Text("%d", r.fold);
-            if (curve) {
+            for (const auto& cell : r) {
                 ImGui::TableNextColumn();
-                ImGui::Text("%.0f%%", r.share * 100.0);
+                ImGui::TextUnformatted(cell.c_str());
             }
-            ImGui::TableNextColumn();
-            ImGui::Text("%lld", static_cast<long long>(r.train_rows));
-            ImGui::TableNextColumn();
-            ImGui::Text("%lld", static_cast<long long>(r.val_rows));
-            ImGui::TableNextColumn();
-            if (regression) ImGui::Text("%.4g", r.val.mae);
-            else ImGui::Text("%.1f%%", r.val.accuracy * 100.0);
         }
         ImGui::EndTable();
     }
@@ -254,9 +295,11 @@ void FoldsView::RenderRunning() {
 
 void FoldsView::RenderCrossValidation(const CrossValidationOutcome& o) {
     const ui::Tokens& t = ui::CurrentTokens();
-    if (drawn_version_ != outcome_version_) {
+    if (drawn_version_ != outcome_version_ || drawn_filter_ != repeat_filter_) {
+        if (drawn_version_ != outcome_version_) repeat_filter_ = 0;
         drawn_version_ = outcome_version_;
-        cv_ = folds_view::BuildCrossValidationView(o, single_test ? single_test() : std::nullopt);
+        drawn_filter_ = repeat_filter_;
+        cv_ = folds_view::BuildCrossValidationView(o, single_test ? single_test() : std::nullopt, repeat_filter_);
     }
     {
         ui::FontScope heading(ui::Font::Heading);
@@ -268,54 +311,70 @@ void FoldsView::RenderCrossValidation(const CrossValidationOutcome& o) {
         ui::Chip(pill.c_str(), t.text_dim);
     }
     Wrapped(t.text, cv_.sentence);
-    if (o.test_rows_left_out > 0)
-        Wrapped(t.text_dim, std::to_string(o.rows) + " rows used; the graph's " + std::to_string(o.test_rows_left_out) +
-                                " test rows were left out.");
+    if (!cv_.rows_line.empty()) Wrapped(t.text_dim, cv_.rows_line);
+    // M1: which repeat the table shows; its mean row follows.
+    if (!cv_.filters.empty()) {
+        std::vector<const char*> labels;
+        for (const auto& f : cv_.filters) labels.push_back(f.c_str());
+        Label("Show");
+        int filter = cv_.filter;
+        if (ui::SegmentedControl("##repeat_filter", labels.data(), static_cast<int>(labels.size()), &filter)) repeat_filter_ = filter;
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(t.text_faint, "The table's mean row follows this choice.");
+    }
     ImGui::Spacing();
     const bool side = ImGui::GetContentRegionAvail().x > 760.0f;
     const ImGuiTableFlags split = ImGuiTableFlags_SizingStretchSame;
     if (side && !ImGui::BeginTable("##cv_split", 2, split)) return;
     if (side) ImGui::TableNextColumn();
     const float plot_h = 220.0f;
-    if (ImPlot::BeginPlot("##fold_bars", ImVec2(-1, plot_h), ImPlotFlags_NoMenus | ImPlotFlags_NoLegend)) {
-        std::vector<double> xs, ys = cv_.bars;
-        for (size_t i = 0; i < ys.size(); ++i) xs.push_back(static_cast<double>(i + 1));
-        if (cv_.percent)
-            for (double& y : ys) y *= 100.0;
-        const auto [lo, hi] = std::minmax_element(ys.begin(), ys.end());
+    if (!cv_.bars.empty() && ImPlot::BeginPlot("##fold_bars", ImVec2(-1, plot_h), ImPlotFlags_NoMenus | ImPlotFlags_NoLegend)) {
+        // Every training's bar: those the filter leaves out dimmed, a fold
+        // that stands apart in the warning colour.
+        const double k = cv_.percent ? 100.0 : 1.0;
+        std::vector<double> shown_x, shown_y, flagged_x, flagged_y, dim_x, dim_y, all;
+        for (size_t i = 0; i < cv_.bars.size(); ++i) {
+            const double x = static_cast<double>(i + 1), y = cv_.bars[i] * k;
+            all.push_back(y);
+            const bool in_filter = i >= cv_.bar_shown.size() || cv_.bar_shown[i];
+            const bool flagged = i < cv_.bar_flagged.size() && cv_.bar_flagged[i];
+            (in_filter ? (flagged ? flagged_x : shown_x) : dim_x).push_back(x);
+            (in_filter ? (flagged ? flagged_y : shown_y) : dim_y).push_back(y);
+        }
+        const auto [lo, hi] = std::minmax_element(all.begin(), all.end());
         const double pad = std::max((*hi - *lo) * 0.6, cv_.percent ? 2.0 : std::abs(*hi) * 0.05 + 1e-9);
-        ImPlot::SetupAxes("fold", cv_.percent ? (cv_.bars_label + " (%)").c_str() : cv_.bars_label.c_str());
-        ImPlot::SetupAxisLimits(ImAxis_X1, 0.4, static_cast<double>(ys.size()) + 0.6, ImPlotCond_Always);
+        ImPlot::SetupAxes(cv_.filters.empty() ? "fold" : "training",
+                          cv_.percent ? (cv_.bars_label + " (%)").c_str() : cv_.bars_label.c_str());
+        ImPlot::SetupAxisLimits(ImAxis_X1, 0.4, static_cast<double>(all.size()) + 0.6, ImPlotCond_Always);
         ImPlot::SetupAxisLimits(ImAxis_Y1, std::max(0.0, *lo - pad), cv_.percent ? std::min(100.0, *hi + pad * 0.5) : *hi + pad * 0.5,
                                 ImPlotCond_Always);
-        ImPlot::SetupAxisTicks(ImAxis_X1, 1.0, static_cast<double>(ys.size()), static_cast<int>(ys.size()));
-        ImPlot::SetNextFillStyle(ui::WithAlpha(t.series[0], 0.75f));
-        ImPlot::PlotBars("folds", xs.data(), ys.data(), static_cast<int>(ys.size()), 0.6);
-        const double mean = cv_.percent ? cv_.bars_mean * 100.0 : cv_.bars_mean;
+        ImPlot::SetupAxisTicks(ImAxis_X1, 1.0, static_cast<double>(all.size()), static_cast<int>(all.size()));
+        const auto bars = [](const char* id, const std::vector<double>& xs, const std::vector<double>& ys, const ImVec4& colour) {
+            if (xs.empty()) return;
+            ImPlot::SetNextFillStyle(colour);
+            ImPlot::PlotBars(id, xs.data(), ys.data(), static_cast<int>(xs.size()), 0.6);
+        };
+        bars("##shown", shown_x, shown_y, ui::WithAlpha(t.series[0], 0.75f));
+        bars("##flagged", flagged_x, flagged_y, ui::WithAlpha(t.warning, 0.85f));
+        bars("##dimmed", dim_x, dim_y, ui::WithAlpha(t.series[0], 0.2f));
+        const double mean = cv_.bars_mean * k;
         ImPlot::SetNextLineStyle(t.caution, 1.5f);
         ImPlot::PlotInfLines("mean", &mean, 1, ImPlotInfLinesFlags_Horizontal);
         ImPlot::EndPlot();
     }
+    if (!cv_.filters.empty())
+        ImGui::TextColored(t.text_faint, "Repeat 1, then repeat 2 and on, folds 1-%d each; the line is the mean of all.", o.folds);
     if (side) ImGui::TableNextColumn();
-    const int columns = 3 + static_cast<int>(cv_.columns.size());
-    if (ImGui::BeginTable("##folds", columns, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
-        ImGui::TableSetupColumn("Fold");
-        ImGui::TableSetupColumn("training rows");
-        ImGui::TableSetupColumn("validation rows");
-        for (const auto& c : cv_.columns) ImGui::TableSetupColumn(c.c_str());
+    if (ImGui::BeginTable("##folds", static_cast<int>(cv_.headers.size()), ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+        for (const auto& h : cv_.headers) ImGui::TableSetupColumn(h.c_str());
         ImGui::TableHeadersRow();
         const auto line = [&](const folds_view::FoldRow& r, bool total) {
             ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::TextColored(total ? t.text_dim : t.text, "%s", r.fold.c_str());
-            ImGui::TableNextColumn();
-            ImGui::TextUnformatted(r.train_rows.c_str());
-            ImGui::TableNextColumn();
-            ImGui::TextUnformatted(r.val_rows.c_str());
-            for (size_t i = 0; i < r.scores.size(); ++i) {
+            for (size_t i = 0; i < r.cells.size(); ++i) {
                 ImGui::TableNextColumn();
-                const bool watch = r.flagged && i == (cv_.regression ? 0 : 2);
-                ImGui::TextColored(watch ? t.warning : t.text, "%s", r.scores[i].c_str());
+                const bool watch = r.flagged && static_cast<int>(i) == cv_.watch_column;
+                ImGui::TextColored(watch ? t.warning : total ? t.text_dim : t.text, "%s", r.cells[i].c_str());
             }
         };
         for (const auto& r : cv_.rows) line(r, false);
@@ -328,7 +387,7 @@ void FoldsView::RenderCrossValidation(const CrossValidationOutcome& o) {
 
 void FoldsView::RenderLearningCurve(const CrossValidationOutcome& o) {
     const ui::Tokens& t = ui::CurrentTokens();
-    const auto scores = folds_view::CurveScores(o.regression);
+    const auto scores = folds_view::CurveScores(o.kind);
     score_ = std::clamp(score_, 0, static_cast<int>(scores.size()) - 1);
     Label("Score");
     ImGui::SetNextItemWidth(140.0f);

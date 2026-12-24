@@ -1,10 +1,11 @@
 #pragma once
 
 // Data Studio > Results > Cross-validation and Learning curve (TOFIX129 D4,
-// approved mockup boards 6-7). One class, two modes:
+// approved mockup boards 6-7; time to event, repeats and the validation part:
+// TOFIX272 272.2, approved mockup with M1-M4 and M7). One class, two modes:
 //  - Cross-validation: the graph trained k times, each fold scored once;
 //  - Learning curve: the same over shares of each fold's training rows.
-// The settings are typed (folds, seed, shares), Run asks MainWindow to start
+// The settings are typed (folds, repeats, seed, shares), Run asks MainWindow to start
 // it through Train's own preparation (it compiles the graph, prepares its data
 // and hands the table to core/cross_validation_runner on a task), and the
 // outcome is drawn from core/cross_validation_presentation. Progress and the
@@ -41,8 +42,12 @@ public:
     std::function<void()> cancel;
     // Why Run cannot start now ("" when it can): no graph, Train running.
     std::function<std::string()> run_blocker;
-    // The latest test's main score (accuracy, or MAE), for the sentence.
-    std::function<std::optional<double>()> single_test;
+    // The latest test's main score (accuracy, MAE or C-index), for the sentence.
+    std::function<std::optional<folds_view::SingleTest>()> single_test;
+    // What the open graph is cross-validated as (its target's kind, the Cox
+    // Loss's strata column, the split's shares, the table's columns and
+    // events), for the settings row.
+    std::function<folds_view::GraphTarget()> graph_target;
     // The graph's Cross-Validation / Learning Curves node, when it has one: its
     // settings are what Run uses (edited in the node), or why they are wrong.
     struct GraphNode {
@@ -70,11 +75,15 @@ private:
     Mode mode_;
     // Settings (typed).
     int folds_ = 5;
+    int repeats_ = 1;
     int stratified_ = 0;  // 0 yes, 1 no
+    int validation_part_ = -1;  // -1 by the target, 0 on, 1 off
+    std::optional<std::string> strata_;  // unset: the Cox Loss's; "": none
     int seed_ = 42;
     char shares_text_[128] = "10%, 25%, 50%, 75%, 100%";
     std::string shares_error_;
-    int score_ = 0;       // index into CurveScores(regression)
+    int score_ = 0;       // index into CurveScores(kind)
+    folds_view::GraphTarget target_;  // read each frame the settings are drawn
 
     mutable std::mutex mutex_;
     bool running_ = false;
@@ -87,6 +96,8 @@ private:
     // Drawn from the outcome (rebuilt when it or the score changes).
     uint64_t drawn_version_ = UINT64_MAX;
     int drawn_score_ = -1;
+    int repeat_filter_ = 0;  // 0 every repeat, else the repeat the table shows
+    int drawn_filter_ = -1;
     folds_view::CrossValidationView cv_;
     folds_view::LearningCurveView curve_;
 

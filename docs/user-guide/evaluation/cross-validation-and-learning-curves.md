@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-24
 related:
   - test-a-trained-model.md
   - test-results.md
@@ -31,8 +31,11 @@ views of Data Studio's **Results** job.
 
 1. Choose **Train > Evaluate > Cross-validate** (or **Tools > Evaluation >
    Cross-Validation**). Data Studio opens **Results > Cross-validation**.
-2. Set **Folds** (typed, 2 to 20), **Keep class shares** (stratified folds
-   for classes) and **Seed**.
+2. Set **Folds** (typed, 2 to 20), **Repeats** (1 to 10: each draws new
+   folds with the next seed and trains every fold again), **Keep class
+   shares** (stratified folds for classes; **Keep event shares** for a
+   time-to-event graph, none for numbers), **Validation part** and
+   **Seed**. A time-to-event graph also has **Strata column**.
 3. Click **Run**.
 
 Run goes through Train's own path: the graph is compiled and checked, data
@@ -52,11 +55,29 @@ trained once per fold, with fresh weights each time:
   exports stay as they are;
 - each fold trains on all of its training rows and is scored on all of the
   rows it holds out;
-- each fold trains for the graph's epochs with its batch size, optimizer
-  and device. Early stopping and the best-epoch restore are off, since they
-  would pick the epoch by the fold being scored;
+- each fold trains with the graph's epochs, batch size, optimizer and
+  device. Without a **Validation part** it trains every epoch and is scored
+  at the last: early stopping and the best-epoch restore would pick the
+  epoch by the fold being scored. With one, the fold keeps the Data Split's
+  validation share of its training rows (with the same class or event
+  shares) to pick the best epoch and stop early as the graph does, and is
+  scored with that epoch's weights. The validation part is on by default
+  for a time-to-event graph only;
 - each fold is scored by the test code: accuracy, macro F1 and loss
-  (numbers: MAE, RMSE, R²).
+  (numbers: MAE, RMSE, R²; time to event: the C-index).
+
+### A time-to-event graph
+
+A graph with a Cox Loss is scored by each fold's C-index on the rows it
+holds out. The folds and the validation part keep the table's share of
+events, the best epoch is the one with the best validation C-index, and
+with a **Strata column** (the Cox Loss's by default; **None** for none)
+each C-index is scored inside each group of that column and averaged, with
+each group's C-index in its own column. A setting that would leave a fold
+with fewer than 2 events is refused before anything trains (*Too few events
+for 5 folds: the smallest fold would hold 1 event*). There are no accuracy,
+F1 or loss columns. The learning curve does not report a C-index yet and
+refuses a time-to-event graph.
 
 A Data Split with a separate **Validation** input cannot be
 cross-validated (each fold carves its rows from the training rows): Run
@@ -64,24 +85,34 @@ says so; remove that input first. When the data steps read more than one
 Data Input, join the tables into one input first.
 
 It runs in the background (**Background Tasks** shows *Cross-validation:
-fold 3 of 5*), with the folds listed as they finish; **Cancel** stops it.
+repeat 2 of 3, fold 3 of 5*; a time-to-event run's progress line also shows
+the running fold's validation C-index), with the folds listed as they
+finish; **Cancel** stops it.
 It does not touch the trained model in use, its checkpoints or the Training
 Dashboard.
 
 ### Read the answer
 
-- The mean with its spread (*Accuracy 91.9% ± 3.7 over 5 folds*) and the
-  range.
+- The mean with its spread (*Accuracy 91.9% ± 3.7 over 5 folds*; *C-index
+  0.725 ± 0.023 over 5 folds × 3 repeats*) and the range; with a validation
+  part, the best epoch's median and range; for time to event each strata
+  group's mean and the events per fold.
 - A sentence on what to expect on new rows, with the latest test beside
   it: inside the folds' range, or a lucky or unlucky split.
-- Bars per fold with the mean, and the fold table.
+- Bars per training with the mean, and the fold table. With repeats,
+  **Show** picks every repeat or one; the table and its mean row follow
+  it.
 - A fold that stands out (*Fold 5's loss is high (2.663) though its
-  accuracy is not low: a few mistakes made with great confidence*).
+  accuracy is not low: a few mistakes made with great confidence*; for
+  time to event a C-index below the mean less 1.5 standard deviations),
+  and a strata group that scores lower than another in most folds.
 
-**Export CSV...** saves one row per fold.
+**Export CSV...** saves one row per training.
 
 The runner matches PyTorch training the same graph on the same folds:
-every fold's accuracy and loss fall inside the spread of 8 seeds.
+every fold's accuracy and loss fall inside the spread of 8 seeds; for a
+time-to-event graph, every fold's C-index (plain and inside the strata) and
+best epoch fall inside the spread of 8 seeds scored by lifelines.
 
 ## Draw a learning curve
 
@@ -113,12 +144,15 @@ unchanged, so Train trains as usual. When the graph has one, **Run** (and
 
 | Node | Settings (defaults) |
 | --- | --- |
-| Cross-Validation | `folds` (5; 2 to 20), `stratified` (true), `seed` (42), `results_table` (`cross_validation_results`) |
+| Cross-Validation | `folds` (5; 2 to 20), `repeats` (1; 1 to 10), `stratified` (true), `validation_part` (`auto`: on for time to event only; `on`, `off`), `strata_column` (empty: the Cox Loss's; `(none)`), `seed` (42), `results_table` (`cross_validation_results`) |
 | Learning Curves | `folds` (5), `seed` (42), `train_sizes` (`10%, 25%, 50%, 75%, 100%`), `results_table` (`learning_curve_results`) |
 
 A finished run is published as a table named by `results_table`: one row
-per training (`fold`, `share`, `train_rows`, `val_rows`, the validation
-scores, a learning curve's training scores, `epochs`, `seconds`). It is the
+per training (`repeat`, `fold`, `share`, `train_rows`, `val_rows`; with a
+validation part `fit_val_rows` and `best_epoch`; the validation scores,
+for time to event `val_events`, `val_c_index`, one `val_c_index_<group>`
+per strata group and `best_val_c_index`; a learning curve's training
+scores; `epochs`, `seconds`). It is the
 node's second output (**Results**), so a Plot or Data Output node can use
 it, and Data Studio lists it like any table.
 

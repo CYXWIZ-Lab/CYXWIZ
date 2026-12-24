@@ -140,6 +140,7 @@
 #include "../core/data_budget.h"
 #include "../core/data_registry.h"
 #include "../core/arrow_dataset.h"
+#include "../core/split_partitioning.h"
 #include "../core/parquet_backed_dataset.h"
 #include "../core/graph_compiler.h"
 #include "../core/debug_executor.h"
@@ -1652,6 +1653,7 @@ MainWindow::MainWindow()
             view->add_to_graph = [this, curve](const cyxwiz::CrossValidationSettings& settings) {
                 return AddFoldsNode(curve, settings);
             };
+            view->graph_target = [this]() { return FoldsGraphTarget(); };
         }
     }
     // Train > Evaluate: Results' views, running.
@@ -3992,6 +3994,60 @@ std::string MainWindow::AddFoldsNode(bool learning_curve, const cyxwiz::CrossVal
            "\": the graph keeps these settings, and Run uses them from now on.";
 }
 
+cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
+    if (!node_editor_) return {};
+    const auto& nodes = node_editor_->GetNodes();
+    cyxwiz::folds_view::GraphTarget target = cyxwiz::folds_view::GraphTargetOf(nodes);
+    if (target.kind != cyxwiz::CrossValidationTarget::TimeToEvent) return target;
+    // The one Data Input's table, when it is in memory, and its event column
+    // (the Data Split's wins, as at compile).
+    const MLNode* input = nullptr;
+    std::string event_column;
+    for (const auto& n : nodes) {
+        if (n.type == NodeType::DataInput) {
+            if (input) return target;
+            input = &n;
+        }
+    }
+    if (!input) return target;
+    const auto param = [](const MLNode& n, const char* key) {
+        const auto it = n.parameters.find(key);
+        return it == n.parameters.end() ? std::string() : it->second;
+    };
+    event_column = param(*input, "event_column");
+    for (const auto& n : nodes)
+        if (n.type == NodeType::DataSplit && !param(n, "event_column").empty()) event_column = param(n, "event_column");
+    std::string dataset_name = param(*input, "dataset_name");
+    if (dataset_name.empty()) dataset_name = param(*input, "dataset");
+    const auto dataset = dataset_name.empty() ? nullptr : cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
+    const auto table = dataset ? dataset->GetArrowTable() : nullptr;
+    if (!table || event_column.empty()) return target;
+    if (folds_event_count_.table != table.get() || folds_event_count_.event_column != event_column) {
+        folds_event_count_ = {table.get(), event_column, -1, {}};
+        const std::string label = param(*input, "label_column");
+        for (const auto& field : table->schema()->fields())
+            if (field->name() != label && field->name() != event_column && field->name() != cyxwiz::kSplitPartitionColumn)
+                folds_event_count_.columns.push_back(field->name());
+        if (const auto column = table->GetColumnByName(event_column)) {
+            auto cast = arrow::compute::Cast(column, arrow::float64());
+            if (cast.ok()) {
+                int64_t events = 0;
+                for (const auto& chunk : cast->chunked_array()->chunks()) {
+                    const auto values = std::static_pointer_cast<arrow::DoubleArray>(chunk);
+                    for (int64_t i = 0; i < values->length(); ++i)
+                        if (!values->IsNull(i) && values->Value(i) == 1.0) ++events;
+                }
+                folds_event_count_.events = events;
+            }
+        }
+    }
+    target.columns = folds_event_count_.columns;
+    // The folds use the rows the split does not keep for its test.
+    if (folds_event_count_.events >= 0)
+        target.events = static_cast<int64_t>(static_cast<double>(folds_event_count_.events) * (1.0 - target.split_test));
+    return target;
+}
+
 void MainWindow::EndTrainLaunch(const std::string& why) {
     pending_resume_from_.clear();
     if (!marked_launch_) return;
@@ -4065,7 +4121,11 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
                     const float done = (static_cast<float>(p.run - 1) +
                                         (p.epochs > 0 ? static_cast<float>(p.epoch) / static_cast<float>(p.epochs) : 0.0f)) /
                                        static_cast<float>(std::max(1, p.runs));
-                    task.ReportProgress(done, name + ": fold " + std::to_string(p.fold) + " of " + std::to_string(p.folds));
+                    task.ReportProgress(done, name + ": " +
+                                                  (p.repeats > 1 ? "repeat " + std::to_string(p.repeat) + " of " +
+                                                                       std::to_string(p.repeats) + ", "
+                                                                 : std::string()) +
+                                                  "fold " + std::to_string(p.fold) + " of " + std::to_string(p.folds));
                 };
                 callbacks.on_run = [view](const cyxwiz::CrossValidationRun& run) { view->FoldDone(run); };
                 cyxwiz::CrossValidationOutcome outcome =

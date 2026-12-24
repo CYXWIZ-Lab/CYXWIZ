@@ -43,6 +43,10 @@ struct FoldPlanSettings {
     // Given folds (1 .. folds per pool row, in row order) instead of drawn
     // ones; one repeat only.
     std::vector<int> given_folds;
+    // With given folds and a validation share: each fold's validation part,
+    // as positions (0-based) in the pool rows, instead of drawn (a test's
+    // fixed parts). Empty: drawn.
+    std::vector<std::vector<int>> given_validation;
 };
 
 // Each row's fold (0-based) in repeat `repeat` (0-based), kFoldOut for the
@@ -59,7 +63,7 @@ std::vector<int> FoldOfRows(const std::vector<char>& out, const std::vector<int>
 // FoldOfRows: its rows kFoldHeldOut, the other folds' rows kFoldTrain, or
 // kFoldValidation for the validation part (the shared split rule over those
 // rows in row order, by stratum, with the validation share and seed +
-// repeat), the out rows kFoldOut.
+// repeat; or the given part), the out rows kFoldOut.
 std::vector<int8_t> FoldMarks(const std::vector<int>& fold_of_row, const std::vector<int>& stratum,
                               const FoldPlanSettings& settings, int repeat, int fold);
 

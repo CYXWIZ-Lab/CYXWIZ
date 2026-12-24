@@ -1,11 +1,21 @@
 // Cross-validation of a time-to-event graph (Cox Loss; TOFIX272 272.2). The
 // graph is a Dense log risk trained with the Cox Loss on a made-up table
 // (time, event, three measures, a strata column); the runner trains it fold
-// by fold and scores each held-out fold by its C-index.
+// by fold and scores each held-out fold by its C-index. Checked: each fold
+// keeps the event share (within a row), early stopping by the validation
+// C-index stops a fold, the fold is scored with the restored best epoch,
+// 5 folds x 3 repeats give 15 trainings with new folds in each repeat, the
+// table and the CSV hold C-index columns and no accuracy, and the refusals
+// (given folds with repeats, a learning curve, too few events) are in words.
+// Last, the Data Split's Stratified for a time-to-event graph keeps each
+// part's share of events (owner D7).
 #include "oracle/training_oracle_test.h"
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/cross_validation_presentation.h"
 #include "../src/core/cross_validation_runner.h"
 #include "../src/core/graph_training_job.h"
+#include "../src/core/training_batcher_setup.h"
+#include "../src/core/training_input_preparation.h"
 
 #include <arrow/api.h>
 #include <arrow/io/file.h>
@@ -14,6 +24,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <set>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -88,7 +100,7 @@ bool WriteParquet(const std::shared_ptr<arrow::Table>& table, const fs::path& pa
 // Data Split 70 / 15 / 15 -> Loader (full batch; early stopping after
 // `patience` epochs without a better validation C-index, 0 never) -> Dense 1
 // -> Cox Loss -> SGD.
-nlohmann::json CoxGraph(int epochs, int batch, const std::string& strata, int patience) {
+nlohmann::json CoxGraph(int epochs, int batch, const std::string& strata, int patience, bool stratified) {
     using gui::NodeType;
     nlohmann::json nodes = nlohmann::json::array();
     const auto add = [&nodes](int id, NodeType type, const char* name, nlohmann::json parameters) {
@@ -97,7 +109,9 @@ nlohmann::json CoxGraph(int epochs, int batch, const std::string& strata, int pa
     add(1, NodeType::DataInput, "Rows",
         {{"dataset_name", "tte_rows"}, {"file_category", "tabular"}, {"file_type", "parquet"}, {"label_column", "duration"},
          {"event_column", "event"}, {"column_roles", R"({"id":"id","variant":"group"})"}});
-    add(2, NodeType::DataSplit, "Split", {{"seed", "7"}, {"train_ratio", "0.7"}, {"val_ratio", "0.15"}, {"test_ratio", "0.15"}});
+    add(2, NodeType::DataSplit, "Split",
+        {{"seed", "7"}, {"train_ratio", "0.7"}, {"val_ratio", "0.15"}, {"test_ratio", "0.15"},
+         {"stratified", stratified ? "true" : "false"}});
     add(3, NodeType::DataLoader, "Loader",
         {{"batch_size", std::to_string(batch)}, {"epochs", std::to_string(epochs)}, {"shuffle", "false"}, {"seed", "7"},
          {"model_seed", "7"}, {"early_stopping_patience", std::to_string(patience)}});
@@ -126,10 +140,11 @@ struct Prepared {
     std::string error;
 };
 
-Prepared Prepare(const fs::path& parquet, int epochs, int batch, const std::string& strata, int patience = 0) {
+Prepared Prepare(const fs::path& parquet, int epochs, int batch, const std::string& strata, int patience = 0,
+                 bool stratified = false) {
     Prepared p;
     cyxwiz::GraphTrainingJobRequest request;
-    request.graph_json = CoxGraph(epochs, batch, strata, patience).dump();
+    request.graph_json = CoxGraph(epochs, batch, strata, patience, stratified).dump();
     request.dataset_files["tte_rows"] = parquet.string();
     const auto refused = cyxwiz::PrepareGraphJob(request, p.job);
     if (!refused.error.empty()) {
@@ -154,16 +169,250 @@ int main() {
     const auto rows = MakeRows(400);
     Check(WriteParquet(rows, parquet), "rows written (" + std::to_string(rows->num_rows()) + ")");
 
-    std::cout << "a time-to-event graph is cross-validated\n";
+    // The ids of a fold's table (its "id" column).
+    const auto ids_of = [](const std::shared_ptr<arrow::Table>& table) {
+        std::vector<int64_t> ids;
+        const auto column = table ? table->GetColumnByName("id") : nullptr;
+        if (!column) return ids;
+        for (const auto& chunk : column->chunks()) {
+            const auto values = std::static_pointer_cast<arrow::Int64Array>(chunk);
+            for (int64_t i = 0; i < values->length(); ++i) ids.push_back(values->Value(i));
+        }
+        return ids;
+    };
+
+    std::cout << "each fold keeps the event share; the fold is scored with the restored best epoch\n";
     {
-        const Prepared p = Prepare(parquet, 20, 280, "variant");
+        const int epochs = 60;
+        const Prepared p = Prepare(parquet, epochs, 280, "variant");
         Check(p.error.empty() && p.table, "graph prepared" + (p.error.empty() ? "" : ": " + p.error));
         if (p.table) {
             cyxwiz::CrossValidationSettings settings;
             settings.folds = 5;
-            const auto r = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", 20, 280, settings);
-            Check(r.ok && r.runs.size() == 5, "five folds trained and scored" + (r.error.empty() ? "" : ": " + r.error));
+            std::vector<cyxwiz::CrossValidationFoldData> data;
+            cyxwiz::CrossValidationCallbacks callbacks;
+            callbacks.on_fold_data = [&data](const cyxwiz::CrossValidationFoldData& d) { data.push_back(d); };
+            const auto r = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", epochs, 280, settings, callbacks);
+            Check(r.ok && r.runs.size() == 5 && data.size() == 5,
+                  "five folds trained and scored" + (r.error.empty() ? "" : ": " + r.error));
+            Check(r.kind == cyxwiz::CrossValidationTarget::TimeToEvent && r.validation_part && r.strata_column == "variant",
+                  "scored as time to event, with a validation part (on by default) and the Cox Loss's strata");
+            int64_t held_out_events = 0;
+            for (const auto& run : r.runs) {
+                // Each fold's share of events within one row of the table's.
+                const double expected = static_cast<double>(r.events) * static_cast<double>(run.val_rows) / static_cast<double>(r.rows);
+                Check(std::abs(static_cast<double>(run.val.events) - expected) <= 1.0 + 1e-9,
+                      "fold " + std::to_string(run.fold) + ": " + std::to_string(run.val.events) + " events in " +
+                          std::to_string(run.val_rows) + " held-out rows (table's share: " + std::to_string(expected) + ")");
+                held_out_events += run.val.events;
+                Check(run.val.c_index && *run.val.c_index > 0.6 && run.val.strata.size() == 2,
+                      "fold " + std::to_string(run.fold) + ": C-index " + run.val.c_index_text);
+                Check(run.fit_val_rows > 0 && run.best_epoch >= 1 && run.best_epoch <= epochs && run.epochs == epochs,
+                      "fold " + std::to_string(run.fold) + ": " + std::to_string(run.fit_val_rows) + " validation rows, best epoch " +
+                          std::to_string(run.best_epoch) + " of " + std::to_string(run.epochs) + " (no early stopping)");
+            }
+            Check(held_out_events == r.events, "every event is held out once (" + std::to_string(r.events) + ")");
+            for (size_t i = 0; i < data.size() && i < r.runs.size(); ++i) {
+                const auto& d = data[i];
+                const auto first_best = std::max_element(d.val_c_index_history.begin(), d.val_c_index_history.end());
+                const int argmax = first_best == d.val_c_index_history.end()
+                                       ? 0
+                                       : static_cast<int>(first_best - d.val_c_index_history.begin()) + 1;
+                Check(d.restored_epoch == r.runs[i].best_epoch && d.restored_epoch == argmax &&
+                          r.runs[i].best_val_c_index &&
+                          std::abs(*r.runs[i].best_val_c_index - *first_best) < 1e-6,
+                      "fold " + std::to_string(d.fold) + ": the restored epoch (" + std::to_string(d.restored_epoch) +
+                          ") is the first with the best validation C-index (" + std::to_string(argmax) + ")");
+                Check(d.validated_rows == r.runs[i].fit_val_rows, "fold " + std::to_string(d.fold) + ": its validation part is validated");
+            }
+            // The scored weights are the best epoch's: the same folds trained
+            // for that many epochs score the fold the same.
+            size_t k = 0;
+            while (k < r.runs.size() && r.runs[k].best_epoch >= epochs) ++k;
+            Check(k < r.runs.size(), "a fold whose best epoch comes before the last");
+            if (k < r.runs.size()) {
+                const int best = r.runs[k].best_epoch;
+                const Prepared shorter = Prepare(parquet, best, 280, "variant");
+                const auto again = shorter.table ? cyxwiz::RunCrossValidation(shorter.job.config, shorter.table, "duration", best,
+                                                                              280, settings)
+                                                 : cyxwiz::CrossValidationOutcome{};
+                Check(again.ok && again.runs.size() == r.runs.size() && again.runs[k].val.c_index && r.runs[k].val.c_index &&
+                          std::abs(*again.runs[k].val.c_index - *r.runs[k].val.c_index) < 1e-6,
+                      "fold " + std::to_string(k + 1) + " scored with epoch " + std::to_string(best) + " of " +
+                          std::to_string(epochs) + ": " + r.runs[k].val.c_index_text + ", trained for " +
+                          std::to_string(best) + " epochs: " + (again.runs.size() > k ? again.runs[k].val.c_index_text : again.error));
+            }
+            // The table and the CSV: C-index columns, no accuracy.
+            const auto table = cyxwiz::CrossValidationTable(r);
+            std::set<std::string> names;
+            if (table)
+                for (const auto& field : table->schema()->fields()) names.insert(field->name());
+            for (const char* name : {"repeat", "fold", "train_rows", "fit_val_rows", "val_rows", "best_epoch", "val_events",
+                                     "val_c_index", "val_c_index_A", "val_c_index_B", "best_val_c_index"})
+                Check(names.count(name) == 1, std::string("the table has ") + name);
+            for (const char* name : {"val_accuracy", "val_macro_f1", "val_loss", "val_mae", "val_rmse", "val_r2"})
+                Check(names.count(name) == 0, std::string("the table has no ") + name);
+            const std::string csv = cyxwiz::folds_view::OutcomeCsv(r);
+            const std::string header = csv.substr(0, csv.find('\n'));
+            Check(header.find("val_c_index") != std::string::npos && header.find("accuracy") == std::string::npos &&
+                      header.find("macro_f1") == std::string::npos && header.find("loss") == std::string::npos,
+                  "the CSV's columns: " + header);
+            Check(csv.find("# kind,time_to_event") != std::string::npos && csv.find("# strata column,variant") != std::string::npos,
+                  "the CSV names the kind and the strata column");
         }
+    }
+
+    std::cout << "early stopping by the validation C-index stops a fold\n";
+    {
+        const int epochs = 400;
+        const Prepared p = Prepare(parquet, epochs, 280, "", 3);
+        if (p.table) {
+            cyxwiz::CrossValidationSettings settings;
+            settings.folds = 4;
+            const auto r = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", epochs, 280, settings);
+            Check(r.ok && r.runs.size() == 4 && r.strata_column.empty(), "four folds, no strata" + (r.error.empty() ? "" : ": " + r.error));
+            int stopped = 0;
+            for (const auto& run : r.runs) {
+                if (run.epochs < epochs && run.epochs <= run.best_epoch + 3) ++stopped;
+                Check(run.val.strata.empty(), "fold " + std::to_string(run.fold) + ": one C-index, " + run.val.c_index_text);
+            }
+            Check(stopped >= 1, std::to_string(stopped) + " of 4 folds stopped 3 epochs after their best validation C-index");
+        }
+    }
+
+    std::cout << "5 folds x 3 repeats: 15 trainings, new folds in each repeat\n";
+    {
+        const Prepared p = Prepare(parquet, 10, 280, "variant");
+        if (p.table) {
+            cyxwiz::CrossValidationSettings settings;
+            settings.folds = 5;
+            settings.repeats = 3;
+            std::map<int, std::map<int64_t, int>> fold_of_id;  // repeat -> id -> fold
+            std::map<int, size_t> held_out_rows;
+            cyxwiz::CrossValidationCallbacks callbacks;
+            callbacks.on_fold_data = [&](const cyxwiz::CrossValidationFoldData& d) {
+                for (const int64_t id : ids_of(d.held_out)) {
+                    fold_of_id[d.repeat][id] = d.fold;
+                    ++held_out_rows[d.repeat];
+                }
+            };
+            const auto r = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", 10, 280, settings, callbacks);
+            Check(r.ok && r.runs.size() == 15 && r.repeats == 3, "15 trainings" + (r.error.empty() ? "" : ": " + r.error));
+            for (int repeat = 1; repeat <= 3; ++repeat) {
+                std::set<int> folds;
+                for (const auto& run : r.runs)
+                    if (run.repeat == repeat) folds.insert(run.fold);
+                Check(folds.size() == 5 && fold_of_id[repeat].size() == static_cast<size_t>(r.rows) &&
+                          held_out_rows[repeat] == static_cast<size_t>(r.rows),
+                      "repeat " + std::to_string(repeat) + ": 5 folds hold out each of the " + std::to_string(r.rows) +
+                          " rows once");
+            }
+            const auto moved = [&](int a, int b) {
+                size_t differ = 0;
+                for (const auto& [id, fold] : fold_of_id[a]) differ += fold_of_id[b][id] != fold;
+                return differ;
+            };
+            Check(moved(1, 2) > 0 && moved(2, 3) > 0 && moved(1, 3) > 0,
+                  "each repeat draws new folds (" + std::to_string(moved(1, 2)) + " rows change fold from repeat 1 to 2)");
+            const auto view = cyxwiz::folds_view::BuildCrossValidationView(r);
+            Check(view.headline.find("over 5 folds \xC3\x97 3 repeats") != std::string::npos, "headline: " + view.headline);
+        }
+    }
+
+    std::cout << "refusals in words\n";
+    {
+        const Prepared p = Prepare(parquet, 5, 280, "variant");
+        if (p.table) {
+            cyxwiz::CrossValidationSettings given;
+            given.folds = 5;
+            given.repeats = 2;
+            given.fold_of_row.assign(static_cast<size_t>(p.table->GetArrowTable()->num_rows()), 1);
+            const auto r = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", 5, 280, given);
+            Check(!r.ok && r.error.find("set Repeats to 1") != std::string::npos, "a fold column with repeats: " + r.error);
+            cyxwiz::CrossValidationSettings curve;
+            curve.folds = 5;
+            curve.train_shares = {0.5, 1.0};
+            const auto c = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", 5, 280, curve);
+            Check(!c.ok && c.error.find("C-index") != std::string::npos && c.error.find("learning curve") != std::string::npos,
+                  "a time-to-event learning curve: " + c.error);
+        }
+        // A short follow-up: few events.
+        const fs::path few = work / "few_events.parquet";
+        const auto rows_few = MakeRows(400, 0.02);
+        Check(WriteParquet(rows_few, few), "rows with few events written");
+        const Prepared q = Prepare(few, 5, 280, "");
+        if (q.table) {
+            cyxwiz::CrossValidationSettings settings;
+            settings.folds = 10;
+            const auto r = cyxwiz::RunCrossValidation(q.job.config, q.table, "duration", 5, 280, settings);
+            Check(!r.ok && r.error.rfind("Too few events for 10 folds: the smallest fold would hold", 0) == 0,
+                  "too few events: " + r.error);
+        }
+    }
+
+    std::cout << "the Data Split's Stratified keeps each part's share of events\n";
+    {
+        const Prepared p = Prepare(parquet, 1, 280, "", 0, true);
+        Check(p.error.empty() && p.table, "stratified graph prepared" + (p.error.empty() ? "" : ": " + p.error));
+        if (p.table) {
+            cyxwiz::TrainingConfiguration config = p.job.config;
+            config.prefetch_factor = 0;
+            Check(config.stratified, "the split is stratified");
+            const auto table = p.table->GetArrowTable();
+            std::vector<int64_t> events;
+            for (const auto& chunk : table->GetColumnByName("event")->chunks()) {
+                const auto values = std::static_pointer_cast<arrow::Int64Array>(chunk);
+                for (int64_t i = 0; i < values->length(); ++i) events.push_back(values->Value(i));
+            }
+            const double all = static_cast<double>(std::count(events.begin(), events.end(), int64_t{1}));
+            const double n = static_cast<double>(events.size());
+            cyxwiz::TrainingBatcherSet batchers = cyxwiz::BuildArrowTrainingBatchers(config, p.table, "duration", 280);
+            const std::pair<const char*, cyxwiz::IBatcher*> parts[] = {
+                {"training", batchers.train}, {"validation", batchers.val}, {"test", batchers.test}};
+            for (const auto& [name, batcher] : parts) {
+                size_t part_rows = 0, part_events = 0;
+                if (batcher) {
+                    batcher->Reset();
+                    while (!batcher->IsEpochComplete()) {
+                        const cyxwiz::Batch batch = batcher->GetNextBatch();
+                        if (!batch.IsValid()) break;
+                        for (const int64_t row : batch.row_ids) {
+                            ++part_rows;
+                            if (events.at(static_cast<size_t>(row)) == 1) ++part_events;
+                        }
+                    }
+                }
+                const double expected = all * static_cast<double>(part_rows) / n;
+                Check(part_rows > 0 && std::abs(static_cast<double>(part_events) - expected) <= 1.0 + 1e-9,
+                      std::string(name) + ": " + std::to_string(part_events) + " events in " + std::to_string(part_rows) +
+                          " rows (the table's share: " + std::to_string(expected) + ")");
+            }
+        }
+        // The pipeline run marks the rows by the same rule: by the event column.
+        gui::MLNode input{}, split{}, cox{};
+        input.id = 1;
+        input.type = gui::NodeType::DataInput;
+        input.parameters = {{"label_column", "duration"}, {"event_column", "event"}};
+        split.id = 2;
+        split.type = gui::NodeType::DataSplit;
+        split.parameters = {{"stratified", "true"}, {"train_ratio", "0.7"}, {"val_ratio", "0.15"}, {"test_ratio", "0.15"}};
+        cox.id = 3;
+        cox.type = gui::NodeType::CoxLoss;
+        gui::NodePin out{}, in{};
+        out.id = 11;
+        in.id = 21;
+        in.is_input = true;
+        input.outputs = {out};
+        split.inputs = {in};
+        gui::NodeLink link{};
+        link.id = 1;
+        link.from_node = 1;
+        link.from_pin = 11;
+        link.to_node = 2;
+        link.to_pin = 21;
+        const auto policy = cyxwiz::TrainingSplitPolicyOf({input, split, cox}, {link});
+        Check(policy && policy->stratified && policy->stratify_column == "event" && !policy->continuous_target,
+              "the pipeline's split is stratified by the event column");
     }
 
     fs::remove_all(work, ec);

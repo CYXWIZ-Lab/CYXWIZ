@@ -2721,14 +2721,30 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {"cross", "validation", "cv", "folds"}, 0, false, "Train once per fold; score each fold once",
         "Holds the settings of Train > Cross-validate: the graph is trained once per fold with fresh weights and scored "
         "on the fold it did not see. The data steps before the Data Split run again in each fold and learn from its "
-        "training rows only, so the fold never shapes them. Data passes through unchanged, so Train trains as usual; "
-        "the fold table is the second output after a run.", "",
+        "training rows only, so the fold never shapes them. A time-to-event graph (Cox Loss) is scored by each fold's "
+        "C-index, with the best epoch picked on a validation part of its training rows. Repeats draw new folds and "
+        "train them all again. Data passes through unchanged, so Train trains as usual; the fold table is the second "
+        "output after a run.", "",
         {{"Data", PinType::Dataset, true, "Data"}},
         {{"Data", PinType::Dataset, true, "The same data, for the rest of the graph"},
-         {"Results", PinType::Dataset, false, "The last run: one row per fold (rows, scores)"}},
+         {"Results", PinType::Dataset, false,
+          "The last run: one row per training (repeat, fold, rows, scores; time to event: events, best epoch, C-index)"}},
         {{"folds", "int", "5", "Folds, 2 to 20", {}, ""},
-         {"stratified", "bool", "true", "Keep each fold's class shares", {}, ""},
-         {"seed", "int", "42", "Seed for the folds", {}, ""},
+         {"repeats", "int", "1",
+          "Repeats, 1 to 10: each draws new folds (the next seed) and trains every fold again, so the mean leans less on "
+          "one draw of the folds. Folds x repeats trainings in all.", {}, ""},
+         {"stratified", "bool", "true",
+          "Keep each fold's class shares; for a time-to-event graph, its share of events (stratified by the event column).",
+          {}, ""},
+         {"validation_part", "enum", "auto",
+          "Carve a validation part from each fold's training rows (the Data Split's validation share) that picks the "
+          "best epoch and drives early stopping; the fold is scored with that epoch's weights. auto: on for a "
+          "time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs).",
+          {"auto", "on", "off"}, ""},
+         {"strata_column", "string", "",
+          "Time to event: a column whose groups each C-index is scored inside, then averaged, with one score per group "
+          "in the table. Empty: the Cox Loss's strata column; (none): no groups.", {}, ""},
+         {"seed", "int", "42", "Seed for the folds (repeat n uses seed + n - 1).", {}, ""},
          {"results_table", "string", "cross_validation_results", "Name the last run's table is published under", {}, ""}},
         NodeImplementationStatus::Implemented});
 

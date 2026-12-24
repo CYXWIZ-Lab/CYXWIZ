@@ -249,19 +249,6 @@ limits of a feature are described on the feature's page.
   [What each framework writes](concepts/model-formats.md#what-each-framework-writes).
 - **Status:** open.
 
-## Evaluation
-
-### Cross-validation refuses time-to-event graphs
-
-- **Affects:** every platform; graphs with a Cox Loss.
-- **What happens:** **Train > Cross-validate** (and Results > Cross-validation)
-  stops with "cross-validation scores accuracy or MAE; a time-to-event graph
-  (Cox Loss) is scored by its C-index, which cross-validation does not report
-  yet".
-- **What to do:** train the graph with a Data Split and read the validation
-  C-index on the Training Dashboard.
-- **Status:** open.
-
 ## Tools
 
 ### Regular expressions: ^ and $ may match at every line on Windows without Multiline
