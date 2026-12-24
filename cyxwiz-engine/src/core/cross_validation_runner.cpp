@@ -411,8 +411,11 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
             const std::string too_few =
                 TooFewEventsReason(settings.folds, *std::min_element(fold_events.begin(), fold_events.end()));
             if (!too_few.empty()) return fail(too_few);
-            // And each fold's validation part, before anything trains.
-            for (int k = 0; result.validation_part && k < settings.folds; ++k) {
+            // And each fold's validation part, before anything trains. Not
+            // when the data steps run again per fold: their rows come from
+            // the training input, not this prepared table, and can differ (a
+            // step that drops rows), so each fold's own check decides.
+            for (int k = 0; result.validation_part && !steps.run && k < settings.folds; ++k) {
                 const auto marks = FoldMarks(fold_plans.back(), validation_strata, plan, r, k);
                 int64_t validation_events = 0;
                 for (size_t row = 0; row < n; ++row)
