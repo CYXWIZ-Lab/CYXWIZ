@@ -1,12 +1,13 @@
 // The pitch of speech (audio::MeasurePitch, cyxwiz/audio_dsp.h) on the device
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND selects:
-//   - against the paper's sums written as straight loops in float64
-//     (fixtures/audio_pitch_reference.json from
+//   - against the same sums and the same path written as straight loops in
+//     float64 (fixtures/audio_pitch_reference.json from
 //     computation_truth/reference/generate_audio_pitch_fixtures.py): the same
 //     frames voiced, the same period found, Hz within 1e-3;
 //   - against known pitches: harmonic tones of 70 to 550 Hz at four rates, with
 //     and without their fundamental, a glide (which shows where a frame lies),
-//     the tiny speech corpus's tones, sounds that start and stop;
+//     the tiny speech corpus's tones, a jump of an octave, sounds that start and
+//     stop;
 //   - against what has no pitch: silence, noise, a hum under the range, a hum
 //     far quieter than the clip;
 //   - and what must hold whatever the values: a clip gives the same alone and
@@ -283,17 +284,45 @@ void TestStartStop() {
     }
 }
 
+// Two tones an octave apart, one straight after the other: the path follows the
+// jump, both ways, within one window of where it is, at every hop.
+void TestOctaveJump() {
+    std::cout << "A jump of an octave\n";
+    struct Jump { double from, to; };
+    const int part = 4000;
+    for (const int hop : {64, 128, 200, 400})
+        for (const Jump jump : {Jump{150.0, 300.0}, Jump{300.0, 150.0}, Jump{100.0, 200.0}, Jump{220.0, 440.0}}) {
+            auto clip = Tone(8000, part, jump.from, {1.0, 0.5, 0.33});
+            const auto second = Tone(8000, part, jump.to, {1.0, 0.5, 0.33});
+            clip.insert(clip.end(), second.begin(), second.end());
+            const auto mel = Mel(8000, 512, hop);
+            const auto hz = Measure(clip, mel);
+            const int window = PieceLength(8000);
+            size_t wrong = 0;
+            for (size_t j = 0; j < hz.size(); ++j) {
+                const int centre = Centre(mel, j);
+                if (centre < window || centre > 2 * part - window || std::abs(centre - part) < window) continue;
+                wrong += std::fabs(hz[j] / (centre < part ? jump.from : jump.to) - 1.0) < 0.01 ? 0 : 1;
+            }
+            Expect(wrong == 0, std::to_string(static_cast<int>(jump.from)) + " to " + std::to_string(static_cast<int>(jump.to)) +
+                                   " Hz, hop " + std::to_string(hop) + ": " + std::to_string(wrong) + " frames do not follow");
+        }
+}
+
 void TestBatch() {
     std::cout << "A clip alone and in a batch\n";
     // Long enough for several blocks of frames.
     const int samples = 60000;
-    const std::vector<int> lengths = {60000, 5000, 1700, 300, 100, 0, 23456, 401};
+    const std::vector<int> lengths = {60000, 4200, 1700, 300, 100, 0, 23456, 401};
+    // The last frame of the 94 Hz clip is voiced only because the path ends
+    // there: one that ran on into the padding would change its voicing.
+    const std::vector<double> pitches = {90.0, 94.0, 164.0, 201.0, 238.0, 275.0, 312.0, 349.0};
     const float nan = std::numeric_limits<float>::quiet_NaN();
     std::vector<float> batch;
     std::vector<std::vector<float>> own;
     for (size_t c = 0; c < lengths.size(); ++c) {
         // The first clip is the loudest: the silence rule must not look at it.
-        auto clip = Tone(16000, lengths[c], 90.0 + 37.0 * static_cast<double>(c), {1.0, 0.5}, c == 0 ? 0.6 : 0.0005 * static_cast<double>(c));
+        auto clip = Tone(16000, lengths[c], pitches[c], {1.0, 0.5}, c == 0 ? 0.6 : 0.0005 * static_cast<double>(c));
         own.push_back(clip);
         clip.resize(static_cast<size_t>(samples), nan);
         batch.insert(batch.end(), clip.begin(), clip.end());
@@ -327,7 +356,7 @@ void TestBatch() {
                 const std::string clip = name + ", clip of " + std::to_string(lengths[c]);
                 Expect(worst <= 1e-5, clip + ": differs by " + std::to_string(worst) + " from the clip alone");
                 Expect(rest, clip + ": the frames after its end are 0");
-                if (lengths[c] >= 5000) Expect(real > 0 && Voiced(alone) * 10 > alone.size() * 8, clip + ": the tone is voiced");
+                if (lengths[c] >= 4200) Expect(real > 0 && Voiced(alone) * 10 > alone.size() * 8, clip + ": the tone is voiced");
             }
         }
     // One value that is not finite costs the frames that hold it, no others.
@@ -344,13 +373,15 @@ void TestBatch() {
     }
 }
 
-// The frames are the mel spectrogram's for every length, in one batch: noise
-// under a threshold every frame passes, so a real frame is not 0.
+// The frames are the mel spectrogram's for every length, in batches of one tone
+// that ends at each clip's own length, under a threshold every frame passes: a
+// real frame is not 0.
 void TestFrameCounts() {
     std::cout << "Frame counts\n";
     struct Setting { int n_fft, hop; bool center; audio::PadMode pad; };
     audio::PitchSpec loose;
     loose.threshold = 0.999f;
+    const af::array tones = af::tile(Clip(Tone(8000, 5000, 210.0, {1.0, 0.5, 0.33})), 1, 250);
     for (const Setting s : {Setting{512, 128, true, audio::PadMode::Reflect}, Setting{512, 300, true, audio::PadMode::Reflect},
                             Setting{513, 200, true, audio::PadMode::Reflect}, Setting{512, 128, true, audio::PadMode::Constant},
                             Setting{512, 128, false, audio::PadMode::Reflect}, Setting{512, 300, false, audio::PadMode::Reflect}}) {
@@ -358,29 +389,24 @@ void TestFrameCounts() {
         mel.pad_mode = s.pad;
         const std::string name = "n_fft " + std::to_string(s.n_fft) + ", hop " + std::to_string(s.hop) +
                                  (s.center ? ", center on" : ", center off") + (s.pad == audio::PadMode::Constant ? ", zeros" : "");
-        size_t wrong = 0, unvoiced = 0, real_frames = 0;
+        const size_t frames = static_cast<size_t>(audio::FrameCount(mel, 5000));
+        size_t wrong = 0, real_frames = 0;
         int first_wrong = 0;
         for (int from = 1; from <= 5000; from += 250) {
-            const af::array lengths = af::range(af::dim4(250), 0, s32) + from;
-            const af::array keys = af::range(af::dim4(250), 0, u64) + from;
-            const auto hz = Host(audio::MeasurePitch(audio::CounterNormal(5000, keys), lengths, mel, loose));
-            const size_t frames = static_cast<size_t>(audio::FrameCount(mel, 5000));
+            const auto hz = Host(audio::MeasurePitch(tones, af::range(af::dim4(250), 0, s32) + from, mel, loose));
             for (int c = 0; c < 250; ++c) {
+                // A sound of a few samples, which only zero padding allows, repeats nowhere.
+                if (from + c < 50) continue;
                 const size_t real = static_cast<size_t>(audio::FrameCount(mel, from + c));
-                const auto row = hz.begin() + static_cast<std::ptrdiff_t>(static_cast<size_t>(c) * frames);
-                size_t end = frames;
-                while (end > 0 && *(row + static_cast<std::ptrdiff_t>(end - 1)) == 0.0f) --end;
-                unvoiced += real - std::min(real, static_cast<size_t>(std::count_if(row, row + static_cast<std::ptrdiff_t>(end), [](float v) { return v != 0.0f; })));
                 real_frames += real;
-                if (end > real || (end < real && real - end > 1)) {
-                    if (wrong++ == 0) first_wrong = from + c;
-                }
+                bool same = true;
+                for (size_t j = 0; j < frames; ++j)
+                    same = same && (hz[static_cast<size_t>(c) * frames + j] != 0.0f) == (j < real);
+                if (!same && wrong++ == 0) first_wrong = from + c;
             }
         }
-        std::printf("  %-36s %zu frames, %zu without a value\n", name.c_str(), real_frames, unvoiced);
+        std::printf("  %-36s %zu frames\n", name.c_str(), real_frames);
         Expect(wrong == 0, name + ": " + std::to_string(wrong) + " clip lengths have other frames than the mel spectrogram, first " + std::to_string(first_wrong));
-        // Noise can miss by chance; a frame rule one off would lose a frame per clip.
-        Expect(unvoiced * 100 <= real_frames, name + ": " + std::to_string(unvoiced) + " real frames have no value");
     }
     for (const int samples : {257, 1000, 4999}) {
         const auto mel = Mel(8000, 512, 300);
@@ -441,6 +467,7 @@ int main() {
         TestTinyCorpus();
         TestUnvoiced();
         TestStartStop();
+        TestOctaveJump();
         TestBatch();
         TestFrameCounts();
         TestRefusals();

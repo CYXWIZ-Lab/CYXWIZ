@@ -134,8 +134,8 @@ MelToAudio's settings: InverseMelScale's and GriffinLim's.
 What counts as a pitch. A lower f_min needs a longer piece of the recording per value (three periods of f_min: 46 ms at 65 Hz); a wider range invites values an octave off.
 
 - `float f_min = 65.0f`: Hz, the lowest pitch looked for.
-- `float f_max = 600.0f`: Hz, the highest; at most sample_rate / 4.
-- `float threshold = 0.15f`: 0 .. 1: how far from a repeating sound still counts as voiced
+- `float f_max = 600.0f`: Hz, the highest; at most sample_rate / 4
+- `float threshold = 0.3f`: 0 .. 1: how far from repeating exactly (0) a frame may be to count as voiced. Higher finds more pitch, in breath and noise too. Noise itself is near 0.7. A frame a little past it stays voiced between voiced ones, and one a little under it unvoiced between unvoiced ones.
 - `int pitch_version = kPitchVersion`: settings from another version are refused
 
 ## Type aliases
@@ -192,7 +192,7 @@ In `cyxwiz::audio`:
 
 - `af::array MeasurePitch(const af::array& waveforms, const AudioFeatureSpec& mel, const PitchSpec& pitch = {})`: The pitch in Hz of waveforms (samples, clips) at each frame of the mel spectrogram `mel` describes, 0 where there is none (silence, noise, an unvoiced sound): (1, frames, clips), frames = FrameCount(mel, samples). Of `mel` only sample_rate, n_fft, the hop, center and pad_mode are read, to place the frames: value j is measured around the sample frame j is centred on (j hop with center, j hop + n_fft / 2 without), to within a quarter of the range's longest period. Past a clip's ends the samples are 0, whatever pad_mode says.
 
-  YIN (de Cheveigne and Kawahara, 2002), over two periods of f_min: the first minimum of the cumulative mean normalized difference whose depth, refined by a parabola, is under the threshold, at the lag a parabola through the difference itself gives. A frame more than 50 dB under its clip's loudest frame has no pitch, and neither has a frame with a value that is not finite. A result may pass f_min or f_max by up to one sample of the period. A sound whose pitch lies above f_max can be given a half or a third of it. Each frame is measured on its own, so in real speech single frames can be an octave or more too high. Computed in blocks of frames, so its working memory does not grow with the clip's length.
+  Each frame's possible periods are the minima of YIN's cumulative mean normalized difference (de Cheveigne and Kawahara, 2002) over two periods of f_min, refined by parabolas. One path of least cost over the whole clip then takes one of the frame's four best, or unvoiced: a poor minimum, a long period, a jump of the pitch and a change of voicing cost, an unvoiced frame costs the threshold. So a frame's value depends on its neighbours, and a single frame that looks an octave off does not break a line. An octave up is followed when the higher sound lasts 0.3 s; a shorter one joined to it without a pause may be given its half. A frame more than 50 dB under its clip's loudest frame has no pitch, and neither has a frame with a value that is not finite. A result may pass f_min or f_max by up to one sample of the period. A sound whose pitch lies above f_max can be given a half or a third of it. The frames are measured in blocks; what is kept for the path is a few values per frame.
 
 - `af::array MeasurePitch(const af::array& waveforms, const af::array& lengths, const AudioFeatureSpec& mel, const PitchSpec& pitch = {})`: MeasurePitch on each clip's own first lengths[c] samples, as if the clip were alone: samples after them are never read (NaN there changes nothing), and the frames after FrameCount(mel, lengths[c]) are 0. `lengths` is an integer or float vector, one value per clip, taken as 0 to samples.
 

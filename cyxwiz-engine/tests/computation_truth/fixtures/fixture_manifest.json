@@ -37,9 +37,9 @@
    "generator_sha256": "61f8b9073a7bd1943101713d414dcaab743cf55254e3850c34ee74cf5217acdc"
   },
   "audio_pitch_reference.json": {
-   "fixture_sha256": "d7047a0c9dc2956c8149bb87a3ab06acd0227515948564804e2e2209bcbbe3b6",
+   "fixture_sha256": "09f07239ae5075af8575bdfaa76da4323fefc501f15d5318f1d495125ec98e00",
    "generator": "reference/generate_audio_pitch_fixtures.py",
-   "generator_sha256": "7ef4bfc003cbc270402fc970c362cd9b0561cd52b5c84af4eee6f9325639fe46"
+   "generator_sha256": "cc77dd9ddf9bac918d287085a67e97ae15bed394d1dd8133051b1c8b736e1b28"
   },
   "audio_resample_torchaudio.json": {
    "fixture_sha256": "2f63eb2af85de178a8e55183e08250eaca994ae24b65c77bfaf0aea7c886630f",
