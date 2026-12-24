@@ -25,8 +25,8 @@ Last updated: 2026-12-23.
   calculations in the same task fail with "OpenCL Error (-51): Invalid Argument Size" or the Engine
   closes. A replay buffer too large for the device is now refused before the GPU is asked. If the
   error keeps coming back, save and restart the Engine.
-- **Intel GPUs: maximum, minimum and Clip turn NaN into a number** (OpenCL and oneAPI, ArrayFire
-  3.10.0, seen on Iris Xe). A NaN that reaches a Clip step comes out as the bound, and one that
+- **GPUs: maximum, minimum and Clip turn NaN into a number** (CUDA, OpenCL and oneAPI, ArrayFire
+  3.10.0, seen on a GTX 1050 Ti, Iris Xe and UHD 630). A NaN that reaches a Clip step comes out as the bound, and one that
   reaches ReLU comes out as 0, where the CPU route shows NaN. Check the data for missing values, or
   run once on the CPU route. Not worked around yet.
 - **oneAPI does not run on Intel UHD 630.** Use OpenCL on that GPU; the Engine recommends it on
