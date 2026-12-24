@@ -116,6 +116,7 @@ struct SetShape {
     std::map<size_t, int> off;  // row -> frames its durations are off by (default: row 1 one short, row 2 two over)
     cyxwiz::AudioDurationsCount count;  // what the column's numbers count
     int per_frame = 1;                  // of them in a Mel frame
+    size_t times = 1;                   // each text this many times over, and four times this many samples past 1
 };
 
 // Twelve tones at 8 kHz of 0.25 to 0.8 s with their texts, four speakers
@@ -127,9 +128,10 @@ Entry WriteSet(const fs::path& folder, const SetShape& shape) {
     for (size_t r = 0; r < kTexts.size(); ++r) {
         const std::string name = "wavs/r" + std::to_string(r) + ".wav";
         cyxwiz::test::WriteAudio(folder / name, cyxwiz::test::kWav, kRate,
-                                 cyxwiz::test::Tone(Samples(r), 300.0 + 70.0 * static_cast<double>(r), kRate,
+                                 cyxwiz::test::Tone(Samples(r) * (shape.times > 1 ? 4 * shape.times : 1), 300.0 + 70.0 * static_cast<double>(r), kRate,
                                                     0.1 + 0.05 * static_cast<double>(r % 5)));
-        out << name << '|' << kTexts[r];
+        out << name << '|';
+        for (size_t i = 0; i < shape.times; ++i) out << kTexts[r];
         if (shape.speakers) out << '|' << kSpeakers[r % kSpeakers.size()];
         if (shape.durations) {
             const auto found = shape.off.find(r);
@@ -182,6 +184,14 @@ std::vector<std::string> Names(const cyxwiz::Batch& b) {
     return names;
 }
 
+// A batch's width: its longest row, in a set with a row longer than `above`
+// rounded up to `multiple` and at most the set's longest.
+size_t Width(size_t longest_row, size_t longest, size_t multiple, size_t above) {
+    if (longest <= above) return longest_row;
+    while (longest_row % multiple != 0) ++longest_row;
+    return std::min(longest_row, longest);
+}
+
 // Every field of `b` against what its rows give on their own; `scale`: the
 // per-bin statistics the audio was scaled by (null: as prepared). Returns the
 // first fault, empty when there is none.
@@ -203,6 +213,12 @@ std::string Fault(const cyxwiz::Batch& b, cyxwiz::SpeechBatcher& batcher, const 
     const auto ids = cyxwiz::EncodeSpeechText(manifest, rows, *batcher.Vocabulary(), nullptr);
     size_t width = 0;
     for (size_t i = 0; i < n; ++i) width = std::max<size_t>(width, static_cast<size_t>(ids.offsets[i + 1] - ids.offsets[i]));
+    size_t longest_text = 0;
+    const auto usable = manifest.UsableRows();
+    const auto all = cyxwiz::EncodeSpeechText(manifest, usable, *batcher.Vocabulary(), nullptr);
+    for (size_t i = 0; i < usable.size(); ++i)
+        longest_text = std::max<size_t>(longest_text, static_cast<size_t>(all.offsets[i + 1] - all.offsets[i]));
+    width = Width(width, longest_text, 16, 64);
     if (text->values.Shape() != std::vector<size_t>({n, width}) || text->values.GetDataType() != cyxwiz::DataType::Int64)
         return "text is not Int64 [rows, longest text]";
     const auto text_values = Read<int64_t>(text->values);
@@ -234,6 +250,9 @@ std::string Fault(const cyxwiz::Batch& b, cyxwiz::SpeechBatcher& batcher, const 
         own_frames[i] = set.Length(static_cast<size_t>(set.RowOf(rows[i])));
         frames = std::max<size_t>(frames, static_cast<size_t>(own_frames[i]));
     }
+    size_t longest_frames = 0;
+    for (size_t i = 0; i < set.Count(); ++i) longest_frames = std::max<size_t>(longest_frames, static_cast<size_t>(set.Length(i)));
+    frames = Width(frames, longest_frames, 32, 256);
     if (batcher.HasDurations()) {
         const auto* durations = b.FindField(cyxwiz::kSpeechDurationsField);
         if (durations->values.Shape() != std::vector<size_t>({n, width}) ||
@@ -368,6 +387,43 @@ void TestFields(const fs::path& root) {
           "a row past the set is refused");
     Check(batcher.SourceSamplePart(part[0]) == cyxwiz::BatcherPhase::Train && batcher.SourceSampleName(3) == "r3.wav",
           "a row's part and name");
+}
+
+// Long recordings and texts: a few batch widths, not one per length; every
+// row's own steps and values as before, zeros after them.
+void TestLongRowsRoundedUp(const fs::path& root) {
+    SetShape shape;
+    shape.durations = false;
+    shape.times = 9;
+    const Entry entry = WriteSet(root / "long", shape);
+    cyxwiz::SpeechBatcher batcher(entry, Mel(), 2, kSplit, true, 3);
+    batcher.PrepareData();
+    (void)batcher.PrepareFittedSteps({}, true);
+    std::set<size_t> frames, characters;
+    std::string fault;
+    size_t rounded = 0;
+    for (const cyxwiz::BatcherPhase phase : {cyxwiz::BatcherPhase::Train, cyxwiz::BatcherPhase::Val, cyxwiz::BatcherPhase::Test}) {
+        batcher.SetPhase(phase);
+        batcher.Reset();
+        while (!batcher.IsEpochComplete()) {
+            const cyxwiz::Batch b = batcher.GetNextBatch();
+            if (fault.empty()) fault = Fault(b, batcher, entry, nullptr);
+            const auto* audio = b.FindField(cyxwiz::kSpeechAudioField);
+            frames.insert(audio->values.Shape()[1]);
+            characters.insert(b.FindField(cyxwiz::kSpeechTextField)->values.Shape()[1]);
+            const auto own = Read<int32_t>(audio->lengths);
+            rounded += static_cast<size_t>(*std::max_element(own.begin(), own.end())) < audio->values.Shape()[1];
+        }
+    }
+    Check(fault.empty(), "long rows: every field is its rows', the rounded-up steps 0 (" + fault + ")");
+    Check(rounded > 0, "long rows: some batch is wider than its longest recording");
+    size_t longest = 0;
+    for (size_t i = 0; i < batcher.PreparedSet()->Count(); ++i)
+        longest = std::max(longest, static_cast<size_t>(batcher.PreparedSet()->Length(i)));
+    bool few = *frames.rbegin() <= longest;
+    for (const size_t f : frames) few = few && (f % 32 == 0 || f == longest);
+    for (const size_t c : characters) few = few && (c % 16 == 0 || c == *characters.rbegin());
+    Check(few, "long rows: the widths are multiples, never past the set's longest recording");
 }
 
 void TestOrderAndResume(const fs::path& root) {
@@ -660,6 +716,7 @@ int main() {
     cyxwiz::SetProjectCacheRoot(root / "project");
     try {
         TestFields(root);
+        TestLongRowsRoundedUp(root);
         TestOrderAndResume(root);
         TestUploads(root);
         TestNormalize(root);

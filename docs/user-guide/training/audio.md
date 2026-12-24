@@ -166,7 +166,7 @@ are longer than the length) and how many frames the feature node gives.
 | **Head** | Each clip from its start, cut at **Length**; a shorter one padded with silence after its end. The default. |
 | **Centre** | Each longer clip around its middle, cut at **Length**; a shorter one padded after its end. |
 | **Random (Train)** | Training: a window of **Length** at a random place in each longer clip, drawn again each epoch from the run's seed, the epoch and the clip's row, so a resumed run draws the same windows. Validation, Test and Run Test take the middle. |
-| **Whole clip** | Every recording whole. A batch is padded to its longest clip and carries each clip's length. **Length** is not used. |
+| **Whole clip** | Every recording whole. A batch is padded to its longest clip and carries each clip's length. When the set holds recordings of more than 256 frames, that width is rounded up to a multiple of 32 frames, at most the longest recording: a GPU then reuses its memory from batch to batch. The added frames are padding like the rest. **Length** is not used. |
 
 The mode and the length a new Data Input starts with are set in
 **Preferences > Training > Audio clips**.

@@ -119,6 +119,7 @@ private:
 
     PreparedAudioKind set_kind_ = PreparedAudioKind::Features;
     std::shared_ptr<const PreparedAudioSet> set_;
+    size_t longest_row_ = 0;  // the set's longest row (Length)
     size_t decoded_ = 0;
     struct Resident;                       // the set's values on the device
     std::unique_ptr<Resident> resident_;
