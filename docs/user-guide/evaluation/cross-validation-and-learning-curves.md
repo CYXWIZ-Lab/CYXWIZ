@@ -58,11 +58,13 @@ trained once per fold, with fresh weights each time:
 - each fold trains with the graph's epochs, batch size, optimizer and
   device. Without a **Validation part** it trains every epoch and is scored
   at the last: early stopping and the best-epoch restore would pick the
-  epoch by the fold being scored. With one, the fold keeps the Data Split's
-  validation share of its training rows (with the same class or event
-  shares) to pick the best epoch and stop early as the graph does, and is
-  scored with that epoch's weights. The validation part is on by default
-  for a time-to-event graph only;
+  epoch by the fold being scored. With one, the fold keeps part of its
+  training rows (with the same class or event shares) to pick the best
+  epoch and stop early as the graph does, and is scored with that epoch's
+  weights. The part's share is the Data Split's validation share of its
+  training and validation rows (70 / 15 / 15 gives 15 / 85, 18% of each
+  fold's training rows); the setting and the results show it. The
+  validation part is on by default for a time-to-event graph only;
 - each fold is scored by the test code: accuracy, macro F1 and loss
   (numbers: MAE, RMSE, R²; time to event: the C-index).
 
@@ -70,12 +72,15 @@ trained once per fold, with fresh weights each time:
 
 A graph with a Cox Loss is scored by each fold's C-index on the rows it
 holds out. The folds and the validation part keep the table's share of
-events, the best epoch is the one with the best validation C-index, and
-with a **Strata column** (the Cox Loss's by default; **None** for none)
+events (the validation part keeps it even with **Keep event shares**
+off, since its C-index picks the best epoch), the best epoch is the one
+with the best validation C-index, and with a **Strata column** (the Cox
+Loss's by default; **None** for none)
 each C-index is scored inside each group of that column and averaged, with
 each group's C-index in its own column. A setting that would leave a fold
 with fewer than 2 events is refused before anything trains (*Too few events
-for 5 folds: the smallest fold would hold 1 event*). There are no accuracy,
+for 5 folds: the smallest fold would hold 1 event*), and so is one that
+would leave a fold's validation part with fewer than 2 events. There are no accuracy,
 F1 or loss columns. The learning curve does not report a C-index yet and
 refuses a time-to-event graph.
 
@@ -87,7 +92,13 @@ Data Input, join the tables into one input first.
 It runs in the background (**Background Tasks** shows *Cross-validation:
 repeat 2 of 3, fold 3 of 5*; a time-to-event run's progress line also shows
 the running fold's validation C-index), with the folds listed as they
-finish; **Cancel** stops it.
+finish; **Cancel** stops it. The time left comes from the folds already
+finished; during the first fold it is *up to* a time when a validation
+part may stop folds early. A run that fails says why under the settings
+and Run is ready again. A finished run shows in Data Studio's Results
+stage (*cross-validation: 5 folds × 3 repeats*) and as the footer's last
+run. Its results stay with the graph and project it ran on: loading
+another graph, clearing it or opening another project clears them.
 It does not touch the trained model in use, its checkpoints or the Training
 Dashboard.
 
@@ -101,7 +112,8 @@ Dashboard.
   it: inside the folds' range, or a lucky or unlucky split.
 - Bars per training with the mean, and the fold table. With repeats,
   **Show** picks every repeat or one; the table and its mean row follow
-  it.
+  it. In a narrow panel the table scrolls sideways with Repeat and Fold
+  kept in view.
 - A fold that stands out (*Fold 5's loss is high (2.663) though its
   accuracy is not low: a few mistakes made with great confidence*; for
   time to event a C-index below the mean less 1.5 standard deviations),
@@ -110,9 +122,12 @@ Dashboard.
 **Export CSV...** saves one row per training.
 
 The runner matches PyTorch training the same graph on the same folds:
-every fold's accuracy and loss fall inside the spread of 8 seeds; for a
-time-to-event graph, every fold's C-index (plain and inside the strata) and
-best epoch fall inside the spread of 8 seeds scored by lifelines.
+every fold's accuracy and loss fall inside the spread of 8 seeds. For a
+time-to-event graph (scored by lifelines), every fold's held-out C-index,
+plain and inside the strata, falls inside the spread of 8 seeds; and from
+the same starting weights as one PyTorch run, the validation C-index after
+every epoch, the best epoch, the best validation C-index and the held-out
+C-index match that run.
 
 ## Draw a learning curve
 
@@ -144,12 +159,12 @@ unchanged, so Train trains as usual. When the graph has one, **Run** (and
 
 | Node | Settings (defaults) |
 | --- | --- |
-| Cross-Validation | `folds` (5; 2 to 20), `repeats` (1; 1 to 10), `stratified` (true), `validation_part` (`auto`: on for time to event only; `on`, `off`), `strata_column` (empty: the Cox Loss's; `(none)`), `seed` (42), `results_table` (`cross_validation_results`) |
+| Cross-Validation | `folds` (5; 2 to 20), `repeats` (1; 1 to 10), `stratified` (true), `validation_part` (`auto`: on for time to event only; `on`, `off`), `by_strata` (true; off: no strata), `strata_column` (a column of the data; empty: the Cox Loss's), `seed` (42), `results_table` (`cross_validation_results`) |
 | Learning Curves | `folds` (5), `seed` (42), `train_sizes` (`10%, 25%, 50%, 75%, 100%`), `results_table` (`learning_curve_results`) |
 
 A finished run is published as a table named by `results_table`: one row
 per training (`repeat`, `fold`, `share`, `train_rows`, `val_rows`; with a
-validation part `fit_val_rows` and `best_epoch`; the validation scores,
+validation part `fit_val_rows`, `best_epoch` and (classes and numbers) `best_val_loss`; the validation scores,
 for time to event `val_events`, `val_c_index`, one `val_c_index_<group>`
 per strata group and `best_val_c_index`; a learning curve's training
 scores; `epochs`, `seconds`). It is the
