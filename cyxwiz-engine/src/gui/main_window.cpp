@@ -1655,10 +1655,7 @@ MainWindow::MainWindow()
                 return AddFoldsNode(curve, settings);
             };
             view->graph_target = [this]() { return FoldsGraphTarget(); };
-            view->graph_identity = [this]() {
-                return cyxwiz::folds_view::GraphIdentity(cyxwiz::ProjectManager::Instance().GetProjectRoot(),
-                                                         node_editor_ ? node_editor_->GraphGeneration() : 0);
-            };
+            view->graph_identity = [this]() { return OpenGraphIdentity(); };
         }
     }
     // Train > Evaluate: Results' views, running.
@@ -3062,6 +3059,7 @@ void MainWindow::Render() {
     cyxwiz::AsyncTaskManager::Instance().ProcessCompletedCallbacks();
     PollDataInputLoads();
     PollTrainingPipelineRun();
+    ReleaseOtherGraphsFoldsTables();
     // Dataset labels for the catalog: each Data Input node's name for its
     // dataset, so Data Studio and queries say "Spotify", not ds_datainput_1,
     // and each node's name for the table a pipeline run made from it.
@@ -4085,6 +4083,27 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
     return "";
 }
 
+std::string MainWindow::OpenGraphIdentity() const {
+    return cyxwiz::folds_view::GraphIdentity(cyxwiz::ProjectManager::Instance().GetProjectRoot(),
+                                             node_editor_ ? node_editor_->GraphGeneration() : 0);
+}
+
+void MainWindow::ReleaseOtherGraphsFoldsTables() {
+    if (folds_results_tables_.empty()) return;
+    const std::string open = OpenGraphIdentity();
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    std::erase_if(folds_results_tables_, [&](const FoldsResultsTable& kept) {
+        if (kept.graph == open) return false;
+        const auto table = kept.table.lock();
+        const auto registered = registry.GetArrowDataset(kept.name);
+        if (table && registered && registered->GetArrowTable() == table) {
+            registry.UnregisterTabularDataset(kept.name);
+            spdlog::info("Released '{}': the cross-validation results of a graph no longer open", kept.name);
+        }
+        return true;
+    });
+}
+
 // The last step of a marked launch: the prepared table to the runner, on a
 // task that reports into the view.
 ::gui::GraphTrainingDispatch MainWindow::MakeFoldsDispatch(const FoldsLaunch& launch) {
@@ -4105,9 +4124,10 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
         const cyxwiz::CrossValidationSettings settings = launch.settings;
         const std::string results_table = launch.results_table;
         const std::string name = settings.train_shares.empty() ? "Cross-validation" : "Learning curve";
+        const std::string run_graph = OpenGraphIdentity();
         folds_task_ = cyxwiz::AsyncTaskManager::Instance().RunAsync(
             name,
-            [view, settings, config, dataset, label_column, epochs, batch_size, name, results_table,
+            [this, lifetime, view, settings, config, dataset, label_column, epochs, batch_size, name, results_table, run_graph,
              graph = launch.graph](cyxwiz::LambdaTask& task) {
                 cyxwiz::CrossValidationCallbacks callbacks;
                 callbacks.should_cancel = [&task] { return task.ShouldStop(); };
@@ -4131,9 +4151,14 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
                 // The run's table, for the node's second pin and any reader (as test_predictions is).
                 if (outcome.ok) {
                     if (auto table = cyxwiz::CrossValidationTable(outcome)) {
-                        cyxwiz::AsyncTaskManager::Instance().PostToMainThread([table, results_table]() {
-                            cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, results_table);
-                        });
+                        cyxwiz::AsyncTaskManager::Instance().PostToMainThread(
+                            [this, lifetime, table, results_table, run_graph]() {
+                                cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, results_table);
+                                if (lifetime.expired()) return;
+                                std::erase_if(folds_results_tables_,
+                                              [&](const FoldsResultsTable& kept) { return kept.name == results_table; });
+                                folds_results_tables_.push_back({results_table, table, run_graph});
+                            });
                     }
                 }
                 const bool failed = !outcome.ok && !outcome.cancelled;

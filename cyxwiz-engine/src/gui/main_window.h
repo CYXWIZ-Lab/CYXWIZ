@@ -276,6 +276,18 @@ private:
         std::vector<std::string> columns;
     };
     FoldsEventCount folds_event_count_;
+    // The results tables cross-validation registered, with the graph each
+    // ran on (folds_view::GraphIdentity): released when another graph or
+    // project opens, as the canvas runs' tables are, unless the name now
+    // holds another table.
+    struct FoldsResultsTable {
+        std::string name;
+        std::weak_ptr<arrow::Table> table;
+        std::string graph;
+    };
+    std::vector<FoldsResultsTable> folds_results_tables_;
+    std::string OpenGraphIdentity() const;
+    void ReleaseOtherGraphsFoldsTables();
     uint64_t folds_task_ = 0;  // the running cross-validation / learning curve task
     void StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, const cyxwiz::CrossValidationSettings& settings);
     ::gui::GraphTrainingDispatch MakeFoldsDispatch(const FoldsLaunch& launch);
