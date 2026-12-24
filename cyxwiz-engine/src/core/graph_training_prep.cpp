@@ -191,6 +191,17 @@ void ReconcileRuntimeDatasetTarget(
     config.target.primary_column = resolved_label;
 }
 
+std::string ReadTrainedTable(cyxwiz::TrainingConfiguration& config, const std::string& dataset_name,
+                             const std::string& label_column, const std::vector<MLNode>& nodes) {
+    const auto label = ResolveRuntimeLabelColumn(dataset_name, label_column, config, &nodes);
+    if (!label.error.empty()) return label.error;
+    config.dataset_name = dataset_name;
+    config.dataset_roles.train.dataset_name = dataset_name;
+    config.dataset_roles.train.label_column = label.column;
+    ReconcileRuntimeDatasetTarget(config, label.column, dataset_name);
+    return {};
+}
+
 void ReconcileRuntimeTabularFeatureWidth(
     const std::string& dataset_name,
     const std::string& label_column,

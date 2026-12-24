@@ -349,25 +349,39 @@ WordOrderResult TrainWordOrder(const fs::path& repo, const std::vector<std::stri
         result.error = "the tokenizer did not run: " + prepared.error;
         return result;
     }
-    const auto label = cyxwiz::ResolveRuntimeLabelColumn(prepared.dataset, config.dataset_roles.train.label_column,
-                                                         config, &nodes);
+    // Run Test compiles the graph again and reads the table the model trained on.
+    auto test_config = config;
+    const std::string graph_label = config.dataset_roles.train.label_column;
+    const std::string label_error = cyxwiz::ReadTrainedTable(config, prepared.dataset, graph_label, nodes);
     const auto table = registry.GetArrowDataset(prepared.dataset);
-    if (!label.error.empty() || !table) {
-        result.error = table ? label.error : "the prepared table is not in memory";
+    if (!label_error.empty() || !table) {
+        result.error = table ? label_error : "the prepared table is not in memory";
         return result;
     }
-    cyxwiz::ReconcileRuntimeDatasetTarget(config, label.column, prepared.dataset);
-    cyxwiz::ReconcileRuntimeTabularFeatureWidth(prepared.dataset, label.column, config);
-    config.dataset_name = prepared.dataset;
-    config.dataset_roles.train.dataset_name = prepared.dataset;
-    config.dataset_roles.train.label_column = label.column;
+    const std::string label = config.dataset_roles.train.label_column;
+    if (label == graph_label || config.target.primary_column != label) {
+        result.error = "the tokenizer's table names the label '" + label + "', the target '" +
+                       config.target.primary_column + "'";
+        return result;
+    }
+    cyxwiz::ReconcileRuntimeTabularFeatureWidth(prepared.dataset, label, config);
+    // From the graph's own label (a loaded checkpoint) and from the trained
+    // run's (this session) the test reads the same column.
+    auto from_checkpoint = test_config;
+    result.error = cyxwiz::ReadTrainedTable(from_checkpoint, prepared.dataset, graph_label, nodes);
+    if (result.error.empty()) result.error = cyxwiz::ReadTrainedTable(test_config, prepared.dataset, label, nodes);
+    if (result.error.empty() && (from_checkpoint.target.primary_column != label ||
+                                 test_config.target.primary_column != label))
+        result.error = "Run Test reads the label '" + test_config.target.primary_column + "', a loaded checkpoint '" +
+                       from_checkpoint.target.primary_column + "'; the model trained on '" + label + "'";
+    if (!result.error.empty()) return result;
     config.model_seed = seed;
     config.dataloader_seed = seed;
     const fs::path work = fs::temp_directory_path() /
                           ("cyxwiz_example_words_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     config.checkpoint_dir = (work / "checkpoints").string();
 
-    const auto recipe = cyxwiz::ArrowTrainingRecipe(table, label.column);
+    const auto recipe = cyxwiz::ArrowTrainingRecipe(table, label);
     if (auto executor = recipe.make(config, config.batch_size, result.error)) {
         executor->Train(config.epochs, config.batch_size);
         const auto trained = executor->GetMetrics();
@@ -377,7 +391,7 @@ WordOrderResult TrainWordOrder(const fs::path& repo, const std::vector<std::stri
             const cyxwiz::TrainedRun run{executor->GetConfig(), executor->GetLabelPolicy()};
             std::shared_ptr<cyxwiz::IExecutableModel> model = executor->ReleaseModel();
             for (const auto& [name, value] : model->GetTrainableParameters()) result.parameters += value.NumElements();
-            cyxwiz::TestExecutor tester(config, recipe.make_test);
+            cyxwiz::TestExecutor tester(test_config, recipe.make_test);
             tester.SetTrainedRun(run);
             tester.SetModel(std::move(model));
             tester.Test(config.batch_size);

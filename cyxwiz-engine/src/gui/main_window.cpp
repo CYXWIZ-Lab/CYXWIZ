@@ -6371,9 +6371,12 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         ShowOperationError("Cannot run test", "No dataset is loaded. Configure the Data Input node first.");
         return;
     }
-    config.dataset_name = dataset_name;
-    config.dataset_roles.train.dataset_name = dataset_name;
-    config.dataset_roles.train.label_column = label_column;
+    if (const std::string refusal = cyxwiz::ReadTrainedTable(config, dataset_name, label_column, nodes);
+        !refusal.empty()) {
+        ShowOperationError("Cannot run test", refusal);
+        return;
+    }
+    label_column = config.dataset_roles.train.label_column;
     // As Train's preflight: supplied Test rows the pipeline run joined to the
     // training rows are its Test partition (TOFIX178 S0-g4), and a supplied
     // input without its own Label column reads the training label.
@@ -6995,11 +6998,10 @@ void MainWindow::LoadCheckpointForTesting() {
                 evaluation_config.dataset_roles.train.label_column.empty()
                     ? evaluation_config.target.primary_column
                     : evaluation_config.dataset_roles.train.label_column;
-            evaluation_config.dataset_name = effective_dataset_name;
-            evaluation_config.dataset_roles.train.dataset_name =
-                effective_dataset_name;
-            evaluation_config.dataset_roles.train.label_column =
-                effective_label;
+            if (const std::string refusal = cyxwiz::ReadTrainedTable(evaluation_config, effective_dataset_name,
+                                                                     effective_label, nodes);
+                !refusal.empty())
+                throw std::runtime_error(refusal);
             task.ReportProgress(0.65f, "Inspecting checkpoint...");
             *load_result = cyxwiz::TrainingManager::Instance()
                 .LoadCheckpointForEvaluation(
