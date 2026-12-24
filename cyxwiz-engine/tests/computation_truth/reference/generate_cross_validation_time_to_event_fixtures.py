@@ -22,9 +22,14 @@ comparable pair); the best epoch is the first with the highest; the held-out fol
 epoch's weights. Twice: without strata and with the strata column `variant` (the best epoch then
 chosen by the stratified C-index, as the Engine's validation C-index with a strata column).
 Recorded per fold: rows and events, and over SEEDS seeds the held-out C-index (mean, sd), each
-stratum's (mean, sd), and the best validation C-index and the best epoch (min, max: the best
-validation C-index is a maximum over the epochs, skewed by the draw of the initial weights, so its
-range is recorded rather than a spread).
+stratum's (mean, sd), and the best validation C-index and the best epoch (min, max).
+One more run starts from fixed weights (Xavier uniform with seed INIT_SEED, zero bias), written as a
+PyTorch state-dict to fixtures/cross_validation_time_to_event_init.pth under the test graph's node
+name ("risk.weight", "risk.bias") and as numbers in the fixture ("init"): the Engine starts every
+fold from the same file, so this run's validation C-index after every epoch, its best epoch and best
+validation C-index and its held-out C-index (each stratum's too) are compared run for run ("exact"
+per fold and mode). The best epoch and the best validation C-index move with the draw of the
+initial weights (epochs 2 .. 50 over the seeds in one fold), so only this run can check them tightly.
 
 Run (torch, numpy, lifelines; the oracle venv D:/dev/tools/venvs/tte-oracle):
   python generate_cross_validation_time_to_event_fixtures.py
@@ -93,15 +98,20 @@ def c_index(rows, risk, strata):
     return float(np.mean(list(per.values()))), per
 
 
-def run(train_rows, val_rows, held_rows, seed, strata):
+def run(train_rows, val_rows, held_rows, seed, strata, start=None):
     torch.manual_seed(seed)
     dense = torch.nn.Linear(3, 1).double()
     torch.nn.init.xavier_uniform_(dense.weight)
     torch.nn.init.zeros_(dense.bias)
+    if start is not None:
+        with torch.no_grad():
+            dense.weight.copy_(start["risk.weight"].double())
+            dense.bias.copy_(start["risk.bias"].double())
     opt = torch.optim.SGD(dense.parameters(), lr=LR)
     xt, tt = torch.from_numpy(X[train_rows]), torch.from_numpy(duration[train_rows])
     et = torch.from_numpy(event[train_rows].astype(np.float64))
     best, best_epoch, best_state = None, 0, None
+    history = []
     for epoch in range(1, EPOCHS + 1):
         opt.zero_grad()
         cox_loss(dense(xt).squeeze(1), tt, et).backward()
@@ -109,6 +119,7 @@ def run(train_rows, val_rows, held_rows, seed, strata):
         with torch.no_grad():
             risk = dense(torch.from_numpy(X[val_rows])).squeeze(1).numpy()
         c, _ = c_index(val_rows, risk, strata)
+        history.append(float(c))
         if best is None or c > best:
             best, best_epoch = c, epoch
             best_state = {key: value.clone() for key, value in dense.state_dict().items()}
@@ -116,7 +127,19 @@ def run(train_rows, val_rows, held_rows, seed, strata):
     with torch.no_grad():
         risk = dense(torch.from_numpy(X[held_rows])).squeeze(1).numpy()
     held, per = c_index(held_rows, risk, strata)
-    return held, per, best_epoch, best
+    return held, per, best_epoch, best, history
+
+
+# The fixed starting weights of the run compared run for run, in float32 as the Engine holds them.
+INIT_SEED = 0
+torch.manual_seed(INIT_SEED)
+_init = torch.nn.Linear(3, 1)
+torch.nn.init.xavier_uniform_(_init.weight)
+torch.nn.init.zeros_(_init.bias)
+START = {"risk.weight": _init.weight.detach().float().clone(), "risk.bias": _init.bias.detach().float().clone()}
+init_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures",
+                         "cross_validation_time_to_event_init.pth")
+torch.save(START, init_path)
 
 
 per_fold = []
@@ -139,6 +162,10 @@ for k in range(FOLDS):
             block["strata"] = {s: {"mean": float(np.mean([r[1][s] for r in results])),
                                    "sd": float(np.std([r[1][s] for r in results]))}
                                for s in sorted(results[0][1])}
+        held_c, per, best_epoch, best_val, history = run(train_rows, val_rows, held_rows, 0, strata, START)
+        block["exact"] = {"c_index": float(held_c), "strata": {s: float(v) for s, v in sorted(per.items())},
+                          "best_epoch": int(best_epoch), "best_val_c_index": float(best_val),
+                          "val_c_index_history": history}
         entry[name] = block
     per_fold.append(entry)
 
@@ -148,6 +175,9 @@ out = {"schema_version": 1,
        "graph": {"units": 1, "loss": "Cox (Breslow)", "optimizer": "SGD", "learning_rate": LR, "epochs": EPOCHS,
                  "train_ratio": 0.85, "val_ratio": VALIDATION_SHARE, "test_ratio": 0.0},
        "seeds": SEEDS, "strata_column": STRATA,
+       "init": {"file": "cross_validation_time_to_event_init.pth", "seed": INIT_SEED,
+                "weight": START["risk.weight"].double().flatten().tolist(),
+                "bias": START["risk.bias"].double().tolist()},
        "columns": {"id": [f"r{i + 1:04d}" for i in range(n)],
                    "x1": X[:, 0].tolist(), "x2": X[:, 1].tolist(), "x3": X[:, 2].tolist(),
                    "duration": [round(float(v), 1) for v in duration], "event": event.tolist(),
@@ -159,6 +189,10 @@ with open(path, "w") as f:
 print("wrote", os.path.normpath(path))
 print("%d rows, %d events" % (n, event.sum()))
 for p in per_fold:
+    for name in ("plain", "strata"):
+        e = p[name]["exact"]
+        print("fold %d %s, fixed start: held-out C %.4f, best epoch %d, best validation C %.4f"
+              % (p["fold"], name, e["c_index"], e["best_epoch"], e["best_val_c_index"]))
     print("fold %d: %d / %d / %d rows (%d held-out events); plain C %.4f +- %.4f epochs %d-%d; strata C %.4f +- %.4f "
           "epochs %d-%d" % (p["fold"], p["train_rows"], p["fit_val_rows"], p["val_rows"], p["val_events"],
                             p["plain"]["c_index_mean"], p["plain"]["c_index_sd"], p["plain"]["best_epoch_min"],

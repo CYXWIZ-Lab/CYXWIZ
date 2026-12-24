@@ -11,8 +11,10 @@
 // (reference/generate_cross_validation_time_to_event_fixtures.py): each
 // fold's held-out C-index, plain and inside the strata, falls inside the
 // spread of real training with the best epoch by validation C-index
-// restored, so does the best validation C-index, and the row and event
-// counts are exact. Last, the nodes: their
+// restored, and the row and event counts are exact. Every fold starts from
+// the oracle's fixed weights, so its validation C-index after each epoch,
+// its best epoch, best validation C-index and held-out C-index are checked
+// against PyTorch's run from the same weights. Last, the nodes: their
 // settings, data passing through, the run's table on pin 1.
 #include "../oracle/training_oracle_test.h"
 #include "../../src/core/arrow_dataset.h"
@@ -49,6 +51,12 @@ namespace fs = std::filesystem;
 namespace {
 
 int g_failures = 0;
+
+// The Engine against PyTorch from the same starting weights (float32 against
+// float64 training): the validation C-index after each epoch and the best,
+// and the held-out C-index.
+constexpr double kExactHistory = 2e-3;
+constexpr double kExactHeldOut = 2e-3;
 
 void Check(bool condition, const std::string& what) {
     std::cout << (condition ? "  ok   " : "  FAIL ") << what << "\n";
@@ -204,7 +212,7 @@ int TimeToEventBatch(const nlohmann::json& fixture) {
 // of the features) -> Data Split 85 / 15 / 0 -> Loader (one batch of the
 // training share, so each fold's rows are one batch; every epoch: no early
 // stopping) -> Dense 1 -> Cox Loss (Breslow; its strata
-// column scores the C-index) -> SGD 0.1, as the oracle's graph.
+// column scores the C-index) -> SGD 0.1 without momentum, as the oracle's graph.
 Prepared PrepareTimeToEvent(const fs::path& parquet, const nlohmann::json& fixture, const std::string& strata) {
     using gui::NodeType;
     const auto& graph = fixture.at("graph");
@@ -221,9 +229,12 @@ Prepared PrepareTimeToEvent(const fs::path& parquet, const nlohmann::json& fixtu
     add(3, NodeType::DataLoader, "Loader",
         {{"batch_size", std::to_string(TimeToEventBatch(fixture))}, {"epochs", std::to_string(graph.at("epochs").get<int>())}, {"shuffle", "false"},
          {"seed", "7"}, {"model_seed", "7"}, {"early_stopping_patience", "0"}});
-    add(4, NodeType::Dense, "Log risk", {{"units", "1"}});
+    // Named as the oracle's starting weights name it ("risk.weight").
+    add(4, NodeType::Dense, "risk", {{"units", "1"}});
     add(5, NodeType::CoxLoss, "Cox Loss", {{"ties", "breslow"}, {"strata_column", strata}});
-    add(6, NodeType::SGD, "SGD", {{"learning_rate", Num(graph.at("learning_rate").get<double>())}});
+    // Plain SGD as the oracle's torch.optim.SGD (the node's momentum is 0.9
+    // unless set).
+    add(6, NodeType::SGD, "SGD", {{"learning_rate", Num(graph.at("learning_rate").get<double>())}, {"momentum", "0"}});
     nlohmann::json links = nlohmann::json::array();
     int link_id = 1;
     const auto link = [&](int from, int from_index, int to, int to_index) {
@@ -441,7 +452,15 @@ int main() {
                 const Prepared p = PrepareTimeToEvent(tte_parquet, tte, strata);
                 Check(p.error.empty() && p.table, mode + ": graph prepared" + (p.error.empty() ? "" : ": " + p.error));
                 if (!p.table) continue;
-                const auto r = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", tte_epochs, tte_batch, settings);
+                // Every fold starts from the oracle's fixed weights (its "exact" run).
+                cyxwiz::TrainingConfiguration config = p.job.config;
+                config.initialize_from_weights_file =
+                    (fs::path(CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE).parent_path() / tte.at("init").at("file").get<std::string>())
+                        .string();
+                std::vector<cyxwiz::CrossValidationFoldData> histories;
+                cyxwiz::CrossValidationCallbacks callbacks;
+                callbacks.on_fold_data = [&histories](const cyxwiz::CrossValidationFoldData& d) { histories.push_back(d); };
+                const auto r = cyxwiz::RunCrossValidation(config, p.table, "duration", tte_epochs, tte_batch, settings, callbacks);
                 Check(r.ok && r.runs.size() == tte.at("folds").size() && r.kind == cyxwiz::CrossValidationTarget::TimeToEvent &&
                           r.validation_part && r.strata_column == strata,
                       mode + ": five folds trained, each with its validation part" + (r.error.empty() ? "" : ": " + r.error));
@@ -461,20 +480,51 @@ int main() {
                     const double c = run.val.c_index.value_or(-1.0);
                     Check(std::abs(c - mean) <= band,
                           fold + ": C-index " + Num(c) + " in PyTorch's " + Num(mean) + " +- " + Num(band));
-                    // The best epoch is the first on a flat top of the validation curve and
-                    // the best validation C-index a maximum over the epochs: the draw of the
-                    // initial weights moves both (PyTorch's 8 seeds: epochs 2 .. 50 in one
-                    // fold, a skewed maximum), and the Engine's one draw (one model seed)
-                    // is shared by every fold. So the best validation C-index falls in the
-                    // seeds' range, 0.01 wider each side, and the epoch is one that trained.
-                    const double vlow = oracle.at("best_val_c_index_min").get<double>() - 0.01;
-                    const double vhigh = oracle.at("best_val_c_index_max").get<double>() + 0.01;
-                    const double vc = run.best_val_c_index.value_or(-1.0);
-                    Check(vc >= vlow && vc <= vhigh && run.best_epoch >= 1 && run.best_epoch <= tte_epochs,
-                          fold + ": best validation C-index " + Num(vc) + " in PyTorch's " + Num(vlow) + " .. " + Num(vhigh) +
-                              " at epoch " + std::to_string(run.best_epoch) + " (PyTorch's " +
-                              std::to_string(oracle.at("best_epoch_min").get<int>()) + " .. " +
-                              std::to_string(oracle.at("best_epoch_max").get<int>()) + ")");
+                    // The best epoch and the best validation C-index move with the draw of
+                    // the initial weights (PyTorch's seeds: epochs 2 .. 50 in one fold), so
+                    // they are checked against the oracle's run from the same weights: the
+                    // validation C-index after every epoch, the best epoch (or one whose
+                    // PyTorch C-index ties the best), the best and the held-out C-index.
+                    const auto& exact = oracle.at("exact");
+                    const auto want_history = exact.at("val_c_index_history").get<std::vector<double>>();
+                    const std::vector<double> got_history =
+                        k < histories.size() ? histories[k].val_c_index_history : std::vector<double>{};
+                    double history_gap = got_history.size() == want_history.size() ? 0.0 : 1.0;
+                    size_t widest = 0;
+                    for (size_t e = 0; e < got_history.size() && e < want_history.size(); ++e) {
+                        const double gap = std::abs(got_history[e] - want_history[e]);
+                        if (gap > history_gap) {
+                            history_gap = gap;
+                            widest = e;
+                        }
+                    }
+                    Check(history_gap <= kExactHistory,
+                          fold + ": validation C-index after each of " + std::to_string(got_history.size()) + " epochs within " +
+                              Num(history_gap) + " of PyTorch's from the same weights (at most " + Num(kExactHistory) +
+                              "; widest at epoch " + std::to_string(widest + 1) + ": " +
+                              Num(widest < got_history.size() ? got_history[widest] : -1.0) + " against " +
+                              Num(widest < want_history.size() ? want_history[widest] : -1.0) + ")");
+                    const int want_epoch = exact.at("best_epoch").get<int>();
+                    const double want_best = exact.at("best_val_c_index").get<double>();
+                    const bool tied = run.best_epoch >= 1 && static_cast<size_t>(run.best_epoch) <= want_history.size() &&
+                                      want_history[static_cast<size_t>(run.best_epoch) - 1] >= want_best - kExactHistory;
+                    const double best_gap = std::abs(run.best_val_c_index.value_or(-1.0) - want_best);
+                    Check((run.best_epoch == want_epoch || tied) && best_gap <= kExactHistory,
+                          fold + ": best epoch " + std::to_string(run.best_epoch) + " (PyTorch's " + std::to_string(want_epoch) +
+                              "), best validation C-index " + Num(run.best_val_c_index.value_or(-1.0)) + " (PyTorch's " +
+                              Num(want_best) + ", " + Num(best_gap) + " apart)");
+                    const double held_gap = std::abs(c - exact.at("c_index").get<double>());
+                    Check(held_gap <= kExactHeldOut, fold + ": held-out C-index " + Num(c) + " (PyTorch's from the same weights " +
+                                                         Num(exact.at("c_index").get<double>()) + ", " + Num(held_gap) + " apart)");
+                    for (const auto& [name, value] : exact.at("strata").items()) {
+                        std::optional<double> index;
+                        for (const auto& s : run.val.strata)
+                            if (s.stratum == name) index = s.index;
+                        const double gap = index ? std::abs(*index - value.get<double>()) : 1.0;
+                        Check(gap <= kExactHeldOut, fold + ": " + strata + " " + name + " held-out C-index " +
+                                                        Num(index.value_or(-1.0)) + " (PyTorch's from the same weights " +
+                                                        Num(value.get<double>()) + ", " + Num(gap) + " apart)");
+                    }
                     if (oracle.contains("strata")) {
                         for (const auto& [name, stratum] : oracle.at("strata").items()) {
                             std::optional<double> index;
@@ -518,11 +568,16 @@ int main() {
         none.strata_column = std::string();
         none.validation_part = cyxwiz::ValidationPart::Off;
         const auto none_params = TrainingEvaluationOperator::ParametersFromSettings(false, none, "");
-        Check(TrainingEvaluationOperator::SettingsFromParameters(false, none_params, s, table, error) && s.strata_column &&
+        Check(none_params.at("by_strata") == "false" &&
+                  TrainingEvaluationOperator::SettingsFromParameters(false, none_params, s, table, error) && s.strata_column &&
                   s.strata_column->empty() && s.validation_part == cyxwiz::ValidationPart::Off &&
                   TrainingEvaluationOperator::SettingsFromParameters(false, {}, s, table, error) && !s.strata_column &&
                   s.validation_part == cyxwiz::ValidationPart::ByTarget && s.repeats == 1,
-              "no strata and the defaults round trip: strata_column '" + none_params.at("strata_column") + "'");
+              "no strata (by_strata " + none_params.at("by_strata") + ") and the defaults round trip");
+        Check(TrainingEvaluationOperator::SettingsFromParameters(false, {{"by_strata", "false"}, {"strata_column", "variant"}}, s,
+                                                                 table, error) &&
+                  s.strata_column && s.strata_column->empty(),
+              "By strata off: no strata, whatever the column says");
         Check(!TrainingEvaluationOperator::SettingsFromParameters(false, {{"repeats", "11"}}, s, table, error) &&
                   error.find("'repeats' must be a whole number from 1 to 10") != std::string::npos,
               "eleven repeats refused");

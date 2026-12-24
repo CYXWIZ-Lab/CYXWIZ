@@ -108,9 +108,9 @@
    "live_skip": "needs the Palmer penguins CSV (not committed): py -3.12 generate_cross_validation_fixtures.py path/to/penguins.csv"
   },
   "cross_validation_time_to_event.json": {
-   "fixture_sha256": "f426cf7b7afc5d482c05cdd6b1855079f8f144b6d2f157d0c55a6630fa301e6f",
+   "fixture_sha256": "bf89b5ebaaf37cc72e4c6965ad8af7ff3c06cfc48e30df3f3b1069dcfb8640e1",
    "generator": "reference/generate_cross_validation_time_to_event_fixtures.py",
-   "generator_sha256": "550ca74a4f1e06720f74e43764350c3d901db4d2de0133ba8596878ce5545365"
+   "generator_sha256": "8fc2ae0ae8aa5a8411ac8e6cf41a0c07e9b110d62ec772c98b4c63c380c06d5f"
   },
   "data_parity_audio.json": {
    "fixture_sha256": "de8953f6b29b0fd8c8890aa55766c7c154a97b6f9528c5e2e525a06336949a3f",
