@@ -396,6 +396,19 @@ int main() {
             const auto c = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", 5, 280, curve);
             Check(!c.ok && c.error.find("C-index") != std::string::npos && c.error.find("learning curve") != std::string::npos,
                   "a time-to-event learning curve: " + c.error);
+            // A strata column the table does not have (a graph saved before
+            // By strata kept "(none)"): refused before anything trains.
+            cyxwiz::CrossValidationSettings missing;
+            missing.folds = 5;
+            missing.strata_column = std::string("(none)");
+            int trained = 0;
+            cyxwiz::CrossValidationCallbacks count;
+            count.on_run = [&trained](const cyxwiz::CrossValidationRun&) { ++trained; };
+            const auto m = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", 5, 280, missing, count);
+            Check(!m.ok && trained == 0 &&
+                      m.error == "the Cross-Validation strata column '(none)' is not a column of the prepared table: pick one "
+                                 "of its columns, or turn By strata off",
+                  "a strata column not in the table: " + m.error);
         }
         // A short follow-up: few events.
         const fs::path few = work / "few_events.parquet";

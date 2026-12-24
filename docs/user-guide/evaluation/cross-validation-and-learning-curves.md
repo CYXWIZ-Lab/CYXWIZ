@@ -74,8 +74,9 @@ A graph with a Cox Loss is scored by each fold's C-index on the rows it
 holds out. The folds and the validation part keep the table's share of
 events (the validation part keeps it even with **Keep event shares**
 off, since its C-index picks the best epoch), the best epoch is the one
-with the best validation C-index, and with a **Strata column** (the Cox
-Loss's by default; **None** for none)
+with the best validation C-index, and with **By strata** on (a **Strata
+column**, the Cox Loss's by default; a column the table does not have is
+refused before anything trains)
 each C-index is scored inside each group of that column and averaged, with
 each group's C-index in its own column. A setting that would leave a fold
 with fewer than 2 events is refused before anything trains (*Too few events

@@ -325,8 +325,15 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
         if (event_column.empty() || !table->GetColumnByName(event_column))
             return fail("the event column '" + event_column + "' is not in the prepared table");
         result.strata_column = settings.strata_column.value_or(ConcordanceStrataColumn(config.loss_params));
+        // Named before anything trains, with where it was set (a graph saved
+        // before By strata kept "(none)" as its strata column).
         if (!result.strata_column.empty() && !table->GetColumnByName(result.strata_column))
-            return fail("the strata column '" + result.strata_column + "' is not in the prepared table");
+            return fail(settings.strata_column
+                            ? "the Cross-Validation strata column '" + result.strata_column +
+                                  "' is not a column of the prepared table: pick one of its columns, or turn By strata off"
+                            : "the Cox Loss's strata column '" + result.strata_column +
+                                  "' is not a column of the prepared table: pick one of its columns in the Cox Loss, or "
+                                  "turn the Cross-Validation's By strata off");
     }
     // The classes numbered once over the whole table by the run's label
     // policy (texts, or numbers it renumbers), so every fold numbers them
