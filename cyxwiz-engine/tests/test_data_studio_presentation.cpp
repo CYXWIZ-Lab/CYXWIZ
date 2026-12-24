@@ -228,6 +228,20 @@ int main() {
         graph.nodes[2].dataset_name = "loaded";
         Check(Build(graph).training.dataset == "loaded", "explicit registry identity wins over label ambiguity");
         graph.nodes[2] = Ran(Node(11, NodeType::SQLQuery, "Query"), 1, 1, 0.1, "12:00", "loaded");
+        graph.nodes[2].stale = true;
+        graph.nodes[2].pin_tables.emplace_back("extra", "older");
+        graph.datasets.push_back({"older", "Previous", 8, 2});
+        const auto stale = Build(graph);
+        const auto& item = stale.rail[1].items.at(0);
+        Check(item.tone == Tone::Warn && item.meta == "Rerun" && !item.training && item.dataset.empty() &&
+                  stale.training.dataset.empty() && stale.last_run.empty() && stale.split_sets[0].parts.empty(),
+              "stale output is not the training table or a current result");
+        Check(StepRowOf(graph.nodes[2]).meta == "Rerun" && stale.rail[1].items.size() == 1,
+              "stale step and its extra output do not expose old previews");
+        for (const auto& section : stale.rail)
+            for (const auto& row : section.items)
+                Check(row.dataset != "older", "a stale pin stays out of Other datasets");
+        graph.nodes[2].stale = false;
         graph.nodes[2].error = "query failed";
         const auto broken = Build(graph);
         Check(broken.rail[1].items[0].dataset.empty() && broken.training.dataset.empty() &&

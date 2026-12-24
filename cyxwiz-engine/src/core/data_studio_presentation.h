@@ -52,6 +52,7 @@ struct GraphNode {
     // Model's ("Coefficients", "ds_operator_..._pin2").
     std::vector<std::pair<std::string, std::string>> pin_tables;
     uint64_t completion_id = 0;  // Process-local, stable across cache hits. The clock is display-only.
+    bool stale = false;  // Previous result only. Do not offer it as a current table.
     std::string ResultStamp() const { return completion_id ? std::to_string(completion_id) : finished_at; }
 };
 

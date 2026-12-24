@@ -64,7 +64,7 @@ std::vector<::gui::GuidedEditor::Input> StepInputs(const ::gui::NodeEditor& edit
                           ? names[static_cast<size_t>(input.pin)]
                           : "input";
         const auto it = facts.find(input.id);
-        if (it != facts.end() && !it->second.output_dataset.empty()) {
+        if (it != facts.end() && !it->second.stale && !it->second.output_dataset.empty()) {
             const auto source = SqlInputForDataset(entry.alias, it->second.output_dataset);
             if (source.table) {
                 entry.table = source.table;
@@ -207,6 +207,10 @@ void PrepareView::LoadStep(int step_id) {
     }
     loaded_ = step_id;
     message_.clear();
+    if (step_id < 0) {
+        guided_.Load({});
+        return;
+    }
     const auto* node = editor_ ? editor_->FindStep(step_id) : nullptr;
     auto draft = drafts_.Take(step_id);
     saved_ = draft ? std::move(draft->original) : node ? studio::StepSource::Read(*node) : studio::StepSource{};
@@ -783,6 +787,8 @@ void PrepareView::RenderGuided(float height) {
 }
 
 void PrepareView::RenderOtherStep(const studio::GraphNode& node) {
+    // Park SQL drafts before the non-SQL step can run or refresh the graph.
+    if (loaded_ >= 0) LoadStep(-1);
     const ui::Tokens& t = ui::CurrentTokens();
     const ::gui::MLNode* step = editor_->FindStep(node.id);
     ImGui::AlignTextToFramePadding();
@@ -803,15 +809,10 @@ void PrepareView::RenderOtherStep(const studio::GraphNode& node) {
     if (ui::SecondaryButton("Open dialog")) OpenInDialog(node.id);
     ImGui::SameLine();
     if (ui::LinkButton("Show on canvas") && show_on_canvas) show_on_canvas({node.id});
-    if (!message_.empty() && loaded_ == node.id) {
+    if (!message_.empty()) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(message_error_ ? t.error : t.text_dim, "%s", message_.c_str());
         ImGui::PopTextWrapPos();
-    }
-    if (loaded_ != node.id) {
-        loaded_ = node.id;
-        message_.clear();
-        guided_.Load({});  // no operations: this step is not an SQL step
     }
     // A scale, power or log step: its own view (settings, before / after).
     if (transform_step::KindOf(node.type) != transform_step::Kind::None) {
@@ -846,6 +847,12 @@ void PrepareView::RenderResult(const studio::GraphNode& node) {
     ImGui::Spacing();
     if (editor_->IsDataPipelineRunning()) {
         ImGui::TextColored(t.info, ICON_FA_SPINNER " Running (Background Tasks shows the steps)");
+        return;
+    }
+    if (node.stale) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.warning, "An input changed. Run this step again to refresh its result.");
+        ImGui::PopTextWrapPos();
         return;
     }
     if (!node.error.empty()) {

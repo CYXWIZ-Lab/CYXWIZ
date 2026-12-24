@@ -38,6 +38,7 @@ struct SavedGraphTestAccess {
     }
     static void Edit(cyxwiz::PrepareView& view, const std::string& text) { view.pane_.Editor().SetText(text); }
     static bool SaveStep(cyxwiz::PrepareView& view) { return view.SaveDraft(); }
+    static void LeaveSql(cyxwiz::PrepareView& view) { view.LoadStep(-1); }
     static void AddExpandedGroupWithDeletedStep(NodeEditor& editor) {
         MLNode wrapper{};
         wrapper.id = 901;
@@ -219,6 +220,9 @@ void CheckPrepareSwitches() {
     const auto open = [&](int id) { return SavedGraphTestAccess::OpenStep(view, id); };
     Check(open(12) == original, "load collapsed Alpha");
     SavedGraphTestAccess::Edit(view, draft);
+    SavedGraphTestAccess::LeaveSql(view);
+    refresh();
+    Check(open(12) == draft, "visiting a non-SQL step parks Alpha before refreshing");
     Check(open(13) == beta, "switch to expanded Beta without carrying over Alpha's query");
     SavedGraphTestAccess::Edit(view, "SELECT * FROM input LIMIT 5");
     refresh();
