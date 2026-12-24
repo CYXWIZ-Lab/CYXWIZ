@@ -5984,7 +5984,8 @@ add_executable(test_computation_truth_cross_validation
 target_link_libraries(test_computation_truth_cross_validation PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_computation_truth_cross_validation)
 target_compile_definitions(test_computation_truth_cross_validation PRIVATE
-    CYXWIZ_CROSS_VALIDATION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_pytorch.json")
+    CYXWIZ_CROSS_VALIDATION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_pytorch.json"
+    CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_time_to_event.json")
 
 # ===== Test: TrainingExecutor Arrow/Parquet Parity =====
 add_executable(test_causal_lm_testing

@@ -6,8 +6,14 @@
 // share likewise, and the row counts are exact. Then the runner's own folds:
 // the graph's test rows are left out, every row used is validated once, class
 // shares stay, the same seed gives the same folds, and bad settings are
-// refused. Last, the nodes: their settings, data passing through, the run's
-// table on pin 1.
+// refused. A time-to-event graph (Cox Loss; TOFIX272 272.2) against PyTorch
+// and lifelines on given event-stratified folds and validation parts
+// (reference/generate_cross_validation_time_to_event_fixtures.py): each
+// fold's held-out C-index, plain and inside the strata, falls inside the
+// spread of real training with the best epoch by validation C-index
+// restored, so does the best validation C-index, and the row and event
+// counts are exact. Last, the nodes: their
+// settings, data passing through, the run's table on pin 1.
 #include "../oracle/training_oracle_test.h"
 #include "../../src/core/arrow_dataset.h"
 #include "../../src/core/cross_validation_runner.h"
@@ -27,11 +33,15 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
 #ifndef CYXWIZ_CROSS_VALIDATION_FIXTURE
 #error "CYXWIZ_CROSS_VALIDATION_FIXTURE must name cross_validation_pytorch.json"
+#endif
+#ifndef CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE
+#error "CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE must name cross_validation_time_to_event.json"
 #endif
 
 namespace fs = std::filesystem;
@@ -145,6 +155,100 @@ Prepared Prepare(const fs::path& parquet, Split split, int epochs) {
     const auto it = p.job.datasets.find("penguins");
     if (it != p.job.datasets.end()) p.table = it->second;
     else p.error = "the prepared job has no penguins table";
+    return p;
+}
+
+// The time-to-event oracle's rows: id, x1..x3, duration, event, group, variant.
+bool WriteTimeToEvent(const nlohmann::json& fixture, const fs::path& path) {
+    const auto& columns = fixture.at("columns");
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    std::vector<std::shared_ptr<arrow::Array>> arrays;
+    for (const char* name : {"id", "x1", "x2", "x3", "duration", "event", "group", "variant"}) {
+        const auto& values = columns.at(name);
+        std::shared_ptr<arrow::Array> array;
+        const std::string column = name;
+        if (column == "id" || column == "group" || column == "variant") {
+            arrow::StringBuilder builder;
+            for (const auto& v : values)
+                if (!builder.Append(v.get<std::string>()).ok()) return false;
+            if (!builder.Finish(&array).ok()) return false;
+            fields.push_back(arrow::field(column, arrow::utf8()));
+        } else if (column == "event") {
+            arrow::Int64Builder builder;
+            for (const auto& v : values)
+                if (!builder.Append(v.get<int64_t>()).ok()) return false;
+            if (!builder.Finish(&array).ok()) return false;
+            fields.push_back(arrow::field(column, arrow::int64()));
+        } else {
+            arrow::DoubleBuilder builder;
+            for (const auto& v : values)
+                if (!builder.Append(v.get<double>()).ok()) return false;
+            if (!builder.Finish(&array).ok()) return false;
+            fields.push_back(arrow::field(column, arrow::float64()));
+        }
+        arrays.push_back(array);
+    }
+    const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+    auto out = arrow::io::FileOutputStream::Open(path.string());
+    return out.ok() && parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, 1000).ok() && (*out)->Close().ok();
+}
+
+// One batch of the graph's training share of the rows (the compiler's
+// largest): every fold trains on fewer rows, in one batch, as the oracle.
+int TimeToEventBatch(const nlohmann::json& fixture) {
+    const double rows = static_cast<double>(fixture.at("columns").at("id").size());
+    return static_cast<int>(std::floor(rows * fixture.at("graph").at("train_ratio").get<double>() + 1e-9));
+}
+
+// Data Input (time `duration`, event `event`; id, group and variant kept out
+// of the features) -> Data Split 85 / 15 / 0 -> Loader (one batch of the
+// training share, so each fold's rows are one batch; every epoch: no early
+// stopping) -> Dense 1 -> Cox Loss (Breslow; its strata
+// column scores the C-index) -> SGD 0.1, as the oracle's graph.
+Prepared PrepareTimeToEvent(const fs::path& parquet, const nlohmann::json& fixture, const std::string& strata) {
+    using gui::NodeType;
+    const auto& graph = fixture.at("graph");
+    nlohmann::json nodes = nlohmann::json::array();
+    const auto add = [&nodes](int id, NodeType type, const char* name, nlohmann::json parameters) {
+        nodes.push_back({{"id", id}, {"type", static_cast<int>(type)}, {"name", name}, {"parameters", parameters}});
+    };
+    add(1, NodeType::DataInput, "Rows",
+        {{"dataset_name", "tte_rows"}, {"file_category", "tabular"}, {"file_type", "parquet"}, {"label_column", "duration"},
+         {"event_column", "event"}, {"column_roles", R"({"id":"id","group":"group","variant":"group"})"}});
+    add(2, NodeType::DataSplit, "Split",
+        {{"seed", "42"}, {"train_ratio", Num(graph.at("train_ratio").get<double>())},
+         {"val_ratio", Num(graph.at("val_ratio").get<double>())}, {"test_ratio", Num(graph.at("test_ratio").get<double>())}});
+    add(3, NodeType::DataLoader, "Loader",
+        {{"batch_size", std::to_string(TimeToEventBatch(fixture))}, {"epochs", std::to_string(graph.at("epochs").get<int>())}, {"shuffle", "false"},
+         {"seed", "7"}, {"model_seed", "7"}, {"early_stopping_patience", "0"}});
+    add(4, NodeType::Dense, "Log risk", {{"units", "1"}});
+    add(5, NodeType::CoxLoss, "Cox Loss", {{"ties", "breslow"}, {"strata_column", strata}});
+    add(6, NodeType::SGD, "SGD", {{"learning_rate", Num(graph.at("learning_rate").get<double>())}});
+    nlohmann::json links = nlohmann::json::array();
+    int link_id = 1;
+    const auto link = [&](int from, int from_index, int to, int to_index) {
+        links.push_back({{"id", link_id}, {"from_node", from}, {"from_pin", 100 + link_id}, {"from_pin_index", from_index},
+                         {"to_node", to}, {"to_pin", 200 + link_id}, {"to_pin_index", to_index}, {"link_type", 0}});
+        ++link_id;
+    };
+    link(1, 0, 2, 0);
+    link(2, 0, 3, 0);
+    link(3, 0, 4, 0);
+    link(4, 0, 5, 0);
+    link(3, 1, 5, 1);
+    link(5, 0, 6, 0);
+    Prepared p;
+    cyxwiz::GraphTrainingJobRequest request;
+    request.graph_json = nlohmann::json{{"version", "1.0"}, {"data_boundary_version", 2}, {"nodes", nodes}, {"links", links}}.dump();
+    request.dataset_files["tte_rows"] = parquet.string();
+    const auto refused = cyxwiz::PrepareGraphJob(request, p.job);
+    if (!refused.error.empty()) {
+        p.error = refused.error;
+        return p;
+    }
+    const auto it = p.job.datasets.find("tte_rows");
+    if (it != p.job.datasets.end()) p.table = it->second;
+    else p.error = "the prepared job has no table";
     return p;
 }
 
@@ -316,6 +420,75 @@ int main() {
             stop.should_cancel = [&calls] { return ++calls > 3; };
             const auto cancelled = cyxwiz::RunCrossValidation(p.job.config, p.table, "species", 2, batch, settings, stop);
             Check(!cancelled.ok && cancelled.cancelled, "Cancel stops it");
+        }
+    }
+
+    std::cout << "time to event on the oracle's folds and validation parts\n";
+    {
+        std::ifstream tin(CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE);
+        Check(tin.good(), std::string("time-to-event fixture: ") + CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE);
+        const nlohmann::json tte = tin.good() ? nlohmann::json::parse(tin) : nlohmann::json::object();
+        const fs::path tte_parquet = work / "time_to_event.parquet";
+        if (tte.contains("columns") && WriteTimeToEvent(tte, tte_parquet)) {
+            const int tte_epochs = tte.at("graph").at("epochs").get<int>();
+            const int tte_batch = TimeToEventBatch(tte);
+            cyxwiz::CrossValidationSettings settings;
+            settings.folds = static_cast<int>(tte.at("folds").size());
+            settings.fold_of_row = tte.at("fold").get<std::vector<int>>();
+            settings.validation_rows_of_fold = tte.at("validation_rows").get<std::vector<std::vector<int>>>();
+            for (const std::string mode : {"plain", "strata"}) {
+                const std::string strata = mode == "strata" ? tte.at("strata_column").get<std::string>() : std::string();
+                const Prepared p = PrepareTimeToEvent(tte_parquet, tte, strata);
+                Check(p.error.empty() && p.table, mode + ": graph prepared" + (p.error.empty() ? "" : ": " + p.error));
+                if (!p.table) continue;
+                const auto r = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", tte_epochs, tte_batch, settings);
+                Check(r.ok && r.runs.size() == tte.at("folds").size() && r.kind == cyxwiz::CrossValidationTarget::TimeToEvent &&
+                          r.validation_part && r.strata_column == strata,
+                      mode + ": five folds trained, each with its validation part" + (r.error.empty() ? "" : ": " + r.error));
+                for (size_t k = 0; k < r.runs.size() && k < tte.at("folds").size(); ++k) {
+                    const auto& want = tte.at("folds").at(k);
+                    const auto& oracle = want.at(mode);
+                    const auto& run = r.runs[k];
+                    const std::string fold = mode + " fold " + std::to_string(k + 1);
+                    Check(run.train_rows == want.at("train_rows").get<int64_t>() &&
+                              run.fit_val_rows == want.at("fit_val_rows").get<int64_t>() &&
+                              run.val_rows == want.at("val_rows").get<int64_t>() &&
+                              run.val.events == want.at("val_events").get<int64_t>(),
+                          fold + ": " + std::to_string(run.train_rows) + " / " + std::to_string(run.fit_val_rows) + " / " +
+                              std::to_string(run.val_rows) + " rows, " + std::to_string(run.val.events) + " held-out events");
+                    const double mean = oracle.at("c_index_mean").get<double>();
+                    const double band = std::max(3.0 * oracle.at("c_index_sd").get<double>(), 0.01);
+                    const double c = run.val.c_index.value_or(-1.0);
+                    Check(std::abs(c - mean) <= band,
+                          fold + ": C-index " + Num(c) + " in PyTorch's " + Num(mean) + " +- " + Num(band));
+                    // The best epoch is the first on a flat top of the validation curve and
+                    // the best validation C-index a maximum over the epochs: the draw of the
+                    // initial weights moves both (PyTorch's 8 seeds: epochs 2 .. 50 in one
+                    // fold, a skewed maximum), and the Engine's one draw (one model seed)
+                    // is shared by every fold. So the best validation C-index falls in the
+                    // seeds' range, 0.01 wider each side, and the epoch is one that trained.
+                    const double vlow = oracle.at("best_val_c_index_min").get<double>() - 0.01;
+                    const double vhigh = oracle.at("best_val_c_index_max").get<double>() + 0.01;
+                    const double vc = run.best_val_c_index.value_or(-1.0);
+                    Check(vc >= vlow && vc <= vhigh && run.best_epoch >= 1 && run.best_epoch <= tte_epochs,
+                          fold + ": best validation C-index " + Num(vc) + " in PyTorch's " + Num(vlow) + " .. " + Num(vhigh) +
+                              " at epoch " + std::to_string(run.best_epoch) + " (PyTorch's " +
+                              std::to_string(oracle.at("best_epoch_min").get<int>()) + " .. " +
+                              std::to_string(oracle.at("best_epoch_max").get<int>()) + ")");
+                    if (oracle.contains("strata")) {
+                        for (const auto& [name, stratum] : oracle.at("strata").items()) {
+                            std::optional<double> index;
+                            for (const auto& s : run.val.strata)
+                                if (s.stratum == name) index = s.index;
+                            const double smean = stratum.at("mean").get<double>();
+                            const double sband = std::max(3.0 * stratum.at("sd").get<double>(), 0.015);
+                            Check(index && std::abs(*index - smean) <= sband,
+                                  fold + ": " + strata + " " + name + " C-index " + Num(index.value_or(-1.0)) + " in PyTorch's " +
+                                      Num(smean) + " +- " + Num(sband));
+                        }
+                    }
+                }
+            }
         }
     }
 
