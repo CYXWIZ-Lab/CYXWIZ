@@ -1782,6 +1782,37 @@ void CheckMonotonicAlignmentContract(cyxwiz::NodeMetadataRegistry& metadata) {
     Check(aligner->parameters.empty(), "Monotonic Alignment has no settings");
 }
 
+// Pitch and Duration Average (TOFIX251 251.20b): their pins, which of them
+// a graph may leave unwired, and Pitch's four settings with their defaults.
+void CheckPitchContract(cyxwiz::NodeMetadataRegistry& metadata) {
+    const auto* pitch = metadata.GetMetadata(gui::NodeType::Pitch);
+    const auto* average = metadata.GetMetadata(gui::NodeType::DurationAverage);
+    for (const auto* node : {pitch, average})
+        Check(node && node->status == cyxwiz::NodeImplementationStatus::Implemented && node->badge.empty() &&
+                  cyxwiz::CanAddNodeToGraph(*node),
+              "Pitch and Duration Average are implemented and can be added");
+    if (!pitch || !average) return;
+    Check(pitch->category == cyxwiz::NodeCategory::Audio && average->category == cyxwiz::NodeCategory::Layers,
+          "Pitch is an audio step (no model node), Duration Average a layer");
+    CheckSupportAxis(pitch, "Compile", "supported", true, TypeId(gui::NodeType::Pitch));
+    CheckSupportAxis(average, "Compile", "supported", true, TypeId(gui::NodeType::DurationAverage));
+    Check(pitch->inputs.size() == 1 && pitch->inputs[0].required && pitch->outputs.size() == 2 &&
+              pitch->outputs[0].name == "Pitch" && pitch->outputs[0].required && pitch->outputs[1].name == "Voiced" &&
+              !pitch->outputs[1].required,
+          "Pitch: the recordings in; Pitch and Voiced (not required) out");
+    const auto& in = average->inputs;
+    Check(in.size() == 4 && in[0].name == "Values" && in[0].required && in[1].name == "Weights" && !in[1].required &&
+              in[2].name == "Durations" && in[2].required && in[3].name == "Predicted" && !in[3].required,
+          "Duration Average inputs, in the module's order: Values, Weights (optional), Durations, Predicted (optional)");
+    Check(average->outputs.size() == 1 && average->outputs[0].required && average->parameters.empty(),
+          "Duration Average: one output that something must read, no settings");
+    const auto& p = pitch->parameters;
+    Check(p.size() == 4 && p[0].name == "fmin" && p[0].default_value == "65" && p[1].name == "fmax" &&
+              p[1].default_value == "600" && p[2].name == "voicing_threshold" && p[2].default_value == "0.3" &&
+              p[3].name == "normalization" && p[3].default_value == "per_speaker",
+          "Pitch settings: 65 to 600 Hz, threshold 0.3, per speaker");
+}
+
 // Mel to Audio (TOFIX251 251.18): one required input, no output, three typed
 // settings with Speak's defaults.
 void CheckMelToAudioContract(cyxwiz::NodeMetadataRegistry& metadata) {
@@ -3749,6 +3780,7 @@ int main() {
     CheckLengthRegulatorContract(metadata);
     CheckMonotonicAlignmentContract(metadata);
     CheckMelToAudioContract(metadata);
+    CheckPitchContract(metadata);
     CheckImplementedRecurrentConfigurationContract(metadata);
     CheckDataValidatorReferenceContract(metadata);
     CheckDataValidatorOutputMigrationGuard();

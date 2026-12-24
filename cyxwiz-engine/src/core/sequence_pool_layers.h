@@ -100,6 +100,10 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
         // there (after it they no longer say which frames are real), and the
         // frames it makes carry lengths of their own (it makes them).
         case gui::NodeType::LengthRegulator:
+        // Gives one value per character of its frames' values: its input's
+        // lengths stop there, and after it the text's own hold
+        // (FieldsReachingLayers).
+        case gui::NodeType::DurationAverage:
             return {true, false, false};
         case gui::NodeType::Concatenate: {
             // The word + POS fusion joins the two embeddings per token

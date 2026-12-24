@@ -44,6 +44,9 @@ struct AudioPreparation {
     // says so). An older Engine wrote "clip": each clip to mean 0 and
     // standard deviation 1 over its frames and padding, whatever the graph.
     std::string normalization = "none";
+    // The pitch the model reads beside the feature (TOFIX251 251.20b); unset
+    // when it reads none, as in every record written before it.
+    std::optional<AudioPitchConfig> pitch;
 };
 
 // The run's; unset when it reads no audio (a graph whose data is not audio).

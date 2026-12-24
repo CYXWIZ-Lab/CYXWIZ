@@ -74,10 +74,26 @@ dim_t RunSamples(dim_t samples, dim_t clips) {
     return std::max<dim_t>(1, std::min<dim_t>(samples, kRunValues / std::max<dim_t>(1, clips)));
 }
 
+af::array FrameClips(const af::array& signals, dim_t frames, dim_t n_fft, dim_t hop) {
+    const dim_t count = signals.dims(1), blocks = n_fft / hop;
+    if (n_fft % hop != 0 || blocks > 8)
+        return af::unwrap(af::moddims(signals, signals.dims(0), 1, count), n_fft, 1, hop, 1, 0, 0, true);
+    const dim_t used = frames + blocks - 1;
+    const af::array cut =
+        af::moddims(signals(af::seq(0, static_cast<double>(used * hop - 1)), af::span), hop, used, count);
+    const auto from = [&](dim_t block) {
+        return cut(af::span, af::seq(static_cast<double>(block), static_cast<double>(block + frames - 1)), af::span);
+    };
+    af::array framed = from(0);
+    for (dim_t k = 1; k < blocks; ++k) framed = af::join(0, framed, from(k));
+    return framed;
+}
+
 }  // namespace detail
 
 using detail::AsClips;
 using detail::Cached;
+using detail::FrameClips;
 using detail::PerClip;
 using detail::Refuse;
 using detail::RequireValid;
@@ -170,25 +186,6 @@ af::array PadEnds(const af::array& clips, dim_t pad, PadMode mode) {
     }
     const af::array zeros = af::constant(0.0f, pad, clips.dims(1), f32);
     return af::join(0, zeros, clips, zeros);
-}
-
-// (samples, clips) -> (n_fft, frames, clips), a frame every `hop` samples.
-// Where the hop divides n_fft, a frame is n_fft / hop whole blocks of the
-// signal, put one under another: plain copies, which ArrayFire's CPU backend
-// makes about 15 times faster than its unwrap (a GPU takes the same time).
-af::array FrameClips(const af::array& signals, dim_t frames, dim_t n_fft, dim_t hop) {
-    const dim_t count = signals.dims(1), blocks = n_fft / hop;
-    if (n_fft % hop != 0 || blocks > 8)
-        return af::unwrap(af::moddims(signals, signals.dims(0), 1, count), n_fft, 1, hop, 1, 0, 0, true);
-    const dim_t used = frames + blocks - 1;
-    const af::array cut =
-        af::moddims(signals(af::seq(0, static_cast<double>(used * hop - 1)), af::span), hop, used, count);
-    const auto from = [&](dim_t block) {
-        return cut(af::span, af::seq(static_cast<double>(block), static_cast<double>(block + frames - 1)), af::span);
-    };
-    af::array framed = from(0);
-    for (dim_t k = 1; k < blocks; ++k) framed = af::join(0, framed, from(k));
-    return framed;
 }
 
 bool EnumInRange(int value, int last) { return value >= 0 && value <= last; }

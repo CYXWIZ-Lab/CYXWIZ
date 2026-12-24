@@ -1,6 +1,8 @@
 // The Length Regulator (TOFIX251 251.16): token vectors repeated by their
 // durations in frames, as one alignment matrix and one batched matmul on the
 // device (FastSpeech's length regulator; design tofix251_s16 section 4).
+// Duration Average (TOFIX251 251.20b): one value per frame averaged over each
+// token's frames, by the same matrix transposed.
 // Monotonic Alignment (TOFIX251 251.16a): monotonic alignment search on the
 // device, the durations the Length Regulator reads while training (design
 // tofix251_s16 sections 12 and 14).
@@ -25,6 +27,7 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kLengthRegulator = "Length Regulator";
+constexpr const char* kDurationAverage = "Duration Average";
 constexpr const char* kMonotonicAlignment = "Monotonic Alignment";
 
 [[noreturn]] void ThrowDeviceError(const char* module, const char* what, const af::exception& e) {
@@ -281,6 +284,149 @@ std::string LengthRegulatorModule::GetName() const {
          << ", duration_scale=" << duration_scale_ << ")";
     return name.str();
 }
+
+// ---------------------------------------------------------------------------
+// Duration Average
+
+namespace {
+
+// Floating point [batch, steps] or [batch, steps, 1].
+void RequirePerStep(const Tensor& tensor, const char* input, const char* steps) {
+    const auto& shape = tensor.Shape();
+    if (!(shape.size() == 2 || (shape.size() == 3 && shape[2] == 1)) || !IsFloat(tensor.GetDataType())) {
+        throw std::invalid_argument(std::string("The Duration Average's ") + input + " must be floating point [batch, " +
+                                    steps + "] or [batch, " + steps + ", 1], got " + TypeName(tensor.GetDataType()) +
+                                    " " + ShapeText(shape));
+    }
+}
+
+}  // namespace
+
+Tensor DurationAverageModule::Forward(const Tensor& /*input*/) {
+    throw std::invalid_argument(
+        "The Duration Average needs its Values, Weights, Durations and Predicted inputs (ForwardInputs)");
+}
+
+Tensor DurationAverageModule::Backward(const Tensor& /*grad_output*/) {
+    throw std::invalid_argument("The Duration Average returns one gradient per input (BackwardInputs)");
+}
+
+void DurationAverageModule::SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) {
+    if (slot != kTokenLengthsSlot) {
+        throw std::out_of_range("The Duration Average reads 1 lengths (tokens), not slot " + std::to_string(slot));
+    }
+    token_lengths_ = std::move(lengths);
+}
+
+void DurationAverageModule::SetPredictedShift(float shift) {
+    if (!std::isfinite(shift)) {
+        throw std::invalid_argument("The Duration Average's shift must be a finite number, got " + std::to_string(shift));
+    }
+    predicted_shift_ = shift;
+}
+
+Tensor DurationAverageModule::ForwardInputs(const std::vector<Tensor>& inputs) {
+    // The lengths serve this forward only.
+    const std::shared_ptr<const SequenceLengths> token_lengths = std::move(token_lengths_);
+    token_lengths_.reset();
+    if (inputs.size() != 4) {
+        throw std::invalid_argument(
+            "The Duration Average needs 4 inputs (Values, Weights, Durations, Predicted), got " +
+            std::to_string(inputs.size()));
+    }
+    const Tensor &values = inputs[0], &weights = inputs[1], &durations = inputs[2], &predicted = inputs[3];
+
+    if (!HasValue(values)) {
+        if (!HasValue(predicted)) {
+            throw std::invalid_argument("The Duration Average has neither Values nor Predicted this forward: "
+                                        "training reads Values, Speak reads Predicted");
+        }
+        RequirePerStep(predicted, "Predicted", "tokens");
+        const size_t batch = predicted.Shape()[0], tokens = predicted.Shape()[1];
+        if (token_lengths && (token_lengths->Batch() != batch || token_lengths->MaxLength() != tokens)) {
+            throw std::invalid_argument("The Duration Average's token lengths are for [" +
+                                        std::to_string(token_lengths->Batch()) + " rows, " +
+                                        std::to_string(token_lengths->MaxLength()) + " tokens], its Predicted " +
+                                        ShapeText(predicted.Shape()));
+        }
+        try {
+            const af::array p = predicted.Reshape({batch, tokens}).GetSemanticArray();
+            af::array spoken = p + predicted_shift_;
+            af::array unusable = af::isNaN(p) || af::isInf(p);
+            if (token_lengths) {
+                const af::array real = token_lengths->Valid().GetSemanticArray() > 0.0;
+                spoken = af::select(real, spoken, 0.0);
+                unusable = unusable && real;
+            }
+            if (af::anyTrue<bool>(unusable)) {
+                throw std::domain_error("The Duration Average's Predicted holds values that are not finite numbers "
+                                        "(NaN or infinity)");
+            }
+            spoken.eval();
+            return Tensor::FromSemanticArray(spoken, {batch, tokens, 1});
+        } catch (const af::exception& e) {
+            ThrowDeviceError(kDurationAverage, "the prediction per token", e);
+        }
+    }
+
+    RequirePerStep(values, "Values", "frames");
+    const size_t batch = values.Shape()[0], frames = values.Shape()[1];
+    if (HasValue(weights)) {
+        RequirePerStep(weights, "Weights", "frames");
+        if (weights.Shape()[0] != batch || weights.Shape()[1] != frames) {
+            throw std::invalid_argument("The Duration Average's Weights must be one per frame of its Values " +
+                                        ShapeText(values.Shape()) + ", got " + ShapeText(weights.Shape()));
+        }
+    }
+    if (!HasValue(durations)) {
+        throw std::invalid_argument("The Duration Average has Values and no Durations this forward");
+    }
+    if (durations.Shape().size() != 2 || durations.Shape()[0] != batch ||
+        (durations.GetDataType() != DataType::Int32 && durations.GetDataType() != DataType::Int64)) {
+        throw std::invalid_argument("The Duration Average's Durations must be whole frames (int32 or int64) [batch, "
+                                    "tokens] for " +
+                                    std::to_string(batch) + " rows, got " + TypeName(durations.GetDataType()) + " " +
+                                    ShapeText(durations.Shape()));
+    }
+    try {
+        const size_t tokens = durations.Shape()[1];
+        const af::dtype type = values.GetDataType() == DataType::Float64 ? f64 : f32;
+        const dim_t rows = static_cast<dim_t>(batch), steps = static_cast<dim_t>(frames);
+        af::array counts = durations.GetSemanticArray().as(s32);
+        counts.eval();
+        af::array end = af::accum(counts, 1);
+        end.eval();
+        const af::array v = values.Reshape({batch, frames}).GetSemanticArray();
+        const af::array w = HasValue(weights) ? weights.Reshape({batch, frames}).GetSemanticArray().as(type)
+                                              : af::constant(1.0, rows, steps, type);
+        // Selected, not multiplied by 0: a matmul reads every cell, and 0 x NaN
+        // is NaN.
+        const af::array owned = af::range(af::dim4(rows, steps), 1, s32) <
+                                af::tile(end.col(static_cast<int>(tokens - 1)), 1, static_cast<unsigned>(frames));
+        const af::array weight = af::select(owned, w, 0.0);
+        af::array sums = af::join(2, af::select(weight != 0.0, v * weight, 0.0), weight);
+        sums.eval();
+        af::array transposed = af::reorder(AlignmentMatrix(counts, end, frames).as(type), 0, 2, 1);
+        transposed.eval();
+        const af::array totals = Tensor::FromArrayRowMajor3D(transposed)
+                                     .BatchMatMul(Tensor::FromArrayRowMajor3D(sums))
+                                     .GetSemanticArray();
+        const af::array total_weight = totals(af::span, af::span, 1);
+        const af::array weighs = total_weight != 0.0;
+        af::array average =
+            af::select(weighs, totals(af::span, af::span, 0) / af::select(weighs, total_weight, 1.0), 0.0);
+        average.eval();
+        return Tensor::FromSemanticArray(average, {batch, tokens, 1});
+    } catch (const af::exception& e) {
+        ThrowDeviceError(kDurationAverage, "the average per token", e);
+    }
+}
+
+std::vector<Tensor> DurationAverageModule::BackwardInputs(const Tensor& /*grad_output*/) {
+    return {Tensor(), Tensor(), Tensor(), Tensor()};
+}
+
+std::string DurationAverageModule::GetName() const { return "DurationAverage"; }
 
 // ---------------------------------------------------------------------------
 // Monotonic Alignment

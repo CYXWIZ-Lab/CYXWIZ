@@ -53,6 +53,7 @@ const char* NodeName(AudioFeatureType type) {
         case AudioFeatureType::Spectrogram: return "Spectrogram";
         case AudioFeatureType::MelSpectrogram: return "Mel Spectrogram";
         case AudioFeatureType::MFCC: return "MFCC";
+        case AudioFeatureType::Pitch: return "Pitch";
         case AudioFeatureType::None: break;
     }
     return "";

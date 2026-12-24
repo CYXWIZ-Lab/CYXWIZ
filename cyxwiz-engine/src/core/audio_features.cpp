@@ -169,6 +169,20 @@ std::string ReadMelToAudioNode(const ::gui::MLNode& node, CompiledMelToAudio& co
     return read.error;
 }
 
+std::string ReadPitchNode(const ::gui::MLNode& node, AudioPitchConfig& pitch) {
+    NodeReader read{node.parameters};
+    read.Real("fmin", pitch.spec.f_min);
+    read.Real("fmax", pitch.spec.f_max);
+    read.Real("voicing_threshold", pitch.spec.threshold);
+    if (!(pitch.spec.threshold > 0.0f && pitch.spec.threshold < 1.0f))
+        read.Refuse("voicing_threshold", *read.Find("voicing_threshold"), "above 0 and below 1");
+    constexpr std::array<const char*, 2> scales{"per_speaker", "whole_set"};
+    int scale = pitch.per_speaker ? 0 : 1;
+    read.Choice("normalization", scales, scale);
+    pitch.per_speaker = scale == 0;
+    return read.error;
+}
+
 int64_t AudioClipSamples(int sample_rate, float seconds) {
     return std::max<int64_t>(1, static_cast<int64_t>(static_cast<float>(sample_rate) * seconds));
 }
@@ -181,6 +195,7 @@ audio::AudioFeatureSpec AudioFeatureSpecOf(const AudioPreprocessingConfig& confi
 
 size_t AudioFeatureBaseBins(const AudioPreprocessingConfig& config) {
     const audio::AudioFeatureSpec& spec = config.spec;
+    if (config.feature_type == AudioFeatureType::Pitch) return 1;
     return static_cast<size_t>(config.feature_type == AudioFeatureType::MFCC            ? spec.n_mfcc
                                : config.feature_type == AudioFeatureType::MelSpectrogram ? spec.n_mels
                                                                                          : spec.Bins());
@@ -192,6 +207,15 @@ size_t AudioFeatureBlocks(const AudioPreprocessingConfig& config) {
 
 size_t AudioFeatureBins(const AudioPreprocessingConfig& config) {
     return AudioFeatureBaseBins(config) * AudioFeatureBlocks(config);
+}
+
+AudioPreprocessingConfig PitchFeatureOf(const AudioPreprocessingConfig& config) {
+    if (!config.pitch) throw std::invalid_argument("the graph asks for no pitch");
+    AudioPreprocessingConfig pitch = config;
+    pitch.feature_type = AudioFeatureType::Pitch;
+    pitch.deltas = AudioDeltas::None;
+    pitch.has_augmentation = false;
+    return pitch;
 }
 
 AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, int sample_rate, int64_t samples) {
@@ -216,6 +240,8 @@ AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, in
     if (shape.error.empty() && config.feature_type == AudioFeatureType::MFCC && spec.n_mfcc > spec.n_mels)
         shape.error = "n_mfcc (" + std::to_string(spec.n_mfcc) + ") must not be more than n_mels (" +
                       std::to_string(spec.n_mels) + ")";
+    if (shape.error.empty() && config.feature_type == AudioFeatureType::Pitch)
+        shape.error = config.pitch ? audio::ValidatePitch(config.pitch->spec, sample_rate) : "the pitch has no settings";
     if (!shape.error.empty()) return shape;
     const int64_t frames = audio::FrameCount(spec, samples);
     if (frames < 1) {
@@ -306,6 +332,12 @@ af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_
         own_frames[c] = static_cast<int32_t>(audio::FrameCount(spec, own[c]));
     }
     const auto frames = static_cast<dim_t>(audio::FrameCount(spec, samples));
+    if (config.feature_type == AudioFeatureType::Pitch) {
+        if (!config.pitch) throw std::invalid_argument("audio features: the pitch has no settings");
+        // Measured in blocks of its own, 0 after each clip's own frames.
+        return audio::MeasurePitch(af::moddims(waveforms.GetRowMajorFlatArray(), samples, clips),
+                                   af::array(clips, own.data()), spec, config.pitch->spec);
+    }
     const dim_t pad = spec.center && spec.pad_mode != audio::PadMode::Constant ? spec.n_fft / 2 : 0;
     // The power spectrum first: frames after a clip's own are zeroed before
     // the scale, so its top dB is over its own frames.
@@ -357,6 +389,7 @@ const char* AudioFeatureName(AudioFeatureType type) {
         case AudioFeatureType::Spectrogram: return "Spectrogram";
         case AudioFeatureType::MelSpectrogram: return "MelSpectrogram";
         case AudioFeatureType::MFCC: return "MFCC";
+        case AudioFeatureType::Pitch: return "Pitch";
         case AudioFeatureType::None: break;
     }
     return "None";

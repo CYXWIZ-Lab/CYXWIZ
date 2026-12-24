@@ -55,10 +55,13 @@ enum class FieldRole { Unwired, Input, Target };
 
 struct CompiledFieldPin {
     std::string name;  // the part's name, as Batch::fields names it
-    int pin_id = -1;   // the field node's output pin; -1: the node has no such pin
+    int pin_id = -1;   // the output pin it leaves by; -1: the node has no such pin
     FieldRole role = FieldRole::Unwired;
     bool lengths_padded = false;  // rows padded at the end; the part carries each row's length
     DataType dtype = DataType::Float32;
+    // The node with that pin; -1: the field node. A Pitch node's parts leave
+    // by its own pins (TOFIX251 251.20b).
+    int node_id = -1;
 
     bool operator==(const CompiledFieldPin&) const = default;
 };
@@ -84,8 +87,9 @@ struct CompiledGraphPlan {
     // (TrainingConfiguration::fields). Empty: the batch is one input.
     std::vector<CompiledFieldPin> field_pins;
     // The node whose output pins carry those parts (TrainingConfiguration::
-    // field_node_id); -1 without parts. A named forward gives each part on
-    // its pin there, and nothing runs at, or flows back through, that node.
+    // field_node_id); -1 without parts. A part of another node names it
+    // (CompiledFieldPin::node_id). A named forward gives each part on its pin,
+    // and nothing runs at, or flows back through, a node that carries parts.
     int field_node_id = -1;
 
     int data_node_id = -1;
@@ -98,6 +102,14 @@ struct CompiledGraphPlan {
     // (the code export, the prediction form check) takes.
     std::vector<CompiledLossHead> heads;
     int optimizer_node_id = -1;
+
+    int NodeOf(const CompiledFieldPin& pin) const { return pin.node_id >= 0 ? pin.node_id : field_node_id; }
+    bool CarriesFields(int node_id) const {
+        if (field_node_id >= 0 && node_id == field_node_id) return true;
+        for (const auto& pin : field_pins)
+            if (pin.node_id >= 0 && pin.node_id == node_id) return true;
+        return false;
+    }
 
     bool IsLossNode(int node_id) const {
         for (const auto& head : heads)

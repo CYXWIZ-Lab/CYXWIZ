@@ -3615,6 +3615,37 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {},
         NodeImplementationStatus::Implemented});
 
+    RegisterNode({NodeType::DurationAverage, NodeCategory::Layers, "Duration Average", ICON_FA_WAVE_SQUARE,
+        {"duration_average", "duration average", "average", "pitch", "durations", "speech", "tts", "fastpitch",
+         "fastspeech"}, 0, false,
+        "Averages the recordings' pitch over each character's frames: Values and Weights [frames] -> [characters, 1]",
+        "One pitch per character (FastPitch): for each character, the average of the Values over its frames, counting "
+        "each frame by its Weights (voiced or not), and 0 for a character without a voiced frame. Training, "
+        "Evaluate and Run Test read the recordings' pitch; Speak has no recording and reads Predicted, the pitch "
+        "head's value, in its place. The output is a value per character again, so the layers after it read the text's "
+        "lengths. Lead it through a layer that makes it as wide as the encodings, Add it to them, and give the sum to "
+        "the decoder's Length Regulator; it is also the Targets of the pitch head's loss. No gradient flows through "
+        "it. One batched matmul on the run's device.",
+        "Pitch -> Duration Average (Durations = the aligner's, Predicted = the pitch head) -> Conv1D (as wide as the "
+        "encodings, padding same) -> Add with the encodings -> the decoder's Length Regulator; the pitch head -> MSE "
+        "Loss (weight 0.1) with this node's output as Targets",
+        {{"Values", PinType::Tensor, true,
+          "The recordings' pitch, one value per Mel frame [frames, 1]: the Pitch node's Pitch output."},
+         {"Weights", PinType::Tensor, false,
+          "How much each frame counts [frames, 1]: the Pitch node's Voiced output, so unvoiced frames stay out. "
+          "Without it every frame counts, the unvoiced ones as average pitch."},
+         {"Durations", PinType::Tensor, true,
+          "Frames per character [characters], whole numbers: a Monotonic Alignment's Durations (Align mode) or the "
+          "Data Loader's durations pin (durations From a column)."},
+         {"Predicted", PinType::Tensor, false,
+          "A pitch head's prediction [characters] or [characters, 1] (Time Distributed, 1 unit), made from the text "
+          "before the Add. Read by Speak only; without it the model trains and cannot speak."}},
+        {{"Average", PinType::Tensor, true,
+          "One value per character [characters, 1], 0 after the text: to the layer before the Add and to the pitch "
+          "loss's Targets."}},
+        {},
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::LinearAttention, NodeCategory::Attention, "Linear Attention", ICON_FA_BULLSEYE,
         {"attention", "linear_attention", "linear-attention", "kernel attention", "transformer"}, 0, false,
         "Trainable self-attention whose cost grows linearly with sequence length",
@@ -5313,6 +5344,43 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
           "Steps that fit the frequencies to the Mel bands before Griffin-Lim; 0 = off. Speak starts from it; training "
           "does not read it.",
           {}, ">=0", "Mel refinement", "Sound"}},
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::Pitch, NodeCategory::Audio, "Pitch", ICON_FA_WAVE_SQUARE,
+        {"pitch", "f0", "fundamental frequency", "voiced", "melody", "speech", "tts", "yin", "fastpitch"}, 0, false,
+        "Measures the pitch of the recordings, one value per Mel frame, and which frames have one",
+        "For a paired speech set. A text says neither the melody nor the voice's height, so a model without pitch "
+        "learns the average of all the ways a sentence can be said, and its Mel is blurred. This node measures the "
+        "recordings' fundamental frequency (YIN's difference function, then the likeliest path through each "
+        "recording) on the frames of the Mel node on the same audio pin, once, on the training device, into the "
+        "project's prepared audio set. The model reads (ln Hz - mean) / std of the voiced frames and 0 for the "
+        "others; mean and std come from the voiced frames of the Train recordings only, and are kept with the "
+        "checkpoint. Its outputs go to a Duration Average, which gives one value per character: Speak has no "
+        "recording, so no other layer may read them.",
+        "Data Loader (audio) -> Pitch -> Duration Average (Values and Weights) -> Conv1D -> Add with the encodings -> "
+        "the decoder's Length Regulator",
+        {{"Waveform", PinType::Tensor, true, "The Data Loader's audio pin, which a Mel Spectrogram reads too."}},
+        {{"Pitch", PinType::Tensor, true,
+          "[frames, 1]: each frame's normalized pitch, 0 where unvoiced. To a Duration Average's Values."},
+         {"Voiced", PinType::Tensor, false,
+          "[frames, 1]: 1 where the frame has a pitch, 0 elsewhere. To the same Duration Average's Weights."}},
+        {{"fmin", "float", "65",
+          "The lowest pitch looked for, in Hz, at least 1. 65 suits speech; a much lower value takes longer to "
+          "measure and lets a deep voice's half pitch in.",
+          {}, ">=1", "Lowest pitch (Hz)", "Range"},
+         {"fmax", "float", "600",
+          "The highest pitch looked for, in Hz: above the lowest and at most a quarter of the recordings' sample "
+          "rate. 600 suits speech; singing and small children may need more.",
+          {}, ">=1", "Highest pitch (Hz)", "Range"},
+         {"voicing_threshold", "float", "0.3",
+          "How regular a frame must be to count as voiced, above 0 and below 1. Lower: only very regular frames "
+          "have a pitch. Higher: breathy and noisy frames get one too.",
+          {}, "0-1", "Voicing threshold", "Range"},
+         ParameterDefinition{"normalization", "enum", "per_speaker",
+          "Per speaker: each speaker's pitch by their own mean and std, so the value says how the voice moves and the "
+          "speaker embedding says how high it is (wire the speaker pin). Whole set: one mean and std for every "
+          "recording. A speaker without a voiced Train recording takes the whole set's.",
+          {"per_speaker", "whole_set"}, "", "Normalization", "Normalization"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", ICON_FA_WAND_MAGIC_SPARKLES,

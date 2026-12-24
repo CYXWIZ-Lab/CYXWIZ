@@ -46,6 +46,16 @@
    "generator": "reference/generate_audio_node_fixtures.py",
    "generator_sha256": "396982cc3518d097363ebd9867b2780495f165deb4410821cbfb29fd34ced094"
   },
+  "audio_pitch_digits_librosa.json": {
+   "fixture_sha256": "62d90cf8a71496bccc1b7838f52d42d8ba46d502a800990085adcb7466724ddb",
+   "generator": "reference/generate_audio_pitch_digits_fixtures.py",
+   "generator_sha256": "0af11301d09c06c845663a66e847dbd7e0ebf95b79c3041478b768644ca97fb1"
+  },
+  "audio_pitch_reference.json": {
+   "fixture_sha256": "09f07239ae5075af8575bdfaa76da4323fefc501f15d5318f1d495125ec98e00",
+   "generator": "reference/generate_audio_pitch_fixtures.py",
+   "generator_sha256": "cc77dd9ddf9bac918d287085a67e97ae15bed394d1dd8133051b1c8b736e1b28"
+  },
   "audio_resample_torchaudio.json": {
    "fixture_sha256": "2f63eb2af85de178a8e55183e08250eaca994ae24b65c77bfaf0aea7c886630f",
    "generator": "reference/generate_audio_dsp_fixtures.py",
@@ -188,6 +198,11 @@
    "fixture_sha256": "328e449e27a9b82439f5c24d7e3d49cec64ffc346fa5af0a16f56501f54f7f79",
    "generator": "reference/generate_dqn_step_fixture.py",
    "generator_sha256": "388636a25b617237aa2bd219c428d72c5b873c9c4b910738df0a00f274ed7703"
+  },
+  "duration_average_pytorch.json": {
+   "fixture_sha256": "9f60f247751bd5e56b5e5fd0c7ebb02451eeed9e43210d4555820b9661ddf03a",
+   "generator": "reference/generate_duration_average_fixtures.py",
+   "generator_sha256": "10d58a667b1d8861ee3a55b2ef8d661f4e55974a11d9739eb0cd944e8e305db8"
   },
   "fasttext_reference.json": {
    "fixture_sha256": "fd0ffde600139afd2f6b5b1582d55dc928b08a529d533e174e36b325db4b3233",
@@ -460,13 +475,18 @@
   "speech_conv_pytorch.json": {
    "fixture_sha256": "b6363e9b8b75d05e15b97870aac257d9216d0220992c78239fe43450f16623e2",
    "generator": "reference/generate_speech_conv_fixtures.py",
-   "generator_sha256": "80c532f5af148e2045183b2a144317c670641c94a0e1b58c43f63870d78e57b6"
+   "generator_sha256": "2a9d73f52d3a0f25c542767f3c5c3e29b568dc173e85ee05ce4f44a42d74798e"
   },
   "speech_durations_numpy.json": {
    "fixture_sha256": "13b65813ef8c318eb5f7bbbcbcb6b200a00082944f82a0eb975aca6a217c8f67",
    "generator": "reference/generate_speech_durations_fixtures.py",
    "generator_sha256": "36a9f2ffb6ae12ecf687cb30f5a132d19034f8874b491b04663afaf167f93b9e",
    "note": "NumPy only; test_paired_speech_source (durations counted in other frames, seconds or milliseconds)"
+  },
+  "speech_pitch_pytorch.json": {
+   "fixture_sha256": "fa5a8520ce0e36a8a9b6ff07f4def89427b37dcbc1948f0b3e72953224b473ac",
+   "generator": "reference/generate_speech_pitch_fixtures.py",
+   "generator_sha256": "d8207fe73fcd432cd4ee73981ae5d3c4abfa7fa16715aaca6670595b9d96f047"
   },
   "statistical_tests_scipy.json": {
    "fixture_sha256": "870f66d4b1082730e81b9c99d39470acd16ff00f4dcb122ddd4b174d7a99c682",

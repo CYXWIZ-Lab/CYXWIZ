@@ -849,6 +849,11 @@ Node types for ML model building.
 **Appended speech output**
 
 - `MelToAudio`: the model's Mel frames into sound (Griffin-Lim), in Speak only
+
+**Appended speech pitch**
+
+- `Pitch`: the recordings' pitch per Mel frame, normalized, and which frames are voiced
+- `DurationAverage`: a value per frame averaged over each character's frames (FastPitch)
 - `Unknown`: Special sentinel value.
 
 ## PinType

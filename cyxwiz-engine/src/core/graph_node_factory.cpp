@@ -261,7 +261,8 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::CrossAttention:
         case NodeType::LinearAttention:
         case NodeType::LengthRegulator:
-        case NodeType::MonotonicAlignment: {
+        case NodeType::MonotonicAlignment:
+        case NodeType::DurationAverage: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -1015,6 +1016,7 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::Spectrogram:
         case NodeType::MelSpectrogram:
         case NodeType::MelToAudio:
+        case NodeType::Pitch:
         case NodeType::MFCC: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;

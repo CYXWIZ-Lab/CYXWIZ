@@ -48,6 +48,11 @@ std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingCo
 // Empty, or the parameter that cannot be used and why.
 std::string ReadMelToAudioNode(const ::gui::MLNode& node, CompiledMelToAudio& compiled);
 
+// Reads a Pitch node's range, voicing threshold and normalization. Empty, or
+// the parameter that cannot be used and why; ValidatePitch says whether the
+// range fits the recordings.
+std::string ReadPitchNode(const ::gui::MLNode& node, AudioPitchConfig& pitch);
+
 // Reads an Audio Augmentation node into config.augmentation (audio_augmentation.h)
 // and sets has_augmentation. Probabilities are 0 to 1, a range's minimum at most
 // its maximum, mask counts 0 to kMaxAudioMasks and widths 1 or more. Empty, or
@@ -69,6 +74,11 @@ size_t AudioFeatureBlocks(const AudioPreprocessingConfig& config);
 // AudioFeatureBlocks. The compiler's shape, Properties and the code export
 // read the width here.
 size_t AudioFeatureBins(const AudioPreprocessingConfig& config);
+
+// The configuration that computes config.pitch (set) on the frames of
+// config's own feature: AudioFeatureType::Pitch, one value in Hz a frame, 0
+// where unvoiced, nothing scaled or augmented.
+AudioPreprocessingConfig PitchFeatureOf(const AudioPreprocessingConfig& config);
 
 // One clip's features, [frames, bins]: bins are the frequency bins, the mel
 // bands or the coefficients, and their deltas (AudioFeatureBins). `error`: why these settings give none (a clip not
@@ -120,6 +130,7 @@ af::array AudioFrameMask(const std::vector<int32_t>& own, int64_t rows, int64_t 
 // its own frames (audio::ComputeDeltas with its frame count: the last frame
 // repeated is its own) and appended after the feature's values: (bins x
 // blocks, frames, clips), 0 after its frames in every block.
+// Pitch is audio::MeasurePitch on each clip's own samples: (1, frames, clips).
 // Throws when the batch is shorter than MinimumClipSamples.
 af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_t>& lengths, int sample_rate,
                                const AudioPreprocessingConfig& config, std::vector<int32_t>& frames);

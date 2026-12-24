@@ -557,6 +557,80 @@ through it; trained by the prior loss 'Prior loss'*, or what is missing, in
 Compile's words. **Code** exports it to PyTorch only: see
 [Export the graph's code](#export-the-graphs-code).
 
+### Give the model the recordings' pitch
+
+The same sentence can be said high or low, rising or falling, and the text
+does not say which. A model that is told nothing learns the average of them
+all, and its Mel is blurred, most in the low bands. A **Pitch** node measures
+the recordings' pitch, and a **Duration Average** node gives the model one
+value per character, as FastPitch does. Add them to a graph that trains with
+durations (a Monotonic Alignment, or a durations column):
+
+1. The **audio** pin into **Pitch**, beside the Mel Spectrogram.
+2. Its **Pitch** into the Duration Average's **Values**, its **Voiced** into
+   **Weights**, and the durations the decoder's Length Regulator reads into
+   **Durations**.
+3. The Duration Average into a **Conv1D** (kernel 3, padding `same`) with as
+   many filters as the encodings are wide, and that into an **Add** with the
+   encodings.
+4. The Add into the **decoder's** Length Regulator only. The heads and the
+   Monotonic Alignment's **Means** keep reading the encodings before it.
+5. For Speak, a pitch head: a **Time Distributed** with 1 unit from the
+   encodings before the Add into the Duration Average's **Predicted**, and
+   into an **MSE Loss** (weight 0.1) whose **Targets** are the Duration
+   Average's output.
+
+```mermaid
+flowchart LR
+    audio[audio pin] --> pitch[Pitch]
+    pitch -->|Pitch to Values| avg[Duration Average]
+    pitch -->|Voiced to Weights| avg
+    dur[durations] -->|Durations| avg
+    enc[encodings] --> add[Add]
+    avg --> conv[Conv1D] --> add
+    add --> dec[Length Regulator: decoder]
+    enc --> head[Time Distributed: 1 unit]
+    head -->|Predicted| avg
+    head --> mse[MSE Loss: pitch]
+    avg -->|Targets| mse
+```
+
+| Setting of Pitch | Default | What it does |
+| --- | --- | --- |
+| **Lowest pitch (Hz)** | 65 | The lowest pitch looked for, at least 1 |
+| **Highest pitch (Hz)** | 600 | The highest, at most a quarter of the recordings' sample rate |
+| **Voicing threshold** | 0.3 | How regular a voiced frame must be; higher counts more frames as voiced |
+| **Normalization** | per_speaker | Each speaker's pitch by their own mean and spread, or `whole_set`: one for all recordings |
+
+The pitch is measured once, on the training device, and kept in the
+project's prepared audio set; only a change of the range, the threshold, the
+Mel's frames or the recordings measures it again. The model reads the
+logarithm of the pitch, less the mean and divided by the spread of the
+**voiced** frames of the **Train** recordings, and 0 where a frame has no
+pitch. The run's log gives each speaker's usual pitch: check the range first
+when one looks wrong. The means are kept with the checkpoint, and a resumed
+run uses them.
+
+Compile refuses, each by name:
+
+| What | What to do |
+| --- | --- |
+| **Pitch** not wired from the audio pin, or no Mel node on that pin | Wire both from the Data Loader's audio pin |
+| A second Pitch node | Keep one |
+| A layer or a loss that reads the pitch frame by frame | Average it with a Duration Average first: Speak has no recording |
+| **Values** or **Weights** from anything but the Pitch node | Wire Pitch to Values and Voiced to Weights: no gradient flows through the average |
+| **Predicted** with more than one value per character | Use a Time Distributed with 1 unit |
+| **Predicted** that no loss trains | Add the MSE Loss of step 5 |
+| A pitch loss with **Targets** log(1 + target) | Set it to as they are: a normalized pitch is often negative |
+| A pitch head made from the Add's output | Read the encodings before the Add: it would copy its target |
+
+Warnings: no **Weights** (unvoiced frames count as average pitch), no
+**Predicted** (the model trains, and Speak cannot run it), and several
+speakers normalized each on their own while the **speaker** pin is not wired.
+
+A graph with these two nodes trains, evaluates and resumes. Speak does not
+run it yet, and **Code** refuses it by name.
+
 ### Name the Mel to hear
 
 A **Mel to Audio** node names the model's output that is its Mel, and holds
@@ -695,6 +769,10 @@ v9`, and the loop trains the duration head on them, one per character:
 aligned_durations_lengths, 'mean')`. TensorFlow, Keras and PyCyxWiz refuse
 either node by name, and PyTorch refuses them in a graph that is not on a
 Data Loader's named pins.
+
+No framework's export writes the
+[recordings' pitch](#give-the-model-the-recordings-pitch) yet: a graph with a
+Pitch or a Duration Average node is refused by name.
 
 ## Where else it shows
 

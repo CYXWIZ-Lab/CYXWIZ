@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 93,
+  "covered": 95,
   "gap": 30,
   "partial": 73
  },
@@ -1029,6 +1029,42 @@
    "checks": "",
    "evidence": [],
    "gap": "no oracle test: dropout_semantics_f32 (training_core_pytorch.json) is read only by the non-oracle tests/unit/test_dropout_layer.cpp; test_fused_mlp is engine vs engine"
+  },
+  {
+   "component": "DurationAverageModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "covered",
+   "checks": "one value per frame averaged over each token's frames vs float64 slices in PyTorch within 2e-6, 9 cases: padding on both axes with NaN in the frames no token owns, voiced (0 and 1) and any weights, a token without a weighted frame, a row whose weights are all 0, tokens of 0, 1 and hundreds of frames, a row cut at the frames, repeat_interleave undone; engine vs engine: the Length Regulator's frames average to its input, Predicted passes through exactly with the shift on real tokens only and 0 on a padded one, Values read over Predicted, no gradient for any input, a prediction that is not finite refused on a real token and not read on a padded one, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a voice model that reads the recordings' pitch per character, 20 steps vs PyTorch's own modules on each recording alone: each character's average (the pitch loss's target), the four losses and every parameter",
+   "evidence": [
+    {
+     "test": "test_computation_truth_duration_average",
+     "fixture": "duration_average_pytorch.json",
+     "cases": [
+      "cases/padded",
+      "cases/voiced",
+      "cases/weighted",
+      "cases/unvoiced_character",
+      "cases/zero_and_all",
+      "cases/one_character",
+      "cases/many_frames",
+      "cases/cut_row",
+      "cases/round_trip"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_pitch_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "averages",
+      "held"
+     ]
+    }
+   ],
+   "gap": ""
   },
   {
    "component": "ELUActivation",
@@ -3941,6 +3977,51 @@
       "masks/cases/time",
       "masks/cases/time_two_masks",
       "masks/cases/frequency_wider_than_axis"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::MeasurePitch",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "YIN's minima and the path of least cost through them against the same sums and recurrence as straight loops in float64: the same frames voiced and Hz within 1e-3, 22 cases: octave jumps up and down, sounds voiced to the clip's end, tones, a tone in noise, vibrato, a glide, noise, a random walk, silence, an offset, silent ends, a hum after a loud tone, the ends of the range, periods of 5.6 samples, 22050 Hz, center on and off, a hop that does not divide n_fft; tones of 70 to 550 Hz at 8000 to 44100 Hz with and without their fundamental within 0.5 %; a glide read off its frames' centres; white noise, silence and a 50 Hz hum have no pitch; a clip alone and in a batch with NaN after its end; the mel spectrogram's frame count for clips of 1 to 5000 samples; every refusal; a jump of an octave followed at four hops; the 400 spoken digits against librosa pYIN: at most 3 % of the frames both call voiced more than 20 % apart, at most 10 % wrong voicing where pYIN is sure, for the speakers the path's costs were chosen on, those held out, and all; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_pitch",
+     "fixture": "audio_pitch_reference.json",
+     "cases": [
+      "cases/tone",
+      "cases/tone_no_center",
+      "cases/tone_noise",
+      "cases/vibrato",
+      "cases/glide",
+      "cases/noise",
+      "cases/noise_loose",
+      "cases/walk",
+      "cases/silence",
+      "cases/offset",
+      "cases/ends",
+      "cases/quiet_after_loud",
+      "cases/lowest",
+      "cases/highest",
+      "cases/below_range",
+      "cases/short_periods",
+      "cases/octave_up",
+      "cases/octave_up_short",
+      "cases/octave_down",
+      "cases/ends_voiced",
+      "cases/rate_22050",
+      "cases/one_frame"
+     ]
+    },
+    {
+     "test": "test_oracle_audio_pitch_digits",
+     "fixture": "audio_pitch_digits_librosa.json",
+     "cases": [
+      "clips"
      ]
     }
    ],

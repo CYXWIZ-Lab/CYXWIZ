@@ -76,6 +76,15 @@ SequencePath PathAfterLayer(const TrainingConfiguration& config, size_t index, c
         if (!layer.output_shape.empty()) out.longest = layer.output_shape.front();
         return out;
     }
+    if (layer.type == gui::NodeType::DurationAverage) {
+        // One value a character: the text's own steps again.
+        out.steps = true;
+        out.origin = node.output_pin_ids.empty() ? node.node_id : node.output_pin_ids.front();
+        for (const CompiledFieldPin& field : config.fields)
+            if (field.name == kSpeechTextField && field.pin_id >= 0) out.origin = field.pin_id;
+        if (!layer.output_shape.empty()) out.longest = layer.output_shape.front();
+        return out;
+    }
     const SequenceStepRule rule = SequenceStepRuleOf(layer.type, layer.parameters);
     if (rule.starts || rule.keeps) {
         // A part with one vector per row (an Embedding of the speaker's id) has no steps.

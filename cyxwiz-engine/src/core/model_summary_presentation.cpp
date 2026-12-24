@@ -64,6 +64,7 @@ bool IsZeroCostLayer(gui::NodeType type) {
         case gui::NodeType::CrossAttention:
         case gui::NodeType::LengthRegulator:
         case gui::NodeType::MonotonicAlignment:
+        case gui::NodeType::DurationAverage:
         case gui::NodeType::SqueezeExcitation:
         case gui::NodeType::PluginCustom:
             return false;
@@ -199,6 +200,9 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 // records the characters, not the recordings' frames.
                 return NotCounted("Depends on the recordings' frames, which the compile does not record: frames x "
                                   "characters x Mel bins for the score, then the search.");
+            case gui::NodeType::DurationAverage:
+                return NotCounted("Depends on the recordings' frames, which the compile does not record: frames x "
+                                  "characters, twice (the sum and the weights).");
             case gui::NodeType::PluginCustom:
                 return NotCounted("An extension node: its cost is its own code's.");
             case gui::NodeType::SqueezeExcitation: {

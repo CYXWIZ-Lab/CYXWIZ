@@ -51,6 +51,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -133,7 +134,15 @@ inline std::vector<std::vector<size_t>> FieldsReachingLayers(const TrainingConfi
     std::vector<std::vector<size_t>> reaching(config.layers.size());
     for (size_t f = 0; f < config.fields.size(); ++f) {
         if (!IsPaddedInputField(config.fields[f])) continue;
-        const auto padded = PaddedRowsReaching(config, config.fields[f].pin_id);
+        auto padded = PaddedRowsReaching(config, config.fields[f].pin_id);
+        // A Duration Average (TOFIX251 251.20b) gives one value per character
+        // again: the text's rows go on from its output pin.
+        if (config.fields[f].name == kSpeechTextField)
+            for (const CompiledGraphNode& node : config.graph_plan.nodes) {
+                if (node.type != gui::NodeType::DurationAverage || node.output_pin_ids.empty()) continue;
+                const auto after = PaddedRowsReaching(config, node.output_pin_ids.front());
+                for (size_t i = 0; i < padded.size(); ++i) padded[i] = padded[i] || after[i];
+            }
         for (size_t i = 0; i < padded.size(); ++i)
             if (padded[i]) reaching[i].push_back(f);
     }
@@ -419,36 +428,47 @@ void AddMadeSequenceLengthsRoutes(const TrainingConfiguration& config, size_t mo
     }
 }
 
-// The routes of the Monotonic Alignment layers (TOFIX251 251.16a, design
-// tofix251_s16 section 12), added to `routed`: the k-th
-// MonotonicAlignmentModule is the k-th such layer; it reads the text's
-// lengths on slot 0 (its tokens: the Means are one per character) and the
-// audio part's on slot 1 (its Frames: Compile's A3 holds that they come from
-// the audio pin). Nothing for a graph without one. Its Durations make no
-// lengths of their own: the layers after it read the text's.
-template <class ModuleAt>
-void AddAlignerSequenceLengthsRoutes(const TrainingConfiguration& config, size_t module_count, ModuleAt module_at,
-                                     std::vector<SequenceLengthsRoute>& routed) {
-    const size_t aligner_layers =
-        static_cast<size_t>(std::count_if(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
-            return layer.type == gui::NodeType::MonotonicAlignment;
-        }));
-    if (aligner_layers == 0) return;
-    std::vector<size_t> aligner_modules;
+// The routes of the layers of `type`, each built as one `SlotReader`, that
+// read whole parts' lengths by slot: `parts` pairs a part's name with its
+// slot. Nothing for a graph without such a layer.
+template <class SlotReader, class ModuleAt>
+void AddPartLengthsRoutes(const TrainingConfiguration& config, gui::NodeType type, const char* layer_name,
+                          const std::vector<std::pair<const char*, size_t>>& parts, size_t module_count,
+                          ModuleAt module_at, std::vector<SequenceLengthsRoute>& routed) {
+    const size_t layers =
+        static_cast<size_t>(std::count_if(config.layers.begin(), config.layers.end(),
+                                          [type](const CompiledLayer& layer) { return layer.type == type; }));
+    if (layers == 0) return;
+    std::vector<size_t> modules;
     for (size_t m = 0; m < module_count; ++m)
-        if (dynamic_cast<MonotonicAlignmentModule*>(module_at(m))) aligner_modules.push_back(m);
-    if (aligner_modules.size() != aligner_layers) {
-        spdlog::warn("ModelBuilder: {} Monotonic Alignment layers but the model has {} aligner modules; they read "
-                     "every character and every frame as real",
-                     aligner_layers, aligner_modules.size());
+        if (dynamic_cast<SlotReader*>(module_at(m))) modules.push_back(m);
+    if (modules.size() != layers) {
+        spdlog::warn("ModelBuilder: {} {} layers but the model has {} modules of them; they read every step as real",
+                     layers, layer_name, modules.size());
         return;
     }
-    const auto tokens = FieldIndex(config, kSpeechTextField);
-    const auto frames = FieldIndex(config, kSpeechAudioField);
-    for (const size_t m : aligner_modules) {
-        if (tokens) routed.push_back({m, *tokens, MonotonicAlignmentModule::kTokenLengthsSlot});
-        if (frames) routed.push_back({m, *frames, MonotonicAlignmentModule::kFrameLengthsSlot});
-    }
+    for (const size_t m : modules)
+        for (const auto& [part, slot] : parts)
+            if (const auto field = FieldIndex(config, part)) routed.push_back({m, *field, slot});
+}
+
+// A Monotonic Alignment (TOFIX251 251.16a, design tofix251_s16 section 12)
+// reads the text's lengths (its Means are one per character) and the audio
+// part's (its Frames: Compile's A3 holds that they come from the audio pin).
+// Its Durations make no lengths of their own: the layers after it read the
+// text's. A Duration Average (251.20b) reads the text's in Speak, where only
+// its Predicted is given.
+template <class ModuleAt>
+void AddSlotSequenceLengthsRoutes(const TrainingConfiguration& config, size_t module_count, ModuleAt module_at,
+                                  std::vector<SequenceLengthsRoute>& routed) {
+    AddPartLengthsRoutes<MonotonicAlignmentModule>(
+        config, gui::NodeType::MonotonicAlignment, "Monotonic Alignment",
+        {{kSpeechTextField, MonotonicAlignmentModule::kTokenLengthsSlot},
+         {kSpeechAudioField, MonotonicAlignmentModule::kFrameLengthsSlot}},
+        module_count, module_at, routed);
+    AddPartLengthsRoutes<DurationAverageModule>(config, gui::NodeType::DurationAverage, "Duration Average",
+                                                {{kSpeechTextField, DurationAverageModule::kTokenLengthsSlot}},
+                                                module_count, module_at, routed);
 }
 
 // Routes the run's lengths to the modules of the layers that read them, each
@@ -460,8 +480,8 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
                                       [&model](size_t m) { return model.LayerModule(m); }, "ModelBuilder");
     AddMadeSequenceLengthsRoutes(config, model.LayerCount(), [&model](size_t m) { return model.LayerModule(m); },
                                  routed);
-    AddAlignerSequenceLengthsRoutes(config, model.LayerCount(), [&model](size_t m) { return model.LayerModule(m); },
-                                    routed);
+    AddSlotSequenceLengthsRoutes(config, model.LayerCount(), [&model](size_t m) { return model.LayerModule(m); },
+                                 routed);
     model.SetTokenPadId(routed.empty() ? std::nullopt : SequenceLengthsPadId(config));
     model.RouteSequenceLengths(std::move(routed));
 }
@@ -478,7 +498,7 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
 // named in padded_targets, for every loss of the run (251.15). The layers
 // that read a part's lengths on a slot (TOFIX251 251.16 / 251.16a: a Length
 // Regulator its text's, a Monotonic Alignment its text's and its audio's, as
-// AddMadeSequenceLengthsRoutes / AddAlignerSequenceLengthsRoutes route them)
+// AddMadeSequenceLengthsRoutes / AddSlotSequenceLengthsRoutes route them)
 // are that part's slot_reader_nodes, and each Length Regulator's made lengths
 // with the readers only they reach are in made_lengths (design tofix251_s16
 // section 28).

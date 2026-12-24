@@ -77,4 +77,10 @@ af::array OwnFrames(const af::array& own, const AudioFeatureSpec& spec);
 // Whether a frame is one of its clip's own: b8 (rows, frames, clips).
 af::array OwnFrameMask(const af::array& own_frames, dim_t rows, dim_t frames);
 
+// (samples, clips) -> (n_fft, frames, clips), a frame every `hop` samples.
+// Where the hop divides n_fft, a frame is n_fft / hop whole blocks of the
+// signal, put one under another: plain copies, which ArrayFire's CPU backend
+// makes about 15 times faster than its unwrap (a GPU takes the same time).
+af::array FrameClips(const af::array& signals, dim_t frames, dim_t n_fft, dim_t hop);
+
 }  // namespace cyxwiz::audio::detail

@@ -247,6 +247,7 @@ set(ENGINE_SOURCES
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
     src/core/speech_batcher.cpp
+    src/core/pitch_statistics.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
     src/core/worker_pool.cpp
@@ -6281,6 +6282,20 @@ target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speech_conv_training)
 
+# ===== Test: the recordings' pitch in a run: known pitches, a melody the text does not tell with and without it, resume (TOFIX251 251.20b) =====
+add_executable(test_speech_pitch_training
+    tests/test_speech_pitch_training.cpp
+)
+target_link_libraries(test_speech_pitch_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_pitch_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_pitch_training)
+
+# Writes the Mels a trained speech model makes for its held-out recordings (TOFIX251 251.20b).
+add_executable(tool_held_out_mels tests/tool_held_out_mels.cpp)
+target_link_libraries(tool_held_out_mels PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(tool_held_out_mels PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(tool_held_out_mels)
+
 # ===== Test: the text to speech example: its corpus, 20 steps against PyTorch, trained and speaking (TOFIX251 251.20) =====
 add_executable(test_tiny_tts_example
     tests/test_tiny_tts_example.cpp
@@ -6901,6 +6916,43 @@ if(WIN32)
     target_compile_definitions(test_computation_truth_length_regulator PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 set_target_properties(test_computation_truth_length_regulator PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ===== Test: the Duration Average (TOFIX251 251.20b) =====
+# DurationAverageModule (cyxwiz/sequential.h): one value per frame averaged over
+# each token's frames, against float64 slices in PyTorch
+# (reference/generate_duration_average_fixtures.py).
+set(CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/duration_average_pytorch.json"
+)
+add_executable(test_computation_truth_duration_average
+    tests/computation_truth/test_computation_truth_duration_average.cpp
+)
+target_include_directories(test_computation_truth_duration_average PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_duration_average PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_duration_average PRIVATE
+    CYXWIZ_DURATION_AVERAGE_FIXTURE="${CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_duration_average_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_duration_average>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_duration_average>/computation_truth_fixtures/duration_average_pytorch.json"
+    SOURCES "${CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_duration_average copy_test_computation_truth_duration_average_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_duration_average PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_duration_average PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -8931,6 +8983,31 @@ target_compile_definitions(test_oracle_audio_activity PRIVATE
     CYXWIZ_AUDIO_ACTIVITY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_activity_reference.json")
 set_target_properties(test_oracle_audio_activity PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: the pitch of speech (TOFIX251 251.20b) =====
+# audio::MeasurePitch (cyxwiz/audio_dsp.h) against the paper's sums in float64,
+# fixtures/audio_pitch_reference.json (reference/generate_audio_pitch_fixtures.py),
+# and against tones of a known pitch.
+add_executable(test_oracle_audio_pitch
+    tests/oracle/test_oracle_audio_pitch.cpp
+)
+target_include_directories(test_oracle_audio_pitch PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_pitch PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_pitch PRIVATE
+    CYXWIZ_AUDIO_PITCH_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_pitch_reference.json")
+set_target_properties(test_oracle_audio_pitch PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# The same measurement on real speech: examples/datasets/spoken_digits against
+# librosa's pYIN, fixtures/audio_pitch_digits_librosa.json
+# (reference/generate_audio_pitch_digits_fixtures.py).
+add_executable(test_oracle_audio_pitch_digits
+    tests/oracle/test_oracle_audio_pitch_digits.cpp
+)
+target_include_directories(test_oracle_audio_pitch_digits PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_pitch_digits PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_pitch_digits PRIVATE
+    CYXWIZ_AUDIO_PITCH_DIGITS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_pitch_digits_librosa.json")
+set_target_properties(test_oracle_audio_pitch_digits PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Benchmark: Conv2D provider vs ArrayFire/native (TOFIX140 A1b), not a ctest =====
 add_executable(benchmark_conv2d_provider
     tests/benchmarks_conv2d_provider.cpp
@@ -9916,6 +9993,15 @@ if(MSVC)
 endif()
 add_test(NAME monotonic_alignment_compile COMMAND test_monotonic_alignment_compile)
 
+# ===== Test: the recordings' pitch at Compile: its parts on the Pitch node's pins, the made pitch target, the text's lengths after the average, each refusal by its words (TOFIX251 251.20b) =====
+add_executable(test_speech_pitch_compile tests/test_speech_pitch_compile.cpp)
+target_link_libraries(test_speech_pitch_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_speech_pitch_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME speech_pitch_compile COMMAND test_speech_pitch_compile)
+
 # ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
 add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
 target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -10176,6 +10262,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_audio_kaldi
     test_oracle_audio_measures
     test_oracle_audio_activity
+    test_oracle_audio_pitch
+    test_oracle_audio_pitch_digits
     test_computation_truth_batchnorm1d
     test_computation_truth_classic_ml
     test_computation_truth_clustering
@@ -10195,6 +10283,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
     test_computation_truth_length_regulator
+    test_computation_truth_duration_average
     test_computation_truth_monotonic_alignment
     test_computation_truth_time_to_event
     test_computation_truth_sequence_windows
@@ -10245,6 +10334,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_speak_model
     test_speak_session
     test_speech_conv_training
+    test_speech_pitch_training
     test_tiny_tts_example
     test_sound_presentation
     test_audio_training

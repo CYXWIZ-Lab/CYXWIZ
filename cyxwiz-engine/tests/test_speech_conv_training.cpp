@@ -12,8 +12,13 @@
 // checkpoint, a batch of one by its predicted durations: each character's frames
 // and the Mel. A learning rate 1.1 times as large must miss.
 //
-// Also: what the padding holds (real characters, large frames) changes nothing
-// in a step.
+// fixtures/speech_pitch_pytorch.json (generate_speech_pitch_fixtures.py): the
+// same model with the recordings' pitch (AddPitch, TOFIX251 251.20b), 20 steps:
+// also each character's average, which is the pitch loss's target, at every
+// step. Frames marked unvoiced hold 40, so an average that counts them misses.
+//
+// Also, for both: what the padding holds (real characters, large frames, loud
+// voiced pitch) changes nothing in a step.
 
 #include "oracle/training_oracle_test.h"
 #include "paired_speech_graph_test_util.h"
@@ -120,12 +125,19 @@ cyxwiz::Batch BatchOf(const json& rows, int64_t pad_id = cyxwiz::kSpeechTextPadI
     }
     std::vector<int64_t> text(n * width, pad_id), speaker(n);
     std::vector<float> audio(n * frames * bins, pad_frame);
+    const bool pitched = rows.at(0).contains("pitch");
+    std::vector<float> pitch(n * frames, pad_frame), voiced(n * frames, pad_frame == 0.0f ? 0.0f : 1.0f);
     std::vector<int32_t> text_lengths(n), audio_lengths(n);
     for (size_t b = 0; b < n; ++b) {
         const auto ids = rows[b].at("text").get<std::vector<int64_t>>();
         const auto values = rows[b].at("audio").at("values").get<std::vector<float>>();
         std::copy(ids.begin(), ids.end(), text.begin() + static_cast<std::ptrdiff_t>(b * width));
         std::copy(values.begin(), values.end(), audio.begin() + static_cast<std::ptrdiff_t>(b * frames * bins));
+        if (pitched)
+            for (const auto& [name, into] : {std::pair{"pitch", &pitch}, std::pair{"voiced", &voiced}}) {
+                const auto own = rows[b].at(name).get<std::vector<float>>();
+                std::copy(own.begin(), own.end(), into->begin() + static_cast<std::ptrdiff_t>(b * frames));
+            }
         speaker[b] = rows[b].at("speaker").get<int64_t>();
         text_lengths[b] = static_cast<int32_t>(ids.size());
         audio_lengths[b] = static_cast<int32_t>(values.size() / bins);
@@ -138,6 +150,10 @@ cyxwiz::Batch BatchOf(const json& rows, int64_t pad_id = cyxwiz::kSpeechTextPadI
                             cyxwiz::Tensor()});
     batch.fields.push_back({cyxwiz::kSpeechAudioField, cyxwiz::Tensor({n, frames, bins}, audio.data()),
                             lengths(audio_lengths)});
+    if (pitched) {
+        batch.fields.push_back({cyxwiz::kSpeechPitchField, cyxwiz::Tensor({n, frames, 1}, pitch.data()), lengths(audio_lengths)});
+        batch.fields.push_back({cyxwiz::kSpeechVoicedField, cyxwiz::Tensor({n, frames, 1}, voiced.data()), lengths(audio_lengths)});
+    }
     batch.size = n;
     return batch;
 }
@@ -197,14 +213,15 @@ Aligner ReferenceVoiceGraph() {
 
 struct Voice {
     Aligner graph = ReferenceVoiceGraph();
-    cyxwiz::TrainingConfiguration config = Compile(graph.g);
-    size_t mel = 0, prior = 0, duration = 0;  // indices in config.losses
+    cyxwiz::TrainingConfiguration config;
+    std::vector<size_t> losses;  // Mel, prior, duration (and pitch): indices in config.losses
 
-    Voice() {
+    explicit Voice(bool pitched) {
+        const int pitch_loss = pitched ? AddPitch(graph.g, graph.decoder).loss : -1;
+        config = Compile(graph.g);
         if (config.HasErrors()) throw std::runtime_error("the voice graph does not compile: " + ErrorsOf(config));
-        mel = LossIndex(config, graph.g.loss);
-        prior = LossIndex(config, graph.prior_loss);
-        duration = LossIndex(config, graph.duration_loss);
+        for (const int node : {graph.g.loss, graph.prior_loss, graph.duration_loss}) losses.push_back(LossIndex(config, node));
+        if (pitched) losses.push_back(LossIndex(config, pitch_loss));
     }
     cyxwiz::BuiltExecutableModel Build(const json& parameters) const {
         auto built = cyxwiz::BuildExecutableFromConfig(config);
@@ -267,7 +284,7 @@ double Train(const Voice& voice, const json& fixture, double learning_rate, bool
     InTurn batcher(rows, losses.size());
     cyxwiz::TrainingPassBatches batches(batcher, config);
 
-    double loss_off = 0.0, last = INFINITY;
+    double loss_off = 0.0, average_off = 0.0, last = INFINITY;
     bool same_durations = true;
     std::string where;
     cyxwiz::TrainingStepInput step;
@@ -275,13 +292,12 @@ double Train(const Voice& voice, const json& fixture, double learning_rate, bool
         cyxwiz::Tensor first = cyxwiz::ForwardStep(model, config, step);
         batches.ReadMadeTargets(model, step);
         const auto predictions = objective.Predictions(model, std::move(first));
-        const size_t order[] = {voice.mel, voice.prior, voice.duration};
-        for (size_t k = 0; k < 3; ++k) {
-            const size_t i = order[k];
+        for (size_t k = 0; k < voice.losses.size(); ++k) {
+            const size_t i = voice.losses[k];
             const float loss = cyxwiz::StepLossForward(objective.LossAt(i), predictions.at(i), step.ForLoss(i)).ReadData<float>()[0];
             loss_off = std::max(loss_off, tolerance.Off(loss, losses[s][k].get<double>()));
         }
-        const auto& made = config.losses.at(voice.duration).target_made_by;
+        const auto& made = config.losses.at(voice.losses[2]).target_made_by;
         const cyxwiz::Tensor aligned = model.OutputOf(made.node_id, made.pin_id);
         const auto found = Ints(aligned);
         const size_t width = aligned.Shape().at(1);
@@ -289,6 +305,17 @@ double Train(const Voice& voice, const json& fixture, double learning_rate, bool
             auto expected = durations[s].at(b).get<std::vector<int32_t>>();
             expected.resize(width, 0);
             same_durations = same_durations && std::equal(expected.begin(), expected.end(), found.begin() + static_cast<std::ptrdiff_t>(b * width));
+        }
+        if (voice.losses.size() > 3) {
+            const auto& average = config.losses.at(voice.losses[3]).target_made_by;
+            const auto values = Host(model.OutputOf(average.node_id, average.pin_id));
+            if (values.size() != step.size * width) throw std::runtime_error("the averages are not one per character");
+            for (size_t b = 0; b < step.size; ++b) {
+                auto expected = fixture.at("averages")[s].at(b).get<std::vector<double>>();
+                expected.resize(width, 0.0);
+                for (size_t t = 0; t < width; ++t)
+                    average_off = std::max(average_off, tolerance.Off(values[b * width + t], expected[t]));
+            }
         }
         objective.Backward(model, predictions, step);
         if (compare && s == 0) {
@@ -304,8 +331,12 @@ double Train(const Voice& voice, const json& fixture, double learning_rate, bool
                                    " tolerances " + where + ")");
     }
     if (compare) {
-        Check(loss_off <= 1.0, "the Mel, prior and duration losses of each step (" + std::to_string(loss_off) + " tolerances)");
+        Check(loss_off <= 1.0, "each of the " + std::to_string(voice.losses.size()) + " losses at every step (" +
+                                   std::to_string(loss_off) + " tolerances)");
         Check(same_durations, "the aligner's durations at every step");
+        if (voice.losses.size() > 3)
+            Check(average_off <= 1.0, "each character's average pitch at every step (" + std::to_string(average_off) +
+                                          " tolerances)");
     }
     return last;
 }
@@ -364,6 +395,29 @@ void CheckSpeak(const Voice& voice, const json& fixture, const fs::path& root) {
     }
 }
 
+// A model against its fixture: the steps, a rate that must miss, the padding.
+void CheckTraining(const Voice& voice, const json& fixture) {
+    const double rate = fixture.at("optimizer").at("learning_rate").get<double>();
+    (void)Train(voice, fixture, rate, true);
+    Check(Train(voice, fixture, 1.1 * rate, false) > 1.0, "a learning rate 1.1 times as large misses");
+    const auto plain = StepWithPadding(voice, fixture, cyxwiz::kSpeechTextPadId, 0.0f);
+    const auto filled = StepWithPadding(voice, fixture, 7, 1000.0f);
+    double worst = plain.empty() || plain.size() != filled.size() ? INFINITY : 0.0;
+    for (size_t i = 0; i < plain.size() && i < filled.size(); ++i) {
+        const double off = std::fabs(static_cast<double>(plain[i]) - filled[i]) / (1.0 + std::fabs(plain[i]));
+        worst = std::isnan(off) ? INFINITY : std::max(worst, off);
+    }
+    Check(worst <= 1e-6, "characters and large frames in the padding change no loss and no gradient (" +
+                             std::to_string(worst * 1e6) + "e-6)");
+}
+
+json Fixture(const std::string& name) {
+    std::ifstream file(fs::path(CYXWIZ_SOURCE_ROOT) / "cyxwiz-engine/tests/computation_truth/fixtures" /
+                       (name + "_pytorch.json"));
+    if (!file.good()) throw std::runtime_error("no PyTorch fixture (generate_" + name + "_fixtures.py writes it)");
+    return json::parse(file);
+}
+
 }  // namespace
 
 int main() {
@@ -372,24 +426,13 @@ int main() {
     const fs::path root = fs::temp_directory_path() / ("cyxwiz_speech_conv_" + std::to_string(start.time_since_epoch().count()));
     fs::create_directories(root);
     try {
-        std::ifstream file(fs::path(CYXWIZ_SOURCE_ROOT) /
-                           "cyxwiz-engine/tests/computation_truth/fixtures/speech_conv_pytorch.json");
-        if (!file.good()) throw std::runtime_error("no PyTorch fixture (generate_speech_conv_fixtures.py writes it)");
-        const json fixture = json::parse(file);
+        const json fixture = Fixture("speech_conv");
         Install();
-        const Voice voice;
-        const double rate = fixture.at("optimizer").at("learning_rate").get<double>();
-        (void)Train(voice, fixture, rate, true);
-        Check(Train(voice, fixture, 1.1 * rate, false) > 1.0, "a learning rate 1.1 times as large misses");
-        const auto plain = StepWithPadding(voice, fixture, cyxwiz::kSpeechTextPadId, 0.0f);
-        const auto filled = StepWithPadding(voice, fixture, 7, 1000.0f);
-        double worst = plain.empty() || plain.size() != filled.size() ? INFINITY : 0.0;
-        for (size_t i = 0; i < plain.size() && i < filled.size(); ++i) {
-            const double off = std::fabs(static_cast<double>(plain[i]) - filled[i]) / (1.0 + std::fabs(plain[i]));
-            worst = std::isnan(off) ? INFINITY : std::max(worst, off);
-        }
-        Check(worst <= 1e-6, "characters and large frames in the padding change no loss and no gradient (" +
-                                 std::to_string(worst * 1e6) + "e-6)");
+        const Voice voice(false);
+        CheckTraining(voice, fixture);
+        std::cout << "with the recordings' pitch\n";
+        CheckTraining(Voice(true), Fixture("speech_pitch"));
+        // Last: it takes the loaded set away.
         CheckSpeak(voice, fixture, root);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
