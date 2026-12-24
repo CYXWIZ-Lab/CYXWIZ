@@ -226,7 +226,7 @@ namespace {
 CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
                                 const std::string& label_column, int epochs, int batch_size,
                                 const CrossValidationSettings& settings, const CrossValidationCallbacks& callbacks,
-                                const CrossValidationGraph* graph);
+                                const CrossValidationGraph* graph, std::string& where);
 }  // namespace
 
 CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
@@ -234,17 +234,23 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                                          const CrossValidationSettings& settings, const CrossValidationCallbacks& callbacks,
                                          const CrossValidationGraph* graph) {
     // Whatever goes wrong inside (a fold's scoring, a step, a callback) ends
-    // the run with its words, so the view that started it always hears how
-    // it ended and never stays "running".
+    // the run with its words and the fold it was in, so the view that
+    // started it always hears how it ended and never stays "running".
+    std::string where;
+    const auto failed = [&](const std::string& what) {
+        CrossValidationOutcome out;
+        out.target = label_column;
+        out.folds = settings.folds;
+        out.repeats = settings.repeats;
+        out.error = where.empty() ? what : where + ": " + what;
+        return out;
+    };
     try {
-        return RunFolds(config, dataset, label_column, epochs, batch_size, settings, callbacks, graph);
+        return RunFolds(config, dataset, label_column, epochs, batch_size, settings, callbacks, graph, where);
     } catch (const std::exception& e) {
-        CrossValidationOutcome failed;
-        failed.target = label_column;
-        failed.folds = settings.folds;
-        failed.repeats = settings.repeats;
-        failed.error = e.what();
-        return failed;
+        return failed(e.what());
+    } catch (...) {
+        return failed("an unexpected error stopped the run");
     }
 }
 
@@ -252,7 +258,7 @@ namespace {
 CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
                                 const std::string& label_column, int epochs, int batch_size,
                                 const CrossValidationSettings& settings, const CrossValidationCallbacks& callbacks,
-                                const CrossValidationGraph* graph) {
+                                const CrossValidationGraph* graph, std::string& where) {
     const auto start = std::chrono::steady_clock::now();
     CrossValidationOutcome result;
     result.target = label_column;
@@ -438,6 +444,7 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
                 ++run_number;
                 const std::string which = "fold " + std::to_string(k + 1) +
                                           (settings.repeats > 1 ? " (repeat " + std::to_string(r + 1) + ")" : std::string());
+                where = which;  // named by a failure thrown inside the fold
                 const auto run_start = std::chrono::steady_clock::now();
                 CrossValidationProgress progress;
                 progress.run = run_number;
@@ -722,6 +729,7 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
                                  result.kind == CrossValidationTarget::Numbers ? run.val.mae : run.val.accuracy);
                 if (callbacks.on_run) callbacks.on_run(run);
                 result.runs.push_back(run);
+                where.clear();
             }
         }
     }

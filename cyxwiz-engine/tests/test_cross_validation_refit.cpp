@@ -673,6 +673,18 @@ int main() {
             }
             Check(!escaped && !broken.ok && !broken.cancelled && broken.error.find("the disk went away") != std::string::npos,
                   "a failure inside the run ends it with its words: " + (escaped ? std::string("it escaped") : broken.error));
+            Check(broken.error.rfind("fold 1 (repeat 1): ", 0) == 0, "and names the fold it was in: " + broken.error);
+            // Not a std::exception: still an outcome, with the fold and words.
+            throwing.on_run = [](const cyxwiz::CrossValidationRun&) { throw 42; };
+            escaped = false;
+            try {
+                broken = cyxwiz::RunCrossValidation(launched.config, launched.prepared, launched.label, 3, 64, settings, throwing,
+                                                    &cv_graph);
+            } catch (...) {
+                escaped = true;
+            }
+            Check(!escaped && !broken.ok && broken.error == "fold 1 (repeat 1): an unexpected error stopped the run",
+                  "any failure inside the run ends it: " + (escaped ? std::string("it escaped") : broken.error));
         }
     }
 
