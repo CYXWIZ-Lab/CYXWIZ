@@ -460,6 +460,7 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
                 progress.epochs = epochs;
                 progress.kind = result.kind;
                 progress.validation_part = result.validation_part;
+                progress.may_stop_early = result.validation_part && config.early_stopping_patience > 0;
                 if (callbacks.on_progress) callbacks.on_progress(progress);
 
                 // The fold's rows and each one's mark (0 training, 1 validation, 2

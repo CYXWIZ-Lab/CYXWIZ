@@ -527,10 +527,10 @@ std::string ProgressLine(const CrossValidationProgress& p, double elapsed, const
         return line;
     }
     // The first training: from the share of its epochs done, an upper bound
-    // when a validation part may stop it early.
+    // when early stopping may end it before its epochs.
     const double done = (p.epochs > 0 ? static_cast<double>(p.epoch) / p.epochs : 0.0) / std::max(1, p.runs);
     if (done > 0.0 && elapsed > 1.0)
-        line += std::string(" \xC2\xB7 ") + (p.validation_part ? "up to " : "about ") + words(elapsed * (1.0 - done) / done) +
+        line += std::string(" \xC2\xB7 ") + (p.may_stop_early ? "up to " : "about ") + words(elapsed * (1.0 - done) / done) +
                 " left";
     return line;
 }

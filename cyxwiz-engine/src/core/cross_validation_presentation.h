@@ -128,7 +128,7 @@ struct FoldClock {
 // running fold's validation C-index ("val C-index 0.731").
 // Time left: once a training has finished, from the mean time of the
 // finished ones (`finished`, their seconds); before that from the epochs,
-// "up to" when a validation part may stop the fold early. `elapsed_seconds`
+// "up to" when early stopping may end the fold before its epochs. `elapsed_seconds`
 // counts from the first fold (FoldClock), not from the run's start.
 std::string ProgressLine(const CrossValidationProgress& progress, double elapsed_seconds,
                          const std::vector<CrossValidationRun>& finished = {});

@@ -218,8 +218,12 @@ void CheckProgressAndShares() {
     first.epoch = 114;
     first.epochs = 300;
     first.validation_part = true;
+    first.may_stop_early = true;
     const std::string first_line = ProgressLine(first, 18.0);
     Check(first_line == "Fold 1 of 5 \xC2\xB7 epoch 114 of 300 \xC2\xB7 up to 12 min left", "first training: " + first_line);
+    first.may_stop_early = false;
+    Check(Has(ProgressLine(first, 18.0), "about 12 min left"),
+          "a validation part without early stopping trains every epoch: about");
     first.validation_part = false;
     Check(Has(ProgressLine(first, 18.0), "about 12 min left"), "without a validation part it trains every epoch: about");
     p.waiting = "Waiting for the GPU: another training run is using NVIDIA GeForce GTX 1050 Ti";

@@ -139,6 +139,7 @@ struct CrossValidationProgress {
     int epoch = 0, epochs = 0;
     CrossValidationTarget kind = CrossValidationTarget::Classes;
     bool validation_part = false;       // each fold carves a validation part
+    bool may_stop_early = false;        // and early stopping may end a fold before its epochs
     std::optional<double> val_c_index;  // time to event: the running fold's validation part's C-index, latest epoch
     std::string waiting{};  // why the fold waits for another training run's GPU, while it does
 };
