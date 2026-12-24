@@ -406,6 +406,26 @@ int main() {
     Check(v.last_run == "tier1_paragraphs \xC2\xB7 15,349 rows \xC2\xB7 4/4 checks \xC2\xB7 3.1 s \xC2\xB7 at 12:39:04",
           "last run: " + v.last_run);
     Check(v.last_run_tone == Tone::Ok, "last run fine");
+    {
+        // A cross-validation finished in Data Studio: the Results stage names
+        // it and, finished after the last node run, it is the last run; one
+        // finished before stays in the stage only.
+        Input cv = in;
+        cv.evaluations.push_back({"cross-validation: 5 folds \xC3\x97 3 repeats",
+                                  "Cross-validation \xC2\xB7 C-index 0.725 over 5 folds \xC2\xB7 2 min 41 s", "12:40:10"});
+        const View later = Build(cv);
+        Check(JobOfView(later, Job::Results).state == "cross-validation: 5 folds \xC3\x97 3 repeats",
+              "Results after a cross-validation: " + JobOfView(later, Job::Results).state);
+        Check(later.last_run == "Cross-validation \xC2\xB7 C-index 0.725 over 5 folds \xC2\xB7 2 min 41 s \xC2\xB7 at 12:40:10" &&
+                  later.last_run_tone == Tone::Ok,
+              "the cross-validation is the last run: " + later.last_run);
+        cv.evaluations[0].finished_at = "12:30:00";
+        Check(Build(cv).last_run.starts_with("tier1_paragraphs"), "an earlier cross-validation does not hide a later node run");
+        cv.evaluations[0] = {"", "Cross-validation failed: no graph", "12:41:00", true};
+        const View failed = Build(cv);
+        Check(failed.last_run_tone == Tone::Error && JobOfView(failed, Job::Results).state == "nothing yet",
+              "a failed cross-validation is a failed last run, not a result");
+    }
 
     {
         // A fitting node's summary on hover, and its other output tables

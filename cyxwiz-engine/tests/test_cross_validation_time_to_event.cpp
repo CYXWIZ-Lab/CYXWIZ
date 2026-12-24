@@ -6,23 +6,30 @@
 // C-index stops a fold, the fold is scored with the restored best epoch,
 // 5 folds x 3 repeats give 15 trainings with new folds in each repeat, the
 // table and the CSV hold C-index columns and no accuracy, and the refusals
-// (given folds with repeats, a learning curve, too few events) are in words.
-// Last, the Data Split's Stratified for a time-to-event graph keeps each
-// part's share of events (owner D7).
+// (given folds with repeats, a learning curve, too few events, too few in a
+// validation part) are in words. A validation part keeps the event share
+// even when the folds are not stratified, and a fold's checkpoints are gone
+// once it is scored. Last, the Data Split's Stratified for a time-to-event
+// graph keeps each part's share of events (owner D7), with the same parts
+// for the table in memory and on disk.
 #include "oracle/training_oracle_test.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/cross_validation_presentation.h"
 #include "../src/core/cross_validation_runner.h"
 #include "../src/core/graph_training_job.h"
+#include "../src/core/parquet_backed_dataset.h"
+#include "../src/core/split_partitioning.h"
 #include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_input_preparation.h"
 
 #include <arrow/api.h>
+#include <arrow/compute/api.h>
 #include <arrow/io/file.h>
 #include <nlohmann/json.hpp>
 #include <parquet/arrow/writer.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <map>
 #include <set>
@@ -289,7 +296,22 @@ int main() {
             settings.repeats = 3;
             std::map<int, std::map<int64_t, int>> fold_of_id;  // repeat -> id -> fold
             std::map<int, size_t> held_out_rows;
+            // A fold's checkpoints leave once it is scored: when a training
+            // starts, no earlier one's folder is left in the run's scratch.
+            const auto started = fs::file_time_type::clock::now() - std::chrono::seconds(1);
+            int leftover = 0, checked = 0;
             cyxwiz::CrossValidationCallbacks callbacks;
+            callbacks.on_progress = [&](const cyxwiz::CrossValidationProgress& progress) {
+                if (progress.epoch != 0 || progress.run < 2) return;
+                ++checked;
+                std::error_code walk;
+                const fs::path root = fs::temp_directory_path() / "cyxwiz_cross_validation";
+                for (auto it = fs::directory_iterator(root, walk); !walk && it != fs::directory_iterator(); it.increment(walk)) {
+                    if (!it->is_directory(walk) || fs::last_write_time(it->path(), walk) < started) continue;
+                    for (int earlier = 1; earlier < progress.run; ++earlier)
+                        if (fs::exists(it->path() / ("run_" + std::to_string(earlier)), walk)) ++leftover;
+                }
+            };
             callbacks.on_fold_data = [&](const cyxwiz::CrossValidationFoldData& d) {
                 for (const int64_t id : ids_of(d.held_out)) {
                     fold_of_id[d.repeat][id] = d.fold;
@@ -316,6 +338,45 @@ int main() {
                   "each repeat draws new folds (" + std::to_string(moved(1, 2)) + " rows change fold from repeat 1 to 2)");
             const auto view = cyxwiz::folds_view::BuildCrossValidationView(r);
             Check(view.headline.find("over 5 folds \xC3\x97 3 repeats") != std::string::npos, "headline: " + view.headline);
+            Check(checked == 14 && leftover == 0, "no earlier fold's checkpoints are left when a fold starts (" +
+                                                      std::to_string(checked) + " starts checked, " + std::to_string(leftover) + " left)");
+        }
+    }
+
+    std::cout << "the validation part keeps the event share with the folds unstratified\n";
+    {
+        const Prepared p = Prepare(parquet, 3, 280, "");
+        if (p.table) {
+            cyxwiz::CrossValidationSettings settings;
+            settings.folds = 4;
+            settings.stratified = false;
+            std::vector<cyxwiz::CrossValidationFoldData> data;
+            cyxwiz::CrossValidationCallbacks callbacks;
+            callbacks.on_fold_data = [&data](const cyxwiz::CrossValidationFoldData& d) { data.push_back(d); };
+            const auto r = cyxwiz::RunCrossValidation(p.job.config, p.table, "duration", 3, 280, settings, callbacks);
+            Check(r.ok && data.size() == 4, "four unstratified folds" + (r.error.empty() ? "" : ": " + r.error));
+            for (const auto& d : data) {
+                const auto column = d.train ? d.train->GetColumnByName(cyxwiz::kSplitPartitionColumn) : nullptr;
+                const auto events = d.train ? d.train->GetColumnByName("event") : nullptr;
+                double part_rows = 0.0, part_events = 0.0, all_events = 0.0;
+                if (column && events) {
+                    auto marks = arrow::compute::Cast(column, arrow::int64());
+                    for (int64_t i = 0; marks.ok() && i < d.train->num_rows(); ++i) {
+                        const auto mark = std::static_pointer_cast<arrow::Int64Scalar>(*marks->chunked_array()->GetScalar(i));
+                        const auto event = std::static_pointer_cast<arrow::Int64Scalar>(*events->GetScalar(i));
+                        all_events += static_cast<double>(event->value);
+                        if (mark->value == 1) {
+                            part_rows += 1.0;
+                            part_events += static_cast<double>(event->value);
+                        }
+                    }
+                }
+                const double expected = all_events * part_rows / static_cast<double>(d.train ? d.train->num_rows() : 1);
+                Check(part_rows > 0.0 && std::abs(part_events - expected) <= 1.0 + 1e-9,
+                      "fold " + std::to_string(d.fold) + ": its validation part holds " + std::to_string(static_cast<int>(part_events)) +
+                          " events in " + std::to_string(static_cast<int>(part_rows)) + " rows (its training rows' share: " +
+                          std::to_string(expected) + ")");
+            }
         }
     }
 
@@ -347,6 +408,15 @@ int main() {
             const auto r = cyxwiz::RunCrossValidation(q.job.config, q.table, "duration", 5, 280, settings);
             Check(!r.ok && r.error.rfind("Too few events for 10 folds: the smallest fold would hold", 0) == 0,
                   "too few events: " + r.error);
+            // Enough in each fold, too few in a validation part: refused before
+            // anything trains.
+            settings.folds = 2;
+            int trained = 0;
+            cyxwiz::CrossValidationCallbacks count;
+            count.on_run = [&trained](const cyxwiz::CrossValidationRun&) { ++trained; };
+            const auto v = cyxwiz::RunCrossValidation(q.job.config, q.table, "duration", 5, 280, settings, count);
+            Check(!v.ok && trained == 0 && v.error.rfind("Too few events in a validation part: fold ", 0) == 0,
+                  "too few events in a validation part: " + v.error);
         }
     }
 
@@ -386,6 +456,36 @@ int main() {
                 Check(part_rows > 0 && std::abs(static_cast<double>(part_events) - expected) <= 1.0 + 1e-9,
                       std::string(name) + ": " + std::to_string(part_events) + " events in " + std::to_string(part_rows) +
                           " rows (the table's share: " + std::to_string(expected) + ")");
+            }
+            // The same table on disk (Parquet) gives the same parts.
+            const auto rows_of = [](cyxwiz::IBatcher* batcher) {
+                std::set<int64_t> rows;
+                if (!batcher) return rows;
+                batcher->Reset();
+                while (!batcher->IsEpochComplete()) {
+                    const cyxwiz::Batch batch = batcher->GetNextBatch();
+                    if (!batch.IsValid()) break;
+                    rows.insert(batch.row_ids.begin(), batch.row_ids.end());
+                }
+                return rows;
+            };
+            const auto disk = cyxwiz::ParquetBackedDataset::Open(parquet.string(), "tte_rows_on_disk");
+            Check(disk != nullptr, "the rows open from Parquet");
+            if (disk) {
+                cyxwiz::TrainingBatcherSet on_disk = cyxwiz::BuildParquetTrainingBatchers(config, disk, "duration", 280);
+                const std::pair<const char*, std::pair<cyxwiz::IBatcher*, cyxwiz::IBatcher*>> both[] = {
+                    {"training", {batchers.train, on_disk.train}},
+                    {"validation", {batchers.val, on_disk.val}},
+                    {"test", {batchers.test, on_disk.test}}};
+                for (const auto& [name, pair] : both) {
+                    const auto memory_rows = rows_of(pair.first), disk_rows = rows_of(pair.second);
+                    size_t disk_events = 0;
+                    for (const int64_t row : disk_rows)
+                        if (events.at(static_cast<size_t>(row)) == 1) ++disk_events;
+                    Check(!disk_rows.empty() && disk_rows == memory_rows,
+                          std::string(name) + " on disk: the same " + std::to_string(disk_rows.size()) + " rows as in memory (" +
+                              std::to_string(disk_events) + " events)");
+                }
             }
         }
         // The pipeline run marks the rows by the same rule: by the event column.

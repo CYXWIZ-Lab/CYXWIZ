@@ -9,7 +9,13 @@
 //    its scoring reads exactly its held-out rows (none dropped);
 //  - every row used is held out once, the graph's test rows never;
 //  - a Cox Model before the Split is fitted again in each fold, and a fold's
-//    run writes neither the step's model file nor the prepared-data cache.
+//    run writes neither the step's model file nor the prepared-data cache;
+//  - a time-to-event graph (Standard Scaler -> Data Split -> Dense -> Cox
+//    Loss) with its validation part: the folds and the validation part keep
+//    the event share through the pipeline run (TOFIX272 272.2), the
+//    validation marks survive it, the scaler learns from the rows marked
+//    Train only (no validation or held-out row), and the folds' rows and
+//    events are the ones the table in memory gives for the same seed.
 // The graph is compiled and its steps run once, as Train's launch does, then
 // the runner trains the folds.
 #include "oracle/training_oracle_test.h"
@@ -36,6 +42,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -180,6 +187,57 @@ nlohmann::json Graph(const std::string& dataset, const fs::path& file, const std
     return {{"version", "1.0"}, {"data_boundary_version", 2}, {"nodes", nodes}, {"links", links}};
 }
 
+// Data Input (time, event; id an Id, y left out) -> <steps> -> Data Split
+// (stratified: by the event) -> Loader -> Dense 1 -> Cox Loss -> SGD.
+// `normalize`: a Normalize after the Data Loader that measures each column
+// on the Train rows (statistics training, per column), so each fold measures
+// its own.
+nlohmann::json CoxGraph(const std::string& dataset, const fs::path& file, const std::vector<Step>& steps,
+                        bool normalize = false) {
+    using gui::NodeType;
+    nlohmann::json nodes = nlohmann::json::array();
+    const auto add = [&nodes](int id, NodeType type, const std::string& name, nlohmann::json parameters) {
+        nodes.push_back({{"id", id}, {"type", static_cast<int>(type)}, {"name", name}, {"parameters", parameters}});
+    };
+    nlohmann::json links = nlohmann::json::array();
+    int link_id = 1;
+    const auto link = [&](int from, int from_index, int to, int to_index) {
+        links.push_back({{"id", link_id}, {"from_node", from}, {"from_pin", 100 + link_id}, {"from_pin_index", from_index},
+                         {"to_node", to}, {"to_pin", 200 + link_id}, {"to_pin_index", to_index}, {"link_type", 0}});
+        ++link_id;
+    };
+    add(1, NodeType::DataInput, "Rows",
+        {{"dataset_name", dataset}, {"file_category", "tabular"}, {"file_type", "parquet"}, {"file_path", file.string()},
+         {"label_column", "time"}, {"event_column", "event"}, {"column_roles", R"({"id":"id","y":"ignore"})"}});
+    int id = 2;
+    for (const auto& step : steps) {
+        add(id, step.type, step.name, step.parameters);
+        link(id - 1, 0, id, 0);
+        ++id;
+    }
+    const int split = id;
+    add(split, NodeType::DataSplit, "Split",
+        {{"seed", "5"}, {"stratified", "true"}, {"train_ratio", "0.7"}, {"val_ratio", "0.15"}, {"test_ratio", "0.15"}});
+    link(split - 1, 0, split, 0);
+    add(split + 1, NodeType::DataLoader, "Loader",
+        {{"batch_size", "64"}, {"epochs", "3"}, {"shuffle", "false"}, {"seed", "11"}, {"model_seed", "7"}});
+    add(split + 2, NodeType::Dense, "Log risk", {{"units", "1"}});
+    add(split + 3, NodeType::CoxLoss, "Cox Loss", {{"ties", "breslow"}});
+    add(split + 4, NodeType::SGD, "SGD", {{"learning_rate", "0.05"}});
+    link(split, 0, split + 1, 0);
+    if (normalize) {
+        add(split + 5, NodeType::Normalize, "Normalize", {{"statistics", "training"}, {"per", "column"}});
+        link(split + 1, 0, split + 5, 0);
+        link(split + 5, 0, split + 2, 0);
+    } else {
+        link(split + 1, 0, split + 2, 0);
+    }
+    link(split + 2, 0, split + 3, 0);
+    link(split + 1, 1, split + 3, 1);
+    link(split + 3, 0, split + 4, 0);
+    return {{"version", "1.0"}, {"data_boundary_version", 2}, {"nodes", nodes}, {"links", links}};
+}
+
 // The graph compiled and its steps run once, as Train's launch does; the
 // configuration then names the prepared table.
 struct Launched {
@@ -191,7 +249,8 @@ struct Launched {
 };
 
 Launched Launch(const nlohmann::json& graph_json, const std::string& dataset, const std::shared_ptr<arrow::Table>& source,
-                const cyxwiz::StepRunRoots& roots, const cyxwiz::MaterializationCacheConfig& cache) {
+                const cyxwiz::StepRunRoots& roots, const cyxwiz::MaterializationCacheConfig& cache,
+                const std::string& label_column = "y") {
     Launched l;
     auto& registry = cyxwiz::DataRegistry::Instance();
     registry.RegisterArrowTable(source, dataset);
@@ -208,7 +267,7 @@ Launched Launch(const nlohmann::json& graph_json, const std::string& dataset, co
         l.error = "the steps did not run: " + prepared.error;
         return l;
     }
-    const auto label = cyxwiz::ResolveRuntimeLabelColumn(prepared.dataset, "y", l.config, &l.graph.nodes);
+    const auto label = cyxwiz::ResolveRuntimeLabelColumn(prepared.dataset, label_column, l.config, &l.graph.nodes);
     if (!label.error.empty()) {
         l.error = label.error;
         return l;
@@ -478,6 +537,143 @@ int main() {
             }
         }
         Check(Listing(work / "project") == project_before, "the folds wrote nothing in the project (no model, no prepared data)");
+    }
+
+    std::cout << "Standard Scaler -> Data Split -> Cox Loss, a validation part, three folds\n";
+    {
+        const Source source = MakeSource(kTimeRows, true);
+        const auto table = TableOf(source);
+        const fs::path file = work / "refit_events.parquet";
+        Check(WriteParquet(table, file), "rows written");
+        const auto graph = CoxGraph("refit_events", file,
+                                    {{gui::NodeType::StandardScaler, "Standard Scaler", {{"columns", "x1,x2"}, {"label_col", "time"}}}});
+        const Launched launched = Launch(graph, "refit_events", table, roots, cache, "time");
+        Check(launched.error.empty(), "graph compiled and its steps run" + (launched.error.empty() ? "" : ": " + launched.error));
+        if (launched.prepared) {
+            cyxwiz::CrossValidationSettings settings;
+            settings.folds = 3;
+            settings.seed = 9;
+            std::vector<cyxwiz::CrossValidationFoldData> steps_folds, memory_folds;
+            cyxwiz::CrossValidationCallbacks steps_callbacks, memory_callbacks;
+            steps_callbacks.on_fold_data = [&](const cyxwiz::CrossValidationFoldData& data) { steps_folds.push_back(data); };
+            memory_callbacks.on_fold_data = [&](const cyxwiz::CrossValidationFoldData& data) { memory_folds.push_back(data); };
+            const cyxwiz::CrossValidationGraph cv_graph{launched.graph.nodes, launched.graph.links, roots};
+            const auto r = cyxwiz::RunCrossValidation(launched.config, launched.prepared, launched.label, 3, 64, settings,
+                                                      steps_callbacks, &cv_graph);
+            Check(r.ok && steps_folds.size() == 3 && r.kind == cyxwiz::CrossValidationTarget::TimeToEvent && r.validation_part,
+                  "three folds, each with a validation part, through the data steps" + (r.error.empty() ? "" : ": " + r.error));
+            // The table in memory, folded without the steps, for the same seed.
+            const auto m = cyxwiz::RunCrossValidation(launched.config, launched.prepared, launched.label, 3, 64, settings,
+                                                      memory_callbacks, nullptr);
+            Check(m.ok && memory_folds.size() == 3, "the same folds of the table in memory" + (m.error.empty() ? "" : ": " + m.error));
+            const double table_events = static_cast<double>(std::count(source.event.begin(), source.event.end(), int64_t{1}));
+            const double table_rows = static_cast<double>(source.event.size());
+            for (size_t k = 0; k < steps_folds.size(); ++k) {
+                const auto& data = steps_folds[k];
+                const auto ids = Ids(data.train), held = Ids(data.held_out);
+                const auto marks = Doubles(data.train, cyxwiz::kSplitPartitionColumn);
+                std::vector<int64_t> train_ids, validation_ids;
+                for (size_t i = 0; i < ids.size() && i < marks.size(); ++i)
+                    (marks[i] == 1.0 ? validation_ids : train_ids).push_back(ids[i]);
+                const auto events_in = [&](const std::vector<int64_t>& rows) {
+                    double events = 0.0;
+                    for (const int64_t id : rows) events += static_cast<double>(source.event[static_cast<size_t>(id)]);
+                    return events;
+                };
+                // The folds keep the event share (stratified by the event).
+                const double held_events = events_in(held);
+                Check(std::abs(held_events - table_events * static_cast<double>(held.size()) / table_rows) <= 1.0 + 1e-9,
+                      Fold(data.fold) + ": " + std::to_string(static_cast<int>(held_events)) + " events in " +
+                          std::to_string(held.size()) + " held-out rows, the table's share");
+                // The validation marks survive the pipeline run, with the event share.
+                const double training_events = events_in(train_ids) + events_in(validation_ids);
+                const double training_rows = static_cast<double>(ids.size());
+                Check(!validation_ids.empty() && static_cast<int64_t>(validation_ids.size()) == r.runs[k].fit_val_rows &&
+                          std::abs(events_in(validation_ids) - training_events * static_cast<double>(validation_ids.size()) /
+                                                                   training_rows) <= 1.0 + 1e-9,
+                      Fold(data.fold) + ": " + std::to_string(validation_ids.size()) + " rows marked validation (" +
+                          std::to_string(static_cast<int>(events_in(validation_ids))) + " events), the training rows' share");
+                // The scaler learnt from the rows marked Train alone.
+                const Fit fit = FitOn(source, train_ids);
+                std::vector<int64_t> with_validation = train_ids;
+                with_validation.insert(with_validation.end(), validation_ids.begin(), validation_ids.end());
+                const Fit wider = FitOn(source, with_validation);
+                const auto x1 = Doubles(data.held_out, "x1");
+                bool scaled = !held.empty() && x1.size() == held.size() && std::abs(fit.mean1 - wider.mean1) > 1e-6;
+                for (size_t i = 0; scaled && i < held.size(); ++i)
+                    scaled = Near(x1[i], (source.x1[static_cast<size_t>(held[i])] - fit.mean1) / fit.scale1);
+                Check(scaled, Fold(data.fold) + ": the held-out rows are scaled with the mean and scale of the rows marked "
+                                                "Train only (no validation or held-out row in the fit)");
+                // The same rows and events as the table in memory.
+                if (k < memory_folds.size()) {
+                    const auto& mem = memory_folds[k];
+                    const auto mem_ids = Ids(mem.train), mem_held = Ids(mem.held_out);
+                    const auto mem_marks = Doubles(mem.train, cyxwiz::kSplitPartitionColumn);
+                    std::set<int64_t> mem_validation;
+                    for (size_t i = 0; i < mem_ids.size() && i < mem_marks.size(); ++i)
+                        if (mem_marks[i] == 1.0) mem_validation.insert(mem_ids[i]);
+                    Check(std::set<int64_t>(held.begin(), held.end()) == std::set<int64_t>(mem_held.begin(), mem_held.end()) &&
+                              std::set<int64_t>(validation_ids.begin(), validation_ids.end()) == mem_validation &&
+                              std::set<int64_t>(ids.begin(), ids.end()) == std::set<int64_t>(mem_ids.begin(), mem_ids.end()) &&
+                              k < m.runs.size() && r.runs[k].val.events == m.runs[k].val.events,
+                          Fold(data.fold) + ": the same training, validation and held-out rows and " +
+                              std::to_string(r.runs[k].val.events) + " held-out events as the table in memory");
+                }
+            }
+        }
+    }
+
+    // Normalize measured on the Train rows (statistics training) after the
+    // Data Loader: each fold measures its own Train rows and is scored with
+    // those values, never refused as "the graph changed since training".
+    std::cout << "Missing Value -> Data Split -> Data Loader -> Normalize (measured on each fold's training rows) -> Cox Loss\n";
+    {
+        const Source source = MakeSource(kTimeRows, true);
+        const auto table = TableOf(source);
+        const fs::path file = work / "refit_normalize.parquet";
+        Check(WriteParquet(table, file), "rows written");
+        // As the graph seen on screen: Missing Value (mean, fitted) before the
+        // split, Normalize after the Data Loader.
+        const auto graph = CoxGraph("refit_normalize", file,
+                                    {{gui::NodeType::FillMissingValues, "Missing Value",
+                                      {{"columns", "x1,x2"}, {"strategy", "mean"}, {"operation_mode", "fit_transform"}}}},
+                                    true);
+        const Launched launched = Launch(graph, "refit_normalize", table, roots, cache, "time");
+        Check(launched.error.empty() && launched.config.preprocessing.has_normalization &&
+                  launched.config.preprocessing.norm_statistics == "training",
+              "graph compiled with Normalize from the training rows" + (launched.error.empty() ? "" : ": " + launched.error));
+        if (launched.prepared) {
+            cyxwiz::CrossValidationSettings settings;
+            settings.folds = 3;
+            settings.repeats = 2;
+            settings.seed = 4;
+            const cyxwiz::CrossValidationGraph cv_graph{launched.graph.nodes, launched.graph.links, roots};
+            for (const bool steps : {true, false}) {
+                const auto r = cyxwiz::RunCrossValidation(launched.config, launched.prepared, launched.label, 3, 64, settings, {},
+                                                          steps ? &cv_graph : nullptr);
+                const std::string path = steps ? "with the graph" : "from the table in memory";
+                Check(r.ok && r.runs.size() == 6 && r.validation_part,
+                      "three folds x two repeats scored " + path + (r.error.empty() ? "" : ": " + r.error));
+                bool scored = r.ok;
+                for (const auto& run : r.runs) scored = scored && run.val.c_index.has_value();
+                Check(scored, "every fold has a held-out C-index " + path);
+            }
+            // A failure inside the run (here a callback that throws, as a
+            // fold's scoring did) comes back in the outcome, so the view that
+            // started the run hears it failed instead of staying "running".
+            cyxwiz::CrossValidationCallbacks throwing;
+            throwing.on_run = [](const cyxwiz::CrossValidationRun&) { throw std::runtime_error("the disk went away"); };
+            bool escaped = false;
+            cyxwiz::CrossValidationOutcome broken;
+            try {
+                broken = cyxwiz::RunCrossValidation(launched.config, launched.prepared, launched.label, 3, 64, settings, throwing,
+                                                    &cv_graph);
+            } catch (const std::exception&) {
+                escaped = true;
+            }
+            Check(!escaped && !broken.ok && !broken.cancelled && broken.error.find("the disk went away") != std::string::npos,
+                  "a failure inside the run ends it with its words: " + (escaped ? std::string("it escaped") : broken.error));
+        }
     }
 
     fs::remove_all(work, ec);
