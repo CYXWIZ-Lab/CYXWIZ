@@ -420,6 +420,15 @@ voiced and the same period, Hz within 1e-3. Then against tones of a known pitch
 at four sample rates, a glide that shows where each frame lies, sounds without a
 pitch, a clip alone and in a batch, and the mel spectrogram's frame counts.
 
+`test_oracle_audio_pitch_digits` (ctest
+`oracle_oracle_audio_pitch_digits_<device>`) compares it with librosa's pYIN on
+the 400 clips of `examples/datasets/spoken_digits`
+(`fixtures/audio_pitch_digits_librosa.json`,
+`reference/generate_audio_pitch_digits_fixtures.py`, in a venv with librosa
+1.1.0): how many frames are far apart and how many are voiced in only one,
+per speaker and over all, with a bound on each. With `--score` the generator
+does the same with the straight loops, without the Engine.
+
 `test_audio_ingress` (ctest `oracle_audio_ingress_<device>`) checks what comes
 before: `AudioProcessing::ReadAudio` against `scipy.io.wavfile`
 (`fixtures/audio_decode_scipy.json`, same generator: 8, 16, 24 and 32 bit and

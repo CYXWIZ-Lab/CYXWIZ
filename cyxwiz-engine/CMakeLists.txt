@@ -8929,6 +8929,18 @@ target_compile_definitions(test_oracle_audio_pitch PRIVATE
     CYXWIZ_AUDIO_PITCH_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_pitch_reference.json")
 set_target_properties(test_oracle_audio_pitch PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# The same measurement on real speech: examples/datasets/spoken_digits against
+# librosa's pYIN, fixtures/audio_pitch_digits_librosa.json
+# (reference/generate_audio_pitch_digits_fixtures.py).
+add_executable(test_oracle_audio_pitch_digits
+    tests/oracle/test_oracle_audio_pitch_digits.cpp
+)
+target_include_directories(test_oracle_audio_pitch_digits PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_pitch_digits PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_pitch_digits PRIVATE
+    CYXWIZ_AUDIO_PITCH_DIGITS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_pitch_digits_librosa.json")
+set_target_properties(test_oracle_audio_pitch_digits PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Benchmark: Conv2D provider vs ArrayFire/native (TOFIX140 A1b), not a ctest =====
 add_executable(benchmark_conv2d_provider
     tests/benchmarks_conv2d_provider.cpp
@@ -10171,6 +10183,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_audio_dsp
     test_oracle_audio_synthesis
     test_oracle_audio_pitch
+    test_oracle_audio_pitch_digits
     test_computation_truth_batchnorm1d
     test_computation_truth_classic_ml
     test_computation_truth_clustering

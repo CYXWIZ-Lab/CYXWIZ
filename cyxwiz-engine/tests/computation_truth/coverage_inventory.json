@@ -3859,7 +3859,7 @@
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
    "status": "covered",
-   "checks": "YIN against the paper's sums as straight loops in float64: the same frames voiced and Hz within 1e-3, 18 cases: tones, a tone in noise, vibrato, a glide, noise, a random walk, silence, an offset, silent ends, a hum after a loud tone, the ends of the range, periods of 5.6 samples, 22050 Hz, center on and off, a hop that does not divide n_fft; tones of 70 to 550 Hz at 8000 to 44100 Hz with and without their fundamental within 0.5 %; a glide read off its frames' centres; white noise, silence and a 50 Hz hum have no pitch; a clip alone and in a batch with NaN after its end; the mel spectrogram's frame count for clips of 1 to 5000 samples; every refusal; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "YIN against the paper's sums as straight loops in float64: the same frames voiced and Hz within 1e-3, 18 cases: tones, a tone in noise, vibrato, a glide, noise, a random walk, silence, an offset, silent ends, a hum after a loud tone, the ends of the range, periods of 5.6 samples, 22050 Hz, center on and off, a hop that does not divide n_fft; tones of 70 to 550 Hz at 8000 to 44100 Hz with and without their fundamental within 0.5 %; a glide read off its frames' centres; white noise, silence and a 50 Hz hum have no pitch; a clip alone and in a batch with NaN after its end; the mel spectrogram's frame count for clips of 1 to 5000 samples; every refusal; the 400 spoken digits against librosa pYIN: the share of frames far apart and voiced in only one, each with a bound; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
    "evidence": [
     {
      "test": "test_oracle_audio_pitch",
@@ -3883,6 +3883,13 @@
       "cases/short_periods",
       "cases/rate_22050",
       "cases/one_frame"
+     ]
+    },
+    {
+     "test": "test_oracle_audio_pitch_digits",
+     "fixture": "audio_pitch_digits_librosa.json",
+     "cases": [
+      "clips"
      ]
     }
    ],
