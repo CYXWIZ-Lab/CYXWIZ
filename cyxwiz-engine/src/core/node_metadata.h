@@ -114,6 +114,9 @@ struct ParameterDefinition {
     // the default new nodes get (a choice whose default changed): Properties
     // shows it for such a node, as the compiler reads it. Empty: the default.
     std::string absent_value;
+    // Keep this struct small: the registry builds thousands of them inside a
+    // few functions, and every byte here grows those functions' stack frames
+    // (each Initialize*Nodes function is kept under about 150 KB).
 };
 
 /**

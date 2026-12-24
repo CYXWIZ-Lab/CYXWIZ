@@ -349,11 +349,19 @@ void NodeMetadataRegistry::Initialize() {
     spdlog::debug("NodeMetadataRegistry: Registered {} nodes", metadata_.size());
 }
 
+// The node lists are split over several functions to keep each one's stack
+// frame small: the compiler gives every temporary of a function its own
+// slot, and one function with every analytics node took about 280 KB, which
+// overflowed a 1 MB stack when the registry was first read from deep in a
+// caller (test_pipeline_executor_operator_routing).
 void NodeMetadataRegistry::InitializeBuiltinNodes() {
     InitializeDataSourceNodes();
     InitializeDataTransformNodes();
     InitializeAnalyticsNodes();
+    InitializeEvaluationNodes();
+    InitializePreprocessingNodes();
     InitializeLayerNodes();
+    InitializeMoreLayerNodes();
     InitializeActivationNodes();
     InitializeTrainingNodes();
     InitializeDNNNodes();
@@ -2666,7 +2674,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"}},
         NodeImplementationStatus::Implemented});
+}
 
+void NodeMetadataRegistry::InitializeEvaluationNodes() {
     // Model Evaluation. Their tables are results to look at: an output need not
     // be read further (an unread required output fails Compile and blocks Train).
     RegisterNode({NodeType::ConfusionMatrixNode, NodeCategory::Analytics, "Confusion Matrix", ICON_FA_TABLE_CELLS,
@@ -2794,7 +2804,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Worst rows", PinType::Dataset, false, "The most confident mistakes, or the largest errors, by dataset row"}},
         {{"worst_rows", "int", "20", "How many worst rows to keep", {}, "1-10000"}},
         NodeImplementationStatus::Implemented});
+}
 
+void NodeMetadataRegistry::InitializePreprocessingNodes() {
     // Preprocessing (Phase 4)
     RegisterNode({NodeType::StandardScaler, NodeCategory::Preprocessing, "Standard Scaler", ICON_FA_SCALE_BALANCED,
         {"standardize", "zscore", "scaler"}, 0, false, "Z-score standardization",
@@ -3417,7 +3429,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
          {"norm_first", "bool", "false", "Apply normalization before each sublayer (pre-norm, as in GPT-2 and LLaMA). Off is the original post-norm layout.", {}, "",
           "Pre-Norm", "Transformer", false, true}},
         NodeImplementationStatus::Implemented});
+}
 
+void NodeMetadataRegistry::InitializeMoreLayerNodes() {
     // The decoder block's settings, shared by Transformer Decoder and Cyx
     // Transformer Decoder (which adds repeat and step_signal), so the two
     // nodes cannot drift apart.
