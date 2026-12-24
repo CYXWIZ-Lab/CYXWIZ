@@ -270,6 +270,7 @@ private:
     // Nodes that write files or prepare a deployment always run.
     struct NodeRunCache {
         uint64_t hash = 0;
+        uint64_t revision = 0;  // Completion order across full and partial runs on this executor.
         std::string output;                     // node_results entry
         std::map<int, std::string> pin_outputs; // output pin >= 1 -> dataset
         std::string model_artifact;
@@ -278,6 +279,7 @@ private:
         std::map<std::string, std::string> parameters;
     };
     std::map<int, NodeRunCache> run_cache_;
+    uint64_t cache_revision_ = 0;
     // Restores each unchanged node's hash and output from run_cache_ (when
     // its output still exists), so MarkDirtyNodes can skip it.
     void RestoreRunCache(std::vector<Node>& nodes);

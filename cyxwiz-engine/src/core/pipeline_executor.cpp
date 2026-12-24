@@ -7646,6 +7646,14 @@ void PipelineExecutor::RestoreRunCache(std::vector<Node>& nodes) {
             run_cache_.erase(it);
             continue;
         }
+        // Run step can replace an input without submitting this consumer.
+        // Its ID, dataset name and wiring can all remain identical. Refuse
+        // the older result and let MarkDirtyNodes propagate to descendants.
+        const auto newer = [&](int id) {
+            const auto input = run_cache_.find(id);
+            return input != run_cache_.end() && input->second.revision > cache.revision;
+        };
+        if (std::any_of(node.inputs.begin(), node.inputs.end(), newer)) continue;
         node.last_execution_hash = cache.hash;
         node.cached_output_dataset = cache.output;
     }
@@ -7655,7 +7663,7 @@ void PipelineExecutor::MarkDirtyNodes(std::vector<Node>& nodes) {
     // Step 1: Mark nodes whose parameters changed
     for (auto& node : nodes) {
         uint64_t current_hash = ComputeNodeHash(node);
-        if (current_hash != node.last_execution_hash) {
+        if (node.cached_output_dataset.empty() || current_hash != node.last_execution_hash) {
             node.needs_execution = true;
             node.last_execution_hash = current_hash;
             // Name what changed since the kept run: a key, or the wiring or a file.
@@ -7953,6 +7961,7 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 if (!result.ctx.node_written.count(node_id) && !result.ctx.deployment_ready) {
                     NodeRunCache cache;
                     cache.hash = node->last_execution_hash;
+                    cache.revision = ++cache_revision_;
                     cache.output = result_it->second;
                     for (const auto& [key, value] : node->parameters)
                         if (!node->automatic_parameters.count(key)) cache.parameters.emplace(key, value);

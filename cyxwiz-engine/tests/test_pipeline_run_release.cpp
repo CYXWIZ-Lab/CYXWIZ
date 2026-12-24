@@ -262,6 +262,44 @@ int main() try {
         registry.ClearAllTabularDatasets();
     }
 
+    // Run step submits only the ancestors of the selected step. The next
+    // full run must notice the change even though the edited step is clean.
+    {
+        auto graph = nlohmann::json::parse(R"({
+            "nodes":[
+                {"id":44,"type":"SQLQuery","name":"Loose","parameters":{"sql_contract_version":"1","input_alias":"input","query":"SELECT * FROM input"}},
+                {"id":43,"type":"SQLQuery","name":"Beta","parameters":{"sql_contract_version":"1","input_alias":"input","query":"SELECT * FROM input ORDER BY id"}},
+                {"id":42,"type":"SQLQuery","name":"Alpha","parameters":{"sql_contract_version":"1","input_alias":"input","query":"SELECT * FROM input WHERE id >= 3"}},
+                {"id":41,"type":"DataInput","name":"Source","parameters":{"source_type":"file","type":"csv","has_header":"true"}}
+            ],
+            "links":[{"start_node":41,"end_node":42},{"start_node":42,"end_node":43},{"start_node":43,"end_node":44}]
+        })");
+        graph["nodes"][3]["parameters"]["file_path"] = csv_path.string();
+        cyxwiz::PipelineExecutor partial_run;
+        partial_run.SetIngestionCacheRoot((work_dir / "partial").string());
+        Check(partial_run.ExecutePipeline(graph.dump()), "full run before editing Alpha");
+        Check(partial_run.GetNodeRunFacts().at(44).rows == 1, "one original row");
+        graph["nodes"][2]["parameters"]["query"] = "SELECT * FROM input WHERE id >= 2";
+        auto partial = graph;
+        partial["nodes"].erase(0);
+        partial["nodes"].erase(0);
+        partial["links"].erase(2);
+        partial["links"].erase(1);
+        Check(partial_run.ExecutePipeline(partial.dump()), "run the edited Alpha only");
+        Check(partial_run.GetNodeRunFacts().at(42).rows == 2, "two edited rows");
+        Check(partial_run.CurrentNodeResult(graph.dump(), 42).has_value(), "partial result is current");
+        const bool beta_stale = !partial_run.CurrentNodeResult(graph.dump(), 43);
+        const bool loose_stale = !partial_run.CurrentNodeResult(graph.dump(), 44);
+        Check(partial_run.ExecutePipeline(graph.dump()), "full run after a partial run");
+        const auto facts = partial_run.GetNodeRunFacts();
+        Check(facts.at(43).rows == 2 && facts.at(44).rows == 2, "both descendants must use the two edited rows");
+        Check(beta_stale && loose_stale, "a partial run invalidates both downstream lookups");
+        Check(partial_run.ExecutePipeline(partial.dump()) && partial_run.CurrentNodeResult(graph.dump(), 44),
+              "an unchanged partial run keeps the full result current");
+        partial_run.ReleaseAll();
+        registry.ClearAllTabularDatasets();
+    }
+
     // The runtime memory guard (TOFIX178 S0-e2): a step during which the
     // process grows by the safe budget stops with the numbers. The probe
     // reports 1 TB of growth after the step starts.
