@@ -62,8 +62,10 @@ std::vector<int> FoldOfRows(const std::vector<char>& out, const std::vector<int>
 // The marks of fold `fold` (0-based) of a repeat, from that repeat's
 // FoldOfRows: its rows kFoldHeldOut, the other folds' rows kFoldTrain, or
 // kFoldValidation for the validation part (the shared split rule over those
-// rows in row order, by stratum, with the validation share and seed +
-// repeat; or the given part), the out rows kFoldOut.
+// rows in row order, by `stratum`, with the validation share and seed +
+// repeat; or the given part), the out rows kFoldOut. `stratum` is the
+// validation part's (the folds' own, or a time-to-event graph's events when
+// its folds are not stratified); empty: not stratified.
 std::vector<int8_t> FoldMarks(const std::vector<int>& fold_of_row, const std::vector<int>& stratum,
                               const FoldPlanSettings& settings, int repeat, int fold);
 
@@ -73,12 +75,17 @@ std::vector<int8_t> FoldMarks(const std::vector<int>& fold_of_row, const std::ve
 // A missing value is -1.
 arrow::Result<std::vector<int>> StrataOfColumn(const std::shared_ptr<arrow::Table>& table, const std::string& column);
 
+// Each row's event (1) or not (0, or missing), from a time-to-event graph's
+// event column.
+arrow::Result<std::vector<char>> EventsOfColumn(const std::shared_ptr<arrow::Table>& table, const std::string& column);
+
 struct SplitPartitionOptions;
 
 // A training input's source rows marked for one fold (the pipeline run's
 // marks with a TrainingSplitFold): the rows `split` puts in Test are left
 // out, the others carry the fold's marks in "__partition__" (replacing any).
-// Stratified by `fold.stratify_column` when the table has it (otherwise
+// The folds stratified by `fold.stratify_column` and the validation part by
+// `fold.validation_stratify_column` when the table has them (otherwise
 // unstratified, with a warning naming `log_context`).
 arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<arrow::Table>& table,
                                                          const SplitPartitionOptions& split, const TrainingSplitFold& fold,

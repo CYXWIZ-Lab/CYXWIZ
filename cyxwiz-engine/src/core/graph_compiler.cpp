@@ -43,6 +43,7 @@
 #include "label_column_resolver.h"
 #include "time_to_event_target.h"
 #include "graph_topology_utils.h"
+#include "training_input_graph.h"
 #include "worker_defaults.h"
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
@@ -3389,15 +3390,8 @@ std::string RequestedLabelColumn(const gui::MLNode& data_input, const std::vecto
 // Split's wins, as its Label column does.
 std::string RequestedEventColumn(const gui::MLNode& data_input, const std::vector<gui::MLNode>& nodes,
                                  const std::unordered_set<int>& reachable) {
-    std::string event;
-    if (const auto it = data_input.parameters.find("event_column"); it != data_input.parameters.end())
-        event = TrimAscii(it->second);
-    if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
-        const auto split_event = split->parameters.find("event_column");
-        if (split_event != split->parameters.end() && !TrimAscii(split_event->second).empty())
-            event = TrimAscii(split_event->second);
-    }
-    return event;
+    return training_input::EventColumnOf(data_input,
+                                         FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit));
 }
 
 // The columns a Data Input's roles keep out of the features (TOFIX129 D7a

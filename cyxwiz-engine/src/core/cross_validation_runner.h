@@ -95,6 +95,11 @@ struct CrossValidationSettings {
 // pair to compare, so its C-index is not defined).
 std::string TooFewEventsReason(int folds, int64_t smallest_fold_events);
 
+// "Too few events in a validation part: fold 3's would hold 1 event, ...", or
+// "" when it holds 2 events or more: the validation part's C-index picks a
+// time-to-event fold's best epoch. `repeat` 1-based, named when `repeats` > 1.
+std::string TooFewValidationEventsReason(int fold, int repeat, int repeats, int64_t events);
+
 struct CrossValidationScores {
     double accuracy = 0.0, macro_f1 = 0.0, loss = 0.0;  // classes
     double mae = 0.0, rmse = 0.0, r2 = 0.0;             // numbers

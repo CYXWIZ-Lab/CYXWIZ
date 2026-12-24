@@ -170,6 +170,19 @@ arrow::Result<std::vector<int>> StrataOfColumn(const std::shared_ptr<arrow::Tabl
     return strata;
 }
 
+arrow::Result<std::vector<char>> EventsOfColumn(const std::shared_ptr<arrow::Table>& table, const std::string& column_name) {
+    const auto column = table ? table->GetColumnByName(column_name) : nullptr;
+    if (!column) return arrow::Status::Invalid("the event column '" + column_name + "' is not in the prepared table");
+    ARROW_ASSIGN_OR_RAISE(auto cast, arrow::compute::Cast(column, arrow::float64()));
+    std::vector<char> events;
+    events.reserve(static_cast<size_t>(column->length()));
+    for (const auto& chunk : cast.chunked_array()->chunks()) {
+        const auto doubles = std::static_pointer_cast<arrow::DoubleArray>(chunk);
+        for (int64_t i = 0; i < doubles->length(); ++i) events.push_back(!doubles->IsNull(i) && doubles->Value(i) == 1.0 ? 1 : 0);
+    }
+    return events;
+}
+
 arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<arrow::Table>& table,
                                                          const SplitPartitionOptions& split, const TrainingSplitFold& fold,
                                                          const std::string& log_context) {
@@ -186,6 +199,17 @@ arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<
             spdlog::warn("{}: '{}' is not in the table: the folds are not stratified", log_context, fold.stratify_column);
         }
     }
+    // The validation part's strata: the folds' unless another column is named.
+    std::vector<int> validation_strata = strata;
+    if (!fold.validation_stratify_column.empty() && fold.validation_stratify_column != fold.stratify_column) {
+        validation_strata.clear();
+        if (table->schema()->GetFieldIndex(fold.validation_stratify_column) >= 0) {
+            ARROW_ASSIGN_OR_RAISE(validation_strata, StrataOfColumn(table, fold.validation_stratify_column));
+        } else {
+            spdlog::warn("{}: '{}' is not in the table: the validation part is not stratified", log_context,
+                         fold.validation_stratify_column);
+        }
+    }
     FoldPlanSettings settings;
     settings.folds = fold.folds;
     settings.repeats = fold.repeat + 1;
@@ -196,7 +220,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> MarkFoldRows(const std::shared_ptr<
     std::string error;
     const std::vector<int> fold_of_row = FoldOfRows(out, strata, settings, fold.repeat, error);
     if (fold_of_row.empty()) return arrow::Status::Invalid("cross-validation: " + error);
-    const std::vector<int8_t> marks = FoldMarks(fold_of_row, strata, settings, fold.repeat, fold.fold);
+    const std::vector<int8_t> marks = FoldMarks(fold_of_row, validation_strata, settings, fold.repeat, fold.fold);
 
     arrow::BooleanBuilder keep;
     ARROW_RETURN_NOT_OK(keep.Reserve(static_cast<int64_t>(marks.size())));

@@ -69,8 +69,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     if (policy.label_column.empty() && last_source) policy.label_column = param(*last_source, "label_column");
     if (time_to_event) {
         policy.continuous_target = false;
-        policy.stratify_column = param(*split, "event_column");
-        if (policy.stratify_column.empty() && last_source) policy.stratify_column = param(*last_source, "event_column");
+        policy.stratify_column = last_source ? EventColumnOf(*last_source, split) : EventColumnOf(*split, nullptr);
     }
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2

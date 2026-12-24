@@ -21,6 +21,9 @@ struct TrainingSplitFold {
     int fold = 0;    // 0-based
     uint32_t seed = 42;
     std::string stratify_column;   // the folds keep its classes' shares; empty: not stratified
+    // The validation part keeps this column's shares (time to event: the
+    // event, even when the folds are not stratified); empty: the folds'.
+    std::string validation_stratify_column;
     double validation_share = 0.0;  // of the fold's training rows; 0: no validation part
     std::vector<int> given_folds;   // 1 .. folds per row used, instead of drawn folds
     std::vector<std::vector<int>> given_validation;  // each fold's validation part (positions in the rows used)
@@ -86,6 +89,7 @@ inline nlohmann::json TrainingSplitPolicyJson(const TrainingSplitPolicy& policy)
         const auto& f = *policy.fold;
         j["fold"] = {{"folds", f.folds}, {"repeat", f.repeat}, {"fold", f.fold}, {"seed", f.seed},
                      {"stratify_column", f.stratify_column}, {"validation_share", f.validation_share}};
+        if (!f.validation_stratify_column.empty()) j["fold"]["validation_stratify_column"] = f.validation_stratify_column;
         if (!f.given_folds.empty()) j["fold"]["given_folds"] = f.given_folds;
         if (!f.given_validation.empty()) j["fold"]["given_validation"] = f.given_validation;
     }
@@ -117,6 +121,7 @@ inline std::optional<TrainingSplitPolicy> TrainingSplitPolicyFromJson(const nloh
         fold.fold = f->value("fold", fold.fold);
         fold.seed = f->value("seed", fold.seed);
         fold.stratify_column = f->value("stratify_column", std::string());
+        fold.validation_stratify_column = f->value("validation_stratify_column", std::string());
         fold.validation_share = f->value("validation_share", 0.0);
         if (const auto given = f->find("given_folds"); given != f->end() && given->is_array())
             fold.given_folds = given->get<std::vector<int>>();

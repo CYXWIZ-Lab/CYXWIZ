@@ -6,6 +6,7 @@
 #include "data_registry.h"
 #include "graph_topology_utils.h"
 #include "label_policy.h"
+#include "normalize_from_training.h"
 #include "prepared_data_cache.h"
 #include "run_resolver.h"
 #include "split_partitioning.h"
@@ -121,9 +122,11 @@ struct FoldSteps {
 // is marked by its own split, and a path the pipeline run cannot make
 // (images) is prepared by training: their table is folded as it is. False
 // with `error` when the steps cannot run per fold. `stratify_column`: the
-// column whose shares the folds keep ("" none).
+// column whose shares the folds keep ("" none); `validation_column`: the one
+// the validation part keeps (time to event: always the event).
 bool FoldStepsOf(const TrainingConfiguration& config, const CrossValidationGraph* graph, const std::string& label_column,
-                 const std::string& stratify_column, const FoldPlanSettings& plan, FoldSteps& steps, std::string& error) {
+                 const std::string& stratify_column, const std::string& validation_column, const FoldPlanSettings& plan,
+                 FoldSteps& steps, std::string& error) {
     if (!graph || config.is_time_series) return true;
     const int feeder = TrainingInputFeeder(graph->nodes, graph->links);
     const gui::MLNode* fed = training_input::FindNode(graph->nodes, feeder);
@@ -165,7 +168,11 @@ bool FoldStepsOf(const TrainingConfiguration& config, const CrossValidationGraph
     fold.folds = plan.folds;
     fold.seed = plan.seed;
     // The label as the graph's split names it (classes), or the event column.
-    fold.stratify_column = !stratify_column.empty() && stratify_column == label_column ? policy.label_column : stratify_column;
+    const auto as_named = [&](const std::string& column) {
+        return !column.empty() && column == label_column ? policy.label_column : column;
+    };
+    fold.stratify_column = as_named(stratify_column);
+    fold.validation_stratify_column = as_named(validation_column);
     fold.validation_share = plan.validation_share;
     fold.given_folds = plan.given_folds;
     fold.given_validation = plan.given_validation;
@@ -183,20 +190,6 @@ struct RegisteredUntilEnd {
         if (!name.empty()) DataRegistry::Instance().UnregisterTabularDataset(name);
     }
 };
-
-// Each row's event (1) or not, from a time-to-event graph's event column.
-arrow::Result<std::vector<char>> EventsOfColumn(const std::shared_ptr<arrow::Table>& table, const std::string& column_name) {
-    const auto column = table->GetColumnByName(column_name);
-    if (!column) return arrow::Status::Invalid("the event column '" + column_name + "' is not in the prepared table");
-    ARROW_ASSIGN_OR_RAISE(auto cast, arrow::compute::Cast(column, arrow::float64()));
-    std::vector<char> events;
-    events.reserve(static_cast<size_t>(column->length()));
-    for (const auto& chunk : cast.chunked_array()->chunks()) {
-        const auto doubles = std::static_pointer_cast<arrow::DoubleArray>(chunk);
-        for (int64_t i = 0; i < doubles->length(); ++i) events.push_back(!doubles->IsNull(i) && doubles->Value(i) == 1.0 ? 1 : 0);
-    }
-    return events;
-}
 
 }  // namespace
 
@@ -220,10 +213,46 @@ std::string TooFewEventsReason(int folds, int64_t smallest_fold_events) {
            std::to_string(smallest_fold_events) + (smallest_fold_events == 1 ? " event" : " events");
 }
 
+std::string TooFewValidationEventsReason(int fold, int repeat, int repeats, int64_t events) {
+    if (events >= 2) return "";
+    return "Too few events in a validation part: fold " + std::to_string(fold) +
+           (repeats > 1 ? " of repeat " + std::to_string(repeat) : std::string()) + "'s would hold " +
+           std::to_string(events) + (events == 1 ? " event" : " events") +
+           ", and its C-index picks the best epoch. Use fewer folds, give the Data Split a larger validation share, "
+           "or turn the validation part off";
+}
+
+namespace {
+CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
+                                const std::string& label_column, int epochs, int batch_size,
+                                const CrossValidationSettings& settings, const CrossValidationCallbacks& callbacks,
+                                const CrossValidationGraph* graph);
+}  // namespace
+
 CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
                                          const std::string& label_column, int epochs, int batch_size,
                                          const CrossValidationSettings& settings, const CrossValidationCallbacks& callbacks,
                                          const CrossValidationGraph* graph) {
+    // Whatever goes wrong inside (a fold's scoring, a step, a callback) ends
+    // the run with its words, so the view that started it always hears how
+    // it ended and never stays "running".
+    try {
+        return RunFolds(config, dataset, label_column, epochs, batch_size, settings, callbacks, graph);
+    } catch (const std::exception& e) {
+        CrossValidationOutcome failed;
+        failed.target = label_column;
+        failed.folds = settings.folds;
+        failed.repeats = settings.repeats;
+        failed.error = e.what();
+        return failed;
+    }
+}
+
+namespace {
+CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
+                                const std::string& label_column, int epochs, int batch_size,
+                                const CrossValidationSettings& settings, const CrossValidationCallbacks& callbacks,
+                                const CrossValidationGraph* graph) {
     const auto start = std::chrono::steady_clock::now();
     CrossValidationOutcome result;
     result.target = label_column;
@@ -328,6 +357,10 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                                         : time_to_event       ? event_column
                                         : result.kind == CrossValidationTarget::Classes ? label_column
                                                                                         : std::string();
+    // The validation part keeps the folds' shares; a time-to-event one keeps
+    // the event share even when the folds do not (its C-index picks the best
+    // epoch, and needs events).
+    const std::string validation_column = time_to_event ? event_column : stratify_column;
     FoldPlanSettings plan;
     plan.folds = settings.folds;
     plan.repeats = settings.repeats;
@@ -336,7 +369,7 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
     plan.given_folds = settings.fold_of_row;
     plan.given_validation = settings.validation_rows_of_fold;
     FoldSteps steps;
-    if (!FoldStepsOf(config, graph, label_column, stratify_column, plan, steps, error)) return fail(error);
+    if (!FoldStepsOf(config, graph, label_column, stratify_column, validation_column, plan, steps, error)) return fail(error);
 
     // Each repeat's folds of the table in memory: the folds a run without
     // steps to run again trains, and (time to event) the events each fold
@@ -346,6 +379,12 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
         auto read = StrataOfColumn(table, stratify_column);
         if (!read.ok()) return fail("the classes of '" + stratify_column + "' cannot be read: " + read.status().ToString());
         strata = std::move(*read);
+    }
+    std::vector<int> validation_strata = strata;
+    if (validation_column != stratify_column) {
+        auto read = StrataOfColumn(table, validation_column);
+        if (!read.ok()) return fail("the classes of '" + validation_column + "' cannot be read: " + read.status().ToString());
+        validation_strata = std::move(*read);
     }
     std::vector<char> events;
     if (time_to_event) {
@@ -366,6 +405,15 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
             const std::string too_few =
                 TooFewEventsReason(settings.folds, *std::min_element(fold_events.begin(), fold_events.end()));
             if (!too_few.empty()) return fail(too_few);
+            // And each fold's validation part, before anything trains.
+            for (int k = 0; result.validation_part && k < settings.folds; ++k) {
+                const auto marks = FoldMarks(fold_plans.back(), validation_strata, plan, r, k);
+                int64_t validation_events = 0;
+                for (size_t row = 0; row < n; ++row)
+                    if (marks[row] == kFoldValidation && events[row]) ++validation_events;
+                const std::string reason = TooFewValidationEventsReason(k + 1, r + 1, settings.repeats, validation_events);
+                if (!reason.empty()) return fail(reason);
+            }
         }
     }
 
@@ -413,6 +461,11 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                 // The fold's step files leave with the fold (after its table is
                 // unregistered), not only with the run.
                 RemoveAfter fold_step_files;
+                // So do its checkpoints (declared before the run that writes
+                // them, so they go after it): a run of many folds never keeps
+                // more than one fold's on disk.
+                const std::filesystem::path checkpoints = scratch / ("run_" + std::to_string(run_number));
+                RemoveAfter fold_checkpoints{checkpoints};
                 RegisteredUntilEnd made_here;
                 if (steps.run) {
                     StepRunOverride run_override{steps.policy, scratch / ("steps_" + std::to_string(run_number))};
@@ -448,7 +501,23 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                     if (marks.size() != static_cast<size_t>(fold_table->num_rows()))
                         return fail(which + ": the data steps' table has lost the fold's marks");
                 } else {
-                    marks = FoldMarks(fold_plans[static_cast<size_t>(r)], strata, plan, r, k);
+                    marks = FoldMarks(fold_plans[static_cast<size_t>(r)], validation_strata, plan, r, k);
+                }
+                // The validation part's events as the fold's run marks them (the
+                // steps' table included), before it trains.
+                if (time_to_event && result.validation_part) {
+                    std::vector<char> steps_events;
+                    if (steps.run) {
+                        auto read = EventsOfColumn(fold_table, event_column);
+                        if (!read.ok()) return fail(which + ": " + read.status().message());
+                        steps_events = std::move(*read);
+                    }
+                    const std::vector<char>& fold_events = steps.run ? steps_events : events;
+                    int64_t validation_events = 0;
+                    for (size_t row = 0; row < marks.size() && row < fold_events.size(); ++row)
+                        if (marks[row] == kFoldValidation && fold_events[row]) ++validation_events;
+                    const std::string reason = TooFewValidationEventsReason(k + 1, r + 1, settings.repeats, validation_events);
+                    if (!reason.empty()) return fail(reason);
                 }
                 for (size_t row = 0; row < marks.size(); ++row) {
                     if (marks[row] == kFoldHeldOut) held_out.push_back(static_cast<int64_t>(row));
@@ -505,7 +574,7 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                 fold.test_ratio = 0.0f;
                 fold.early_stopping_patience = result.validation_part ? config.early_stopping_patience : 0;
                 fold.save_best_checkpoint = result.validation_part;
-                fold.checkpoint_dir = (scratch / ("run_" + std::to_string(run_number))).string();
+                fold.checkpoint_dir = checkpoints.string();
                 fold.epochs = epochs;
                 fold.dataset_name = kTrainName;
                 // The C-index (validation part and held-out rows) inside the
@@ -574,12 +643,15 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                 run.epochs = trained.current_epoch > 0 ? trained.current_epoch : epochs;
                 if (result.validation_part) {
                     // Scored with the best epoch's weights, which the run put back.
+                    // No C-index in any epoch is the validation part's; a best
+                    // epoch whose weights did not come back is the checkpoint's.
                     if (trained.restored_checkpoint_epoch <= 0)
-                        return fail(time_to_event
+                        return fail(time_to_event && trained.best_val_c_index < 0.0f
                                         ? which + ": its validation part gave no C-index in any epoch (no pair of rows to "
                                                   "compare), so no epoch could be picked: use fewer folds, or turn the "
                                                   "validation part off"
-                                        : which + ": the best epoch's weights could not be put back (see the log)");
+                                        : which + ": the best epoch's weights could not be saved or put back, so the fold "
+                                                  "cannot be scored with them (see the log)");
                     run.best_epoch = trained.restored_checkpoint_epoch;
                     if (time_to_event && trained.best_val_c_index >= 0.0f) run.best_val_c_index = trained.best_val_c_index;
                     if (!time_to_event) run.best_val_loss = trained.restored_checkpoint_val_loss;
@@ -591,10 +663,19 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                 // (class_weight=balanced), which the graph's configuration does
                 // not hold (TOFIX242 2.4e).
                 const TrainedRun trained_run{executor.GetConfig(), executor.GetLabelPolicy()};
+                // Scored with the Normalize values this fold's run measured on
+                // its Train rows (statistics training), as Run Test takes the
+                // trained model's: the graph's configuration has none, and the
+                // tester would refuse it as a changed graph.
+                TrainingConfiguration scoring = fold;
+                if (const std::string refusal =
+                        TakeTrainedNormalization(trained_run.config.preprocessing, scoring.preprocessing);
+                    !refusal.empty())
+                    return fail(which + ": " + refusal);
 
                 int64_t scored_rows = 0;
                 const auto score = [&](const std::shared_ptr<ArrowDataset>& rows, CrossValidationScores& out) {
-                    TestExecutor tester(fold, rows, label_column, TestDatasetScope::EntireProvidedDataset);
+                    TestExecutor tester(scoring, rows, label_column, TestDatasetScope::EntireProvidedDataset);
                     tester.SetModel(model);
                     tester.SetTrainedRun(trained_run);
                     tester.Test(batch_size);
@@ -648,6 +729,7 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
     result.ok = true;
     return result;
 }
+}  // namespace
 
 std::vector<OutcomeColumn> OutcomeColumns(const CrossValidationOutcome& o) {
     const bool curve = std::any_of(o.runs.begin(), o.runs.end(), [](const CrossValidationRun& r) { return r.share < 1.0 - 1e-9; });
@@ -667,6 +749,8 @@ std::vector<OutcomeColumn> OutcomeColumns(const CrossValidationOutcome& o) {
     if (o.validation_part) {
         add("fit_val_rows", true, [&](const CrossValidationRun& r) { return whole(r.fit_val_rows); });
         add("best_epoch", true, [&](const CrossValidationRun& r) { return whole(r.best_epoch); });
+        if (o.kind != CrossValidationTarget::TimeToEvent)
+            add("best_val_loss", false, [](const CrossValidationRun& r) { return r.best_val_loss.value_or(NAN); });
     }
     const auto scores = [&](const std::string& prefix, const CrossValidationScores CrossValidationRun::*part) {
         if (o.kind == CrossValidationTarget::TimeToEvent) {
