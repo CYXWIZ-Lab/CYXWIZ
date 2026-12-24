@@ -76,7 +76,9 @@ void FoldsView::FoldDone(const CrossValidationRun& done) {
 }
 
 void FoldsView::Finished(CrossValidationOutcome outcome) {
-    LastRun last{folds_view::FinishedRun(outcome, mode_ == Mode::LearningCurve), ClockNow()};
+    LastRun last{folds_view::FinishedRun(outcome, mode_ == Mode::LearningCurve), ClockNow(),
+                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+                     .count()};
     std::lock_guard<std::mutex> lock(mutex_);
     running_ = false;
     outcome_ = std::move(outcome);

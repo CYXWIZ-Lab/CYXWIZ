@@ -3342,6 +3342,8 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
     std::ostringstream clock;
     clock << std::put_time(&local, "%H:%M:%S");
     facts.finished_at = clock.str();
+    facts.finished_unix_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     // Several completions can share a second, including across executors.
     // Record only a fresh result. A reused cache entry retains its identity.
     static std::atomic<uint64_t> next_completion{1};

@@ -811,8 +811,8 @@ View Build(const Input& in) {
     // run is the last run (Data Studio started it).
     const Input::FinishedEvaluation* evaluation = nullptr;
     for (const auto& e : in.evaluations)
-        if (!evaluation || e.finished_at >= evaluation->finished_at) evaluation = &e;
-    if (evaluation && (!last || evaluation->finished_at >= last->finished_at)) {
+        if (!evaluation || e.finished_unix_ms >= evaluation->finished_unix_ms) evaluation = &e;
+    if (evaluation && (!last || evaluation->finished_unix_ms >= last->finished_unix_ms)) {
         v.last_run = evaluation->line + " \xC2\xB7 at " + evaluation->finished_at;
         v.last_run_tone = evaluation->failed ? Tone::Error : evaluation->cancelled ? Tone::Warn : Tone::Ok;
     }

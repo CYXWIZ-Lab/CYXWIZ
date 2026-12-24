@@ -433,6 +433,7 @@ void DataStudioPanel::RefreshView() {
                 n.error = f->second.error;
                 n.output_dataset = f->second.output_dataset;
                 n.finished_at = f->second.finished_at;
+                n.finished_unix_ms = f->second.finished_unix_ms;
                 n.completion_id = f->second.completion_id;
                 n.written_path = f->second.written_path;
                 n.fitted_state = f->second.fitted_state;
@@ -511,7 +512,7 @@ void DataStudioPanel::RefreshView() {
         for (const auto& folds : {results_->CrossValidation(), results_->LearningCurve()}) {
             if (const auto last = folds->LastFinished())
                 in.evaluations.push_back({last->words.stage, last->words.line, last->finished_at, last->words.failed,
-                                          last->words.cancelled});
+                                          last->words.cancelled, last->finished_unix_ms});
         }
         results_->graph_name = in.graph_name;
         results_->graph_open = node_editor_ != nullptr;

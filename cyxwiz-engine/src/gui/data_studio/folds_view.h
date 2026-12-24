@@ -70,7 +70,8 @@ public:
     // it, with the clock time it finished ("HH:MM:SS"); none before a run.
     struct LastRun {
         folds_view::FinishedRunLine words;
-        std::string finished_at;
+        std::string finished_at;       // "HH:MM:SS", shown
+        int64_t finished_unix_ms = 0;  // orders it against node runs
     };
     std::optional<LastRun> LastFinished() const;
 
