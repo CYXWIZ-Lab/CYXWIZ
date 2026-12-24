@@ -6282,6 +6282,20 @@ target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speech_conv_training)
 
+# ===== Test: the recordings' pitch in a run: known pitches, a melody the text does not tell with and without it, resume (TOFIX251 251.20b) =====
+add_executable(test_speech_pitch_training
+    tests/test_speech_pitch_training.cpp
+)
+target_link_libraries(test_speech_pitch_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_pitch_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_pitch_training)
+
+# Writes the Mels a trained speech model makes for its held-out recordings (TOFIX251 251.20b).
+add_executable(cyxwiz-held-out-mels tests/tool_held_out_mels.cpp)
+target_link_libraries(cyxwiz-held-out-mels PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(cyxwiz-held-out-mels PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(cyxwiz-held-out-mels)
+
 # ===== Test: the text to speech example: its corpus, 20 steps against PyTorch, trained and speaking (TOFIX251 251.20) =====
 add_executable(test_tiny_tts_example
     tests/test_tiny_tts_example.cpp
@@ -10264,6 +10278,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_speak_model
     test_speak_session
     test_speech_conv_training
+    test_speech_pitch_training
     test_tiny_tts_example
     test_sound_presentation
     test_audio_training

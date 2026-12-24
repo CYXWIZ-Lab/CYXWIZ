@@ -84,7 +84,7 @@ struct Built {
 Built PitchGraph(const Params& settings = {}, bool head = true) {
     Built b{AlignerGraph(), {}};
     AddSpeaker(b.a.g, b.a.embedding);
-    b.p = AddPitch(b.a, 8, settings, head);
+    b.p = AddPitch(b.a.g, b.a.decoder, 8, settings, head);
     return b;
 }
 
@@ -330,7 +330,7 @@ void CheckSpeakers() {
                                 "one: wire the speaker pin, or choose Whole set.";
     const auto graph = [](const Params& settings) {
         Aligner a = AlignerGraph();
-        AddPitch(a, 8, settings);
+        AddPitch(a.g, a.decoder, 8, settings);
         return Compile(a.g);
     };
     Check(Says(graph({}), cyxwiz::IssueLevel::Warning, "Pitch", warning), "two speakers, the pin not wired: warned");

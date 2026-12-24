@@ -217,7 +217,7 @@ struct Voice {
     std::vector<size_t> losses;  // Mel, prior, duration (and pitch): indices in config.losses
 
     explicit Voice(bool pitched) {
-        const int pitch_loss = pitched ? AddPitch(graph).loss : -1;
+        const int pitch_loss = pitched ? AddPitch(graph.g, graph.decoder).loss : -1;
         config = Compile(graph.g);
         if (config.HasErrors()) throw std::runtime_error("the voice graph does not compile: " + ErrorsOf(config));
         for (const int node : {graph.g.loss, graph.prior_loss, graph.duration_loss}) losses.push_back(LossIndex(config, node));
