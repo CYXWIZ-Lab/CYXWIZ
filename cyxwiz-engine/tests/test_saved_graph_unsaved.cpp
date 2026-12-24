@@ -8,12 +8,14 @@
 // session (data_loaded, loaded_rows, memory_bytes, dataset_name, the node's
 // "file.csv / N rows" line) is not a change to the saved graph. A real edit
 // still is. Headless: no frame loop, the check is called directly.
+#include "../src/core/data_input_parameters.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/graph_model.h"
 #include "../src/gui/node_config_dialog.h"
 #include "../src/gui/node_editor.h"
 #include "../src/gui/node_import_guardrails.h"
+#include "../src/gui/loaders/data_loader.h"
 
 #include <imgui.h>
 #include <imnodes.h>
@@ -85,14 +87,15 @@ void WriteTable(const fs::path& path) {
 }
 
 // The graph as a user saves it before its data was ever loaded: the Data
-// Input's settings, no load facts.
-std::string GraphText(const fs::path& table) {
+// Input's settings, no load facts. `description`: the line under the Data
+// Input (a graph copied from another keeps that one's).
+std::string GraphText(const fs::path& table, const std::string& description = "") {
     nlohmann::json document = gui::detail::CreateSerializedGraphDocument("2.1");
     document["nodes"] = nlohmann::json::array(
         {{{"id", kDataInputId},
           {"type", static_cast<int>(gui::NodeType::DataInput)},
           {"name", "Data Input"},
-          {"description", ""},
+          {"description", description},
           {"parameters",
            {{"source_type", "file"},
             {"file_category", "tabular"},
@@ -284,6 +287,76 @@ void CheckDocumentRule() {
           "the line a CyxCloud source's Apply writes is left out");
 }
 
+// A completed load's line under a Data Input is what this session loaded,
+// whichever source it names: a graph copied from another and given a new
+// file (or a file path changed in Properties) keeps the old line until its
+// next load rewrites it, and that rewrite is not an edit. Each loader builds
+// its line from the shared shapes (data_input_parameters.h), so the rule
+// knows every one of them; a description the user typed stays a setting.
+void CheckLoadLines() {
+    const int data_input = static_cast<int>(gui::NodeType::DataInput);
+    const nlohmann::json table_source = {{"file_path", "exports/second_view.parquet"}, {"file_category", "tabular"}};
+    const auto left_out = [&](const std::string& description) {
+        const nlohmann::json document = {
+            {"nodes", nlohmann::json::array({{{"id", 1},
+                                              {"type", data_input},
+                                              {"name", "Features"},
+                                              {"description", description},
+                                              {"parameters", table_source}}})},
+            {"links", nlohmann::json::array()}};
+        return !cyxwiz::WithoutSessionState(document)["nodes"][0].contains("description");
+    };
+    Check(left_out("first_view.parquet\n1146 rows, 234 cols"),
+          "a load line naming the file the graph was copied with is left out");
+
+    // Each loader's own line, as the dialog writes it after a load.
+    struct Case {
+        int backend;
+        int64_t rows, cols;
+        size_t classes;
+        const char* expected;
+    };
+    for (const Case& c : {Case{1, 1146, 234, 0, "1146 rows, 234 cols"},
+                          Case{2, 52681, 12, 0, "52681 rows, 12 cols (disk-backed)"},
+                          Case{3, 120, 0, 3, "120 images, 3 classes"},
+                          Case{4, 80, 0, 4, "80 audio files, 4 classes"},
+                          Case{4, 80, 0, 0, "80 recordings with text"},
+                          Case{5, 500, 0, 2, "500 samples, 2 classes"}}) {
+        cyxwiz::loaders::AsyncLoadState state;
+        state.backend = c.backend;
+        state.rows = c.rows;
+        state.cols = c.cols;
+        state.num_classes = c.classes;
+        state.source_path = "data/other_source";
+        cyxwiz::loaders::DataLoader* loader = cyxwiz::loaders::GetByBackendTag(c.backend);
+        Check(loader != nullptr, "a loader for backend " + std::to_string(c.backend));
+        const std::string summary = loader->DescribeCompletedLoad(state).node_description_suffix;
+        Check(summary == c.expected, "backend " + std::to_string(c.backend) + " writes '" + summary + "'");
+        Check(cyxwiz::IsDataInputLoadSummary(summary), "recognised as a load summary: " + summary);
+        Check(left_out(cyxwiz::DataInputLoadDescription("other_source", summary)),
+              "its line under the node is left out whatever source it names: " + summary);
+    }
+
+    Check(!left_out("Scans from the second clinic\nkept for the audit"), "two lines the user typed are kept");
+    Check(!left_out("Second clinic\n1146 rows and more"), "a second line that is not a load summary is kept");
+    Check(!left_out("Second clinic\n1146 rows, 234 cols\nchecked"), "three lines are not a load line");
+    Check(!left_out("data/first_view.parquet\n1146 rows, 234 cols"), "a path is not a source's name");
+
+    // The run's identity does not read descriptions (TrainingGraphFingerprint
+    // hashes type, name and settings; WithoutSessionState feeds only the
+    // unsaved mark), so a stale line never changes it either.
+    gui::MLNode stale{};
+    stale.id = 1;
+    stale.type = gui::NodeType::DataInput;
+    stale.name = "Features";
+    stale.parameters = {{"file_path", "exports/second_view.parquet"}, {"file_category", "tabular"}};
+    stale.description = "first_view.parquet\n1146 rows, 234 cols";
+    gui::MLNode fresh = stale;
+    fresh.description = "second_view.parquet\n1146 rows, 234 cols";
+    Check(cyxwiz::TrainingGraphFingerprint({stale}, {}) == cyxwiz::TrainingGraphFingerprint({fresh}, {}),
+          "the run's fingerprint is the same with a stale or a fresh load line");
+}
+
 // When the mark appears, the log names what differs from the last save or
 // load, so a change nobody typed (a run or a panel writing into the graph)
 // can be traced to what wrote it.
@@ -308,6 +381,7 @@ void CheckChangeWords() {
 
 int main() {
     CheckDocumentRule();
+    CheckLoadLines();
     CheckChangeWords();
     ImGui::CreateContext();
     ImNodes::CreateContext();
@@ -357,6 +431,26 @@ int main() {
             Check(SavedGraphTestAccess::Fingerprint(editor) == saved, "the label column put back is no change");
             editor.GetNodeForConfiguration(kDenseId)->parameters["units"] = "4";
             Check(SavedGraphTestAccess::Fingerprint(editor) != saved, "a layer's setting is a change");
+        }
+        cyxwiz::DataRegistry::Instance().UnloadAll();
+
+        // A graph copied from another and given this file: its Data Input's
+        // line still names the other graph's file and what loaded there. The
+        // run's load rewrites it, and that is not a change either.
+        {
+            const fs::path copied = work / "copied.cyxgraph";
+            {
+                gui::NodeEditor written;
+                Check(written.LoadGraphFromString(GraphText(table, "first_view.parquet\n1146 rows, 234 cols")),
+                      "the copied graph loads from its text");
+                Check(SavedGraphTestAccess::Save(written, copied.string()), "the copied graph saves");
+            }
+            gui::NodeEditor editor;
+            Check(editor.LoadGraph(copied.string()), "the copied graph opens");
+            const auto saved = SavedGraphTestAccess::Fingerprint(editor);
+            LoadAsTrainDoes(editor, saved, "a graph whose line names the file it was copied with");
+            Check(editor.GetNodeForConfiguration(kDataInputId)->description.rfind("survival.csv\n", 0) == 0,
+                  "the load wrote this file's line: " + editor.GetNodeForConfiguration(kDataInputId)->description);
         }
         cyxwiz::DataRegistry::Instance().UnloadAll();
 

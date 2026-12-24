@@ -1,5 +1,6 @@
 #include "graph_run_identity.h"
 
+#include "data_input_parameters.h"
 #include "sha256_digest.h"
 #include "training_parameter_contract.h"
 
@@ -145,9 +146,12 @@ std::string SourceName(const std::string& path) {
 
 // The line a Data Input's Apply writes under the node: empty before any
 // Apply, then the source's name first ("survival.csv - label time", then
-// "survival.csv" and what loaded; "images/"; "file.csv (CyxCloud)").
+// "survival.csv" and what loaded; "images/"; "file.csv (CyxCloud)"). A
+// completed load's line is one whatever source it names (a graph copied
+// from another and given a new file keeps the old line until its next load,
+// which rewrites it).
 bool IsApplyDescription(const gui::MLNode& node, const std::string& description) {
-    if (description.empty()) return true;
+    if (description.empty() || IsDataInputLoadDescription(description)) return true;
     for (const char* key : {"file_path", "folder_path", "cloud_file_name"}) {
         const std::string name = SourceName(Parameter(node, key));
         if (!name.empty() && description.compare(0, name.size(), name) == 0) return true;

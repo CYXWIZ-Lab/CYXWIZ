@@ -3,6 +3,7 @@
 
 #include "../../core/async_task_manager.h"
 #include "../../core/audio_manifest.h"
+#include "../../core/data_input_parameters.h"
 #include "../../core/data_registry.h"
 #include "../../core/dataset_audit.h"
 #include "../../core/graph_compiler.h"  // PreprocessingDomain
@@ -177,9 +178,7 @@ CompletedLoadDescription AudioLoader::DescribeCompletedLoad(
     CompletedLoadDescription d;
     d.memory_is_estimate = false;
     // No classes: paired speech (recordings with their text).
-    d.node_description_suffix = state.num_classes == 0
-        ? std::to_string(state.rows) + " recordings with text"
-        : std::to_string(state.rows) + " audio files, " + std::to_string(state.num_classes) + " classes";
+    d.node_description_suffix = cyxwiz::AudioLoadSummary(state.rows, static_cast<int64_t>(state.num_classes));
 
     d.default_status_message = "Loaded audio from " +
         cyxwiz::PathText(cyxwiz::PathFromText(state.source_path).filename());
