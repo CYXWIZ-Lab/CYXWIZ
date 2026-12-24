@@ -6291,10 +6291,10 @@ target_link_libraries(test_speech_pitch_training PRIVATE cyxwiz-image-cv ${OpenC
 configure_training_executor_harness(test_speech_pitch_training)
 
 # Writes the Mels a trained speech model makes for its held-out recordings (TOFIX251 251.20b).
-add_executable(cyxwiz-held-out-mels tests/tool_held_out_mels.cpp)
-target_link_libraries(cyxwiz-held-out-mels PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
-target_link_libraries(cyxwiz-held-out-mels PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
-configure_training_executor_harness(cyxwiz-held-out-mels)
+add_executable(tool_held_out_mels tests/tool_held_out_mels.cpp)
+target_link_libraries(tool_held_out_mels PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(tool_held_out_mels PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(tool_held_out_mels)
 
 # ===== Test: the text to speech example: its corpus, 20 steps against PyTorch, trained and speaking (TOFIX251 251.20) =====
 add_executable(test_tiny_tts_example

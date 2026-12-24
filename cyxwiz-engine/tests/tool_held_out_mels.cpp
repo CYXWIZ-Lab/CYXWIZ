@@ -4,7 +4,7 @@
 // same recordings compare frame by frame. Speak needs a pitch head; this does
 // not.
 //
-//   cyxwiz-held-out-mels <run or checkpoint folder> <output folder>
+//   tool_held_out_mels <run or checkpoint folder> <output folder>
 //       [--project folder]     its cache/audio holds the prepared recordings
 //       [--part test|val]      test unless given
 //       [--rows N]             the first N recordings of the part
@@ -203,11 +203,11 @@ int main(int argc, char** argv) {
     try {
         const auto request = Read(argc, argv);
         if (!request) {
-            std::cerr << "usage: cyxwiz-held-out-mels <run or checkpoint folder> <output folder> [--project folder] "
+            std::cerr << "usage: tool_held_out_mels <run or checkpoint folder> <output folder> [--project folder] "
                          "[--part test|val] [--rows N]\n";
             return 2;
         }
-        if (!cyxwiz::test::BeginTrainingOracleTest("cyxwiz-held-out-mels")) return 1;
+        if (!cyxwiz::test::BeginTrainingOracleTest("tool_held_out_mels")) return 1;
         cyxwiz::SetProjectCacheRoot(request->project);
         (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
         Run(*request);
