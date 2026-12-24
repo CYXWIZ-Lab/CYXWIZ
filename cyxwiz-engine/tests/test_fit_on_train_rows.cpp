@@ -559,6 +559,32 @@ void CheckSuppliedInputs() {
     Expect({a[0], a[10], a[11], a[12]}, {(1 - 5.5) / sd, (100 - 5.5) / sd, (200 - 5.5) / sd, (1000 - 5.5) / sd},
            "the scaler learned from the training rows and transformed the supplied rows");
 
+    // Neither supplied input has a wire to the scaler. Both are dependencies
+    // because their rows join the training input before the transform.
+    const auto changed_val = write("new_val.csv", "note,a,kind\nx,300,odd\n");
+    const auto updated = pipeline(changed_val);
+    const bool val_stale = !run.CurrentNodeResult(updated, 2);
+    Check(run.ExecutePipeline(updated), "recompute the scaler after replacing Validation");
+    const auto after_val = registry.GetArrowDataset(run.NodeResults().at(2))->GetArrowTable();
+    Check(after_val->num_rows() == 12 && val_stale, "changed Validation must invalidate the old 13-row table");
+    Expect({Column(after_val, "a")[10]}, {(300 - 5.5) / sd}, "new Validation uses training statistics");
+
+    auto changed_test = nlohmann::json::parse(updated);
+    changed_test["nodes"][2]["parameters"]["file_path"] = write("new_test.csv", "a,y\n400,odd\n500,even\n");
+    const auto test_only = nlohmann::json{{"nodes", nlohmann::json::array({changed_test["nodes"][2]})},
+                                           {"links", nlohmann::json::array()}};
+    Check(run.ExecutePipeline(test_only.dump()), "refresh the supplied Test source separately");
+    Check(run.GetNodeRunFacts().at(2).stale, "a partial Test refresh marks the scaler result stale");
+    Check(!run.CurrentNodeResult(changed_test.dump(), 2), "a newer supplied Test result invalidates the scaler");
+    Check(run.ExecutePipeline(changed_test.dump()), "rerun using the refreshed Test source");
+    const auto after_test = registry.GetArrowDataset(run.NodeResults().at(2))->GetArrowTable();
+    Check(after_test->num_rows() == 13, "one validation and two test rows");
+    const auto values = Column(after_test, "a");
+    Expect({values[11], values[12]}, {(400 - 5.5) / sd, (500 - 5.5) / sd}, "new Test uses training statistics");
+    const auto stamp = run.GetNodeRunFacts().at(2).completion_id;
+    Check(run.ExecutePipeline(changed_test.dump()) && run.GetNodeRunFacts().at(2).completion_id == stamp,
+          "a repeat with unchanged supplied sources keeps the scaler");
+
     PipelineExecutor refused;
     const std::string bad_val = write("bad_val.csv", "b,kind\n1,odd\n");
     Check(!refused.ExecutePipeline(pipeline(bad_val)) &&

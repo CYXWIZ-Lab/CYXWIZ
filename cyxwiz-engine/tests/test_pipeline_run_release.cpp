@@ -300,6 +300,60 @@ int main() try {
         registry.ClearAllTabularDatasets();
     }
 
+    // Two branches feed a pinned join. Refreshing only the right branch
+    // must invalidate the join and its consumer, never its left sibling.
+    {
+        auto graph = nlohmann::json::parse(R"({
+            "nodes":[
+                {"id":55,"type":"SQLQuery","name":"After","parameters":{"sql_contract_version":"1","input_alias":"input","query":"SELECT * FROM input"}},
+                {"id":54,"type":"SQLQuery","name":"Join","parameters":{"sql_contract_version":"1","input_aliases":"lhs,rhs","query":"SELECT l.id FROM lhs l JOIN rhs r ON l.id = r.id"}},
+                {"id":53,"type":"SQLQuery","name":"Right","parameters":{"sql_contract_version":"1","input_alias":"input","query":"SELECT id FROM input WHERE id > 1"}},
+                {"id":52,"type":"SQLQuery","name":"Left","parameters":{"sql_contract_version":"1","input_alias":"input","query":"SELECT id FROM input"}},
+                {"id":51,"type":"DataInput","name":"Source","parameters":{"source_type":"file","type":"csv","has_header":"true"}}
+            ],
+            "links":[{"start_node":51,"end_node":53},{"start_node":51,"end_node":52},
+                     {"start_node":53,"end_node":54,"start_pin_index":0,"end_pin_index":1},
+                     {"start_node":52,"end_node":54,"start_pin_index":0,"end_pin_index":0},
+                     {"start_node":54,"end_node":55}]
+        })");
+        graph["nodes"][4]["parameters"]["file_path"] = csv_path.string();
+        cyxwiz::PipelineExecutor branches;
+        branches.SetIngestionCacheRoot((work_dir / "join").string());
+        Check(branches.ExecutePipeline(graph.dump()), "run both branches");
+        auto shown = branches.GetNodeRunFacts();
+        const auto left = shown.at(52).completion_id;
+        const auto joined = shown.at(54).completion_id;
+        Check(shown.at(55).rows == 2, "join returns the two matching rows");
+        const auto run_right = [&](const char* sql) {
+            graph["nodes"][2]["parameters"]["query"] = sql;
+            const nlohmann::json partial{
+                {"nodes", nlohmann::json::array({graph["nodes"][2], graph["nodes"][4]})},
+                {"links", nlohmann::json::array({graph["links"][0]})}};
+            const bool ok = branches.ExecutePipeline(partial.dump());
+            branches.SyncNodeRunFacts(shown);
+            return ok;
+        };
+        Check(run_right("SELECT id FROM input WHERE id > 2"), "refresh only the second join input");
+        Check(shown.at(52).completion_id == left && !shown.at(52).stale && !shown.at(53).stale,
+              "sibling remains current and the changed branch is fresh");
+        Check(shown.at(54).completion_id == joined && shown.at(54).stale && shown.at(55).stale,
+              "old join and descendant need a new run even with unchanged completion IDs");
+        Check(!branches.CurrentNodeResult(graph.dump(), 55) && branches.CurrentNodeResult(graph.dump(), 52),
+              "result lookup matches the indicators");
+        Check(branches.ExecutePipeline(graph.dump()), "refresh the join and its consumer");
+        branches.SyncNodeRunFacts(shown);
+        Check(!shown.at(54).stale && !shown.at(55).stale && shown.at(55).rows == 1 &&
+                  shown.at(54).completion_id != joined && shown.at(52).completion_id == left,
+              "updated join replaces stale results without recomputing its sibling");
+        Check(run_right("SELECT id FROM input WHERE id > 2") && !shown.at(55).stale,
+              "an unchanged branch leaves the join current");
+        Check(!run_right("SELECT missing_column FROM input") && shown.at(54).stale && shown.at(55).stale &&
+                  !shown.at(53).error.empty() && !shown.at(52).stale,
+              "failed partial run must not leave an earlier success current downstream");
+        branches.ReleaseAll();
+        registry.ClearAllTabularDatasets();
+    }
+
     // The runtime memory guard (TOFIX178 S0-e2): a step during which the
     // process grows by the safe budget stops with the numbers. The probe
     // reports 1 TB of growth after the step starts.
