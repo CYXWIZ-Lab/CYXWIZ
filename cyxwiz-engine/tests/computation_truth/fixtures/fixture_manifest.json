@@ -174,6 +174,11 @@
    "generator": "reference/generate_dqn_step_fixture.py",
    "generator_sha256": "388636a25b617237aa2bd219c428d72c5b873c9c4b910738df0a00f274ed7703"
   },
+  "duration_average_pytorch.json": {
+   "fixture_sha256": "9f60f247751bd5e56b5e5fd0c7ebb02451eeed9e43210d4555820b9661ddf03a",
+   "generator": "reference/generate_duration_average_fixtures.py",
+   "generator_sha256": "10d58a667b1d8861ee3a55b2ef8d661f4e55974a11d9739eb0cd944e8e305db8"
+  },
   "fasttext_reference.json": {
    "fixture_sha256": "fd0ffde600139afd2f6b5b1582d55dc928b08a529d533e174e36b325db4b3233",
    "generator": "reference/generate_fasttext_fixtures.py",

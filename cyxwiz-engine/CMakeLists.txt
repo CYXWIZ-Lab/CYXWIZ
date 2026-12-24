@@ -6904,6 +6904,43 @@ set_target_properties(test_computation_truth_length_regulator PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: the Duration Average (TOFIX251 251.20b) =====
+# DurationAverageModule (cyxwiz/sequential.h): one value per frame averaged over
+# each token's frames, against float64 slices in PyTorch
+# (reference/generate_duration_average_fixtures.py).
+set(CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/duration_average_pytorch.json"
+)
+add_executable(test_computation_truth_duration_average
+    tests/computation_truth/test_computation_truth_duration_average.cpp
+)
+target_include_directories(test_computation_truth_duration_average PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_duration_average PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_duration_average PRIVATE
+    CYXWIZ_DURATION_AVERAGE_FIXTURE="${CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_duration_average_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_duration_average>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_duration_average>/computation_truth_fixtures/duration_average_pytorch.json"
+    SOURCES "${CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_duration_average copy_test_computation_truth_duration_average_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_duration_average PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_duration_average PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Test: Monotonic Alignment (TOFIX251 251.16a) =====
 # MonotonicAlignmentModule (cyxwiz/sequential.h): monotonic alignment search on
 # the device, against the straight VITS loops in NumPy float32 fed the same
@@ -10153,6 +10190,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
     test_computation_truth_length_regulator
+    test_computation_truth_duration_average
     test_computation_truth_monotonic_alignment
     test_computation_truth_time_to_event
     test_computation_truth_sequence_windows
