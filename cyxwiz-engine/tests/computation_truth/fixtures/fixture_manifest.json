@@ -31,6 +31,11 @@
    "generator": "reference/generate_audio_node_fixtures.py",
    "generator_sha256": "396982cc3518d097363ebd9867b2780495f165deb4410821cbfb29fd34ced094"
   },
+  "audio_pitch_reference.json": {
+   "fixture_sha256": "d7047a0c9dc2956c8149bb87a3ab06acd0227515948564804e2e2209bcbbe3b6",
+   "generator": "reference/generate_audio_pitch_fixtures.py",
+   "generator_sha256": "7ef4bfc003cbc270402fc970c362cd9b0561cd52b5c84af4eee6f9325639fe46"
+  },
   "audio_resample_torchaudio.json": {
    "fixture_sha256": "2f63eb2af85de178a8e55183e08250eaca994ae24b65c77bfaf0aea7c886630f",
    "generator": "reference/generate_audio_dsp_fixtures.py",

@@ -412,6 +412,14 @@ own float32 result is from its float64 one (`float32_noise`), and a case may be
 10 times that off (4 times measured). `torch.istft` past the frames is wide too
 (1e-4, 3e-5 measured): the last samples are divided by a window that is nearly 0.
 
+`test_oracle_audio_pitch` (ctest `oracle_oracle_audio_pitch_<device>`) checks
+`MeasurePitch` against YIN's sums from the paper, written as straight loops in
+float64 (`fixtures/audio_pitch_reference.json`,
+`reference/generate_audio_pitch_fixtures.py`, plain Python): the same frames
+voiced and the same period, Hz within 1e-3. Then against tones of a known pitch
+at four sample rates, a glide that shows where each frame lies, sounds without a
+pitch, a clip alone and in a batch, and the mel spectrogram's frame counts.
+
 `test_audio_ingress` (ctest `oracle_audio_ingress_<device>`) checks what comes
 before: `AudioProcessing::ReadAudio` against `scipy.io.wavfile`
 (`fixtures/audio_decode_scipy.json`, same generator: 8, 16, 24 and 32 bit and

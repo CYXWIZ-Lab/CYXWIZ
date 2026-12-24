@@ -277,6 +277,7 @@ set(BACKEND_SOURCES
     src/algorithms/audio_dsp.cpp
     src/algorithms/audio_resample.cpp
     src/algorithms/audio_synthesis.cpp
+    src/algorithms/audio_pitch.cpp
     src/algorithms/utilities.cpp
     src/algorithms/rl_interface.cpp
     src/algorithms/rl/ppo.cpp

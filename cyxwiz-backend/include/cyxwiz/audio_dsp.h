@@ -5,8 +5,9 @@
 // Audio features on the ArrayFire device, batched over clips: the short-time
 // Fourier transform, power or magnitude spectrograms, the mel filterbank, log
 // and decibel scaling, MFCCs, delta features, band-limited resampling, the training
-// augmentations (gain, noise at an SNR, masks), and a mel spectrogram back into sound.
-// torchaudio is the oracle: every default and option follows torchaudio.functional /
+// augmentations (gain, noise at an SNR, masks), a mel spectrogram back into sound,
+// and the pitch of speech.
+// torchaudio is the oracle (of all but the pitch, see MeasurePitch): every default and option follows torchaudio.functional /
 // torchaudio.transforms 2.10, and test_oracle_audio_dsp and test_oracle_audio_synthesis
 // check them against its fixtures on CPU, CUDA and OpenCL. Everything computes in
 // float32 on the device the calling thread is on (ArrayFire's backend and device
@@ -364,6 +365,53 @@ struct MelToAudioOptions {
 // The features as the DSP core made them: undo any later normalization first.
 CYXWIZ_API af::array MelToAudio(const af::array& features, const AudioFeatureSpec& spec,
                                 const MelToAudioOptions& options = {}, int64_t length = 0);
+
+// ---- The pitch of speech ----
+
+// The version of MeasurePitch. A store of measured pitch keys on it: a change
+// that alters any result raises it.
+inline constexpr int kPitchVersion = 1;
+
+// What counts as a pitch. A lower f_min needs a longer piece of the recording
+// per value (three periods of f_min: 46 ms at 65 Hz); a wider range invites
+// values an octave off.
+struct CYXWIZ_API PitchSpec {
+    float f_min = 65.0f;              // Hz, the lowest pitch looked for
+    float f_max = 600.0f;             // Hz, the highest; at most sample_rate / 4
+    float threshold = 0.15f;          // 0 .. 1: how far from a repeating sound still counts as voiced
+    int pitch_version = kPitchVersion;  // settings from another version are refused
+};
+
+// Empty when pitch can be measured with these settings, otherwise why not.
+CYXWIZ_API std::string ValidatePitch(const PitchSpec& pitch, int sample_rate);
+
+// The pitch in Hz of waveforms (samples, clips) at each frame of the mel
+// spectrogram `mel` describes, 0 where there is none (silence, noise, an
+// unvoiced sound): (1, frames, clips), frames = FrameCount(mel, samples). Of
+// `mel` only sample_rate, n_fft, the hop, center and pad_mode are read, to place
+// the frames: value j is measured around the sample frame j is centred on
+// (j hop with center, j hop + n_fft / 2 without), to within a quarter of the
+// range's longest period. Past a clip's ends the samples are 0, whatever
+// pad_mode says.
+//
+// YIN (de Cheveigne and Kawahara, 2002), over two periods of f_min: the first
+// minimum of the cumulative mean normalized difference whose depth, refined by a
+// parabola, is under the threshold, at the lag a parabola through the
+// difference itself gives. A frame more than 50 dB under its clip's loudest
+// frame has no pitch, and neither has a frame with a value that is not finite.
+// A result may pass f_min or f_max by up to one sample of the period. A sound
+// whose pitch lies above f_max can be given a half or a third of it. Each frame
+// is measured on its own, so in real speech single frames can be an octave or
+// more too high. Computed in blocks of frames, so its working memory does not
+// grow with the clip's length.
+CYXWIZ_API af::array MeasurePitch(const af::array& waveforms, const AudioFeatureSpec& mel, const PitchSpec& pitch = {});
+
+// MeasurePitch on each clip's own first lengths[c] samples, as if the clip were
+// alone: samples after them are never read (NaN there changes nothing), and the
+// frames after FrameCount(mel, lengths[c]) are 0. `lengths` is an integer or
+// float vector, one value per clip, taken as 0 to samples.
+CYXWIZ_API af::array MeasurePitch(const af::array& waveforms, const af::array& lengths, const AudioFeatureSpec& mel,
+                                  const PitchSpec& pitch = {});
 
 }  // namespace audio
 }  // namespace cyxwiz

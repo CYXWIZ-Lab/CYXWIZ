@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 77,
+  "covered": 78,
   "gap": 30,
   "partial": 73
  },
@@ -3824,6 +3824,40 @@
       "masks/cases/time",
       "masks/cases/time_two_masks",
       "masks/cases/frequency_wider_than_axis"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::MeasurePitch",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "YIN against the paper's sums as straight loops in float64: the same frames voiced and Hz within 1e-3, 18 cases: tones, a tone in noise, vibrato, a glide, noise, a random walk, silence, an offset, silent ends, a hum after a loud tone, the ends of the range, periods of 5.6 samples, 22050 Hz, center on and off, a hop that does not divide n_fft; tones of 70 to 550 Hz at 8000 to 44100 Hz with and without their fundamental within 0.5 %; a glide read off its frames' centres; white noise, silence and a 50 Hz hum have no pitch; a clip alone and in a batch with NaN after its end; the mel spectrogram's frame count for clips of 1 to 5000 samples; every refusal; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_pitch",
+     "fixture": "audio_pitch_reference.json",
+     "cases": [
+      "cases/tone",
+      "cases/tone_no_center",
+      "cases/tone_noise",
+      "cases/vibrato",
+      "cases/glide",
+      "cases/noise",
+      "cases/noise_loose",
+      "cases/walk",
+      "cases/silence",
+      "cases/offset",
+      "cases/ends",
+      "cases/quiet_after_loud",
+      "cases/lowest",
+      "cases/highest",
+      "cases/below_range",
+      "cases/short_periods",
+      "cases/rate_22050",
+      "cases/one_frame"
      ]
     }
    ],
