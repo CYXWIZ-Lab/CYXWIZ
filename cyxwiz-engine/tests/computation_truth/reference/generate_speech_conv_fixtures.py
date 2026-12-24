@@ -125,23 +125,26 @@ def step_of(model: Voice, rows: list[dict[str, torch.Tensor]]) -> tuple[list[tor
     return [s / n for s, n in zip(sums, counts)], found
 
 
-def train(start: dict[str, torch.Tensor], batches) -> dict[str, Any]:
-    model = Voice().double()
+def train(start: dict[str, torch.Tensor], batches, make=Voice, step_of=step_of, weights=(1.0, 1.0, DURATION_WEIGHT),
+          steps: int = STEPS, held=HELD) -> dict[str, Any]:
+    """`make`'s model from `start`; `step_of` gives a batch's losses, each
+    counted by its weight, and what else is compared at every step."""
+    model = make().double()
     parameters = named(model, lambda p: p.data)
     for name, p in parameters.items():
         p.copy_(start[name])
     optimizer = torch.optim.SGD(model.parameters(), lr=LEARNING_RATE, momentum=MOMENTUM)
     run: dict[str, Any] = {"model": model, "losses": [], "durations": [], "held": {}}
-    for step in range(1, STEPS + 1):
+    for step in range(1, steps + 1):
         optimizer.zero_grad()
-        (mel, prior, duration), found = step_of(model, batches[(step - 1) % len(batches)])
-        (mel + prior + DURATION_WEIGHT * duration).backward()
+        losses, found = step_of(model, batches[(step - 1) % len(batches)])
+        sum(w * loss for w, loss in zip(weights, losses)).backward()
         if step == 1:
             run["gradients"] = snapshot(named(model, lambda p: p.grad))
         optimizer.step()
-        run["losses"].append([float(v.detach()) for v in (mel, prior, duration)])
+        run["losses"].append([float(v.detach()) for v in losses])
         run["durations"].append(found)
-        if step in HELD:
+        if step in held:
             run["held"][step] = snapshot(parameters)
     return run
 

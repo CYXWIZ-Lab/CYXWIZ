@@ -1035,7 +1035,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "covered",
-   "checks": "one value per frame averaged over each token's frames vs float64 slices in PyTorch within 2e-6, 9 cases: padding on both axes with NaN in the frames no token owns, voiced (0 and 1) and any weights, a token without a weighted frame, a row whose weights are all 0, tokens of 0, 1 and hundreds of frames, a row cut at the frames, repeat_interleave undone; engine vs engine: the Length Regulator's frames average to its input, Predicted passes through exactly with the shift on real tokens only and 0 on a padded one, Values read over Predicted, no gradient for any input, a prediction that is not finite refused on a real token and not read on a padded one, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "one value per frame averaged over each token's frames vs float64 slices in PyTorch within 2e-6, 9 cases: padding on both axes with NaN in the frames no token owns, voiced (0 and 1) and any weights, a token without a weighted frame, a row whose weights are all 0, tokens of 0, 1 and hundreds of frames, a row cut at the frames, repeat_interleave undone; engine vs engine: the Length Regulator's frames average to its input, Predicted passes through exactly with the shift on real tokens only and 0 on a padded one, Values read over Predicted, no gradient for any input, a prediction that is not finite refused on a real token and not read on a padded one, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a voice model that reads the recordings' pitch per character, 20 steps vs PyTorch's own modules on each recording alone: each character's average (the pitch loss's target), the four losses and every parameter",
    "evidence": [
     {
      "test": "test_computation_truth_duration_average",
@@ -1050,6 +1050,17 @@
       "cases/many_frames",
       "cases/cut_row",
       "cases/round_trip"
+     ]
+    },
+    {
+     "test": "test_speech_conv_training",
+     "fixture": "speech_pitch_pytorch.json",
+     "cases": [
+      "parameter_gradients",
+      "losses",
+      "durations",
+      "averages",
+      "held"
      ]
     }
    ],
