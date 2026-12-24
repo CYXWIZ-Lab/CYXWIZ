@@ -507,6 +507,11 @@ void CheckMeasured() {
           many_steps, few_steps);
     twice("decoder, 3 passes", T::CyxTransformerDecoder, with({{"dropout", "0.1"}, {"norm_first", "true"}, {"repeat", "3"}}),
           many_steps, few_steps);
+    twice("decoder, 3 passes, norm last", T::CyxTransformerDecoder,
+          with({{"dropout", "0"}, {"norm_first", "false"}, {"repeat", "3"}}), many_steps, few_steps);
+    twice("decoder, 3 passes, step embedding", T::CyxTransformerDecoder,
+          with({{"dropout", "0"}, {"norm_first", "true"}, {"repeat", "3"}, {"step_signal", "step_embedding"}}),
+          many_steps, few_steps);
     // Two of a kind: the second holds the last step's values while the first runs
     const Layer encoder{T::TransformerEncoder, {{"d_model", "128"}, {"num_heads", "4"}, {"dim_feedforward", "512"}}};
     cases.push_back({"two encoders", Chain("[128, 128]", {encoder, encoder, flatten, head}), 32});

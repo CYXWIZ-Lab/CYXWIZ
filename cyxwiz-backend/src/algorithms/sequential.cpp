@@ -996,10 +996,9 @@ size_t TransformerDecoderModule::CachedElementsPerSample(const std::vector<size_
     if (options.sandwich_norm) block += 4 * row + 2 * seq;
     if (gated) block += row;
     // A looped block (repeat > 1) keeps one block's caches per pass, and each
-    // later pass's input: a post-norm one in both layouts. A step embedding
-    // makes the first pass's input too.
+    // later pass's input. A step embedding makes the first pass's input too.
     const size_t passes = static_cast<size_t>(options.repeat);
-    size_t between = (passes - 1) * (norm_first_ ? 1 : 2) * row;
+    size_t between = (passes - 1) * row;
     if (options.step_signal == TransformerStepSignal::StepEmbedding) between += row;
     return passes * block + between;
 }

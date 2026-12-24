@@ -128,7 +128,6 @@ Tensor TransformerEncoderLayer::Forward(const Tensor& input) {
 
 Tensor TransformerEncoderLayer::Forward(const Tensor& input, const Tensor* src_mask) {
     ValidateTransformerSequence(input, d_model_);
-    cached_input_ = input;
 
     if (norm_first_) {
         // Pre-LN: x + attn(norm(x))
@@ -575,7 +574,6 @@ Tensor TransformerDecoderLayer::ForwardBlock(const Tensor& input) {
         throw std::invalid_argument("TransformerDecoderLayer expects [batch, seq_len, d_model] input");
     }
     ValidateTransformerSequence(input, d_model_);
-    cached_input_ = input;
     cached_has_cross_attention_ = false;
 
     if (shape[1] > static_cast<size_t>(std::numeric_limits<int>::max())) {
@@ -653,7 +651,6 @@ Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
     // The caller's tgt_mask is arbitrary here: keep self-attention on the
     // ArrayFire path, which applies the mask as given.
     self_attn_->ClearStandardMaskDeclaration();
-    cached_input_ = tgt;
     cached_has_cross_attention_ = true;
 
     const auto& shape = tgt.Shape();
