@@ -381,7 +381,8 @@ af::array MeasurePitch(const af::array& waveforms, const af::array& lengths, con
     for (int c = 0; c < kCandidates; ++c)
         hz = af::select(state == static_cast<double>(c + 1),
                         static_cast<float>(mel.sample_rate) / period(af::span, af::span, c), hz);
-    hz = af::moddims(af::transpose(hz), 1, frames, count);
+    // Past a clip's end the path stands still in its last state.
+    hz = af::select(real, af::moddims(af::transpose(hz), 1, frames, count), 0.0);
     hz.eval();
     return hz;
 }
