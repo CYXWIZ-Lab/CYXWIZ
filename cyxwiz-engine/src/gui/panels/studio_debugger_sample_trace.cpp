@@ -14,7 +14,13 @@ namespace cyxwiz {
 namespace st = sample_trace;
 namespace bh = backward_history;
 
+struct PinCursor {
+    int section = 0;
+    size_t event = SIZE_MAX, element = 0, stage = 0, resolved = SIZE_MAX;
+};
+
 struct StudioDebuggerPanel::SampleTraceView {
+    PinCursor pin;
     std::string project, run, error;
     int epoch = 0;
     size_t slot = 0, head = 0;
@@ -244,7 +250,215 @@ void Audit(const TrainingRunRecord& r) {
         ImGui::EndTable();
     }
 }
-void AuditPath(const StudioRecording& graph,const st::Facts& f,const bh::Pass* pass,size_t head) {
+std::string PinLabel(const bh::Event& e, size_t index) {
+    return std::to_string(index+1)+"   "+e.name+" #"+std::to_string(e.node)+
+        (e.input?"   In ":"   Out ")+(e.pin<0?"?":std::to_string(e.pin))+
+        (e.call>1?"   Call "+std::to_string(e.call):"");
+}
+
+void SelectPin(PinCursor& pin,const bh::Pass& pass,size_t slot,size_t next) {
+    size_t element=0;
+    if (pin.event<pass.events.size()) {
+        const auto& a=pass.events[pin.event];
+        const auto& b=pass.events[next];
+        const auto width=st::Gradient(a.values,a.shape,pass.rows.size(),slot).width;
+        const auto other=st::Gradient(b.values,b.shape,pass.rows.size(),slot).width;
+        if (other && pin.element<width) {
+            const auto mapped=bh::MapIndex(pass,pin.event,next,slot*width+pin.element);
+            if (mapped && *mapped/other==slot) element=*mapped%other;
+        }
+    }
+    pin.event=next;
+    pin.element=element;
+    pin.section=0;
+}
+
+// Follow only the prediction route. A shared pin keeps the current head.
+void FollowHead(const StudioRecording& graph, const std::vector<const bh::Event*>& losses,
+                const bh::Event& selected, size_t& head) {
+    if (losses.size()<2) return;
+    std::optional<size_t> owner;
+    for (size_t h=0;h<losses.size();++h) {
+        const auto& loss=*losses[h];
+        if (&selected==&loss) { head=h; return; }
+        std::vector<int> seen;
+        auto reaches=[&](auto&& self,int id)->bool {
+            if (seen.size()>=512 || std::find(seen.begin(),seen.end(),id)!=seen.end()) return false;
+            seen.push_back(id);
+            for (const auto& edge:graph.edges) {
+                if (edge[2]!=id || (id==loss.node && edge[3]!=loss.pin)) continue;
+                if (selected.input ? (id==selected.node && edge[3]==selected.pin) :
+                                     (edge[0]==selected.node && edge[1]==selected.pin)) return true;
+                if (self(self,edge[0])) return true;
+            }
+            return false;
+        };
+        if (!reaches(reaches,loss.node)) continue;
+        if (owner) return;
+        owner=h;
+    }
+    if (owner) head=*owner;
+}
+
+void PinLinks(const bh::Pass& pass,PinCursor& pin,size_t slot,size_t width) {
+    const auto current=pin.event;
+    const auto& ev=pass.events[current];
+    const size_t index=slot*width+pin.element;
+    std::vector<size_t> branches;
+    size_t outputs=0;
+    for (size_t i=0;i<pass.events.size();++i) {
+        const auto& e=pass.events[i];
+        if (!e.input && e.node==ev.node && e.pin==ev.pin) ++outputs;
+        if (ev.pin>=0 && !ev.input && e.input && e.source==ev.node && e.output==ev.pin)
+            branches.push_back(i);
+    }
+    const bool split=branches.size()>1;
+    const bool multiple_sources=ev.input && std::count_if(pass.events.begin(),pass.events.end(),
+        [&](const auto& e){return !e.input && ev.source==e.node && ev.output==e.pin;})>1;
+    if (multiple_sources || outputs>1)
+        Note("Several calls share this pin. Select the call in the event list.",DebuggerWarning());
+    if (split) {
+        CardHeading("Branch sum");
+        const auto check=outputs==1 && width ? bh::CheckBranch(pass,current,index,branches) : std::nullopt;
+        if (check) {
+            Fact("Sum of returns",Number(check->sum));
+            Fact("Saved output",Number(ev.values[index]));
+            Note(check->matches?"Within tolerance":"Outside tolerance",
+                 check->matches?DebuggerSuccess():DebuggerWarning());
+            if (ImGui::TreeNode("Precision and residual")) {
+                ImGui::TextWrapped("Sum %.14g\nOutput %.14g\nResidual %.9g\nLimit %.9g",
+                    check->sum,ev.values[index],check->residual,check->tolerance);
+                Note("Sum minus output, checked before display rounding. Limit is 1e-6 + 1e-5 times the absolute output.");
+                ImGui::TreePop();
+            }
+        } else Note("Incomplete or ambiguous branch evidence. No sum verdict.",DebuggerWarning());
+    }
+    for (size_t i=0;i<pass.events.size();++i) {
+        const auto& e=pass.events[i];
+        const bool same=e.node==ev.node && e.module==ev.module && e.call==ev.call && e.input!=ev.input;
+        const bool upstream=ev.input && ev.source>=0 && ev.output>=0 && !e.input &&
+                            e.node==ev.source && e.pin==ev.output;
+        const bool branch=std::find(branches.begin(),branches.end(),i)!=branches.end();
+        if (!same && !(upstream && !multiple_sources) && !(branch && outputs==1)) continue;
+        ImGui::PushID(static_cast<int>(i));
+        std::string label=upstream?"Source":same?(ev.input?"Inspect output":"Inspect input"):"Return";
+        label+=" "+std::to_string(e.pin);
+        if (ui::SecondaryButton(label.c_str())) SelectPin(pin,pass,slot,i);
+        Tip("Inspect this recorded event. Keep the element when a direct mapping exists.");
+        SameLineIfFits(120.f);
+        Note(PinLabel(e,i));
+        if (branch && split) Fact("Contribution",width && e.shape==ev.shape && index<e.values.size()
+                                   ? Number(e.values[index]) : "Unavailable");
+        ImGui::PopID();
+    }
+}
+
+const bh::RowLoss* RowTerms(const bh::Pass& pass,const bh::Event& ev) {
+    const bh::RowLoss* match=nullptr;
+    for (const auto& item:pass.losses) if (item.node==ev.node && item.pin==ev.pin) {
+        if (match) return nullptr;
+        match=&item;
+    }
+    return match;
+}
+
+void AllHeads(const bh::Pass& pass,size_t slot) {
+    if (pass.weights.size()<2) return;
+    double row=0,batch=0;
+    for (size_t i=0;i<pass.weights.size();++i) {
+        const auto it=std::find_if(pass.events.begin(),pass.events.end(),[&](const bh::Event& e){
+            return e.input && e.op=="Loss" && -2LL-e.module==static_cast<long long>(i);
+        });
+        const auto* term=it==pass.events.end()?nullptr:RowTerms(pass,*it);
+        const auto v=term?bh::Contribution(*term,slot,pass.weights[i]):std::nullopt;
+        if (!v) { Note("Combined total unavailable. A head is missing exact terms."); return; }
+        row+=*v;
+        batch+=double(term->reduced)*pass.weights[i];
+    }
+    Fact("Row across all heads",Number(row));
+    Fact("Batch across all heads",Number(batch));
+    Tip("Sum of weighted head losses before any separate regularization.");
+}
+
+void LossDetail(const bh::Pass& pass,const bh::Event& ev,size_t& slot) {
+    CardHeading("Cross-entropy contribution");
+    Note(ev.name+" #"+std::to_string(ev.node),DebuggerBright());
+    const auto h=static_cast<size_t>(-2LL-ev.module);
+    const auto* loss=RowTerms(pass,ev);
+    if (!loss || h>=pass.weights.size()) {
+        Note("No exact reduction was recorded for this head. A prediction or gradient alone cannot recover it.");
+        return;
+    }
+    const auto weight=pass.weights[h];
+    const auto value=bh::Contribution(*loss,slot,weight);
+    if (!value) { Note("Reduction is undefined or non-finite.",DebuggerWarning()); return; }
+    Note(!loss->valid[slot]?"Ignored by this head":loss->mass[slot]==0?"Zero target weight":"Included",
+         !loss->valid[slot]?DebuggerMuted():DebuggerSuccess());
+    Fact("Weighted row term",Number(loss->terms[slot]));
+    Tip("Cross-entropy after class weighting and smoothing, before batch reduction.");
+    if (loss->mean) {
+        Fact("Row share of divisor",Number(loss->mass[slot]));
+        Tip("Amount this row adds to the mean divisor before smoothing. A zero weight can still leave a smoothed term.");
+    }
+    if (loss->class_weight_count && ImGui::TreeNode("Class weights")) {
+        for (size_t j=0;j<loss->class_weights.size();++j)
+            Fact(("Class "+std::to_string(j)).c_str(),Number(loss->class_weights[j]));
+        if (loss->class_weight_count>loss->class_weights.size()) Note("Showing the first 128 class weights.");
+        ImGui::TreePop();
+    }
+    Fact("Label smoothing",Percent(loss->smoothing));
+    Fact(loss->mean?"Mean divisor":"Sum divisor",Number(loss->denominator));
+    Fact("Head weight",Number(weight));
+    Fact("Row contribution",Number(*value));
+    Note("Row term divided by the divisor, then multiplied by the head weight.");
+    double total=0,peak=0;
+    size_t largest=0;
+    for (size_t i=0;i<pass.rows.size();++i) {
+        const auto v=bh::Contribution(*loss,i,weight);
+        if (!v) { Note("Batch total unavailable."); return; }
+        total+=*v;
+        if (std::abs(*v)>peak) { peak=std::abs(*v); largest=i; }
+    }
+    const double saved=double(loss->reduced)*weight;
+    ImGui::Separator();
+    Fact("Sum of row contributions",Number(total));
+    Fact("Recorded weighted head",Number(saved));
+    const bool ok=std::abs(total-saved)<=1e-6+1e-5*std::abs(saved);
+    Note(ok?"Within tolerance":"Outside tolerance",ok?DebuggerSuccess():DebuggerWarning());
+    Tip("The head total excludes other losses and regularization. Limit is 1e-6 + 1e-5 times its magnitude.");
+    AllHeads(pass,slot);
+    const auto ratio=peak?std::abs(*value)/peak:0;
+    Score("Relative to largest row",ratio,Percent(ratio),DebuggerInfo());
+    if (ui::SecondaryButton("Largest magnitude",peak>0)) slot=largest;
+    Tip("Select the slot with the largest absolute contribution in this head.");
+}
+
+void TransformDetail(const bh::Pass& pass,size_t slot,PinCursor& pin) {
+    CardHeading("Recorded transformations");
+    if (pass.transforms.empty() || slot>=pass.transforms.front().decisions.size()) {
+        Note("No per-draw history for this slot. Saved connections show only the graph route.");
+        return;
+    }
+    if (pass.transforms.size()==32) Note("History is limited to the first 32 stages.");
+    if (pin.stage>=pass.transforms.size()) pin.stage=0;
+    ImGui::PushID("stages");
+    Pager(pin.stage,pass.transforms.size());
+    ImGui::PopID();
+    for (size_t i=0;i<pass.transforms.size();++i) {
+        const auto& step=pass.transforms[i];
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::Selectable((std::to_string(i+1)+"   "+step.name).c_str(),i==pin.stage)) pin.stage=i;
+        if (i==pin.stage) {
+            Fact("Before",step.before);
+            Fact("After",step.after);
+            Note(step.decisions[slot],DebuggerBright());
+        }
+        ImGui::PopID();
+    }
+    Note("Recorded during batch assembly. Earlier dataset preparation may be outside this history.");
+}
+
+void AuditPath(const StudioRecording& graph,const st::Facts& f,const bh::Pass* pass,size_t head,PinCursor* pin=nullptr,size_t slot=0) {
     CardHeading("Saved graph");
     const auto name=[&](int id) {
         const auto* n=graph.Find(id);
@@ -276,6 +490,22 @@ void AuditPath(const StudioRecording& graph,const st::Facts& f,const bh::Pass* p
                 if (links>=128) return;
                 ++links;
                 Note(name(edge[0])+"  pin "+std::to_string(edge[1])+" -> "+name(id)+"  pin "+std::to_string(edge[3]));
+                if (pin) {
+                    size_t match=0,count=0;
+                    for (const auto& e:pass->events) {
+                        if (e.input && e.node==id && e.pin==edge[3] && e.source==edge[0] && e.output==edge[1]) {
+                            ++count;
+                            match=&e-pass->events.data();
+                        }
+                    }
+                    if (count==1) {
+                        ImGui::PushID(static_cast<int>(links));
+                        const auto label="Inspect event "+std::to_string(match+1);
+                        if (ui::SecondaryButton(label.c_str())) SelectPin(*pin,*pass,slot,match);
+                        Tip("Follow this connection to its recorded backward event.");
+                        ImGui::PopID();
+                    } else Note(count?"Several backward calls. Choose a pin event.":"No recorded backward event.");
+                }
             }
         };
         visit(visit,loss->node);
@@ -283,7 +513,7 @@ void AuditPath(const StudioRecording& graph,const st::Facts& f,const bh::Pass* p
         if (links>=128) Note("Showing up to 128 links.");
         ImGui::TreePop();
     }
-    Note("Saved wiring only. Per-item transform parameters are unavailable.");
+    Note("Saved wiring describes connections. Only recorded transformations establish what ran for this slot.");
 }
 void GridCell(const std::string& label, int key, size_t& index, float intensity, int gap, ImVec4 base = DebuggerSuccess()) {
     ImGui::PushID(key);
@@ -306,7 +536,8 @@ void GridCell(const std::string& label, int key, size_t& index, float intensity,
     if (clicked) index=static_cast<size_t>(key);
     ImGui::PopID();
 }
-void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, size_t& head, bool inspector) {
+void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, size_t& head,
+              const StudioRecording& graph, PinCursor& pin, bool inspector) {
     const auto rows=pass.rows.size();
     if (!rows) { Note("This batch has no ordered row IDs."); return; }
     if (slot>=rows) slot=0;
@@ -319,14 +550,48 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
         if (ImGui::BeginCombo("##lossHead", losses[head]->name.c_str())) {
             for (size_t h=0; h<losses.size(); ++h) {
                 ImGui::PushID(static_cast<int>(h));
-                if (ImGui::Selectable(losses[h]->name.c_str(),h==head)) head=h;
+                if (ImGui::Selectable(losses[h]->name.c_str(),h==head)) {
+                    head=h;
+                    pin.event=losses[h]-pass.events.data();
+                    pin.element=0;
+                }
                 ImGui::PopID();
             }
             ImGui::EndCombo();
         }
         Tip("Inspect this loss head's own gradient at the prediction pin.");
     }
-    const auto& ev=*losses[head];
+    if (pin.event>=pass.events.size()) pin.event=static_cast<size_t>(losses[head]-pass.events.data());
+    if (!inspector) {
+        const char* const sections[]={"Selected pin","Transform history","Loss contribution"};
+        SubViewSelector("##batchDetails",sections,3,&pin.section);
+        if (pin.section==0) {
+            ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::BeginCombo("##backwardEvent",PinLabel(pass.events[pin.event],pin.event).c_str())) {
+                for (size_t i=0;i<pass.events.size();++i) {
+                    ImGui::PushID(static_cast<int>(i));
+                    if (ImGui::Selectable(PinLabel(pass.events[i],i).c_str(),i==pin.event))
+                        SelectPin(pin,pass,slot,i);
+                    if (i==pin.event) ImGui::SetItemDefaultFocus();
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            Tip("Recorded pin events in backward execution order. In and Out refer to the forward graph.");
+            if (ui::SecondaryButton("Earlier",pin.event>0)) SelectPin(pin,pass,slot,pin.event-1);
+            SameLineIfFits(75.f);
+            if (ui::SecondaryButton("Later",pin.event+1<pass.events.size())) SelectPin(pin,pass,slot,pin.event+1);
+            SameLineIfFits(110.f);
+            if (ui::SecondaryButton("Loss input")) SelectPin(pin,pass,slot,losses[head]-pass.events.data());
+            if (pin.resolved!=pin.event) {
+                FollowHead(graph,losses,pass.events[pin.event],head);
+                pin.resolved=pin.event;
+            }
+        }
+    }
+    const auto& ev=pin.section==0?pass.events[pin.event]:*losses[head];
+    const bool gradient=pin.section==0 && !ev.Structural();
+
     const float scale=st::Scale(ev.values);
     if (!inspector) {
         ImGui::TextWrapped("Batch %d    %zu rows    Update %d",pass.batch,rows,pass.update);
@@ -342,18 +607,19 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
             for (size_t i=start; i<std::min(rows,start+64); ++i) {
                 ImGui::TableNextColumn();
                 const auto s=st::Gradient(ev.values,ev.shape,rows,i);
-                GridCell(std::to_string(pass.rows[i]),static_cast<int>(i),slot,scale>0 ? s.peak/scale : 0.f,
-                         s.complete()?0:s.values.empty()?2:1);
+                GridCell(std::to_string(pass.rows[i]),static_cast<int>(i),slot,gradient && scale>0 ? s.peak/scale : 0.f,
+                         !gradient || s.complete()?0:s.values.empty()?2:1);
                 if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Slot %zu   Row %lld\n%zu of %zu gradient values\n%s",i+1,
+                    if (!gradient) ImGui::SetTooltip("Slot %zu   Row %lld",i+1,static_cast<long long>(pass.rows[i]));
+                    else ImGui::SetTooltip("Slot %zu   Row %lld\n%zu of %zu gradient values\n%s",i+1,
                         static_cast<long long>(pass.rows[i]),s.values.size(),s.width,
                         s.values.empty()?"No values for this slot":("Peak magnitude  "+Number(s.peak)).c_str());
                 }
             }
             ImGui::EndTable();
         }
-        Note("Peak gradient magnitude   0 to "+Number(scale));
-        if (ev.count>ev.values.size()) Note("~ partial gradient     x no values recorded",DebuggerWarning());
+        if (gradient && scale>0) Note("Peak gradient magnitude   0 to "+Number(scale));
+        if (gradient && ev.count>ev.values.size()) Note("~ partial gradient     x no values recorded",DebuggerWarning());
         if (ImGui::TreeNode("Recording identity")) {
             Note("Dataset"); Note(pass.dataset.empty()?"Unknown":pass.dataset);
             Note("Partition"); Note(pass.partition.empty()?"Unverified":pass.partition);
@@ -375,22 +641,53 @@ void Training(const TrainingRunRecord& run, const bh::Pass& pass, size_t& slot, 
         }
         Fact("Slots in this batch",order+(repeats>16?" ...":""));
     }
-    Note(s.complete()?"Gradients complete":s.values.empty()?"No gradients saved":"Partial gradients",
-         s.complete()?DebuggerSuccess():DebuggerWarning());
+    if (pin.section==1) {
+        TransformDetail(pass,slot,pin);
+        AuditPath(graph,run.trace,&pass,head,&pin,slot);
+        return;
+    }
+    if (pin.section==2) LossDetail(pass,ev,slot);
+    else {
+        Note(PinLabel(ev,pin.event),DebuggerBright());
+        if (const auto* n=graph.Find(ev.node);n && n->name!=ev.name)
+            Fact("Saved graph",n->name+" #"+std::to_string(ev.node));
+        if (ev.Structural()) {
+            Note(ev.note,DebuggerInfo());
+            if (ev.op=="Embedding" && ev.input)
+                Note("Token IDs are discrete indices. Embedding weights can learn, but IDs have no derivative.");
+            PinLinks(pass,pin,slot,0);
+            return;
+        }
+        if (s.width) Fact("Values saved",std::to_string(s.values.size())+" of "+std::to_string(s.width));
+        Note(s.complete()?"Gradients complete":s.values.empty()?"No gradients saved":"Partial gradients",
+             s.complete()?DebuggerSuccess():DebuggerWarning());
+        if (pin.element>=s.width) pin.element=0;
+        if (s.width>1) {
+            int element=static_cast<int>(pin.element);
+            ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::SliderInt("##element",&element,0,static_cast<int>(std::min<size_t>(s.width-1,INT_MAX/2)),
+                                 "Element %d",ImGuiSliderFlags_AlwaysClamp)) pin.element=element;
+            Tip("Zero-based position in this slot. Ctrl-click to enter a position.");
+        }
+        if (s.width) Fact("Signed gradient",pin.element<s.values.size()?Number(s.values[pin.element]):"Unavailable");
+        PinLinks(pass,pin,slot,s.width);
+    }
+    ImGui::Separator();
     const bool scores=pass.columns && losses.size()==1;
     if (scores) {
         const auto first=pass.scores.begin()+slot*pass.columns;
         Result(run,st::Predict({first,first+pass.columns},"softmax",st::Target(pass.targets,rows,slot,pass.columns)),false);
-    } else Note("Training target, prediction and individual loss unavailable.");
+    } else Note("Separate prediction scores unavailable.");
+    if (pin.section==2) return;
     ImGui::Separator();
-    CardHeading("Loss input gradient");
+    CardHeading(ev.op=="Loss"?"Loss input gradient":"Pin gradient");
     ImGui::TextWrapped("Node %d   Pin %d   %zu / %zu",ev.node,ev.pin,s.values.size(),s.width);
     if (!s.width) { Note("The gradient shape cannot be mapped to batch rows."); return; }
     if (s.values.empty()) { Note("Capture ended before this slot. Missing entries are unknown."); return; }
     Note("Batch scale   0 to "+Number(scale)+". Bars show magnitude. Numbers retain their signs.");
     const size_t end=std::min<size_t>(s.width,128);
     for (size_t i=0; i<end; ++i) {
-        const auto name=run.class_names.size()==s.width ? Class(run,static_cast<int>(i)) : "Index "+std::to_string(i);
+        const auto name=ev.op=="Loss" && run.class_names.size()==s.width ? Class(run,static_cast<int>(i)) : "Index "+std::to_string(i);
         if (i>=s.values.size()) { Fact(name.c_str(),"Missing"); continue; }
         const auto v=s.values[i];
         Score(name,scale>0 ? std::abs(v)/scale : 0.,Number(v),DebuggerInfo());
@@ -411,6 +708,8 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
         if (cursor.trace && cursor.trace->run==r.run_id && cursor.trace->project==project) {
             view->audit_source=cursor.trace->audit_source;
             view->section=cursor.trace->section;
+            view->pin.section=cursor.trace->pin.section;
+            view->head=cursor.trace->head;
         }
         cursor.trace=view;
         view->epoch=cursor.epoch;
@@ -551,8 +850,8 @@ void StudioDebuggerPanel::RenderSampleTrace(bool inspector) {
             if (view.loading) { Note("Reading saved batch..."); return; }
             if (!view.error.empty()) { Note(view.error,DebuggerWarning()); return; }
             if (view.batch) {
-                if (tab==3) Training(r,*view.batch,view.slot,view.head,false);
-                Training(r,*view.batch,view.slot,view.head,inspector);
+                if (tab==3) Training(r,*view.batch,view.slot,view.head,Recording(),view.pin,false);
+                Training(r,*view.batch,view.slot,view.head,Recording(),view.pin,inspector);
             }
             else {
                 Note(view.epoch>bh::kEpochs ? "Backward history covers only the first eight epochs." :

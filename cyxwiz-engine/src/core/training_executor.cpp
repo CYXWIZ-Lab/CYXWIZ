@@ -46,6 +46,7 @@
 #include "sequence_tag_metrics.h"
 #include "training_batcher_setup.h"
 #include "sample_trace_sources.h"
+#include "image_dataset_batcher.h"
 #include "sample_trace_partition.h"
 #include "training_parameter_contract.h"
 #include "../plugin/registries/plugin_training_hook_manager.h"
@@ -3878,6 +3879,16 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         }
 
         CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::GetNextBatch, epoch, batch_num + 1, total);
+        const bool trace_batch = batch_num == 0 && studio_live_ && studio_live_->record_history &&
+            epoch >= 1 && epoch <= backward_history::kEpochs && !preference_reference_ &&
+            !studio_graph_.empty() && (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save);
+        std::shared_ptr<backward_history::ImageReceipt> image_receipt;
+        if (trace_batch) {
+            if (const auto* images=dynamic_cast<const ImageDatasetBatcher*>(sample_trace::Prepared(batches.Batcher()))) {
+                image_receipt=std::make_shared<backward_history::ImageReceipt>();
+                images->TraceFirstBatch(image_receipt);
+            }
+        }
         const auto fetch_start = std::chrono::steady_clock::now();
         if (!batches.Next(step)) break;
         TrainingProfileStageFence();
@@ -3915,10 +3926,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             // Install before forward so a fused dense chain cannot hide a backward call.
             StudioRecording history_graph;
             std::optional<backward_history::Recorder> history;
-            if (studio_live_ && studio_live_->record_history && batch_num == 1 &&
-                epoch >= 1 && epoch <= backward_history::kEpochs && !preference_reference_ &&
-                step.batch && !step.batch->HasSparseFeatures() && !studio_graph_.empty() &&
-                (!layer_snapshot_schedule_ || layer_snapshot_schedule_->save)) {
+            if (trace_batch && step.batch && !step.batch->HasSparseFeatures()) {
                 history_graph = StudioRecording::Decode(studio_graph_);
                 backward_history::Pass record;
                 record.run = snapshot_run_record_.run_id;
@@ -3932,6 +3940,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     ? resume_identity_.partition_fingerprint : "roles-v1:" + snapshot_run_record_.trace.membership;
                 record.device = GetLiveMetrics().randomness.execution_device;
                 if (step.batch->row_ids.size() <= 65536) record.rows = step.batch->row_ids;
+                if (image_receipt && !record.rows.empty() && image_receipt->rows==record.rows)
+                    record.transforms=std::move(image_receipt->steps);
                 history.emplace(*model_, module_provenance_, *objective_, history_graph, std::move(record));
             }
             // Preserve existing instrumentation through the entire observed step.
@@ -4009,8 +4019,11 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             if (history && step.Rows() && step.targets && heads.size() == 1 &&
                 config_.loss_type == gui::NodeType::CrossEntropyLoss)
                 history->CaptureRows(*step.targets, heads.front());
+            std::optional<backward_history::LossCapture> loss_capture;
+            if (history && step.Rows() && !pair_step) loss_capture.emplace(*history);
             const std::vector<Tensor> batch_losses =
                 pair_step ? std::vector<Tensor>{pair_step->loss} : pass.Forward(heads, step);
+            loss_capture.reset();
             // The batch's own loss (the total): the range test reads every
             // batch's (the run is short); a plugin's OnBatchEnd gets it (the
             // plugin API's promise), read only while a plugin listens.

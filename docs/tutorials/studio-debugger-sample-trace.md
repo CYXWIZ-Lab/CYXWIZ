@@ -7,10 +7,11 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 related:
   - studio-debugger.md
   - studio-debugger-backward.md
+  - studio-debugger-sample-detail.md
   - ../user-guide/training/studio-debugger.md
 ---
 
@@ -27,7 +28,8 @@ epoch. It cannot tell you which row caused a change in loss.
    Leave the split label empty to use the source selection.
 2. Open **View > Panels > Studio Debugger**. In **Layer capture**, select
    **Record backward history**. The choice applies to subsequent runs in
-   this session. The recording can contain targets, scores and row IDs.
+   this session. The recording can contain targets, scores, row IDs,
+   transform decisions and individual loss terms.
 3. For evaluation, select **Training, every N epochs** with interval `1`.
    Select **A batch of 8** and include activations. Close the popover.
    The **Layer capture** button now includes **+ pins**.
@@ -63,6 +65,9 @@ Training targets and scores require a supported single-head cross-entropy
 batch with a two-dimensional output and at most 4,096 scores. Older runs
 can have gradients alone. Sparse CSR and preference training do not record
 this batch history. Device reads can slow captured batches.
+
+To follow a gradient across pins, check a crop or account for a row's
+share of the loss, [inspect a training slot](studio-debugger-sample-detail.md).
 
 ## Compare the same evaluation item
 

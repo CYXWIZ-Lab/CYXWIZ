@@ -16,6 +16,7 @@
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/image_dataset_batcher.h"
+#include "../src/core/sample_transform_history.h"
 #include "../src/core/image_index.h"
 #include "../src/core/image_split_counts.h"
 #include "../src/core/image_quality_analysis.h"
@@ -681,7 +682,13 @@ void CheckBatcher() {
     }
     Check(refused, "an image number past the set is refused");
 
+    auto receipt=std::make_shared<cyxwiz::backward_history::ImageReceipt>();
+    batcher.TraceFirstBatch(receipt);
     const auto train = batcher.GetNextBatch();
+    Check(receipt->rows==train.row_ids && receipt->steps.size()>=3 &&
+          receipt->steps[1].decisions.at(0)=="Applied" &&
+          receipt->steps[2].decisions.at(1).find("x ")!=std::string::npos,
+          "actual flip and crop draws follow training slot order");
 
     // MixUp on every Train batch: one-hot labels come out mixed (rows still sum
     // to 1), validation labels stay one-hot.
@@ -700,7 +707,11 @@ void CheckBatcher() {
           "validation labels stay one-hot");
     mixing.SetPhase(cyxwiz::BatcherPhase::Train);
     mixing.Reset();
+    receipt=std::make_shared<cyxwiz::backward_history::ImageReceipt>();
+    mixing.TraceFirstBatch(receipt);
     const auto mixed = mixing.GetNextBatch();
+    Check(receipt->rows==mixed.row_ids && receipt->steps.at(1).name=="MixUp" &&
+          receipt->steps[1].decisions.size()==2,"mix decisions belong to individual batch slots");
     Check(mixed.labels.Shape() == std::vector<size_t>({2, 2}), "mixed labels keep [N, C]");
 
     // Normalize per channel (TOFIX178 1.4): each channel its own mean and std.

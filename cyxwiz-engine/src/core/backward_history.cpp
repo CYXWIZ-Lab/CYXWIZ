@@ -1,4 +1,5 @@
 #include "backward_history.h"
+#include <cyxwiz/losses/classification.h>
 #include "debug_host_read.h"
 #include "debug_run_paths.h"
 #include "captured_node_name.h"
@@ -7,12 +8,15 @@
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 
 namespace cyxwiz::backward_history {
 namespace fs = std::filesystem;
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(RowLoss, node, pin, mean, denominator, reduced, smoothing, terms, mass, valid, class_weights, class_weight_count)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(TransformStep, name, before, after, decisions)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Event, node, module, call, pin, slot, source, output, axis, dtype,
                                   input, name, op, note, shape, values, count)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Pass, version, epoch, batch, update, accumulation, window, truncated,
@@ -71,7 +75,16 @@ void Save(const Pass& pass) {
         record["row_scores"] = pass.scores;
         record["row_columns"] = pass.columns;
     }
+    if (!pass.losses.empty() || !pass.transforms.empty()) record["detail_version"] = 1;
+    if (!pass.losses.empty()) record["row_losses"] = pass.losses;
+    if (!pass.transforms.empty()) record["transforms"] = pass.transforms;
     auto bytes = nlohmann::json::to_cbor(record);
+    if (bytes.size() > kFileLimit && (!pass.transforms.empty() || !pass.losses.empty())) {
+        record.erase("detail_version");
+        record.erase("transforms");
+        record.erase("row_losses");
+        bytes = nlohmann::json::to_cbor(record);
+    }
     if (bytes.size() > kFileLimit && pass.columns)
         bytes = nlohmann::json::to_cbor(nlohmann::json(pass)); // retain the original pin history first
     if (bytes.size() > kFileLimit) throw std::runtime_error("Backward history exceeded its byte limit");
@@ -126,8 +139,102 @@ std::optional<Pass> Load(const std::string& run, int epoch) {
             e.values.size() > std::min(kValues, e.count) || e.slot < 0 || e.call < 1)
             throw std::runtime_error("Invalid backward pin record");
     }
+    // Optional detail schema evolves independently of the pin history.
+    if (record.value("detail_version",0)!=1) return pass;
+    if (record.contains("row_losses")) {
+        const auto& data = record.at("row_losses");
+        if (!data.is_array() || data.size() > 16 || pass.rows.empty() || pass.rows.size() > 4096)
+            throw std::runtime_error("Invalid loss detail size");
+        for (const auto& item : data) {
+            auto loss = item.get<RowLoss>();
+            if (loss.class_weights.size()!=std::min<size_t>(loss.class_weight_count,128) ||
+                loss.terms.size()!=pass.rows.size() || loss.mass.size()!=pass.rows.size() ||
+                loss.valid.size()!=pass.rows.size() ||
+                std::any_of(loss.valid.begin(),loss.valid.end(),[](float v){return v!=0 && v!=1;}))
+                throw std::runtime_error("Invalid loss detail shape");
+            pass.losses.push_back(std::move(loss));
+        }
+    }
+    if (record.contains("transforms")) {
+        const auto& data = record.at("transforms");
+        if (!data.is_array() || data.size()>32) throw std::runtime_error("Invalid transform count");
+        for (const auto& item : data) {
+            auto step = item.get<TransformStep>();
+            if (step.name.size()>96 || step.before.size()>96 || step.after.size()>96 ||
+                step.decisions.size()!=std::min<size_t>(pass.rows.size(),128) ||
+                std::any_of(step.decisions.begin(),step.decisions.end(),[](const auto& s){return s.size()>512;}))
+                throw std::runtime_error("Invalid transform detail");
+            pass.transforms.push_back(std::move(step));
+        }
+    }
     return pass;
 }
+
+std::optional<double> Contribution(const RowLoss& loss, size_t slot, float weight) {
+    if (slot >= loss.terms.size() || !(loss.denominator > 0) ||
+        !std::isfinite(loss.denominator) || !std::isfinite(loss.reduced) ||
+        !std::isfinite(loss.terms[slot]) || !std::isfinite(weight)) return {};
+    return double(loss.terms[slot]) * weight / loss.denominator;
+}
+
+std::optional<BranchCheck> CheckBranch(const Pass& pass, size_t event, size_t index,
+                                        const std::vector<size_t>& inputs) {
+    if (pass.truncated || event>=pass.events.size() || inputs.size()<2) return {};
+    const auto& out=pass.events[event];
+    if (out.input || index>=out.values.size() || !std::isfinite(out.values[index])) return {};
+    BranchCheck result;
+    for (auto i:inputs) {
+        if (i>=event) return {};
+        const auto& in=pass.events[i];
+        if (!in.input || in.source!=out.node || in.output!=out.pin || in.shape!=out.shape ||
+            index>=in.values.size() || !std::isfinite(in.values[index])) return {};
+        result.sum+=in.values[index];
+    }
+    result.residual=result.sum-out.values[index];
+    result.tolerance=1e-6+1e-5*std::abs(double(out.values[index]));
+    result.matches=std::abs(result.residual)<=result.tolerance;
+    return result;
+}
+
+void LossCapture::OnCrossEntropy(const Loss* owner, const af::array& terms, const af::array& mass,
+        const af::array& valid, const af::array* denominator, const af::array& reduced,
+        float smoothing) noexcept try {
+    const auto n=terms.elements();
+    if (n<1 || n>4096 || mass.elements()!=n || valid.elements()!=n || reduced.elements()!=1 ||
+        (denominator && denominator->elements()!=1) || heads_++>=16) return;
+    // A single bounded debug transfer per head. No new objective evaluation.
+    auto rows=af::join(0,af::flat(terms),af::flat(mass),af::flat(valid));
+    auto packed=af::join(0,rows,af::flat(reduced),af::flat(denominator ? *denominator : reduced));
+    std::vector<float> data(static_cast<size_t>(packed.elements()));
+    ReadDebugValues(packed,data.data(),"StudioSampleTrace","cross entropy terms and reduction");
+    RowLoss loss;
+    loss.terms.assign(data.begin(),data.begin()+n);
+    loss.mass.assign(data.begin()+n,data.begin()+2*n);
+    loss.valid.assign(data.begin()+2*n,data.begin()+3*n);
+    loss.mean=denominator!=nullptr;
+    loss.denominator=denominator ? data.back() : 1.f;
+    loss.reduced=data[3*n];
+    loss.smoothing=smoothing;
+    if (const auto* ce=dynamic_cast<const CrossEntropyLoss*>(owner)) {
+        const auto& weights=ce->GetClassWeights();
+        loss.class_weight_count=weights.size();
+        loss.class_weights.assign(weights.begin(),weights.begin()+std::min<size_t>(128,weights.size()));
+    }
+    recorder_.AddLoss(owner,std::move(loss));
+} catch (...) {
+    // An optional read must never change a training step.
+}
+
+void Recorder::AddLoss(const Loss* owner, RowLoss&& loss) noexcept try {
+    if (loss.terms.empty() || loss.terms.size()!=pass_.rows.size() || pass_.losses.size()>=16) return;
+    for (size_t i=0;i<objective_.Count();++i) {
+        if (&objective_.LossAt(i)!=owner) continue;
+        loss.node=objective_.At(i).node_id;
+        loss.pin=objective_.At(i).prediction_pin_id;
+        pass_.losses.push_back(std::move(loss));
+        return;
+    }
+} catch (...) {}
 
 Recorder::Recorder(IExecutableModel& model, const std::vector<BuiltModuleProvenance>& modules,
                    const RunObjective& objective, const StudioRecording& graph, Pass pass)

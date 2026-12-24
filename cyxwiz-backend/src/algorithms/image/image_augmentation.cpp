@@ -1,4 +1,5 @@
 #include "cyxwiz/image_augmentation.h"
+#include "cyxwiz/training_trace.h"
 #include "cyxwiz/portable_random.h"
 #include "../device_random.h"
 
@@ -12,6 +13,16 @@
 
 #include <arrayfire.h>
 #include "../arrayfire_matmul.h"
+
+namespace cyxwiz {
+static thread_local ImageTrace* image_trace = nullptr;
+
+ImageTrace* ExchangeImageTrace(ImageTrace* next) noexcept {
+    auto* prior = image_trace;
+    image_trace = next;
+    return prior;
+}
+} // namespace cyxwiz
 
 namespace cyxwiz::image {
 
@@ -1528,11 +1539,14 @@ Tensor ImageAugmentation::Apply(const Tensor& rows, const ImageShape& input, boo
     ImageShape shape = input;
     for (const auto& op : ops) {
         const ImageShape next = ImageShapeAfter(op, shape);
-        images = ApplyOnDevice(op, DrawImageOp(op, shape, batch, training, rng), shape, images);
+        const auto draws = DrawImageOp(op, shape, batch, training, rng);
+        images = ApplyOnDevice(op, draws, shape, images);
+        if (image_trace) image_trace->OnOperation(op, draws, shape, next);
         shape = next;
     }
     if (training && labels != nullptr && mix != BatchMix::None) {
         const BatchMixDraw draw = DrawBatchMix(mix, mix_alpha, mix_probability, shape, rng);
+        if (image_trace) image_trace->OnMix(draw, shape);
         if (draw.apply) {
             images = MixImages(mix, draw, images);
             *labels = Tensor::FromArrayRowMajor2D(MixLabels(draw, labels->GetArrayRowMajor2D()));

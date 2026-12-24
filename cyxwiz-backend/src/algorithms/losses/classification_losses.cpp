@@ -1,4 +1,5 @@
 #include "cyxwiz/losses/classification.h"
+#include "cyxwiz/training_trace.h"
 #include "../arrayfire_backend_utils.h"
 #include "loss_utils.h"
 
@@ -25,6 +26,14 @@
 namespace cyxwiz {
 
 using namespace loss_detail;
+
+static thread_local LossTrace* loss_trace = nullptr;
+
+LossTrace* ExchangeLossTrace(LossTrace* next) noexcept {
+    auto* prior = loss_trace;
+    loss_trace = next;
+    return prior;
+}
 
 CrossEntropyLoss::CrossEntropyLoss(Reduction reduction, int ignore_index)
     : CrossEntropyLoss(reduction, ignore_index, {}) {}
@@ -247,6 +256,7 @@ ArrayFireLogSoftmax StableLogSoftmaxRows(const af::array& predictions) {
 struct ArrayFireCrossEntropyTargets {
     af::array weighted_targets;
     af::array mean_denominator_rows;
+    af::array valid;
 };
 
 ArrayFireCrossEntropyTargets BuildArrayFireCrossEntropyTargets(
@@ -314,7 +324,7 @@ ArrayFireCrossEntropyTargets BuildArrayFireCrossEntropyTargets(
 
     target_distribution.eval();
     mean_denominator_rows.eval();
-    return {target_distribution, mean_denominator_rows};
+    return {target_distribution, mean_denominator_rows, valid_rows};
 }
 
 // Class-index cross entropy along the class axis, in the tensor's own
@@ -363,11 +373,14 @@ bool SameDeviceBuffer(const af::array& a, const af::array& b) {
 }
 
 af::array ClassIndexCrossEntropyLoss(const af::array& logits, const ClassIndexCrossEntropy& prepared,
-                                     bool mean) {
+                                     bool mean, const Loss* traced) {
     const af::array target_logit = af::lookup(af::flat(logits), prepared.linear_target);
     const af::array per_position = (af::flat(prepared.log_sum_exp) - target_logit) * prepared.valid;
     const af::array total = af::sum(per_position);
-    return mean ? total / prepared.denominator : total;
+    af::array result = mean ? total / prepared.denominator : total;
+    if (traced) loss_trace->OnCrossEntropy(traced, per_position, prepared.valid, prepared.valid,
+                                           mean ? &prepared.denominator : nullptr, result, 0.f);
+    return result;
 }
 
 af::array ClassIndexCrossEntropyGradient(const af::array& logits, const ClassIndexCrossEntropy& prepared,
@@ -444,7 +457,8 @@ Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& target
             const af::array target_ids = TensorToAf(targets);
             auto prepared = PrepareClassIndexCrossEntropy(
                 logits, target_ids, predictions.Shape().size(), ignore_index_);
-            af::array loss = ClassIndexCrossEntropyLoss(logits, prepared, reduction_ == Reduction::Mean);
+            af::array loss = ClassIndexCrossEntropyLoss(logits, prepared, reduction_ == Reduction::Mean,
+                loss_trace && predictions.Shape().size()==2 ? this : nullptr);
             // One eval per array: af::eval of several arrays requires equal
             // shapes ("Invalid input size" on every backend).
             loss.eval();
@@ -491,6 +505,9 @@ Tensor CrossEntropyLoss::Forward(const Tensor& predictions, const Tensor& target
             reduction_,
             reduction_ == Reduction::Mean ? &mean_denominator : nullptr);
         loss.eval();
+        if (loss_trace && predictions.Shape().size()==2 && reduction_!=Reduction::None)
+            loss_trace->OnCrossEntropy(this, per_sample_loss, weighted.mean_denominator_rows,
+                weighted.valid, reduction_==Reduction::Mean ? &mean_denominator : nullptr, loss, label_smoothing_);
         if (reduction_ == Reduction::Mean) {
             cached_mean_denominator_ = Tensor::FromSemanticArray(
                 mean_denominator, {1});

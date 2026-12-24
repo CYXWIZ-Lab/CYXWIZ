@@ -1,4 +1,8 @@
 #include "image_dataset_batcher.h"
+#include "image_cv_steps.h"
+#include "sample_transform_history.h"
+#include <cyxwiz/training_trace.h>
+#include <sstream>
 #include "batch_uploads.h"
 #include "device_data_budget.h"
 #include "image_channel_stats.h"
@@ -174,12 +178,113 @@ Tensor ImageDatasetBatcher::GatherRows(const size_t* indices, size_t n) {
     return Tensor::FromRowMajorFlatArray(af::flat(rows.as(f32) / 255.0f), {n, row_bytes});
 }
 
+namespace {
+// Created on the producing thread only for the scheduled first batch.
+// Keep host-side draw metadata, never pixels or generated noise arrays.
+class TraceImages final : public ImageTrace {
+    backward_history::ImageReceipt& receipt_;
+    const image::ImageAugmentation& plan_;
+    ImageTrace* previous_;
+    size_t total_;
+    const size_t* rows_;
+    bool failed_ = false;
+
+    static std::string Dimensions(image::ImageShape s) {
+        return std::to_string(s.height)+" x "+std::to_string(s.width)+" x "+std::to_string(s.channels);
+    }
+    template<class Describe>
+    void Append(const std::string& name, image::ImageShape before, image::ImageShape after, Describe describe) {
+        if (failed_ || receipt_.steps.size()>=32) return;
+        backward_history::TransformStep step;
+        step.name=name.size()<=96 ? name : "Image operation (long description omitted)";
+        step.before=Dimensions(before);
+        step.after=Dimensions(after);
+        for (size_t i=0; i<std::min<size_t>(total_,128); ++i) {
+            auto text=describe(i);
+            if (text.size()>512) text="Parameters exceed the recording limit.";
+            step.decisions.push_back(std::move(text));
+        }
+        receipt_.steps.push_back(std::move(step));
+    }
+    void Fail() noexcept { failed_=true; receipt_.steps.clear(); }
+public:
+    TraceImages(backward_history::ImageReceipt& receipt, const image::ImageAugmentation& plan,
+                const size_t* rows, size_t total, image::ImageShape shape, std::optional<uint32_t> seed) noexcept
+        : receipt_(receipt), plan_(plan), previous_(ExchangeImageTrace(this)), total_(total), rows_(rows) {
+        try {
+            receipt_.rows.assign(rows,rows+total);
+            Append("Prepared image",shape,shape,[&](size_t i) {
+                return "Index "+std::to_string(rows[i])+(seed?"   Epoch augmentation seed "+std::to_string(*seed):"");
+            });
+        } catch (...) { Fail(); }
+    }
+    ~TraceImages() { ExchangeImageTrace(previous_); }
+    void OnOperation(const image::ImageOp& op, const image::ImageOpDraws& d,
+                     const image::ImageShape& in, const image::ImageShape& out) noexcept override try {
+        Append(ImageOpText(op),in,out,[&](size_t i) {
+            if (i<d.apply.size() && !d.apply[i]) return std::string("Skipped");
+            if (i<d.box_height.size() && !d.box_height[i]) return std::string("Unchanged");
+            std::ostringstream s;
+            s << "Applied";
+            if (i<d.top.size()) {
+                s << "   x " << d.left.at(i) << "   y " << d.top[i];
+                if (op.padding) s << "   padding " << op.padding;
+                if (i<d.box_height.size()) s << "   box " << d.box_width.at(i) << " x " << d.box_height[i];
+            }
+            if (i<d.angle.size()) s << "   angle " << d.angle[i] << " degrees";
+            if (op.kind==image::ImageOpKind::GaussianNoise && d.noise.empty())
+                s << "   noise seed " << d.noise_seed;
+            auto series=[&](const char* label,const auto& list) {
+                if (i>=list.size() || list[i].empty()) return;
+                s << "   " << label;
+                size_t shown=0;
+                for (auto value:list[i]) {
+                    if (shown++==16) { s << " ..."; break; }
+                    s << " " << value;
+                }
+            };
+            series("Factors",d.factors);
+            series("Order",d.order);
+            series("Corners",d.corners);
+            series("Weights",d.weights);
+            return s.str();
+        });
+    } catch (...) { Fail(); }
+    void OnMix(const image::BatchMixDraw& d, const image::ImageShape& shape) noexcept override try {
+        const bool cut=plan_.mix==image::BatchMix::CutMix;
+        Append(cut?"CutMix":"MixUp",shape,shape,[&](size_t i) {
+            if (!d.apply) return std::string("Skipped");
+            const size_t parent=(i+total_-1)%total_;
+            std::ostringstream s;
+            s << "Own share " << d.lambda << "   slot " << parent+1 << " (row " << rows_[parent]
+              << ") share " << 1.f-d.lambda;
+            if (cut) s << "   x " << d.left << "   y " << d.top << "   box " << d.width << " x " << d.height;
+            return s.str();
+        });
+    } catch (...) { Fail(); }
+    void Finish(image::ImageShape shape) noexcept try {
+        if (plan_.normalize) Append("Normalize",shape,shape,[&](size_t) {
+            std::ostringstream s;
+            if (plan_.channel_mean.empty()) s << "Mean " << plan_.mean << "   std " << plan_.std_dev;
+            else for (size_t j=0;j<std::min<size_t>(8,plan_.channel_mean.size());++j)
+                s << "Channel " << j << " mean " << plan_.channel_mean[j] << " std " << plan_.channel_std.at(j) << "   ";
+            return s.str();
+        });
+    } catch (...) { Fail(); }
+};
+} // namespace
+
 Batch ImageDatasetBatcher::GetNextBatch() {
     if (!images_ || IsEpochComplete()) return {};
     const size_t actual_size = std::min(static_cast<size_t>(batch_size_), epoch_order_.size() - current_idx_);
     if (actual_size == 0) return {};
+    auto receipt=std::move(first_trace_);
+    std::optional<TraceImages> trace;
+    if (receipt && current_idx_==0 && current_phase_==BatcherPhase::Train && actual_size<=65536)
+        trace.emplace(*receipt,augmentation_,epoch_order_.data(),actual_size,decoded_shape_,augmentation_seed_);
     Batch batch = AssembleBatch(epoch_order_.data() + current_idx_, actual_size,
                                 current_phase_ == BatcherPhase::Train);
+    if (trace) trace->Finish(sample_shape_);
     current_idx_ += actual_size;
     batch.last = IsEpochComplete();
     return batch;
@@ -264,11 +369,14 @@ Batch ImageDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
 }
 
 void ImageDatasetBatcher::Reset() {
+    first_trace_.reset();
+    augmentation_seed_.reset();
     // The current phase's part; only train batches are shuffled.
     epoch_order_ = Part(current_phase_);
     if (current_phase_ == BatcherPhase::Train && pending_epoch_seed_) {
         rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_));
-        augmentation_rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_ ^ 0x9E3779B97F4A7C15ull));
+        augmentation_seed_=static_cast<uint32_t>(*pending_epoch_seed_ ^ 0x9E3779B97F4A7C15ull);
+        augmentation_rng_.seed(*augmentation_seed_);
         pending_epoch_seed_.reset();
     }
     if (current_phase_ == BatcherPhase::Train && shuffle_) cyxwiz::portable::Shuffle(epoch_order_.begin(), epoch_order_.end(), rng_);

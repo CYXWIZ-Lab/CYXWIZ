@@ -10,6 +10,8 @@
 #include "../src/core/layer_capture_store.h"
 #include "../src/core/debug_run_paths.h"
 #include <chrono>
+#include <cyxwiz/losses/classification.h>
+#include <arrayfire.h>
 #include "../src/core/studio_optimizer_presentation.h"
 #include "../src/gui/panels/studio_evaluation_notice.h"
 #include "../src/core/studio_live_debug.h"
@@ -549,7 +551,50 @@ static void TestEvaluationDetails() {
     ImGui::DestroyContext();
 }
 
+// Exercise both class-index paths through the real device reduction.
+void TestLossTrace() {
+    struct Probe final : LossTrace {
+        int calls=0;
+        float terms[3]{}, mass[3]{}, valid[3]{}, divisor=0, scalar=0, smooth=0;
+        void OnCrossEntropy(const Loss*,const af::array& rows,const af::array& weights,
+                            const af::array& mask,const af::array* denominator,
+                            const af::array& reduced,float smoothing) noexcept override try {
+            if (rows.elements()!=3 || weights.elements()!=3 || mask.elements()!=3) return;
+            rows.host(terms);
+            weights.host(mass);
+            mask.host(valid);
+            divisor=denominator?denominator->scalar<float>():1.f;
+            scalar=reduced.scalar<float>();
+            smooth=smoothing;
+            ++calls;
+        } catch (...) {}
+    } probe;
+    const float data[6]={};
+    const int32_t ids[3]={0,-100,1};
+    const Tensor logits({3,2},data,DataType::Float32), labels({3},ids,DataType::Int32);
+    for (bool weighted:{false,true}) for (auto mode:{Reduction::Mean,Reduction::Sum,Reduction::None}) {
+        CrossEntropyLoss loss(mode,-100,weighted?std::vector<float>{2,3}:std::vector<float>{},weighted?.2f:0.f);
+        probe.calls=0;
+        auto* prior=ExchangeLossTrace(&probe);
+        auto actual=loss.Forward(logits,labels);
+        ExchangeLossTrace(prior);
+        if (mode==Reduction::None) {
+            Check(!probe.calls,"no scalar contribution for unreduced loss");
+            continue;
+        }
+        const auto baseline=loss.Forward(logits,labels);
+        const float denom=mode==Reduction::Mean?(weighted?5.f:2.f):1.f;
+        Check(probe.calls==1 && probe.divisor==denom && probe.valid[1]==0 && probe.terms[1]==0 &&
+              probe.mass[0]==(weighted?2.f:1.f) && probe.smooth==(weighted?.2f:0.f) &&
+              std::abs(probe.terms[0]-(weighted?2.1f:1.f)*std::log(2.f))<1e-5f &&
+              std::abs((probe.terms[0]+probe.terms[2])/denom-probe.scalar)<1e-5f &&
+              actual.ReadData<float>()[0]==baseline.ReadData<float>()[0],
+              "mean and sum preserve smoothing, ignored rows, class weights and the original loss");
+    }
+}
+
 int main() {
+    TestLossTrace();
     namespace diff = cyxwiz::training_difference;
     diff::Request q;
     q.absolute = 0.25;
@@ -657,6 +702,33 @@ int main() {
             Check(diff::Compare(pins).observed_only, "B without history permits A inspection only");
             const auto legacy = bh::Load(a.run, 1);
             Check(legacy && !legacy->columns && legacy->scores.empty(), "old pin capture has no inferred scores");
+            Check(legacy->losses.empty() && legacy->transforms.empty(),"older batches have no inferred details");
+            bh::RowLoss term{7,9,true,2.f,.25f,.1f,{.5f,0.f},{2.f,0.f},{1.f,0.f}};
+            a.losses={term};
+            a.transforms={{"Crop","8 x 8","4 x 4",{"x 1","x 2"}}};
+            bh::Save(a);
+            const auto detail=bh::Load(a.run,1);
+            Check(detail && detail->transforms.at(0).decisions.at(1)=="x 2" &&
+                  bh::Contribution(detail->losses.at(0),0,.5f)==.125 &&
+                  bh::Contribution(detail->losses.at(0),1,1.f)==0.,
+                  "slot decisions, weighted mean and ignored rows survive replay");
+            term.denominator=0;
+            Check(!bh::Contribution(term,0,1.f),"undefined mean remains unavailable");
+            bh::Pass fork;
+            e.source=7;
+            e.output=9;
+            e.values={.1f};
+            fork.events={e,e};
+            e.input=false;
+            e.pin=9;
+            e.values={.2f};
+            fork.events.push_back(e);
+            Check(bh::CheckBranch(fork,2,0,{0,1})->matches && !bh::CheckBranch(fork,2,1,{0,1}),
+                  "branch checks require every term at the selected offset");
+            fork.events[2].values[0]=.3f;
+            Check(!bh::CheckBranch(fork,2,0,{0,1})->matches,"mismatched sum fails");
+            fork.truncated=true;
+            Check(!bh::CheckBranch(fork,2,0,{0,1}),"truncated pass has no branch verdict");
             a.columns = 2;
             a.scores = {-1.f, 2.f, 3.f, 4.f};
             a.targets = {1.f, 0.f};
