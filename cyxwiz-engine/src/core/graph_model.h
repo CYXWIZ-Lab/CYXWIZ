@@ -722,6 +722,10 @@ enum class NodeType {
     // ===== Appended speech output (TOFIX251 251.18) =====
     MelToAudio,         // the model's Mel frames into sound (Griffin-Lim), in Speak only
 
+    // ===== Appended speech pitch (TOFIX251 251.20b) =====
+    Pitch,              // the recordings' pitch per Mel frame, normalized, and which frames are voiced
+    DurationAverage,    // a value per frame averaged over each character's frames (FastPitch)
+
     // Special sentinel value
     Unknown
 };

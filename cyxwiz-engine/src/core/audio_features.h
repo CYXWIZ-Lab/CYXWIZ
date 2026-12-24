@@ -48,6 +48,11 @@ std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingCo
 // Empty, or the parameter that cannot be used and why.
 std::string ReadMelToAudioNode(const ::gui::MLNode& node, CompiledMelToAudio& compiled);
 
+// Reads a Pitch node's range, voicing threshold and normalization. Empty, or
+// the parameter that cannot be used and why; ValidatePitch says whether the
+// range fits the recordings.
+std::string ReadPitchNode(const ::gui::MLNode& node, AudioPitchConfig& pitch);
+
 // Reads an Audio Augmentation node into config.augmentation (audio_augmentation.h)
 // and sets has_augmentation. Probabilities are 0 to 1, a range's minimum at most
 // its maximum, mask counts 0 to kMaxAudioMasks and widths 1 or more. Empty, or

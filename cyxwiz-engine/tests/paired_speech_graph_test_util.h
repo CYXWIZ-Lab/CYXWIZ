@@ -322,6 +322,50 @@ inline Aligner VoiceGraph(size_t bins = 12) {
     return a;
 }
 
+// The recordings' pitch in an aligner graph (TOFIX251 251.20b, its design
+// section 7): 'Pitch' on the audio pin -> 'Pitch average' (Duration Average:
+// Values, Weights = Voiced, Durations = the aligner's) -> 'Pitch conv' (Conv1D
+// 3 'same', `width` wide) -> 'With pitch' (Add) between what the decoder's
+// regulator read and that regulator. With `head`: the same text -> 'Pitch
+// head' (Time Distributed 1) -> Predicted and 'Pitch loss' (MSE, weight 0.1)
+// whose Targets are the average.
+struct PitchParts {
+    int pitch = -1, average = -1, conv = -1, sum = -1, head = -1, loss = -1;
+};
+
+inline PitchParts AddPitch(Aligner& a, size_t width = 8, const Params& settings = {}, bool head = true) {
+    Graph& g = a.g;
+    PitchParts p;
+    const int encodings = g.Node(a.decoder).inputs.at(0).id;
+    const auto read = std::find_if(g.links.begin(), g.links.end(),
+                                   [encodings](const ::gui::NodeLink& link) { return link.to_pin == encodings; });
+    const int text = read->from_node;
+    g.links.erase(read);
+    p.pitch = g.Add(T::Pitch, "Pitch", settings);
+    p.average = g.Add(T::DurationAverage, "Pitch average");
+    p.conv = g.Add(T::Conv1D, "Pitch conv",
+                   {{"filters", std::to_string(width)}, {"kernel_size", "3"}, {"padding", "same"}});
+    p.sum = g.Add(T::Add, "With pitch");
+    g.Field("audio", p.pitch);
+    g.Link(p.pitch, p.average, 0, 0);
+    g.Link(p.pitch, p.average, 1, 1);
+    g.Link(a.aligner, p.average, 0, 2);
+    g.Link(p.average, p.conv);
+    g.Link(text, p.sum, 0, 0);
+    g.Link(p.conv, p.sum, 0, 1);
+    g.Link(p.sum, a.decoder, 0, 0);
+    if (head) {
+        p.head = g.Add(T::TimeDistributed, "Pitch head", {{"units", "1"}});
+        p.loss = g.Add(T::MSELoss, "Pitch loss", {{"loss_weight", "0.1"}});
+        g.Link(text, p.head);
+        g.Link(p.head, p.average, 0, 3);
+        g.Link(p.head, p.loss, 0, 0);
+        g.Link(p.average, p.loss, 0, 1);
+        g.Link(p.loss, a.adam);
+    }
+    return p;
+}
+
 inline cyxwiz::TrainingConfiguration Compile(const Graph& g) {
     return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, false);
 }

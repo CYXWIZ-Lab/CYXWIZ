@@ -2447,7 +2447,9 @@ void CheckSequencePaths(TrainingConfiguration& config) {
                          "a causal attention or a recurrent layer instead",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
         }
-        if (layer.type != gui::NodeType::LengthRegulator && layer.type != gui::NodeType::MonotonicAlignment) continue;
+        if (layer.type != gui::NodeType::LengthRegulator && layer.type != gui::NodeType::MonotonicAlignment &&
+            layer.type != gui::NodeType::DurationAverage)
+            continue;
         for (const CompiledGraphEdge& edge : config.graph_plan.edges) {
             const auto from = paths.outputs.find(edge.from_node_id);
             if (edge.to_node_id != layer.node_id || from == paths.outputs.end() || !from->second.origin ||
@@ -3603,11 +3605,12 @@ void ValidateLossParameters(const gui::MLNode& loss_node, const CompiledLoss& lo
                      "'" + loss_node.name + "' has Targets '" + targets->second +
                          "': choose as_is (as they are) or log1p (log(1 + target))",
                      loss_node.id, loss_node.name, errors::Compiler::InvalidParameter);
-        } else if (loss.target_part != "durations" && !loss.target_made_by) {
+        } else if (loss.TargetPart() != kSpeechDurationsField) {
             AddIssue(config, IssueLevel::Error,
                      "'" + loss_node.name + "' takes log(1 + target) of a paired speech set's durations only, "
                      "and its target is " +
                          (!loss.target_part.empty() ? "the " + loss.target_part + " part"
+                          : loss.target_made_by     ? "the " + loss.target_made_by.part + " per character"
                                                     : std::string("the dataset's labels")) +
                          ": set Targets to as they are",
                      loss_node.id, loss_node.name, errors::Compiler::InvalidParameter);
@@ -3636,8 +3639,7 @@ void ValidateLossParameters(const gui::MLNode& loss_node, const CompiledLoss& lo
 void LabelLosses(const std::vector<const gui::MLNode*>& loss_nodes, TrainingConfiguration& config) {
     for (size_t i = 0; i < config.losses.size() && i < loss_nodes.size(); ++i) {
         CompiledLoss& loss = config.losses[i];
-        // A target the model makes (251.16a) is an aligner's durations.
-        const std::string part = loss.target_made_by ? std::string(kSpeechDurationsField) : loss.target_part;
+        const std::string& part = loss.TargetPart();
         loss.label = loss_nodes[i]->name + (part.empty() ? std::string() : " \xC2\xB7 " + part);
     }
     std::map<std::string, int> uses;
@@ -3881,6 +3883,47 @@ std::vector<const gui::MLNode*> FeatureNodesOnAudioPin(const gui::MLNode& source
         }
     }
     return found;
+}
+
+// Whether `pin` (a part's pin) leads to `link`'s source, upstream through any
+// nodes.
+bool ComesFromPin(const gui::NodeLink* link, int pin, const std::vector<gui::NodeLink>& links) {
+    if (!link || pin < 0) return false;
+    if (link->from_pin == pin) return true;
+    std::queue<int> queue;
+    std::unordered_set<int> seen;
+    queue.push(link->from_node);
+    while (!queue.empty()) {
+        const int at = queue.front();
+        queue.pop();
+        if (!seen.insert(at).second) continue;
+        for (const auto& in : links) {
+            if (in.to_node != at) continue;
+            if (in.from_pin == pin) return true;
+            queue.push(in.from_node);
+        }
+    }
+    return false;
+}
+
+// The link into `node`'s input `input`; null: not wired.
+const gui::NodeLink* LinkInto(const gui::MLNode& node, size_t input, const std::vector<gui::NodeLink>& links) {
+    if (node.inputs.size() <= input) return nullptr;
+    for (const auto& link : links)
+        if (link.to_node == node.id && link.to_pin == node.inputs[input].id) return &link;
+    return nullptr;
+}
+
+// Whether `durations` counts the frames of the Data Loader's text: its
+// durations pin, or a Monotonic Alignment whose Means come from its text pin.
+bool DurationsOfTheText(const gui::NodeLink& durations, const std::vector<gui::MLNode>& nodes,
+                        const std::vector<gui::NodeLink>& links, const TrainingConfiguration& config) {
+    const CompiledFieldPin* text = config.FieldNamed(kSpeechTextField);
+    const CompiledFieldPin* part = config.FieldNamed(kSpeechDurationsField);
+    if (ComesFromPin(&durations, part ? part->pin_id : -1, links)) return true;
+    const gui::MLNode* aligner = FindNodeById(nodes, durations.from_node);
+    return aligner && aligner->type == gui::NodeType::MonotonicAlignment &&
+           ComesFromPin(LinkInto(*aligner, 0, links), text ? text->pin_id : -1, links);
 }
 
 // A run's audio order is fixed (TOFIX251 251.10d, B1): the Audio
@@ -6355,7 +6398,7 @@ TrainingConfiguration GraphCompiler::Compile(
         const gui::MLNode* node = FindNodeById(id, nodes);
         if (node &&
             (node->type == gui::NodeType::CrossAttention || node->type == gui::NodeType::LengthRegulator ||
-             node->type == gui::NodeType::MonotonicAlignment) &&
+             node->type == gui::NodeType::MonotonicAlignment || node->type == gui::NodeType::DurationAverage) &&
             ContainsWhenFiltered(training_path_ids, id)) {
             config.multi_input_layer_node_ids.push_back(id);
         }
@@ -6382,6 +6425,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // for the walk below.
     const std::map<int, std::vector<size_t>> field_start_shapes =
         CompileFieldBinding(nodes, links, dataset_node, field_node, config);
+    CompilePitch(nodes, links, field_node, config);
     BindMadeLossTargets(nodes, links, config);
     // A6 (TOFIX251 251.16a, a warning): an aligner whose Durations nothing
     // reads leads to no loss, so it is off the training path and the shape
@@ -6567,6 +6611,17 @@ TrainingConfiguration GraphCompiler::Compile(
                 pin_shapes[node->outputs[1].id] = second;
             }
             config.graph_op_output_shapes[node->id] = {first, second};
+            continue;
+        }
+
+        // The batch brings its values (CompilePitch): one a Mel frame. A Mel
+        // the sort reaches after it is not known yet: 1 frame then (only the
+        // summary shows it; no check reads this axis).
+        if (node->type == gui::NodeType::Pitch) {
+            record_outputs(*node, {config.audio_preprocessing.has_feature_node && !config.input_shape.empty()
+                                       ? config.input_shape.front()
+                                       : 1,
+                                   1});
             continue;
         }
 
@@ -6798,6 +6853,8 @@ TrainingConfiguration GraphCompiler::Compile(
                 layer.output_shape = CompileLengthRegulator(*node, nodes, links, pin_shapes, config, layer);
             } else if (node->type == gui::NodeType::MonotonicAlignment) {
                 layer.output_shape = CompileMonotonicAlignment(*node, nodes, links, pin_shapes, config);
+            } else if (node->type == gui::NodeType::DurationAverage) {
+                layer.output_shape = CompileDurationAverage(*node, nodes, links, pin_shapes, config);
             } else if (node->type == gui::NodeType::LinearAttention) {
                 // [length, embed_dim] in and out (TOFIX140 Group C).
                 const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
@@ -6877,10 +6934,13 @@ TrainingConfiguration GraphCompiler::Compile(
             }
 
             // Infer output shape
-            if (node->type == gui::NodeType::LengthRegulator || node->type == gui::NodeType::MonotonicAlignment) {
+            if (node->type == gui::NodeType::LengthRegulator || node->type == gui::NodeType::MonotonicAlignment ||
+                node->type == gui::NodeType::DurationAverage) {
                 // Set above (CompileLengthRegulator: [frames, D], not its
                 // Encodings' [characters, D]; CompileMonotonicAlignment:
-                // [characters], not its Means' [characters, F]).
+                // [characters], not its Means' [characters, F];
+                // CompileDurationAverage: [characters, 1], not its Values'
+                // [frames, 1]).
             } else if (spatial::IsSequenceWindowLayer(node->type)) {
                 // [steps, features]: any layer that gives steps, or the data's rows.
                 layer.output_shape.clear();
@@ -7125,10 +7185,7 @@ TrainingConfiguration GraphCompiler::Compile(
             head_node) {
             const gui::MLNode* loss = FindNodeById(head.loss_node_id, nodes);
             if (std::string refusal =
-                    PaddedTargetShapeRefusal(head_node->name, *predicted,
-                                             compiled_loss.target_made_by ? std::string(kSpeechDurationsField)
-                                                                          : compiled_loss.target_part,
-                                             *wanted);
+                    PaddedTargetShapeRefusal(head_node->name, *predicted, compiled_loss.TargetPart(), *wanted);
                 loss && !refusal.empty())
                 AddIssue(config, IssueLevel::Error, std::move(refusal), loss->id, loss->name,
                          errors::Compiler::LabelOutputShapeMismatch);
@@ -8508,6 +8565,7 @@ bool GraphCompiler::IsModelLayer(gui::NodeType type) const {
         case gui::NodeType::LinearAttention:
         case gui::NodeType::LengthRegulator:
         case gui::NodeType::MonotonicAlignment:
+        case gui::NodeType::DurationAverage:
         case gui::NodeType::ConvTranspose2D:
         case gui::NodeType::Upsample:
         case gui::NodeType::PixelShuffle:
@@ -9631,6 +9689,7 @@ static const PreprocessingNodeSpec kPreprocessingSpecs[] = {
     {gui::NodeType::MelSpectrogram,     PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::MFCC,               PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::AudioAugmentation,  PreprocessingDomain::Audio,       ExtractAudioAugmentation},
+    {gui::NodeType::Pitch,              PreprocessingDomain::Audio,       nullptr},  // CompilePitch reads it
     // Text (Arrow materializer path; extract shape only)
     {gui::NodeType::TextTokenizer,      PreprocessingDomain::Text,        ExtractTextTokenizerShape},
     {gui::NodeType::TFIDFVectorizer,    PreprocessingDomain::Text,        ExtractTextVectorizerShape},
@@ -10561,6 +10620,12 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
                 reach.input = true;
                 continue;
             }
+            // A Pitch node's values are parts of their own (TOFIX251
+            // 251.20b): it hands no audio on, and CompilePitch holds that
+            // they reach a prediction through a Duration Average only, one
+            // value a character (the accepted practice of FastSpeech 2 and
+            // FastPitch). The copy rule's second exception.
+            if (node.type == gui::NodeType::Pitch) continue;
             if (!visited.insert(node.id).second || RegisteredCategory(node) == gui::NodeCategory::Training) continue;
             if (IsModelNode(node)) {
                 reach.input = true;
@@ -10892,40 +10957,14 @@ std::vector<size_t> GraphCompiler::CompileLengthRegulator(
     const auto refuse = [&](const std::string& words, const std::string& code) {
         AddIssue(config, IssueLevel::Error, words, node.id, node.name, code);
     };
-    const auto link_into = [&](size_t input) -> const gui::NodeLink* {
-        if (node.inputs.size() <= input) return nullptr;
-        for (const auto& link : links)
-            if (link.to_node == node.id && link.to_pin == node.inputs[input].id) return &link;
-        return nullptr;
-    };
     const auto shape_from = [&](const gui::NodeLink* link) -> const std::vector<size_t>* {
         if (!link) return nullptr;
         const auto found = pin_shapes.find(link->from_pin);
         return found == pin_shapes.end() ? nullptr : &found->second;
     };
-    // Whether `pin` (a part's pin) leads to `link`'s source, upstream through
-    // any nodes.
-    const auto comes_from = [&](const gui::NodeLink* link, int pin) {
-        if (!link || pin < 0) return false;
-        if (link->from_pin == pin) return true;
-        std::queue<int> queue;
-        std::unordered_set<int> seen;
-        queue.push(link->from_node);
-        while (!queue.empty()) {
-            const int at = queue.front();
-            queue.pop();
-            if (!seen.insert(at).second) continue;
-            for (const auto& in : links) {
-                if (in.to_node != at) continue;
-                if (in.from_pin == pin) return true;
-                queue.push(in.from_node);
-            }
-        }
-        return false;
-    };
-    const gui::NodeLink* encodings = link_into(0);
-    const gui::NodeLink* durations = link_into(1);
-    const gui::NodeLink* predicted = link_into(2);
+    const gui::NodeLink* encodings = LinkInto(node, 0, links);
+    const gui::NodeLink* durations = LinkInto(node, 1, links);
+    const gui::NodeLink* predicted = LinkInto(node, 2, links);
 
     // Encodings: one vector per character (R4).
     const std::vector<size_t>* encoded = shape_from(encodings);
@@ -10947,21 +10986,12 @@ std::vector<size_t> GraphCompiler::CompileLengthRegulator(
     // Durations (R1), both from the text's rows (R5): the durations pin's, or
     // a Monotonic Alignment's whose Means come from the text (251.16a).
     const CompiledFieldPin* text = config.FieldNamed(kSpeechTextField);
-    const CompiledFieldPin* durations_part = config.FieldNamed(kSpeechDurationsField);
-    const auto durations_from_text = [&]() {
-        if (comes_from(durations, durations_part ? durations_part->pin_id : -1)) return true;
-        const gui::MLNode* aligner = FindNodeById(durations->from_node, nodes);
-        if (!aligner || aligner->type != gui::NodeType::MonotonicAlignment || aligner->inputs.empty()) return false;
-        for (const auto& link : links)
-            if (link.to_node == aligner->id && link.to_pin == aligner->inputs[0].id)
-                return comes_from(&link, text ? text->pin_id : -1);
-        return false;
-    };
     if (!durations) {
         refuse(name + " has nothing on its Durations pin: wire the Data Loader's durations pin (durations From a "
                    "column), or a Monotonic Alignment node's Durations output.",
                errors::Compiler::InvalidConnectivity);
-    } else if (encodings && (!comes_from(encodings, text ? text->pin_id : -1) || !durations_from_text())) {
+    } else if (encodings && (!ComesFromPin(encodings, text ? text->pin_id : -1, links) ||
+                             !DurationsOfTheText(*durations, nodes, links, config))) {
         refuse(name + ": its Durations and its Encodings come from different texts: both must come from the Data "
                    "Loader's text pin.",
                errors::Compiler::InvalidConnectivity);
@@ -11030,7 +11060,7 @@ std::vector<size_t> GraphCompiler::CompileLengthRegulator(
         // The head's loss on the durations part, or on a Monotonic
         // Alignment's Durations (251.16a).
         for (const CompiledLoss& loss : config.losses) {
-            if (loss.target_part != kSpeechDurationsField && !loss.target_made_by) continue;
+            if (loss.TargetPart() != kSpeechDurationsField) continue;
             const bool trains_head = std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
                 return link.to_node == loss.node_id && link.to_pin == loss.prediction_pin_id &&
                        link.from_pin == predicted->from_pin;
@@ -11114,19 +11144,13 @@ std::vector<size_t> GraphCompiler::CompileMonotonicAlignment(
     const auto refuse = [&](const std::string& words, const std::string& code) {
         AddIssue(config, IssueLevel::Error, words, node.id, node.name, code);
     };
-    const auto link_into = [&](size_t input) -> const gui::NodeLink* {
-        if (node.inputs.size() <= input) return nullptr;
-        for (const auto& link : links)
-            if (link.to_node == node.id && link.to_pin == node.inputs[input].id) return &link;
-        return nullptr;
-    };
     const auto shape_from = [&](const gui::NodeLink* link) -> const std::vector<size_t>* {
         if (!link) return nullptr;
         const auto found = pin_shapes.find(link->from_pin);
         return found == pin_shapes.end() ? nullptr : &found->second;
     };
-    const gui::NodeLink* means = link_into(0);
-    const gui::NodeLink* frames = link_into(1);
+    const gui::NodeLink* means = LinkInto(node, 0, links);
+    const gui::NodeLink* frames = LinkInto(node, 1, links);
 
     // Frames: the audio part through a feature node, no layer of the model
     // on the way (A3). An unwired pin is the required-input check's.
@@ -11223,6 +11247,183 @@ std::vector<size_t> GraphCompiler::CompileMonotonicAlignment(
     return {characters};
 }
 
+void GraphCompiler::CompilePitch(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                 const gui::MLNode* field_node, TrainingConfiguration& config) const {
+    const CompiledFieldPin* audio = field_node ? config.FieldNamed(kSpeechAudioField) : nullptr;
+    const gui::MLNode* first = nullptr;
+    for (const gui::MLNode& node : nodes) {
+        if (node.type != gui::NodeType::Pitch || node.outputs.size() < 2) continue;
+        const std::string name = "Pitch '" + node.name + "'";
+        const auto issue = [&](IssueLevel level, const std::string& words, const std::string& code) {
+            AddIssue(config, level, words, node.id, node.name, code);
+        };
+        if (first) {
+            issue(IssueLevel::Error, "'" + first->name + "' and '" + node.name + "' both measure pitch: keep one.",
+                  errors::Compiler::InvalidConnectivity);
+            continue;
+        }
+        first = &node;
+
+        // An unwired pin is the required-input check's.
+        const gui::NodeLink* waveform = LinkInto(node, 0, links);
+        const bool on_audio = waveform && audio && waveform->from_pin == audio->pin_id;
+        if (waveform && !on_audio)
+            issue(IssueLevel::Error, name + " measures the recordings: wire it from the Data Loader's audio pin.",
+                  errors::Compiler::InvalidConnectivity);
+        if (on_audio && std::none_of(nodes.begin(), nodes.end(), [&](const gui::MLNode& other) {
+                return IsAudioFeatureNode(other.type) && ComesFromPin(LinkInto(other, 0, links), audio->pin_id, links);
+            }))
+            issue(IssueLevel::Error,
+                  name + " needs a Mel Spectrogram on the same audio pin: it measures one pitch per Mel frame.",
+                  errors::Compiler::InvalidConnectivity);
+
+        AudioPitchConfig pitch;
+        const auto clips = GraphAudioClipsOf(config.dataset_name);
+        if (const std::string error = ReadPitchNode(node, pitch); !error.empty()) {
+            issue(IssueLevel::Error, name + ": " + error, errors::Compiler::InvalidParameter);
+        } else if (!(pitch.spec.f_min >= 1.0f) || !(pitch.spec.f_max > pitch.spec.f_min) ||
+                   (clips && 4.0 * pitch.spec.f_max > clips->sample_rate)) {
+            issue(IssueLevel::Error,
+                  name + ": the lowest pitch must be at least 1 Hz and below the highest" +
+                      (clips ? ", and the highest at most " + std::to_string(clips->sample_rate / 4) +
+                                   " Hz for recordings at " + std::to_string(clips->sample_rate) + " Hz."
+                             : std::string(".")),
+                  errors::Compiler::InvalidParameter);
+        }
+
+        // Frame by frame the recordings' pitch may only be averaged: Speak has
+        // no recording, and a layer that read it would lean on its own target.
+        bool read[2] = {false, false};
+        for (const auto& link : links) {
+            if (link.from_node != node.id) continue;
+            const size_t output = link.from_pin == node.outputs[0].id ? 0 : 1;
+            const gui::MLNode* reader = FindNodeById(link.to_node, nodes);
+            if (!reader) continue;
+            // Which of its two inputs takes which output: CompileDurationAverage.
+            if (reader->type == gui::NodeType::DurationAverage && reader->inputs.size() > 1 &&
+                (link.to_pin == reader->inputs[0].id || link.to_pin == reader->inputs[1].id)) {
+                read[output] = true;
+                continue;
+            }
+            AddIssue(config, IssueLevel::Error,
+                     "'" + reader->name + "' reads the recordings' pitch frame by frame, and Speak has no recording: "
+                     "average it per character with a Duration Average first.",
+                     reader->id, reader->name, errors::Compiler::InvalidConnectivity);
+        }
+
+        // Off the training path nothing reads it, and nothing is measured.
+        const auto& planned = config.graph_plan.nodes;
+        if (!on_audio || std::none_of(planned.begin(), planned.end(),
+                                      [&](const CompiledGraphNode& n) { return n.node_id == node.id; }))
+            continue;
+        config.audio_preprocessing.pitch = pitch;
+        for (size_t i = 0; i < 2; ++i) {
+            CompiledFieldPin field;
+            field.name = i == 0 ? kSpeechPitchField : kSpeechVoicedField;
+            field.pin_id = node.outputs[i].id;
+            field.role = read[i] ? FieldRole::Input : FieldRole::Unwired;
+            field.lengths_padded = true;
+            field.dtype = DataType::Float32;
+            field.node_id = node.id;
+            config.fields.push_back(std::move(field));
+        }
+
+        const CompiledFieldPin* speaker = config.FieldNamed(kSpeechSpeakerField);
+        const bool speaker_wired = speaker && std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+                                       return link.from_pin == speaker->pin_id;
+                                   });
+        const AudioManifest* manifest = clips ? clips->manifest.get() : nullptr;
+        if (pitch.per_speaker && !speaker_wired && manifest && !manifest->rows.empty() &&
+            std::any_of(manifest->rows.begin(), manifest->rows.end(), [&](const AudioManifestRow& row) {
+                return row.speaker != manifest->rows.front().speaker;
+            }))
+            issue(IssueLevel::Warning,
+                  name + " is normalized per speaker, and the model cannot tell a high voice from a low one: wire the "
+                         "speaker pin, or choose Whole set.",
+                  errors::Compiler::InvalidConnectivity);
+    }
+}
+
+std::vector<size_t> GraphCompiler::CompileDurationAverage(
+    const gui::MLNode& node, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+    const std::unordered_map<int, std::vector<size_t>>& pin_shapes, TrainingConfiguration& config) const {
+    const std::string name = "Duration Average '" + node.name + "'";
+    const auto refuse = [&](const std::string& words, const std::string& code) {
+        AddIssue(config, IssueLevel::Error, words, node.id, node.name, code);
+    };
+    const auto shape_from = [&](const gui::NodeLink* link) -> const std::vector<size_t>* {
+        if (!link) return nullptr;
+        const auto found = pin_shapes.find(link->from_pin);
+        return found == pin_shapes.end() ? nullptr : &found->second;
+    };
+    const auto from_pitch = [&](const gui::NodeLink& link, size_t output) {
+        const gui::MLNode* from = FindNodeById(link.from_node, nodes);
+        return from && from->type == gui::NodeType::Pitch && from->outputs.size() > output &&
+               from->outputs[output].id == link.from_pin;
+    };
+    const gui::NodeLink* values = LinkInto(node, 0, links);
+    const gui::NodeLink* weights = LinkInto(node, 1, links);
+    const gui::NodeLink* durations = LinkInto(node, 2, links);
+    const gui::NodeLink* predicted = LinkInto(node, 3, links);
+
+    // Values and Weights: unwired Values are the required-input check's.
+    if (values && !from_pitch(*values, 0))
+        refuse(name + " passes no gradient: wire Values from the Pitch node.", errors::Compiler::InvalidConnectivity);
+    if (weights && !from_pitch(*weights, 1)) {
+        refuse(name + ": Weights says how much each frame counts: wire it from the Pitch node's Voiced output.",
+               errors::Compiler::InvalidConnectivity);
+    } else if (values && !weights) {
+        AddIssue(config, IssueLevel::Warning,
+                 name + " counts unvoiced frames as average pitch: wire Voiced to Weights.", node.id, node.name,
+                 errors::Compiler::InvalidConnectivity);
+    }
+
+    // The Durations and Predicted, both of the Data Loader's text.
+    const CompiledFieldPin* text = config.FieldNamed(kSpeechTextField);
+    size_t characters = 1;
+    const std::vector<size_t>* counts = shape_from(durations);
+    if (counts && !counts->empty()) characters = counts->front();
+    if (!durations) {
+        refuse(name + " has nothing on its Durations pin: wire the Data Loader's durations pin (durations From a "
+                   "column), or a Monotonic Alignment node's Durations output.",
+               errors::Compiler::InvalidConnectivity);
+    } else if (!DurationsOfTheText(*durations, nodes, links, config) ||
+               (counts && !counts->empty() && counts->size() != 1)) {
+        refuse(name + " needs Durations of one whole number of frames per character: wire the Data Loader's durations "
+                   "pin (durations From a column), or a Monotonic Alignment node's Durations output.",
+               errors::Compiler::InvalidConnectivity);
+    } else if (predicted && !ComesFromPin(predicted, text ? text->pin_id : -1, links)) {
+        refuse(name + ": its Durations and its Predicted come from different texts: both must come from the Data "
+                   "Loader's text pin.",
+               errors::Compiler::InvalidConnectivity);
+    }
+    if (!predicted) {
+        AddIssue(config, IssueLevel::Warning,
+                 name + " has no Predicted: the model trains, and Speak cannot run it. Wire a pitch head to Predicted to "
+                        "make it speak.",
+                 node.id, node.name, errors::Compiler::InvalidConnectivity);
+        return {characters, 1};
+    }
+    const std::vector<size_t>* head = shape_from(predicted);
+    if (head && !head->empty() &&
+        !((!counts || counts->empty() || head->front() == characters) &&
+          (head->size() == 1 || (head->size() == 2 && head->back() == 1)))) {
+        refuse(name + " needs Predicted of one value per character, [batch, characters] or [batch, characters, 1]; it "
+                   "gets [" + ShapeListText(*head) + "]: use a Time Distributed head with 1 unit.",
+               errors::Compiler::TensorShapeMismatch);
+    }
+    // Speak plays what the head says: a loss must teach it this average.
+    if (std::none_of(config.losses.begin(), config.losses.end(), [&](const CompiledLoss& loss) {
+            return loss.target_made_by.node_id == node.id &&
+                   std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+                       return link.to_pin == loss.prediction_pin_id && link.from_pin == predicted->from_pin;
+                   });
+        }))
+        refuse(name + ": nothing trains its Predicted pitch. Add an MSE Loss whose Targets are this node's output.",
+               errors::Compiler::InvalidConnectivity);
+    return {characters, 1};
+}
+
 void GraphCompiler::BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                                         TrainingConfiguration& config) const {
     for (CompiledLoss& loss : config.losses) {
@@ -11232,11 +11433,15 @@ void GraphCompiler::BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, c
         for (const auto& link : links) {
             if (link.to_node != loss.node_id || link.to_pin != targets->id) continue;
             const gui::MLNode* from = FindNodeById(link.from_node, nodes);
-            if (!from || from->type != gui::NodeType::MonotonicAlignment) continue;
-            loss.target_made_by = {from->id, link.from_pin};
+            if (!from) continue;
+            if (from->type == gui::NodeType::MonotonicAlignment)
+                loss.target_made_by = {from->id, link.from_pin, kSpeechDurationsField};
+            else if (from->type == gui::NodeType::DurationAverage)
+                loss.target_made_by = {from->id, link.from_pin, kSpeechPitchField};
         }
         if (!loss.target_made_by) continue;
-        // The durations are padded with 0 after each row's characters
+        const std::string& part = loss.target_made_by.part;
+        // Made targets are padded with 0 after each row's characters
         // (251.16a commit 3): the loss reads each row's length, as one on the
         // durations part does (the padded-target check of
         // CompileFieldBinding, in its words).
@@ -11246,7 +11451,7 @@ void GraphCompiler::BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, c
         if (!LossReadsTargetLengths(loss_node->type)) {
             AddIssue(config, IssueLevel::Error,
                      "'" + loss_node->name +
-                         "' reads every position of its targets, and the durations target is padded after each "
+                         "' reads every position of its targets, and the " + part + " target is padded after each "
                          "row's text. Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss",
                      loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
         } else if (per_step) {
@@ -11264,8 +11469,8 @@ void GraphCompiler::BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, c
         }
         if (!copies) continue;
         AddIssue(config, IssueLevel::Error,
-                 "'" + loss_node->name + " \xC2\xB7 durations' reads the durations as its target, and its prediction "
-                 "is made from the durations: a model that reads its own target learns to copy it",
+                 "'" + loss_node->name + " \xC2\xB7 " + part + "' reads the " + part + " as its target, and its "
+                 "prediction is made from the " + part + ": a model that reads its own target learns to copy it",
                  loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
     }
 }

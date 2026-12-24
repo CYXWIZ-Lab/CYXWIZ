@@ -169,6 +169,20 @@ std::string ReadMelToAudioNode(const ::gui::MLNode& node, CompiledMelToAudio& co
     return read.error;
 }
 
+std::string ReadPitchNode(const ::gui::MLNode& node, AudioPitchConfig& pitch) {
+    NodeReader read{node.parameters};
+    read.Real("fmin", pitch.spec.f_min);
+    read.Real("fmax", pitch.spec.f_max);
+    read.Real("voicing_threshold", pitch.spec.threshold);
+    if (!(pitch.spec.threshold > 0.0f && pitch.spec.threshold < 1.0f))
+        read.Refuse("voicing_threshold", *read.Find("voicing_threshold"), "above 0 and below 1");
+    constexpr std::array<const char*, 2> scales{"per_speaker", "whole_set"};
+    int scale = pitch.per_speaker ? 0 : 1;
+    read.Choice("normalization", scales, scale);
+    pitch.per_speaker = scale == 0;
+    return read.error;
+}
+
 int64_t AudioClipSamples(int sample_rate, float seconds) {
     return std::max<int64_t>(1, static_cast<int64_t>(static_cast<float>(sample_rate) * seconds));
 }

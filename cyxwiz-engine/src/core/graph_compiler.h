@@ -553,16 +553,20 @@ struct CompiledLoss {
     std::string target_part;
     bool target_padded = false;   // that part (or the made target) is padded after each row's steps
     // Targets made inside the model (TOFIX251 251.16a): a Monotonic
-    // Alignment's Durations, read after each forward in place of a batch
-    // part (the one target that does not leave the Data Loader, design
-    // tofix251_s16 section 16). node_id -1: a batch part or the labels.
+    // Alignment's Durations or a Duration Average's pitch per character
+    // (251.20b), read after each forward in place of a batch part (the
+    // targets that do not leave the Data Loader, design tofix251_s16 section
+    // 16). node_id -1: a batch part or the labels.
     struct MadeTarget {
         int node_id = -1;  // the node that makes it
         int pin_id = -1;   // its output pin
+        std::string part;  // what it holds: kSpeechDurationsField or kSpeechPitchField
         explicit operator bool() const { return node_id >= 0; }
         bool operator==(const MadeTarget&) const = default;
     };
     MadeTarget target_made_by;
+    // The part its targets are, from the batch or made; empty: the labels.
+    const std::string& TargetPart() const { return target_made_by ? target_made_by.part : target_part; }
     bool continuous = false;      // numeric targets (MAE, RMSE); else classes (accuracy)
     size_t output_size = 0;       // the prediction's values per sample (its last axis)
     // An extension loss (TOFIX125 P7): it trains alone.
@@ -1360,8 +1364,26 @@ private:
                                                   const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
                                                   TrainingConfiguration& config) const;
 
-    // Each loss whose Targets are a Monotonic Alignment's Durations
-    // (TOFIX251 251.16a): CompiledLoss::target_made_by, target_padded (0
+    // The Pitch node of a graph on a paired speech set's parts (TOFIX251
+    // 251.20b): config.audio_preprocessing.pitch, its two outputs as parts
+    // "pitch" and "voiced" on the node's own pins, and what a run cannot read
+    // refused by name. Its outputs go to a Duration Average only: the one way
+    // the recordings' pitch may reach a prediction (one value a character).
+    void CompilePitch(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                      const gui::MLNode* field_node, TrainingConfiguration& config) const;
+
+    // A Duration Average in the shape walk (TOFIX251 251.20b): Values from a
+    // Pitch node, Weights from its Voiced, the Durations and Predicted of one
+    // text, a loss that trains Predicted. Returns its output's sample shape,
+    // [characters, 1].
+    std::vector<size_t> CompileDurationAverage(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
+                                               const std::vector<gui::NodeLink>& links,
+                                               const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
+                                               TrainingConfiguration& config) const;
+
+    // Each loss whose Targets are made in the model, by a Monotonic Alignment
+    // (TOFIX251 251.16a) or a Duration Average (251.20b):
+    // CompiledLoss::target_made_by, target_padded (0
     // after each row's characters); a loss that does not read each row's
     // length (LossReadsTargetLengths) is refused, as one whose prediction is
     // made from that node too (it would learn to copy its target).

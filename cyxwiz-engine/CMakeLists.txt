@@ -9927,6 +9927,15 @@ if(MSVC)
 endif()
 add_test(NAME monotonic_alignment_compile COMMAND test_monotonic_alignment_compile)
 
+# ===== Test: the recordings' pitch at Compile: its parts on the Pitch node's pins, the made pitch target, the text's lengths after the average, each refusal by its words (TOFIX251 251.20b) =====
+add_executable(test_speech_pitch_compile tests/test_speech_pitch_compile.cpp)
+target_link_libraries(test_speech_pitch_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_speech_pitch_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME speech_pitch_compile COMMAND test_speech_pitch_compile)
+
 # ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
 add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
 target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

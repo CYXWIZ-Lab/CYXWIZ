@@ -92,6 +92,16 @@ TEST_CASE("Mel to Audio may stand in a training graph and is no layer of it",
     REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(gui::NodeType::MelToAudio));
 }
 
+TEST_CASE("Pitch prepares the batch and Duration Average is a layer of the training graph",
+          "[pipeline_runtime_capabilities][audio][speech]") {
+    for (const auto type : {gui::NodeType::Pitch, gui::NodeType::DurationAverage}) {
+        const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
+        REQUIRE(support.compile_supported);
+        REQUIRE(support.training_supported);
+        REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(type));
+    }
+}
+
 TEST_CASE("Cross Attention is a supported trainable model layer",
           "[pipeline_runtime_capabilities][attention]") {
     const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::CrossAttention);

@@ -317,6 +317,14 @@ bool IsSeveralInputLayer(NodeType type) {
     return type == NodeType::LengthRegulator || type == NodeType::MonotonicAlignment;
 }
 
+// The recordings' pitch (TOFIX251 251.20b): no framework's code writes it yet,
+// and a script without it would train another model.
+std::optional<std::string> PitchExportRefusal(const std::string& name, NodeType type) {
+    if (type != NodeType::Pitch && type != NodeType::DurationAverage) return std::nullopt;
+    return name + ": code export does not write the recordings' pitch (" +
+           (type == NodeType::Pitch ? "Pitch" : "Duration Average") + ") yet; train it in Studio";
+}
+
 // The example loop's name for the durations Monotonic Alignment `aligner`
 // makes (a loss's target made inside the model); its node id after it when
 // the graph has `aligners` of them.
@@ -1256,6 +1264,7 @@ GraphCodeExporter::FindUnsupportedSequentialLayerError(
             return EffectiveNodeName(*node) +
                    ": code export does not support Conv3D (volume rows) yet; train it in Studio";
         }
+        if (auto refusal = PitchExportRefusal(EffectiveNodeName(*node), node->type)) return refusal;
         if (auto refusal = cyxwiz::ExtensionCodeExportRefusal(*node)) return refusal;
         // A pool the Engine refuses to size is refused here too, with its reason.
         if (node->type == NodeType::MaxPool2D || node->type == NodeType::AvgPool2D ||
@@ -1306,6 +1315,10 @@ GraphCodeExporter::FindUnsupportedSequentialLayerError(
 
 std::optional<std::string> GraphCodeExporter::FindPyTorchOnlyLayerRefusal(const std::vector<int>& sorted_ids,
                                                                           const char* framework) const {
+    // First: the refusal below would send the reader to PyTorch.
+    for (const int node_id : sorted_ids)
+        if (const MLNode* node = FindNodeById(node_id))
+            if (auto refusal = PitchExportRefusal(EffectiveNodeName(*node), node->type)) return refusal;
     for (const int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
         if (!node || !IsSeveralInputLayer(node->type)) continue;
