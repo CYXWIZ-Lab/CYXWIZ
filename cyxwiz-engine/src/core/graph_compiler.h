@@ -977,8 +977,9 @@ inline bool UsesTimeToEventTargets(const TrainingConfiguration& config) {
 }
 
 // Targets read as values, never as classes: a continuous target, or a time and
-// an event. The label policy, class balancing and the split's strata (quantile
-// bins of the label) follow it.
+// an event. The label policy and class balancing follow it. A stratified split
+// keeps the quantile bins of a continuous label, and a time-to-event target's
+// event shares by its event column (TOFIX272 D7, training_batcher_setup.cpp).
 inline bool UsesValueTargets(const TrainingConfiguration& config) {
     return UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config);
 }
