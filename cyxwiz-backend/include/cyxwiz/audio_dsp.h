@@ -184,6 +184,8 @@ CYXWIZ_API af::array ComputeDeltas(const af::array& features, int win_length = 5
 // frames (0: the clip's deltas are all 0).
 CYXWIZ_API af::array ComputeDeltas(const af::array& features, const af::array& lengths, int win_length = 5);
 
+// ---- Resampling ----
+
 // Samples after Resample: ceil(new * samples / orig) with the rates divided by
 // their greatest common divisor (torchaudio's target length); samples itself
 // for equal rates; 0 for a rate below 1.
@@ -226,15 +228,15 @@ CYXWIZ_API ResampleWindow ResampleWindowOf(int64_t first, int orig_rate, int new
 // refuses throw.
 CYXWIZ_API af::array Resample(const af::array& waveforms, int orig_rate, int new_rate);
 
-// ---- Training augmentation: torchaudio.functional's gain, add_noise and
-// mask_along_axis, with every random draw given by the caller ----
-//
-// The draws are counter-based: a value depends on a key and an index alone,
-// never on the batch it is computed in or on how many values came before, so
-// a run that resumes or replays an epoch draws the same values. The host and
-// the device compute the same uniforms bit for bit; a normal value is made
-// from two of them on the device (Box-Muller), the same on every backend up
-// to float32 rounding of log, sqrt and cos.
+// ---- Training augmentation ----
+
+// torchaudio.functional's gain, add_noise and mask_along_axis, with every
+// random draw given by the caller. The draws are counter-based: a value depends
+// on a key and an index alone, never on the batch it is computed in or on how
+// many values came before, so a run that resumes or replays an epoch draws the
+// same values. The host and the device compute the same uniforms bit for bit; a
+// normal value is made from two of them on the device (Box-Muller), the same on
+// every backend up to float32 rounding of log, sqrt and cos.
 
 // SplitMix64's finaliser: a well-mixed 64-bit number from z, the same on every
 // platform and compiler.
@@ -299,7 +301,7 @@ CYXWIZ_API af::array MaskAlongAxis(const af::array& features, const af::array& f
                                    float value = 0.0f);
 
 // ---- A mel spectrogram back into sound ----
-//
+
 // The steps back, each on its own and in a row (MelToAudio). `spec` is the one
 // the features were made with. The clips of a batch have one length and never
 // touch each other.
