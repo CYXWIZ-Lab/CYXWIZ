@@ -5972,6 +5972,12 @@ add_executable(test_cross_validation_folds
 target_link_libraries(test_cross_validation_folds PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_cross_validation_folds)
 
+# Cross-validation of a time-to-event graph: C-index per fold (TOFIX272 272.2)
+add_executable(test_cross_validation_time_to_event
+    tests/test_cross_validation_time_to_event.cpp)
+target_link_libraries(test_cross_validation_time_to_event PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_time_to_event)
+
 # Cross-validation and learning curves that train the graph, against PyTorch (TOFIX129 D4)
 add_executable(test_computation_truth_cross_validation
     tests/computation_truth/test_computation_truth_cross_validation.cpp)
@@ -10126,6 +10132,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_cross_validation
     test_cross_validation_refit
     test_cross_validation_folds
+    test_cross_validation_time_to_event
     test_computation_truth_data_transform
     test_computation_truth_dimensionality_reduction
     test_computation_truth_gradient_clipping

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -247,6 +247,19 @@ limits of a feature are described on the feature's page.
   and optimizer), and compare the exported model's layers with the graph before
   you train it. See
   [What each framework writes](concepts/model-formats.md#what-each-framework-writes).
+- **Status:** open.
+
+## Evaluation
+
+### Cross-validation refuses time-to-event graphs
+
+- **Affects:** every platform; graphs with a Cox Loss.
+- **What happens:** **Train > Cross-validate** (and Results > Cross-validation)
+  stops with "cross-validation scores accuracy or MAE; a time-to-event graph
+  (Cox Loss) is scored by its C-index, which cross-validation does not report
+  yet".
+- **What to do:** train the graph with a Data Split and read the validation
+  C-index on the Training Dashboard.
 - **Status:** open.
 
 ## Tools
