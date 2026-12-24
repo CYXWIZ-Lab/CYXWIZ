@@ -3,6 +3,7 @@
 #include "training_profile_fence.h"
 
 #include <cyxwiz/debug_hooks.h>
+#include <cyxwiz/device_memory.h>
 
 #include <chrono>
 #include <sstream>
@@ -857,6 +858,7 @@ Tensor GraphExecutableModel::RunPlan() {
         if (output_pin_id >= 0) {
             CacheTensor(node.node_id, output_pin_id, output);
         }
+        BoundKeptDeviceMemory();
     }
 
     // Every head's prediction, kept on its loss's Predictions pin (no copy:
@@ -1002,6 +1004,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
             ? (GraphOpConcatDim(node) < 0 ? static_cast<int>(grad.Shape().size()) : 0) + GraphOpConcatDim(node) : -1;
         if (history_) history_->Graph(node.node_id, first->first.second, 0, false, -1, -1, &grad, join_axis);
         size_t module_index = 0;
+        BoundKeptDeviceMemory();
         if (IsLayerNode(node.node_id, &module_index)) {
             Module* module = model_->GetModule(module_index);
             if (!module) {
