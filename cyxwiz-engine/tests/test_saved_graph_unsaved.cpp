@@ -30,6 +30,21 @@
 
 namespace gui {
 struct SavedGraphTestAccess {
+    static void AddExpandedGroupWithDeletedStep(NodeEditor& editor) {
+        MLNode wrapper{};
+        wrapper.id = 901;
+        wrapper.type = NodeType::Subgraph;
+        editor.nodes_.push_back(wrapper);
+        SubgraphData data{};
+        data.subgraph_node_id = wrapper.id;
+        data.expanded = true;
+        MLNode stored{};
+        stored.id = 902;
+        stored.type = NodeType::SQLQuery;
+        stored.parameters["query"] = "SELECT 1";
+        data.internal_nodes.push_back(stored);
+        editor.subgraphs_.push_back(std::move(data));
+    }
     static std::optional<size_t> Fingerprint(NodeEditor& editor) { return editor.GraphFingerprint(); }
     static bool Save(NodeEditor& editor, const std::string& path) { return editor.SaveGraph(path); }
     // The question about unsaved changes (ConfirmReplaceUnsaved) is open.
@@ -331,6 +346,17 @@ int main() {
             Check(SavedGraphTestAccess::Save(written, other.string()), "the other graph saves");
         }
         CheckOpeningAsksFirst(table, other);
+        {
+            gui::NodeEditor editor;
+            SavedGraphTestAccess::AddExpandedGroupWithDeletedStep(editor);
+            const auto summary = editor.GetSubgraphSummary(901);
+            Check(summary.found && summary.expanded && summary.steps.empty(), "deleted step disappears from summary");
+            Check(!editor.FindStep(902), "expanded group cannot resurrect a deleted step");
+            Check(!editor.SetStepParameters(902, {{"query", "SELECT 2"}}, {}, ""),
+                  "a stale editor cannot update a deleted step");
+            Check(editor.GetSubgraphs().front().internal_nodes.front().parameters.at("query") == "SELECT 1",
+                  "stored copy was untouched");
+        }
         fs::remove_all(work, ec);
     }
     ImNodes::DestroyContext();
