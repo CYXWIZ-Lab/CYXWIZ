@@ -3020,6 +3020,7 @@ void PipelineExecutor::ReleaseNodes(const std::set<int>& node_ids, const std::se
         std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
         for (int id : node_ids) {
             node_run_facts_.erase(id);
+            fact_inputs_.erase(id);
             node_started_seconds_.erase(id);
         }
     }
@@ -3070,6 +3071,7 @@ void PipelineExecutor::ReleaseAll(const std::set<std::string>& keep) {
     {
         std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
         node_run_facts_.clear();
+        fact_inputs_.clear();
         node_started_seconds_.clear();
     }
     std::vector<std::string> admitted;
@@ -3292,6 +3294,42 @@ std::map<int, PipelineNodeRunFacts> PipelineExecutor::GetNodeRunFacts() const {
     return node_run_facts_;
 }
 
+void PipelineExecutor::SyncNodeRunFacts(std::map<int, PipelineNodeRunFacts>& destination) const {
+    std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+    for (const auto& [id, facts] : node_run_facts_) {
+        const auto [it, inserted] = destination.try_emplace(id, facts);
+        if (inserted) continue;
+        if (it->second.completion_id != facts.completion_id) it->second = facts;
+        else it->second.stale = facts.stale;
+    }
+}
+
+void PipelineExecutor::InvalidateDownstreamFacts(const std::vector<Node>& nodes) {
+    // The submitted graph can stop at Run step. Walk the previous edges once
+    // so omitted descendants never show a previous pass or table as current.
+    std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+    if (fact_inputs_.empty()) return;
+    std::queue<int> pending;
+    for (const auto& node : nodes)
+        if (node.needs_execution) pending.push(node.id);
+    if (pending.empty()) return;
+
+    std::unordered_map<int, std::vector<int>> consumers;
+    for (const auto& [id, inputs] : fact_inputs_)
+        for (int input : inputs) consumers[input].push_back(id);
+    while (!pending.empty()) {
+        const auto it = consumers.find(pending.front());
+        pending.pop();
+        if (it == consumers.end()) continue;
+        for (int id : it->second) {
+            const auto result = node_run_facts_.find(id);
+            if (result == node_run_facts_.end() || result->second.stale) continue;
+            result->second.stale = true;
+            pending.push(id);
+        }
+    }
+}
+
 void PipelineExecutor::RecordNodeRunFacts(const Node& node,
                                           PipelineNodeExecutionEvent event,
                                           const std::string& output_dataset,
@@ -3348,6 +3386,10 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
     // Record only a fresh result. A reused cache entry retains its identity.
     static std::atomic<uint64_t> next_completion{1};
     facts.completion_id = next_completion.fetch_add(1, std::memory_order_relaxed);
+    auto& inputs = fact_inputs_[node.id];
+    inputs = node.inputs;
+    for (int id : node.supplied_inputs)
+        if (id >= 0) inputs.push_back(id);
     node_run_facts_[node.id] = std::move(facts);
 }
 
@@ -3527,6 +3569,18 @@ bool PipelineExecutor::ParsePipeline(const std::string& pipeline_json,
                     input.start_node,
                     input.start_pin_index,
                     input.end_pin_index});
+            }
+            // PartitionedSource appends supplied rows only outside a fold.
+            // Keep these edges separate from the ordered SQL/operator pins.
+            if (split_policy_ && split_policy_->Supplies() && !split_policy_->fold &&
+                std::find(end_it->inputs.begin(), end_it->inputs.end(), split_policy_->training_input) != end_it->inputs.end()) {
+                end_it->supplied_inputs = {split_policy_->validation_input, split_policy_->test_input};
+                for (int id : end_it->supplied_inputs) {
+                    if (id >= 0 && !by_id.count(id)) {
+                        Error() = "Missing supplied split input " + std::to_string(id);
+                        return false;
+                    }
+                }
             }
         }
 
@@ -7649,6 +7703,16 @@ void PipelineExecutor::RestoreRunCache(std::vector<Node>& nodes) {
             run_cache_.erase(it);
             continue;
         }
+        // Run step can replace an input without submitting this consumer.
+        // Its ID, dataset name and wiring can all remain identical. Refuse
+        // the older result and let MarkDirtyNodes propagate to descendants.
+        const auto newer = [&](int id) {
+            const auto input = run_cache_.find(id);
+            return input != run_cache_.end() && input->second.revision > cache.revision;
+        };
+        if (std::any_of(node.inputs.begin(), node.inputs.end(), newer) ||
+            std::any_of(node.supplied_inputs.begin(), node.supplied_inputs.end(),
+                        [&](int id) { return id >= 0 && newer(id); })) continue;
         node.last_execution_hash = cache.hash;
         node.cached_output_dataset = cache.output;
     }
@@ -7658,7 +7722,7 @@ void PipelineExecutor::MarkDirtyNodes(std::vector<Node>& nodes) {
     // Step 1: Mark nodes whose parameters changed
     for (auto& node : nodes) {
         uint64_t current_hash = ComputeNodeHash(node);
-        if (current_hash != node.last_execution_hash) {
+        if (node.cached_output_dataset.empty() || current_hash != node.last_execution_hash) {
             node.needs_execution = true;
             node.last_execution_hash = current_hash;
             // Name what changed since the kept run: a key, or the wiring or a file.
@@ -7686,8 +7750,22 @@ void PipelineExecutor::MarkDirtyNodes(std::vector<Node>& nodes) {
     // Traverse each dirty node once, regardless of the JSON storage order.
     // ParsePipeline builds the reverse edges alongside the input list.
     std::queue<Node*> pending;
-    for (auto& node : nodes)
-        if (node.needs_execution) pending.push(&node);
+    // A supplied source can be dirty in this very run, before a newer
+    // revision exists. Seed its consumers before traversing explicit links.
+    bool supplied_dirty = false;
+    for (auto& node : nodes) {
+        if (!node.needs_execution) continue;
+        pending.push(&node);
+        if (split_policy_ && (node.id == split_policy_->validation_input || node.id == split_policy_->test_input))
+            supplied_dirty = true;
+    }
+    if (supplied_dirty) {
+        for (auto& node : nodes) {
+            if (node.needs_execution || (node.supplied_inputs[0] < 0 && node.supplied_inputs[1] < 0)) continue;
+            node.needs_execution = true;
+            pending.push(&node);
+        }
+    }
     if (pending.empty() || pending.size() == nodes.size()) return;
 
     std::unordered_map<int, Node*> by_id;
@@ -7732,13 +7810,8 @@ std::vector<int> PipelineExecutor::FindReadyNodes(
                 break;
             }
         }
-        // A step reading the training input waits for the supplied
-        // Validation / Test inputs: their rows join its rows (TOFIX178 S0-g4).
-        if (all_inputs_ready && split_policy_ && split_policy_->Supplies() &&
-            std::find(node.inputs.begin(), node.inputs.end(), split_policy_->training_input) != node.inputs.end()) {
-            for (const int supplied : {split_policy_->validation_input, split_policy_->test_input})
-                if (supplied >= 0 && !completed.count(supplied)) all_inputs_ready = false;
-        }
+        for (int id : node.supplied_inputs)
+            if (id >= 0 && !completed.count(id)) all_inputs_ready = false;
 
         if (all_inputs_ready) {
             ready.push_back(node.id);
@@ -7763,6 +7836,11 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
         std::string error;  // why the node failed (its own, not a sibling's)
     };
 
+    InvalidateDownstreamFacts(nodes);
+    // Count aliases lazily, only if replacing a cached result. Erasing each
+    // entry used to scan the entire cache, even on a full graph rerun.
+    bool replaced_cache_entry = false;
+    std::unordered_map<std::string, size_t> output_users;
     int total_nodes_to_execute = 0;
     for (const auto& node : nodes) {
         if (node.needs_execution) {
@@ -7774,16 +7852,29 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
             // Its earlier output goes too (a pass-through output is another
             // node's table and stays).
             if (const auto cached = run_cache_.find(node.id); cached != run_cache_.end()) {
-                bool own_output = true;
-                for (const auto& [other_id, other] : run_cache_)
-                    if (other_id != node.id && other.output == cached->second.output) own_output = false;
-                if (own_output) DataRegistry::Instance().UnregisterTabularDataset(cached->second.output);
+                bool last_user;
+                if (!replaced_cache_entry) {
+                    // One edited step is common. Avoid building an index for
+                    // a single query and stop at the first shared output.
+                    replaced_cache_entry = true;
+                    last_user = std::none_of(run_cache_.begin(), run_cache_.end(), [&](const auto& entry) {
+                        return entry.first != node.id && entry.second.output == cached->second.output;
+                    });
+                } else {
+                    if (output_users.empty()) {
+                        output_users.reserve(run_cache_.size());
+                        for (const auto& entry : run_cache_) ++output_users[entry.second.output];
+                    }
+                    last_user = --output_users.at(cached->second.output) == 0;
+                }
+                if (last_user) DataRegistry::Instance().UnregisterTabularDataset(cached->second.output);
                 run_cache_.erase(cached);
             }
             {
                 // It reads "not run" until the run reaches it.
                 std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
                 node_run_facts_.erase(node.id);
+                fact_inputs_.erase(node.id);
             }
             NotifyNodeExecution(node, PipelineNodeExecutionEvent::Pending);
         } else {
@@ -7850,13 +7941,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                     if (link.source_pin_index && *link.source_pin_index > 0)
                         copy_entry(ctx.node_pin_results, task_ctx.node_pin_results,
                                    std::pair{link.node_id, *link.source_pin_index});
-                    // PartitionedSource also reads the supplied Validation and
-                    // Test inputs when this link reads the training source.
-                    if (split_policy_ && link.node_id == split_policy_->training_input) {
-                        copy_entry(ctx.node_results, task_ctx.node_results, split_policy_->validation_input);
-                        copy_entry(ctx.node_results, task_ctx.node_results, split_policy_->test_input);
-                    }
                 }
+                for (int id : node->supplied_inputs)
+                    if (id >= 0) copy_entry(ctx.node_results, task_ctx.node_results, id);
                 // Export lineage records checks from indirect ancestors too.
                 task_ctx.node_outcomes = ctx.node_outcomes;
                 running.emplace(node_id, std::async(std::launch::async,
@@ -7956,6 +8043,7 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 if (!result.ctx.node_written.count(node_id) && !result.ctx.deployment_ready) {
                     NodeRunCache cache;
                     cache.hash = node->last_execution_hash;
+                    cache.revision = ++cache_revision_;
                     cache.output = result_it->second;
                     for (const auto& [key, value] : node->parameters)
                         if (!node->automatic_parameters.count(key)) cache.parameters.emplace(key, value);

@@ -93,6 +93,8 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
     if (prepared.from_cache)
         spdlog::info("Reading the {} prepared recordings from {}", prepared.set->Count(), PathText(prepared.set->Path()));
     set_ = std::move(prepared.set);
+    longest_row_ = 0;
+    for (size_t i = 0; i < set_->Count(); ++i) longest_row_ = std::max(longest_row_, static_cast<size_t>(set_->Length(i)));
     RecordFeatureDevice(prepared.from_cache);
 }
 
@@ -110,13 +112,18 @@ af::array PreparedAudioReader::ClipFeatures(const size_t* indices, size_t actual
 
     if (set_->Kind() == PreparedAudioKind::Features) {
         // Computed once: each clip's own frames, the batch as long as the
-        // length cap's frames or its longest clip.
+        // length cap's frames, or its longest clip (of long recordings, rounded
+        // up: PaddedBatchSteps).
+        constexpr size_t kFrameStep = 32, kFrameStepAbove = 256;
         own_frames.resize(actual_size);
-        int64_t frames = static_cast<int64_t>(set_->FixedFrames());
+        size_t longest = 0;
         for (size_t i = 0; i < actual_size; ++i) {
             own_frames[i] = set_->Length(positions[i]);
-            frames = std::max<int64_t>(frames, own_frames[i]);
+            longest = std::max(longest, static_cast<size_t>(own_frames[i]));
         }
+        const int64_t frames = static_cast<int64_t>(
+            set_->FixedFrames() > 0 ? std::max(longest, static_cast<size_t>(set_->FixedFrames()))
+                                    : PaddedBatchSteps(longest, longest_row_, kFrameStep, kFrameStepAbove));
         return GatherRows(positions, std::vector<int64_t>(actual_size, 0), own_frames, frames, "features");
     }
 

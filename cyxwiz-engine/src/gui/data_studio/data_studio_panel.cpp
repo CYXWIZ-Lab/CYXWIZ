@@ -425,7 +425,8 @@ void DataStudioPanel::RefreshView() {
                 if (type == ::gui::NodeType::DataLoader && mode != parameters->end()) n.balance = mode->second;
             }
             if (const auto f = facts.find(id); f != facts.end()) {
-                n.ran = true;
+                n.stale = f->second.stale;
+                n.ran = !n.stale;
                 n.rows = f->second.rows;
                 n.columns = f->second.columns;
                 n.seconds = f->second.seconds;

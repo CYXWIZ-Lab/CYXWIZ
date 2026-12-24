@@ -12,6 +12,7 @@
 // show their settings and open in their dialog.
 
 #include "../../core/data_studio_presentation.h"
+#include "../../core/prepare_drafts.h"
 #include "../guided_editor.h"
 #include "../sql_editor_pane.h"
 #include "../table_grid.h"
@@ -27,6 +28,7 @@
 
 namespace gui {
 class NodeEditor;
+struct SavedGraphTestAccess;
 }
 
 namespace cyxwiz {
@@ -56,6 +58,7 @@ public:
     std::function<void(const std::vector<int>&)> show_on_canvas;
 
 private:
+    friend struct ::gui::SavedGraphTestAccess;
     struct PartCounts;  // the background count of rows per part
 
     void RenderSteps(float height);
@@ -64,7 +67,9 @@ private:
     void RenderOtherStep(const studio::GraphNode& node);
     void RenderResult(const studio::GraphNode& node);
     void LoadStep(int step_id);
-    void SaveDraft();
+    void RefreshInputs();
+    bool SaveDraft();
+    bool Dirty() const { return pane_.Text() != saved_.query || guided_.Edited(); }
     void RunStep(int step_id);
     void OpenInDialog(int step_id);
     // Adds a node after a step (on the canvas): an SQL step (guided or not) or another step node.
@@ -91,7 +96,9 @@ private:
 
     ::gui::SqlEditorPane pane_{"data_studio_prepare"};
     int loaded_ = -1;                // the step in the editor
-    std::string saved_query_;        // its query when loaded or saved
+    studio::StepSource saved_;
+    studio::PrepareDrafts drafts_;
+    bool inputs_due_ = false;
     ::gui::GuidedEditor guided_;     // Active(): a guided step, its SQL written from its operations
     int mode_ = 1;                   // 0 Guided, 1 SQL
     bool confirm_start_guided_ = false;
