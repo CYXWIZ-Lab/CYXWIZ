@@ -58,6 +58,10 @@ struct TrainingSplitPolicy {
     // Huber): Stratified then groups the rows by the target's quantile bins
     // (split_partitioning.h QuantileBins, owner Q19), as training does.
     bool continuous_target = false;
+    // Stratified by this column's classes instead of the label's: a
+    // time-to-event graph (Cox Loss) keeps each part's share of events, by
+    // its event column (owner D7, TOFIX272). Empty: the label.
+    std::string stratify_column;
     // A cross-validation's fold: the rows are marked by it (see above).
     std::optional<TrainingSplitFold> fold;
     bool Supplies() const { return validation_input >= 0 || test_input >= 0; }
@@ -69,6 +73,7 @@ inline nlohmann::json TrainingSplitPolicyJson(const TrainingSplitPolicy& policy)
                         {"test", policy.test}, {"seed", policy.seed}, {"stratified", policy.stratified},
                         {"shuffle", policy.shuffle}};
     if (policy.continuous_target) j["continuous_target"] = true;
+    if (!policy.stratify_column.empty()) j["stratify_column"] = policy.stratify_column;
     if (policy.Supplies()) {
         j["training_input"] = policy.training_input;
         j["validation_input"] = policy.validation_input;
@@ -97,6 +102,7 @@ inline std::optional<TrainingSplitPolicy> TrainingSplitPolicyFromJson(const nloh
     policy.stratified = it->value("stratified", policy.stratified);
     policy.shuffle = it->value("shuffle", policy.shuffle);
     policy.continuous_target = it->value("continuous_target", false);
+    policy.stratify_column = it->value("stratify_column", std::string());
     policy.training_input = it->value("training_input", policy.training_input);
     policy.validation_input = it->value("validation_input", policy.validation_input);
     policy.test_input = it->value("test_input", policy.test_input);
