@@ -3926,7 +3926,10 @@ void MainWindow::PollDataInputLoads() {
         ShowCompileReport(train ? cyxwiz::compile_report::Mode::TrainBlocked : cyxwiz::compile_report::Mode::DebugBlocked,
                           "the data could not be loaded");
         if (train) {
-            if (training_plot_panel_) training_plot_panel_->SetPreparationFailed("Could not load " + failed_names);
+            // Only a dashboard this launch put in its preparation state (a
+            // cross-validation that trains nothing leaves it alone).
+            if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+                training_plot_panel_->SetPreparationFailed("Could not load " + failed_names);
             EndTrainLaunch("Not started: could not load " + failed_names + " (the compile report says why).");
         }
         debugger_not_started("could not load " + failed_names + " (the compile report says why).");
@@ -4352,11 +4355,18 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
     // A reopened project keeps each Data Input's settings, not its loaded
     // data: load what training needs first, then train.
     if (const std::string loading = StartDataInputLoads(nodes, links); !loading.empty()) {
-        spdlog::info("Train: loading {} first; training starts when it is loaded", loading);
         train_after_loads_ = true;
-        if (training_plot_panel_) {
-            training_plot_panel_->SetPreparationState(true, "Loading " + loading + " before training...", 0.01f);
-            training_plot_panel_->SetVisible(true);
+        // A cross-validation that trains nothing leaves the Training
+        // Dashboard as it is (the last run's figures): its own view says the
+        // data loads.
+        if (marked && marked->without_training) {
+            spdlog::info("{}: loading {} first; the folds start when it is loaded", marked->what, loading);
+        } else {
+            spdlog::info("Train: loading {} first; training starts when it is loaded", loading);
+            if (training_plot_panel_) {
+                training_plot_panel_->SetPreparationState(true, "Loading " + loading + " before training...", 0.01f);
+                training_plot_panel_->SetVisible(true);
+            }
         }
         launch_waiting = true;
         return;

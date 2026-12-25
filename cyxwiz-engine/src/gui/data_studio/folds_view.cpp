@@ -326,7 +326,11 @@ void FoldsView::RenderRunning() {
     const double elapsed =
         fold_clock_.InFolds(std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count());
     if (progress_.runs == 0) {
-        ImGui::TextColored(t.text_dim, ICON_FA_SPINNER " Compiling the graph and preparing its data...");
+        // A graph that trains nothing is not compiled: its data loads, then
+        // its folds are planned.
+        ImGui::TextColored(t.text_dim, "%s",
+                           target_.fitted ? ICON_FA_SPINNER " Loading the graph's data and planning the folds..."
+                                          : ICON_FA_SPINNER " Compiling the graph and preparing its data...");
         return;
     }
     ImGui::TextColored(t.accent_text, ICON_FA_SPINNER " %s", folds_view::ProgressLine(progress_, elapsed, live_).c_str());
