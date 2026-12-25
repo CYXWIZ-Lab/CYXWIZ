@@ -5,6 +5,7 @@
 #include "batch_uploads.h"
 #include "fitted_step.h"
 #include "path_text.h"
+#include "pitch_statistics_fit.h"
 #include "role_transform.h"
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
