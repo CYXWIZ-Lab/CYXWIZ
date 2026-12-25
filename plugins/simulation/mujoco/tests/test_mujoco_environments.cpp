@@ -767,10 +767,13 @@ void CheckRobustBatches() {
 
 // A reset starts the curriculum over: the same seed gives the same episodes on a batch that has run
 void CheckResetRestartsCurriculum() {
-    const MjTaskSpec& hopper = *FindMjTask("Hopper-v5");
+    // A balanced pendulum earns a positive return without a learned controller.
+    const auto* task = FindMjTask("InvertedPendulum-v5");
+    Check(task != nullptr, "the curriculum test task is registered");
+    if (!task) return;
     std::string error;
     std::unique_ptr<MjEnvBatch, void (*)(MjEnvBatch*)> batch(
-        MjEnvBatch::Create(hopper, ModelPath(hopper),
+        MjEnvBatch::Create(*task, ModelPath(*task),
                            {{"grounds", "rough"}, {"curriculum", "0.5"}, {"max_episode_steps", "3"}}, 2, nullptr, error),
         [](MjEnvBatch* b) { b->Release(); });
     Check(batch != nullptr, "a batch with a curriculum: " + error);
