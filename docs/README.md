@@ -115,7 +115,19 @@ Run the check before you hand in a change:
 python scripts/docs/check_docs.py
 ```
 
-It checks the front matter and every internal link. Agents follow the docs
+It checks the front matter and every internal link. A value with a colon in
+it, such as a description, needs double quotes: without them the website
+drops the page's whole front matter.
+
+Before a release, and after merging new nodes, check that every node page's
+`since` matches what the released version really has (the last release's tag,
+its version, the next version):
+
+```bash
+python scripts/docs/check_since.py cyxwiz-installer-alpha-20261018.1 1.0.7 1.0.8
+```
+
+Agents follow the docs
 skill in `.claude/skills/cyxwiz-docs/SKILL.md`; page templates are in
 `internals/docs/templates/`.
 

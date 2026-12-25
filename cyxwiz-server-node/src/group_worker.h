@@ -2,8 +2,8 @@
 
 // This node's part in a training group.
 //
-// Several nodes train one model in rounds
-// (docs/distributed-training/training-in-rounds.md). A group worker joins its
+// Several nodes train one model in rounds (tested by CyxWiz; not offered to
+// users). A group worker joins its
 // group's coordinator with a ticket, builds the job's model once, and then,
 // round after round, receives the group's state, trains on the rows it is
 // leased until the round's time is up and sends back the change it made.

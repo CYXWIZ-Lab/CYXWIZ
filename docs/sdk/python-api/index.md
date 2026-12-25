@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: removed
-since: 1.0.8
+since: 1.0.7
 until: 1.0.9
 replaced_by: ../../python/reference/index.md
 owner: sdk

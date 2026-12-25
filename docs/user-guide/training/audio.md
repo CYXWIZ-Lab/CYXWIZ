@@ -5,7 +5,7 @@ type: how-to
 area: training
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: training
 last_reviewed: 2026-12-25
 related:

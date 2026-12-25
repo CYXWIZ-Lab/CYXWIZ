@@ -5,7 +5,7 @@ type: reference
 area: install
 audience: user
 status: stable
-since: 1.0.8
+since: 1.0.7
 owner: install
 last_reviewed: 2026-12-09
 related:
