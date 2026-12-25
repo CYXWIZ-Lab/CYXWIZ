@@ -728,10 +728,10 @@ extra model; its sound is clear but buzzy.
 One text gives at most 60 seconds of sound, or less when the model has a
 position table.
 
-Speak takes turns with training, Run Test, Explain, Feature Importance and
-Language Model Generation. While one of them runs, **Generate** is off and
-says why, and a model you chose loads when it ends. Closing the window stops
-the job and frees the model's memory.
+Speak takes turns with training, Run Test, Explain, Feature Importance,
+Language Model Generation and Clean a Recording. While one of them runs,
+**Generate** is off and says why, and a model you chose loads when it ends.
+Closing the window stops the job and frees the model's memory.
 
 ## Export the graph's code
 
