@@ -241,8 +241,8 @@ void CheckExamples() {
     // Three need the length of a loaded clip, one the word vectors file.
     Check(outcome["not built"].size() <= 4, "at most 4 examples compile and cannot be built without their data");
     // Analyses without a loss, graphs that are wrong on purpose, an extension that is not installed,
-    // a speech graph whose clips are not loaded.
-    Check(outcome["does not compile"].size() <= 14, "at most 14 examples do not compile without their data");
+    // two speech graphs whose clips are not loaded.
+    Check(outcome["does not compile"].size() <= 15, "at most 15 examples do not compile without their data");
     std::cout << files.size() << " examples, " << tally.tensors << " tensors compared, " << tally.unknown_shapes
               << " of unknown shape\n";
 }
