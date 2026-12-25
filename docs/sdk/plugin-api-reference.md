@@ -820,7 +820,7 @@ equal to the training's, and no ending is called the goal.
 | `PluginEvaluationCondition::settings` | The settings that differ from `settings`, by key |
 | `PluginEnvironmentEvaluation::goals` | The names, from `PluginEnvironmentInfo::endings`, of the endings that mean success. Empty when none does. The step limit is no ending, so an environment whose policy should last names none |
 | `bool CompareWithTraining(const std::string& id, const std::map<std::string, std::string>& trained, const std::map<std::string, std::string>& played, PluginTrainingCoverage& coverage, std::string& error)` | Whether a policy trained with `trained` could have met the condition `played`. Both are whole settings; a missing one is at its default. Return false when you cannot tell |
-| `PluginTrainingCoverage::covered` | True when training could have met any part of the condition. Settings that draw from a range cover everything in it, and an overlap is enough |
+| `PluginTrainingCoverage::covered` | True when training could have met any part of the condition. Settings that draw from a range cover everything in it, and an overlap is enough. An episode longer than the training's is not covered: training met none of the steps past its limit |
 | `PluginTrainingCoverage::trained_on` | What training met, to read after "trained on": "episodes of up to 500 steps". May be empty |
 
 - **Held out.** A condition a person calls held out is refused, before anything

@@ -52,7 +52,9 @@ struct PluginEnvironmentEvaluation {
 // How a condition stands to a training.
 struct PluginTrainingCoverage {
     // Whether training could have met any part of the condition. Settings that
-    // draw from a range cover everything in it, and an overlap is enough.
+    // draw from a range cover everything in it, and an overlap is enough. An
+    // episode longer than the training's is not covered: training met none of
+    // the steps past its limit.
     bool covered = false;
     // What training met, to read after "trained on": "rough ground of
     // difficulty 0 to 0.5"; may be empty
