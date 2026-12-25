@@ -7,6 +7,7 @@
 #include "data_registry.h"
 #include "graph_topology_utils.h"
 #include "label_policy.h"
+#include "node_executors/tree_classification_utils.h"
 #include "normalize_from_training.h"
 #include "prepared_data_cache.h"
 #include "run_resolver.h"
@@ -29,6 +30,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <map>
 #include <numeric>
 #include <random>
 
@@ -109,6 +111,58 @@ bool GraphTestRows(const TrainingConfiguration& config, const std::shared_ptr<Ar
     return true;
 }
 
+// The settings every cross-validation checks first; "" when they hold.
+std::string FoldSettingsRefusal(const CrossValidationSettings& settings) {
+    if (settings.folds < 2 || settings.folds > 20) return "folds must be 2 to 20";
+    if (settings.repeats < 1 || settings.repeats > kMaxCrossValidationRepeats)
+        return "repeats must be 1 to " + std::to_string(kMaxCrossValidationRepeats);
+    if (!settings.fold_of_row.empty() && settings.repeats > 1)
+        return "a fold column gives one set of folds, and each repeat draws new folds: set Repeats to 1, or leave the "
+               "fold column out to draw the folds";
+    return "";
+}
+
+// The one Data Input the steps before `feeder` read (`source`, nullptr when
+// none); false with `error` when they read more than one, since the folds
+// run them again from one table's rows.
+bool OneTrainingSource(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int feeder,
+                       const gui::MLNode*& source, std::string& error) {
+    source = nullptr;
+    const auto ancestors = CollectAncestorNodeIds(feeder, links);
+    for (const auto& node : nodes) {
+        if (!training_input::IsSource(node) || !ancestors.count(node.id)) continue;
+        if (source) {
+            error = "cross-validation runs the data steps before the Data Split again for each fold, from the training "
+                    "input's rows, and these steps read more than one Data Input: join the tables into one input first";
+            return false;
+        }
+        source = &node;
+    }
+    return true;
+}
+
+// The graph's split with the fold block of `plan`: a separate Test input
+// stays out of every fold (owner D10); the folds keep the shares of
+// `stratify_column` ("" none), their validation parts those of
+// `validation_column`. The fold and repeat are set per run.
+TrainingSplitPolicy FoldBlockPolicy(TrainingSplitPolicy policy, const FoldPlanSettings& plan,
+                                    const std::string& stratify_column, const std::string& validation_column) {
+    policy.test_input = -1;
+    policy.validation_input = -1;
+    policy.validation_label_column.clear();
+    policy.test_label_column.clear();
+    TrainingSplitFold fold;
+    fold.folds = plan.folds;
+    fold.seed = plan.seed;
+    fold.stratify_column = stratify_column;
+    fold.validation_stratify_column = validation_column;
+    fold.validation_share = plan.validation_share;
+    fold.given_folds = plan.given_folds;
+    fold.given_validation = plan.given_validation;
+    policy.fold = std::move(fold);
+    return policy;
+}
+
 // How each fold gets its table: the graph's data steps before the Data Split
 // run again with the fold's marks (`run`), or the prepared table in memory
 // is marked.
@@ -133,15 +187,8 @@ bool FoldStepsOf(const TrainingConfiguration& config, const CrossValidationGraph
     const int feeder = TrainingInputFeeder(graph->nodes, graph->links);
     const gui::MLNode* fed = training_input::FindNode(graph->nodes, feeder);
     if (!fed || training_input::IsSource(*fed)) return true;
-    const auto ancestors = CollectAncestorNodeIds(feeder, graph->links);
-    size_t sources = 0;
-    for (const auto& node : graph->nodes)
-        if (training_input::IsSource(node) && ancestors.count(node.id)) ++sources;
-    if (sources > 1) {
-        error = "cross-validation runs the data steps before the Data Split again for each fold, from the training "
-                "input's rows, and these steps read more than one Data Input: join the tables into one input first";
-        return false;
-    }
+    const gui::MLNode* source = nullptr;
+    if (!OneTrainingSource(graph->nodes, graph->links, feeder, source, error)) return false;
     if (!ComputePreparedDataKey(graph->nodes, graph->links, feeder, DataRegistry::Instance(), graph->roots.project).table_path)
         return true;
     // The graph's own split (the rows the pipeline run marks), else the one
@@ -161,27 +208,14 @@ bool FoldStepsOf(const TrainingConfiguration& config, const CrossValidationGraph
         policy.continuous_target = UsesContinuousTargetMetrics(config);
         if (UsesTimeToEventTargets(config)) policy.stratify_column = config.target.event_column;
     }
-    // A separate Test input stays out of every fold (owner D10).
-    policy.test_input = -1;
-    policy.validation_input = -1;
-    policy.validation_label_column.clear();
-    policy.test_label_column.clear();
-    TrainingSplitFold fold;
-    fold.folds = plan.folds;
-    fold.seed = plan.seed;
     // The label as the graph's split names it (classes), or the event column.
     const auto as_named = [&](const std::string& column) {
         return !column.empty() && column == label_column ? policy.label_column : column;
     };
-    fold.stratify_column = as_named(stratify_column);
-    fold.validation_stratify_column = as_named(validation_column);
-    fold.validation_share = plan.validation_share;
-    fold.given_folds = plan.given_folds;
-    fold.given_validation = plan.given_validation;
-    policy.fold = std::move(fold);
+    const std::string fold_stratify = as_named(stratify_column), fold_validation = as_named(validation_column);
     steps.run = true;
     steps.feeder = feeder;
-    steps.policy = std::move(policy);
+    steps.policy = FoldBlockPolicy(std::move(policy), plan, fold_stratify, fold_validation);
     return true;
 }
 
@@ -192,6 +226,67 @@ struct RegisteredUntilEnd {
         if (!name.empty()) DataRegistry::Instance().UnregisterTabularDataset(name);
     }
 };
+
+// A folder removed, with all it holds, when this goes (none while empty).
+struct RemoveAfter {
+    std::filesystem::path path;
+    ~RemoveAfter() {
+        std::error_code ec;
+        if (!path.empty()) std::filesystem::remove_all(path, ec);
+    }
+};
+
+// A new folder for one run's fold files ("<prefix><n>" under the temp
+// folder's cyxwiz_cross_validation), for a RemoveAfter.
+std::filesystem::path NewFoldsScratch(const std::string& prefix) {
+    static std::atomic<uint64_t> next{0};
+    return std::filesystem::temp_directory_path() / "cyxwiz_cross_validation" / (prefix + std::to_string(++next));
+}
+
+// A fold's table: the steps before the Data Split run again with the marks
+// of fold `fold` of repeat `repeat` (0-based), their files under `scratch`.
+struct FoldStepsRun {
+    std::shared_ptr<arrow::Table> table;
+    std::vector<int8_t> marks;            // each row's: 0 training, 1 validation, 2 held out
+    std::map<int, std::string> outcomes;  // the steps' outcome lines, by node id
+    bool cancelled = false;
+    std::string error;  // why there is no table ("" when there is)
+};
+FoldStepsRun RunFoldSteps(const CrossValidationGraph& graph, int feeder, const TrainingSplitPolicy& policy, int repeat,
+                          int fold, const std::filesystem::path& scratch, const std::function<bool()>& should_cancel,
+                          RegisteredUntilEnd& made_here) {
+    FoldStepsRun out;
+    StepRunOverride run_override{policy, scratch};
+    run_override.policy.fold->repeat = repeat;
+    run_override.policy.fold->fold = fold;
+    const PreparedStepResult prepared = PrepareStepResult(graph.nodes, graph.links, feeder, DataRegistry::Instance(),
+                                                          graph.roots, MaterializationCacheConfig{}, should_cancel, {},
+                                                          nullptr, &run_override);
+    if (prepared.ran && prepared.ok) made_here.name = prepared.dataset;
+    if (prepared.cancelled) {
+        out.cancelled = true;
+        out.error = "cancelled";
+        return out;
+    }
+    if (!prepared.ok) {
+        out.error = "the data steps before the Data Split failed: " + prepared.error;
+        return out;
+    }
+    const auto made = DataRegistry::Instance().GetArrowDataset(prepared.dataset);
+    if (!made || !made->GetArrowTable()) {
+        out.error = "the data steps' table is kept on disk, and cross-validation reads it from memory. Raise the data "
+                    "budget (Preferences) or use fewer rows.";
+        return out;
+    }
+    out.table = made->GetArrowTable();
+    out.marks = PartitionValues(out.table);
+    if (out.marks.size() != static_cast<size_t>(out.table->num_rows())) {
+        out.error = "the data steps' table has lost the fold's marks";
+        return out;
+    }
+    out.outcomes = prepared.outcomes;
+    return out;
+}
 
 }  // namespace
 
@@ -279,15 +374,10 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
     if (!dataset || !dataset->GetArrowTable()) return fail("the prepared table is not in memory");
     if (config.sequence_batch.enabled)
         return fail("cross-validation trains tables of rows; token and sequence graphs are not supported yet");
-    if (settings.folds < 2 || settings.folds > 20) return fail("folds must be 2 to 20");
-    if (settings.repeats < 1 || settings.repeats > kMaxCrossValidationRepeats)
-        return fail("repeats must be 1 to " + std::to_string(kMaxCrossValidationRepeats));
+    if (const std::string refusal = FoldSettingsRefusal(settings); !refusal.empty()) return fail(refusal);
     for (const double share : settings.train_shares)
         if (!(share > 0.0 && share <= 1.0)) return fail("each share of the training rows must be above 0 and at most 1");
     const bool curve = !settings.train_shares.empty();
-    if (!settings.fold_of_row.empty() && settings.repeats > 1)
-        return fail("a fold column gives one set of folds, and each repeat draws new folds: set Repeats to 1, or "
-                    "leave the fold column out to draw the folds");
     if (!settings.validation_rows_of_fold.empty() && settings.fold_of_row.empty())
         return fail("given validation parts need given folds");
     epochs = std::max(1, epochs);
@@ -439,15 +529,8 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
     const int runs = static_cast<int>(shares.size()) * settings.repeats * settings.folds;
 
     // Checkpoints of the folds go to a scratch folder that is removed after.
-    static std::atomic<uint64_t> next{0};
-    const std::filesystem::path scratch = std::filesystem::temp_directory_path() / "cyxwiz_cross_validation" / std::to_string(++next);
-    struct RemoveAfter {
-        std::filesystem::path path;
-        ~RemoveAfter() {
-            std::error_code ec;
-            std::filesystem::remove_all(path, ec);
-        }
-    } remove_after{scratch};
+    const std::filesystem::path scratch = NewFoldsScratch("");
+    const RemoveAfter remove_after{scratch};
 
     int run_number = 0;
     for (const double share : shares) {
@@ -488,24 +571,16 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
                 RemoveAfter fold_checkpoints{checkpoints};
                 RegisteredUntilEnd made_here;
                 if (steps.run) {
-                    StepRunOverride run_override{steps.policy, scratch / ("steps_" + std::to_string(run_number))};
-                    fold_step_files.path = run_override.scratch;
-                    run_override.policy.fold->repeat = r;
-                    run_override.policy.fold->fold = k;
-                    const PreparedStepResult prepared =
-                        PrepareStepResult(graph->nodes, graph->links, steps.feeder, DataRegistry::Instance(), graph->roots,
-                                          MaterializationCacheConfig{}, callbacks.should_cancel, {}, nullptr, &run_override);
-                    if (prepared.ran && prepared.ok) made_here.name = prepared.dataset;
-                    if (prepared.cancelled) {
+                    fold_step_files.path = scratch / ("steps_" + std::to_string(run_number));
+                    FoldStepsRun ran = RunFoldSteps(*graph, steps.feeder, steps.policy, r, k, fold_step_files.path,
+                                                    callbacks.should_cancel, made_here);
+                    if (ran.cancelled) {
                         result.cancelled = true;
                         return fail("cancelled");
                     }
-                    if (!prepared.ok) return fail(which + ": the data steps before the Data Split failed: " + prepared.error);
-                    const auto made = DataRegistry::Instance().GetArrowDataset(prepared.dataset);
-                    if (!made || !made->GetArrowTable())
-                        return fail(which + ": the data steps' table is kept on disk, and cross-validation reads it from "
-                                    "memory. Raise the data budget (Preferences) or use fewer rows.");
-                    fold_table = made->GetArrowTable();
+                    if (!ran.error.empty()) return fail(which + ": " + ran.error);
+                    fold_table = ran.table;
+                    marks = std::move(ran.marks);
                     if (!fold_table->GetColumnByName(label_column))
                         return fail(which + ": the target column '" + label_column + "' is not in the data steps' table");
                     // Its classes numbered as the whole table's, so every fold
@@ -517,9 +592,6 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
                                         numbered.status().ToString());
                         fold_table = *numbered;
                     }
-                    marks = PartitionValues(fold_table);
-                    if (marks.size() != static_cast<size_t>(fold_table->num_rows()))
-                        return fail(which + ": the data steps' table has lost the fold's marks");
                 } else {
                     marks = FoldMarks(fold_plans[static_cast<size_t>(r)], validation_strata, plan, r, k);
                 }
@@ -757,12 +829,10 @@ std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>&
     // A graph that trains (a loss) refits its Cox Model per fold as it trains.
     const std::vector<const gui::MLNode*> models = training_input::FittedCoxModels(nodes, links);
     if (models.empty()) return std::nullopt;
+    // As the Cox Model reads them (spaces trimmed).
     const auto param = [](const gui::MLNode& node, const char* key) {
         const auto it = node.parameters.find(key);
-        if (it == node.parameters.end()) return std::string();
-        const auto first = it->second.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) return std::string();
-        return it->second.substr(first, it->second.find_last_not_of(" \t\r\n") - first + 1);
+        return it == node.parameters.end() ? std::string() : TrimAscii(it->second);
     };
     const gui::MLNode& model = *models.front();
     FittedModelStep step;
@@ -799,9 +869,7 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
                     "Cox Model and that has no loss; a graph with a loss trains each fold (Train's own checks)");
     if (!step->refusal.empty()) return fail(step->refusal);
     result.target = step->time_column;
-    if (settings.folds < 2 || settings.folds > 20) return fail("folds must be 2 to 20");
-    if (settings.repeats < 1 || settings.repeats > kMaxCrossValidationRepeats)
-        return fail("repeats must be 1 to " + std::to_string(kMaxCrossValidationRepeats));
+    if (const std::string refusal = FoldSettingsRefusal(settings); !refusal.empty()) return fail(refusal);
     if (!settings.train_shares.empty())
         return fail("the learning curve trains each fold on shares of its training rows and scores accuracy or MAE; "
                     "this graph's Cox Model is fitted, not trained, and scored by its C-index. Use Cross-validation, "
@@ -809,24 +877,13 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     if (settings.validation_part == ValidationPart::On)
         return fail("a validation part picks the best epoch, and this graph's Cox Model is fitted in one go (no epochs): "
                     "turn the validation part off");
-    if (!settings.fold_of_row.empty() && settings.repeats > 1)
-        return fail("a fold column gives one set of folds, and each repeat draws new folds: set Repeats to 1, or "
-                    "leave the fold column out to draw the folds");
     if (!settings.validation_rows_of_fold.empty())
         return fail("given validation parts need a validation part, and this graph's Cox Model has no epochs to pick");
 
     // The training input: one Data Input, its table in memory.
     const int feeder = TrainingInputFeeder(graph.nodes, graph.links);
-    const auto ancestors = CollectAncestorNodeIds(feeder, graph.links);
     const gui::MLNode* source = nullptr;
-    for (const auto& node : graph.nodes) {
-        if (!training_input::IsSource(node) || !ancestors.count(node.id)) continue;
-        if (source)
-            return fail("cross-validation runs the data steps before the Data Split again for each fold, from the "
-                        "training input's rows, and these steps read more than one Data Input: join the tables into "
-                        "one input first");
-        source = &node;
-    }
+    if (std::string error; !OneTrainingSource(graph.nodes, graph.links, feeder, source, error)) return fail(error);
     if (!source) return fail("no Data Input feeds the Data Split's training rows");
     const std::string dataset_name = training_input::DatasetName(*source);
     const auto dataset = dataset_name.empty() ? nullptr : DataRegistry::Instance().GetArrowDataset(dataset_name);
@@ -851,18 +908,13 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
         return fail("cross-validation carves each fold's rows from the training rows, and this Data Split takes a "
                     "separate Validation input: remove that input to cross-validate the graph (a separate Test input "
                     "may stay; it is left out of the folds)");
-    TrainingSplitPolicy policy = *own;
-    policy.test_input = -1;
-    policy.validation_input = -1;
-    policy.validation_label_column.clear();
-    policy.test_label_column.clear();
-    TrainingSplitFold fold_block;
-    fold_block.folds = settings.folds;
-    fold_block.seed = settings.seed;
-    fold_block.stratify_column = settings.stratified ? event_column : std::string();
-    fold_block.validation_share = 0.0;
-    fold_block.given_folds = settings.fold_of_row;
-    policy.fold = fold_block;
+    FoldPlanSettings fold_plan;
+    fold_plan.folds = settings.folds;
+    fold_plan.repeats = settings.repeats;
+    fold_plan.seed = settings.seed;
+    fold_plan.given_folds = settings.fold_of_row;
+    const TrainingSplitPolicy policy =
+        FoldBlockPolicy(*own, fold_plan, settings.stratified ? event_column : std::string(), std::string());
 
     // Each repeat's folds of the source rows, before any fold runs: the rows
     // used, the graph's test rows left out and the events each fold would
@@ -871,7 +923,7 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     auto events = EventsOfColumn(table, event_column);
     if (!events.ok()) return fail(events.status().message());
     for (int r = 0; r < settings.repeats; ++r) {
-        TrainingSplitFold repeat = fold_block;
+        TrainingSplitFold repeat = *policy.fold;
         repeat.repeat = r;
         auto plan = FoldPlanOfTable(table, split, repeat, split.log_context);
         if (!plan.ok()) return fail(plan.status().message());
@@ -895,16 +947,8 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
         if (!too_few.empty()) return fail(too_few);
     }
 
-    static std::atomic<uint64_t> next{0};
-    const std::filesystem::path scratch =
-        std::filesystem::temp_directory_path() / "cyxwiz_cross_validation" / ("fitted_" + std::to_string(++next));
-    struct RemoveAfter {
-        std::filesystem::path path;
-        ~RemoveAfter() {
-            std::error_code ec;
-            if (!path.empty()) std::filesystem::remove_all(path, ec);
-        }
-    } remove_after{scratch};
+    const std::filesystem::path scratch = NewFoldsScratch("fitted_");
+    const RemoveAfter remove_after{scratch};
 
     const int runs = settings.repeats * settings.folds;
     int run_number = 0;
@@ -927,28 +971,17 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
 
             // The fold's steps, with its marks: the Cox Model fits its
             // training rows (marked 0) and gives every row its risk.
-            StepRunOverride run_override{policy, scratch / ("steps_" + std::to_string(run_number))};
-            RemoveAfter fold_step_files{run_override.scratch};
-            run_override.policy.fold->repeat = r;
-            run_override.policy.fold->fold = k;
+            const RemoveAfter fold_step_files{scratch / ("steps_" + std::to_string(run_number))};
             RegisteredUntilEnd made_here;
-            const PreparedStepResult prepared =
-                PrepareStepResult(graph.nodes, graph.links, feeder, DataRegistry::Instance(), graph.roots,
-                                  MaterializationCacheConfig{}, callbacks.should_cancel, {}, nullptr, &run_override);
-            if (prepared.ran && prepared.ok) made_here.name = prepared.dataset;
-            if (prepared.cancelled) {
+            const FoldStepsRun ran =
+                RunFoldSteps(graph, feeder, policy, r, k, fold_step_files.path, callbacks.should_cancel, made_here);
+            if (ran.cancelled) {
                 result.cancelled = true;
                 return fail("cancelled");
             }
-            if (!prepared.ok) return fail(which + ": the data steps before the Data Split failed: " + prepared.error);
-            const auto made = DataRegistry::Instance().GetArrowDataset(prepared.dataset);
-            if (!made || !made->GetArrowTable())
-                return fail(which + ": the data steps' table is kept on disk, and cross-validation reads it from memory. "
-                                    "Raise the data budget (Preferences) or use fewer rows.");
-            const std::shared_ptr<arrow::Table> fold_table = made->GetArrowTable();
-            const std::vector<int8_t> marks = PartitionValues(fold_table);
-            if (marks.size() != static_cast<size_t>(fold_table->num_rows()))
-                return fail(which + ": the data steps' table has lost the fold's marks");
+            if (!ran.error.empty()) return fail(which + ": " + ran.error);
+            const std::shared_ptr<arrow::Table>& fold_table = ran.table;
+            const std::vector<int8_t>& marks = ran.marks;
             for (const std::string& column : {step->risk_column, step->time_column, event_column})
                 if (!fold_table->GetColumnByName(column))
                     return fail(which + ": the column '" + column + "' is not in the data steps' table");
@@ -996,7 +1029,7 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
             run.val.c_index_text = DescribeConcordance(c);
             run.val.strata = c.strata;
             run.val.events = static_cast<int64_t>(c.events);
-            if (const auto outcome = prepared.outcomes.find(step->node); outcome != prepared.outcomes.end())
+            if (const auto outcome = ran.outcomes.find(step->node); outcome != ran.outcomes.end())
                 run.note = CoxLeftOutPart(outcome->second);
             if (callbacks.on_fold_data) {
                 std::string error;
