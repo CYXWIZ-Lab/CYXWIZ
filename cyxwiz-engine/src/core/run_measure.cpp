@@ -114,6 +114,10 @@ bool BetterMeasure(const RunMeasure& measure, double a, double b) {
     return measure.higher_is_better ? a > b : a < b;
 }
 
+bool BecomesBest(const RunMeasure& measure, const std::optional<double>& value, const std::optional<float>& best) {
+    return value && std::isfinite(*value) && (!best || BetterMeasure(measure, static_cast<float>(*value), *best));
+}
+
 std::string MeasureText(const RunMeasure& measure, double value) {
     return Number(measure, value, measure.decimals, measure.sign);
 }

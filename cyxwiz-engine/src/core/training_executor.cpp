@@ -2304,7 +2304,7 @@ void TrainingExecutor::Train(
         const bool judged = validation_ran_this_epoch && (held_out_classes || std::isfinite(current.val_loss)) &&
                             (!judge || std::isfinite(val_measured));
         const float val_loss_now = validation_has_loss ? current.val_loss : std::numeric_limits<float>::quiet_NaN();
-        const bool improved = judge ? (!best_val_measure || BetterMeasure(*judge, val_measured, *best_val_measure))
+        const bool improved = judge ? BecomesBest(*judge, current.val_measure.value, best_val_measure)
                                     : current.val_loss < best_val_loss;
         if (judged) {
             if (improved) {

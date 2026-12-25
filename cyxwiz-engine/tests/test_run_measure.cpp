@@ -117,6 +117,12 @@ void CheckWords() {
     Check(BetterMeasure(c, 0.8, 0.7) && !BetterMeasure(c, 0.7, 0.8) && BetterMeasure(err, 0.1, 0.2) &&
               !BetterMeasure(err, 0.2, 0.1) && !BetterMeasure(err, 0.1, 0.1),
           "better is higher for the one and lower for the other, never equal");
+    Check(BecomesBest(gain, -2.0, std::nullopt) && BecomesBest(gain, 4.8, 4.7f) && !BecomesBest(gain, 4.6, 4.7f) &&
+              BecomesBest(err, 0.1, 0.2f) && !BecomesBest(err, 0.3, 0.2f) && !BecomesBest(gain, 4.7f, 4.7f),
+          "an epoch becomes the best: the first one, then a better one");
+    Check(!BecomesBest(gain, std::nullopt, std::nullopt) &&
+              !BecomesBest(gain, std::numeric_limits<double>::quiet_NaN(), std::nullopt),
+          "never an epoch with nothing to measure");
     const RunMeasureValue tested = Value(err, 0.094, " (threshold 0.37, 7140 pairs)");
     Check(MeasureLogWords(err, nullptr, &tested) == ", val_err=9.4 % (threshold 0.37, 7140 pairs)",
           "beside other figures: " + MeasureLogWords(err, nullptr, &tested));

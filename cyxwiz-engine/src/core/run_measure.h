@@ -132,6 +132,9 @@ std::string MeasureMidName(const RunMeasure& measure);
 
 // `a` is the better value of the two.
 bool BetterMeasure(const RunMeasure& measure, double a, double b);
+// An epoch's validation value becomes the run's best: the first one with
+// something to measure, or a better one.
+bool BecomesBest(const RunMeasure& measure, const std::optional<double>& value, const std::optional<float>& best);
 // "+9.5 dB", "0.641"; the fine one: "0.6410" when the measure has more
 // decimals there.
 std::string MeasureText(const RunMeasure& measure, double value);
