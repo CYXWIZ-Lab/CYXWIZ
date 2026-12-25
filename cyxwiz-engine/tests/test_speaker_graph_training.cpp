@@ -15,13 +15,23 @@
 //    people of Validation and Test are not in Train, the equal error rate judges
 //    the run, the side nodes read the layer in the middle, Run Test repeats the
 //    run's test, and the kept checkpoint gives a recording's voice (VoiceModel).
+//    Compare Voices with that checkpoint tells the Test people apart, whom the
+//    model never heard (CompareSession).
+// 4. The committed example (examples/cyxgraph/speaker_verification) on made
+//    voices in place of its download: it compiles, trains an epoch, and its
+//    checkpoint opens in Compare Voices.
 
+#include "example_graph_test_util.h"
+#include "model_session_test_util.h"
 #include "speaker_graph_test_util.h"
 
 #include "oracle/train_oracle_support.h"
 #include "oracle/training_oracle_test.h"
 
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/async_task_manager.h"
+#include "../src/core/compare_presentation.h"
+#include "../src/core/compare_session.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/label_policy.h"
 #include "../src/core/metric_learning_metrics.h"
@@ -45,6 +55,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -479,6 +490,108 @@ void CheckRecordings(const fs::path& root) {
               "heard one by one, the Test recordings give the run's equal error rate (" +
                   std::to_string(pairs.equal_error_rate) + " and " + std::to_string(*m.test_measure.value) + ")");
     }
+
+    // The window: three recordings of each Test person as Voice 1, each of the
+    // other three people's as Voice 2.
+    std::map<int32_t, std::vector<fs::path>> of_person;
+    for (size_t i = 0; i < recordings.size(); ++i) of_person[people[i]].push_back(recordings[i]);
+    CompareSession window;
+    window.Load(m.checkpoint_used);
+    Check(test::JobOver(window) && window.Now().facts, "Compare Voices loads the checkpoint " + window.Now().load_error);
+    if (window.Now().facts && of_person.size() == 3) {
+        const auto facts = window.Now().facts;
+        const auto threshold = compare::TestThreshold(*facts);
+        Check(facts->cosine && facts->numbers == 8 && facts->tested_on_others && threshold && m.test_pair_scores &&
+                  *threshold == m.test_pair_scores->threshold,
+              "it compares by the cosine, with the Test's threshold");
+        double same = 0.0, other = 0.0;
+        int same_right = 0, other_right = 0, answers = 0;
+        for (const auto& [person, known_files] : of_person) {
+            for (const auto& [asked, files] : of_person) {
+                const TwoVoices asked_of{{known_files.begin(), known_files.begin() + 3}, {files.begin() + 3, files.end()}};
+                const std::string refused = window.Compare(asked_of);
+                const auto now = test::JobOver(window) ? window.Now() : CompareSession::Status();
+                if (!refused.empty() || !now.result || !now.run_error.empty()) {
+                    Check(false, "two Test voices are compared: " + refused + now.run_error);
+                    continue;
+                }
+                ++answers;
+                const auto answer = compare::AnswerOf(now.result.get(), asked_of, *facts, threshold);
+                if (person == asked) {
+                    same += now.result->score / 3.0;
+                    if (answer.kind == compare::Answer::Kind::Same) ++same_right;
+                } else {
+                    other += now.result->score / 6.0;
+                    if (answer.kind == compare::Answer::Kind::Different) ++other_right;
+                }
+            }
+        }
+        Check(answers == 9 && same > other && same_right >= 2 && other_right >= 4,
+              "people it never heard are told apart: " + std::to_string(same_right) + " of 3 voices found again (cosine " +
+                  std::to_string(same) + " on average), " + std::to_string(other_right) + " of 6 told apart (" +
+                  std::to_string(other) + ")");
+    }
+    DataRegistry::Instance().UnregisterAudioDataset(kVoices);
+}
+
+void CheckExample(const fs::path& root) {
+    std::cout << "the committed example, on made voices\n";
+    constexpr const char* kVoices = "speaker_example_voices";
+    const fs::path file = fs::path(CYXWIZ_SOURCE_ROOT) / "examples" / "cyxgraph" / "speaker_verification" /
+                          "speaker_verification.cyxgraph";
+    Graph g;
+    std::string error;
+    const bool loaded = test::LoadExampleGraph(file, g.nodes, g.links, error);
+    Check(loaded, "it loads " + error);
+    if (!loaded) return;
+    Entry entry = WriteVoices(root / "example", 14, 4);
+    for (auto& node : g.nodes) {
+        if (node.type != T::DataInput) continue;
+        // The clips as the graph's Data Input asks for them.
+        entry.target_sr = std::stoi(node.parameters.at("sample_rate"));
+        entry.max_duration = std::stof(node.parameters.at("max_duration"));
+        Check(ReadAudioClipMode(node.parameters.at("audio_clip_mode"), entry.clip_mode), "its clip mode is one the Engine reads");
+        node.parameters["dataset_name"] = kVoices;
+        node.parameters["data_loaded"] = "true";
+        node.parameters["configured"] = "true";
+    }
+    LoadAudioManifest(entry);
+    DataRegistry::Instance().RegisterAudioDataset(kVoices, entry);
+    auto config = Compile(g);
+    Check(config.is_valid && config.pair_metrics && config.pair_every_pair && config.pair_cosine &&
+              config.embedding_size == 128 && config.dataset_roles.policy.whole_classes && config.output_size >= 8 &&
+              config.output_size < 14,
+          "it compiles: 128 numbers a voice, " + std::to_string(config.output_size) + " of 14 people in Train " +
+              ErrorsOf(config));
+    if (config.is_valid) {
+        config.epochs = 1;
+        const auto trained = Train(entry, config, root / "example_run", [&file](TrainingExecutor& run) {
+            std::ifstream in(file);
+            RunIdentity identity;
+            identity.run_id = "example";
+            identity.graph_json.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            run.SetRunIdentity(identity);
+        });
+        const TrainingMetrics& m = trained.metrics;
+        Check(trained.error.empty() && m.terminal_status == "completed" && m.loss_history.size() == 1 &&
+                  std::isfinite(m.loss_history.front()) && m.measure && m.measure->key == kEqualErrorRateKey &&
+                  m.val_measure_history.size() == 1 && m.test_pair_scores,
+              "an epoch trains, judged by the equal error rate (" + trained.error + m.terminal_status + ": " +
+                  m.terminal_reason + ", " + m.test_measure.text + ")");
+        CompareSession window;
+        window.Load(m.checkpoint_used);
+        Check(test::JobOver(window) && window.Now().facts, "its checkpoint opens in Compare Voices " + window.Now().load_error);
+        if (const auto facts = window.Now().facts) {
+            Check(facts->numbers == 128 && facts->sample_rate == 16000 && Close(facts->clip_seconds, 3.0, 1e-3) &&
+                      facts->tested_on_others && facts->scores,
+                  "128 numbers a voice, three seconds at 16000 Hz, and the threshold of its Test");
+            const fs::path folder = root / "example";
+            const std::string refused = window.Compare(
+                {{folder / PersonName(0) / "r0.wav"}, {folder / PersonName(1) / "r0.wav", folder / PersonName(1) / "r1.wav"}});
+            Check(refused.empty() && test::JobOver(window) && window.Now().result,
+                  "and compares two voices " + refused + window.Now().run_error);
+        }
+    }
     DataRegistry::Instance().UnregisterAudioDataset(kVoices);
 }
 
@@ -496,9 +609,11 @@ int main() {
         CheckAgainstTorch(c, rows, root);
         CheckResume(c, rows, root);
         CheckRecordings(root);
+        CheckExample(root);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }
+    AsyncTaskManager::Instance().Shutdown();
     const std::string device_problem = test::TrainingDeviceProblem();
     if (!device_problem.empty()) {
         ++failures;
