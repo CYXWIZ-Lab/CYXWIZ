@@ -35,6 +35,23 @@ struct MeasureTile {
     std::string detail;
 };
 
+// Pair Metrics over every pair of the test rows: how the pairs' scores lie
+// around the threshold (TOFIX251 251.21e).
+struct PairScoresChart {
+    std::string title;       // "Scores of the Test pairs"
+    std::string other_name;  // "different people", "different classes"
+    std::string same_name;   // "the same person", "the same class"
+    std::string axis;        // "cosine", "distance"
+    double from = 0.0, to = 0.0;
+    double threshold = 0.0;
+    // The middle of each step, and each kind's pairs there: its fullest step
+    // is 1, for there are far fewer pairs of one class than of two.
+    std::vector<double> at, other, same;
+    std::string help;  // hover text
+    std::string note;  // "Early stopping and the best checkpoint follow the equal error rate."
+    bool Empty() const { return at.empty(); }
+};
+
 struct ClassRow {
     int index = 0;
     std::string name;
@@ -70,6 +87,7 @@ struct View {
     std::string note;              // quick test, 1-NN explanation
     std::vector<Chip> chips;
     std::vector<MeasureTile> measure_tiles;  // the model's own measure and its figures; empty: none to show so
+    PairScoresChart pair_scores;
     std::vector<Tile> tiles;
     std::vector<std::pair<std::string, std::string>> facts;  // best / worst classes, pair and retrieval metrics, regression bias
     std::vector<ClassRow> classes;

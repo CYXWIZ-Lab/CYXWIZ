@@ -1,5 +1,6 @@
 #include "test_results_presentation.h"
 
+#include "class_part_counts.h"
 #include "compiled_node_presentation.h"
 
 #include <algorithm>
@@ -37,6 +38,44 @@ std::string Count(long long n) {
     return FormatCompiledCount(n);
 }
 
+// The measure's value where its tiles say the rest beside it ("9.8 %"); a
+// value without them in all its words ("0.718 (A 0.733, B 0.703)").
+std::string ShortMeasure(const TestingMetrics& m) {
+    return m.test_measure.value && !m.test_measure.detail.empty() ? MeasureText(*m.measure, *m.test_measure.value)
+                                                                  : MeasureTestWords(*m.measure, m.test_measure);
+}
+
+PairScoresChart PairChart(const PairScores& scores, const RunMeasure* measure) {
+    PairScoresChart chart;
+    const size_t steps = std::min(scores.same.size(), scores.other.size());
+    if (steps == 0 || !(scores.to > scores.from)) return chart;
+    const ClassWords words = ClassWordsFor(scores.people);
+    chart.title = "Scores of the Test pairs";
+    chart.other_name = std::string("different ") + words.many;
+    chart.same_name = std::string("the same ") + words.one;
+    chart.axis = scores.cosine ? "cosine" : "distance";
+    chart.from = scores.from;
+    chart.to = scores.to;
+    chart.threshold = scores.threshold;
+    const auto tallest = [](const std::vector<uint64_t>& n) {
+        return static_cast<double>(std::max<uint64_t>(*std::max_element(n.begin(), n.end()), 1));
+    };
+    const double same_top = tallest(scores.same), other_top = tallest(scores.other);
+    const double width = (scores.to - scores.from) / static_cast<double>(steps);
+    for (size_t i = 0; i < steps; ++i) {
+        chart.at.push_back(scores.from + (static_cast<double>(i) + 0.5) * width);
+        chart.same.push_back(static_cast<double>(scores.same[i]) / same_top);
+        chart.other.push_back(static_cast<double>(scores.other[i]) / other_top);
+    }
+    chart.help = Count(static_cast<long long>(scores.same_pairs)) + " pairs of the same " + words.one + " and " +
+                 Count(static_cast<long long>(scores.other_pairs)) + " of different " + words.many +
+                 ", each drawn to its own height. The less they overlap, the better the model tells " + words.many +
+                 " apart.";
+    if (measure && measure->judges_run && measure->key == kEqualErrorRateKey)
+        chart.note = "Early stopping and the best checkpoint follow the equal error rate.";
+    return chart;
+}
+
 void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
     struct Row {
         const char* name;
@@ -46,7 +85,8 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
     const bool measured_only = MeasuredInsteadOfAccuracy(b.measure);
     const bool classification = !b.regression_mode && !b.causal_lm_mode && !measured_only;
     const Row rows[] = {
-        {"Loss", a.test_loss, b.test_loss, false, true, true},
+        // No loss for Test classes that are not in Train.
+        {"Loss", a.test_loss, b.test_loss, false, true, std::isfinite(a.test_loss) && std::isfinite(b.test_loss)},
         {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, !b.regression_mode && !measured_only},
         {"Macro precision", a.macro_precision, b.macro_precision, true, false, classification},
         {"Macro recall", a.macro_recall, b.macro_recall, true, false, classification},
@@ -57,8 +97,27 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
         {"Samples", static_cast<double>(a.total_samples), static_cast<double>(b.total_samples), false, false, true},
         {"Time (s)", a.total_time_seconds, b.total_time_seconds, false, true, true},
     };
+    // The model's own measure, when both tests have it: after the loss.
+    const auto add_measure = [&] {
+        if (!a.measure || !b.measure || a.measure->key != b.measure->key) return;
+        const RunMeasure& measure = *b.measure;
+        const std::optional<double> before = a.test_measure.value, now = b.test_measure.value;
+        ComparisonRow row;
+        row.metric = measure.name;
+        row.previous = before ? FineMeasureText(measure, *before) : measure.none_test;
+        row.latest = now ? FineMeasureText(measure, *now) : measure.none_test;
+        if (before && now) {
+            const double change = *now - *before;
+            row.change = (change < 0.0 ? "-" : "+") + MeasureChangeText(measure, change);
+            if (change != 0.0) row.change_tone = BetterMeasure(measure, *now, *before) ? Tone::Ok : Tone::Warning;
+        }
+        v.comparison.push_back(std::move(row));
+    };
     for (const Row& r : rows) {
-        if (!r.show) continue;
+        if (!r.show) {
+            if (&r == &rows[0]) add_measure();
+            continue;
+        }
         ComparisonRow out;
         out.metric = r.name;
         const double scale = r.percent ? 100.0 : 1.0;
@@ -74,22 +133,7 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
         out.change = text;
         if (delta != 0.0) out.change_tone = (r.lower_is_better ? delta < 0.0 : delta > 0.0) ? Tone::Ok : Tone::Warning;
         v.comparison.push_back(std::move(out));
-        // The model's own measure, when both tests have it: after the loss.
-        if (&r == &rows[0] && a.measure && b.measure && a.measure->key == b.measure->key) {
-            const RunMeasure& measure = *b.measure;
-            const std::optional<double> before = a.test_measure.value, now = b.test_measure.value;
-            ComparisonRow row;
-            row.metric = measure.name;
-            row.previous = before ? FineMeasureText(measure, *before) : measure.none_test;
-            row.latest = now ? FineMeasureText(measure, *now) : measure.none_test;
-            if (before && now) {
-                const double change = *now - *before;
-                row.change = (change < 0.0 ? "-" : "+") + MeasureChangeText(measure, change);
-                if (change != 0.0)
-                    row.change_tone = BetterMeasure(measure, *now, *before) ? Tone::Ok : Tone::Warning;
-            }
-            v.comparison.push_back(std::move(row));
-        }
+        if (&r == &rows[0]) add_measure();
     }
     if (a.partial || b.partial)
         v.comparison_note = a.partial && b.partial ? "Both runs were quick tests (first batches only)."
@@ -120,7 +164,10 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     v.classification = !m.causal_lm_mode && !m.regression_mode && !MeasuredInsteadOfAccuracy(m.measure);
     v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples") +
                  (m.total_time_seconds > 0.0f ? ", " + Fixed(m.total_time_seconds, 2) + " s" : std::string());
-    if (m.partial)
+    if (m.partial && m.pair_scores)
+        v.note = "Quick test: " + Count(static_cast<long long>(m.pair_scores->rows)) +
+                 " rows, spread evenly over the Test part. Train > Test > Run Test covers the whole test split.";
+    else if (m.partial)
         v.note = "Quick test: the first " + std::to_string(m.batch_limit) + " of " + std::to_string(m.total_batches) +
                  " batches. Train > Test > Run Test covers the whole test split.";
 
@@ -142,7 +189,7 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     } else if (MeasuredInsteadOfAccuracy(m.measure)) {
         // The model's own measure is what it is judged by (a time-to-event
         // model's C-index, TOFIX269 269.1).
-        v.headline = "Test " + m.measure->name + " " + MeasureTestWords(*m.measure, m.test_measure);
+        v.headline = "Test " + MeasureMidName(*m.measure) + " " + ShortMeasure(m);
         v.headline_tone = Tone::Neutral;
         if (std::isfinite(m.test_loss))
             v.chips.push_back({(m.time_to_event_mode ? "Cox loss " : "loss ") + Fixed(m.test_loss, 4), Tone::Neutral});
@@ -182,12 +229,13 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     if (m.measure) {
         if (!m.test_measure.detail.empty())
             v.measure_tiles.push_back(
-                {m.measure->name, MeasureTestWords(*m.measure, m.test_measure), m.test_measure.detail});
+                {m.measure->name, ShortMeasure(m), m.test_measure.detail});
         for (const RunMeasureFigure& figure : m.test_measure.figures)
             if (!figure.name.empty()) v.measure_tiles.push_back({figure.name, figure.text, figure.detail});
         const std::string& about = m.test_measure.note.empty() ? m.measure->test_about : m.test_measure.note;
         if (!about.empty()) v.note = v.note.empty() ? about : about + " " + v.note;
     }
+    if (m.pair_scores) v.pair_scores = PairChart(*m.pair_scores, m.measure.get());
     // A graph that reads several inputs keeps no rows (TOFIX251 251.13).
     if (!m.rows_note.empty()) v.note = v.note.empty() ? m.rows_note : m.rows_note + " " + v.note;
     // A graph with several losses (TOFIX251 251.15): the loss chip is their
@@ -211,7 +259,7 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         std::snprintf(threshold, sizeof(threshold), "%g", p.threshold);
         v.facts.emplace_back("Pair accuracy", Fixed(p.accuracy, 4) + " (threshold " + threshold + ", " +
                                                   Count(static_cast<long long>(p.pair_count)) + " pairs)");
-        v.facts.emplace_back("Mean distance", "same class " + Fixed(p.positive_distance_mean, 4) + ", other class " +
+        v.facts.emplace_back(p.cosine ? "Mean cosine" : "Mean distance", "same class " + Fixed(p.positive_distance_mean, 4) + ", other class " +
                                                   Fixed(p.negative_distance_mean, 4));
     }
 

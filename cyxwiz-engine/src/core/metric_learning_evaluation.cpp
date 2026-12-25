@@ -19,6 +19,7 @@
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -83,16 +84,17 @@ std::vector<int64_t> RowClasses(const Tensor& labels, size_t rows) {
 
 constexpr size_t kItemsAtATime = 64;
 
-// The Train part's items by their number in the source, for a batcher that
-// reads items by number; nullopt for one that does not.
-std::optional<std::vector<size_t>> TrainItems(const IBatcher& rows) {
-    if (auto items = rows.TrainSourceItems()) return items;
-    const size_t count = rows.SourceSampleCount();
-    if (count == 0) return std::nullopt;
-    std::vector<size_t> items;
-    for (size_t i = 0; i < count; ++i)
-        if (rows.SourceSamplePart(i) == BatcherPhase::Train) items.push_back(i);
-    return items;
+// `items`, `at_a_time` of them a batch, as an evaluation prepares them.
+void ForItems(IBatcher& rows, const std::vector<size_t>& items, size_t at_a_time,
+              const std::function<bool(const Batch&)>& visit) {
+    for (size_t begin = 0; begin < items.size(); begin += at_a_time) {
+        const std::vector<size_t> chunk(
+            items.begin() + static_cast<std::ptrdiff_t>(begin),
+            items.begin() + static_cast<std::ptrdiff_t>(std::min(items.size(), begin + at_a_time)));
+        const auto batch = rows.GetSourceSamples(chunk);
+        if (!batch || !batch->IsValid()) throw std::runtime_error("the items of the part could not be read by number");
+        if (!visit(*batch)) return;
+    }
 }
 
 // Whether row `row` of `total` is one of `most` spread evenly over them.
@@ -315,16 +317,14 @@ size_t WriteEmbeddingsParquet(const std::vector<EmbeddingExportPart>& parts,
         };
         // One batcher may serve every part: its phase is this part's while it is read.
         part.rows->SetPhase(part.phase);
-        if (const auto items = part.as_validation_prepares ? TrainItems(*part.rows) : std::nullopt) {
-            for (size_t begin = 0; begin < items->size(); begin += kItemsAtATime) {
-                const std::vector<size_t> chunk(
-                    items->begin() + static_cast<std::ptrdiff_t>(begin),
-                    items->begin() + static_cast<std::ptrdiff_t>(std::min(items->size(), begin + kItemsAtATime)));
-                const auto batch = part.rows->GetSourceSamples(chunk);
-                if (!batch || !batch->IsValid())
-                    throw std::runtime_error("Embedding Output could not read the " + part.partition + " items");
-                add(*batch);
-            }
+        std::optional<std::vector<size_t>> items;
+        if (part.as_validation_prepares) items = part.rows->PhaseItems();
+        if (part.as_validation_prepares && !items) items = part.rows->TrainSourceItems();  // a table's rows
+        if (items) {
+            ForItems(*part.rows, *items, kItemsAtATime, [&](const Batch& batch) {
+                add(batch);
+                return true;
+            });
         } else {
             part.rows->Reset();
             while (!part.rows->IsEpochComplete()) {
@@ -389,21 +389,8 @@ MetricEvaluation EvaluateMetricLearning(IBatcher& rows, const std::function<Tens
     // Every pair: when the part has more rows than are compared, rows from all
     // over it (a part in class order would else give a few classes only).
     const bool every_pair = spec.pair_metrics && spec.every_pair;
-
-    rows.Reset();
-    const size_t total = every_pair ? rows.GetNumSamples() : 0;
-    size_t seen = 0;
-    bool truncated = false;
-    while (!rows.IsEpochComplete() && class_ids.size() < spec.max_rows) {
-        if (stopped && stopped()) break;
-        const Batch batch = rows.GetNextBatch();
-        if (!batch.IsValid()) break;
-        std::vector<int32_t> take;
-        for (size_t i = 0; i < batch.size && class_ids.size() + take.size() < spec.max_rows; ++i)
-            if (!every_pair || SpreadRow(seen + i, total, spec.max_rows)) take.push_back(static_cast<int32_t>(i));
-        seen += batch.size;
-        truncated = truncated || take.size() < batch.size;
-        if (take.empty()) continue;
+    // The rows `take` of a batch, through the model.
+    const auto add = [&](const Batch& batch, const std::vector<int32_t>& take) {
         const auto ids = RowClasses(batch.labels, batch.size);
         const Tensor output = forward(batch);
         const auto& shape = output.Shape();
@@ -422,8 +409,42 @@ MetricEvaluation EvaluateMetricLearning(IBatcher& rows, const std::function<Tens
             }
         }
         ++batch_index;
+    };
+
+    rows.Reset();
+    const size_t total = every_pair ? rows.GetNumSamples() : 0;
+    bool truncated = total > spec.max_rows;
+    // Items reached by number: only the compared ones are prepared and run.
+    std::optional<std::vector<size_t>> items;
+    if (truncated) items = rows.PhaseItems();
+    if (items) {
+        std::vector<size_t> chosen;
+        for (size_t i = 0; i < items->size(); ++i)
+            if (SpreadRow(i, items->size(), spec.max_rows)) chosen.push_back((*items)[i]);
+        const size_t batches = (std::max<size_t>)(rows.GetNumBatches(), 1);
+        const size_t at_a_time = std::clamp<size_t>((total + batches - 1) / batches, 1, kItemsAtATime);
+        ForItems(rows, chosen, at_a_time, [&](const Batch& batch) {
+            if (stopped && stopped()) return false;
+            std::vector<int32_t> all(batch.size);
+            std::iota(all.begin(), all.end(), 0);
+            add(batch, all);
+            return true;
+        });
+    } else {
+        size_t seen = 0;
+        while (!rows.IsEpochComplete() && class_ids.size() < spec.max_rows) {
+            if (stopped && stopped()) break;
+            const Batch batch = rows.GetNextBatch();
+            if (!batch.IsValid()) break;
+            std::vector<int32_t> take;
+            for (size_t i = 0; i < batch.size && class_ids.size() + take.size() < spec.max_rows; ++i)
+                if (!every_pair || SpreadRow(seen + i, total, spec.max_rows)) take.push_back(static_cast<int32_t>(i));
+            seen += batch.size;
+            truncated = truncated || take.size() < batch.size;
+            if (!take.empty()) add(batch, take);
+        }
+        truncated = truncated || (class_ids.size() >= spec.max_rows && !rows.IsEpochComplete());
     }
-    truncated = truncated || (class_ids.size() >= spec.max_rows && !rows.IsEpochComplete());
     rows.Reset();
     if (truncated) {
         spdlog::warn("Metric evaluation used {} rows of the partition{} (the evaluation cap)", class_ids.size(),

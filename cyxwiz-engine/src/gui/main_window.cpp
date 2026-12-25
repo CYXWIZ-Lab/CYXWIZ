@@ -166,6 +166,7 @@
 #include "../core/layer_view_presentation.h"
 #include "../core/runtime_log_store.h"
 #include "../core/training_executor.h"
+#include "../core/training_checkpoint.h"
 #include "../core/training_manager.h"
 #include "../core/test_manager.h"
 #include "../core/active_model_use.h"
@@ -1682,6 +1683,13 @@ MainWindow::MainWindow()
     const std::weak_ptr<int> test_window_lifetime = test_callback_lifetime_;
     cyxwiz::TestManager::Instance().SetOnTestingEnd([this, test_window_lifetime](bool success, const cyxwiz::TestingMetrics& metrics) {
         if (test_window_lifetime.expired()) return;
+        // The whole test's threshold and scores go with the checkpoint tested,
+        // where a comparison of two new recordings reads them.
+        if (success && !metrics.partial && metrics.pair_scores && !test_checkpoint_.empty()) {
+            if (const std::string error = cyxwiz::WriteCheckpointPairScores(test_checkpoint_, *metrics.pair_scores);
+                !error.empty())
+                spdlog::warn("Run Test: the threshold and scores were not kept with the checkpoint: {}", error);
+        }
         if (success && !metrics.causal_lm_mode) {
             // The run's per-sample results as the "test_predictions" table, so
             // Results and the ROC / PR nodes can read them like any dataset;
@@ -6414,6 +6422,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     const auto snapshot = tm.GetActiveModelSnapshot();
     const auto& active_model_info = *snapshot.info;
     test_model_serial_ = active_model_info.serial;  // kept with the test's rows
+    test_checkpoint_ = active_model_info.checkpoint_path;
     if (active_model_info.origin ==
             cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
         !active_model_info.graph_fingerprint.empty()) {

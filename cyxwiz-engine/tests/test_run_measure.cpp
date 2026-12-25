@@ -258,7 +258,7 @@ void CheckRunTest() {
     const TestingMetrics m = Tested(Gain(), 8.2);
     const TestingMetrics earlier = Tested(Gain(), 6.0);
     const test_report::View v = test_report::BuildView(m, &earlier);
-    Check(v.headline == "Test Gain +8.2 dB" && !v.classification && v.classes.empty(), "the headline: " + v.headline);
+    Check(v.headline == "Test gain +8.2 dB" && !v.classification && v.classes.empty(), "the headline: " + v.headline);
     Check(v.measure_tiles.size() == 2 && v.measure_tiles[0].name == "Gain" && v.measure_tiles[0].value == "+8.2 dB" &&
               v.measure_tiles[0].detail == "mean of 1200 clips" && v.measure_tiles[1].name == "Before the model" &&
               v.measure_tiles[1].value == "4.9 dB" && v.measure_tiles[1].detail == "the noisy clips",

@@ -76,6 +76,21 @@ void WriteMeasureCsv(std::ostringstream& out, const TestingMetrics& m) {
     if (!m.test_measure.note.empty()) out << Field(name + " note") << "," << Field(m.test_measure.note) << "\n";
 }
 
+// Pair Metrics over every pair: how many pairs of each kind scored in each
+// step, as Results > Test draws them.
+void WritePairScoresCsv(std::ostringstream& out, const TestingMetrics& m) {
+    if (!m.pair_scores) return;
+    const PairScores& scores = *m.pair_scores;
+    const size_t steps = std::min(scores.same.size(), scores.other.size());
+    if (steps == 0) return;
+    const double width = (scores.to - scores.from) / static_cast<double>(steps);
+    const char* by = scores.cosine ? "cosine" : "distance";
+    out << "\nScores of the pairs\nFrom (" << by << "),To (" << by << "),Pairs of the same class,Pairs of two classes\n";
+    for (size_t i = 0; i < steps; ++i)
+        out << scores.from + static_cast<double>(i) * width << "," << scores.from + static_cast<double>(i + 1) * width
+            << "," << scores.same[i] << "," << scores.other[i] << "\n";
+}
+
 // The same as JSON fields, under the measure's key: c_index, c_index_text,
 // c_index_note and one c_index_<figure> per named figure.
 void WriteMeasureJson(nlohmann::json& j, const TestingMetrics& m) {
@@ -127,6 +142,7 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
     }
     out << "Time (seconds)," << m.total_time_seconds << "\n";
     out << "Samples per second," << m.samples_per_second << "\n";
+    WritePairScoresCsv(out, m);
 
     if (Classification(m)) {
         out << "\nPer-class metrics\nClass,Precision,Recall,F1,Found (TP),False alarms (FP),Missed (FN),Support\n";
@@ -208,6 +224,7 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
     j["samples_per_second"] = m.samples_per_second;
     if (!m.source_dataset.empty()) j["tested_table"] = m.source_dataset;
     WriteMeasureJson(j, m);
+    if (m.pair_scores) j["pair_scores"] = nlohmann::json::parse(PairScoresToJson(*m.pair_scores));
     if (m.causal_lm_mode) {
         j["valid_target_tokens"] = m.total_target_values;
         j["token_accuracy"] = m.test_accuracy;

@@ -3,6 +3,7 @@
 #include "concordance_index.h"
 #include "graph_compiler.h"
 #include "metric_learning_metrics.h"
+#include "pair_scores.h"
 #include "run_measure.h"
 #include "dataset_batcher.h"
 #include "test_dataset_selection.h"
@@ -29,6 +30,7 @@
 namespace cyxwiz {
 
 class RunObjective;  // training_pass.h
+struct MetricEvaluation;  // metric_learning_evaluation.h
 
 class ArrowDataset;
 class ParquetBackedDataset;
@@ -134,6 +136,9 @@ struct TestingMetrics {
     bool metric_learning_mode = false;
     std::optional<PairMetricResult> pair_metrics;
     std::optional<RetrievalMetricResult> retrieval_metrics;
+    // Pair Metrics over every pair of the test rows: the equal error rate (the
+    // model's measure) and the pairs counted by their scores.
+    std::optional<PairScores> pair_scores;
     // Why the test kept no per-row results at all (a graph that reads several
     // inputs, TOFIX251 251.13: its loss and accuracy only, kTestRowsNotKept);
     // empty when it kept them.
@@ -393,7 +398,12 @@ private:
     // Metric-learning models: the loss over the builder's pairs / triplets and
     // the 1-NN / Pair / Retrieval evaluation of the test rows.
     void TestMetricLearning(IBatcher& rows, int batch_size);
-
+    // The Pair / Retrieval Metrics of any other model, over the layer they
+    // read; the only results when the Test classes are not in Train.
+    void TestRowMetrics(IBatcher& rows, int batch_size, const TestBatchCallback& batch_cb);
+    MetricEvaluation EvaluateTestRows(IBatcher& rows, int batch_size, bool nearest_neighbours,
+                                      const TestBatchCallback& batch_cb);
+    void KeepRowMetrics(const MetricEvaluation& evaluation, TestingMetrics& m) const;
 
     /**
      * Update metrics (thread-safe)
