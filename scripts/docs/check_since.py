@@ -17,7 +17,7 @@ Engine can do is read from the pages themselves, which generate_node_reference.p
 A category page says NEXT when every node in it does. The index is not checked.
 
 --list also prints the nodes that rightly say NEXT and why; --fix writes the right mark into the pages (the page
-generator keeps it). Exit code 1 when a mark is wrong and was not fixed.
+generator keeps it). Exit code 1 when a mark is wrong and was not fixed, or a page names no node of the registry.
 """
 import argparse
 import json
