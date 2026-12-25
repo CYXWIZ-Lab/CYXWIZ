@@ -765,6 +765,34 @@ void CheckRobustBatches() {
     Check(std::abs(curriculum.Level() - 0.25) < 1e-12 && !curriculum.Rising(), "it stops at 'to'");
 }
 
+// A reset starts the curriculum over: the same seed gives the same episodes on a batch that has run
+void CheckResetRestartsCurriculum() {
+    const MjTaskSpec& hopper = *FindMjTask("Hopper-v5");
+    std::string error;
+    std::unique_ptr<MjEnvBatch, void (*)(MjEnvBatch*)> batch(
+        MjEnvBatch::Create(hopper, ModelPath(hopper),
+                           {{"grounds", "rough"}, {"curriculum", "0.5"}, {"max_episode_steps", "3"}}, 2, nullptr, error),
+        [](MjEnvBatch* b) { b->Release(); });
+    Check(batch != nullptr, "a batch with a curriculum: " + error);
+    if (!batch) return;
+    const auto difficulty = [&batch] {
+        for (const auto& stat : batch->Stats())
+            if (stat.label == "Difficulty") return stat.value;
+        return std::string();
+    };
+    const size_t copies = 2, width = static_cast<size_t>(batch->ObservationSize());
+    std::vector<float> first(copies * width), again(copies * width), obs(copies * width), final_obs(copies * width);
+    std::vector<float> rewards(copies), actions(copies * static_cast<size_t>(batch->ActionSize()), 0.0f);
+    std::vector<uint8_t> terminated(copies), truncated(copies);
+    const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(), final_obs.data()};
+    Check(batch->Reset(7, first.data()) && difficulty() == "0.00", "it starts at 'from': " + difficulty());
+    bool stepped = true;
+    for (int s = 0; s < 60; ++s) stepped = stepped && batch->Step(actions.data(), out);
+    Check(stepped && difficulty() > "0.00", "good episodes raise it: " + difficulty());
+    Check(batch->Reset(7, again.data()) && difficulty() == "0.00", "a reset starts it over: " + difficulty());
+    Check(first == again, "and the seed gives the same episodes");
+}
+
 }  // namespace
 
 // ShowCopy: the shown copy's physics state reaches the view slot after Reset
@@ -871,7 +899,20 @@ void CheckGhostCopy() {
                                                 std::to_string(view->ghost.episode_return));
     Check(ghost->ShowCopyAsGhost(-1, {}) && view->ghost.owner == nullptr && view->owner == played,
           "ShowCopyAsGhost(-1) removes the ghost, the shown copy stays");
+    // One that played on alone pairs with the ghost again from their next start
     ghost->ShowCopyAsGhost(0, "robust");
+    played->Step(push.data(), out);
+    played->Step(push.data(), out);
+    played->Reset(6, obs.data());
+    ghost->Reset(6, ghost_obs.data());
+    Check(view->ghost.published == view->published, "a start of both pairs them again");
+    ghost->Step(still.data(), ghost_out);
+    played->Reset(7, obs.data());
+    ghost->Reset(7, ghost_obs.data());
+    played->Step(push.data(), out);
+    const bool waits = view->published == view->ghost.published + 1;
+    ghost->Step(still.data(), ghost_out);
+    Check(waits && view->published == view->ghost.published, "also when it was the ghost that played on");
     IEnvironmentBatch* other = MjEnvBatch::Create(spec, ModelPath(spec), {}, 1, view, error);
     Check(other && other->ShowCopy(0) && view->owner == other && view->ghost.owner == nullptr,
           "a batch that takes the view takes it without the other copy's ghost");
@@ -939,6 +980,7 @@ int main(int argc, char** argv) {
     CheckStressRequests();
     CheckRobustnessSettings();
     CheckRobustBatches();
+    CheckResetRestartsCurriculum();
     ReportSpeed();
     if (!trajectory.empty()) WriteTrajectories(trajectory);
     if (failures == 0) std::printf("test_mujoco_environments: all checks passed\n");
