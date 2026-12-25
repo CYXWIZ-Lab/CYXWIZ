@@ -536,6 +536,51 @@ void CheckCoxModel(const fs::path& dir) {
                   "the outcome names the feature left out: " + cox.OutcomeSummary());
         }
     }
+    // A left-out feature never adds to the risk: a scored row (a Test row)
+    // with no value in it keeps the risk of the fit without it, and so does
+    // the saved model's, through the Classic Model Predictor.
+    {
+        std::vector<double> one(50, 1.0);
+        for (int i = 45; i < 50; ++i) one[static_cast<size_t>(i)] = NAN;  // Test rows are 40 to 49
+        auto split_constant = *TimeToEventTable(true)->AddColumn(0, arrow::field("one", arrow::float64()),
+                                                                std::make_shared<arrow::ChunkedArray>(Doubles(one)));
+        const fs::path left_out_path = dir / "cox_left_out.cyxclassic.json";
+        cyxwiz::CoxModelOperator cox, without;
+        Check(cox.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"model_path", left_out_path.string()}},
+                            error) &&
+                  without.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"feature_cols", "x1,x2,x3"}},
+                                    error),
+              "Cox configures: " + error);
+        auto kept = cox.Apply(split_constant);
+        auto plain_fit = without.Apply(TimeToEventTable(true));
+        Check(kept.ok() && plain_fit.ok(), "the Train rows' constant feature is left out: " + kept.status().ToString());
+        if (kept.ok() && plain_fit.ok()) {
+            // (A NaN difference counts as a miss.)
+            int misses = 0;
+            for (int64_t i = 0; i < 50; ++i) misses += !(std::abs(At(*kept, "risk", i) - At(*plain_fit, "risk", i)) < 1e-12);
+            Check(misses == 0, "a left-out feature with no value in a scored row leaves its risk as without it (" +
+                                   std::to_string(misses) + " of 50 rows differ)");
+            // The saved model loads and its left-out feature adds nothing,
+            // whatever its value (none, here).
+            cyxwiz::ClassicModelPredictorOperator saved_predictor;
+            Check(saved_predictor.Configure({{"model_path", left_out_path.string()}, {"prediction_col", "scored"}}, error),
+                  "the predictor configures for the saved model: " + error);
+            const auto features_only = TimeToEventTable(false);
+            auto saved_scored = saved_predictor.Apply(arrow::Table::Make(
+                arrow::schema({arrow::field("one", arrow::float64()), features_only->schema()->field(0), features_only->schema()->field(1),
+                               features_only->schema()->field(2)}),
+                {Doubles(std::vector<double>(50, NAN)), features_only->column(0)->chunk(0), features_only->column(1)->chunk(0),
+                 features_only->column(2)->chunk(0)}));
+            Check(saved_scored.ok(), "the saved model with a left-out feature loads and scores: " + saved_scored.status().ToString());
+            if (saved_scored.ok()) {
+                int saved_misses = 0;
+                for (int64_t i = 0; i < 50; ++i)
+                    saved_misses += !(std::abs(At(*saved_scored, "scored", i) - At(*plain_fit, "risk", i)) < 1e-12);
+                Check(saved_misses == 0, "the saved model's risk takes nothing from its left-out feature (" +
+                                             std::to_string(saved_misses) + " of 50 rows differ)");
+            }
+        }
+    }
     // Every feature constant: nothing is left to fit, refused in words.
     auto all_constant = TimeToEventTable(false);
     for (const char* name : {"x1", "x2", "x3"}) {

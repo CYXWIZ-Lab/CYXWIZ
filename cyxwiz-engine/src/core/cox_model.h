@@ -91,9 +91,10 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
                    const std::vector<std::string>& feature_names = {});
 
 // Each row's log partial hazard (x - mean) . coef; NaN for a row with a value
-// that is not a finite number.
+// that is not a finite number. The features in `left_out` (CoxFit::left_out)
+// add nothing: a row with no value in one keeps its risk.
 std::vector<double> CoxLogPartialHazard(const std::vector<std::vector<double>>& x, const std::vector<double>& coef,
-                                        const std::vector<double>& mean);
+                                        const std::vector<double>& mean, const std::vector<size_t>& left_out = {});
 
 // "efron" / "breslow"; false for anything else.
 // "1 iteration", "5 iterations".

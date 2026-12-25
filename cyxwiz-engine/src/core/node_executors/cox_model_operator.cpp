@@ -129,7 +129,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     ClassicMatrix all_x;
     int64_t all_n = 0;
     ARROW_RETURN_NOT_OK(ReadFeatureMatrix(input, features, GetName(), all_x, all_n, GetCancellationQuery()));
-    const std::vector<double> risk = CoxLogPartialHazard(all_x, fit.coef, fit.mean);
+    const std::vector<double> risk = CoxLogPartialHazard(all_x, fit.coef, fit.mean, fit.left_out);
     const std::vector<double> all_times = NumbersOf(*input, time_col_);
     const std::vector<double> all_events = NumbersOf(*input, event_col_);
     const std::vector<double> partition = split ? NumbersOf(*input, kSplitPartitionColumn) : std::vector<double>{};
@@ -175,9 +175,14 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     if (!model_path_.empty()) {
         ClassicTrainingData data;
         data.features = features;
+        // The features left out of the fit, by name: they add nothing to a
+        // risk the saved model gives.
+        std::vector<std::string> left_out_names;
+        for (const size_t k : fit.left_out) left_out_names.push_back(features[k]);
         const nlohmann::json parameters = {
             {"coef", fit.coef},
             {"mean", fit.mean},
+            {"left_out", left_out_names},
             {"sd", fit.sd},
             {"standard_error", fit.standard_error},
             {"penalizer", options_.penalizer},

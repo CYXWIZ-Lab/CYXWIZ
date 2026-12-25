@@ -295,12 +295,16 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
 }
 
 std::vector<double> CoxLogPartialHazard(const std::vector<std::vector<double>>& x, const std::vector<double>& coef,
-                                        const std::vector<double>& mean) {
+                                        const std::vector<double>& mean, const std::vector<size_t>& left_out) {
+    std::vector<char> used(coef.size(), 1);
+    for (const size_t k : left_out)
+        if (k < used.size()) used[k] = 0;
     std::vector<double> risk(x.size(), NAN);
     for (size_t i = 0; i < x.size(); ++i) {
         if (x[i].size() != coef.size() || mean.size() != coef.size()) continue;
         double v = 0.0;
-        for (size_t k = 0; k < coef.size(); ++k) v += (x[i][k] - mean[k]) * coef[k];
+        for (size_t k = 0; k < coef.size(); ++k)
+            if (used[k]) v += (x[i][k] - mean[k]) * coef[k];
         risk[i] = v;  // NaN when a value is not finite
     }
     return risk;

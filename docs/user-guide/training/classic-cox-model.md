@@ -101,9 +101,12 @@ With a Data Split, they name the Train rows.
 the outcome line and in the log): a feature with the same value in every
 fitted row (the Train rows with a Data Split) carries nothing, so it is left
 out: its coefficient is 0 (hazard ratio 1, no standard error, z or p-value in
-**Coefficients**) and the others are the fit without it. Remove it from
-**Feature columns** when it is constant everywhere. In a cross-validation
-the note names the folds whose training rows held one value of it.
+**Coefficients**) and the others are the fit without it. It adds nothing to
+any row's risk, not even where a scored row has no value in it, and the
+saved model keeps it left out, so a **Classic Model Predictor** ignores its
+values too. Remove it from **Feature columns** when it is constant
+everywhere. In a cross-validation the note names the folds whose training
+rows held one value of it.
 
 **every feature (...) has the same value in every row, so nothing is left to
 fit**: every feature is constant in the fitted rows. Give the model a feature
