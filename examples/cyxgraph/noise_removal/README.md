@@ -47,27 +47,29 @@ write the made-up files again on any machine.
 ## Run it
 
 1. Open the graph (**File > Open**, or the Asset Browser).
-2. Select **Train** (F5). It runs up to 40 epochs of 13 batches and stops when
-   the validation gain has not risen for 15 epochs. It takes @TRAIN_TIME@.
-3. Select **Run Test** for the gain on the voice the model never heard.
-4. Open **Tools > Clean a Recording**. It loads the model just trained. As
+2. Load the recordings: double-click **Voices** and select **OK**, then the same
+   with **Noises**.
+3. Select **Train** (F5). It runs up to 40 epochs of 13 batches and stops when
+   the validation gain has not risen for 15 epochs. It takes about 5 minutes on an NVIDIA GTX 1050 Ti and 15 on a six-core processor.
+4. Select **Run Test** for the gain on the voice the model never heard.
+5. Open **Tools > Clean a Recording**. It loads the model just trained. As
    **Recording**, choose `examples/datasets/noisy_digits/wind.wav`; as the clean
    recording to compare with, `clean.wav` beside it. Select **Clean**.
-5. Select **Play**, and switch between **After** and **Before** while it plays.
+6. Select **Play**, and switch between **After** and **Before** while it plays.
 
 ## What to expect
 
-@SEED_COUNT@ trainings from different seeds (the graph's own, 7, and
-@SEEDS@). The gain is how much closer to the clean sound it came, in SI-SDR:
+Five trainings from different seeds: 7, the graph's own, and 1 to 4. The gain is
+how much closer to the clean sound it came, in SI-SDR:
 
 | Figure | Range |
 | --- | --- |
-| Best validation gain | @VALIDATION_GAIN@ dB |
-| **Run Test**: before the model | @TEST_BEFORE@ dB |
-| **Run Test**: SI-SDR gain | @TEST_GAIN@ dB |
-| `fan.wav`, from @FAN_BEFORE@ dB | @FAN_GAIN@ dB |
-| `shower.wav`, from @SHOWER_BEFORE@ dB | @SHOWER_GAIN@ dB |
-| `wind.wav`, from @WIND_BEFORE@ dB | @WIND_GAIN@ dB |
+| Best validation gain | 5.7 to 6.3 dB |
+| **Run Test**: before the model | 3.0 dB |
+| **Run Test**: SI-SDR gain | 7.1 to 8.0 dB |
+| `fan.wav`, from 5.0 dB | 2.1 to 3.2 dB |
+| `shower.wav`, from 5.0 dB | 7.3 to 8.1 dB |
+| `wind.wav`, from 5.0 dB | 2.2 to 3.9 dB |
 
 ## What each part does
 

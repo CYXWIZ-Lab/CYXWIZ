@@ -46,12 +46,13 @@ from thousands. Take this one as a start, not as a model to rely on.
 
 1. Run the script above.
 2. Open the graph (**File > Open**, or the Asset Browser).
-3. Select **Train** (F5). It runs up to 30 epochs of @BATCHES@ batches, and
+3. Load the recordings: double-click **Voices** and select **OK**.
+4. Select **Train** (F5). It runs up to 30 epochs of @BATCHES@ batches, and
    stops early after 10 epochs without a lower equal error rate. Each epoch
    hears another three seconds of every long clip.
-4. Open **Tools > Compare Voices**. It loads the model just trained, with the
+5. Open **Tools > Compare Voices**. It loads the model just trained, with the
    threshold of its Test.
-5. **Add...** a clip or more of one Test person under **Voice 1**, **Choose...**
+6. **Add...** a clip or more of one Test person under **Voice 1**, **Choose...**
    another clip under **Voice 2**, and select **Compare**.
 
 The people in Test with the graph's seed: @TEST_PEOPLE@.
