@@ -272,6 +272,11 @@ FoldStepsRun RunFoldSteps(const CrossValidationGraph& graph, int feeder, const T
         out.error = "the data steps before the Data Split failed: " + prepared.error;
         return out;
     }
+    // A table the steps did not make again holds no marks of this fold.
+    if (!prepared.ran) {
+        out.error = "the data steps before the Data Split did not run again for the fold, so its rows have no fold marks";
+        return out;
+    }
     const auto made = DataRegistry::Instance().GetArrowDataset(prepared.dataset);
     if (!made || !made->GetArrowTable()) {
         out.error = "the data steps' table is kept on disk, and cross-validation reads it from memory. Raise the data "
