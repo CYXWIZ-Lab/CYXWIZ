@@ -30,6 +30,12 @@
 #include <numeric>
 #include <random>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace cyxwiz {
 
 namespace {
@@ -436,9 +442,18 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
     const std::vector<double> shares = curve ? settings.train_shares : std::vector<double>{1.0};
     const int runs = static_cast<int>(shares.size()) * settings.repeats * settings.folds;
 
-    // Checkpoints of the folds go to a scratch folder that is removed after.
+    // Checkpoints of the folds go to a scratch folder that is removed after:
+    // this process's own, as another Engine may be cross-validating too.
     static std::atomic<uint64_t> next{0};
-    const std::filesystem::path scratch = std::filesystem::temp_directory_path() / "cyxwiz_cross_validation" / std::to_string(++next);
+    const std::filesystem::path scratch =
+        std::filesystem::temp_directory_path() / "cyxwiz_cross_validation" /
+        (std::to_string(
+#ifdef _WIN32
+             _getpid()
+#else
+             getpid()
+#endif
+         ) + "_" + std::to_string(++next));
     struct RemoveAfter {
         std::filesystem::path path;
         ~RemoveAfter() {

@@ -183,11 +183,13 @@ void CheckPitchRefusals() {
         Built b = PitchGraph();
         const int second = b.a.g.Add(T::Pitch, "Melody");
         b.a.g.Field("audio", second);
-        // Nothing reads it, first or last in the graph's order: no matter.
+        // Nothing reads it, first or last in the graph's order: that is all it is told.
         for (int i = 0; i < 2; ++i) {
             const auto config = Compile(b.a.g);
-            Check(!config.HasErrors() && config.FieldNamed("pitch") && config.FieldNamed("pitch")->node_id == b.p.pitch,
-                  "an unused Pitch changes nothing" + IssuesOf(config));
+            const std::string issues = IssuesOf(config);
+            Check(Has(issues, "on node 'Melody' has no outgoing connection") && !Has(issues, "both measure pitch") &&
+                      config.FieldNamed("pitch") && config.FieldNamed("pitch")->node_id == b.p.pitch,
+                  "a Pitch nothing reads is not the second one" + issues);
             std::swap(b.a.g.nodes.front(), b.a.g.nodes.back());
         }
         Unlink(b.a.g, b.p.average, 1);

@@ -343,6 +343,7 @@ struct Reader {
     size_t unit = 0;
     size_t slot = 0;  // the reading unit's input or loss, by position
     bool gives_gradient = false;
+    bool loss = false;  // a loss in that unit's place, not the unit itself
 };
 
 struct Flow {
@@ -685,7 +686,7 @@ private:
                 ReadBatch(CutValueKind::Target, loss.target_part, {loss.unit, l, false});
                 if (loss.target_part == kLabelsPart) DescribeLabels(compiled);
             }
-            ReadOutput(loss.prediction_unit, prediction.output, OutputKind(loss.prediction_unit), {loss.unit, l, true});
+            ReadOutput(loss.prediction_unit, prediction.output, OutputKind(loss.prediction_unit), {loss.unit, l, true, true});
 
             loss.reads_target_lengths = compiled.target_padded && LossReadsTargetLengths(compiled.type);
             if (loss.reads_target_lengths)  // made durations are padded as the text is
@@ -723,7 +724,7 @@ private:
                 const auto& from = flow.value.from_unit;
                 if (!from || *from >= u || !trains[*from]) continue;
                 for (const Reader& reader : flow.readers)
-                    if (reader.unit == u && reader.gives_gradient) trains[u] = true;
+                    if (reader.unit == u && reader.gives_gradient && !reader.loss) trains[u] = true;
             }
         }
         return trains;
