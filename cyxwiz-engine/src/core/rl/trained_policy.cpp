@@ -5,6 +5,7 @@
 #include "../graph_compiler.h"
 #include "../graph_document.h"
 #include "../model_builder.h"
+#include "../path_text.h"
 #include "engine_terms.h"
 
 #include <cyxwiz/rl/sac.h>
@@ -700,7 +701,7 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
         if (!error.empty()) return false;
 
         ModelManifest manifest;
-        manifest.model_name = path.stem().string();
+        manifest.model_name = PathText(path.stem());
         manifest.model_type = std::string(RLAlgorithmName(p.config.algorithm)) + " policy";
         manifest.model_family = "rl_policy";
         manifest.num_parameters = static_cast<int>(parameters);
@@ -724,7 +725,7 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
         options.compress = false;
         options.rl_policy_json = policy_json.dump(2);
         formats::CyxModelFormat format;
-        if (!format.Create(path.string(), manifest, p.graph_json, TrainingConfig{}, nullptr, weights, shapes,
+        if (!format.Create(PathText(path), manifest, p.graph_json, TrainingConfig{}, nullptr, weights, shapes,
                            &optimizer_files, options, &dtypes)) {
             error = "The policy could not be saved: " + format.GetLastError();
             return false;
@@ -741,7 +742,7 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
     try {
         formats::CyxModelFormat format;
         std::string policy_text;
-        if (!format.ExtractRLPolicy(path.string(), policy_text)) {
+        if (!format.ExtractRLPolicy(PathText(path), policy_text)) {
             error = format.GetLastError();
             return nullptr;
         }
@@ -759,7 +760,7 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
         std::map<std::string, TensorDType> dtypes;
         ImportOptions import;
         import.load_optimizer_state = true;
-        if (!format.Extract(path.string(), manifest, graph_json, trained, nullptr, weights, shapes, &optimizer_files,
+        if (!format.Extract(PathText(path), manifest, graph_json, trained, nullptr, weights, shapes, &optimizer_files,
                             import, &dtypes)) {
             error = format.GetLastError();
             return nullptr;
