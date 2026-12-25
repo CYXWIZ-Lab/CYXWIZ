@@ -376,8 +376,8 @@ cyxwiz::GraphCodeExport ExportOf(const Example& example) {
 struct Trajectory {
     std::string problem;
     size_t steps = 0, values = 0;
-    std::vector<int> held;  // the steps whose parameters were compared
-    Difference worst;
+    std::vector<int> held{};  // the steps whose parameters were compared
+    Difference worst{};
 };
 
 // Where PyTorch itself moves a value by rounding alone (a ReLU input beside 0),
@@ -505,13 +505,13 @@ struct Trained {
     size_t epochs = 0;
     float mel = 0.0f, durations = 0.0f, pitch = 0.0f;  // Run Test's losses
     size_t tested = 0;
-    Pitches pitches, slow, of_scale, of_long;  // slow: at half the speed
-    size_t slow_right = 0;                     // characters lasting twice as long there, give or take a frame
+    Pitches pitches{}, slow{}, of_scale{}, of_long{};  // slow: at half the speed
+    size_t slow_right = 0;                             // characters lasting twice as long there, give or take a frame
     size_t frames_right = 0, frames_off_by_more = 0;  // characters whose spoken frames are the corpus's
     // Spoken 4 semitones up: texts whose sound changed and whose characters last
     // as long, and how far each tone moved, in semitones.
     size_t moved_texts = 0, as_long = 0;
-    std::vector<double> moved;
+    std::vector<double> moved{};
     double seconds = 0.0;
 };
 

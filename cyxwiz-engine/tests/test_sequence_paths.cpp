@@ -14,6 +14,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -99,7 +100,11 @@ struct Graph {
         plan.data_pin_id = 10;
         for (size_t p = 0; p < parts.size(); ++p) {
             const int pin = 1000 + static_cast<int>(p);
-            config.fields.push_back({parts[p], pin, cyxwiz::FieldRole::Input, parts[p] != "speaker"});
+            auto& field = config.fields.emplace_back();
+            field.name = parts[p];
+            field.pin_id = pin;
+            field.role = cyxwiz::FieldRole::Input;
+            field.lengths_padded = parts[p] != "speaker";
             ids[parts[p]] = -pin;
         }
         if (!parts.empty()) config.field_node_id = plan.field_node_id = 1;
@@ -146,10 +151,10 @@ Params Conv(int kernel, const std::string& padding, int stride = 1) {
             {"padding", padding}};
 }
 
-const SequencePath& Into(const cyxwiz::SequencePaths& paths, const Graph& g, const std::string& layer) {
+const SequencePath& Into(const cyxwiz::SequencePaths& paths, const Graph& g, std::string_view layer) {
     for (size_t i = 0; i < g.config.layers.size(); ++i)
         if (g.config.layers[i].name == layer) return paths.inputs[i];
-    throw std::runtime_error("no layer " + layer);
+    throw std::runtime_error("no layer " + std::string(layer));
 }
 
 void CheckBranches() {

@@ -192,7 +192,7 @@ struct Trained {
     int best_epoch = 0;
     double validation = 0.0, held_out = 0.0;  // the gains: the best epoch's, and Run Test's
     double before = 0.0;                      // Run Test's noisy clips
-    std::array<Cleaned, 3> files;
+    std::array<Cleaned, 3> files{};
     double seconds = 0.0;
 };
 

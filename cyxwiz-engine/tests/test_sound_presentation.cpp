@@ -130,14 +130,6 @@ void TestWords() {
 
 // --- Recordings ---------------------------------------------------------
 
-AudioPreprocessingConfig ConfigOf(const audio::AudioFeatureSpec& spec) {
-    AudioPreprocessingConfig config;
-    config.has_feature_node = true;
-    config.feature_type = AudioFeatureType::MelSpectrogram;
-    config.spec = spec;
-    return config;
-}
-
 // The DSP core's own Mel of the samples, as a picture.
 MelPicture CoreMel(const std::vector<float>& samples, const audio::AudioFeatureSpec& spec) {
     const af::array mel = audio::MelSpectrogram(af::array(static_cast<dim_t>(samples.size()), samples.data()), spec);
