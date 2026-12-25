@@ -259,7 +259,7 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
             }
             j["rows"] = out_rows;
         }
-    } else {
+    } else if (Classification(m)) {
         j["accuracy"] = m.test_accuracy;
         j["macro_precision"] = m.macro_precision;
         j["macro_recall"] = m.macro_recall;
