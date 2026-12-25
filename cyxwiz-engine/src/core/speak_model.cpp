@@ -78,7 +78,12 @@ std::unique_ptr<SpeakModel> SpeakModel::Load(const std::filesystem::path& checkp
     RequireLoadGoesOn(cancel);
 
     if (progress) progress("Compiling its graph", 1, 3);
-    if (!CompileStoredGraph(checkpoint->Identity().graph_json, loaded->config_, error)) CannotSpeak(error);
+    if (!CompileStoredGraph(checkpoint->Identity().graph_json, loaded->config_, error))
+        // Another kind of model may not compile for speech at all: a speech run keeps its characters.
+        CannotSpeak(checkpoint->Identity().graph_json.empty() ||
+                            FindFittedStep(checkpoint->Preparation().fitted_steps, kTextCharacters)
+                        ? error
+                        : kNotTrainedOnSpeech);
     loaded->speak_ = BuildSpeakPlan(loaded->config_);
     loaded->facts_.checkpoint = checkpoint->Path();
     loaded->facts_.mel_output = loaded->speak_.mel_output;

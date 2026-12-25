@@ -142,7 +142,7 @@ std::unique_ptr<VoiceModel> VoiceModel::Load(const std::filesystem::path& checkp
         const ClipsOfUnnamedDataset as_trained(clips);
         if (!CompileStoredGraph(WithCountedClasses(checkpoint->Identity().graph_json, labels ? labels->num_classes : 0),
                                 loaded->config_, error))
-            CannotCompare(error);
+            CannotCompare(labels && labels->num_classes > 0 ? error : "it was not trained on recordings of known people");
     }
     if (const std::string refusal = CheckpointAudioRefusal(preparation.audio, loaded->config_); !refusal.empty())
         CannotCompare(refusal);

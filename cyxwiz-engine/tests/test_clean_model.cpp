@@ -18,6 +18,7 @@
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
 #include "clean_checkpoint_test_util.h"
+#include "speaker_checkpoint_test_util.h"
 #include "oracle/training_oracle_test.h"
 
 #include "../src/core/clean_model.h"
@@ -206,6 +207,18 @@ void TestRefusals(const fs::path& root) {
             "This model cannot clean a recording: it was not trained to take noise out: no loss compares the sound it "
             "gives with a clean one. Choose a run whose loss is SI-SDR or Multi-Resolution STFT on the clean clips");
 
+    // Its graph does not even compile here: the people it was trained on are not loaded.
+    namespace people = cyxwiz::test::speaker_checkpoint;
+    const fs::path speaker = people::Made(people::SpeakerGraph("voices", people::EveryPair())).Save(root);
+    std::string said;
+    try {
+        (void)CleanModel::Load(speaker);
+    } catch (const std::runtime_error& e) {
+        said = e.what();
+    }
+    Check(Has(said, "This model cannot clean a recording: it was not trained to take noise out"),
+          "a speaker model: " + said);
+
     Made old(NoiseRemovalGraph().g);
     ++old.state.preparation.audio->spec.dsp_version;
     Refuses(old, root, "This model cannot clean a recording: this Engine computes audio features by version ");
@@ -223,7 +236,7 @@ void TestRefusals(const fs::path& root) {
     no_length.state.preparation.audio->clip_samples = 0;
     Refuses(no_length, root, "its checkpoint does not say how long its clips were. Train again");
 
-    std::string said;
+    said.clear();
     try {
         (void)CleanModel::Load(root / "nothing here");
     } catch (const std::exception& e) {

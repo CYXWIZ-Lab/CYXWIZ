@@ -33,6 +33,7 @@
 #include "oracle/training_oracle_test.h"
 #include "paired_speech_graph_test_util.h"
 #include "speak_checkpoint_test_util.h"
+#include "speaker_checkpoint_test_util.h"
 
 #include "../src/core/audio_features.h"
 #include "../src/core/audio_manifest.h"
@@ -632,6 +633,10 @@ void TestLoadRefusals(const fs::path& root) {
         made.state.identity.graph_json = paired::SavedGraphJson(rows);
         refused("not speech", made, {"was not trained on speech"});
     }
+    // Its graph does not even compile here: the people it was trained on are not loaded.
+    namespace people = cyxwiz::test::speaker_checkpoint;
+    RefusedLoad("a speaker model", people::Made(people::SpeakerGraph("voices", people::EveryPair())).Save(root),
+                {"This model cannot speak: it was not trained on speech"});
     {
         Made made(Frames());
         made.state.preparation.audio.reset();

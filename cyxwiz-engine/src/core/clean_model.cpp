@@ -6,6 +6,7 @@
 #include "batch_uploads.h"
 #include "dataset_batcher.h"
 #include "graph_compiler_dataset_hooks.h"
+#include "label_policy.h"
 #include "model_builder.h"
 #include "noise_removal.h"
 #include "paired_speech_text.h"
@@ -93,10 +94,13 @@ void CleanModel::CompileGraph(const CheckpointView& checkpoint) {
     const int64_t trained = made ? made->clip_samples : 0;
     if (made && trained < 1) CannotClean("its checkpoint does not say how long its clips were. Train again");
     auto config = compiled(trained_mode, trained);
-    if (!config) CannotClean(why);
-    if (!UsesSoundTargets(*config))
+    // Another kind of model may not compile without its data: it keeps classes, or no recordings.
+    const LabelPolicy* labels = checkpoint.Preparation().label_policy.get();
+    const bool another_kind = !graph.empty() && (!made || (labels && labels->num_classes > 0));
+    if (config ? !UsesSoundTargets(*config) : another_kind)
         CannotClean("it was not trained to take noise out: no loss compares the sound it gives with a clean one. Choose "
                     "a run whose loss is SI-SDR or Multi-Resolution STFT on the clean clips");
+    if (!config) CannotClean(why);
     if (!made) CannotClean(CheckpointAudioRefusal(std::nullopt, *config));
     if (const std::string change = CheckpointAudioRefusal(made, *config); !change.empty())
         CannotClean(change + ". Train again with this Engine");

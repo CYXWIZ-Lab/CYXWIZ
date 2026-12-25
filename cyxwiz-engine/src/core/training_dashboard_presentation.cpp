@@ -55,7 +55,7 @@ void Change(const Series& s, bool lower_is_better, Amount&& amount, Card& card) 
     }
     const double delta = s.y[n - 1] - s.y[n - 2];
     const std::string since = " since epoch " + EpochText(s.x[n - 2]);
-    if (std::abs(delta) < 1e-12) {
+    if (amount(std::abs(delta)) == amount(0.0)) {
         card.change = "no change" + since;
         card.change_tone = Tone::Plain;
         return;

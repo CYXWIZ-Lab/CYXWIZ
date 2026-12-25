@@ -111,6 +111,13 @@ int main() {
     Check(time && time->label == "Total time" && time->value == "2.2s" && time->line2 == "10 of 10 epochs, 0.22s each",
           "total time keeps a tenth: " + (time ? time->value + " / " + time->line2 : ""));
     Check(cards.size() == 5, "five cards");
+    // A change too small for the card's figures is none, neither good nor bad.
+    done.val_accuracy.y.back() = done.val_accuracy.y[done.val_accuracy.y.size() - 2] - 0.001;
+    cards = td::BuildCards(done);
+    vacc = Find(cards, "##kpi_val_acc");
+    Check(vacc && vacc->change == "no change since epoch 9" && vacc->direction == 0 &&
+              vacc->change_tone == td::Tone::Plain,
+          "a change below 0.01 points: " + (vacc ? vacc->change : ""));
 
     // Training: epoch 6, batch 10 of 12.
     td::RunFacts running = Run(5, 10);

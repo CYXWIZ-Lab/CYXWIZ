@@ -190,8 +190,7 @@ SpeakPlan BuildSpeakPlan(const TrainingConfiguration& config) {
     const CompiledGraphPlan& plan = config.graph_plan;
     const CompiledFieldPin* text = config.FieldNamed(kSpeechTextField);
     if (!text || !config.FieldNamed(kSpeechAudioField) || !plan.available)
-        CannotSpeak("it was not trained on speech. Speak needs a model trained on recordings with their text (a "
-                    "paired speech Data Input)");
+        CannotSpeak(kNotTrainedOnSpeech);
     MelOutput output = FindMelOutput(config);
     const Ancestors& needed = output.ancestors;
 
