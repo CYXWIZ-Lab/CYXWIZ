@@ -864,11 +864,11 @@ Node types for ML model building.
 - `SISDRLoss`: minus the scale-invariant signal to distortion ratio, in dB
 - `MultiResolutionStftLoss`: how far two sounds' spectrograms are apart, at three window lengths
 
-**Telling classes apart by an embedding**
+**Appended speaker layers**
 
 - `AttentivePool`: each channel's mean and spread over time, weighed by a learned attention
-- `CosineDense`: how well the direction of its input fits each class, times a scale
-- `AngularMarginLoss`: cross entropy where the right class has to win by an angle
+- `CosineDense`: scale x how well the input's direction fits each class; the scale's one place
+- `AngularMarginLoss`: cross entropy where the right class must win by an angle (ArcFace, AAM-softmax)
 - `Unknown`: Special sentinel value.
 
 ## PinType

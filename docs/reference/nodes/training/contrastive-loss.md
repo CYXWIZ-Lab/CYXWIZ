@@ -43,7 +43,7 @@ loss = mean over pairs of d^2 for a same-class pair and max(0, margin - d)^2 oth
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-|   | Weight | `loss_weight` | Number | `1` |   | The run | What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains as before, at another weight it trains and reports weight x loss. The Training Dashboard shows the total and each loss's own value (not times its weight). A resume refuses a changed weight. |
+| Loss | Weight | `loss_weight` | Number | `1` |   | The run | What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains as before, at another weight it trains and reports weight x loss. The Training Dashboard shows the total and each loss's own value (not times its weight). A resume refuses a changed weight. |
 | Loss | Margin | `margin` | Number | `1.0` | `0.0-1000000.0` | The run | Distance other-class pairs are pushed beyond. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).

@@ -17,7 +17,7 @@ related:
 
 Writes the trained encoder's embeddings of a partition to a Parquet file.
 
-Side node on the encoder output of a Pair / Triplet Dataset Builder graph. After training, every row of the chosen partition (all, train, validation or test) goes through the trained encoder once and the file gets one row per data row: columns e0 .. e(D-1) and, with metadata, the class id, the partition and the row's position in it. A relative path is taken from the project folder. Load the file with a Data Input to plot it (a 2-D embedding is a scatter coloured by class).
+Side node on any layer that gives one row of numbers per data row: the encoder output of a Pair / Triplet Dataset Builder graph, or a layer in the middle of a classification graph. After training, every row of the chosen partition (all, train, validation or test) goes through the trained model once, up to that layer, and the file gets one row per data row: columns e0 .. e(D-1) and, with metadata, the class id, the partition and the row's position in it. A relative path is taken from the project folder. Load the file with a Data Input to plot it (a 2-D embedding is a scatter coloured by class).
 
 | | |
 | --- | --- |
@@ -30,7 +30,7 @@ Side node on the encoder output of a Pair / Triplet Dataset Builder graph. After
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Embeddings** | Tensor | Yes | 1 | The encoder output (the layer that feeds the loss) |
+| **Embeddings** | Tensor | Yes | 1 | One row of numbers per data row: the encoder output of a Pair / Triplet Dataset Builder graph, or any layer of a classification graph that gives one row of numbers, such as the Dense before the Cosine Dense |
 | **Class IDs** | Labels | Yes | 1 | Class ids from the Data node's label column |
 
 ## Outputs

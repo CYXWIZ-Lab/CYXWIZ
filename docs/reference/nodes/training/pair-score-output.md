@@ -17,7 +17,7 @@ related:
 
 Sets how the trained model scores pairs when it is served.
 
-Side node on the encoder output of a Pair / Triplet Dataset Builder graph. Its score mode and threshold are saved with the trained model; the local inference server's /v1/pair-score uses them when a request gives no score_mode, and answers same / different: same when the distance is at most the threshold (distance), the negative distance at least -threshold (negative_distance), or the cosine similarity at least the threshold (cosine_similarity). Pair Metrics shows which threshold separates same-class from other-class pairs.
+Side node on any layer that gives one row of numbers per data row: the encoder output of a Pair / Triplet Dataset Builder graph, or a layer in the middle of a classification graph. Its score mode and threshold are saved with the trained model; the local inference server's /v1/pair-score uses them when a request gives no score_mode, and answers same / different: same when the distance is at most the threshold (distance), the negative distance at least -threshold (negative_distance), or the cosine similarity at least the threshold (cosine_similarity). Pair Metrics shows which threshold separates same-class from other-class pairs.
 
 | | |
 | --- | --- |
@@ -30,7 +30,7 @@ Side node on the encoder output of a Pair / Triplet Dataset Builder graph. Its s
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Embeddings** | Tensor | Yes | 1 | The encoder output (the layer that feeds the loss) |
+| **Embeddings** | Tensor | Yes | 1 | One row of numbers per data row: the encoder output of a Pair / Triplet Dataset Builder graph, or any layer of a classification graph that gives one row of numbers, such as the Dense before the Cosine Dense |
 
 ## Outputs
 

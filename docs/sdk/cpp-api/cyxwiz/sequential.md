@@ -2828,7 +2828,7 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
 
 - `void ResetIncrementalState()`
 
-- `Tensor ForwardSparseCsr(const LinearSparseCsrBatchView& input)`: Execute a CSR input through a Linear first module, then continue dense.
+- `Tensor ForwardSparseCsr(const LinearSparseCsrBatchView& input, size_t end = static_cast<size_t>(-1))`: Execute a CSR input through a Linear first module, then continue dense (`end`: the modules before it only, as ForwardModules).
 
 - `Tensor Backward(const Tensor& grad_output)`: Backward pass through all layers (reverse order)
 
