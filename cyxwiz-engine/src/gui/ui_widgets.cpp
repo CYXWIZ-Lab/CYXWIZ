@@ -526,9 +526,13 @@ bool NumberField(const char* id, double* value, const NumberFieldOptions& o) {
     bool changed = false;
     ImGui::PushID(id);
     auto it = drafts.find(key);
-    double shown = it != drafts.end() ? it->second : *value;
+    const double now = std::isnan(*value) ? 0.0 : *value;
+    const bool empty = it == drafts.end() && std::isnan(*value);
+    // An empty field holds -0: drawn as nothing, and a 0 typed into it differs.
+    double shown = empty ? -0.0 : it != drafts.end() ? it->second : now;
     ImGui::SetNextItemWidth(o.width);
-    if (ImGui::InputDouble("##number", &shown, 0.0, 0.0, o.format)) drafts[key] = shown;
+    if (ImGui::InputDouble("##number", &shown, 0.0, 0.0, o.format, empty ? ImGuiInputTextFlags_DisplayEmptyRefVal : 0))
+        drafts[key] = shown;
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         if (auto d = drafts.find(key); d != drafts.end()) {
             const double v = clamp(d->second);
@@ -559,7 +563,7 @@ bool NumberField(const char* id, double* value, const NumberFieldOptions& o) {
             ImGui::SameLine(0.0f, 4.0f);
             if (SecondaryButton(label)) {
                 // Whole steps from the value, so 1.5 + 0.1 is 1.6, not 1.6000000000000001.
-                const double v = clamp(std::round((*value + sign * o.step) / o.step) * o.step);
+                const double v = clamp(std::round((now + sign * o.step) / o.step) * o.step);
                 if (v != *value) {
                     *value = v;
                     changed = true;

@@ -1,6 +1,7 @@
 #pragma once
 
-// The window of a tool that runs a trained model (Speak, Clean a Recording):
+// The window of a tool that runs a trained model (Speak, Clean a Recording,
+// Compare Voices):
 // which model it uses (the session's last trained one, or the folder of a run
 // or checkpoint), its strip and Details, the empty window while none is loaded,
 // the run's button, progress and error, and the settings beside the rest, or
@@ -94,6 +95,8 @@ private:
 
 // The recording chosen in the system's dialog; nullopt when none was.
 std::optional<clip::Recording> ChooseRecording(const char* title);
+// The recordings chosen there, one or more; empty when none was.
+std::vector<std::filesystem::path> ChooseRecordings(const char* title);
 
 // Save WAV...: a sound written to the file chosen, on a worker.
 class WavSaver {

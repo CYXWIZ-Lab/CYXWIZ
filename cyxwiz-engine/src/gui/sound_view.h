@@ -37,7 +37,8 @@ public:
     // The two on one line.
     static void PlayRow(AudioPlayer& player, const std::string& id, const Samples& samples, int sample_rate);
     // Scaled to its peak. `position`: the playhead, in seconds; below 0: none.
-    void Waveform(const WaveformPeaks& peaks, double length, double position, float height);
+    // `times`: a line of them under it; a row of a list has its length instead.
+    void Waveform(const WaveformPeaks& peaks, double length, double position, float height, bool times = true);
     void MelImage(const MelPicture& mel, float height);
 
 private:

@@ -144,6 +144,8 @@ struct NumberFieldOptions {
     float width = 80.0f;          // the field, without the buttons
     const char* hint = nullptr;   // hover text before the range
 };
+// A NaN is a number nobody has given yet: the field is empty, and its buttons
+// start from 0.
 bool NumberField(const char* id, double* value, const NumberFieldOptions& options = {});
 bool NumberField(const char* id, float* value, const NumberFieldOptions& options = {});
 bool NumberField(const char* id, int* value, int min, int max, int step = 0, float width = 60.0f, const char* hint = nullptr);

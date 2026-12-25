@@ -229,11 +229,25 @@ void ModelWindow::RenderRun() {
     ImGui::Spacing();
 }
 
+namespace {
+
+FileDialogs::FilterList RecordingFilters() {
+    return {{"Recordings", audio_formats::ReadExtensions()}, {"All Files", "*"}};
+}
+
+}  // namespace
+
 std::optional<clip::Recording> ChooseRecording(const char* title) {
-    const auto chosen =
-        FileDialogs::OpenFile(title, {{"Recordings", audio_formats::ReadExtensions()}, {"All Files", "*"}});
+    const auto chosen = FileDialogs::OpenFile(title, RecordingFilters());
     if (!chosen) return std::nullopt;
     return clip::ReadRecording(PathFromText(*chosen));
+}
+
+std::vector<std::filesystem::path> ChooseRecordings(const char* title) {
+    std::vector<std::filesystem::path> files;
+    for (const std::string& chosen : FileDialogs::OpenMultiple(title, RecordingFilters()))
+        files.push_back(PathFromText(chosen));
+    return files;
 }
 
 void WavSaver::Button(const char* title, const std::string& suggested,

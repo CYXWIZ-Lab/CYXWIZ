@@ -65,7 +65,7 @@ void SoundView::PlayRow(AudioPlayer& player, const std::string& id, const Sample
     PlayTime(player, id, samples, sample_rate);
 }
 
-void SoundView::Waveform(const WaveformPeaks& peaks, double length, double position, float height) {
+void SoundView::Waveform(const WaveformPeaks& peaks, double length, double position, float height, bool times) {
     const auto& t = ui::CurrentTokens();
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const float width = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
@@ -95,6 +95,7 @@ void SoundView::Waveform(const WaveformPeaks& peaks, double length, double posit
         draw->AddRectFilled(ImVec2(x - 1.0f, p.y), ImVec2(x + 1.0f, p.y + height), ui::ToU32(t.accent));
     }
 
+    if (!times) return;
     // The times, each under its place, kept inside the picture's width.
     const float line = ImGui::GetTextLineHeight();
     const ImVec2 under = ImGui::GetCursorScreenPos();

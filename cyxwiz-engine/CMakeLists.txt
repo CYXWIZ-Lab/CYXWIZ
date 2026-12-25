@@ -807,6 +807,7 @@ set(ENGINE_SOURCES
     src/gui/model_images.cpp
     src/gui/clip_view.cpp
     src/gui/model_window.cpp
+    src/gui/sound_reader.cpp
     src/gui/sound_view.cpp
     src/gui/pair_scores_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
