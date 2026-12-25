@@ -857,6 +857,12 @@ Node types for ML model building.
 - `KaldiFilterbank`: audio features: log mel energies as Kaldi computes them
 - `Chroma`: audio features: how much of each note of the octave a frame holds
 - `VoiceActivity`: the recordings without their silence, before a clip is cut from them
+
+**Appended noise removal**
+
+- `ApplyMask`: the noisy sound's spectrum times the model's mask, back to sound
+- `SISDRLoss`: minus the scale-invariant signal to distortion ratio, in dB
+- `MultiResolutionStftLoss`: how far two sounds' spectrograms are apart, at three window lengths
 - `Unknown`: Special sentinel value.
 
 ## PinType

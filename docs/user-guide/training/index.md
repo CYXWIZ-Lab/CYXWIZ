@@ -94,6 +94,8 @@ Search and special kinds of training:
   trained and tested through its Data Loader's named pins.
 - [Train on audio](audio.md): recordings in class folders or with a labels
   CSV.
+- [Remove noise from recordings](remove-noise.md): a model that cleans
+  recordings, trained from clean clips and a folder of noises.
 - [Train a time-to-event model](time-to-event.md): a time column and an event
   column, the Cox Loss and the C-index.
 - [Fit a classic Cox model](classic-cox-model.md): coefficients, hazard ratios

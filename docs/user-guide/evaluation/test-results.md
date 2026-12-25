@@ -72,6 +72,10 @@ tokens (the mean over the pairs), and **Reward accuracy**, the share of pairs
 where the model prefers the chosen answer. See
 [Preference tuning (DPO)](../training/fine-tune-language-models.md#preference-tuning-dpo).
 
+A model that [takes noise out of recordings](../training/remove-noise.md)
+shows its **SI-SDR gain** in dB, with **Before the model** and **After the
+model** beside it. No predictions are kept: they are whole sounds.
+
 ## Sections
 
 | Section | What it shows |

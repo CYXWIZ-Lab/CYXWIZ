@@ -7,8 +7,9 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-25
 related:
+  - remove-noise.md
   - ../../main-window/data-input-formats.md
   - ../data-studio/split-images-and-audio.md
   - ../../tutorials/audio-classification.md
@@ -469,7 +470,18 @@ They run in this order. They are torchaudio's `gain`, `fftconvolve`,
 `add_noise` and `mask_along_axis`, and are checked against them. Each clip's draws come from the run's seed, the epoch
 and the clip, so a resumed run draws the same and every epoch draws new ones.
 **Validation**, **Test**, **Run Test**, **Local Debug**'s sample and the
-**Per bin** statistics read every clip as it is.
+**Per bin** statistics read every clip as it is, unless **Applies to** says
+otherwise:
+
+- **Train** (the default): only Train clips are changed. Right for a model that
+  has to understand noisy sound, since its score is then on the recordings as
+  they are.
+- **Train, Validation and Test**: a Validation or Test clip is changed too, by
+  one draw of its own that is the same in every epoch and every run, so epochs
+  and models can be compared. For a model that [takes noise out of
+  recordings](remove-noise.md). Every step whose probability is above 0 then
+  reaches those clips, the masks too. The **Per bin** statistics are still
+  fitted on the clips without the changes.
 
 Where each step runs:
 
@@ -816,6 +828,7 @@ rate, such as 16,000 Hz.
 
 ## Related
 
+- [Remove noise from recordings](remove-noise.md)
 - [Split images and audio](../data-studio/split-images-and-audio.md)
 - [Data Input formats](../../main-window/data-input-formats.md)
 - [Audio nodes](../../reference/nodes/categories/audio.md)
