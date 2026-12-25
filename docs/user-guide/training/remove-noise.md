@@ -186,8 +186,9 @@ and the **Gain**, as Run Test does, for the sound you hear.
   silence in your recording stays.
 
 The window takes turns with training, Run Test, Explain, Feature Importance,
-Language Model Generation and Speak. While one of them runs, **Clean** is off
-and says why. Closing the window stops the job and frees the model's memory.
+Language Model Generation, Speak and Compare Voices. While one of them runs,
+**Clean** is off and says why. Closing the window stops the job and frees the
+model's memory.
 
 ## The two losses
 

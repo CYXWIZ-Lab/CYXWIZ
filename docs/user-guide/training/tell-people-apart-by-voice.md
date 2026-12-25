@@ -143,6 +143,11 @@ often as its equal error rate says, more often on recordings unlike the ones it
 learned from, and it does not notice a voice that was played back or made by a
 machine.
 
+The window takes turns with training, Run Test, Explain, Feature Importance,
+Language Model Generation, Speak and Clean a Recording. While one of them runs,
+**Compare** is off and says why. Closing the window stops the job and frees the
+model's memory.
+
 ## Use the embeddings
 
 - **Embedding Output** on the same Dense writes a row of numbers per recording
