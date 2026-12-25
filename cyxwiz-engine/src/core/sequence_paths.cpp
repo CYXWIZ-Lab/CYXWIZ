@@ -243,7 +243,7 @@ std::string SequenceMergeRefusal(const TrainingConfiguration& config, const Sequ
         const auto& nodes = config.graph_plan.nodes;
         const auto node = std::find_if(nodes.begin(), nodes.end(),
                                        [node_id](const CompiledGraphNode& n) { return n.node_id == node_id; });
-        return node == nodes.end() ? CompiledGraphNode{gui::NodeType::Add} : *node;
+        return node == nodes.end() ? CompiledGraphNode{} : *node;
     };
     // The last layer that changed the steps, else the node that feeds the merge.
     const auto kept_by = [&](const SequencePath& path, int node_id) {

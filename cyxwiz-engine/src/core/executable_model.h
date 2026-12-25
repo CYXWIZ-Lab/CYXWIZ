@@ -42,7 +42,7 @@ struct SequenceLengthsRoute {
     size_t module_index = 0;
     size_t field = 0;
     size_t slot = 0;
-    std::optional<size_t> made_by;
+    std::optional<size_t> made_by = std::nullopt;
 
     bool operator==(const SequenceLengthsRoute&) const = default;
 };
