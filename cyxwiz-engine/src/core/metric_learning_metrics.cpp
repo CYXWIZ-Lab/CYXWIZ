@@ -71,6 +71,7 @@ constexpr const char* kPairVerificationOperation = "MetricLearning::PairVerifica
 // Verification: with more rows than this the products of two pair counts below
 // would not fit 64 bits.
 constexpr size_t kMostVerificationRows = 32768;
+constexpr size_t kMostScoreBins = 4096;
 constexpr size_t kVerificationBlockValues = size_t{4} << 20;
 // (1 - P_target) / P_target for P_target 0.01: a false accept's cost against a miss's.
 constexpr long long kFalseAcceptWeight = 99;
@@ -412,13 +413,40 @@ ScoredPairs ScoreEveryPair(const af::array& matrix, const af::array& classes, Pa
     return all;
 }
 
+void ReadVerification(const af::array& values, void* destination, const char* what) {
+    values.eval();
+    MaterializeArrayFireToHost(values, destination, ArrayFireHostSyncCategory::MetricScalarReadback,
+                               kPairVerificationOperation, "arrayfire_aggregate_vector", "bounded_metric_readback",
+                               what);
+}
+
+PairScoreBins CountScores(const ScoredPairs& pairs, PairVerificationScore score, size_t steps) {
+    PairScoreBins bins;
+    if (score == PairVerificationScore::Cosine) {
+        bins.from = -1.0;
+        bins.to = 1.0;
+    } else {
+        float ends[2] = {};
+        ReadVerification(af::join(0, af::min(pairs.score, 0), af::max(pairs.score, 0)), ends, "lowest,highest score");
+        bins.from = ends[0];
+        bins.to = ends[1];
+    }
+    const double per_score = bins.to > bins.from ? static_cast<double>(steps) / (bins.to - bins.from) : 0.0;
+    // Each pair's step, the pairs of one class after the others: one count of
+    // whole numbers for both.
+    const af::array step =
+        af::clamp(af::floor((pairs.score - bins.from) * per_score), 0.0, static_cast<double>(steps - 1));
+    const af::array counts = af::histogram(step + pairs.same.as(f32) * static_cast<double>(steps),
+                                           static_cast<unsigned>(2 * steps), 0.0, static_cast<double>(2 * steps));
+    std::vector<uint32_t> found(2 * steps);
+    ReadVerification(counts.as(u32), found.data(), "pairs in each score step");
+    bins.other.assign(found.begin(), found.begin() + static_cast<std::ptrdiff_t>(steps));
+    bins.same.assign(found.begin() + static_cast<std::ptrdiff_t>(steps), found.end());
+    return bins;
+}
+
 PairVerificationResult MeasureVerification(ScoredPairs pairs) {
-    const auto read = [](const af::array& values, void* destination, const char* what) {
-        values.eval();
-        MaterializeArrayFireToHost(values, destination, ArrayFireHostSyncCategory::MetricScalarReadback,
-                                   kPairVerificationOperation, "arrayfire_aggregate_vector",
-                                   "bounded_metric_readback", what);
-    };
+    const auto& read = ReadVerification;
     const dim_t count = pairs.score.elements();
     uint32_t same_count = 0;
     read(af::sum(pairs.same), &same_count, "same_pairs");
@@ -513,8 +541,13 @@ RetrievalMetricResult ComputeRetrievalMetrics(const Tensor& embeddings,
 
 PairVerificationResult ComputePairVerification(const Tensor& embeddings,
                                                const Tensor& class_ids,
-                                               PairVerificationScore score) {
+                                               PairVerificationScore score,
+                                               size_t score_bins) {
     const EmbeddingShape shape = ValidateVerificationInputs(embeddings, class_ids);
+    if (score_bins > kMostScoreBins) {
+        throw std::invalid_argument("pair verification counts scores in 1 to " + std::to_string(kMostScoreBins) +
+                                    " steps, got " + std::to_string(score_bins));
+    }
     return OnDevice(kPairVerificationOperation, [&] {
         ValidateExactClassIds(class_ids, "pair verification class IDs",
                               "MetricLearning::PairVerification::ClassIdValidation");
@@ -529,7 +562,11 @@ PairVerificationResult ComputePairVerification(const Tensor& embeddings,
                          "MetricLearning::PairVerification::ScoreValidation", "scores that are not finite") != 0) {
             throw std::invalid_argument("pair verification embeddings are too large: a pair's score is not finite");
         }
-        return MeasureVerification(std::move(pairs));
+        PairScoreBins bins;
+        if (score_bins > 0) bins = CountScores(pairs, score, score_bins);
+        PairVerificationResult result = MeasureVerification(std::move(pairs));
+        result.scores = std::move(bins);
+        return result;
     });
 }
 

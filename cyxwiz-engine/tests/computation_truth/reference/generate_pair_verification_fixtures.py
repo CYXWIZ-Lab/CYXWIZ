@@ -10,6 +10,9 @@ pairs, as the Engine makes. The equal error rate is then the crossing of the
 straight line between the two neighbouring points, solved for the line's own
 parameter; numpy.interp over all points must give the same rate.
 
+The counts of the scores in equal steps come from the steps' edges and a binary
+search, where the Engine works out each score's step number.
+
 Scores are worked out in float64, the cosine with torch.nn.functional.normalize's
 rule at eps 1e-6, and rounded to float32: equal float32 scores are one point.
 
@@ -62,7 +65,15 @@ def pair_scores(rows: np.ndarray, cosine: bool) -> tuple[np.ndarray, np.ndarray,
     return np.concatenate(scores), np.concatenate(first), np.concatenate(second)
 
 
-def verification(rows: np.ndarray, classes: np.ndarray, cosine: bool) -> dict[str, Any]:
+def score_steps(scores: np.ndarray, low: float, high: float, steps: int) -> list[int]:
+    """How many scores lie in each of `steps` equal steps; the last holds `high` too."""
+    if high <= low:
+        return [len(scores)] + [0] * (steps - 1)
+    edges = low + (high - low) * np.arange(1, steps) / steps
+    return np.bincount(np.searchsorted(edges, scores.astype(np.float64), side="right"), minlength=steps).tolist()
+
+
+def verification(rows: np.ndarray, classes: np.ndarray, cosine: bool, steps: int) -> dict[str, Any]:
     scores, i, j = pair_scores(rows, cosine)
     of_one_class = classes[i] == classes[j]
     same, other = np.sort(scores[of_one_class]), np.sort(scores[~of_one_class])
@@ -81,8 +92,11 @@ def verification(rows: np.ndarray, classes: np.ndarray, cosine: bool) -> dict[st
     halfway = np.append((points[:-1].astype(np.float64) + points[1:]) / 2.0, float(points[-1]))
     threshold = halfway[k - 1] if k == 1 else halfway[k - 2] + a * (halfway[k - 1] - halfway[k - 2])
     cost = ((0.01 * p_miss + 0.99 * p_fa) / min(0.01, 0.99)).min()
+    low, high = (-1.0, 1.0) if cosine else (float(scores.min()), float(scores.max()))
     return {"same_pairs": len(same), "other_pairs": len(other), "equal_error_rate": float(rate),
-            "threshold": float(threshold), "min_detection_cost": float(cost), "points": len(points)}
+            "threshold": float(threshold), "min_detection_cost": float(cost), "points": len(points),
+            "from": low, "to": high, "same_steps": score_steps(same, low, high, steps),
+            "other_steps": score_steps(other, low, high, steps)}
 
 
 def case(name: str, rows: np.ndarray, classes: list[int]) -> dict[str, Any]:
@@ -90,7 +104,7 @@ def case(name: str, rows: np.ndarray, classes: list[int]) -> dict[str, Any]:
     ids = np.asarray(classes)
     return {"name": name, "rows": rows.shape[0], "features": rows.shape[1],
             "embeddings": [float(f"{v:.9g}") for v in rows.reshape(-1).tolist()], "class_ids": ids.tolist(),
-            "cosine": verification(rows, ids, True), "distance": verification(rows, ids, False)}
+            "cosine": verification(rows, ids, True, 7), "distance": verification(rows, ids, False, 7)}
 
 
 def cases() -> list[dict[str, Any]]:
@@ -136,7 +150,7 @@ def large_case() -> dict[str, Any]:
     noise = drawn(rows * features, 6).reshape(rows, features)
     embeddings = (centres[ids] + noise).astype(np.float32)
     return {"rows": rows, "features": features, "classes": classes, "centre_seed": 5, "noise_seed": 6,
-            "cosine": verification(embeddings, ids, True), "distance": verification(embeddings, ids, False)}
+            "cosine": verification(embeddings, ids, True, 36), "distance": verification(embeddings, ids, False, 36)}
 
 
 def payload() -> dict[str, Any]:

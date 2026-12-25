@@ -8,7 +8,8 @@
 // detection cost, for the cosine and for the distance: classes that overlap,
 // equal scores accepted together (the crossing inside a run of them, and all
 // scores equal), classes apart and reversed, a single pair of one class, a zero
-// row; and 4096 rows, 8.4 M pairs in several blocks.
+// row; and 4096 rows, 8.4 M pairs in several blocks. So must its counts of the
+// scores in equal steps.
 //
 // Then what must hold whatever the oracle: the rows' order changes nothing, the
 // ids' type changes nothing, a longer row changes the distance and not the
@@ -48,15 +49,34 @@ void Compare(const std::string& name, const PairVerificationResult& r, const jso
     close("equal_error_rate", r.equal_error_rate, rate_tolerance);
     close("min_detection_cost", r.min_detection_cost, rate_tolerance);
     close("threshold", r.threshold, threshold_tolerance);
+
+    const std::vector<uint64_t> same = expected.at("same_steps"), other = expected.at("other_steps");
+    Expect(r.scores.same.size() == same.size() && r.scores.other.size() == other.size(), name + ": score steps");
+    if (r.scores.same.size() != same.size() || r.scores.other.size() != other.size()) return;
+    Expect(std::fabs(r.scores.from - expected.at("from").get<double>()) <= threshold_tolerance &&
+               std::fabs(r.scores.to - expected.at("to").get<double>()) <= threshold_tolerance,
+           name + ": the ends of the score steps");
+    // A score on a step's edge may round into the next step: never on the small
+    // cases, a few of 8.4 M pairs.
+    const uint64_t moved_allowed = expected.at("points").get<size_t>() > 100000 ? 40 : 0;
+    uint64_t moved = 0, same_counted = 0, other_counted = 0;
+    for (size_t i = 0; i < same.size(); ++i) {
+        moved += r.scores.same[i] > same[i] ? r.scores.same[i] - same[i] : same[i] - r.scores.same[i];
+        moved += r.scores.other[i] > other[i] ? r.scores.other[i] - other[i] : other[i] - r.scores.other[i];
+        same_counted += r.scores.same[i];
+        other_counted += r.scores.other[i];
+    }
+    Expect(moved <= moved_allowed, name + ": " + std::to_string(moved) + " pairs in another score step");
+    Expect(same_counted == r.same_pairs && other_counted == r.other_pairs, name + ": every pair is in one step");
 }
 
 void CheckCase(const json& c) {
     const std::string name = c.at("name");
     const std::vector<int64_t> ids = c.at("class_ids").get<std::vector<int64_t>>();
     const Tensor rows = FloatTensor({c.at("rows"), c.at("features")}, Floats(c.at("embeddings")));
-    Compare(name + ", cosine", ComputePairVerification(rows, Ids(ids), PairVerificationScore::Cosine), c.at("cosine"),
+    Compare(name + ", cosine", ComputePairVerification(rows, Ids(ids), PairVerificationScore::Cosine, 7), c.at("cosine"),
             1e-6, 1e-5);
-    Compare(name + ", distance", ComputePairVerification(rows, Ids(ids), PairVerificationScore::NegativeDistance),
+    Compare(name + ", distance", ComputePairVerification(rows, Ids(ids), PairVerificationScore::NegativeDistance, 7),
             c.at("distance"), 1e-6, 1e-5);
 }
 
@@ -78,12 +98,12 @@ void CheckLarge(const json& c) {
     };
     af::deviceGC();
     const size_t before = held();
-    Compare("4096 rows, cosine", ComputePairVerification(embeddings, Ids(ids), PairVerificationScore::Cosine),
+    Compare("4096 rows, cosine", ComputePairVerification(embeddings, Ids(ids), PairVerificationScore::Cosine, 36),
             c.at("cosine"), 1e-5, 1e-4);
     // ArrayFire keeps the memory it took, so this is about the most it held at once.
     std::printf("  %-28s %zu MB more held by ArrayFire\n", "4096 rows, memory",
                 (std::max(held(), before) - before) >> 20);
-    Compare("4096 rows, distance", ComputePairVerification(embeddings, Ids(ids), PairVerificationScore::NegativeDistance),
+    Compare("4096 rows, distance", ComputePairVerification(embeddings, Ids(ids), PairVerificationScore::NegativeDistance, 36),
             c.at("distance"), 1e-5, 1e-4);
 }
 
@@ -173,6 +193,10 @@ void CheckRefusals() {
     Refused("ids of another batch", "[batch] or [batch, 1]", measure({3, 2}, six, Ids({1, 1})));
     Refused("ids that are not whole", "Float32 pair verification class IDs must be exact finite integers",
             measure({3, 2}, six, FloatTensor({3}, {1.0f, 1.5f, 2.0f})));
+    Refused("too many score steps", "counts scores in 1 to 4096 steps, got 4097", [=] {
+        ComputePairVerification(FloatTensor({3, 2}, six), Ids({1, 1, 2}), PairVerificationScore::Cosine, 4097);
+        return af::array();
+    });
     Refused("ids as embeddings", "embeddings must be Float32", [] {
         ComputePairVerification(Ids({1, 1, 2}), Ids({1, 1, 2}), PairVerificationScore::Cosine);
         return af::array();

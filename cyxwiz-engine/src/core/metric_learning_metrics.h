@@ -65,12 +65,24 @@ enum class PairVerificationScore {
     NegativeDistance,  // minus the Euclidean distance
 };
 
+// How many pairs score in each of `same.size()` equal steps from `from` to
+// `to`: the picture of the scores. A step holds its lower edge; the last one
+// holds `to` too.
+struct PairScoreBins {
+    double from = 0.0;
+    double to = 0.0;
+    std::vector<uint64_t> same;   // pairs of rows of one class
+    std::vector<uint64_t> other;  // pairs of rows of two classes
+    bool Empty() const { return same.empty(); }
+};
+
 struct PairVerificationResult {
     size_t same_pairs = 0;   // pairs of rows of one class
     size_t other_pairs = 0;  // pairs of rows of two classes
     double equal_error_rate = 0.0;
     double threshold = 0.0;  // a pair scoring this or more is taken for one class
     double min_detection_cost = 0.0;
+    PairScoreBins scores;    // when asked for
 };
 
 // Compares every pair of rows i < j of [N, ...features] embeddings, N(N-1)/2 of
@@ -103,8 +115,13 @@ struct PairVerificationResult {
 // one class, for a value that is not finite and for more than 32768 rows. The
 // products are made in blocks of 4 M values; what grows with the pairs is their
 // scores and the sort, by count about 300 MB at N = 4096 (8.4 M pairs).
+//
+// score_bins: with 1 to 4096, `scores` counts the pairs in that many steps:
+// from -1 to 1 for the cosine, from the lowest score to the highest for the
+// distance (all in the first step when every pair scores the same).
 PairVerificationResult ComputePairVerification(const Tensor& embeddings,
                                                const Tensor& class_ids,
-                                               PairVerificationScore score);
+                                               PairVerificationScore score,
+                                               size_t score_bins = 0);
 
 } // namespace cyxwiz
