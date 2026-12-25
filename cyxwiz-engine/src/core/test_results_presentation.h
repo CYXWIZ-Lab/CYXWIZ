@@ -25,7 +25,7 @@ struct Chip {
 struct Tile {
     std::string value;
     std::string label;
-    std::string help;  // hover text; empty: none
+    std::string help{};  // hover text; empty: none
 };
 
 // A tile of the model's own measure (run_measure.h): its name above the value,

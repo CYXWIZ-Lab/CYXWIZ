@@ -194,7 +194,8 @@ void GraphCompiler::CompileMelToAudio(const std::vector<gui::MLNode>& nodes, con
         (void)BuildSpeakPlan(config);
         config.issues.push_back({IssueLevel::Info, heard.node_id, heard.name,
                                  "Speak can use this model: it runs the text through the graph to '" + heard.from_name +
-                                     "', and '" + heard.name + "' makes the sound."});
+                                     "', and '" + heard.name + "' makes the sound.",
+                                 {}});
     } catch (const std::runtime_error& e) {
         heard.problem = e.what();
         config.issues.push_back(
