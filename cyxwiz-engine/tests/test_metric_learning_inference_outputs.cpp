@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -364,9 +365,28 @@ void TestDeviceOutputMaterializationAttribution() {
     }
 }
 
+// The embedding of a saved model may be a layer inside it.
+void TestEmbeddingModulesOfAPackage() {
+    using Metadata = std::map<std::string, std::string>;
+    Check(cyxwiz::EmbeddingModulesFromMetadata({}, 9) == 0, "without the entry the model's output is the embedding");
+    Check(cyxwiz::EmbeddingModulesFromMetadata(Metadata{{cyxwiz::kEmbeddingModulesKey, "8"}}, 9) == 8 &&
+              cyxwiz::EmbeddingModulesFromMetadata(Metadata{{cyxwiz::kEmbeddingModulesKey, "9"}}, 9) == 9,
+          "the entry gives the layers to run");
+    for (const char* wrong : {"0", "10", "8 layers", "x", ""}) {
+        bool refused = false;
+        try {
+            (void)cyxwiz::EmbeddingModulesFromMetadata(Metadata{{cyxwiz::kEmbeddingModulesKey, wrong}}, 9);
+        } catch (const std::exception&) {
+            refused = true;
+        }
+        Check(refused, std::string("an entry that is none of the model's layers is refused: '") + wrong + "'");
+    }
+}
+
 }  // namespace
 
 int main() {
+    TestEmbeddingModulesOfAPackage();
     TestEmbeddingOutputResponse();
     TestPairScoreDistanceResponse();
     TestPairScoreSimilarityModes();
