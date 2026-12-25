@@ -57,4 +57,54 @@ PairRowScores ComputePairRowScores(const Tensor& embedding_a,
                                    const Tensor& embedding_b,
                                    bool with_cosine);
 
+// How well one threshold on a pair's score tells "one class" from "two
+// classes": the measures of speaker and face verification, where the classes
+// tested need not be the ones trained.
+enum class PairVerificationScore {
+    Cosine,            // a row shorter than CosineDenseLayer::kNormFloor scores as that layer does
+    NegativeDistance,  // minus the Euclidean distance
+};
+
+struct PairVerificationResult {
+    size_t same_pairs = 0;   // pairs of rows of one class
+    size_t other_pairs = 0;  // pairs of rows of two classes
+    double equal_error_rate = 0.0;
+    double threshold = 0.0;  // a pair scoring this or more is taken for one class
+    double min_detection_cost = 0.0;
+};
+
+// Compares every pair of rows i < j of [N, ...features] embeddings, N(N-1)/2 of
+// them, on the device. A pair's score is higher the more alike its rows are; it
+// is worked out in float64 where the device has it and kept as float32, and
+// pairs with equal float32 scores are accepted together or not at all.
+//
+// An operating point accepts the pairs that score s or more, for each distinct
+// score s, and one more point accepts none. At a point,
+//     P_fa   = accepted pairs of two classes / other_pairs,
+//     P_miss = refused pairs of one class / same_pairs.
+// Going down the scores P_fa rises from 0 to 1 and P_miss falls from 1 to 0.
+//
+// equal_error_rate: let k be the first point with P_fa >= P_miss and j the one
+// before it. On the straight line from (P_fa, P_miss) at j to that at k, the
+// value where the two are equal (the ROC curve's crossing, as scikit-learn's
+// points joined by lines give it). At point k itself when they are equal there.
+//
+// threshold: a point's threshold lies halfway between its score and the next
+// lower one (the lowest point's is its score); this is the value as far along
+// from j's to k's as the crossing is, or k's when j accepts none.
+//
+// min_detection_cost: the least, over all points, of
+//     (0.01 P_miss + 0.99 P_fa) / 0.01
+// the NIST detection cost for P_target 0.01 and both costs 1, divided by what
+// accepting nothing costs, so it is never above 1.
+//
+// class_ids: [N] or [N, 1], Int64, Int32 or exact-integer Float32. Throws
+// std::invalid_argument when no two rows share a class, when all rows are of
+// one class, for a value that is not finite and for more than 32768 rows. The
+// products are made in blocks of 4 M values; what grows with the pairs is their
+// scores and the sort, by count about 300 MB at N = 4096 (8.4 M pairs).
+PairVerificationResult ComputePairVerification(const Tensor& embeddings,
+                                               const Tensor& class_ids,
+                                               PairVerificationScore score);
+
 } // namespace cyxwiz

@@ -2,6 +2,7 @@
 
 #include "algorithms/arrayfire_host_materialization.h"
 #include "algorithms/arrayfire_host_values.h"
+#include "cyxwiz/layers/linear.h"
 
 #include <arrayfire.h>
 
@@ -12,6 +13,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 #include "algorithms/arrayfire_matmul.h"
 
@@ -64,6 +66,14 @@ namespace {
 
 constexpr const char* kPairMetricOperation = "MetricLearning::PairDistance";
 constexpr const char* kRetrievalMetricOperation = "MetricLearning::Retrieval";
+constexpr const char* kPairVerificationOperation = "MetricLearning::PairVerification";
+
+// Verification: with more rows than this the products of two pair counts below
+// would not fit 64 bits.
+constexpr size_t kMostVerificationRows = 32768;
+constexpr size_t kVerificationBlockValues = size_t{4} << 20;
+// (1 - P_target) / P_target for P_target 0.01: a false accept's cost against a miss's.
+constexpr long long kFalseAcceptWeight = 99;
 
 struct EmbeddingShape {
     size_t batch = 0;
@@ -170,7 +180,16 @@ void ValidatePairLabels(const af::array& labels,
     }
 }
 
-void ValidateRetrievalClassIds(const Tensor& class_ids) {
+// How many values of a mask are true, one scalar read back.
+uint32_t CountInvalid(const af::array& invalid, const char* operation, const char* what) {
+    uint32_t count = 0;
+    MaterializeArrayFireToHost(af::sum(af::flat(invalid).as(u32)), &count, ArrayFireHostSyncCategory::MetricInputValidation,
+                               operation, "arrayfire_scalar", "bounded_validation_readback", what);
+    return count;
+}
+
+// `words` and `operation` name the caller: "retrieval class IDs".
+void ValidateExactClassIds(const Tensor& class_ids, const char* words, const char* operation) {
     if (class_ids.GetDataType() != DataType::Float32) {
         return;
     }
@@ -179,15 +198,9 @@ void ValidateRetrievalClassIds(const Tensor& class_ids) {
     const af::array invalid = af::isNaN(values) || af::isInf(values) ||
                               values != af::trunc(values) ||
                               af::abs(values) > kLargestExactFloatInteger;
-    const af::array invalid_count = af::sum(invalid.as(u32));
-    uint32_t count = 0;
-    MaterializeArrayFireToHost(
-        invalid_count, &count, ArrayFireHostSyncCategory::MetricInputValidation,
-        "MetricLearning::Retrieval::ClassIdValidation", "arrayfire_scalar",
-        "bounded_validation_readback", "exact finite class ID count");
-    if (count != 0) {
+    if (CountInvalid(invalid, operation, "exact finite class ID count") != 0) {
         throw std::invalid_argument(
-            "Float32 retrieval class IDs must be exact finite integers");
+            std::string("Float32 ") + words + " must be exact finite integers");
     }
 }
 
@@ -250,7 +263,8 @@ RetrievalMetricResult ComputeRetrievalArrayFire(const Tensor& embeddings,
                                                 const Tensor& class_ids,
                                                 size_t k,
                                                 EmbeddingShape shape) {
-    ValidateRetrievalClassIds(class_ids);
+    ValidateExactClassIds(class_ids, "retrieval class IDs",
+                          "MetricLearning::Retrieval::ClassIdValidation");
     const unsigned count = static_cast<unsigned>(shape.batch);
     const af::array matrix = EmbeddingMatrix(embeddings, shape);
     const af::array squared_norms = af::sum(matrix * matrix, 1);
@@ -336,6 +350,142 @@ RetrievalMetricResult ComputeRetrievalArrayFire(const Tensor& embeddings,
     return result;
 }
 
+EmbeddingShape ValidateVerificationInputs(const Tensor& embeddings, const Tensor& class_ids) {
+    if (embeddings.GetDataType() != DataType::Float32) {
+        throw std::invalid_argument("pair verification embeddings must be Float32");
+    }
+    const EmbeddingShape shape{embeddings.Shape().empty() ? 0 : embeddings.Shape()[0], FlattenedEmbeddingDim(embeddings)};
+    if (shape.batch < 2 || shape.batch > kMostVerificationRows) {
+        throw std::invalid_argument("pair verification takes 2 to " + std::to_string(kMostVerificationRows) +
+                                    " embeddings, got " + std::to_string(shape.batch));
+    }
+    const DataType type = class_ids.GetDataType();
+    if (!TensorIsBatchVector(class_ids, shape.batch) ||
+        (type != DataType::Int64 && type != DataType::Int32 && type != DataType::Float32)) {
+        throw std::invalid_argument(
+            "pair verification class IDs must be Int64, Int32 or Float32, [batch] or [batch, 1]");
+    }
+    return shape;
+}
+
+// Every pair i < j of the rows: its score (f32), and 1 for one class, 0 for two (u32).
+struct ScoredPairs {
+    af::array score;
+    af::array same;
+};
+
+ScoredPairs ScoreEveryPair(const af::array& matrix, const af::array& classes, PairVerificationScore score) {
+    const dim_t n = matrix.dims(0);
+    const dim_t pairs = n * (n - 1) / 2;
+    const bool cosine = score == PairVerificationScore::Cosine;
+    const af::array squares = af::sum(matrix * matrix, 1);
+    af::array rows = matrix;
+    if (cosine) {
+        const af::array length = af::max(af::sqrt(squares), static_cast<double>(CosineDenseLayer::kNormFloor));
+        rows = matrix / af::tile(length, 1, static_cast<unsigned>(matrix.dims(1)));
+        rows.eval();
+    }
+    ScoredPairs all{af::array(pairs, f32), af::array(pairs, u32)};
+    const dim_t block = std::max<dim_t>(1, static_cast<dim_t>(kVerificationBlockValues) / n);
+    dim_t filled = 0;
+    // Rows [first, end) against the rows from `first` on; the last row has none after it.
+    for (dim_t first = 0; first < n - 1; first += block) {
+        const dim_t end = std::min(first + block, n - 1);
+        const unsigned height = static_cast<unsigned>(end - first), width = static_cast<unsigned>(n - first);
+        const af::seq own(static_cast<double>(first), static_cast<double>(end - 1));
+        const af::seq from(static_cast<double>(first), static_cast<double>(n - 1));
+        af::array values = DeviceMatMulNT(rows(own, af::span), rows(from, af::span));
+        if (!cosine) {
+            const af::array squared = af::tile(squares(own), 1, width) +
+                                      af::tile(af::transpose(squares(from)), height) - 2.0 * values;
+            values = -af::sqrt(af::max(squared, 0.0));  // rounding can put it just below 0
+        }
+        const af::array same =
+            af::tile(classes(own), 1, width) == af::tile(af::transpose(classes(from)), height);
+        const af::dim4 grid(height, width);
+        const af::array later = af::where(af::range(grid, 1, s32) > af::range(grid, 0, s32));
+        const af::seq at(static_cast<double>(filled), static_cast<double>(filled + later.elements() - 1));
+        all.score(at) = af::lookup(af::flat(values).as(f32), later);
+        all.same(at) = af::lookup(af::flat(same).as(u32), later);
+        filled += later.elements();
+    }
+    return all;
+}
+
+PairVerificationResult MeasureVerification(ScoredPairs pairs) {
+    const auto read = [](const af::array& values, void* destination, const char* what) {
+        values.eval();
+        MaterializeArrayFireToHost(values, destination, ArrayFireHostSyncCategory::MetricScalarReadback,
+                                   kPairVerificationOperation, "arrayfire_aggregate_vector",
+                                   "bounded_metric_readback", what);
+    };
+    const dim_t count = pairs.score.elements();
+    uint32_t same_count = 0;
+    read(af::sum(pairs.same), &same_count, "same_pairs");
+    const long long same = same_count, other = static_cast<long long>(count) - same;
+    if (same == 0) {
+        throw std::invalid_argument(
+            "pair verification needs a pair of rows of the same class: no class here has two rows");
+    }
+    if (other == 0) {
+        throw std::invalid_argument(
+            "pair verification needs a pair of rows of different classes: all rows are of one class");
+    }
+
+    af::array scores, same_flags;
+    af::sort(scores, same_flags, pairs.score, pairs.same, 0, false);
+    pairs = ScoredPairs{};
+    // The operating points: the last pair of each run of equal scores, with the
+    // pairs accepted up to it. (Compared, not subtracted: a device that flushes
+    // tiny numbers to 0 would join two scores near 0.)
+    const double last = static_cast<double>(count - 1);
+    af::array ends = af::constant(last, 1, u32);
+    const af::array runs = af::where(scores(af::seq(0.0, last - 1.0)) != scores(af::seq(1.0, last)));
+    if (runs.elements() > 0) ends = af::join(0, runs, ends);
+    const dim_t points = ends.elements();
+    const af::array hits = af::lookup(af::accum(same_flags), ends).as(s64);
+    const af::array false_accepts = ends.as(s64) + 1LL - hits;
+    const af::array misses = same - hits;
+    const af::array point_scores = af::lookup(scores, ends);
+
+    // Whole numbers throughout, so that equal rates compare equal: P_fa <
+    // P_miss is false_accepts * same < misses * other, true up to the crossing
+    // and false from it on.
+    const af::array before = af::sum((false_accepts * same < misses * other).as(u32)).as(s64);
+    const af::array least = af::min(misses * other + kFalseAcceptWeight * false_accepts * same, 0);
+    long long found[2] = {};
+    read(af::join(0, before, least), found, "points_before_the_crossing,least_cost");
+
+    const long long k = found[0];
+    const unsigned near_k[3] = {static_cast<unsigned>(k > 0 ? k - 1 : 0), static_cast<unsigned>(k),
+                                static_cast<unsigned>(std::min<long long>(k + 1, points - 1))};
+    const af::array at(3, near_k);
+    float score_at[3] = {};
+    long long counts[6] = {};
+    read(af::lookup(point_scores, at), score_at, "scores around the crossing");
+    read(af::join(0, af::lookup(false_accepts, at), af::lookup(misses, at)), counts,
+         "false_accepts,misses around the crossing");
+
+    const double same_total = static_cast<double>(same), other_total = static_cast<double>(other);
+    // Before the first point is the one that accepts none: P_fa 0, P_miss 1.
+    const double false_j = k > 0 ? static_cast<double>(counts[0]) / other_total : 0.0;
+    const double miss_j = k > 0 ? static_cast<double>(counts[3]) / same_total : 1.0;
+    const double false_k = static_cast<double>(counts[1]) / other_total;
+    const double miss_k = static_cast<double>(counts[4]) / same_total;
+    const double along = (miss_j - false_j) / ((miss_j - false_j) + (false_k - miss_k));
+    // The lowest point has no score below it: near_k[2] is then k itself.
+    const double threshold_j = 0.5 * (static_cast<double>(score_at[0]) + static_cast<double>(score_at[1]));
+    const double threshold_k = 0.5 * (static_cast<double>(score_at[1]) + static_cast<double>(score_at[2]));
+
+    PairVerificationResult result;
+    result.same_pairs = static_cast<size_t>(same);
+    result.other_pairs = static_cast<size_t>(other);
+    result.equal_error_rate = false_j + along * (false_k - false_j);
+    result.threshold = k > 0 ? threshold_j + along * (threshold_k - threshold_j) : threshold_k;
+    result.min_detection_cost = std::min(1.0, static_cast<double>(found[1]) / (same_total * other_total));
+    return result;
+}
+
 } // namespace
 
 PairMetricResult
@@ -358,6 +508,28 @@ RetrievalMetricResult ComputeRetrievalMetrics(const Tensor& embeddings,
         ValidateRetrievalInputs(embeddings, class_ids, k);
     return OnDevice(kRetrievalMetricOperation, [&] {
         return ComputeRetrievalArrayFire(embeddings, class_ids, k, shape);
+    });
+}
+
+PairVerificationResult ComputePairVerification(const Tensor& embeddings,
+                                               const Tensor& class_ids,
+                                               PairVerificationScore score) {
+    const EmbeddingShape shape = ValidateVerificationInputs(embeddings, class_ids);
+    return OnDevice(kPairVerificationOperation, [&] {
+        ValidateExactClassIds(class_ids, "pair verification class IDs",
+                              "MetricLearning::PairVerification::ClassIdValidation");
+        const af::array matrix = EmbeddingMatrix(embeddings, shape);
+        if (CountInvalid(af::isNaN(matrix) || af::isInf(matrix), "MetricLearning::PairVerification::EmbeddingValidation",
+                         "embedding values that are not finite") != 0) {
+            throw std::invalid_argument("pair verification embeddings must be finite: a value is NaN or infinite");
+        }
+        const af::array classes = af::flat(class_ids.GetSemanticArray()).as(s64);
+        ScoredPairs pairs = ScoreEveryPair(matrix.as(DeviceHasDouble() ? f64 : f32), classes, score);
+        if (CountInvalid(af::isNaN(pairs.score) || af::isInf(pairs.score),
+                         "MetricLearning::PairVerification::ScoreValidation", "scores that are not finite") != 0) {
+            throw std::invalid_argument("pair verification embeddings are too large: a pair's score is not finite");
+        }
+        return MeasureVerification(std::move(pairs));
     });
 }
 

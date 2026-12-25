@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 532 | 391 |
+| Engine tests | 533 | 392 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -99,6 +99,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_oracle_audio_room` | Rooms and recorded noise (cyxwiz/audio_dsp.h: Convolve, AddRoomEcho, MakeRoomResponses, RecordingPieces) against torchaudio 2.10's fftconvolve and NumPy. | yes |
 | `test_oracle_audio_synthesis` | A mel spectrogram back into sound (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
 | `test_oracle_data` | Level 3 of the oracle harness, tabular data end to end. | yes |
+| `test_oracle_pair_verification` | Every pair of rows compared. | yes |
 | `test_oracle_resume` | The resume oracle: a run resumed from a checkpoint is the run that was never stopped. | yes |
 | `test_oracle_sound_losses` | The losses that compare sounds (cyxwiz/losses/audio.h: SISDRLoss, MultiResolutionStftLoss, DefaultStftResolutions), alone and behind Apply Mask, against PyTorch. | yes |
 | `test_oracle_speaker_layers` | The layers and the loss of a speaker model. | yes |

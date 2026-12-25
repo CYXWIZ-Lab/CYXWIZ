@@ -9053,6 +9053,23 @@ target_compile_definitions(test_oracle_speaker_layers PRIVATE
     CYXWIZ_SPEAKER_LAYERS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/speaker_layers_pytorch.json")
 set_target_properties(test_oracle_speaker_layers PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: every pair of rows compared (TOFIX251 251.21e) =====
+# ComputePairVerification (core/metric_learning_metrics.h): equal error rate,
+# threshold and detection cost, fixtures/pair_verification_numpy.json
+# (reference/generate_pair_verification_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_pair_verification
+    tests/oracle/test_oracle_pair_verification.cpp
+)
+target_include_directories(test_oracle_pair_verification PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_oracle_pair_verification PRIVATE
+    cyxwiz-training-core nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_pair_verification PRIVATE
+    CYXWIZ_PAIR_VERIFICATION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/pair_verification_numpy.json")
+if(WIN32)
+    target_compile_definitions(test_oracle_pair_verification PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_oracle_pair_verification PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Oracle: the pitch of speech (TOFIX251 251.20b) =====
 # audio::MeasurePitch (cyxwiz/audio_dsp.h) against the paper's sums in float64,
 # fixtures/audio_pitch_reference.json (reference/generate_audio_pitch_fixtures.py),
@@ -10363,6 +10380,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_apply_mask
     test_oracle_sound_losses
     test_oracle_speaker_layers
+    test_oracle_pair_verification
     test_oracle_audio_pitch
     test_oracle_audio_pitch_digits
     test_computation_truth_batchnorm1d

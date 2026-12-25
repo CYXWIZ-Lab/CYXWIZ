@@ -354,6 +354,11 @@
    "generator": "reference/generate_optimizer_trajectory_fixtures.py",
    "generator_sha256": "a5c9558a0a7c637c3ffd716a433b633e04fd78eb9d52f0d0f4958ae64f6f3a30"
   },
+  "pair_verification_numpy.json": {
+   "fixture_sha256": "a6524e8d5b78cb2495a7d2af142802df7cd981a64d06a789cd55239861cc21a4",
+   "generator": "reference/generate_pair_verification_fixtures.py",
+   "generator_sha256": "bfa1bf9e07c0a1bd9c82c6c583e9381579f6aa98d2b14d17b1f5bdafa0911644"
+  },
   "ppo_pytorch.json": {
    "fixture_sha256": "087bfeda6a2bd4d05d58cd5f9b5a6f72ee014b98851ca47e05be29ec13cf0d0b",
    "generator": "reference/generate_ppo_fixtures.py",
