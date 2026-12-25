@@ -180,8 +180,12 @@ void FoldsView::RenderLocked() {
     }
     if (!note_.empty()) Wrapped(note_failed_ ? t.error : t.success, note_);
     ImGui::Spacing();
-    Wrapped(t.text_faint, "Trains on the selected device; the trained model in use, its checkpoints and the Training Dashboard "
-                          "stay as they are. It waits while Train runs.");
+    // A graph that trains nothing runs its data steps, not a training.
+    Wrapped(t.text_faint, target_.fitted
+                              ? "Runs the graph's data steps once per fold; the model in use, its checkpoints and the "
+                                "Training Dashboard stay as they are. It waits while Train runs."
+                              : "Trains on the selected device; the trained model in use, its checkpoints and the Training "
+                                "Dashboard stay as they are. It waits while Train runs.");
 }
 
 void FoldsView::RenderSettings(bool running) {
