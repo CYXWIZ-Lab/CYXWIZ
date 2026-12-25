@@ -173,6 +173,16 @@ void TestOneLength(const fs::path& root) {
     for (const size_t samples : {1, 700, 2000, 2001, 3472, 3473, 12345})
         as_long = as_long && Cleaned(*model, Recording(samples), facts.pieces).size() == samples;
     Check(as_long, "a recording of any length comes out as long as it went in");
+    // The silence that fills a short clip is not sound the clip has: its frames
+    // are left out, as in training. Silence in the recording itself is heard.
+    std::vector<float> ended = Recording(700);
+    const auto filled = Cleaned(*model, ended, facts.pieces);
+    ended.resize(2000, 0.0f);
+    auto silent_end = Cleaned(*model, ended, facts.pieces);
+    silent_end.resize(700);
+    const double apart = Apart(filled, silent_end);
+    Check(apart > 1e-4, "700 samples keep their own length: not as 700 with silence recorded after them (" +
+                            std::to_string(apart) + " apart)");
     std::string said;
     try {
         (void)Cleaned(*model, Recording(5000), SoundPieces::Of(3200, 800, noisy::kHop));
