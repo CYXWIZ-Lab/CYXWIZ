@@ -245,10 +245,10 @@ enum class SequencePoolStatistic {
 // sqrt(sum((x - mean)^2) / lengths[b] + std_epsilon), as BatchNorm and
 // LayerNorm; a one-step row gives sqrt(std_epsilon) and a gradient of 0. The
 // padded steps are never read (NaN or Inf there change nothing) and get a
-// gradient of exactly 0. A row whose length is 0 pools to 0 with no gradient
-// (the batchers never give one). A batch whose lengths are all T gives what it
-// gives without lengths, bit for bit. Output [N,F] rows ([N,2F] for MeanStd:
-// the means, then the stds).
+// gradient of exactly 0. A row whose length is 0 pools to 0 (its std to
+// sqrt(std_epsilon)) with no gradient (the batchers never give one). A batch
+// whose lengths are all T gives what it gives without lengths, bit for bit.
+// Output [N,F] rows ([N,2F] for MeanStd: the means, then the stds).
 class CYXWIZ_API SequencePoolLayer : public Layer {
 public:
     explicit SequencePoolLayer(SequencePoolStatistic statistic,
