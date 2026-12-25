@@ -61,7 +61,12 @@ speakers. It is not speech, but you can check by ear what the model says.
 5. Open **Tools > Speak**, type `fen so mil`, pick a **Speaker**, select
    **Generate**, then **Play**. The model never saw this text.
 
-The example's `README.md` lists each character's sound and what to expect. To
+`tiny_tts_pitch.cyxgraph` beside it is the same model with the
+[recordings' pitch](#give-the-model-the-recordings-pitch). It shows how to wire
+the nodes and does not sound better: in this data each letter has one tone, so
+the pitch tells the model nothing the text does not.
+
+The examples' `README.md` lists each character's sound and what to expect. To
 build such a graph on your own recordings, start at
 [Make the Mel frames from the text](#make-the-mel-frames-from-the-text).
 
@@ -564,7 +569,8 @@ does not say which. A model that is told nothing learns the average of them
 all, and its Mel is blurred, most in the low bands. A **Pitch** node measures
 the recordings' pitch, and a **Duration Average** node gives the model one
 value per character, as FastPitch does. Add them to a graph that trains with
-durations (a Monotonic Alignment, or a durations column):
+durations (a Monotonic Alignment, or a durations column), or start from
+`examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`, which has them:
 
 1. The **audio** pin into **Pitch**, beside the Mel Spectrogram.
 2. Its **Pitch** into the Duration Average's **Values**, its **Voiced** into

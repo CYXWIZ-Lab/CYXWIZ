@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""The text to speech example trained by PyTorch (TOFIX251 251.20): the
-committed graph examples/cyxgraph/speech/tiny_tts.cyxgraph on its committed
-corpus, 20 steps, with nothing of the Engine but the graph's PyTorch export.
+"""The text to speech examples trained by PyTorch (TOFIX251 251.20, 251.20b): the
+committed graphs examples/cyxgraph/speech/tiny_tts.cyxgraph and
+tiny_tts_pitch.cyxgraph on their committed corpus, 20 steps each, with nothing of
+the Engine but the graph's PyTorch export.
 
-Input: fixtures/tiny_tts/export.py and modules.json (the export's module of
-each node), written by `test_tiny_tts_example --write-export <that folder>`,
-the graph itself (its settings) and examples/datasets/tiny_speech.
+Input, for each (<name>: tiny_tts, tiny_tts_pitch): fixtures/<name>/export.py and
+modules.json (the export's module of each node), written by
+`test_<name>_example --write-export <that folder>`, the graph itself (its
+settings) and examples/datasets/tiny_speech.
 
 The data path in Python, from the graph's settings:
   - the rows of utterances.csv (the csv module), split by the Data Split's
@@ -13,6 +15,9 @@ The data path in Python, from the graph's settings:
   - the character vocabulary and the speaker map of the Train rows;
   - each recording's Mel by torchaudio (MelSpectrogram, AmplitudeToDB with
     top_db 80), Normalize per bin over the Train rows' frames in float64;
+  - with a Pitch node, each recording's pitch by the straight loops of
+    generate_audio_pitch_fixtures.py: ln Hz less the mean and over the std of
+    its speaker's voiced frames in the Train rows, 0 where unvoiced;
   - the Train batches of epochs 1 and 2: the Data Loader's seed, one shuffle an
     epoch (portable_random), each batch padded to its longest row.
 
@@ -25,15 +30,15 @@ Rounding alone moves some values far: no start of 16 held over the steps. So the
 loop also runs from nudged starts, and the most each value moved is written
 beside it (rounding_nudge.py); the test gives that much room to those values only.
 
-Written: fixtures/tiny_tts/init.pth (the starting weights), step1.pth,
+Written: fixtures/<name>/init.pth (the starting weights), step1.pth,
 step10.pth and step20.pth (every parameter after those steps), noise.pth (1
 where a value's gradient is only rounding, an attention's key bias, 0 elsewhere),
 reach1.pth, reach10.pth and reach20.pth (the most a nudge moves each value), and
-fixtures/tiny_tts_pytorch.json: the running loss after each step (each loss's
+fixtures/<name>_pytorch.json: the running loss after each step (each loss's
 mean over the epoch's real values so far times its weight, summed), the rows of
 each batch, the tolerance and what it was made from.
 
-    <torchaudio venv>/Scripts/python generate_tiny_tts_fixtures.py
+    <torchaudio venv>/Scripts/python generate_tiny_tts_fixtures.py [<name>]
 (the venv: computation_truth/README.md, "Audio DSP against torchaudio")
 """
 
@@ -44,6 +49,7 @@ import csv
 import hashlib
 import json
 import math
+import sys
 import wave
 from collections import Counter
 from pathlib import Path
@@ -53,18 +59,17 @@ import numpy as np
 import torch
 import torchaudio
 
+from generate_audio_pitch_fixtures import measure
 from generate_data_parity_fixtures import assign_split, training_epoch_seed
 from generate_train_trajectory_fixtures import NOISE_GRADIENT, loop_names, split_export
 from portable_random import MT19937, shuffle
 from rounding_nudge import NUDGE, NUDGES, in_tolerances, reach
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
-FOLDER = FIXTURES / "tiny_tts"
-OUTPUT = FIXTURES / "tiny_tts_pytorch.json"
 ROOT = Path(__file__).resolve().parents[4]
-GRAPH = ROOT / "examples" / "cyxgraph" / "speech" / "tiny_tts.cyxgraph"
+# Each example's starting weights: a seed from which rounding moves few values.
+EXAMPLES = {"tiny_tts": 25122, "tiny_tts_pitch": 25129}
 
-SEED = 25122
 STEPS = 20
 HELD = (1, 10, 20)
 TOLERANCE = {"atol": 1e-4, "rtol": 1e-4}
@@ -88,9 +93,11 @@ def pad(rows: list[torch.Tensor]) -> torch.Tensor:
 
 
 class TinyTts(torch.nn.Module):
-    """The example's model from torch's own modules."""
+    """The example's model from torch's own modules; with `pitch`, each
+    character's mean over its voiced frames, a value at a time, through a Conv1d
+    on the row's own characters onto what the frames repeat, and a pitch head."""
 
-    def __init__(self, tokens: int, speakers: int, width: int, heads: int, feedforward: int, bins: int):
+    def __init__(self, tokens: int, speakers: int, width: int, heads: int, feedforward: int, bins: int, pitch: bool):
         super().__init__()
 
         def encoder():
@@ -102,8 +109,23 @@ class TinyTts(torch.nn.Module):
         self.durations = torch.nn.Linear(width, 1)
         self.frame_encoders = torch.nn.ModuleList([encoder(), encoder()])
         self.mel = torch.nn.Linear(width, bins)
+        if pitch:
+            self.pitch = torch.nn.Linear(width, 1)
+            self.pitch_conv = torch.nn.Conv1d(1, width, 3, padding=1)
 
-    def forward(self, text, speaker, durations):
+    def with_pitch(self, x, text, durations, pitch, voiced):
+        average = torch.zeros(*text.shape, 1)
+        for b in range(text.shape[0]):
+            first = 0
+            for t, count in enumerate(durations[b].tolist()):
+                heard = [float(pitch[b, f, 0]) for f in range(first, first + count) if voiced[b, f, 0]]
+                average[b, t, 0] = math.fsum(heard) / len(heard) if heard else 0.0
+                first += count
+        own = [int(n) for n in (text != 0).sum(1)]
+        shaped = pad([self.pitch_conv(row[:n].T).T for row, n in zip(average, own)])
+        return x + shaped, average
+
+    def forward(self, text, speaker, durations, pitch=None, voiced=None):
         width = self.text.weight.shape[1]
         rate = torch.exp(torch.arange(0, width, 2) * (-math.log(10000.0) / width))
         turns = torch.arange(text.shape[1])[:, None] * rate[None, :]
@@ -111,20 +133,26 @@ class TinyTts(torch.nn.Module):
         for encoder in self.text_encoders:
             x = encoder(x, src_key_padding_mask=text == 0)
         x = x + self.speaker(speaker)[:, None, :]
+        heads = [self.durations(x)]
+        if pitch is not None:
+            heads.append(self.pitch(x))
+            x, average = self.with_pitch(x, text, durations, pitch, voiced)
+            heads.append(average)
         frames = pad([torch.repeat_interleave(row, n, dim=0) for row, n in zip(x, durations)])
         past = torch.arange(frames.shape[1])[None, :] >= durations.sum(1)[:, None]
         for encoder in self.frame_encoders:
             frames = encoder(frames, src_key_padding_mask=past)
-        return self.mel(frames), self.durations(x)
+        return self.mel(frames), *heads
 
 
 MODULES = {"Text embedding": "text", "Text encoder 1": "text_encoders.0", "Text encoder 2": "text_encoders.1",
            "Speaker embedding": "speaker", "Duration head": "durations", "Frame encoder 1": "frame_encoders.0",
-           "Frame encoder 2": "frame_encoders.1", "Mel head": "mel"}
+           "Frame encoder 2": "frame_encoders.1", "Mel head": "mel", "Pitch head": "pitch",
+           "Pitch conv": "pitch_conv"}
 
 
 def check_against_torch(model: torch.nn.Module, module_of: dict[str, str], sizes: dict[str, int],
-                        batch: dict[str, torch.Tensor], arguments: list[str]) -> dict[str, float]:
+                        batch: dict[str, torch.Tensor], arguments: list[str], seed: int) -> dict[str, float]:
     """The export against TinyTts on one batch; raises past the tolerance."""
     def renamed(name: str) -> str:
         module, rest = name.split(".", 1)
@@ -133,12 +161,15 @@ def check_against_torch(model: torch.nn.Module, module_of: dict[str, str], sizes
     reference = TinyTts(**sizes)
     reference.load_state_dict({renamed(n): v for n, v in model.state_dict().items() if "encoding" not in n})
     outputs = model(*(batch[a] for a in arguments))
-    expected = reference(batch["text"], batch["speaker"], batch["durations"])
-    generator = torch.Generator().manual_seed(SEED)
-    upstream = [torch.randn(e.shape, generator=generator) for e in expected]
+    expected = reference(*(batch[a] for a in ("text", "speaker", "durations", "pitch", "voiced") if a in batch))
+    # The pitch average, the last, is a target without a gradient on both sides.
+    if [o.requires_grad for o in outputs] != [e.requires_grad for e in expected]:
+        raise ValueError("the export gives other outputs than torch's own model")
+    generator = torch.Generator().manual_seed(seed)
+    upstream = [torch.randn(e.shape, generator=generator) for e in expected if e.requires_grad]
     model.zero_grad()
-    torch.autograd.backward(outputs, upstream)
-    torch.autograd.backward(expected, upstream)
+    torch.autograd.backward([o for o in outputs if o.requires_grad], upstream)
+    torch.autograd.backward([e for e in expected if e.requires_grad], upstream)
     theirs = dict(reference.named_parameters())
     off = {"outputs": max(float((o - e).detach().abs().max()) for o, e in zip(outputs, expected)),
            "gradients": max(float((p.grad - theirs[renamed(n)].grad).abs().max()) /
@@ -174,15 +205,26 @@ class Data:
             sample_rate=int(source["sample_rate"]), n_fft=int(mel_node["n_fft"]),
             hop_length=int(mel_node["hop_length"]), n_mels=int(mel_node["n_mels"]))
         to_db = torchaudio.transforms.AmplitudeToDB(stype="power", top_db=80.0)
-        mels = []
+        pitch = settings.get("Pitch")
+        mels, self.hz = [], []
         for row, durations in zip(rows, self.durations):
             with wave.open(str(self.table.parent / row["file"])) as sound:
                 pcm = np.frombuffer(sound.readframes(sound.getnframes()), "<i2")
             mels.append(to_db(mel(torch.from_numpy(pcm.astype(np.float32) / 32768.0)).double()).T)
             assert mels[-1].shape[0] == int(durations.sum()), "exact durations"
+            if pitch:
+                hz, _ = measure((pcm / 32768.0).tolist(), int(source["sample_rate"]), int(mel_node["n_fft"]),
+                                int(mel_node["hop_length"]), True, float(pitch["fmin"]), float(pitch["fmax"]), 0.3)
+                self.hz.append(torch.tensor(hz, dtype=torch.float64))
         frames = torch.cat([mels[i] for i in self.train])
         mean, std = frames.mean(0), frames.std(0, unbiased=False)
         self.audio = [((m - mean) / std).float() for m in mels]
+        scale = {}
+        for name in range(len(speakers)) if pitch else []:
+            logs = torch.cat([self.hz[i][self.hz[i] > 0].log() for i in self.train if self.speaker[i] == name])
+            scale[name] = (logs.mean(), logs.std(unbiased=False))
+        self.pitch = [torch.where(hz > 0, (hz.clamp(min=1.0).log() - scale[s][0]) / scale[s][1], 0.0).float()[:, None]
+                      for hz, s in zip(self.hz, self.speaker)]
 
     def batches(self, epoch: int) -> list[list[int]]:
         size, seed = int(self.loader["batch_size"]), int(self.loader["seed"])
@@ -195,7 +237,9 @@ class Data:
                 "audio": pad([self.audio[r] for r in rows]),
                 "audio_lengths": torch.tensor([len(self.audio[r]) for r in rows]),
                 "durations": pad([self.durations[r] for r in rows]),
-                "durations_lengths": torch.tensor([len(self.text[r]) for r in rows])}
+                "durations_lengths": torch.tensor([len(self.text[r]) for r in rows]),
+                **({"pitch": pad([self.pitch[r] for r in rows]),
+                    "voiced": pad([(self.hz[r] > 0).float()[:, None] for r in rows])} if self.pitch else {})}
 
 
 class RecordingLoader:
@@ -278,10 +322,11 @@ def arguments_of(loop: str) -> list[str]:
     return loop.split("= model(", 1)[1].split(")", 1)[0].split(", ")
 
 
-def main() -> None:
-    graph = json.loads(text_of(GRAPH))
+def generate(name: str, seed: int) -> None:
+    folder, graph_file = FIXTURES / name, f"examples/cyxgraph/speech/{name}.cyxgraph"
+    graph = json.loads(text_of(ROOT / graph_file))
     settings = {n["name"]: n["parameters"] for n in graph["nodes"]}
-    code = text_of(FOLDER / "export.py")
+    code = text_of(folder / "export.py")
     setup, loop = split_export(code)
     data = Data(graph)
     arguments = arguments_of(loop)
@@ -290,7 +335,7 @@ def main() -> None:
     weights = [float(n["parameters"].get("loss_weight", "1")) for n in graph["nodes"] if n["name"].endswith(" loss")]
 
     torch.set_num_threads(1)  # more would round otherwise from run to run
-    torch.manual_seed(SEED)
+    torch.manual_seed(seed)
     model = model_of(setup)["model"]
     with torch.no_grad():
         model(*(first[a] for a in arguments))
@@ -303,22 +348,22 @@ def main() -> None:
         shares[step] = float((far > SENSITIVE).float().mean())
         if shares[step] > SENSITIVE_SHARE[step]:
             raise ValueError(f"step {step}: rounding moves {shares[step]:.1%} of the values, too many to compare")
-    modules = json.loads(text_of(FOLDER / "modules.json"))
+    modules = json.loads(text_of(folder / "modules.json"))
     encoder = settings["Text encoder 1"]
     sizes = {"tokens": int(settings["Text embedding"]["num_embeddings"]),
              "speakers": int(settings["Speaker embedding"]["num_embeddings"]), "width": int(encoder["d_model"]),
              "heads": int(encoder["num_heads"]), "feedforward": int(encoder["dim_feedforward"]),
-             "bins": int(settings["Mel head"]["units"])}
-    off = check_against_torch(model, modules, sizes, first, arguments)
-    torch.save(start, FOLDER / "init.pth")
+             "bins": int(settings["Mel head"]["units"]), "pitch": "Pitch" in settings}
+    off = check_against_torch(model, modules, sizes, first, arguments, seed)
+    torch.save(start, folder / "init.pth")
     for step, parameters in loader.held.items():
-        torch.save(parameters, FOLDER / f"step{step}.pth")
-        torch.save(furthest[step], FOLDER / f"reach{step}.pth")
-    torch.save(noise, FOLDER / "noise.pth")
+        torch.save(parameters, folder / f"step{step}.pth")
+        torch.save(furthest[step], folder / f"reach{step}.pth")
+    torch.save(noise, folder / "noise.pth")
     fixture = {
-        "summary": "examples/cyxgraph/speech/tiny_tts.cyxgraph, 20 steps by its PyTorch export on its corpus",
+        "summary": f"{graph_file}, 20 steps by its PyTorch export on its corpus",
         "torch_version": torch.__version__, "torchaudio_version": torchaudio.__version__,
-        "numpy_version": np.__version__, "seed": SEED,
+        "numpy_version": np.__version__, "seed": seed,
         "export_sha256": sha256(code), "corpus_sha256": sha256(text_of(data.table)),
         "export_against_torch": off,
         "tolerance": TOLERANCE,
@@ -327,11 +372,13 @@ def main() -> None:
         "rows": loader.rows,
         "running_losses": loader.running,
     }
-    OUTPUT.write_text(json.dumps(fixture, indent=1) + "\n", encoding="utf-8", newline="\n")
-    print(f"{sum(p.numel() for p in model.parameters())} parameters, Train {len(data.train)}, loss "
+    output = FIXTURES / f"{name}_pytorch.json"
+    output.write_text(json.dumps(fixture, indent=1) + "\n", encoding="utf-8", newline="\n")
+    print(f"{name}: {sum(p.numel() for p in model.parameters())} parameters, Train {len(data.train)}, loss "
           f"{loader.running[0]:.6f} -> {loader.running[-1]:.6f}, the export against torch's own model {off}, "
           f"moved by rounding only {[n for n, m in noise.items() if m.any()]}, given room {shares}")
 
 
 if __name__ == "__main__":
-    main()
+    for example in sys.argv[1:] or EXAMPLES:
+        generate(example, EXAMPLES[example])

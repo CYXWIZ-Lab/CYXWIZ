@@ -548,9 +548,11 @@ int main(int argc, char** argv) {
         // 251.20a). It also trains below.
         root / "branching" / "text_cnn_word_order.cyxgraph",
         root / "drone_sound_detector.cyxgraph",
-        // Text to speech on a paired speech set's pins; test_tiny_tts_example
-        // trains it and makes it speak.
+        // Text to speech on a paired speech set's pins, without and with the
+        // recordings' pitch; test_tiny_tts_example and
+        // test_tiny_tts_pitch_example train them and make them speak.
         root / "speech" / "tiny_tts.cyxgraph",
+        root / "speech" / "tiny_tts_pitch.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
         root / "cats_dogs_classifier.cyxgraph",

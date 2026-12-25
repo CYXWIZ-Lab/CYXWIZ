@@ -1,28 +1,36 @@
-// The text to speech example (examples/cyxgraph/speech/tiny_tts.cyxgraph on
-// examples/datasets/tiny_speech) does what its README says, on the device
-// CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for (TOFIX251 251.20).
+// The text to speech examples on examples/datasets/tiny_speech do what their
+// README says, on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for (TOFIX251
+// 251.20, 251.20b). Compiled twice: test_tiny_tts_example is
+// examples/cyxgraph/speech/tiny_tts.cyxgraph and, with CYXWIZ_TINY_TTS_PITCH,
+// test_tiny_tts_pitch_example is tiny_tts_pitch.cyxgraph, the same with the
+// recordings' pitch.
 //
 //   - The corpus: 360 recordings under 3 MB; each row's durations add up to
 //     its recording's Mel frames exactly; every character's sound is where the
 //     durations column says and has the pitch its speaker gives it. This also
-//     holds the measuring below to sounds whose pitch is known.
+//     holds the measuring below to sounds whose pitch is known. (Once: in
+//     test_tiny_tts_example.)
 //   - The committed graph compiles on it with nothing to report.
-//   - Against PyTorch (fixtures/tiny_tts_pytorch.json, from
+//   - Against PyTorch (fixtures/<example>_pytorch.json, from
 //     computation_truth/reference/generate_tiny_tts_fixtures.py): the
 //     committed graph trained 20 steps from the same weights through the
-//     Engine's own data path (WAV files, split, vocabulary, Mel, Normalize,
-//     shuffled batches over an epoch's end), against the graph's PyTorch
-//     export fed by the same steps written in Python: the running loss at
-//     every step, every parameter after steps 1, 10 and 20.
-//   - Trained as committed: the held-out Mel and durations losses of Run Test
-//     below the bounds; the model speaks texts that are not in the corpus from
-//     its run's folder, and each character has its own pitch, hiss or silence.
+//     Engine's own data path (WAV files, split, vocabulary, Mel, Normalize, the
+//     pitch and each speaker's scale of it, shuffled batches over an epoch's
+//     end), against the graph's PyTorch export fed by the same steps written in
+//     Python: the running loss at every step, every parameter after steps 1, 10
+//     and 20.
+//   - Trained as committed: the held-out losses of Run Test below the bounds;
+//     the model speaks texts that are not in the corpus from its run's folder,
+//     and each character has its own pitch, hiss or silence. With pitch, it
+//     speaks them 4 semitones up too: other samples, every character as long.
+//     How far the tones move is printed and not held: in this corpus the letter
+//     fixes the tone, so the model has no reason to follow the pitch.
 //
-//   test_tiny_tts_example                      the checks
-//   test_tiny_tts_example --write-export DIR   the graph's PyTorch export, for
-//                                              the generator
-//   test_tiny_tts_example --seeds 1 2 3        trains with each seed and prints
-//                                              the figures the bounds come from
+//   test_<example>_example                      the checks
+//   test_<example>_example --write-export DIR   the graph's PyTorch export, for
+//                                               the generator
+//   test_<example>_example --seeds 1 2 3        trains with each seed and prints
+//                                               the figures the bounds come from
 
 #include "oracle/train_oracle_support.h"
 #include "oracle/training_oracle_test.h"
@@ -80,8 +88,17 @@ void Check(bool condition, const std::string& message) {
     if (!condition) ++failures;
 }
 
+#ifdef CYXWIZ_TINY_TTS_PITCH
+constexpr bool kReadsPitch = true;
+const std::string kExample = "tiny_tts_pitch";
+#else
+constexpr bool kReadsPitch = false;
+const std::string kExample = "tiny_tts";
+#endif
+constexpr size_t kLosses = kReadsPitch ? 3 : 2;
+
 const fs::path kRoot = CYXWIZ_SOURCE_ROOT;
-const fs::path kGraph = kRoot / "examples" / "cyxgraph" / "speech" / "tiny_tts.cyxgraph";
+const fs::path kGraph = kRoot / "examples" / "cyxgraph" / "speech" / (kExample + ".cyxgraph");
 const fs::path kFixtures = kRoot / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures";
 constexpr int kRate = 8000;
 constexpr int kHop = 128;
@@ -89,7 +106,9 @@ constexpr int kHop = 128;
 // Run Test's bounds on the 36 held-out recordings (see the seeds in README.md
 // beside the graph).
 constexpr float kMelBound = 0.33f;
-constexpr float kDurationsBound = 0.004f;
+constexpr float kDurationsBound = kReadsPitch ? 0.006f : 0.004f;
+constexpr float kPitchBound = 0.75f;  // one answer for every character gives 0.99
+constexpr size_t kFramesRight = kReadsPitch ? 80 : 90;  // percent of the characters
 
 // --- What the corpus is made of (make_tiny_speech.py) --------------------
 
@@ -334,8 +353,8 @@ cyxwiz::TrainingConfiguration CompileExample(const Example& example) {
     std::string issues;
     for (const auto& issue : config.issues)
         if (issue.level != cyxwiz::IssueLevel::Info) issues += "[" + issue.node_name + "] " + issue.message + "; ";
-    Check(config.is_valid && issues.empty() && config.losses.size() == 2,
-          "the graph compiles, two losses, nothing to report " + issues);
+    Check(config.is_valid && issues.empty() && config.losses.size() == kLosses,
+          "the graph compiles, " + std::to_string(kLosses) + " losses, nothing to report " + issues);
     return config;
 }
 
@@ -390,7 +409,7 @@ Trajectory TrainBeside(const Example& example, const cyxwiz::TrainingConfigurati
     const auto in_engine_layout = [&](const std::string& file, cyxwiz::IExecutableModel& model) {
         cyxwiz::weight_file::WeightFile weights;
         std::string error;
-        if (!cyxwiz::weight_file::Read(kFixtures / "tiny_tts" / file, weights, error)) out.problem += error;
+        if (!cyxwiz::weight_file::Read(kFixtures / kExample / file, weights, error)) out.problem += error;
         const auto report =
             cyxwiz::weight_match::Match(weights, cyxwiz::WeightSlots(model, executor->GetModuleProvenance()));
         if (report.fresh > 0) out.problem += report.Summary();
@@ -407,7 +426,7 @@ Trajectory TrainBeside(const Example& example, const cyxwiz::TrainingConfigurati
         ++out.steps;
         const std::string file = "step" + std::to_string(out.steps) + ".pth";
         if (cyxwiz::IExecutableModel* model = executor->GetExecutableModel();
-            model && fs::exists(kFixtures / "tiny_tts" / file)) {
+            model && fs::exists(kFixtures / kExample / file)) {
             if (noise.empty()) noise = in_engine_layout("noise.pth", *model);
             const auto expected = in_engine_layout(file, *model);
             const auto reach = in_engine_layout("reach" + std::to_string(out.steps) + ".pth", *model);
@@ -435,10 +454,10 @@ Trajectory TrainBeside(const Example& example, const cyxwiz::TrainingConfigurati
 
 void TestAgainstPyTorch(const Example& example, const fs::path& work) {
     std::cout << "20 steps against PyTorch\n";
-    std::ifstream in(kFixtures / "tiny_tts_pytorch.json");
+    std::ifstream in(kFixtures / (kExample + "_pytorch.json"));
     const json fixture = json::parse(in);
     const auto exported = ExportOf(example);
-    const std::string committed = cyxwiz::test::ReadText(kFixtures / "tiny_tts" / "export.py");
+    const std::string committed = cyxwiz::test::ReadText(kFixtures / kExample / "export.py");
     Check(exported.code == committed && fixture.at("export_sha256") == cyxwiz::test::Sha256Text(committed),
           "the graph's PyTorch export is the one the fixture was made from (else: --write-export, then the generator)");
     Check(fixture.at("corpus_sha256") == cyxwiz::test::Sha256Text(cyxwiz::test::ReadText(example.entry.csv_path)),
@@ -455,7 +474,7 @@ void TestAgainstPyTorch(const Example& example, const fs::path& work) {
     config.save_best_checkpoint = false;
     config.early_stopping_patience = 0;
     config.checkpoint_dir = (work / "checkpoints").string();
-    config.initialize_from_weights_file = (kFixtures / "tiny_tts" / "init.pth").string();
+    config.initialize_from_weights_file = (kFixtures / kExample / "init.pth").string();
     const Trajectory run = TrainBeside(named, config, fixture, true);
     Check(run.problem.empty() && run.steps == 20 && run.held == std::vector<int>{1, 10, 20} && run.values > 100'000,
           "20 steps compared, and " + std::to_string(run.values) + " parameter values at steps 1, 10 and 20 " +
@@ -482,13 +501,34 @@ const std::string kScale = "aeioulmn";
 struct Trained {
     std::string problem;
     float first_validation = 0.0f;
-    float mel = 0.0f, durations = 0.0f;  // Run Test's two losses
+    float mel = 0.0f, durations = 0.0f, pitch = 0.0f;  // Run Test's losses
     size_t tested = 0;
     Pitches pitches, slow, of_scale, of_long;  // slow: at half the speed
     size_t slow_right = 0;                     // characters lasting twice as long there, give or take a frame
     size_t frames_right = 0, frames_off_by_more = 0;  // characters whose spoken frames are the corpus's
+    // Spoken 4 semitones up: texts whose sound changed and whose characters last
+    // as long, and how far each tone moved, in semitones.
+    size_t moved_texts = 0, as_long = 0;
+    std::vector<double> moved;
     double seconds = 0.0;
 };
+
+// How far each tone of `text` lies above itself in another sound of it.
+void Moved(const cyxwiz::SpokenAudio& from, const cyxwiz::SpokenAudio& to, const std::string& text,
+           std::vector<double>& semitones) {
+    if (from.frames_per_character != to.frames_per_character) return;
+    const size_t samples = std::min(from.samples.size(), to.samples.size());
+    size_t start = 0;
+    for (size_t k = 0; k < text.size(); ++k) {
+        const size_t end = start + static_cast<size_t>(from.frames_per_character[k]);
+        const size_t first = start * kHop, last = std::min(end * kHop - kHop, samples);
+        start = end;
+        if (!kTones.count(text[k]) || last <= first) continue;
+        semitones.push_back(12.0 * std::log2(Listen(to.samples.data() + first, last - first).hz /
+                                             Listen(from.samples.data() + first, last - first).hz));
+    }
+    std::sort(semitones.begin(), semitones.end());
+}
 
 // The committed graph trained as it is (with `seed`, when 0 or above, in place
 // of its seeds), tested, and heard from its run's folder.
@@ -504,7 +544,7 @@ Trained TrainAndSpeak(const Example& example, cyxwiz::TrainingConfiguration conf
     if (!executor) return out;
     executor->SetRunFolder(run);
     cyxwiz::RunIdentity identity;
-    identity.run_id = "tiny_tts";
+    identity.run_id = kExample;
     identity.graph_json = example.text;
     executor->EnableResumeCheckpoints(identity);
     executor->Train(config.epochs, config.batch_size);
@@ -520,10 +560,14 @@ Trained TrainAndSpeak(const Example& example, cyxwiz::TrainingConfiguration conf
     tester.Test(config.batch_size);
     const auto tested = tester.GetMetrics();
     out.tested = static_cast<size_t>(tested.total_samples);
-    if (tested.loss_parts.size() != 2) return {"Run Test gives no two losses"};
-    for (const auto& part : tested.loss_parts) (part.weight == 1.0f ? out.mel : out.durations) = part.loss;
+    if (tested.loss_parts.size() != kLosses) return {"Run Test gives " + std::to_string(tested.loss_parts.size()) + " losses"};
+    for (const auto& part : tested.loss_parts)
+        (part.weight == 1.0f                      ? out.mel
+         : part.label.rfind("Pitch loss", 0) == 0 ? out.pitch
+                                                  : out.durations) = part.loss;
 
     const auto model = cyxwiz::SpeakModel::Load(run);
+    if (model->About().predicts_pitch != kReadsPitch) return {"Speak does not see whether the model predicts a pitch"};
     for (const auto& [speaker, pitch] : kPitch) {
         for (const auto& [text, heard] : {std::pair{&kScale, &out.of_scale}, std::pair{&kLong, &out.of_long}}) {
             const auto spoken = model->Speak(*text, speaker, model->About().start);
@@ -545,6 +589,13 @@ Trained TrainAndSpeak(const Example& example, cyxwiz::TrainingConfiguration conf
             Measure(drawn.samples, text, drawn.frames_per_character, speaker, out.slow);
             for (size_t k = 0; k < text.size(); ++k)
                 out.slow_right += std::abs(drawn.frames_per_character[k] - 2 * spoken.frames_per_character[k]) <= 1;
+            if (!kReadsPitch) continue;
+            auto higher = model->About().start;
+            higher.pitch_semitones = 4.0f;
+            const auto raised = model->Speak(text, speaker, higher);
+            out.moved_texts += raised.samples != spoken.samples;
+            out.as_long += raised.frames_per_character == spoken.frames_per_character;
+            Moved(spoken, raised, text, out.moved);
         }
     }
     return out;
@@ -557,6 +608,10 @@ void Print(const Trained& t, int seed) {
                 seed, t.mel, t.durations, t.first_validation, Said(t.pitches).c_str(), t.frames_right,
                 t.pitches.characters, t.frames_off_by_more, Said(t.slow).c_str(), t.slow_right,
                 Said(t.of_scale).c_str(), Said(t.of_long).c_str(), t.seconds, t.problem.c_str());
+    if (!t.moved.empty())
+        std::printf("      held-out pitch %.4f; 4 semitones up, the %zu tones move by %.2f to %.2f semitones, half of them "
+                    "by at most %.2f\n",
+                    t.pitch, t.moved.size(), t.moved.front(), t.moved.back(), t.moved[t.moved.size() / 2]);
     std::fflush(stdout);
 }
 
@@ -576,7 +631,15 @@ void TestTrainedAndSpeaking(const Example& example, const fs::path& run) {
               ", which one epoch is not (" + std::to_string(t.first_validation) + ")");
     Check(t.durations < kDurationsBound, "the held-out durations loss " + std::to_string(t.durations) + " is under " +
                                              std::to_string(kDurationsBound));
-    Check(t.frames_off_by_more == 0 && t.frames_right * 10 >= t.pitches.characters * 9,
+    if (kReadsPitch) {
+        const size_t texts = kUnheard.size() * kPitch.size();
+        Check(t.pitch > 0.0f && t.pitch < kPitchBound,
+              "the held-out pitch loss " + std::to_string(t.pitch) + " is under " + std::to_string(kPitchBound));
+        Check(t.moved_texts == texts && t.as_long == texts,
+              "4 semitones up each of the " + std::to_string(texts) + " texts is another sound (" +
+                  std::to_string(t.moved_texts) + "), every character as long (" + std::to_string(t.as_long) + ")");
+    }
+    Check(t.frames_off_by_more == 0 && t.frames_right * 100 >= t.pitches.characters * kFramesRight,
           "characters last as long as the corpus's: " + std::to_string(t.frames_right) + " of " +
               std::to_string(t.pitches.characters) + " to the frame, none off by more than one");
     Check(t.pitches.right == t.pitches.characters, "every character spoken has its own sound: " + Said(t.pitches));
@@ -589,10 +652,10 @@ void TestTrainedAndSpeaking(const Example& example, const fs::path& run) {
 
 int main(int argc, char** argv) {
     const std::vector<std::string> arguments(argv + 1, argv + argc);
-    if (!cyxwiz::test::BeginTrainingOracleTest("test_tiny_tts_example")) return 1;
+    if (!cyxwiz::test::BeginTrainingOracleTest(("test_" + kExample + "_example").c_str())) return 1;
     const auto start = std::chrono::steady_clock::now();
     const fs::path work =
-        fs::temp_directory_path() / ("cyxwiz_tiny_tts_" + std::to_string(start.time_since_epoch().count()));
+        fs::temp_directory_path() / ("cyxwiz_" + kExample + "_" + std::to_string(start.time_since_epoch().count()));
     fs::create_directories(work);
     cyxwiz::SetProjectCacheRoot(work / "project");
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
@@ -613,7 +676,7 @@ int main(int argc, char** argv) {
                 Print(TrainAndSpeak(example, config, work / arguments[i], std::stoi(arguments[i])),
                       std::stoi(arguments[i]));
         } else {
-            TestCorpus(example);
+            if constexpr (!kReadsPitch) TestCorpus(example);
             TestAgainstPyTorch(example, work / "beside_torch");
             TestTrainedAndSpeaking(example, work / "run");
             const std::string device = cyxwiz::test::TrainingDeviceProblem();

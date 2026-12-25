@@ -50,7 +50,8 @@ measure a model: point the graph's Data Input at the full dataset for that.
   text, speaker (three) and exact durations in `utterances.csv`, 8 kHz WAV,
   2.7 MB. Each character is one tone, hiss or silence: no person was recorded,
   so there is no licence to follow but the repository's. For the text to
-  speech example (`cyxgraph/speech/tiny_tts.cyxgraph`, see its `README.md`).
+  speech examples (`cyxgraph/speech/tiny_tts.cyxgraph` and
+  `tiny_tts_pitch.cyxgraph`, see their `README.md`).
 
 ## Downloaded, not shipped
 

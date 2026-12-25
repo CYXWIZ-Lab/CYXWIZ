@@ -508,10 +508,15 @@
    "generator": "reference/generate_time_to_event_fixtures.py",
    "generator_sha256": "bed1372c44f70ea83d9aa74a0944c96659069a5a854b030af7756859059fc83b"
   },
+  "tiny_tts_pitch_pytorch.json": {
+   "fixture_sha256": "1e224633ade2e5035e0880b7754313d4995319c24a54e6924a4036fcbc5dfcf8",
+   "generator": "reference/generate_tiny_tts_fixtures.py",
+   "generator_sha256": "5516fd3441239b86f5061fca8a131d7faca240b5313e4977962ef6d1fe1e0ce3"
+  },
   "tiny_tts_pytorch.json": {
    "fixture_sha256": "c85258259d8ac51ba86ba03e33450113e47d0ed5364027db85b31bdfb2f296e9",
    "generator": "reference/generate_tiny_tts_fixtures.py",
-   "generator_sha256": "4fc36a05bb3f4653ec9e25380716e48c3d133a39a808f286c8846205fdc86e79"
+   "generator_sha256": "5516fd3441239b86f5061fca8a131d7faca240b5313e4977962ef6d1fe1e0ce3"
   },
   "train_trajectory_pytorch.json": {
    "fixture_sha256": "6743645d84a18391ddbf1cfa0df287723eb5cf2b050aa9de57dccec0e5fe4287",
