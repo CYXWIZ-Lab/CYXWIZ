@@ -29,6 +29,7 @@ std::string SpeechEntryRefusal(const DataRegistry::AudioDatasetEntry& entry, con
     if (entry.clip_mode != AudioClipMode::Whole)
         return std::string("paired speech is read as whole recordings, and this entry's clip mode is ") +
                AudioClipModeWord(entry.clip_mode) + ": open the Data Input and select Apply to load it again";
+    if (config.voice_activity && entry.durations_mode == AudioDurationsMode::Column) return kSpeechSilenceDurationsRefusal;
     return PairedSpeechFeaturesRefusal(config.has_feature_node, config.has_augmentation);
 }
 
@@ -361,6 +362,7 @@ std::shared_ptr<SpeechBatcher> MakeSpeechTrainingBatcher(const DataRegistry::Aud
     batcher->SetAligned(std::any_of(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
         return layer.type == gui::NodeType::MonotonicAlignment;
     }));
+    batcher->SetPreparedCheck(ShortestTrimmedClipCheck(config, entry));
     return batcher;
 }
 

@@ -3123,12 +3123,14 @@ static const MLNode* FirstLossAfter(int node_id, const NodeTruthContext& context
 
 // The Data Loader pin a node's input pin reads, walked up each node's first
 // input ("" when none is reached). `through`: the node just after the Data
-// Loader on the way (the input's own node when the pin is the loader's).
+// Loader on the way, or after the Voice Activity there (the input's own node
+// when the pin is the loader's).
 static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContext& context,
                                   const MLNode** through = nullptr) {
     if (!context.links) return {};
     int at = node_id;
     int pin = pin_id;
+    int reader = node_id;
     std::set<int> walked;
     while (walked.insert(at).second) {
         const auto link = std::find_if(context.links->begin(), context.links->end(),
@@ -3137,13 +3139,14 @@ static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContex
         const MLNode* from = CanvasNode(context, link->from_node);
         if (!from) return {};
         if (from->type == NodeType::DataLoader) {
-            if (through) *through = CanvasNode(context, at);
+            if (through) *through = CanvasNode(context, reader);
             const NodePin* out = FindPin(*from, link->from_pin);
             return out ? out->name : std::string();
         }
         if (from->inputs.empty()) return {};
         at = from->id;
         pin = from->inputs.front().id;
+        if (from->type != NodeType::VoiceActivity) reader = at;
     }
     return {};
 }

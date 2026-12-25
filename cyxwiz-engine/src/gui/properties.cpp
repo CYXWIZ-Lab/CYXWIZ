@@ -30,6 +30,7 @@
 #include "../core/rl_graph_compile.h"
 #include "../core/dashboard/dashboard_model.h"
 #include "../core/plot/plot_model.h"
+#include "../core/prepared_audio_set.h"
 #include "plot/plot_image_source.h"
 #include "plot/plot_window.h"
 #include "../core/transformer_configuration_policy.h"
@@ -264,6 +265,11 @@ void Properties::RefreshDatasetFacts() {
     }
     if (!same) {
         dataset_facts_ = std::move(facts);
+        ++facts_serial_;
+    }
+    // A run prepared recordings: a Voice Activity says what it kept of them.
+    if (const uint64_t known = cyxwiz::KnownVoiceActivitySerial(); known != voice_activity_serial_) {
+        voice_activity_serial_ = known;
         ++facts_serial_;
     }
 }

@@ -164,6 +164,11 @@ size_t PairedSpeechSetFactsWorkedOut();
 // Why a graph with these steps cannot read paired speech; empty when it can.
 // The speech batcher refuses its set with it, and Compile the graph.
 std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmentation);
+// Why a Voice Activity node cannot run on a set whose durations are read from a
+// column (TOFIX251 251.21b): Compile's words and the batcher's.
+inline constexpr char kSpeechSilenceDurationsRefusal[] =
+    "the durations are read from a column, and they count the frames of whole recordings: with the silence left out they "
+    "would no longer fit. Choose Align on the Data Input, or remove the Voice Activity node";
 
 // --- Durations against the Mel frames -----------------------------------
 

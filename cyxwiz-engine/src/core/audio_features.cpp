@@ -253,6 +253,34 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
     return read.error;
 }
 
+std::string ReadVoiceActivityNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config) {
+    AudioVoiceActivity activity;
+    audio::VoiceActivitySpec& spec = activity.spec;
+    NodeReader read{node.parameters};
+    read.Choice("remove", kAudioTrimWords, activity.trim);
+    read.Real("threshold", spec.threshold);
+    if (!(spec.threshold > 0.0f)) read.Refuse("threshold", read.Text("threshold"), "above 0");
+    const auto within = [&read](const char* name, float& out, float low, float high, const char* wanted) {
+        read.Real(name, out);
+        if (!(out >= low && out <= high)) read.Refuse(name, read.Text(name), wanted);
+    };
+    within("hold_ms", spec.hold_ms, 0.0f, 60000.0f, "from 0 to 60000");
+    within("shortest_ms", spec.shortest_ms, 0.0f, 60000.0f, "from 0 to 60000");
+    within("range_db", spec.range_db, 1.0f, 120.0f, "from 1 to 120");
+    config.voice_activity = activity;
+    return read.error;
+}
+
+audio::AudioFeatureSpec AudioActivityFrames(int sample_rate) {
+    audio::AudioFeatureSpec frames;
+    frames.sample_rate = sample_rate;
+    frames.win_length = std::max(2, sample_rate / 40);
+    frames.hop_length = std::max(1, sample_rate / 100);
+    frames.n_fft = 2;
+    while (frames.n_fft < frames.win_length) frames.n_fft *= 2;
+    return frames;
+}
+
 std::string ReadMelToAudioNode(const ::gui::MLNode& node, CompiledMelToAudio& compiled) {
     NodeReader read{node.parameters};
     read.Whole("griffin_lim_steps", 0, compiled.griffin_lim_steps);

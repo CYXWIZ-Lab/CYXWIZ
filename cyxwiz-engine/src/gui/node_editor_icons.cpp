@@ -183,7 +183,8 @@ constexpr NodeType IconFamily(NodeType type) {
         case NodeType::IFFTNode:
         case NodeType::WaveletTransform:
         case NodeType::SpectrogramPlot: return NodeType::SineWave;
-        case NodeType::Pitch: return NodeType::SineWave;
+        case NodeType::Pitch:
+        case NodeType::VoiceActivity: return NodeType::SineWave;
         case NodeType::KaldiFilterbank: return NodeType::MelSpectrogram;
         case NodeType::Chroma: return NodeType::Spectrogram;
         case NodeType::DurationAverage: return NodeType::Average;

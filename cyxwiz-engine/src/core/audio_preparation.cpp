@@ -158,6 +158,15 @@ Settings PitchSettingsOf(const AudioPitchConfig& p) {
             {"normalization", p.per_speaker ? "per speaker" : "whole set"}};
 }
 
+// How the silence is found and which of it goes, in words.
+Settings VoiceActivitySettingsOf(const AudioVoiceActivity& a) {
+    return {{"part removed", a.trim == audio::SilenceTrim::All ? "all silence" : "the silence at the ends"},
+            {"threshold", Shown(a.spec.threshold)},
+            {"hold", Shown(a.spec.hold_ms) + " ms"},
+            {"shortest sound", Shown(a.spec.shortest_ms) + " ms"},
+            {"range", Shown(a.spec.range_db) + " dB"}};
+}
+
 // A clip word as a sentence part.
 std::string ClipPart(const std::string& word) {
     if (word == "head") return "its start, cut at the length (head)";
@@ -197,6 +206,7 @@ std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration&
     preparation.clip = AudioClipModeWord(audio.clip_mode);
     preparation.normalization = config.preprocessing.has_normalization ? config.preprocessing.norm_statistics : "none";
     preparation.pitch = audio.pitch;
+    preparation.voice_activity = audio.voice_activity;
     return preparation;
 }
 
@@ -229,6 +239,16 @@ std::string AudioPreparationChange(const AudioPreparation& trained, const AudioP
     if (trained.channels != now.channels) return Changed("way channels are mixed", now.channels, trained.channels);
     if (trained.normalization != now.normalization)
         return Changed("scaling of the features", Scaling(now.normalization), Scaling(trained.normalization));
+    if (trained.voice_activity.has_value() != now.voice_activity.has_value())
+        return now.voice_activity ? "a Voice Activity node now takes silence out of the recordings; the model trained with it"
+                                  : "no Voice Activity node takes silence out of the recordings now; the model trained on them with it taken out";
+    if (now.voice_activity) {
+        const Settings silence_was = VoiceActivitySettingsOf(*trained.voice_activity),
+                       silence_is = VoiceActivitySettingsOf(*now.voice_activity);
+        for (size_t i = 0; i < silence_was.size(); ++i)
+            if (silence_was[i] != silence_is[i])
+                return Changed("Voice Activity's " + silence_is[i].first, silence_is[i].second, silence_was[i].second);
+    }
     if (trained.pitch.has_value() != now.pitch.has_value())
         return now.pitch ? "the graph now reads the recordings' pitch; the model trained without it"
                          : "the graph no longer reads the recordings' pitch; the model trained with it";
@@ -389,6 +409,12 @@ nlohmann::json AudioPreparationToJson(const AudioPreparation& p) {
                       {"fmax", p.pitch->spec.f_max},
                       {"threshold", p.pitch->spec.threshold},
                       {"per_speaker", p.pitch->per_speaker}};
+    if (p.voice_activity)
+        j["voice_activity"] = {{"remove", Word(kAudioTrimWords, p.voice_activity->trim)},
+                               {"threshold", p.voice_activity->spec.threshold},
+                               {"hold_ms", p.voice_activity->spec.hold_ms},
+                               {"shortest_ms", p.voice_activity->spec.shortest_ms},
+                               {"range_db", p.voice_activity->spec.range_db}};
     return j;
 }
 
@@ -412,6 +438,16 @@ AudioPreparation AudioPreparationFromJson(const nlohmann::json& j) {
         read.spec.threshold = pitch.at("threshold").get<float>();
         read.per_speaker = pitch.at("per_speaker").get<bool>();
         p.pitch = read;
+    }
+    if (j.contains("voice_activity")) {
+        const auto& silence = j.at("voice_activity");
+        AudioVoiceActivity read;
+        read.trim = FromWord<audio::SilenceTrim>(kAudioTrimWords, silence, "remove");
+        read.spec.threshold = silence.at("threshold").get<float>();
+        read.spec.hold_ms = silence.at("hold_ms").get<float>();
+        read.spec.shortest_ms = silence.at("shortest_ms").get<float>();
+        read.spec.range_db = silence.at("range_db").get<float>();
+        p.voice_activity = read;
     }
     if (type == kWaveformWord) return p;  // the raw waveform: no feature settings
     for (const auto known : {AudioFeatureType::Spectrogram, AudioFeatureType::MelSpectrogram, AudioFeatureType::MFCC,

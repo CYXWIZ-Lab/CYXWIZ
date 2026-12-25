@@ -856,6 +856,7 @@ Node types for ML model building.
 - `DurationAverage`: a value per frame averaged over each character's frames (FastPitch)
 - `KaldiFilterbank`: audio features: log mel energies as Kaldi computes them
 - `Chroma`: audio features: how much of each note of the octave a frame holds
+- `VoiceActivity`: the recordings without their silence, before a clip is cut from them
 - `Unknown`: Special sentinel value.
 
 ## PinType

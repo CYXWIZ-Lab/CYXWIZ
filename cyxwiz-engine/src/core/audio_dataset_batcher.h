@@ -10,9 +10,11 @@
 #include "prepared_audio_reader.h"
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -116,6 +118,9 @@ public:
     // exception and leaves no file. The first batch, the per-bin fit and
     // GetSourceSamples make it when nothing did before.
     void PrepareData(const std::function<bool()>& stopped = {}) override;
+    void SetPreparedCheck(std::function<std::string(const PreparedAudioSet&)> check) {
+        reader_.SetPreparedCheck(std::move(check));
+    }
     // The set it reads (null until prepared), and the recordings it decoded
     // (0 when the set came from the cache).
     const PreparedAudioSet* PreparedSet() const { return reader_.PreparedSet(); }

@@ -13,6 +13,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 #include <functional>
 
@@ -29,6 +30,14 @@ af::array GatherPreparedRows(const af::array& values, const std::vector<int64_t>
 // values x rows, each row's padding already 0), as one (bins, frames, clips)
 // batch of the rows at `positions`. A position outside the set is an error.
 af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& positions, int64_t frames, int64_t bins);
+
+// With a Voice Activity node (TOFIX251 251.21b) a recording's length is known
+// only once its silence is out: Compile's refusal of a shortest recording that
+// the Conv1D section leaves no step (RefuseShortestClip), asked of `entry`'s
+// prepared set. For SetPreparedCheck; none when the graph has no such node or
+// the clips are cut to a length.
+std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config,
+                                                                             const DataRegistry::AudioDatasetEntry& entry);
 
 // The prepared audio set of an entry's manifest as the graph's feature node
 // reads it: made or opened before the first batch, kept on the device for the
@@ -55,6 +64,9 @@ public:
     // exception and leaves no file. The first batch, the per-bin fit and
     // GetSourceSamples make it when nothing did before.
     void PrepareData(const std::function<bool()>& stopped = {});
+    // Asked of the set once it is prepared, before a batch is read from it:
+    // why the run cannot read it (PrepareData throws that), or empty.
+    void SetPreparedCheck(std::function<std::string(const PreparedAudioSet&)> check) { prepared_check_ = std::move(check); }
     // The set it reads (null until prepared), and the recordings it decoded
     // (0 when the set came from the cache).
     const PreparedAudioSet* PreparedSet() const { return set_.get(); }
@@ -119,6 +131,7 @@ private:
 
     PreparedAudioKind set_kind_ = PreparedAudioKind::Features;
     std::shared_ptr<const PreparedAudioSet> set_;
+    std::function<std::string(const PreparedAudioSet&)> prepared_check_;
     size_t longest_row_ = 0;  // the set's longest row (Length)
     size_t decoded_ = 0;
     struct Resident;                       // the set's values on the device

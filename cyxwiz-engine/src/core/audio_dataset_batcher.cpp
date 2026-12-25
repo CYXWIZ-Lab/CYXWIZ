@@ -205,6 +205,7 @@ std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry
         labels = *run_labels;
     }
     batcher->SetRoleTransform(ItemRoleTransform(config, labels, batcher->ClassNames(), "audio"));
+    batcher->SetPreparedCheck(ShortestTrimmedClipCheck(config, entry));
     return batcher;
 }
 

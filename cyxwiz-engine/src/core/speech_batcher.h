@@ -113,6 +113,10 @@ public:
     // first usable row with fewer frames in the set than characters is
     // refused by line (SpeechAlignRefusal).
     void PrepareData(const std::function<bool()>& stopped = {}) override;
+    // Of the audio set (PreparedAudioReader::SetPreparedCheck).
+    void SetPreparedCheck(std::function<std::string(const PreparedAudioSet&)> check) {
+        reader_.SetPreparedCheck(std::move(check));
+    }
 
     // Rows by number, as a Validation pass reads them.
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;

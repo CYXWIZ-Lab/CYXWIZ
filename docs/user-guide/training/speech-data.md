@@ -302,6 +302,7 @@ Compile refuses, each by name:
 
 | What | What to do |
 | --- | --- |
+| A **Voice Activity** node, and **Durations** set to **From a column** | Choose **Align**, or remove the node: the column counts the whole recordings |
 | The **speaker** pin wired, and the set has no speaker column | Pick the speaker column, or unwire the pin |
 | The **durations** pin wired in Align mode | Wire the Monotonic Alignment node's **Durations** where the pin goes, or choose **From a column** |
 | A Monotonic Alignment node, and the durations **From a column** | Choose **Align in the Engine**, or remove the Monotonic Alignment node |

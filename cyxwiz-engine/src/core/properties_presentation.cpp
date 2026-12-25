@@ -2,7 +2,10 @@
 
 #include "audio_features.h"
 #include "audio_input_presentation.h"
+#include "audio_manifest.h"
+#include "graph_compiler_dataset_hooks.h"
 #include "graph_node_factory.h"
+#include "prepared_audio_set.h"
 #include "../gui/node_editor.h"
 #include "../gui/properties_parameter_rules.h"
 #include "fitted_state_link.h"
@@ -141,6 +144,24 @@ void AddFeatureNotes(const gui::MLNode& node, View& view) {
     AudioPreprocessingConfig feature;
     if (!extra || !ReadAudioFeatureNode(node, feature).empty()) return;  // the settings say what is wrong
     extra->notes.push_back({audio_input_view::FrameValuesLine(feature), GroupNote::Tone::Fact, extra->rows.size()});
+}
+
+// What a Voice Activity left of its recordings, once this session prepared or
+// opened a set with its settings; nothing before that.
+void AddVoiceActivityResult(const Inputs& in, const gui::MLNode& node, View& view) {
+    if (node.type != gui::NodeType::VoiceActivity || !in.nodes || !in.links) return;
+    AudioPreprocessingConfig read;
+    if (!ReadVoiceActivityNode(node, read).empty()) return;  // the settings say what is wrong
+    const gui::MLNode* source = gui::DataInputUpstreamOf(node, *in.nodes, *in.links);
+    const auto clips = source ? GraphAudioClipsOf(DatasetNameFromNode(*source)) : std::nullopt;
+    if (!clips || !clips->manifest) return;
+    const auto kept = KnownVoiceActivity(clips->manifest->fingerprint, clips->sample_rate, *read.voice_activity);
+    if (!kept) return;
+    SettingGroup result{"Result", false, {}, {}};
+    result.notes.push_back({VoiceActivityKeptText(*kept), GroupNote::Tone::Fact, 0});
+    if (std::string whole = VoiceActivityKeptWholeText(*kept); !whole.empty())
+        result.notes.push_back({std::move(whole), GroupNote::Tone::Muted, 0});
+    view.groups.push_back(std::move(result));
 }
 
 }  // namespace
@@ -317,6 +338,7 @@ View Build(const Inputs& in) {
             return a.name.empty() && !b.name.empty();
         });
         AddFeatureNotes(node, v);
+        AddVoiceActivityResult(in, node, v);
         // Every setting hidden: the dialog has them, when the node has one (a
         // Policy Head under SAC keeps none and has none)
         if (v.groups.empty() && in.has_dialog) v.settings_note = "Configure this node from its dialog.";

@@ -784,6 +784,23 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                                                  : "PyTorch: the same formula"});
         return rows;
     }
+    if (node.type == ::gui::NodeType::VoiceActivity) {
+        AudioPreprocessingConfig read;
+        if (!ReadVoiceActivityNode(node, read).empty()) return rows;  // the settings say what is wrong
+        const AudioVoiceActivity& silence = *read.voice_activity;
+        rows.push_back({"Computes",
+                        "Every 10 ms, how far the power in 40 mel bands stands above the recording's own quietest tenth; a "
+                        "frame above " + Plain(silence.spec.threshold) + " is sound. " +
+                            (silence.trim == audio::SilenceTrim::All
+                                 ? "All silence is taken out, and what is left is joined without a cross-fade."
+                                 : "The silence before the first sound and after the last is taken out.") +
+                            " The clip is cut from what is left."});
+        rows.push_back({"Runs on", "The run's training device (CUDA, OpenCL or the ArrayFire CPU), once for every recording, "
+                                   "into the prepared audio set."});
+        rows.push_back({"Runs in", "Train, Validation, Test, Run Test and Local Debug: every recording is trimmed alike."});
+        rows.push_back({"Matches", "The rule written out frame by frame in float64; no library computes it."});
+        return rows;
+    }
     if (node.type == ::gui::NodeType::AudioAugmentation) {
         AudioPreprocessingConfig read;
         if (!ReadAudioAugmentationNode(node, read).empty()) return rows;  // the settings say what is wrong

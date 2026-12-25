@@ -6373,6 +6373,14 @@ target_link_libraries(test_audio_feature_options PRIVATE cyxwiz-engine-lib cyxwi
 target_link_libraries(test_audio_feature_options PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_feature_options)
 
+# ===== Test: the Voice Activity node: the recordings without their silence, before a clip is cut (TOFIX251 251.21b) =====
+add_executable(test_audio_voice_activity
+    tests/test_audio_voice_activity.cpp
+)
+target_link_libraries(test_audio_voice_activity PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_audio_voice_activity PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_voice_activity)
+
 # Audio data-path benchmark (TOFIX251 251.8): manifest, prepared set, epochs.
 add_executable(cyxwiz-bench-audio-data tests/tool_bench_audio_data.cpp)
 target_include_directories(cyxwiz-bench-audio-data PRIVATE

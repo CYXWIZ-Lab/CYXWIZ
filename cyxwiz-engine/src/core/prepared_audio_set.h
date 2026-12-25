@@ -26,10 +26,17 @@
 //   device when its file has another). The batches cut their windows from it
 //   and compute the features with the same core.
 //
+// A Voice Activity node (TOFIX251 251.21b) takes each recording's silence out
+// first, in both kinds: the recording is decoded and resampled whole, judged
+// and trimmed on the device, and the clip is cut from what is left (from a
+// waveform set by the batches). One with nothing above its background stays
+// whole. The file holds what was left of each part (Activity).
+//
 // The file's name is its key: a hash of the format, the recordings (the
-// manifest's fingerprint), the sample rate, the clip mode and length, the
-// feature node's spec and kind (features only), the DSP version and the
-// device that computes it. Each record batch carries a checksum of its
+// manifest's fingerprint), the sample rate, the Voice Activity's settings when
+// there is one, the clip mode and length, the feature node's spec and kind
+// (features only), the DSP version and the device that computes it. Each record
+// batch carries a checksum of its
 // buffers; a file that is not whole, or whose bytes do not match, is refused
 // when it is opened and made again. No ImGui.
 
@@ -42,6 +49,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -84,6 +92,29 @@ std::string PreparedAudioSetKey(const DataRegistry::AudioDatasetEntry& entry, co
                                 const std::string& device);
 std::filesystem::path PreparedAudioSetPath(const std::string& key);
 
+// What a Voice Activity node left of a set's recordings, in samples at the
+// set's rate.
+struct PreparedAudioActivity {
+    int sample_rate = 0;
+    int64_t recorded = 0;  // of every recording together
+    int64_t kept = 0;
+    size_t kept_whole = 0;  // recordings with nothing above their background
+    int64_t shortest = 0;   // what is left of the one with the least, and with the most
+    int64_t longest = 0;
+};
+
+// What this session's prepared sets (made or opened) of the recordings with
+// `fingerprint` at `sample_rate` say of these settings; nothing before one was.
+// The serial grows with every answer that is new.
+std::optional<PreparedAudioActivity> KnownVoiceActivity(const std::string& fingerprint, int sample_rate,
+                                                        const AudioVoiceActivity& settings);
+uint64_t KnownVoiceActivitySerial();
+// "Kept 5 h 40 min of 6 h 36 min (86 %)."
+std::string VoiceActivityKeptText(const PreparedAudioActivity& activity);
+// "3 clips had nothing above their background. They were kept whole."; empty
+// when every clip had something.
+std::string VoiceActivityKeptWholeText(const PreparedAudioActivity& activity);
+
 class PreparedAudioSet {
 public:
     ~PreparedAudioSet();
@@ -114,6 +145,8 @@ public:
     const std::filesystem::path& Path() const { return path_; }
     const std::string& Key() const { return key_; }
     const std::string& Device() const { return device_; }
+    // Of a set made with a Voice Activity node.
+    const std::optional<PreparedAudioActivity>& Activity() const { return activity_; }
 
     // The set at `path` when it is whole and its key is `key`: nullptr, with
     // the reason, otherwise (not there, cut short, another format or key, a
@@ -133,6 +166,7 @@ private:
     std::vector<const float*> values_;
     std::vector<int64_t> row_of_;
     uint64_t total_values_ = 0;
+    std::optional<PreparedAudioActivity> activity_;
     std::filesystem::path path_;
     std::string key_;
     std::string device_;

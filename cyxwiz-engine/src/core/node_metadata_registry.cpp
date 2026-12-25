@@ -5409,6 +5409,25 @@ std::vector<ParameterDefinition> ChromaParameters() {
          "for every recording", {}, "", "Tuning", classes}};
 }
 
+// ReadVoiceActivityNode's.
+std::vector<ParameterDefinition> VoiceActivityParameters() {
+    const char* silence = "Silence";
+    ParameterDefinition remove{"remove", "enum", "ends",
+        "Ends: only before the first sound and after the last. All: pauses inside the clip too", {"ends", "all"}, "",
+        "Remove", silence};
+    remove.enum_labels = {"Silence at the ends", "All silence"};
+    return {
+        remove,
+        {"threshold", "float", "0.4", "How far a frame must stand above the clip's own background. Higher: more counts "
+         "as silence", {}, ">0", "Threshold", silence},
+        {"hold_ms", "float", "100", "Sound this close to a kept part is kept too, so soft beginnings and ends stay", {},
+         "0-60000", "Hold (ms)", silence},
+        {"shortest_ms", "float", "60", "Anything shorter, such as a click, counts as silence", {}, "0-60000",
+         "Shortest sound (ms)", silence},
+        {"range_db", "float", "60", "How far below the clip's loudest part the background may lie", {}, "1-120",
+         "Range (dB)", silence}};
+}
+
 }  // namespace
 
 void NodeMetadataRegistry::InitializeAudioNodes() {
@@ -5552,6 +5571,25 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
           "speaker embedding says how high it is (wire the speaker pin). Whole set: one mean and std for every "
           "recording. A speaker without a voiced Train recording takes the whole set's.",
           {"per_speaker", "whole_set"}, "", "Normalization", "Normalization"}},
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::VoiceActivity, NodeCategory::Audio, "Voice Activity", ICON_FA_WAVE_SQUARE,
+        {"voice", "activity", "vad", "silence", "trim", "pause", "speech", "audio"}, 0, false,
+        "Takes the silence out of the recordings",
+        "Finds the frames of each recording in which something stands out from its own background, and leaves the rest "
+        "out before a clip is cut from it: of recordings with long silent beginnings, Clip length then takes the "
+        "sound and not the silence. It compares the power in 40 mel bands with the quietest tenth of the recording, so "
+        "neither the recording's level nor a steady noise matters. It does not tell speech from other sounds: a door "
+        "or music counts as sound, and a noise that swings by 8 dB or more does too. A sound that goes on through the "
+        "whole recording is its background. A recording with nothing above its background is kept whole, and the "
+        "Console says how many there were. Done once for every recording, Train, Validation and Test alike, on the "
+        "training device, into the project's prepared audio set. Put it straight after the Data Loader, before an "
+        "Audio Augmentation and the feature node. A paired speech set whose durations come from a column refuses it: "
+        "they count the whole recordings.",
+        "Data Loader -> Voice Activity -> Mel Spectrogram -> Normalize (Per bin) -> LSTM",
+        {{"Waveform", PinType::Tensor, true, "The Data Loader's recordings."}},
+        {{"Waveform", PinType::Tensor, true, "The recordings without their silence."}},
+        VoiceActivityParameters(),
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", ICON_FA_WAND_MAGIC_SPARKLES,

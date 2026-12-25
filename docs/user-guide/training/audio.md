@@ -219,6 +219,48 @@ trains a Dense network on whole spoken digits this way: **MFCC**,
 depthwise-separable block and **Max Pool 1D**, and `test_09_mfcc_tdnn.cyxgraph`,
 a time-delay network (the frame layers of x-vector speaker models) on MFCC.
 
+## Leave the silence out
+
+Recordings often begin and end with silence. With **Head**, a clip of one
+second then holds the second before anybody speaks. Put a **Voice Activity**
+node straight after the **Data Loader**, before an Audio Augmentation and the
+feature node: it takes the silence out of every recording first, and the clip
+is cut from what is left.
+
+It looks at the recording every 10 ms and compares 40 mel bands with the
+quietest tenth of that recording. So neither the recording's level nor a
+steady noise, such as a fan, matters. It does not tell speech from other
+sounds: a door or music counts as sound, and so does a noise that swings by
+8 dB or more. A sound that goes on through the whole recording is its
+background.
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| **Remove** | **Silence at the ends**: only before the first sound and after the last. **All silence**: pauses inside the recording too; the parts are joined without a cross-fade. | Silence at the ends |
+| **Threshold** | How far a moment must stand above the recording's own background. Higher: more counts as silence. | 0.4 |
+| **Hold (ms)** | Sound this close to a kept part is kept too, so soft beginnings and ends stay. | 100 |
+| **Shortest sound (ms)** | Anything shorter, such as a click, counts as silence. | 60 |
+| **Range (dB)** | How far below the recording's loudest part the background may lie. | 60 |
+
+Train, Validation and Test recordings are trimmed alike, once, when the
+recordings are prepared. A recording with nothing above its background is kept
+whole, so no part of the split loses a row; the Console says how many there
+were.
+
+After a run, Run Test or Local Debug has prepared or read the recordings, the
+node's **Result** in **Properties** says what is left, as "Kept 5 h 40 min of
+6 h 36 min (86 %).". Try another **Threshold** when that is far from what you
+expect. After the Engine is started again, the lines come back with the next
+run that reads the recordings.
+
+With **Whole clip**, the lengths the Data Input and Compile show are those
+before the silence is out. When a trimmed recording is too short for the
+model's Conv1D or pool, the run says so before its first batch.
+
+A paired speech set can use the node when its durations are found by a
+**Monotonic Alignment**; durations read from a column count the whole
+recordings, so they refuse it.
+
 ## Scale the features
 
 Nothing scales audio features unless the graph says so. Add a **Normalize**
@@ -520,7 +562,7 @@ in the CSV, **Train** and **Run Test** stop and name the change: open the
 
 A model only understands the features it learned from, so a run's checkpoints
 record them: the sample rate, the clip mode and length, every setting of the
-feature node (its **Deltas** and window, PCEN and extra values included), the Normalize statistics and, for **Per bin**, the fitted
+feature node (its **Deltas** and window, PCEN and extra values included), the settings of a **Voice Activity**, the Normalize statistics and, for **Per bin**, the fitted
 values. **Run Test**, a warm start and a resumed run compare them with
 the graph and the recordings as they are now, and stop when one differs, with
 its name: "the Mel Spectrogram's scale is now log; the model trained with db".
@@ -546,7 +588,7 @@ name in the same folder avoids adding extra length to deep project paths.
 
 The next run reads the set and decodes nothing ("Reading the 11704 prepared
 recordings from ..."), as long as the recordings, the clip mode and length,
-every setting of the feature node and the device are the same. **Run Test**,
+every setting of the feature node, a **Voice Activity**'s settings and the device are the same. **Run Test**,
 **Local Debug**, a warm start, a resumed run and the **Per bin** statistics
 read the same set. Change one of these, and the next run prepares a new set.
 
@@ -647,6 +689,17 @@ waveforms before the feature node"**: an **Audio Augmentation** stands after
 the feature node. A run always changes the waveforms before the features (and
 masks the features after Normalize), so move it between the Data Loader and
 the feature node.
+
+**"... comes after '...', and a run takes the silence out of the recordings
+before anything else reads them"**, **"... reads the recordings before 'Voice
+Activity'"**: a **Voice Activity** has one place, straight after the Data
+Loader, and every node that read the Data Loader's recordings reads it
+instead. See [Leave the silence out](#leave-the-silence-out).
+
+**"... leaves the shortest recording of '...' without its silence no step"**:
+with **Whole clip**, a recording is too short for the named layer once a Voice
+Activity took its silence out. Make that layer's kernel, stride or pool
+smaller, or lower the node's **Threshold**.
 
 **"the model's were not kept with it: train again"**: Run Test of a **Per
 bin** model whose checkpoint has no fitted statistics.

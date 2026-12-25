@@ -223,6 +223,15 @@ struct AudioFrameValues {
 };
 
 /**
+ * The Voice Activity node's settings (TOFIX251 251.21b): the preparation takes
+ * the silence out of each recording, whole, before a clip is cut from it.
+ */
+struct AudioVoiceActivity {
+    audio::VoiceActivitySpec spec;
+    audio::SilenceTrim trim = audio::SilenceTrim::Ends;
+};
+
+/**
  * What a feature node computes beside its spec (TOFIX251 251.21c). As made:
  * nothing of it, so a graph saved before these settings reads as it did.
  */
@@ -266,6 +275,8 @@ struct AudioPreprocessingConfig {
     AudioDeltas deltas = AudioDeltas::None;
     int delta_win_length = 5;  // frames: odd, kMinDeltaWindow .. kMaxDeltaWindow (audio_features.h)
     AudioFeatureOptions options;
+    // The Voice Activity node's (TOFIX251 251.21b); unset without one.
+    std::optional<AudioVoiceActivity> voice_activity;
     int64_t clip_samples = 0;
     AudioClipMode clip_mode = AudioClipMode::Head;
 

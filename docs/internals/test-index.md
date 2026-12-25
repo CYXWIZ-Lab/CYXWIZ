@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 523 | 380 |
+| Engine tests | 524 | 380 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -417,6 +417,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_audio_normalize` | Audio features are scaled only by the graph's Normalize: nothing hidden. | yes |
 | `test_audio_player` | The sound player on miniaudio's null device, which takes the samples in real time and plays nothing. | yes |
 | `test_audio_preparation` | What an audio run's checkpoint records about its recordings and their features, and who reads it. | yes |
+| `test_audio_voice_activity` | The Voice Activity node: the silence taken out of every recording when it is prepared, before a clip is cut from it. | no |
 | `test_audio_wired_roles` | An audio Validation / Test dataset wired to the Data Split, as training and Run Test read it. | yes |
 | `test_cache_prune` | The prepared-data caches' rule. | yes |
 | `test_cloud_job_datasets` | The Engine's side of a CyxCloud dataset in a remote job. | yes |

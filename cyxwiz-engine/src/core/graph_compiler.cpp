@@ -3864,18 +3864,27 @@ void ApplyAudioWaveformShape(TrainingConfiguration& config, const std::vector<gu
 // The feature nodes linked straight from the
 // audio pin of a Data Loader that gives a paired speech set's parts, in link
 // order (TOFIX251 251.14, Q15 R1; 251.13b). One the model does not read gives
-// the frames a run counts the durations in; its output can stay unlinked.
+// the frames a run counts the durations in; its output can stay unlinked. A
+// Voice Activity between them is passed over: it gives the same recordings
+// without their silence.
 std::vector<const gui::MLNode*> FeatureNodesOnAudioPin(const gui::MLNode& source, const std::vector<gui::MLNode>& nodes,
                                                        const std::vector<gui::NodeLink>& links) {
     std::vector<const gui::MLNode*> found;
     if (!gui::IsPairedSpeechDataLoader(source)) return found;
     for (const auto& pin : source.outputs) {
         if (pin.name != "audio") continue;
-        for (const auto& link : links) {
-            if (link.from_pin != pin.id) continue;
-            const gui::MLNode* node = FindNodeById(nodes, link.to_node);
-            if (node && IsAudioFeatureNode(node->type) && std::find(found.begin(), found.end(), node) == found.end())
-                found.push_back(node);
+        std::vector<int> pins{pin.id};
+        for (size_t i = 0; i < pins.size(); ++i) {
+            for (const auto& link : links) {
+                if (link.from_pin != pins[i]) continue;
+                const gui::MLNode* node = FindNodeById(nodes, link.to_node);
+                if (!node) continue;
+                if (IsAudioFeatureNode(node->type) && std::find(found.begin(), found.end(), node) == found.end())
+                    found.push_back(node);
+                if (node->type == gui::NodeType::VoiceActivity && !node->outputs.empty() &&
+                    std::find(pins.begin(), pins.end(), node->outputs.front().id) == pins.end())
+                    pins.push_back(node->outputs.front().id);
+            }
         }
     }
     return found;
@@ -3910,6 +3919,18 @@ const gui::NodeLink* LinkInto(const gui::MLNode& node, size_t input, const std::
     return nullptr;
 }
 
+// `link`, or when it comes from a Voice Activity the link into that: where the
+// recordings themselves come from.
+const gui::NodeLink* PastVoiceActivity(const gui::NodeLink* link, const std::vector<gui::MLNode>& nodes,
+                                       const std::vector<gui::NodeLink>& links) {
+    for (size_t i = 0; link && i < nodes.size(); ++i) {
+        const gui::MLNode* from = FindNodeById(nodes, link->from_node);
+        if (!from || from->type != gui::NodeType::VoiceActivity) break;
+        link = LinkInto(*from, 0, links);
+    }
+    return link;
+}
+
 // Whether `durations` counts the frames of the Data Loader's text: its
 // durations pin, or a Monotonic Alignment whose Means come from its text pin.
 bool DurationsOfTheText(const gui::NodeLink& durations, const std::vector<gui::MLNode>& nodes,
@@ -3922,6 +3943,48 @@ bool DurationsOfTheText(const gui::NodeLink& durations, const std::vector<gui::M
            ComesFromPin(LinkInto(*aligner, 0, links), text ? text->pin_id : -1, links);
 }
 
+// A Voice Activity (TOFIX251 251.21b) is run when the recordings are prepared,
+// before anything else reads them, and there is one prepared set: so one such
+// node, on the recordings themselves, and nothing that reads them past it.
+void CheckVoiceActivityPlace(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                             const std::vector<gui::NodeLink>& links) {
+    const gui::MLNode* first = nullptr;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::VoiceActivity) continue;
+        if (first) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node.name + "': the graph has another Voice Activity node, '" + first->name +
+                         "', and a run takes the silence out once: keep one of them",
+                     node.id, node.name, errors::Compiler::InvalidConnectivity);
+            continue;
+        }
+        first = &node;
+        const gui::NodeLink* recordings = LinkInto(node, 0, links);
+        const gui::MLNode* from = recordings ? FindNodeById(nodes, recordings->from_node) : nullptr;
+        if (!from) continue;  // an unwired pin is the required-input check's
+        if (from->type == gui::NodeType::VoiceActivity) continue;  // the second one is refused above
+        if (from->type != gui::NodeType::DataLoader && from->type != gui::NodeType::DataSplit &&
+            from->type != gui::NodeType::DataInput) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node.name + "' comes after '" + from->name + "', and a run takes the silence out of the "
+                         "recordings before anything else reads them: wire it from the Data Loader, and '" +
+                         from->name + "' after it",
+                     node.id, node.name, errors::Compiler::InvalidConnectivity);
+            continue;
+        }
+        for (const auto& link : links) {
+            if (link.from_pin != recordings->from_pin || link.to_node == node.id) continue;
+            const gui::MLNode* reader = FindNodeById(nodes, link.to_node);
+            // A loss's Targets are the prepared features, trimmed as they are.
+            if (!reader || reader->type == gui::NodeType::VoiceActivity || IsLossNode(*reader)) continue;
+            AddIssue(config, IssueLevel::Error,
+                     "'" + reader->name + "' reads the recordings before '" + node.name + "', which takes the silence "
+                         "out of them for the whole run: wire it from '" + node.name + "'",
+                     reader->id, reader->name, errors::Compiler::InvalidConnectivity);
+        }
+    }
+}
+
 // A run's audio order is fixed (TOFIX251 251.10d, B1): the Audio
 // Augmentation's gain and noise on the waveforms, then the feature node, then
 // Normalize on its features, then the masks. The nodes' places on the canvas
@@ -3930,7 +3993,9 @@ bool DurationsOfTheText(const gui::NodeLink& durations, const std::vector<gui::M
 // Both are refused by name, saying where the node goes.
 void CheckAudioNodeOrder(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
                          const std::vector<gui::NodeLink>& links, const std::unordered_set<int>& training_path_ids) {
-    if (config.preprocessing_domain != PreprocessingDomain::Audio || !config.audio_preprocessing.has_feature_node) return;
+    if (config.preprocessing_domain != PreprocessingDomain::Audio) return;
+    CheckVoiceActivityPlace(config, nodes, links);
+    if (!config.audio_preprocessing.has_feature_node) return;
     const gui::MLNode* feature = FindNodeById(nodes, config.audio_preprocessing.feature_node_id);
     if (!feature) return;
     // Whether data flows from `from` to `to` along the links.
@@ -6357,6 +6422,11 @@ TrainingConfiguration GraphCompiler::Compile(
                          node->id, node->name, errors::Compiler::InvalidConnectivity);
         } else if (unread.size() == 1) {
             const gui::MLNode& feature = *unread.front();
+            // Its frames are the trimmed recordings' with a Voice Activity before it.
+            const gui::NodeLink* recordings = LinkInto(feature, 0, links);
+            if (const gui::MLNode* before = recordings ? FindNodeById(nodes, recordings->from_node) : nullptr;
+                before && before->type == gui::NodeType::VoiceActivity)
+                ExtractPreprocessing(*before, config);
             ExtractPreprocessing(feature, config);
             ApplyAudioFeatureShape(feature, config);
             AddIssue(config, IssueLevel::Info,
@@ -9594,13 +9664,20 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
 
 // --- Audio extractors (Phase 2.1) ---
 //
-// The feature node's parameters (has_feature_node) and the Audio Augmentation
-// node's (has_augmentation, augmentation) go into config.audio_preprocessing.
+// The feature node's parameters (has_feature_node), the Voice Activity node's
+// (voice_activity) and the Audio Augmentation node's (has_augmentation,
+// augmentation) go into config.audio_preprocessing.
 // AudioDatasetBatcher makes the features from this alone; without a feature
 // node the compiler reports CW-C-0205 and the batcher refuses.
 
 static void ExtractAudioFeature(const gui::MLNode& node, TrainingConfiguration& config) {
     if (const std::string error = ReadAudioFeatureNode(node, config.audio_preprocessing); !error.empty())
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + error, node.id, node.name,
+                 errors::Compiler::InvalidParameter);
+}
+
+static void ExtractVoiceActivity(const gui::MLNode& node, TrainingConfiguration& config) {
+    if (const std::string error = ReadVoiceActivityNode(node, config.audio_preprocessing); !error.empty())
         AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + error, node.id, node.name,
                  errors::Compiler::InvalidParameter);
 }
@@ -9700,6 +9777,7 @@ static const PreprocessingNodeSpec kPreprocessingSpecs[] = {
     {gui::NodeType::MFCC,               PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::KaldiFilterbank,    PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::Chroma,             PreprocessingDomain::Audio,       ExtractAudioFeature},
+    {gui::NodeType::VoiceActivity,      PreprocessingDomain::Audio,       ExtractVoiceActivity},
     {gui::NodeType::AudioAugmentation,  PreprocessingDomain::Audio,       ExtractAudioAugmentation},
     {gui::NodeType::Pitch,              PreprocessingDomain::Audio,       nullptr},  // CompilePitch reads it
     // Text (Arrow materializer path; extract shape only)
@@ -10698,6 +10776,10 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
                          "': choose Align on " + quoted + ", or remove the Monotonic Alignment node.",
                      node.id, node.name, errors::Compiler::InvalidConnectivity);
         }
+        for (const auto& node : nodes)
+            if (node.type == gui::NodeType::VoiceActivity)
+                AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + kSpeechSilenceDurationsRefusal, node.id,
+                         node.name, errors::Compiler::InvalidConnectivity);
     }
 
     // Each loss's target part (TOFIX251 251.15). A loss whose prediction is
@@ -11277,7 +11359,7 @@ void GraphCompiler::CompilePitch(const std::vector<gui::MLNode>& nodes, const st
         first = &node;
 
         // An unwired pin is the required-input check's.
-        const gui::NodeLink* waveform = LinkInto(node, 0, links);
+        const gui::NodeLink* waveform = PastVoiceActivity(LinkInto(node, 0, links), nodes, links);
         const bool on_audio = waveform && audio && waveform->from_pin == audio->pin_id;
         if (waveform && !on_audio)
             issue(IssueLevel::Error, name + " measures the recordings: wire it from the Data Loader's audio pin.",

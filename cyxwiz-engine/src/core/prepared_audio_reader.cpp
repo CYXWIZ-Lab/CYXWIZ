@@ -3,6 +3,7 @@
 #include "audio_augmentation.h"
 #include "audio_clip_policy.h"
 #include "audio_normalize.h"
+#include "audio_shortest_clip.h"
 #include "batch_uploads.h"
 #include "device_data_budget.h"
 #include "normalize_divisor.h"
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -91,12 +93,33 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
         if (prepared.set->RowOf(row) < 0)
             throw std::runtime_error("the prepared audio set " + PathText(prepared.set->Path()) + " has no row for '" +
                                      manifest_->rows[row].path + "'");
+    if (prepared_check_)
+        if (const std::string refusal = prepared_check_(*prepared.set); !refusal.empty()) throw std::runtime_error(refusal);
+    // The pitch set is trimmed as the audio set is, which says so.
+    if (const auto& activity = prepared.set->Activity(); activity && preprocessing_.feature_type != AudioFeatureType::Pitch) {
+        spdlog::info("{}: Voice Activity: {}", name_, VoiceActivityKeptText(*activity));
+        if (const std::string whole = VoiceActivityKeptWholeText(*activity); !whole.empty())
+            spdlog::warn("{}: Voice Activity: {}", name_, whole);
+    }
     if (prepared.from_cache)
         spdlog::info("Reading the {} prepared recordings from {}", prepared.set->Count(), PathText(prepared.set->Path()));
     set_ = std::move(prepared.set);
     longest_row_ = 0;
     for (size_t i = 0; i < set_->Count(); ++i) longest_row_ = std::max(longest_row_, static_cast<size_t>(set_->Length(i)));
     RecordFeatureDevice(prepared.from_cache);
+}
+
+std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config,
+                                                                             const DataRegistry::AudioDatasetEntry& entry) {
+    if (!config.audio_preprocessing.voice_activity || entry.clip_mode != AudioClipMode::Whole) return {};
+    const std::filesystem::path& from = entry.csv_path.empty() ? entry.folder_path : entry.csv_path;
+    return [run = std::make_shared<const TrainingConfiguration>(config),
+            name = "'" + PathText(from.filename()) + "' without its silence"](const PreparedAudioSet& set) {
+        const auto& activity = set.Activity();
+        if (!activity) return std::string();
+        const auto refusal = RefuseShortestClip(*run, {activity->sample_rate, activity->shortest, activity->longest}, name);
+        return refusal ? refusal->message : std::string();
+    };
 }
 
 af::array PreparedAudioReader::ClipFeatures(const size_t* indices, size_t actual_size, bool train, uint64_t round,

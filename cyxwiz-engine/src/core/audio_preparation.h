@@ -51,6 +51,9 @@ struct AudioPreparation {
     // The pitch the model reads beside the feature (TOFIX251 251.20b); unset
     // when it reads none, as in every record written before it.
     std::optional<AudioPitchConfig> pitch;
+    // The silence taken out of every recording first (TOFIX251 251.21b); unset
+    // when none is, as in every record written before it.
+    std::optional<AudioVoiceActivity> voice_activity;
 };
 
 // The run's; unset when it reads no audio (a graph whose data is not audio).

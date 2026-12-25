@@ -1019,6 +1019,7 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::Pitch:
         case NodeType::KaldiFilterbank:
         case NodeType::Chroma:
+        case NodeType::VoiceActivity:
         case NodeType::MFCC: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;

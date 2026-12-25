@@ -102,10 +102,10 @@ TEST_CASE("Pitch prepares the batch and Duration Average is a layer of the train
     }
 }
 
-TEST_CASE("Kaldi Filterbank and Chroma prepare the batch as a Mel Spectrogram does",
+TEST_CASE("Kaldi Filterbank, Chroma and Voice Activity prepare the batch as a Mel Spectrogram does",
           "[pipeline_runtime_capabilities][audio]") {
     const auto mel = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::MelSpectrogram);
-    for (const auto type : {gui::NodeType::KaldiFilterbank, gui::NodeType::Chroma}) {
+    for (const auto type : {gui::NodeType::KaldiFilterbank, gui::NodeType::Chroma, gui::NodeType::VoiceActivity}) {
         const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
         REQUIRE(support.compile_supported == mel.compile_supported);
         REQUIRE(support.training_supported == mel.training_supported);

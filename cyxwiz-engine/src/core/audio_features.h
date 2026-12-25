@@ -31,6 +31,7 @@ inline constexpr std::array<const char*, 4> kAudioKaldiWindowWords{"povey", "han
 // The Scale of a Spectrogram and a Mel Spectrogram that is no FeatureScale:
 // AudioFeatureOptions::pcen.
 inline constexpr const char* kAudioPcenWord = "pcen";
+inline constexpr std::array<const char*, 2> kAudioTrimWords{"ends", "all"};  // audio::SilenceTrim
 // AudioFrameValues, in the order a frame holds them.
 inline constexpr std::array<const char*, 5> kAudioFrameValueWords{"rms", "zero_crossings", "spectral_centroid",
                                                                   "spectral_bandwidth", "spectral_rolloff"};
@@ -72,6 +73,14 @@ std::string ReadPitchNode(const ::gui::MLNode& node, AudioPitchConfig& pitch);
 // its maximum, mask counts 0 to kMaxAudioMasks and widths 1 or more. Empty, or
 // the parameter that cannot be used and why.
 std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
+
+// Reads a Voice Activity node into config.voice_activity; as above.
+std::string ReadVoiceActivityNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
+
+// The frames voice activity is judged on, the same whatever the feature node's
+// are: 25 ms through a Hann window every 10 ms, centred. So a recording is
+// trimmed alike for every feature.
+audio::AudioFeatureSpec AudioActivityFrames(int sample_rate);
 
 // The node's spec on clips at `sample_rate`.
 audio::AudioFeatureSpec AudioFeatureSpecOf(const AudioPreprocessingConfig& config, int sample_rate);
