@@ -61,8 +61,8 @@ Status Test(bool pass) { return pass ? Status::Match : Status::Block; }
 struct Evidence {
     CheckpointManifestV2 manifest;
     TrainingResumeRuntime runtime;
-    std::map<int, bool> frozen;
-    std::map<std::string, std::string> providers;
+    std::map<int, bool> frozen{};
+    std::map<std::string, std::string> providers{};
 };
 
 std::optional<Evidence> ReadEvidence(const TrainingRunRecord& run, const std::filesystem::path& root) {

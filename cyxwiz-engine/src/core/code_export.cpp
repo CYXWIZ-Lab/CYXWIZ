@@ -3184,10 +3184,10 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
     struct Head {
         const MLNode* loss = nullptr;
         std::string target;  // the loop's variable
-        std::string name;
+        std::string name{};
         bool masked = false;
         bool logged = false;  // reads log(1 + target)
-        std::string read;     // the variable its term reads: the target, or its log
+        std::string read{};   // the variable its term reads: the target, or its log
         const MLNode* made = nullptr;  // the layer that makes it (MadeTargetOf)
     };
     // The forward's arguments, by name.

@@ -47,6 +47,7 @@ std::string WhatItCarries(PinType type) {
         case PinType::Loss: return "a loss";
         case PinType::Optimizer: return "an optimizer";
         case PinType::Environment: return "an environment";
+        case PinType::Task: return "a task's terms";
         case PinType::State: return "fitted values";
     }
     return "rows";

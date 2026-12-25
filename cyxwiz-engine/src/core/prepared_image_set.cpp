@@ -349,11 +349,11 @@ struct SetHeader {
     const std::vector<int>& labels;
     const std::vector<std::string>& files;
     const std::vector<std::string>& class_names;
-    std::string key;
-    std::string folder, labels_csv;  // the image Data Input it was made from
+    std::string key{};
+    std::string folder{}, labels_csv{};  // the image Data Input it was made from
     size_t height = 0, width = 0, channels = 3;
-    std::string mode;
-    std::vector<std::string> unreadable;
+    std::string mode{};
+    std::vector<std::string> unreadable{};
     json fixed = json::array();  // transforms done at prepare time
 };
 
