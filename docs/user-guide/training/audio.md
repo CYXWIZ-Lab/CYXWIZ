@@ -136,7 +136,7 @@ layers, and a global pool before **Dense**, as on features.
 - **Normalize**: **Per clip** scales each clip by its own samples' mean and
   standard deviation, and **Same for every channel** works as on any data.
   **Per bin** needs feature rows and is refused.
-- **Audio Augmentation**: gain and noise run on the waveform. Its frequency and
+- **Audio Augmentation**: gain, rooms and noise run on the waveform. Its frequency and
   time masks are measured in bins and frames, so they are refused: set both
   mask probabilities to 0, or add a feature node.
 - With **Whole clip**, each clip carries its length in samples, and every
@@ -446,20 +446,22 @@ It changes each Train clip of a training pass, each step with its own chance
 | Step | What it does | Settings (default) |
 | --- | --- | --- |
 | **Gain** | Multiplies the clip by 10^(g / 20), g drawn between the two values, in dB. Nothing is clipped. | 0.5, -6 to 6 dB |
-| **Noise** | Adds Gaussian noise at a signal-to-noise ratio drawn between the two values, measured over the clip's own samples. A silent clip gets none. | 0.5, 10 to 30 dB |
+| **Room** | Adds the echo of a room, recorded or made by the Engine. See [Put the clips in rooms](#put-the-clips-in-rooms). | 0.5; off until rooms are connected or made |
+| **Recorded noise** | Adds a piece of one of your noise recordings. See [Add recorded noise](#add-recorded-noise). | 0.5, 5 to 25 dB; off until noise is connected |
+| **Gaussian noise** | Adds even, made noise at a signal-to-noise ratio drawn between the two values, measured over the clip's own samples. A silent clip gets none. | 0.5, 10 to 30 dB |
 | **Frequency masks** | Sets bands of up to the given bins to 0 in every frame (SpecAugment). With **Deltas**, each band at the same bins of the values, the deltas and the delta-deltas. | 0.5, 1 mask of up to 10 bins |
 | **Time masks** | Sets runs of up to the given frames to 0 in every bin, inside the clip's own frames (SpecAugment). | 0.5, 1 mask of up to 20 frames |
 
-They are torchaudio's `gain`, `add_noise` and `mask_along_axis`, and are
-checked against them. Each clip's draws come from the run's seed, the epoch
+They run in this order. They are torchaudio's `gain`, `fftconvolve`,
+`add_noise` and `mask_along_axis`, and are checked against them. Each clip's draws come from the run's seed, the epoch
 and the clip, so a resumed run draws the same and every epoch draws new ones.
 **Validation**, **Test**, **Run Test**, **Local Debug**'s sample and the
 **Per bin** statistics read every clip as it is.
 
 Where each step runs:
 
-- **Gain**, then **noise**, change the waveform before the feature node. The
-  prepared audio set then keeps the recordings whole and the features are
+- **Gain**, **Room** and both **noises** change the waveform before the
+  feature node. The prepared audio set then keeps the recordings whole and the features are
   computed for every batch on the training device, which is slower than
   reading prepared features.
 - The **masks** run on the features after **Normalize**, so a masked value is
@@ -480,6 +482,68 @@ gain again, **Per bin** keeps it.
 
 The Console says once where the augmentation ran ("Train clips augmented on
 ...") and what it draws. A graph can have one **Audio Augmentation** node.
+
+### Add recorded noise
+
+A model that will hear a street, a fan or a kitchen learns more from those
+sounds than from Gaussian noise. Give it a folder of them:
+
+1. Put the noise recordings in a folder inside another folder, such as
+   `noises/street/` and `noises/fan/`, and add a second **Data Input** set to
+   the outer folder (`noises`) with **Labels from** at **Class folders**. The
+   folders' names are not used.
+2. Connect its output straight to the **Noise** pin of the **Audio
+   Augmentation**, with no Data Split and no Data Loader between: the noises
+   are no rows of the run.
+3. Open **Recorded noise** in **Properties**. It says how many recordings it
+   reads, and sets:
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| **Probability** | The chance a Train clip gets a noise. 0 = never. | 0.5 |
+| **SNR min (dB)**, **SNR max (dB)** | How far the clip stands above the noise, drawn between the two. Lower: louder noise. | 5, 25 |
+
+Each clip that gets a noise draws one of the recordings and a place in it. A
+noise that ends before the clip does goes on at its beginning. The recordings
+are resampled to the run's **Sample rate** and read whole: their Data Input's
+own sample rate, clip length and labels are not used. The noise is added after
+the **Room** step, because a noise recording holds the room it was made in.
+
+Choose noises that are not the sounds the model has to tell apart. For real
+work, the noise part of [MUSAN](https://www.openslr.org/17/) is a common
+start (Creative Commons Attribution 4.0); take its speech and music parts only
+when other voices and music are what the model has to ignore.
+
+### Put the clips in rooms
+
+Recordings made close to a microphone sound dry; in use, the model hears them
+across a room. The **Room** step gives a Train clip the echo of one. **Rooms**
+says which:
+
+- **Recorded: the Rooms pin**. A second or third **Data Input** with a folder
+  of room recordings, set up as for the noises and connected straight to the
+  **Rooms** pin. A room recording (a room impulse response) is what a
+  microphone hears of one short, sharp sound in the room.
+  [RIRS_NOISES](https://www.openslr.org/28/) holds recorded and simulated ones
+  (Apache 2.0).
+- **Made by the Engine**. No recordings are needed: the echo is noise that
+  dies away, drawn anew for each clip.
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| **Probability** | The chance a Train clip gets a room's echo. 0 = never. | 0.5 |
+| **Echo length min (s)**, **Echo length max (s)** | Made rooms: the time the echo takes to fall by 60 dB, drawn between the two, at most 10 s. | 0.2, 0.8 |
+| **Direct sound min (dB)**, **Direct sound max (dB)** | Made rooms: how far the sound itself stands above its echo. Lower: further from the microphone. | 0, 12 |
+
+The clip itself stays as it is and the echo is added to it, so nothing moves
+in time and the loudness is not set back. An echo that would ring on past the
+clip's own end is cut there. In a made room every frequency dies away at the
+same rate; in a real one the high ones die faster, so recorded rooms are
+closer to the truth.
+
+Both kinds of recordings are prepared once, as the clips are (see [Prepared
+once](#prepared-once-read-by-every-run)). They are read by training only, and
+a run's checkpoint records which files they were.
 
 ## Name files in a labels CSV
 
@@ -598,15 +662,19 @@ What the set holds depends on the clip mode:
 | --- | --- | --- |
 | **Head**, **Centre**, **Whole clip** | Each clip's features | Takes its clips' features |
 | **Random (Train)** | Every recording whole, at the sample rate | Cuts its windows and computes their features |
-| Any mode with an **Audio Augmentation**'s gain or noise | Every recording whole, at the sample rate | Cuts, changes and computes each clip |
+| Any mode with an **Audio Augmentation**'s gain, room or noise | Every recording whole, at the sample rate | Cuts, changes and computes each clip |
 
 Either way a clip holds the same samples: a **Centre** window of a recording
-at another rate is the whole recording resampled, cut there, so turning gain
-or noise on changes no Validation or Test clip. Only the window and the few
+at another rate is the whole recording resampled, cut there, so turning gain,
+rooms or noise on changes no Validation or Test clip. Only the window and the few
 samples before it that the resampling filter reads are decoded.
 
+The recordings of an **Audio Augmentation**'s **Noise** and **Rooms** pins are
+prepared sets of their own, whole and at the run's sample rate, and are kept
+and read again in the same way.
+
 On a GPU the set stays in the device's memory for the run when it fits a
-quarter of it; otherwise, and on the CPU, each batch is read from the file
+quarter of it (the noises and the rooms: a quarter of that each); otherwise, and on the CPU, each batch is read from the file
 (on the CPU that is the faster way). The batches are the same either way. **num_workers** on the Data Loader does not change audio runs: the
 preparation decodes on every CPU core.
 
@@ -684,11 +752,25 @@ after it"**: a **Normalize** stands between the Data Loader and the feature
 node. A run always scales the features the feature node makes, so move the
 Normalize after the feature node.
 
-**"... comes after 'Mel Spectrogram', and a run puts its gain and noise on the
-waveforms before the feature node"**: an **Audio Augmentation** stands after
+**"... comes after 'Mel Spectrogram', and a run puts its gain, echo and noise
+on the waveforms before the feature node"**: an **Audio Augmentation** stands after
 the feature node. A run always changes the waveforms before the features (and
 masks the features after Normalize), so move it between the Data Loader and
 the feature node.
+
+**"its Noise pin reads '...', and it takes a Data Input directly"**: a Data
+Split, a Data Loader or another node stands between the noise recordings and
+the **Audio Augmentation**. Connect their **Data Input** to the pin itself. The
+same holds for the **Rooms** pin.
+
+**"... which gives the run its clips too"**, **"... holds the same recordings as
+'...', the run's clips"**: the pin reads the recordings the model trains on, so
+Train clips would hear Validation and Test clips. Add a **Data Input** for a
+folder of noises or rooms.
+
+**"... and a room recording (the echo of one short sound) has at most ... s"**:
+a file in the rooms' folder is too long to be a room recording. Take it out, or
+connect the folder to the **Noise** pin if it holds noises.
 
 **"... comes after '...', and a run takes the silence out of the recordings
 before anything else reads them"**, **"... reads the recordings before 'Voice

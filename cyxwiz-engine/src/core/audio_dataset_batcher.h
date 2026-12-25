@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,10 +29,10 @@ namespace cyxwiz {
  * device: every recording decoded once and the graph's feature node computed
  * on the part its clip mode takes (audio_clip_policy.h), each clip as if it
  * were alone (audio_features.h); with a Random window or an Audio
- * Augmentation's gain or noise, every recording whole, the features computed
+ * Augmentation's step on the waveforms, every recording whole, the features computed
  * per batch by the same core from its window. The Audio Augmentation changes a
  * training pass's Train clips only, on the device (audio_augmentation.h):
- * gain and noise on the waveforms, masks on the features after Normalize. On a GPU the set stays on the device for the run
+ * gain, room echo, recorded and Gaussian noise on the waveforms, masks on the features after Normalize. On a GPU the set stays on the device for the run
  * when it fits the device budget (device_data_budget.h); otherwise, and on
  * ArrayFire's CPU backend, each batch is read from the mapped file. No batch decodes a file. Then the graph's Normalize, if it
  * has one: nothing else scales the features. The batch is one Float32 tensor,
@@ -121,6 +122,12 @@ public:
     void SetPreparedCheck(std::function<std::string(const PreparedAudioSet&)> check) {
         reader_.SetPreparedCheck(std::move(check));
     }
+    // PreparedAudioReader::SetAugmentationRecordings (ReadAugmentationRecordings
+    // makes them for a run).
+    void SetAugmentationRecordings(std::shared_ptr<AugmentationRecordings> noise,
+                                   std::shared_ptr<AugmentationRecordings> rooms) {
+        reader_.SetAugmentationRecordings(std::move(noise), std::move(rooms));
+    }
     // The set it reads (null until prepared), and the recordings it decoded
     // (0 when the set came from the cache).
     const PreparedAudioSet* PreparedSet() const { return reader_.PreparedSet(); }
@@ -130,6 +137,8 @@ public:
 
     // The recordings it reads (AudioManifest::fingerprint).
     const std::string& FilesFingerprint() const { return manifest_->fingerprint; }
+    // Hz, as every clip is read.
+    int SampleRate() const { return reader_.SampleRate(); }
     // One clip's [frames, bins].
     const AudioFeatureShape& FeatureShape() const { return reader_.FeatureShape(); }
     // The clips in a part (Train, Val or Test), whatever the current phase.
@@ -179,5 +188,14 @@ std::string AudioPairedSpeechRefusal(const std::string& dataset_name, const Data
 std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(
     const DataRegistry::AudioDatasetEntry& entry, const TrainingConfiguration& config, int batch_size,
     const SampleSplitSettings& split, std::shared_ptr<const LabelPolicy>* run_labels = nullptr);
+
+// Gives a training run's batcher the recordings the Audio Augmentation's Noise
+// and Rooms pins read (TOFIX251 251.21a): the datasets of their Data Inputs, at
+// the batcher's sample rate. Only the batcher whose Train part trains needs
+// them; Validation, Test, Run Test and Local Debug change no clip. Gives the
+// datasets read with their files' fingerprints. Throws, naming the pin and the
+// dataset, when one is not loaded, holds paired speech, or cannot be read.
+std::map<std::string, std::string> ReadAugmentationRecordings(AudioDatasetBatcher& batcher,
+                                                              const TrainingConfiguration& config);
 
 } // namespace cyxwiz

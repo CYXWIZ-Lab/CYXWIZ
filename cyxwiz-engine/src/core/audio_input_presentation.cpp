@@ -5,6 +5,7 @@
 #include "audio_formats.h"
 #include "datasets/class_order.h"
 #include "graph_node_factory.h"
+#include "graph_topology_utils.h"
 #include "normalize_from_training.h"
 #include "paired_speech_text.h"
 #include "path_text.h"
@@ -365,8 +366,10 @@ FeatureAfterInput FindFeatureAfterInput(const std::vector<::gui::MLNode>& nodes,
     if (node_id) *node_id = -1;
     std::set<int> seen{input_id};
     std::vector<int> frontier{input_id};
+    if (RecordingsInputIds(nodes, links).count(input_id)) return FeatureAfterInput::Recordings;
+    const auto rows = LinksOfRows(nodes, links);
     for (size_t i = 0; i < frontier.size(); ++i) {
-        for (const auto& link : links) {
+        for (const auto& link : rows) {
             if (link.from_node != frontier[i] || !seen.insert(link.to_node).second) continue;
             const auto next =
                 std::find_if(nodes.begin(), nodes.end(), [&](const ::gui::MLNode& n) { return n.id == link.to_node; });
@@ -804,15 +807,19 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
     if (node.type == ::gui::NodeType::AudioAugmentation) {
         AudioPreprocessingConfig read;
         if (!ReadAudioAugmentationNode(node, read).empty()) return rows;  // the settings say what is wrong
-        const AudioAugmentationSpec& spec = read.augmentation;
+        AudioAugmentationSpec& spec = read.augmentation;
+        if (compiled) {  // what its Noise and Rooms pins read
+            spec.noise_dataset = compiled->audio_preprocessing.augmentation.noise_dataset;
+            spec.rooms_dataset = compiled->audio_preprocessing.augmentation.rooms_dataset;
+        }
         rows.push_back({"Computes", "Per Train clip, each step with its own probability: " +
                                         AudioAugmentationSummary(spec) +
                                         ". Drawn from the run's seed, the epoch and the clip: a resumed run draws "
                                         "the same."});
         std::string where;
         if (spec.OnWaveforms())
-            where = "gain then noise on each batch's waveforms, before the feature node (the prepared audio set keeps "
-                    "the recordings whole and the features are computed every batch)";
+            where = "the steps before the masks, in that order, on each batch's waveforms, before the feature node (the "
+                    "prepared audio set keeps the recordings whole and the features are computed every batch)";
         if (spec.OnFeatures())
             where += std::string(where.empty() ? "" : "; ") +
                      "masks on each batch's features after Normalize, set to 0 (the mean after a per-clip or per-bin "
@@ -833,7 +840,8 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
         rows.push_back({"Runs in", "Train only. Validation, Test, Run Test, Local Debug's sample and the per-bin "
                                    "Normalize statistics read every clip unchanged."});
         rows.push_back({"Matches", "torchaudio gain, add_noise (the noise added inside each clip's own samples; a "
-                                   "silent clip is left as it is) and mask_along_axis"});
+                                   "silent clip is left as it is) and mask_along_axis; a room's echo is its "
+                                   "fftconvolve with the response after its direct sound, added to the clip"});
         return rows;
     }
     if (!IsAudioFeatureNode(node.type)) return rows;
@@ -889,9 +897,9 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
     rows.push_back({"Gives", gives});
     // Where the prepared audio set computes them (prepared_audio_set.h):
     // once, or per batch from the whole recordings for a Random window or an
-    // Audio Augmentation's gain or noise.
+    // Audio Augmentation's gain, noise or echo.
     std::string when = "once when training starts, kept in the project's prepared audio set (on every batch with "
-                       "Random (Train) or an Audio Augmentation's gain or noise)";
+                       "Random (Train) or an Audio Augmentation's gain, noise or echo)";
     if (same_node)
         when = PreparedAudioKindFor(compiled->audio_preprocessing.clip_mode, compiled->audio_preprocessing) ==
                        PreparedAudioKind::Waveform
@@ -1555,7 +1563,7 @@ std::string PairedPartsText(const AudioManifest& manifest, const SampleSplitSett
 MelTargets PairedMelTargets(FeatureAfterInput found, const AudioPreprocessingConfig& feature, const AudioManifest* manifest,
                             int sample_rate) {
     MelTargets mel;
-    if (found == FeatureAfterInput::None) {
+    if (found == FeatureAfterInput::None || found == FeatureAfterInput::Recordings) {
         mel.warning = "No Mel Spectrogram after this input: a speech model's targets are the Mel frames of each recording.";
         return mel;
     }

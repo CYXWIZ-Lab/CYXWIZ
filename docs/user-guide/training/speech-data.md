@@ -322,7 +322,7 @@ Compile refuses, each by name:
 | An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
 | No Mel Spectrogram, Spectrogram or MFCC on the audio pin | Link the Data Loader's audio pin to a Mel Spectrogram (or another feature node), whose frames count the durations; when the model does not read the audio, its output can stay unlinked. The raw waveform is not read for paired speech |
 | Two feature nodes linked from the audio pin, and the model reads neither | Keep one: Compile cannot tell which one counts the frames |
-| An Audio Augmentation on the path | Remove it: its gain, noise and masks would change the Mel frames the model learns to make |
+| An Audio Augmentation on the path | Remove it: its gain, rooms, noise and masks would change the Mel frames the model learns to make |
 | A layer that needs one number of frames (a Flatten on the Mel frames) | End the frames first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool: a batch is as long as its longest recording, and paired speech has no clip mode to choose |
 | A layer that reads lengths reached by two padded pins ("'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") | Give each such layer one padded pin's rows: join the text and the audio with a Cross Attention, or after a pool |
 | A Pair or Triplet Dataset Builder, or a metric-learning loss | Remove it: metric learning pairs one input's rows by their class, and the set gives its parts on named pins |

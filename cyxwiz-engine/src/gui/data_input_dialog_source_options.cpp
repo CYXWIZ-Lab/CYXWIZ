@@ -813,7 +813,8 @@ void DataInputDialog::RenderAudioLoading() {
                          cyxwiz::kWholeClipLengthReaders + " read.")
                             .c_str());
     // No feature node: the model reads the raw waveform, and the card says so;
-    // a feature node whose settings are wrong gives no frame line.
+    // a feature node whose settings are wrong gives no frame line, and neither
+    // do the recordings of an Audio Augmentation's pin.
     cyxwiz::AudioPreprocessingConfig feature;
     int feature_id = -1;
     const audio_view::FeatureAfterInput after =
@@ -828,7 +829,10 @@ void DataInputDialog::RenderAudioLoading() {
     if (clip_key != audio_clip_view_for_) {
         audio_clip_view_for_ = clip_key;
         audio_clip_view_ = audio_view::MakeClipView(clip_mode_, duration_sec_, sample_rate_, facts,
-                                                    after == audio_view::FeatureAfterInput::Invalid ? nullptr : &feature);
+                                                    after == audio_view::FeatureAfterInput::Invalid ||
+                                                            after == audio_view::FeatureAfterInput::Recordings
+                                                        ? nullptr
+                                                        : &feature);
     }
     const audio_view::ClipView& clip = audio_clip_view_;
     if (clip.shows_length) {

@@ -414,7 +414,7 @@ GetPipelineFailClosedRuntimeCapabilities() {
         {"Grayscale", "Grayscale is a training image transform: the image batcher runs it on the ArrayFire device between Resize and Normalize; PipelineExecutor image transforms are not implemented",
          gui::NodeType::Grayscale, std::nullopt, false,
          PipelineBackendPrimitiveEvidence::ProvenNodePrimitive},
-        {"AudioAugmentation", "Audio Augmentation is a training audio transform: the audio batcher runs its gain and noise on the waveforms and its masks on the features, on the ArrayFire device, for Train clips only; PipelineExecutor audio transforms are not implemented",
+        {"AudioAugmentation", "Audio Augmentation is a training audio transform: the audio batcher runs its gain, room echo and noise on the waveforms and its masks on the features, on the ArrayFire device, for Train clips only; PipelineExecutor audio transforms are not implemented",
          gui::NodeType::AudioAugmentation, std::nullopt, false,
          PipelineBackendPrimitiveEvidence::ProvenNodePrimitive},
         {"Normalize", "Normalize is a training preprocessing contract node; PipelineExecutor tensor normalization is not implemented",
@@ -1523,19 +1523,19 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "its cached analysis is judged at compile time; the image batcher leaves the rejected files out"},
         {gui::NodeType::Spectrogram, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
-         "an augmentation's gain or noise), read in Train, Run Test and Local Debug"},
+         "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
         {gui::NodeType::MelSpectrogram, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
-         "an augmentation's gain or noise), read in Train, Run Test and Local Debug"},
+         "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
         {gui::NodeType::MFCC, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
-         "an augmentation's gain or noise), read in Train, Run Test and Local Debug"},
+         "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
         {gui::NodeType::KaldiFilterbank, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
-         "an augmentation's gain or noise), read in Train, Run Test and Local Debug"},
+         "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
         {gui::NodeType::Chroma, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
-         "an augmentation's gain or noise), read in Train, Run Test and Local Debug"},
+         "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
         {gui::NodeType::VoiceActivity, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set takes each recording's silence out once on the training device, before a clip is cut from "
          "it, read in Train, Run Test and Local Debug"},
@@ -1543,7 +1543,7 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "the prepared audio set measures it once on the training device, one value a Mel frame, and the speech batch "
          "brings it normalized"},
         {gui::NodeType::AudioAugmentation, PipelineTrainingSupportRole::Preprocessing,
-         "the audio batcher draws it per Train clip on the training device (gain and noise on the waveforms, masks on "
+         "the audio batcher draws it per Train clip on the training device (gain, room echo and noise on the waveforms, masks on "
          "the features), read in Train only; Validation, Test, Run Test and Local Debug's sample are unchanged"},
         {gui::NodeType::DataInput, PipelineTrainingSupportRole::DataSource,
          "compiled as the configured project dataset source for training"},

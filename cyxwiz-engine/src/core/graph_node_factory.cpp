@@ -1644,7 +1644,8 @@ bool IsPairedSpeechDataLoader(const MLNode& node) {
 
 const MLNode* DataInputUpstreamOf(const MLNode& node, const std::vector<MLNode>& nodes,
                                   const std::vector<NodeLink>& links) {
-    return DataInputAmong(cyxwiz::CollectAncestorNodeIds(node.id, links), nodes);
+    // Not the recordings an Audio Augmentation's own pins read.
+    return DataInputAmong(cyxwiz::CollectAncestorNodeIds(node.id, cyxwiz::LinksOfRows(nodes, links)), nodes);
 }
 
 const MLNode* PairedSpeechSourceOf(const MLNode& node, const std::vector<MLNode>& nodes,

@@ -1,6 +1,6 @@
 // The prepared audio set (prepared_audio_set.h): every recording of an audio
 // Data Input decoded once, its features computed once (or, for a Random
-// window or an Audio Augmentation's gain or noise, the recording kept whole), kept in
+// window or an Audio Augmentation's gain, noise or echo, the recording kept whole), kept in
 // cache/audio and read by every later run of the same recordings and
 // settings. Checked here: a second run decodes nothing; a changed file makes
 // a new set; the set's features are the clip's own, computed alone, but for
@@ -241,7 +241,7 @@ cyxwiz::AudioPreprocessingConfig Augmented(bool waveforms, bool masks) {
 }
 
 // Head and Centre keep fixed rows of the length cap's frames, Whole each
-// clip's own; Random and an augmentation's gain or noise keep whole
+// clip's own; Random and an augmentation's gain, noise or echo keep whole
 // recordings; masks alone keep the features. Each row is
 // the clip's own, computed alone from its file. The set computes its clips
 // together, and MKL on an AVX2 or AVX-512 CPU rounds a clip of a batch
@@ -930,7 +930,7 @@ void TestAugmentation(const fs::path& root, Entry entry) {
     noise_only.noise_probability = 1.0f;
     noise_only.snr_min_db = 5.0f;
     noise_only.snr_max_db = 25.0f;
-    const std::vector<float> noisy = read(cyxwiz::AugmentAudioWaveforms(waves, own, rows, kRound, noise_only, "test"));
+    const std::vector<float> noisy = read(cyxwiz::AugmentAudioWaveforms(waves, own, rows, kRound, noise_only, 16000, {}, "test"));
     bool snr_as_drawn = true, padding_kept = true, silent_kept = true;
     for (size_t c = 0; c < 2; ++c) {
         double signal = 0.0, noise = 0.0;
@@ -956,7 +956,7 @@ void TestAugmentation(const fs::path& root, Entry entry) {
     cyxwiz::AudioAugmentationSpec gain_only;
     gain_only.gain_probability = 1.0f;
     gain_only.noise_probability = 0.0f;
-    const std::vector<float> gained = read(cyxwiz::AugmentAudioWaveforms(waves, own, rows, kRound, gain_only, "test"));
+    const std::vector<float> gained = read(cyxwiz::AugmentAudioWaveforms(waves, own, rows, kRound, gain_only, 16000, {}, "test"));
     bool gain_as_drawn = true;
     for (size_t c = 0; c < 2; ++c) {
         const float g = cyxwiz::DrawAudioWaveform(gain_only, kRound, rows[c]).gain_db;
@@ -975,9 +975,9 @@ void TestAugmentation(const fs::path& root, Entry entry) {
     both.gain_probability = 1.0f;
     const af::array swapped = af::join(1, waves.col(1), waves.col(0));
     const std::vector<float> forward =
-        read(cyxwiz::AugmentAudioWaveforms(waves(af::span, af::seq(0, 1)), {own0, own1}, {rows[0], rows[1]}, kRound, both, "test"));
+        read(cyxwiz::AugmentAudioWaveforms(waves(af::span, af::seq(0, 1)), {own0, own1}, {rows[0], rows[1]}, kRound, both, 16000, {}, "test"));
     const std::vector<float> backward =
-        read(cyxwiz::AugmentAudioWaveforms(swapped, {own1, own0}, {rows[1], rows[0]}, kRound, both, "test"));
+        read(cyxwiz::AugmentAudioWaveforms(swapped, {own1, own0}, {rows[1], rows[0]}, kRound, both, 16000, {}, "test"));
     double worst = 0.0;
     for (int64_t i = 0; i < samples; ++i) {
         worst = std::max(worst, double(std::fabs(forward[i] - backward[samples + i])));
@@ -986,7 +986,7 @@ void TestAugmentation(const fs::path& root, Entry entry) {
     Check(worst <= 1e-6, "a clip's gain and noise do not depend on its place in the batch (" + std::to_string(worst) + ")");
     const std::vector<float> other_epoch =
         read(cyxwiz::AugmentAudioWaveforms(waves(af::span, af::seq(0, 1)), {own0, own1}, {rows[0], rows[1]}, kRound + 1,
-                                           both, "test"));
+                                           both, 16000, {}, "test"));
     Check(other_epoch != forward, "another epoch draws other gain and noise");
 
     // Masks: features of ones, (bins, frames, clips); the second and third

@@ -3986,7 +3986,7 @@ void CheckVoiceActivityPlace(TrainingConfiguration& config, const std::vector<gu
 }
 
 // A run's audio order is fixed (TOFIX251 251.10d, B1): the Audio
-// Augmentation's gain and noise on the waveforms, then the feature node, then
+// Augmentation's steps on the waveforms, then the feature node, then
 // Normalize on its features, then the masks. The nodes' places on the canvas
 // were never checked against it: a Normalize before the feature node, or an
 // Audio Augmentation after it, compiled and ran in the run's order instead.
@@ -4020,7 +4020,7 @@ void CheckAudioNodeOrder(TrainingConfiguration& config, const std::vector<gui::M
                      node.id, node.name, errors::Compiler::InvalidConnectivity);
         } else if (node.type == gui::NodeType::AudioAugmentation && reaches(feature->id, node.id)) {
             AddIssue(config, IssueLevel::Error,
-                     "'" + node.name + "' comes after '" + feature->name + "', and a run puts its gain and noise on the "
+                     "'" + node.name + "' comes after '" + feature->name + "', and a run puts its gain, echo and noise on the "
                          "waveforms before the feature node (its masks on the features after Normalize): put it "
                          "before '" + feature->name + "'",
                      node.id, node.name, errors::Compiler::InvalidConnectivity);
@@ -5434,6 +5434,89 @@ static void ResolveTimeToEventTarget(const gui::MLNode* dataset_node, const gui:
              input_id, input_name, errors::Compiler::GenericIssue);
 }
 
+// What an Audio Augmentation's Noise and Rooms pins read (TOFIX251 251.21a),
+// into `config`, compiled without them: each a Data Input of its own, wired
+// straight to the pin, with loaded recordings.
+static void CompileAugmentationRecordings(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                          bool allow_unloaded_data, TrainingConfiguration& config) {
+    AudioPreprocessingConfig& sound = config.audio_preprocessing;
+    if (!sound.has_augmentation) return;  // no run reads the node
+    AudioAugmentationSpec& spec = sound.augmentation;
+    const std::unordered_set<int> only_recordings = RecordingsInputIds(nodes, links);
+    std::unordered_set<int> read_pins;
+    for (const RecordingsLink& link : RecordingsLinks(nodes, links)) {
+        const gui::MLNode& from = *link.from;
+        const std::string pin = "'" + link.to->name + "': its " + link.pin->name + " pin ";
+        const bool rooms = link.pin->name == kRoomsPin;
+        const std::string what = rooms ? "room recordings" : "noise recordings";
+        const auto refuse = [&](const gui::MLNode& on, const std::string& why, const std::string& code) {
+            AddIssue(config, IssueLevel::Error, why, on.id, on.name, code);
+        };
+        if (!read_pins.insert(link.pin->id).second) {
+            refuse(*link.to, pin + "reads one Data Input, and '" + from.name + "' is wired to it too: remove one of the links",
+                   errors::Compiler::InvalidConnectivity);
+            continue;
+        }
+        if (from.type != gui::NodeType::DataInput) {
+            refuse(*link.to,
+                   pin + "reads '" + from.name + "', and it takes a Data Input directly: the " + what +
+                       " are no rows of the run, so no Data Split and no other step comes before the pin",
+                   errors::Compiler::InvalidConnectivity);
+            continue;
+        }
+        if (!only_recordings.count(from.id)) {
+            refuse(*link.to,
+                   pin + "reads '" + from.name + "', which gives the run its clips too: Train clips would hear Validation "
+                         "and Test clips. Add another Data Input for the " + what,
+                   errors::Compiler::InvalidConnectivity);
+            continue;
+        }
+        if (rooms && spec.rooms == AudioRooms::Made) {
+            AddIssue(config, IssueLevel::Warning,
+                     pin + "is wired to '" + from.name + "', and its Rooms setting is Made by the Engine, so those "
+                           "recordings are not read: set Rooms to the pin, or remove the link",
+                     link.to->id, link.to->name);
+            continue;
+        }
+        const std::string dataset = DatasetNameFromNode(from);
+        const auto same_as = [&dataset](const gui::MLNode& node) {
+            return node.type == gui::NodeType::DataInput && !dataset.empty() && DatasetNameFromNode(node) == dataset;
+        };
+        if (const auto clips_of_run = std::find_if(
+                nodes.begin(), nodes.end(),
+                [&](const gui::MLNode& node) { return !only_recordings.count(node.id) && same_as(node); });
+            clips_of_run != nodes.end()) {
+            refuse(from,
+                   "'" + from.name + "' feeds the " + link.pin->name + " pin of '" + link.to->name + "' and holds the same "
+                       "recordings as '" + clips_of_run->name + "', the run's clips: choose a folder of " + what,
+                   errors::Compiler::InvalidConnectivity);
+            continue;
+        }
+        if (!GraphDatasetIsRegistered(dataset)) {
+            if (!allow_unloaded_data) {
+                refuse(from, "Data is not loaded - open the node and click Apply", errors::Compiler::DataNotLoaded);
+                continue;
+            }
+        } else if (!GraphDatasetIsKind(dataset, GraphDatasetKind::Audio) || gui::IsPairedSpeechDataInput(from)) {
+            refuse(from,
+                   "'" + from.name + "' feeds the " + link.pin->name + " pin of '" + link.to->name +
+                       "', which reads a folder of recordings (Audio), and it holds other data",
+                   errors::Compiler::InvalidConnectivity);
+            continue;
+        }
+        const auto clips = GraphAudioClipsOf(dataset);
+        if (rooms && clips && clips->manifest && sound.spec.sample_rate > 0) {
+            if (const std::string refusal = RoomRecordingsRefusal(*clips->manifest, sound.spec.sample_rate);
+                !refusal.empty()) {
+                refuse(from, "'" + from.name + "' feeds the Rooms pin of '" + link.to->name + "': " + refusal,
+                       errors::Compiler::InvalidConnectivity);
+                continue;
+            }
+        }
+        (rooms ? spec.rooms_dataset : spec.noise_dataset) = dataset;
+    }
+}
+
 TrainingConfiguration GraphCompiler::Compile(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
@@ -5456,6 +5539,22 @@ TrainingConfiguration GraphCompiler::Compile(
             if (!set_aside.count(link.from_node) && !set_aside.count(link.to_node)) trained_links.push_back(link);
         TrainingConfiguration config = Compile(trained_nodes, trained_links, allow_unloaded_data, purpose);
         CompileMelToAudio(nodes, links, config);
+        config.is_valid = !config.HasErrors();
+        config.error_message = JoinErrorMessages(config.issues);
+        return config;
+    }
+
+    // The recordings an Audio Augmentation's Noise and Rooms pins read are no
+    // rows of the run: the graph compiles as it does with nothing wired to
+    // them, so no split, label or shape check takes them for its data, and
+    // they are checked against the result.
+    if (!RecordingsLinks(nodes, links).empty()) {
+        const std::unordered_set<int> recordings = RecordingsInputIds(nodes, links);
+        std::vector<gui::MLNode> run_nodes;
+        for (const auto& node : nodes)
+            if (!recordings.count(node.id)) run_nodes.push_back(node);
+        TrainingConfiguration config = Compile(run_nodes, LinksOfRows(nodes, links), allow_unloaded_data, purpose);
+        CompileAugmentationRecordings(nodes, links, allow_unloaded_data, config);
         config.is_valid = !config.HasErrors();
         config.error_message = JoinErrorMessages(config.issues);
         return config;
@@ -7846,6 +7945,16 @@ TrainingConfiguration GraphCompiler::Compile(
     CheckAudioNodeOrder(config, nodes, links, training_path_ids);
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CompileAudioGroupedSplit(config, nodes);
 
+    if (const auto& sound = config.audio_preprocessing; sound.has_augmentation && sound.spec.sample_rate > 0) {
+        const auto augmentation = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+            return node.type == gui::NodeType::AudioAugmentation && ContainsWhenFiltered(training_path_ids, node.id);
+        });
+        if (const std::string refusal = MadeRoomsRefusal(sound.augmentation, sound.spec.sample_rate);
+            !refusal.empty() && augmentation != nodes.end())
+            AddIssue(config, IssueLevel::Error, "'" + augmentation->name + "': " + refusal, augmentation->id,
+                     augmentation->name, errors::Compiler::InvalidParameter);
+    }
+
     // The masks set features to 0 after Normalize: the mean when a per-clip or
     // per-bin Normalize centres them. Without one, 0 is a loud value for dB,
     // log and MFCC features (0 dB is a power of 1), so a mask paints a band
@@ -8507,10 +8616,13 @@ const gui::MLNode* FindTrainingDataInput(
         }
     }
 
+    // What an Audio Augmentation's Noise and Rooms pins read are no rows of
+    // the run.
+    const std::unordered_set<int> recordings = RecordingsInputIds(nodes, links);
     const gui::MLNode* first_source = nullptr;
     const gui::MLNode* first_connected_source = nullptr;
     for (const auto& node : nodes) {
-        if (!IsDatasetSourceType(node.type)) {
+        if (!IsDatasetSourceType(node.type) || recordings.count(node.id)) {
             continue;
         }
 

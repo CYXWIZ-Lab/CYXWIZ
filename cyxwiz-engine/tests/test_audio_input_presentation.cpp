@@ -314,7 +314,7 @@ void TestWhatItDoes() {
     Check(aug.size() == 4 && Has(value(aug, "Computes"), "gain -6 to 6 dB (p 0.5)") &&
               Has(value(aug, "Computes"), "a resumed run draws the same"),
           "the Audio Augmentation computes: " + value(aug, "Computes"));
-    Check(Has(value(aug, "Runs on"), "gain then noise on each batch's waveforms, before the feature node") &&
+    Check(Has(value(aug, "Runs on"), "the steps before the masks, in that order, on each batch's waveforms, before the feature node") &&
               Has(value(aug, "Runs on"), "the mean after a per-clip or per-bin Normalize") &&
               Has(value(aug, "Runs on"), "0 is a loud value for dB, log or MFCC features"),
           "where it runs, and what a mask's 0 is: " + value(aug, "Runs on"));

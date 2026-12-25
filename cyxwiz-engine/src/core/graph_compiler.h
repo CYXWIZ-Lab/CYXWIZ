@@ -280,7 +280,7 @@ struct AudioPreprocessingConfig {
     int64_t clip_samples = 0;
     AudioClipMode clip_mode = AudioClipMode::Head;
 
-    // The Audio Augmentation node's (TOFIX251 251.9): gain and noise on the
+    // The Audio Augmentation node's (TOFIX251 251.9): its steps on the
     // Train clips' waveforms, masks on their features (audio_augmentation.h).
     bool has_augmentation = false;
     AudioAugmentationSpec augmentation;

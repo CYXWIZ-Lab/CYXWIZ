@@ -32,6 +32,7 @@ inline constexpr std::array<const char*, 4> kAudioKaldiWindowWords{"povey", "han
 // AudioFeatureOptions::pcen.
 inline constexpr const char* kAudioPcenWord = "pcen";
 inline constexpr std::array<const char*, 2> kAudioTrimWords{"ends", "all"};  // audio::SilenceTrim
+inline constexpr std::array<const char*, 2> kAudioRoomsWords{"recorded", "made"};  // AudioRooms
 // AudioFrameValues, in the order a frame holds them.
 inline constexpr std::array<const char*, 5> kAudioFrameValueWords{"rms", "zero_crossings", "spectral_centroid",
                                                                   "spectral_bandwidth", "spectral_rolloff"};
@@ -70,8 +71,10 @@ std::string ReadPitchNode(const ::gui::MLNode& node, AudioPitchConfig& pitch);
 
 // Reads an Audio Augmentation node into config.augmentation (audio_augmentation.h)
 // and sets has_augmentation. Probabilities are 0 to 1, a range's minimum at most
-// its maximum, mask counts 0 to kMaxAudioMasks and widths 1 or more. Empty, or
-// the parameter that cannot be used and why.
+// its maximum, a made room's echo above 0 and at most kMaxMadeEchoSeconds, mask
+// counts 0 to kMaxAudioMasks and widths 1 or more. What feeds its Noise and
+// Rooms pins is Compile's (noise_dataset, rooms_dataset). Empty, or the
+// parameter that cannot be used and why.
 std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
 
 // Reads a Voice Activity node into config.voice_activity; as above.

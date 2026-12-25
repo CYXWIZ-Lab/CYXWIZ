@@ -241,6 +241,15 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
     range("gain_min_db", "gain_max_db", spec.gain_min_db, spec.gain_max_db);
     probability("noise_probability", spec.noise_probability);
     range("snr_min_db", "snr_max_db", spec.snr_min_db, spec.snr_max_db);
+    probability("recorded_noise_probability", spec.recorded_noise_probability);
+    range("recorded_snr_min_db", "recorded_snr_max_db", spec.recorded_snr_min_db, spec.recorded_snr_max_db);
+    read.Choice("rooms", kAudioRoomsWords, spec.rooms);
+    probability("room_probability", spec.room_probability);
+    range("echo_min_s", "echo_max_s", spec.echo_min_s, spec.echo_max_s);
+    if (!(spec.echo_min_s > 0.0f)) read.Refuse("echo_min_s", text("echo_min_s"), "above 0");
+    if (spec.echo_max_s > kMaxMadeEchoSeconds)
+        read.Refuse("echo_max_s", text("echo_max_s"), "at most " + std::to_string(static_cast<int>(kMaxMadeEchoSeconds)));
+    range("direct_min_db", "direct_max_db", spec.direct_min_db, spec.direct_max_db);
     probability("freq_mask_probability", spec.freq_mask_probability);
     read.Whole("freq_masks", 0, spec.freq_masks);
     read.Whole("freq_mask_bins", 1, spec.freq_mask_bins);

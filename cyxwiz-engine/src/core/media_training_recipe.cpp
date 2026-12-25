@@ -285,9 +285,11 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             // that cannot read the clips' labels.
             std::shared_ptr<const LabelPolicy> labels;
             std::shared_ptr<AudioDatasetBatcher> batcher;
+            std::map<std::string, std::string> recordings;  // the Audio Augmentation's own, by dataset
             RecordEntryGroups(config, audio_entry);
             try {
                 batcher = MakeAudioTrainingBatcher(audio_entry, config, batch_size, AudioTrainingSplit(config), &labels);
+                recordings = ReadAugmentationRecordings(*batcher, config);
             } catch (const std::exception& e) {
                 error = e.what();
                 return nullptr;
@@ -343,8 +345,9 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             RoleBatchers batchers;
             batchers.labels = labels;
             batchers.folder_fingerprints = [names = config.dataset_roles, train_name = config.dataset_name, batcher,
-                                            wired_dev, wired_test] {
-                std::map<std::string, std::string> files{{train_name, batcher->FilesFingerprint()}};
+                                            wired_dev, wired_test, recordings] {
+                std::map<std::string, std::string> files = recordings;
+                files[train_name] = batcher->FilesFingerprint();
                 if (wired_dev) files[names.dev.dataset_name] = wired_dev->FilesFingerprint();
                 if (wired_test) files[names.test.dataset_name] = wired_test->FilesFingerprint();
                 return files;

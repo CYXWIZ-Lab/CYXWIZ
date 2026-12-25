@@ -6381,6 +6381,14 @@ target_link_libraries(test_audio_voice_activity PRIVATE cyxwiz-engine-lib cyxwiz
 target_link_libraries(test_audio_voice_activity PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_voice_activity)
 
+# ===== Test: the Audio Augmentation's recorded noise and rooms, and made rooms, on Train clips (TOFIX251 251.21a) =====
+add_executable(test_audio_augmentation_recordings
+    tests/test_audio_augmentation_recordings.cpp
+)
+target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_augmentation_recordings)
+
 # Audio data-path benchmark (TOFIX251 251.8): manifest, prepared set, epochs.
 add_executable(cyxwiz-bench-audio-data tests/tool_bench_audio_data.cpp)
 target_include_directories(cyxwiz-bench-audio-data PRIVATE

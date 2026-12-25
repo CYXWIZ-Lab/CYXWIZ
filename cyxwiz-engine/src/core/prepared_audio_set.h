@@ -20,7 +20,7 @@
 //   length's frames, zeros after the clip's own; Whole: list rows of its own
 //   frames).
 // - Waveform: what cannot be kept as features (a Random window, which moves
-//   every epoch; gain or noise of an Audio Augmentation, drawn every epoch;
+//   every epoch; the steps an Audio Augmentation has on waveforms, drawn every epoch;
 //   its masks run on the features and keep this kind): each usable
 //   recording whole at the Data Input's rate (resampled once on the run's
 //   device when its file has another). The batches cut their windows from it
@@ -79,7 +79,7 @@ struct PreparedAudioSpec {
 };
 
 // The kind a run needs: Waveform for a Random window, an Audio Augmentation
-// with gain or noise, or no feature node (the model reads the raw waveform);
+// with a step on the waveforms, or no feature node (the model reads the raw waveform);
 // Features otherwise (masks alone included).
 PreparedAudioKind PreparedAudioKindFor(AudioClipMode mode, const AudioPreprocessingConfig& features);
 
