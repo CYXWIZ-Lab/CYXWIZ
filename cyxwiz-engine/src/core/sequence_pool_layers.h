@@ -228,7 +228,9 @@ inline bool GraphOperationKeepsSequenceAxis(const CompiledGraphNode& node) {
 // `start_pin` -1: the model's one input, `at_input` at every node without
 // inputs. A pin of a source with named parts (TrainingConfiguration::fields,
 // TOFIX251 251.13, always a graph): `at_input` only on the edges leaving that
-// pin; the source node itself and its other pins carry nothing.
+// pin; the source node itself and its other pins carry nothing, nor does
+// another part's pin further on (the frames a Spectrogram makes of the sound,
+// TOFIX251 251.21d, are a part of their own).
 template <class After>
 std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_input, After after,
                                   int start_pin = -1) {
@@ -248,6 +250,10 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
     const auto is_graph_op = [&](int node_id) {
         return std::find(config.graph_op_node_ids.begin(), config.graph_op_node_ids.end(), node_id) !=
                config.graph_op_node_ids.end();
+    };
+    const auto is_part = [&](int pin_id) {
+        return std::any_of(config.fields.begin(), config.fields.end(),
+                           [pin_id](const CompiledFieldPin& field) { return field.pin_id == pin_id; });
     };
     std::map<int, bool> carries;  // node id -> what its outputs carry
     for (const auto& node : plan.nodes) {
@@ -269,6 +275,7 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
                 carried = carried || at_input;
                 continue;
             }
+            if (start_pin >= 0 && is_part(edge.from_pin_id)) continue;
             const auto from = carries.find(edge.from_node_id);
             carried = carried || (from != carries.end() && from->second);
         }
