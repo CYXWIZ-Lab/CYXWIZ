@@ -340,6 +340,10 @@ void TestModelWindowWords() {
     written.clipped = 2;
     Same(model_window::SavedText(written, "speech.wav"),
          "Saved speech.wav \xC2\xB7 2 samples beyond full scale, written at full scale");
+    AudioWriteResult not_written;
+    Same(model_window::SavedText(not_written, "speech.wav"), "speech.wav was not saved: it was stopped");
+    not_written.error_message = "the disk is full";
+    Same(model_window::SavedText(not_written, "speech.wav"), "speech.wav was not saved: the disk is full");
 }
 
 void TestSpeakWords() {

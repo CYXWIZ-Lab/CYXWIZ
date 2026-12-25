@@ -40,6 +40,10 @@ struct ModelWindowSession::Shared {
         std::lock_guard<std::mutex> lock(mutex);
         return close;
     }
+    bool Loaded() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return now.state.loaded;
+    }
     // On a worker: the model's arrays belong to the device it was loaded on.
     void LetGo() {
         model.reset();
@@ -98,7 +102,10 @@ std::shared_ptr<void> ModelWindowSession::Ending(std::shared_ptr<ActiveModelUse>
     // The task manager lets a task's function go after it ran, and also when it
     // retires the task without running it.
     return std::shared_ptr<void>(nullptr, [shared = shared_, use = std::move(use)](void*) mutable {
-        use.reset();  // before the job is seen to be over
+        // All before the job is seen to be over. A load stopped before a worker
+        // took it has not let the model before it go.
+        if (!shared->Loaded()) shared->model.reset();
+        use.reset();
         std::lock_guard<std::mutex> lock(shared->mutex);
         shared->now.state.job = Job::None;
         shared->now.state.stopping = false;

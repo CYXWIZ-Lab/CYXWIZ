@@ -80,7 +80,8 @@ std::string RunBlocker(const ModelWindowSession::State& now, const std::string& 
 
 std::string SavedText(const AudioWriteResult& written, const std::filesystem::path& file) {
     const std::string name = PathText(file.filename());
-    if (!written.valid) return name + " was not saved: " + written.error_message;
+    if (!written.valid)
+        return name + " was not saved: " + (written.error_message.empty() ? "it was stopped" : written.error_message);
     std::string text = "Saved " + name;
     if (written.clipped > 0)
         text += kDot + Counted(written.clipped, "sample") + " beyond full scale, written at full scale";

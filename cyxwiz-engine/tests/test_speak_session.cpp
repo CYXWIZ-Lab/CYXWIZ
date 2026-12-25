@@ -63,6 +63,21 @@ SpeakSession::Status Over(const SpeakSession& session) {
     return session.Now();
 }
 
+// A window's session with a model a test can watch.
+class Plain : public cyxwiz::ModelWindowSession {
+public:
+    explicit Plain(std::weak_ptr<void>& model)
+        : ModelWindowSession(
+              {"Test", "a model"},
+              [&model](const fs::path&, const cyxwiz::ModelCancel&, const cyxwiz::ModelProgress&) {
+                  Loaded loaded{std::make_shared<int>(1), std::make_shared<const int>(2)};
+                  model = loaded.model;
+                  return loaded;
+              },
+              {}) {}
+    State Now() const { return Read().state; }
+};
+
 // Holds the worker at one stage until it is let go.
 class Gate {
 public:
@@ -284,6 +299,11 @@ void TestClosing(const fs::path& checkpoint) {
     auto& tasks = cyxwiz::AsyncTaskManager::Instance();
     tasks.Shutdown();
     tasks.Initialize(1);
+    std::weak_ptr<void> model;
+    Plain plain(model);
+    plain.Load("one");
+    while (plain.Now().job != Job::None) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    Check(plain.Now().loaded && !model.expired(), "a model is there");
     Gate busy;
     busy.Arm("busy");
     tasks.RunAsync("a long task", [&](cyxwiz::LambdaTask&) { busy.Watch("busy"); });
@@ -295,7 +315,11 @@ void TestClosing(const fs::path& checkpoint) {
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     Check(ms < 1000.0, "closing does not wait for the queue");
+    Check(plain.Load("two").empty() && !model.expired(), "another model waits in the queue");
+    plain.Cancel();
     busy.Open();
+    while (plain.Now().job != Job::None) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    Check(!plain.Now().loaded && model.expired(), "stopped there, it leaves no model, shown or held");
     tasks.Shutdown();
     Check(DeviceFree(), "and the turn it held is given back");
 }

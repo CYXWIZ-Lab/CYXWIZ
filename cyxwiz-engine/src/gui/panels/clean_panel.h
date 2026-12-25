@@ -56,6 +56,7 @@ private:
     // for as soon as the session is free.
     CleanWish asked_;
     bool changing_ = false;
+    bool clean_pressed_ = false;  // Clean was pressed while a change was mixed
     double changed_at_ = 0.0;
 
     std::shared_ptr<const Cleaned> result_;

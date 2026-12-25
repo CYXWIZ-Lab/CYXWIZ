@@ -70,7 +70,7 @@ CleanPanel::~CleanPanel() {
 
 void CleanPanel::Closed() {
     now_ = {};
-    working_ = changing_ = false;
+    working_ = changing_ = clean_pressed_ = false;
     facts_.reset();
     TakeResult();
 }
@@ -93,8 +93,9 @@ ModelWindowSession::State CleanPanel::Follow() {
         }
     }
     if (now_.result != result_) TakeResult();
-    working_ = now_.job != CleanSession::Job::None;
+    const bool worked = std::exchange(working_, now_.job != CleanSession::Job::None);
     if (!working_) changing_ = false;
+    if (worked && !working_) refused_.clear();
     // Another noise level or clean recording for what is shown. Refused while
     // Train or another job runs; then it is asked again.
     const bool shown = result_ && recording_ && result_->recording->file == recording_->file;
@@ -155,8 +156,13 @@ void CleanPanel::RenderRecordings() {
         else clean_ = ChooseRecording("Choose a clean recording of the same moment");
     }
     ImGui::Spacing();
-    if (RunButton("Clean", clean::CleanBlocker(now_, recording_ ? &*recording_ : nullptr, busy_)))
+    if (RunButton("Clean", clean::CleanBlocker(now_, recording_ ? &*recording_ : nullptr, busy_))) clean_pressed_ = true;
+    if (now_.stopping) clean_pressed_ = false;
+    // Pressed while another noise level is mixed: when that is over.
+    if (clean_pressed_ && !working_) {
+        clean_pressed_ = false;
         refused_ = session_.Clean(recording_->file, Wish());
+    }
     if (!refused_.empty()) Wrapped(t.warning, refused_);
     ImGui::Spacing();
 }

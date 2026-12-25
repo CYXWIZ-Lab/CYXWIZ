@@ -43,8 +43,9 @@ ModelWindow::ModelWindow(const char* name, Words words, ImVec2 first_size)
 
 void ModelWindow::Open() {
     visible_ = true;
+    if (state_.loaded || state_.job == Job::Loading) return;
     TakeSessionModel();
-    if (wanted_.empty() && !state_.loaded) wanted_ = last_;
+    if (wanted_.empty()) wanted_ = last_;
 }
 
 void ModelWindow::TakeSessionModel() {
@@ -79,9 +80,9 @@ void ModelWindow::FollowModel() {
     // Left open and empty, it takes the model a training makes meanwhile.
     if (!state_.loaded && wanted_.empty() && state_.job == Job::None) TakeSessionModel();
     // Refused while Train or another job runs; then it is asked again.
-    if (!wanted_.empty() && state_.job == Job::None && Session().Load(wanted_).empty())
-        last_ = std::exchange(wanted_, {});
+    if (!wanted_.empty() && state_.job == Job::None && Session().Load(wanted_).empty()) wanted_.clear();
     state_ = Follow();
+    if (state_.loaded) last_ = state_.path;
 }
 
 void ModelWindow::Render() {

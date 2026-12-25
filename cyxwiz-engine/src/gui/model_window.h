@@ -28,8 +28,8 @@ namespace cyxwiz {
 
 class ModelWindow : public Panel {
 public:
-    // Shows the window with the session's last trained model, unless that one
-    // or a model chosen since is there already.
+    // Shows the window. One without a model takes the session's last trained
+    // model, or else the one it had last; a model loaded or loading stays.
     void Open();
     void Render() final;
 
@@ -83,8 +83,8 @@ private:
     bool open_ = false;                // the window was visible last frame
 
     std::filesystem::path wanted_;  // loads as soon as nothing blocks it
-    std::filesystem::path last_;    // what was loaded last, for the next opening
-    uint64_t seen_serial_ = 0;      // the session's model when the window opened last
+    std::filesystem::path last_;    // the model loaded last, for the next opening
+    uint64_t seen_serial_ = 0;      // the session's model taken last
 
     model_window::Description model_;  // the loaded one
     model_window::ModelName name_;
