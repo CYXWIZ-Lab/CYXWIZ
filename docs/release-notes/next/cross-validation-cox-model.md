@@ -1,0 +1,7 @@
+kind: added
+area: evaluation
+page: user-guide/evaluation/cross-validation-and-learning-curves.md
+
+**Cross-validation of a Cox Model graph.** A graph that trains nothing and whose Data Split's rows come through a Cox Model (rows -> Cox Model -> Data Split) can now be cross-validated from Data Studio > Results > Cross-validation, Train > Evaluate > Cross-validate or a Cross-Validation node in the graph. Each fold runs the graph's data steps again with its own marks, so the Cox Model is fitted on the fold's training rows only, and the fold is scored by the C-index of the risk it gives the rows it holds out (inside each group of the strata column when one is set). The graph's test rows stay out, the folds keep the share of events, and a fold that would hold fewer than 2 events is refused before anything runs. There are no epochs: no validation part, and no best-epoch or epoch columns in the results table or Export CSV. The folds write no files (not the Cox Model's model file either). Checked against lifelines on the same rows and folds: each fold's C-index and coefficients agree to 1e-6.
+
+**A Cox Model leaves a constant column out.** A feature with one value in every fitted row no longer stops the Cox Model: it is left out of the fit with coefficient 0 (no standard error, z or p-value), the other coefficients are those of the fit without it, and the outcome line and the log name it. In a cross-validation the results' note names the folds and the column. Only a fit whose features are all constant is refused.

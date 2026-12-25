@@ -2643,15 +2643,18 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "learns from the Train rows when a Data Split marked them (every row otherwise) and appends each row's risk, "
         "the log partial hazard (x - mean) . coefficients: higher means the event is expected sooner. Coefficients "
         "gives one row per feature (coefficient, hazard ratio, standard error, z, p-value); the outcome line gives "
-        "the C-index of the Train rows and of the Validation and Test rows. The Model output feeds a Classic Model "
-        "Predictor, which gives the risk of other rows.", "",
+        "the C-index of the Train rows and of the Validation and Test rows. A feature with one value in every fitted "
+        "row is left out of the fit (coefficient 0, named on the outcome line); only features that are all constant "
+        "are refused. The Model output feeds a Classic Model Predictor, which gives the risk of other rows. Train > "
+        "Cross-validate scores a graph that trains nothing (rows -> Cox Model -> Data Split): each fold fits the Cox "
+        "Model on its own training rows and is scored by the C-index of the rows it holds out.", "",
         {{"Data", PinType::Dataset, true, "Input table with the features, the time column and the event column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus the risk column (log partial hazard)"},
          {"Model", PinType::Parameters, false, "Fitted Cox model (coefficients and the fitted rows' feature means)"},
          {"Coefficients", PinType::Dataset, false, "One row per feature: coefficient, hazard_ratio, standard_error, z, p_value"}},
         {{"target_col", "column", "", "Time column: the time to the event, or to the end of follow-up for a censored row; a number above 0 on every row", {}, "", "Time column", "Columns", true},
          {"event_column", "column", "", "Event column: 1 = the event happened at that time, 0 = censored (no event yet when follow-up ended)", {}, "", "Event column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time and the event (name the features when the table has a numeric id column)", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time and the event (name the features when the table has a numeric id column). A feature with one value in every fitted row is left out of the fit (coefficient 0) and named on the outcome line", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "risk", "Name of the appended risk column (log partial hazard; higher = the event sooner)", {}, "", "Risk column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"penalizer", "float", "0.0", "L2 penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x 0.5 x (sum of squared coefficients of the standardised features), so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events", {}, "", "Penalizer (L2)", "Model"},
@@ -2740,9 +2743,11 @@ void NodeMetadataRegistry::InitializeEvaluationNodes() {
         "Holds the settings of Train > Cross-validate: the graph is trained once per fold with fresh weights and scored "
         "on the fold it did not see. The data steps before the Data Split run again in each fold and learn from its "
         "training rows only, so the fold never shapes them. A time-to-event graph (Cox Loss) is scored by each fold's "
-        "C-index, with the best epoch picked on a validation part of its training rows. Repeats draw new folds and "
-        "train them all again. Data passes through unchanged, so Train trains as usual; the fold table is the second "
-        "output after a run.", "",
+        "C-index, with the best epoch picked on a validation part of its training rows. A graph with no loss whose "
+        "Data Split's rows come through a Cox Model trains nothing: each fold fits the Cox Model on its training rows "
+        "and is scored by the C-index of the rows it holds out (no epochs, no validation part). Repeats draw new folds "
+        "and train them all again. Data passes through unchanged, so Train trains as usual; the fold table is the "
+        "second output after a run.", "",
         {{"Data", PinType::Dataset, true, "Data"}},
         {{"Data", PinType::Dataset, true, "The same data, for the rest of the graph"},
          {"Results", PinType::Dataset, false,
@@ -2758,14 +2763,16 @@ void NodeMetadataRegistry::InitializeEvaluationNodes() {
           "Carve a validation part from each fold's training rows (the Data Split's validation share of its training "
           "and validation rows) that picks the best epoch and drives early stopping; the fold is scored with that "
           "epoch's weights. A time-to-event graph's part keeps the event share even with stratified off. auto: on for "
-          "a time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs).",
+          "a time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs). "
+          "A Cox Model graph that trains nothing has no epochs and no validation part.",
           {"auto", "on", "off"}, ""},
          {"by_strata", "bool", "true",
           "Time to event: score each C-index inside the groups of a strata column (Strata column, else the Cox Loss's), "
           "then average them. Off: one C-index over all the rows.", {}, "", "By strata"},
          {"strata_column", "column", "",
           "Time to event, with By strata on: the column whose groups each C-index is scored inside, then averaged, "
-          "with one score per group in the table. Empty: the Cox Loss's strata column.",
+          "with one score per group in the table. Empty: the Cox Loss's strata column (none for a Cox Model graph that "
+          "trains nothing).",
           {}, "", "Strata column"},
          {"seed", "int", "42", "Seed for the folds (repeat n uses seed + n - 1).", {}, ""},
          {"results_table", "string", "cross_validation_results", "Name the last run's table is published under", {}, ""}},
