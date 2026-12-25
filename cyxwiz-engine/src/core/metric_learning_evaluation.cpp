@@ -79,7 +79,8 @@ std::vector<int64_t> RowClasses(const Tensor& labels, size_t rows) {
     const auto& shape = labels.Shape();
     if (shape.size() != 2 || shape[0] != rows || shape[1] < 2) return ReadBatchClassIds(labels, rows);
     af::array highest, at;
-    af::max(highest, at, labels.GetArrayRowMajor2D(), 1);
+    // Along dim 0: with an index, dim 1 reads only part of a row on oneAPI.
+    af::max(highest, at, labels.GetArrayRowMajor2D().T(), 0);
     return ReadBatchClassIds(Tensor::FromRowMajorFlatArray(af::flat(at).as(s32), {rows}), rows);
 }
 
