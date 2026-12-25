@@ -630,7 +630,7 @@ void TestProperties() {
         for (const auto& group : v.groups) text += group.name + ", ";
         return text;
     };
-    const std::string order = "Gain, Gaussian noise, Recorded noise, Room, Frequency masks, Time masks, ";
+    const std::string order = "Clips, Gain, Gaussian noise, Recorded noise, Room, Frequency masks, Time masks, ";
     Graph wired = Augmented();
     Wire(wired, cyxwiz::kNoisePin, kNoises, "Noise recordings");
     Wire(wired, cyxwiz::kRoomsPin, kRooms, "Room recordings");

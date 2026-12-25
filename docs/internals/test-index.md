@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 532 | 391 |
+| Engine tests | 534 | 393 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -374,6 +374,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_nas_mutation` | NAS mutations keep the graph connected: adding a layer splices it into the links that fed its target, removing one joins what fed it to what it fed. | no |
 | `test_nas_presentation` | Neural Architecture Search's presentation. | yes |
 | `test_network_worker_lifecycle` | Checks `network/datastream_client.h` *(no description in the source yet)* | yes |
+| `test_noise_removal_training` | A model that takes noise out of recordings, through the Engine's own path. | yes |
 | `test_normalize_from_training` | Normalize from the training rows. | yes |
 | `test_one_batch_type` | One batch type for every kind of data. | yes |
 | `test_one_vs_rest_curves` | Multi-class ROC / PR for the Test step. | yes |
@@ -544,6 +545,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_node_type_numbers` | Saved graphs store each node's NodeType as a number (graph_document.cpp reads the "type" integer), and saved RL policies compare layer kinds by number. | yes |
 | `test_nodes_panel_presentation` | The Nodes panel's model: the filters in plain words, the groups, the search order, a card's mark and its tooltip, read from the real node registry. | yes |
 | `test_nodes_panel_user_nodes` | The Nodes panel's Favourites and Recent. | yes |
+| `test_noise_removal_compile` | A graph that takes noise out of recordings, at Compile. | yes |
 | `test_operator_configure_resets` | Checks `core/node_executors/clustering_operators.h` *(no description in the source yet)* | no |
 | `test_outlier_detector_operator` | The Outlier Detector step. | no |
 | `test_pattern_browser_presentation` | The Pattern Browser's model. | yes |

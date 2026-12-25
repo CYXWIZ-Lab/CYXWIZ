@@ -6394,6 +6394,14 @@ target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-engine-l
 target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_augmentation_recordings)
 
+# ===== Test: a graph that takes noise out of recordings: its batches' sounds, a draw that stays for Validation and Test, the SI-SDR gain in training and Run Test, resume, one clip through a checkpoint (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_training
+    tests/test_noise_removal_training.cpp
+)
+target_link_libraries(test_noise_removal_training PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_noise_removal_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_noise_removal_training)
+
 # Audio data-path benchmark (TOFIX251 251.8): manifest, prepared set, epochs.
 add_executable(cyxwiz-bench-audio-data tests/tool_bench_audio_data.cpp)
 target_include_directories(cyxwiz-bench-audio-data PRIVATE
@@ -10093,6 +10101,15 @@ if(MSVC)
 endif()
 add_test(NAME speech_pitch_compile COMMAND test_speech_pitch_compile)
 
+# ===== Test: a graph that takes noise out of recordings at Compile: its parts on the pins the sounds leave by, the mask's frames, the losses' settings, each refusal by its words (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_compile tests/test_noise_removal_compile.cpp)
+target_link_libraries(test_noise_removal_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_noise_removal_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME noise_removal_compile COMMAND test_noise_removal_compile)
+
 # ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
 add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
 target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -10439,6 +10456,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_feature_options
     test_audio_voice_activity
     test_audio_augmentation_recordings
+    test_noise_removal_training
     test_audio_preparation
     test_prepared_audio_set
     test_audio_wired_roles
