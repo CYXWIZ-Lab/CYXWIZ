@@ -186,17 +186,17 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileSoundParts(const std::v
     // the other parts; whole clips each to its own.
     part(kSpeechAudioField, features ? feature->id : heard_node, features ? feature->outputs.front().id : heard_pin,
          FieldRole::Input, clips && clips->clip_mode == AudioClipMode::Whole);
-    // Without a mask that reads it, the SI-SDR gain alone does.
-    if (features)
-        part(kSoundPart, heard_node, heard_pin,
-             std::any_of(masks.begin(), masks.end(),
-                         [&](const gui::MLNode* mask) {
-                             const gui::NodeLink* sound = LinkInto(links, InputOf(*mask, 1));
-                             return sound && sound->from_pin == heard_pin;
-                         })
-                 ? FieldRole::Input
-                 : FieldRole::Unwired,
-             true);
+    // Without a mask that reads it, the SI-SDR gain alone does: also where the
+    // model reads the waveform, which a Normalize may have scaled.
+    part(kSoundPart, heard_node, heard_pin,
+         std::any_of(masks.begin(), masks.end(),
+                     [&](const gui::MLNode* mask) {
+                         const gui::NodeLink* sound = LinkInto(links, InputOf(*mask, 1));
+                         return sound && sound->from_pin == heard_pin;
+                     })
+             ? FieldRole::Input
+             : FieldRole::Unwired,
+         true);
     part(kCleanPart, clean->from_node, clean->from_pin, FieldRole::Target, true);
     config.field_node_id = clean->from_node;
     config.audio_preprocessing.reads_waves = true;

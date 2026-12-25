@@ -13,6 +13,7 @@
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/resume_run_presentation.h"
+#include "../src/core/sound_gain.h"
 #include "../src/core/training_checkpoint.h"
 
 #include <cyxwiz/optimizers/sgd.h>
@@ -70,7 +71,7 @@ std::vector<gui::NodeLink> Links() {
 // planned, batch 8, SGD, seeded and order-exact.
 void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epoch, int next_batch,
           const std::string& fingerprint, std::vector<cyxwiz::TrainingRunPlan::Loss> losses = {},
-          const std::string& graph_json = {}) {
+          const std::string& graph_json = {}, const std::string& measure = {}) {
     auto layers = std::make_shared<cyxwiz::SequentialModel>();
     layers->Add<cyxwiz::LinearModule>(4, 3);
     cyxwiz::SequentialExecutableModel model(layers);
@@ -93,6 +94,12 @@ void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epo
     for (int e = 0; e < completed_epoch; ++e) {
         runtime.loss_history.push_back(1.0f - 0.1f * e);
         runtime.val_loss_history.push_back(1.1f - 0.1f * e);
+    }
+    if (!measure.empty()) {
+        runtime.measure = measure;
+        for (int e = 0; e < completed_epoch; ++e) runtime.val_measure_history.push_back(6.0f + 0.5f * e);
+        runtime.measure_history = runtime.val_measure_history;
+        runtime.best_val_measure = 7.5f;
     }
     // A resume checkpoint names the run's best (a resume adopts it).
     if (kind == cyxwiz::CheckpointKind::Resume) runtime.best = cyxwiz::TrainingBestRecord{"best-0002", "id", "", 2, 0.9f};
@@ -329,6 +336,25 @@ int main() {
             for (const auto& [label, value] : row.details) best_named = best_named || Contains(value, "best-0002");
             Check(best_named, "Details name the run's best so far");
         }
+    }
+
+    // A run judged by its own measure says how good its best was by it.
+    {
+        const fs::path judged = work / "judged";
+        Save(judged / "train-1" / cyxwiz::TrainingResumeCheckpointName(4, 0), cyxwiz::CheckpointKind::Resume, 3, 0, graph_a,
+             {}, {}, cyxwiz::kSiSdrGainKey);
+        const auto list = cyxwiz::BuildResumeRunList(judged, now);
+        std::string best, last_gain, last_loss;
+        if (!list.rows.empty())
+            for (const auto& [label, value] : list.rows.front().details) {
+                if (label == "Best so far") best = value;
+                if (label == "Last validation SI-SDR gain") last_gain = value;
+                if (label == "Last validation loss") last_loss = value;
+            }
+        Check(best == "best-0002 (validation SI-SDR gain +7.5 dB)",
+              "the best is judged by the run's measure (" + best + ")");
+        Check(last_gain == "+7.0 dB" && !last_loss.empty(),
+              "the last epoch has both its measure and its loss (" + last_gain + ", " + last_loss + ")");
     }
 
     // The graph changed since: the refusal is the executor's own words.

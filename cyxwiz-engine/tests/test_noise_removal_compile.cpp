@@ -119,6 +119,17 @@ void CheckCompiles() {
     Check(direct.FieldNamed("sound") && direct.FieldNamed("sound")->role == cyxwiz::FieldRole::Unwired,
           "without an Apply Mask the noisy sound is no input of the model" + IssuesOf(direct));
 
+    // Nor where the model reads the samples: a Normalize scales them for it,
+    // and the gain needs the sound as it is.
+    const NoiseRemoval waves = WaveformGraph();
+    const auto wave = Compile(waves.g);
+    const auto* read = wave.FieldNamed("audio");
+    const auto* sound = wave.FieldNamed("sound");
+    Check(wave.is_valid && read && read->role == cyxwiz::FieldRole::Input && sound &&
+              sound->role == cyxwiz::FieldRole::Unwired &&
+              sound->pin_id == waves.g.Node(waves.augment).outputs.front().id && wave.FieldNamed("clean"),
+          "a model of the samples: the noisy sound is a part beside what the model reads" + IssuesOf(wave));
+
     // A second mask cleans what the first gave, and teaches it.
     NoiseRemoval twice = NoiseRemovalGraph();
     const int second = twice.g.Add(T::ApplyMask, "Second mask");

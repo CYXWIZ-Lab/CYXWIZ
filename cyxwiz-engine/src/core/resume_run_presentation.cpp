@@ -148,17 +148,19 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const Resu
         add("Saved (UTC)", row.saved);
         add("Trained on", summary.plan.execution_device);
         if (summary.plan.epochs > 0) add("Planned", std::to_string(summary.plan.epochs) + " epochs");
-        // A run without a validation loss is judged by its own measure.
+        // A run with a measure of its own is judged by it, and may have no
+        // validation loss.
         const auto measure = RunMeasureByKey(summary.measure);
         if (summary.best) {
             std::string judged;
-            if (std::isfinite(summary.best->val_loss)) judged = " (validation loss " + LossText(summary.best->val_loss) + ")";
-            else if (measure && summary.best_val_measure)
+            if (measure && summary.best_val_measure)
                 judged = " (validation " + MeasureMidName(*measure) + " " + MeasureText(*measure, *summary.best_val_measure) + ")";
+            else if (std::isfinite(summary.best->val_loss))
+                judged = " (validation loss " + LossText(summary.best->val_loss) + ")";
             add("Best so far", summary.best->folder + judged);
         }
         if (summary.val_loss_known) add("Last validation loss", LossText(summary.val_loss));
-        else if (measure && summary.last_val_measure)
+        if (measure && summary.last_val_measure)
             add(("Last validation " + MeasureMidName(*measure)).c_str(), MeasureText(*measure, *summary.last_val_measure));
         add("Optimizer", summary.plan.optimizer);
         if (summary.plan.batch_size > 0) add("Batch size", std::to_string(summary.plan.batch_size));

@@ -105,6 +105,22 @@ inline void Remove(Graph& g, int node) {
     std::erase_if(g.nodes, [node](const ::gui::MLNode& n) { return n.id == node; });
 }
 
+// The same graph for a model that reads the samples themselves and gives them:
+// 'Noise' -> Normalize ('Scaling', per clip) -> GRU -> Time Distributed 1 ->
+// SI-SDR Loss; no Spectrogram, no Apply Mask.
+inline NoiseRemoval WaveformGraph(const Params& augment = {}) {
+    NoiseRemoval n = NoiseRemovalGraph(augment);
+    for (int* node : {&n.spectrogram, &n.sigmoid, &n.mask, &n.stft}) {
+        Remove(n.g, *node);
+        *node = -1;
+    }
+    n.g.Node(n.scale).parameters["statistics"] = "per_clip";
+    n.g.Node(n.head).parameters["units"] = "1";
+    n.g.Link(n.augment, n.scale);
+    n.g.Link(n.head, n.si_sdr, 0, 0);
+    return n;
+}
+
 // For a test without the Engine's loaders: a loaded audio set of 16 recordings
 // at 8000 Hz, read in clips of `samples`; with `shortest`, whole, from that
 // length to `samples`.

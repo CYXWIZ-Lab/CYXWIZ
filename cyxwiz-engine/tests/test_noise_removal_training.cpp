@@ -309,6 +309,36 @@ double SiSdr(const std::vector<float>& e, const std::vector<float>& s, int32_t o
     return 10.0 * std::log10((kept + 1e-8) / (rest + 1e-8));
 }
 
+// A model that reads the samples themselves, each clip scaled by a Normalize:
+// the gain compares the sounds before that.
+void TestWaveformGain(const Entry& entry) {
+    std::cout << "the gain of a model that reads the samples\n";
+    const auto gain_of = [&](const noisy::Params& augment, double& before) {
+        const auto config = noisy::Compile(noisy::WaveformGraph(augment).g);
+        Check(config.is_valid, "it compiles: " + noisy::ErrorsOf(config));
+        auto batcher = Batcher(entry, config);
+        const cyxwiz::Batch batch = FirstOf(*batcher, cyxwiz::BatcherPhase::Val, 1);
+        const Part heard = Read(batch, "sound"), clean = Read(batch, "clean"), read = Read(batch, "audio");
+        Check(Apart(read.values, heard.values) > 0.1, "the model reads the clips scaled");
+        before = 0.0;
+        for (size_t c = 0; c < batch.size; ++c)
+            before += SiSdr(heard.Clip(c), clean.Clip(c), heard.own[c]) / static_cast<double>(batch.size);
+        cyxwiz::SoundGain gain(config);
+        gain.Add(batch.FindField("sound")->values, batch);
+        return std::pair{gain.Value("test"), batch.size};
+    };
+    double before = 0.0;
+    const auto [noise, clips] = gain_of({}, before);
+    Check(noise.value && std::fabs(*noise.value) < 1e-4 && noise.Figure("before_db") &&
+              std::fabs(noise.Figure("before_db")->value - before) < 1e-3 && noise.Count("clips") == clips,
+          "before the model is the noisy sound's own SI-SDR (" +
+              std::to_string(noise.Figure("before_db") ? noise.Figure("before_db")->value : 0.0) + " dB, by hand " +
+              std::to_string(before) + "), and that sound given back gains nothing");
+    const auto [none, all] = gain_of({{"noise_probability", "0"}}, before);
+    Check(!none.value && none.Count("clips") == 0 && none.Count("clips_left_out") == all,
+          "clips nothing was added to are left out, scaled or not");
+}
+
 std::vector<float> CleanedBy(cyxwiz::IExecutableModel& model, const cyxwiz::TrainingConfiguration& config,
                              const cyxwiz::Batch& batch) {
     cyxwiz::TrainingStepInput step;
@@ -722,6 +752,7 @@ int main() {
         const Entry entry = WriteVoices(work / "voices");
         registry.RegisterAudioDataset(kDataset, entry);
         TestParts(entry);
+        TestWaveformGain(entry);
         const NoiseRemoval n = TrainedGraph();
         const Trained straight = Straight(entry, n, work / "straight");
         TestTrains(entry, straight);

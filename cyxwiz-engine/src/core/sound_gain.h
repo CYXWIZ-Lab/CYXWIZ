@@ -54,8 +54,7 @@ public:
     // Each clip's mean is taken off first when the graph's SI-SDR Loss does.
     explicit SoundGain(const TrainingConfiguration& config);
 
-    // A batch and the model's sound for it: the clean part, and the `sound`
-    // part or, where the model reads the samples themselves, its audio.
+    // A batch, with its `clean` and `sound` parts, and the model's sound for it.
     void Add(const Tensor& prediction, const Batch& batch);
     void Restore(const Totals& totals);
     Totals Read(std::string_view operation);

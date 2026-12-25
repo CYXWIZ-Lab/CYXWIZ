@@ -1486,7 +1486,8 @@ private:
     // A graph that trains on the sound itself (TOFIX251 251.21d;
     // noise_removal_compile.cpp): the parts of a plain audio set's batch it
     // reads (config.fields: "audio", what the model reads; "sound", for an
-    // Apply Mask; "clean", the target), each loss on the clean clips, and the
+    // Apply Mask and the SI-SDR gain; "clean", the target), each loss on the
+    // clean clips, and the
     // wires that cannot train refused by name. Returns the sample shapes of
     // the pins the sounds leave by. Nothing for a graph that reads none.
     std::map<int, std::vector<size_t>> CompileSoundParts(const std::vector<gui::MLNode>& nodes,

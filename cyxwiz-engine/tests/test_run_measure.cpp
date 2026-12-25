@@ -422,6 +422,12 @@ void CheckSiSdrGain() {
     Check(measure && measure->key == "si_sdr_gain" && MeasuredInsteadOfAccuracy(measure),
           "a run whose targets are clean clips is judged by its SI-SDR gain, not by an accuracy");
     if (!measure) return;
+    // A checkpoint keeps the key alone.
+    for (const char* key : {kCIndexKey, kSiSdrGainKey, kEqualErrorRateKey}) {
+        const auto by_key = RunMeasureByKey(key);
+        Check(by_key && by_key->key == key, std::string("the measure of the key ") + key);
+    }
+    Check(!RunMeasureByKey("accuracy") && RunMeasureByKey(kSiSdrGainKey)->unit == "dB", "and none of another");
     for (const bool zero_mean : {false, true}) {
         config.loss_type = gui::NodeType::SISDRLoss;
         config.loss_params = {{"zero_mean", zero_mean ? "true" : "false"}};

@@ -90,6 +90,7 @@ RunMeasure EqualErrorRateMeasure(const TrainingConfiguration& config) {
 
 std::optional<RunMeasure> RunMeasureByKey(std::string_view key) {
     if (key == kCIndexKey) return CIndexMeasure();
+    if (key == kSiSdrGainKey) return SiSdrGainMeasure();
     if (key == kEqualErrorRateKey) return EqualErrorRateMeasure(TrainingConfiguration{});
     return std::nullopt;
 }

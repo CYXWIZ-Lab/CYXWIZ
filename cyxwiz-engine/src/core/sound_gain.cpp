@@ -4,7 +4,6 @@
 #include "dataset_batcher.h"
 #include "graph_compiler.h"
 #include "noise_removal.h"
-#include "paired_speech_text.h"
 
 #include <cyxwiz/sequence_lengths.h>
 
@@ -100,7 +99,7 @@ SoundGain::SoundGain(const TrainingConfiguration& config)
 
 void SoundGain::Add(const Tensor& prediction, const Batch& batch) {
     const BatchField& clean = Part(batch, kCleanPart);
-    const BatchField& heard = Part(batch, batch.FindField(kSoundPart) ? kSoundPart : kSpeechAudioField);
+    const BatchField& heard = Part(batch, kSoundPart);
     const auto& shape = clean.values.Shape();
     const auto clips = static_cast<dim_t>(shape.at(0)), samples = static_cast<dim_t>(shape.at(1));
     const auto lengths =
