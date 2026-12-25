@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-25
 related:
   - test-a-trained-model.md
   - threshold-and-calibration.md
@@ -115,7 +115,7 @@ The summary reads, for example, "20 of the 1,007 test rows are wrong (98.01
 
 | Button | Does |
 | --- | --- |
-| **Export CSV...**, **Export JSON...** | Save what is shown: the metrics, every class with its name, the confusion matrix, each prediction with its dataset row, a regression's rows, a time-to-event model's C-index and each row's risk, the tested table's name. JSON adds the curves and the quick-test flag. The save dialog starts in the project's `exports` folder. |
+| **Export CSV...**, **Export JSON...** | Save what is shown: the metrics, every class with its name, the confusion matrix, each prediction with its dataset row, a regression's rows, a time-to-event model's C-index and each row's risk, a model's equal error rate, threshold and detection cost, the tested table's name. JSON adds the curves and the quick-test flag. The save dialog starts in the project's `exports` folder. |
 | **Keep as node...** | Keeps the latest test for later (next section). |
 | **Clear** | Asks first, then forgets the latest test and the one before. Kept tests stay. |
 | **Decision boundary** | Opens the Model window on Decision boundary: the trained network's classes over two of its input columns, this test's rows on top (classifiers; see [The Model window](../../main-window/model-window.md#decision-boundary)). |

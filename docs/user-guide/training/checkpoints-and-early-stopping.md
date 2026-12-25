@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-25
 related:
   - train-and-watch.md
   - start-from-pretrained-weights.md
@@ -86,6 +86,12 @@ is the epoch with the highest validation C-index, patience counts the checks
 without a new best one, and the stop code is
 `validation_c_index_plateau_patience_3`. After each validation the Console
 says which epoch leads: `Best so far: epoch 21, val_c_index=0.731`.
+
+A graph with a **Pair Metrics** node over every pair of the part is judged by its
+equal error rate in the same way: the lowest validation rate is the best epoch, and
+the stop code is `validation_eer_plateau_patience_3`. The best checkpoint also keeps
+the threshold and the scores of the Test pairs. See [Tell people apart by
+voice](tell-people-apart-by-voice.md).
 
 A plugin can also end a run early; Run details then shows
 `plugin_requested_early_stop`.

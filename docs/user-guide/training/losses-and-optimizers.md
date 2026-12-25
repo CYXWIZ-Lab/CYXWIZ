@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-25
 related:
   - train-and-watch.md
   - class-imbalance.md
@@ -59,6 +59,7 @@ at training start.
 | Masks (segmentation) | **Soft Dice Loss**, **Tversky Loss**, **Jaccard / IoU Loss** | Probability masks, same shape as the targets |
 | A label per token (tagging, language models) | **CrossEntropy / Token CE** | Token logits |
 | Embeddings, pairs and triplets | **Contrastive Loss**, **Cosine Embedding Loss**, **Triplet Loss** | See [Metric learning](metric-learning.md) |
+| Classes that are to be compared, not only named (people by their voice) | **Angular Margin Loss** | The output of a **Cosine Dense**. See [Tell people apart by voice](tell-people-apart-by-voice.md) |
 | Time to event (a time and an event column; also called survival analysis) | **Cox Loss** | One log risk per row, no activation. See [Train a time-to-event model](time-to-event.md) |
 
 CrossEntropy and Focal Loss apply the softmax themselves, and BCE with
@@ -70,8 +71,9 @@ Sigmoid followed by **BCE Loss**: it is the numerically stable form. How the
 label column becomes each loss's targets is in [How training reads the
 label](labels-and-targets.md).
 
-Every loss but the Preference Loss and the Cox Loss has **Reduction**:
-`mean` (default), `sum` or `none`. The Cox Loss is the mean over its batch's
+Every loss but the Preference Loss, the Cox Loss and the Angular Margin Loss has
+**Reduction**: `mean` (default), `sum` or `none`. The Angular Margin Loss is the
+mean over its batch's rows. The Cox Loss is the mean over its batch's
 events. The settings that matter most:
 
 | Loss | Setting | Default | Effect |
@@ -85,6 +87,7 @@ events. The settings that matter most:
 | Smooth L1, Huber | `beta` | 1.0 | Where the loss changes from squared to linear. |
 | MSE, L1, Smooth L1, Huber | **Targets** | as they are | log(1 + target) compares the predictions with the log of the targets; for a paired speech set's durations only. See [Padded targets](#padded-targets). |
 | Tversky | `alpha`, `beta` | 0.5, 0.5 | Penalty of false positives and false negatives. |
+| Angular Margin Loss | **Margin**, **Grow over (epochs)** | 0.2, 10 | The angle (radians) the right class has to win by, and the epoch it has grown to that value by, from 0 in the first. Validation always reads the whole margin. The scale is the Cosine Dense's. |
 | Cox Loss | **Ties**, **Strata column** | Breslow, none | Breslow's approximation for tied times; the strata column scores the C-index inside each group (the loss is unchanged). |
 
 ## Padded targets
@@ -165,6 +168,7 @@ the compile report and on the node.
 | MSE, L1, Smooth L1, Huber | trains | trains | trains | trains |
 | Soft Dice, Tversky, Jaccard | warning: add a Sigmoid | trains | trains | warning |
 | Triplet, Contrastive, Cosine Embedding | no check | no check | no check | no check |
+| Angular Margin Loss | a **Cosine Dense** trains; any other layer is refused | refused | refused | refused |
 
 - **Left out** means the loss applies that activation itself: the node stays
   on the canvas, the trained model does not run it, and the compile report
@@ -233,6 +237,7 @@ To find a good learning rate or other values automatically, see
 
 - Changed in 1.0.8: `lr_schedule` `one_cycle`.
 - Added in 1.0.8: the **Cox Loss** for time-to-event targets.
+- Added in 1.0.8: the **Angular Margin Loss** for embeddings learned from classes.
 
 ## Related
 

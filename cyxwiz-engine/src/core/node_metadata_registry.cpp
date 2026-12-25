@@ -1411,8 +1411,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Rows: every class is in every part. Whole classes: a class is in one part only, so Validation and Test are about "
         "classes the model never saw (people it never heard). Each class goes to the part furthest below its share of the "
         "rows (seeded), so with few classes the parts' shares can differ from the ratios. The model's classes are the Train "
-        "classes, numbered 0 to K-1. A class loss and accuracy need those, so Validation and Test have none and a Pair "
-        "Metrics or Retrieval Metrics node judges the run. For audio, images and tables with a class label",
+        "classes, numbered 0 to K-1. A class loss and accuracy need those, so Validation and Test have none and the equal "
+        "error rate of a Pair Metrics node over every pair judges the run. For audio, images and tables with a class label",
         {kSplitPartsOfRows, kSplitPartsOfClasses}, "", "Parts are made of", "Split", false, false};
     parts_of.enum_labels = {"Rows", "Whole classes"};
     RegisterNode({NodeType::DataSplit, NodeCategory::DataPipeline, "Data Split", ICON_FA_CODE_BRANCH,

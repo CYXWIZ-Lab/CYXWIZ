@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-25
 related:
   - ../../main-window/data-input-formats.md
   - ../data-studio/split-images-and-audio.md
@@ -190,7 +190,7 @@ and the first layers decide what that means:
 | **LSTM**, **GRU**, **RNN** | Each clip stops at its own last frame (the lengths are given to the layer). |
 | **Multi-Head Attention**, **Transformer Encoder** | The padding frames are masked out. |
 | **Normalize** | Its statistics leave the padding out. |
-| **Global Avg Pool**, **Global Max Pool** | Each clip is pooled over its own frames: the mean divides by the clip's frames, the maximum never comes from the padding. |
+| **Global Avg Pool**, **Global Max Pool**, **Attentive Pool** | Each clip is pooled over its own frames: the mean divides by the clip's frames, the maximum never comes from the padding, and the Attentive Pool gives the padding no weight. |
 | **Time Distributed**, **Layer Norm**, **Dropout**, activations | Frame by frame: they keep the frames, and the next layer decides. |
 | **Conv1D**, **Max Pool 1D**, **Avg Pool 1D** | Each reads each clip's own frames only: the padding never reaches a real output, and a clip gives the same output in any batch. The global pool that ends them pools each clip's own frames after them. A **Batch Norm** between them normalises each channel over the batch's real frames only, and writes 0 after each clip's own. An **LSTM**, **GRU**, **RNN**, attention or **Transformer Encoder** after them reads the frames they leave of each clip. |
 | **Flatten**, **Reshape**, **Conv2D** | Refused: they need every clip to have the same number of frames. Use **Head**, **Centre** or **Random**. |
@@ -612,6 +612,10 @@ until you apply again, as for a label. A run records its group column, and
 **Run Test** refuses a Data Input that now keeps another one (or none),
 since its test part would not be the one the model was kept from.
 Class folders have no group column yet: use a labels CSV.
+
+When the speaker is the class (a model that tells people apart), set the Data
+Split's **Parts are made of** to **Whole classes** instead: [Tell people apart by
+voice](tell-people-apart-by-voice.md).
 
 ## See what was left out
 
