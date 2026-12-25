@@ -168,13 +168,24 @@ void ModelWindow::RenderModelBar() {
         busy ? (state_.stopping ? std::string("Stopping") : words_.working) : "Ready on " + state_.device;
     const char* change = "Change model...";
     const char* details = details_open_ ? "Hide details" : "Details";
-    ui::SameLineRight(ui::ChipWidth(status.c_str()) + ui::ButtonWidth(change, ui::ButtonSize::Small) +
-                      ImGui::CalcTextSize(details).x + 24.0f);
+    // Together at the right; in a window too narrow for that, from the left on
+    // as many lines as they take.
+    const float change_width = ui::ButtonWidth(change, ui::ButtonSize::Small);
+    const float details_width = ImGui::CalcTextSize(details).x;
+    const float together = ui::ChipWidth(status.c_str()) + change_width + details_width + 24.0f;
+    const bool fits = together <= ImGui::GetContentRegionAvail().x;
+    ui::FlowRow narrow;
+    narrow.first = false;
+    const auto next = [&](float width) {
+        if (fits) ImGui::SameLine(0.0f, 12.0f);
+        else narrow.Next(width);
+    };
+    if (fits) ui::SameLineRight(together);
     ui::Chip(status.c_str(), busy ? t.running : t.success);
-    ImGui::SameLine(0.0f, 12.0f);
+    next(change_width);
     const std::string cancel_first = words_.working + "; Cancel first";
     if (ui::SecondaryButton(change, !busy, cancel_first.c_str())) ChooseModel();
-    ImGui::SameLine(0.0f, 12.0f);
+    next(details_width);
     if (ui::LinkButton(details)) details_open_ = !details_open_;
     Wrapped(t.text_dim, line_);
     if (!wanted_.empty())

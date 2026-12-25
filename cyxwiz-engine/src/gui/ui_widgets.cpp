@@ -170,7 +170,13 @@ void KeyValueTable(const char* id, const std::vector<KeyValue>& rows, int pairs_
         if (!row.value.empty()) shown.push_back(&row);
     if (shown.empty()) return;
 
-    const int pairs = std::clamp(pairs_per_line, 1, 2);
+    // A key column is a third of its pair. A key it would cut gives each pair a
+    // line of its own, and wraps when that is still too narrow.
+    float widest_key = 0.0f;
+    for (const auto* row : shown) widest_key = std::max(widest_key, ImGui::CalcTextSize(row->key.c_str()).x);
+    const float pair_width = ImGui::GetContentRegionAvail().x / 2.0f;
+    const bool cut = widest_key > pair_width / 3.0f - 2.0f * ImGui::GetStyle().CellPadding.x;
+    const int pairs = cut ? 1 : std::clamp(pairs_per_line, 1, 2);
     const ImGuiTableFlags flags = ImGuiTableFlags_SizingStretchProp |
                                   ImGuiTableFlags_PadOuterX | ImGuiTableFlags_NoSavedSettings;
     if (!ImGui::BeginTable(id, pairs * 2, flags)) return;
@@ -181,7 +187,9 @@ void KeyValueTable(const char* id, const std::vector<KeyValue>& rows, int pairs_
     for (size_t i = 0; i < shown.size(); ++i) {
         if (i % pairs == 0) ImGui::TableNextRow();
         ImGui::TableNextColumn();
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.text_dim, "%s", shown[i]->key.c_str());
+        ImGui::PopTextWrapPos();
         ImGui::TableNextColumn();
         TextWrapAnywhere(shown[i]->value, ImGui::GetStyleColorVec4(ImGuiCol_Text));  // a path or key breaks inside the cell
         if (copy_on_click) {
