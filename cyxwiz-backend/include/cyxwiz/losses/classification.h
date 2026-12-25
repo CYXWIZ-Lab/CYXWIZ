@@ -81,6 +81,58 @@ private:
     float gamma_;
 };
 
+// Additive angular margin softmax (ArcFace, Deng et al. 2019; AAM-softmax in
+// speaker recognition): cross entropy where the true class has to win by an
+// angle. `predictions` are scale * cos(theta), CosineDenseLayer's output with
+// the same scale: [N, classes] or [N, steps, classes]; `targets` are class ids
+// ([N] or [N, steps], Int32 or Int64). In each row the true class's cosine
+// becomes
+//     cos(theta + margin)               where cos(theta) > cos(pi - margin),
+//     cos(theta) - margin sin(margin)   elsewhere: past that angle theta +
+//                                       margin would pass pi and its cosine
+//                                       rise again, so a straight line goes on
+//                                       down instead,
+// the others stay, and the loss is the cross entropy of scale times these: the
+// mean over the rows that are not ignored (Reduction::Mean).
+//
+// cos(theta + margin) needs sin(theta) = sqrt(max(1 - cos^2, 1e-7)). The floor
+// lies just under the smallest value 1 - cos^2 has in float32 short of 0, so it
+// acts only at |cos| = 1, where the root's slope would be infinite: there the
+// true class's score moves with slope cos(margin). Elsewhere the slope is at
+// most cos(margin) + sin(margin) / sqrt(1e-7), and CosineDenseLayer's own
+// gradient falls as fast as it rises.
+//
+// Margin 0 is plain cross entropy: the predictions go to CrossEntropyLoss's
+// class-id arithmetic untouched, the same bits for Mean and Sum (for None
+// within rounding: CrossEntropyLoss takes its one-hot path there). SetMargin
+// between steps lets the margin grow during training.
+class CYXWIZ_API AngularMarginLoss : public Loss {
+public:
+    // Throws std::invalid_argument for a scale that is not a finite value above
+    // 0 and a margin (radians) outside [0, pi/2).
+    explicit AngularMarginLoss(float scale = 30.0f, float margin = 0.2f, Reduction reduction = Reduction::Mean,
+                               int ignore_index = -100);
+
+    // Throws std::runtime_error for a target outside the classes and for a
+    // prediction beyond the scale (a layer with another scale before it).
+    Tensor Forward(const Tensor& predictions, const Tensor& targets) override;
+    Tensor Backward(const Tensor& predictions, const Tensor& targets) override;
+    std::string GetName() const override { return "AngularMargin"; }
+    const Tensor* GetLastMeanReductionDenominator() const override {
+        return has_mean_denominator_ ? &mean_denominator_ : nullptr;
+    }
+
+    float GetScale() const { return scale_; }
+    float GetMargin() const { return margin_; }
+    void SetMargin(float margin);
+
+private:
+    float scale_;
+    float margin_ = 0.0f;
+    int ignore_index_;
+    Tensor mean_denominator_;
+    bool has_mean_denominator_ = false;
+};
 
 // Per-sequence log-probabilities of class-index targets, for training steps
 // that weigh whole sequences (the preference step, DPO). `logits` is
