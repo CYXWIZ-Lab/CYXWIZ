@@ -265,6 +265,9 @@ set(ENGINE_SOURCES
     src/core/model_window_session.cpp
     src/core/speak_presentation.cpp
     src/core/speak_session.cpp
+    src/core/sound_spectrum.cpp
+    src/core/clean_presentation.cpp
+    src/core/clean_session.cpp
     src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp

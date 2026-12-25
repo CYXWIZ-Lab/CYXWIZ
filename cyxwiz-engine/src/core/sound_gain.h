@@ -21,7 +21,9 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string_view>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -33,6 +35,16 @@ inline constexpr const char* kSiSdrGainKey = "si_sdr_gain";
 // The figures of its passes: "before_db" and "after_db" (Run Test's tiles),
 // "clips" and "clips_left_out".
 RunMeasure SiSdrGainMeasure();
+
+// Whether the graph's SI-SDR Loss takes each clip's mean off first; false
+// without one.
+bool SiSdrZeroMean(const TrainingConfiguration& config);
+
+// The SI-SDR of one recording against its clean one, over the first `samples`
+// samples of both, in dB; nullopt when the clean one is silent there (nothing
+// to compare with). On the calling thread's device.
+std::optional<double> SiSdrOf(const std::vector<float>& sound, const std::vector<float>& clean, size_t samples,
+                              bool zero_mean);
 
 class SoundGain {
 public:

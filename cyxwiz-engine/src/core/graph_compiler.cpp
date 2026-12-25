@@ -5547,8 +5547,9 @@ TrainingConfiguration GraphCompiler::Compile(
     }
     const size_t found = config.issues.size();
     if (recordings_wired) CompileAugmentationRecordings(nodes, links, allow_unloaded_data, config);
-    // What a noise removal run hears is known only now.
-    CheckNoiseRemoval(nodes, config);
+    // What a noise removal run hears is known only now. A model read back for
+    // use hears what it is given: its noises need not be there.
+    if (purpose == Purpose::Training) CheckNoiseRemoval(nodes, config);
     if (config.issues.size() == found) return config;
     config.is_valid = !config.HasErrors();
     config.error_message = JoinErrorMessages(config.issues);

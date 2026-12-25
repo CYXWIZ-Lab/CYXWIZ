@@ -1,6 +1,6 @@
 #include "sound_gain.h"
 
-#include "algorithms/arrayfire_host_values.h"  // DeviceError
+#include "algorithms/arrayfire_host_values.h"
 #include "dataset_batcher.h"
 #include "graph_compiler.h"
 #include "noise_removal.h"
@@ -17,17 +17,6 @@
 namespace cyxwiz {
 
 namespace {
-
-bool ZeroMeanOf(const TrainingConfiguration& config) {
-    bool zero_mean = false;
-    for (const CompiledLoss& loss : RunLosses(config))
-        if (loss.type == gui::NodeType::SISDRLoss) {
-            if (const std::string error = ReadSiSdrLoss(loss.params, zero_mean); !error.empty())
-                throw std::invalid_argument("SI-SDR Loss: " + error);
-            break;
-        }
-    return zero_mean;
-}
 
 const BatchField& Part(const Batch& batch, const char* name) {
     if (const BatchField* field = batch.FindField(name)) return *field;
@@ -71,8 +60,43 @@ RunMeasure SiSdrGainMeasure() {
     return m;
 }
 
+bool SiSdrZeroMean(const TrainingConfiguration& config) {
+    bool zero_mean = false;
+    for (const CompiledLoss& loss : RunLosses(config))
+        if (loss.type == gui::NodeType::SISDRLoss) {
+            if (const std::string error = ReadSiSdrLoss(loss.params, zero_mean); !error.empty())
+                throw std::invalid_argument("SI-SDR Loss: " + error);
+            break;
+        }
+    return zero_mean;
+}
+
+std::optional<double> SiSdrOf(const std::vector<float>& sound, const std::vector<float>& clean, size_t samples,
+                              bool zero_mean) {
+    if (samples == 0 || samples > sound.size() || samples > clean.size())
+        throw std::invalid_argument("SI-SDR over " + std::to_string(samples) + " samples of sounds of " +
+                                    std::to_string(sound.size()) + " and " + std::to_string(clean.size()));
+    SISDRLoss loss(zero_mean, 1e-8f, Reduction::None);
+    // The clean sound's power as the loss reads it: at eps or below it counts
+    // no clip.
+    double sum = 0.0, squares = 0.0;
+    for (size_t i = 0; i < samples; ++i) {
+        sum += clean[i];
+        squares += static_cast<double>(clean[i]) * clean[i];
+    }
+    if (zero_mean) squares -= sum * sum / static_cast<double>(samples);
+    if (squares <= loss.Eps()) return std::nullopt;
+    try {
+        const std::vector<size_t> shape{1, samples, 1};
+        const Tensor made = loss.Forward(Tensor(shape, sound.data()), Tensor(shape, clean.data()));
+        return -DeviceToHostValues(made.GetRowMajorFlatArray(), "SI-SDR").at(0);
+    } catch (const af::exception& e) {
+        throw std::runtime_error(DeviceError("the SI-SDR", e));
+    }
+}
+
 SoundGain::SoundGain(const TrainingConfiguration& config)
-    : zero_mean_(ZeroMeanOf(config)), loss_(zero_mean_, 1e-8f, Reduction::None) {}
+    : zero_mean_(SiSdrZeroMean(config)), loss_(zero_mean_, 1e-8f, Reduction::None) {}
 
 void SoundGain::Add(const Tensor& prediction, const Batch& batch) {
     const BatchField& clean = Part(batch, kCleanPart);

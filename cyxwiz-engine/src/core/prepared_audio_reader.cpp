@@ -3,11 +3,9 @@
 #include "audio_augmentation.h"
 #include "audio_clip_policy.h"
 #include "audio_clip_waves.h"
-#include "audio_normalize.h"
 #include "audio_shortest_clip.h"
 #include "batch_uploads.h"
 #include "device_data_budget.h"
-#include "normalize_divisor.h"
 #include "path_text.h"
 #include "training_trace_collector.h"
 #include "cyxwiz/audio_dsp.h"
@@ -407,86 +405,20 @@ af::array AugmentationRecordings::Whole(const std::vector<int64_t>& which) {
 }
 
 af::array PreparedAudioReader::Scale(const af::array& features, const std::vector<int32_t>& own_frames) {
-    if (statistics_ == "none") return features;  // 0 after each clip's own frames already
-    const dim_t bins = features.dims(0), frames = features.dims(1);
-    const af::array mask = AudioFrameMask(own_frames, bins, frames);
-    af::array scaled;
-    if (statistics_ == "per_clip") {
-        // The population mean and std of each clip's own frames; a clip whose
-        // values are all the same is only centred. With deltas, each block
-        // (the feature, its deltas, its delta-deltas) by its own, and each
-        // extra value (a loudness, a frequency in Hz) by its own: their
-        // values lie on other scales.
-        const auto per_clip = [&](const af::array& block, const af::array& block_mask) {
-            const auto over = [&](const af::array& per) {
-                return af::tile(per, static_cast<unsigned>(block.dims(0)), static_cast<unsigned>(frames));
-            };
-            const af::array count = af::sum(af::sum(block_mask, 0), 1);  // (1, 1, clips): the clip's real values
-            const af::array mean = af::sum(af::sum(block * block_mask, 0), 1) / count;
-            const af::array centred = (block - over(mean)) * block_mask;
-            const af::array variance = af::sum(af::sum(centred * centred, 0), 1) / count;
-            return centred / over(af::select(variance > 1e-8f, af::sqrt(variance), 1.0));
-        };
-        const auto width = static_cast<dim_t>(AudioFeatureBaseBins(preprocessing_));
-        const dim_t in_blocks = preprocessing_.has_feature_node
-                                    ? width * static_cast<dim_t>(AudioFeatureBlocks(preprocessing_))
-                                    : bins;
-        if (bins == width || !preprocessing_.has_feature_node) {
-            scaled = per_clip(features, mask);
-        } else {
-            for (dim_t first = 0; first < bins;) {
-                const dim_t next = first + (first < in_blocks ? width : 1);
-                const af::seq rows(static_cast<double>(first), static_cast<double>(next - 1));
-                af::array part = per_clip(features(rows, af::span, af::span), mask(rows, af::span, af::span));
-                part.eval();
-                scaled = first == 0 ? part : af::join(0, scaled, part);
-                first = next;
-            }
-        }
-    } else if (statistics_ == "per_bin") {
-        if (bin_device_ != af::getDevice()) UploadBinStatistics();
-        scaled = NormalizeAudio(features, *bin_mean_, *bin_std_);
-    } else {
-        scaled = NormalizeAudio(features, norm_mean_, norm_std_);  // same
-    }
-    return scaled * mask;
+    return normalize_.Apply(features, own_frames, preprocessing_);
 }
 
 std::vector<FittedStep> PreparedAudioReader::PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
                                                                 const std::vector<size_t>& train,
                                                                 const std::function<bool()>& stopped) {
-    if (statistics_ != "per_bin") {
-        bin_statistics_.reset();
-        return {};
-    }
-    if (const FittedStep* step = FindFittedStep(given, kAudioBinStatistics)) {
-        AudioBinStatistics statistics = AudioBinStatisticsOf(*step);
-        if (statistics.mean.size() != feature_shape_.bins)
-            throw std::runtime_error("the per-bin statistics the model was trained with are for " +
-                                     std::to_string(statistics.mean.size()) + " bins, and the features have " +
-                                     std::to_string(feature_shape_.bins) + " here: train again");
-        bin_statistics_ = std::move(statistics);
-        bin_device_ = -1;
-        return {*step};
-    }
+    if (normalize_.Statistics() != "per_bin") return {};
+    if (const FittedStep* step = normalize_.TakeBins(given, feature_shape_.bins)) return {*step};
     if (!may_fit)
         throw std::runtime_error("Normalize scales by the per-bin statistics of the Train clips, and the model's were "
                                  "not kept with it: train again");
     PrepareData(stopped);  // the fit reads the prepared set
-    bin_statistics_ = FitBinStatistics(train, stopped);
-    bin_device_ = -1;
-    return {AudioBinStatisticsStep(*bin_statistics_, {}, train.size())};
-}
-
-// Up once per device, as float: every batch scales by them there (a prefetch
-// worker assembles the batches on the run's device, maybe not the one they
-// were fitted or read on).
-void PreparedAudioReader::UploadBinStatistics() {
-    af::array mean, std_dev;
-    AudioBinValues(*bin_statistics_, mean, std_dev);
-    bin_mean_ = std::make_shared<const af::array>(mean);
-    bin_std_ = std::make_shared<const af::array>(std_dev);
-    bin_device_ = af::getDevice();
+    normalize_.SetBins(FitBinStatistics(train, stopped));
+    return {AudioBinStatisticsStep(*normalize_.Bins(), {}, train.size())};
 }
 
 AudioBinStatistics PreparedAudioReader::FitBinStatistics(const std::vector<size_t>& train,
@@ -595,13 +527,6 @@ void PreparedAudioReader::RecordAugmentationDevice() {
                                           : "; Validation and Test clips unchanged");
     spdlog::info("{}: {}", name_, line);
     TrainingTraceCollector::Instance().RecordRuntimeEvent("AudioAugmentation.Device", line);
-}
-
-void PreparedAudioReader::SetNormalize(const RoleTransform& transform) {
-    statistics_ = transform.normalize ? transform.statistics : "none";
-    if (statistics_ != "per_bin") bin_statistics_.reset();
-    norm_mean_ = transform.norm_mean;
-    norm_std_ = NormalizeDivisor(transform.norm_std);
 }
 
 AudioEpochOrder::AudioEpochOrder(const AudioManifest& manifest, const SampleSplitSettings& split, int batch_size,

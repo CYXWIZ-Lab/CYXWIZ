@@ -214,6 +214,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/loaded_model.cpp
     ${_cyxwiz_engine_src}/core/speak_plan.cpp
     ${_cyxwiz_engine_src}/core/speak_model.cpp
+    ${_cyxwiz_engine_src}/core/sound_pieces.cpp
+    ${_cyxwiz_engine_src}/core/clean_model.cpp
     ${_cyxwiz_engine_src}/core/fitted_step.cpp
     ${_cyxwiz_engine_src}/core/graph_node_factory.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_link.cpp
