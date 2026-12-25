@@ -18,9 +18,11 @@ namespace cyxwiz {
 
 namespace {
 
+// NaN (a feature left out of the fit has no standard error, z or p-value) is
+// null.
 std::shared_ptr<arrow::Array> DoubleArray(const std::vector<double>& values) {
     arrow::DoubleBuilder builder;
-    (void)builder.AppendValues(values);
+    for (const double v : values) (void)(std::isnan(v) ? builder.AppendNull() : builder.Append(v));
     std::shared_ptr<arrow::Array> array;
     (void)builder.Finish(&array);
     return array;
@@ -118,6 +120,10 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     if (!fit.success)
         return arrow::Status::Invalid(GetName() + ": " + fit.error + (split ? " (in the Train rows)" : ""));
     if (!fit.converged) spdlog::warn("CoxModel: {}", fit.not_converged);
+    // A feature with one value in every fitted row is left out (coefficient
+    // 0), and said so in the outcome line and the log.
+    const std::string left_out = CoxLeftOutNote(fit, features);
+    if (!left_out.empty()) spdlog::warn("{}: {}{}", GetName(), left_out, split ? " (in the Train rows)" : "");
 
     // Every row's risk, and the C-index of each part.
     ClassicMatrix all_x;
@@ -151,6 +157,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     }
     // The count once: "5 iterations", or the words of a fit that stopped short.
     outcome_ = parts + " \xC2\xB7 " + (fit.converged ? CoxIterations(fit.iterations) : fit.not_converged);
+    if (!left_out.empty()) outcome_ += " \xC2\xB7 " + left_out;
 
     // The coefficients table.
     arrow::StringBuilder names;
