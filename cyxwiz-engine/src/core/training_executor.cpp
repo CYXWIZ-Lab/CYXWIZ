@@ -15,6 +15,7 @@
 #include "classification_decision.h"
 #include "metric_learning_evaluation.h"
 #include "metric_learning_sampling.h"
+#include "speaker_layers.h"
 #include "sha256_digest.h"
 #include "weight_start.h"
 #include "layer_capture_store.h"
@@ -946,6 +947,9 @@ void TrainingExecutor::Train(
         m.total_epochs = epochs;
         m.current_epoch = 0;
         m.last_executed_epoch = 0;
+        m.last_validated_epoch = 0;
+        m.angular_margin.clear();
+        m.test_pair_scores.reset();
         m.restored_checkpoint_epoch = 0;
         m.restored_checkpoint_step = 0;
         m.checkpoint_used.clear();
@@ -1420,6 +1424,13 @@ void TrainingExecutor::Train(
         active_test_ibatcher = active_test_ibatcher == train_source ? active_train_ibatcher
                                : active_test_ibatcher == val_source ? active_val_ibatcher
                                                                     : wrap(active_test_ibatcher);
+    }
+
+    if (config_.metric_sampling == MetricSampling::None && !active_sequence_batcher) {
+        // The run's own rows (one batcher may hold every part: its phase says which).
+        metric_eval_train = active_train_ibatcher;
+        metric_eval_val = active_val_ibatcher;
+        metric_eval_test = active_test_ibatcher;
     }
 
     if (active_train_ibatcher) {
@@ -1939,7 +1950,11 @@ void TrainingExecutor::Train(
     // Training loop
     const bool regression_metrics = UsesRegressionMetrics(config_);
     // The run shows its measure and no accuracy, MAE or RMSE.
-    const bool measured_only = MeasuredInsteadOfAccuracy(measure);
+    const bool measured_only = TrainMeasuredOnly(measure);
+    // The Validation and Test classes are not in Train: they have the measure
+    // and no loss or accuracy.
+    const bool held_out_classes = MeasuresHeldOutClasses(measure);
+    const bool rows_judge = measure && measure->key == kEqualErrorRateKey;  // Pair Metrics give the measure
     const auto measured = [](const RunMeasureValue& v) {
         return v.value ? static_cast<float>(*v.value) : std::numeric_limits<float>::quiet_NaN();
     };
@@ -2078,25 +2093,29 @@ void TrainingExecutor::Train(
         } else if (should_validate_this_epoch && active_val_ibatcher && num_val_samples > 0) {
             // Not without a validation part (an image Data Split at 0.9 / 0 /
             // 0.1): it scored 0 samples and gave early stopping metrics of 0.
-            active_val_ibatcher->SetPhase(val_batcher_phase);
-            try {
-                TrainingPassBatches validation(*active_val_ibatcher, config_);
-                validation_ran_this_epoch = RunValidation(validation);
-            } catch (MissingValuesError& e) {
-                if (supplied_role_input(config_.dataset_roles.dev)) e.SetSuppliedRole("Validation");
-                throw;
+            if (!held_out_classes) {
+                active_val_ibatcher->SetPhase(val_batcher_phase);
+                try {
+                    TrainingPassBatches validation(*active_val_ibatcher, config_);
+                    validation_ran_this_epoch = RunValidation(validation);
+                } catch (MissingValuesError& e) {
+                    if (supplied_role_input(config_.dataset_roles.dev)) e.SetSuppliedRole("Validation");
+                    throw;
+                }
+                active_val_ibatcher->SetPhase(train_batcher_phase);
             }
-            active_val_ibatcher->SetPhase(train_batcher_phase);
-            if ((config_.pair_metrics || config_.retrieval_metrics) && metric_eval_val) {
-                metric_eval_val->SetPhase(val_batcher_phase);
-                const MetricEvaluation evaluation = EvaluateMetricLearning(
-                    *metric_eval_val, [this](const Batch& batch) { return ForwardBatch(batch); },
-                    MetricEvaluationSpecFor(config_));
-                metric_eval_val->SetPhase(train_batcher_phase);
+            if ((config_.pair_metrics || config_.retrieval_metrics) && metric_eval_val && !ShouldStop()) {
+                const PassMark validating(
+                    [this](TrainingRunPass pass) { UpdateMetrics([pass](TrainingMetrics& m) { m.pass = pass; }); },
+                    TrainingRunPass::Validation);
+                const MetricEvaluation evaluation =
+                    EvaluateRowMetrics(*metric_eval_val, val_batcher_phase, train_batcher_phase, 0);
+                if (held_out_classes) validation_ran_this_epoch = evaluation.rows > 0 || NoValidation();
                 spdlog::info("Epoch {} validation: {}", epoch, DescribeMetricEvaluation(evaluation));
-                UpdateMetrics([&evaluation](TrainingMetrics& m) {
+                UpdateMetrics([&](TrainingMetrics& m) {
                     m.val_pair_metrics = evaluation.pair;
                     m.val_retrieval_metrics = evaluation.retrieval;
+                    if (rows_judge) m.val_measure = MeasureValueOf(evaluation, config_);
                 });
             }
         } else if (!should_validate_this_epoch) {
@@ -2125,6 +2144,8 @@ void TrainingExecutor::Train(
         }
 
         // Get current metrics for callback
+        const bool validation_has_loss = validation_ran_this_epoch && !held_out_classes;
+        if (validation_ran_this_epoch) UpdateMetrics([epoch](TrainingMetrics& m) { m.last_validated_epoch = epoch; });
         TrainingRunLive current = GetLiveMetrics();
 
         // Compute samples per second
@@ -2163,9 +2184,9 @@ void TrainingExecutor::Train(
                     m.val_reward_accuracy_history.push_back(m.val_reward_accuracy);
                 }
             }
-            if (validation_ran_this_epoch) {
+            if (validation_ran_this_epoch && measure) m.val_measure_history.push_back(measured(m.val_measure));
+            if (validation_has_loss) {
                 m.val_loss_history.push_back(m.val_loss);
-                if (measure) m.val_measure_history.push_back(measured(m.val_measure));
                 if (measured_only) {
                     // No accuracy, MAE or RMSE.
                 } else if (regression_metrics) {
@@ -2179,12 +2200,15 @@ void TrainingExecutor::Train(
         CrashRunRecorder::Instance().UpdateLastExecutedEpoch(epoch);
 
         if (scheduler_controller_) {
-            const std::optional<float> scheduler_validation_loss =
-                validation_ran_this_epoch &&
-                        current.val_sample_count > 0 &&
-                        std::isfinite(current.val_loss)
-                    ? std::optional<float>(current.val_loss)
-                    : std::nullopt;
+            // What a plateau scheduler watches fall: the validation loss, or
+            // without one the measure that judges the run.
+            std::optional<float> scheduler_validation_loss;
+            if (validation_has_loss && current.val_sample_count > 0 && std::isfinite(current.val_loss)) {
+                scheduler_validation_loss = current.val_loss;
+            } else if (validation_ran_this_epoch && held_out_classes && judge && current.val_measure.value) {
+                const float value = measured(current.val_measure);
+                scheduler_validation_loss = judge->higher_is_better ? -value : value;
+            }
             ApplySchedulerAdvance(
                 scheduler_controller_->OnEpochCompleted(
                     scheduler_validation_loss));
@@ -2194,17 +2218,28 @@ void TrainingExecutor::Train(
         // Epoch callback
         if (epoch_cb) {
             epoch_cb(epoch, current.train_loss, current.train_accuracy,
-                     validation_ran_this_epoch ? current.val_loss : std::numeric_limits<float>::quiet_NaN(),
-                     validation_ran_this_epoch ? current.val_accuracy : -1.0f,
+                     validation_has_loss ? current.val_loss : std::numeric_limits<float>::quiet_NaN(),
+                     validation_has_loss ? current.val_accuracy : -1.0f,
                      epoch_time);
         }
 
         // The run's measure beside other figures (nothing without one).
         const std::string beside =
-            measure && !measured_only
-                ? MeasureLogWords(*measure, &current.train_measure, validation_ran_this_epoch ? &current.val_measure : nullptr)
-                : std::string();
-        if (validation_ran_this_epoch && measured_only) {
+            (current.angular_margin.empty() ? std::string() : ", margin=" + current.angular_margin) +
+            (measure && !measured_only
+                 ? MeasureLogWords(*measure, &current.train_measure, validation_ran_this_epoch ? &current.val_measure : nullptr)
+                 : std::string());
+        if (validation_ran_this_epoch && held_out_classes) {
+            spdlog::info("Epoch {}/{}: loss={:.4f}, acc={:.2f}%{} ({:.1f}s, {:.0f} samples/sec)", epoch, epochs,
+                         current.train_loss, current.train_accuracy * 100,
+                         current.val_measure.value ? beside : beside + ", val_" + measure->key + "=" + measure->none_log +
+                                                                  (current.val_measure.note.empty()
+                                                                       ? std::string()
+                                                                       : " (" + current.val_measure.note + ")"),
+                         epoch_time, samples_per_sec);
+            TrainingTraceCollector::Instance().RecordRuntimeEvent(
+                "Validation", "epoch " + std::to_string(epoch) + ": " + MeasureHeaderWords(*measure, current.val_measure));
+        } else if (validation_ran_this_epoch && measured_only) {
             spdlog::info("Epoch {}/{}: loss={:.4f}, {}={}, val_loss={:.4f}, val_{}={}{} ({:.1f}s, {:.0f} samples/sec)",
                          epoch, epochs, current.train_loss, measure->key, MeasureWords(*measure, current.train_measure), current.val_loss,
                          measure->key, MeasureWords(*measure, current.val_measure), current.train_measure.log_extra, epoch_time,
@@ -2266,15 +2301,16 @@ void TrainingExecutor::Train(
         // nothing to measure is not judged); every other run: its validation
         // loss.
         const float val_measured = measured(current.val_measure);
-        const bool judged = validation_ran_this_epoch && std::isfinite(current.val_loss) &&
+        const bool judged = validation_ran_this_epoch && (held_out_classes || std::isfinite(current.val_loss)) &&
                             (!judge || std::isfinite(val_measured));
+        const float val_loss_now = validation_has_loss ? current.val_loss : std::numeric_limits<float>::quiet_NaN();
         const bool improved = judge ? (!best_val_measure || BetterMeasure(*judge, val_measured, *best_val_measure))
                                     : current.val_loss < best_val_loss;
         if (judged) {
             if (improved) {
                 const float recorded_best_val_loss = best_val_loss;
                 const std::optional<float> recorded_best_val_measure = best_val_measure;
-                best_val_loss = current.val_loss;
+                if (validation_has_loss) best_val_loss = current.val_loss;
                 if (judge) best_val_measure = val_measured;
                 bool kept = true;
                 epochs_without_improvement = 0;
@@ -2285,7 +2321,7 @@ void TrainingExecutor::Train(
                     resume_best_val_loss_ = best_val_loss;
                     resume_best_val_measure_ = best_val_measure;
                     resume_epochs_without_improvement_ = 0;
-                    if (!SaveBestCheckpoint(epoch, current.val_loss)) {
+                    if (!SaveBestCheckpoint(epoch, val_loss_now)) {
                         kept = false;
                         // Not recorded: the best stays the one on disk, and a
                         // later epoch is compared with it, so the end of the
@@ -2299,13 +2335,14 @@ void TrainingExecutor::Train(
                             .RecordCheckpointSaved(
                                 epoch,
                                 (run_folder_ / best_record_->folder).string(),
-                                current.val_loss,
-                                current.val_accuracy,
+                                validation_has_loss ? current.val_loss : 0.0f,
+                                validation_has_loss ? current.val_accuracy : 0.0f,
                                 true);
                         spdlog::info(
-                            "TrainingExecutor: Best validation checkpoint saved at epoch {} (val_loss={:.4f})",
+                            "TrainingExecutor: Best validation checkpoint saved at epoch {} ({})",
                             epoch,
-                            current.val_loss);
+                            validation_has_loss ? fmt::format("val_loss={:.4f}", current.val_loss)
+                                                : "val_" + measure->key + "=" + MeasureText(*measure, val_measured));
                     }
                 }
                 // Publish the same best epoch that can be restored after the run.
@@ -2319,7 +2356,7 @@ void TrainingExecutor::Train(
                 ++epochs_without_improvement;
                 if (judge) {
                     spdlog::info("TrainingExecutor: No validation improvement for {} epoch(s) (best val {}={})",
-                                 epochs_without_improvement, judge->name, FineMeasureText(*judge, best_val_measure.value_or(0.0f)));
+                                 epochs_without_improvement, MeasureMidName(*judge), FineMeasureText(*judge, best_val_measure.value_or(0.0f)));
                 } else {
                     spdlog::info("TrainingExecutor: No validation improvement for {} epoch(s) (best val_loss={:.4f})",
                                  epochs_without_improvement, best_val_loss);
@@ -2335,7 +2372,7 @@ void TrainingExecutor::Train(
                         m.terminal_status = terminal_status;
                         m.terminal_reason = terminal_reason;
                         m.status_message =
-                            "Early stopping: validation " + (judge ? judge->name : std::string("loss")) + " plateaued";
+                            "Early stopping: validation " + (judge ? MeasureMidName(*judge) : std::string("loss")) + " plateaued";
                     });
                     stop_after_epoch = true;
                 }
@@ -2356,7 +2393,7 @@ void TrainingExecutor::Train(
             point.epoch = epoch;
             point.total_epochs = epochs;
             point.step = OptimizerSteps();
-            if (validation_ran_this_epoch) point.validation_loss = current.val_loss;
+            if (validation_has_loss) point.validation_loss = current.val_loss;
             if (!RunGenerationPreview(point)) {
                 // A stop during the preview: the epoch is whole, so a stop
                 // with a checkpoint keeps it as the epoch's end would.
@@ -2371,7 +2408,7 @@ void TrainingExecutor::Train(
             record.epoch = epoch;
             record.train_loss = m.train_loss;
             record.train_metric = regression_metrics ? m.train_mae : m.train_accuracy;
-            if (validation_ran_this_epoch) {
+            if (validation_has_loss) {
                 record.val_loss = m.val_loss;
                 record.val_metric = regression_metrics ? m.val_mae : m.val_accuracy;
             }
@@ -2398,10 +2435,8 @@ void TrainingExecutor::Train(
             ctx.total_epochs = epochs;
             ctx.train_loss = current.train_loss;
             ctx.train_accuracy = current.train_accuracy;
-            ctx.val_loss = validation_ran_this_epoch
-                ? current.val_loss
-                : std::numeric_limits<float>::quiet_NaN();
-            ctx.val_accuracy = validation_ran_this_epoch
+            ctx.val_loss = val_loss_now;
+            ctx.val_accuracy = validation_has_loss
                 ? current.val_accuracy
                 : -1.0f;
             ctx.learning_rate = optimizer_
@@ -2567,8 +2602,10 @@ void TrainingExecutor::Train(
                     best_checkpoint,
                     restored->val_loss,
                     restored->val_accuracy);
-                spdlog::info("TrainingExecutor: Restored best checkpoint from epoch {} (val_loss={:.4f})",
-                             restored->epoch, restored->val_loss);
+                spdlog::info("TrainingExecutor: Restored best checkpoint from epoch {} ({})", restored->epoch,
+                             held_out_classes && best_val_measure
+                                 ? "val_" + measure->key + "=" + MeasureText(*measure, *best_val_measure)
+                                 : fmt::format("val_loss={:.4f}", restored->val_loss));
             }
         }
     }
@@ -2639,67 +2676,89 @@ void TrainingExecutor::Train(
         // num_test_samples: counted in the test phase (a batcher's count
         // follows its phase; out of it, a wired test set reads 0).
         model_->SetTraining(false);
-        active_test_ibatcher->SetPhase(test_batcher_phase);
-        const auto test_evaluation = [&] {
+        ObjectiveEvaluationMetrics test_evaluation;
+        if (held_out_classes) {
+            test_evaluation.loss = std::numeric_limits<float>::quiet_NaN();
+        } else {
+            active_test_ibatcher->SetPhase(test_batcher_phase);
             try {
                 TrainingPassBatches test_batches(*active_test_ibatcher, config_);
-                return evaluate_test(test_batches);
+                test_evaluation = evaluate_test(test_batches);
             } catch (MissingValuesError& e) {
                 if (supplied_role_input(config_.dataset_roles.test)) e.SetSuppliedRole("Test");
                 throw;
             }
-        }();
-        active_test_ibatcher->SetPhase(train_batcher_phase);
-        const RunMeasureValue test_measure = test_evaluation.measure.value_or(RunMeasureValue{});
-        UpdateMetrics([&test_evaluation, &test_measure](TrainingMetrics& m) {
+            active_test_ibatcher->SetPhase(train_batcher_phase);
+        }
+        RunMeasureValue test_measure = test_evaluation.measure.value_or(RunMeasureValue{});
+        if ((config_.pair_metrics || config_.retrieval_metrics) && metric_eval_test && !ShouldStop()) {
+            const PassMark testing(
+                [this](TrainingRunPass pass) { UpdateMetrics([pass](TrainingMetrics& m) { m.pass = pass; }); },
+                TrainingRunPass::Test);
+            const MetricEvaluation evaluation =
+                EvaluateRowMetrics(*metric_eval_test, test_batcher_phase, train_batcher_phase, kPairScoreSteps);
+            spdlog::info("Held-out test: {}", DescribeMetricEvaluation(evaluation));
+            if (rows_judge) test_measure = MeasureValueOf(evaluation, config_);
+            const std::optional<PairScores> scores = PairScoresOf(evaluation, config_);
+            UpdateMetrics([&](TrainingMetrics& m) {
+                m.test_pair_metrics = evaluation.pair;
+                m.test_retrieval_metrics = evaluation.retrieval;
+                m.test_pair_scores = scores;
+            });
+            // Kept with the model they are of: its threshold is what a later
+            // comparison of two recordings reads.
+            if (scores && !ShouldStop() && !final_metrics.checkpoint_used.empty()) {
+                if (const std::string error = WriteCheckpointPairScores(final_metrics.checkpoint_used, *scores); !error.empty())
+                    spdlog::warn("TrainingExecutor: the test's threshold and scores were not kept with the best checkpoint: {}",
+                                 error);
+            }
+        }
+        // A test a stop cut short is not the Test part's.
+        const bool tested = !ShouldStop();
+        UpdateMetrics([&](TrainingMetrics& m) {
             m.test_loss = test_evaluation.loss;
             m.test_accuracy = test_evaluation.accuracy;
             m.test_mae = test_evaluation.mae;
             m.test_rmse = test_evaluation.rmse;
             m.test_measure = test_measure;
-            m.has_test_metrics = true;
+            m.has_test_metrics = !held_out_classes || tested;
         });
         final_metrics.test_measure = test_measure;
         final_metrics.test_loss = test_evaluation.loss;
         final_metrics.test_accuracy = test_evaluation.accuracy;
         final_metrics.test_mae = test_evaluation.mae;
         final_metrics.test_rmse = test_evaluation.rmse;
-        final_metrics.has_test_metrics = true;
-        TrainingTraceCollector::Instance().RecordHeldOutTestMetrics(
-            final_metrics.last_executed_epoch,
-            test_evaluation.loss,
-            test_evaluation.accuracy,
-            final_metrics.active_model_provenance,
-            final_metrics.checkpoint_used);
+        final_metrics.has_test_metrics = !held_out_classes || tested;
         const std::string test_beside =
             measure && !test_measure.text.empty() ? ", test_" + measure->key + "=" + test_measure.text : std::string();
-        if (measured_only) {
-            spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}{} ({} samples)",
-                         test_evaluation.loss, test_beside, num_test_samples);
-        } else if (regression_metrics) {
-            spdlog::info(
-                "TrainingExecutor: Held-out test metrics test_loss={:.4f}, "
-                "test_mae={:.4f}, test_rmse={:.4f}{} ({} samples)",
-                test_evaluation.loss, test_evaluation.mae,
-                test_evaluation.rmse, test_beside,
-                num_test_samples);
-        } else {
-            spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}, test_acc={:.2f}%{} ({} samples)",
-                         test_evaluation.loss, test_evaluation.accuracy * 100.0f, test_beside,
+        if (held_out_classes) {
+            TrainingTraceCollector::Instance().RecordRuntimeEvent("HeldOutTest", MeasureHeaderWords(*measure, test_measure));
+            spdlog::info("TrainingExecutor: Held-out test metrics test_{}={} ({} samples)", measure->key,
+                         test_measure.value ? test_measure.text
+                                            : measure->none_log + (test_measure.note.empty() ? "" : " (" + test_measure.note + ")"),
                          num_test_samples);
-        }
-        if ((config_.pair_metrics || config_.retrieval_metrics) && metric_eval_test) {
-            model_->SetTraining(false);
-            metric_eval_test->SetPhase(test_batcher_phase);
-            const MetricEvaluation evaluation = EvaluateMetricLearning(
-                *metric_eval_test, [this](const Batch& batch) { return ForwardBatch(batch); },
-                MetricEvaluationSpecFor(config_));
-            metric_eval_test->SetPhase(train_batcher_phase);
-            spdlog::info("Held-out test: {}", DescribeMetricEvaluation(evaluation));
-            UpdateMetrics([&evaluation](TrainingMetrics& m) {
-                m.test_pair_metrics = evaluation.pair;
-                m.test_retrieval_metrics = evaluation.retrieval;
-            });
+        } else {
+            TrainingTraceCollector::Instance().RecordHeldOutTestMetrics(
+                final_metrics.last_executed_epoch,
+                test_evaluation.loss,
+                test_evaluation.accuracy,
+                final_metrics.active_model_provenance,
+                final_metrics.checkpoint_used);
+            if (measured_only) {
+                spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}{} ({} samples)",
+                             test_evaluation.loss, test_beside, num_test_samples);
+            } else if (regression_metrics) {
+                spdlog::info(
+                    "TrainingExecutor: Held-out test metrics test_loss={:.4f}, "
+                    "test_mae={:.4f}, test_rmse={:.4f}{} ({} samples)",
+                    test_evaluation.loss, test_evaluation.mae,
+                    test_evaluation.rmse, test_beside,
+                    num_test_samples);
+            } else {
+                spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}, test_acc={:.2f}%{} ({} samples)",
+                             test_evaluation.loss, test_evaluation.accuracy * 100.0f, test_beside,
+                             num_test_samples);
+            }
         }
     } else if (after_training && active_test_ibatcher) {
         spdlog::warn("TrainingExecutor: configured test split produced 0 held-out samples; "
@@ -2712,19 +2771,16 @@ void TrainingExecutor::Train(
     if (config_.embedding_output && after_training) {
         std::vector<EmbeddingExportPart> parts;
         const std::string& partition = config_.embedding_output_partition;
-        if (partition == "all" || partition == "train") parts.push_back({"train", metric_eval_train});
-        if (partition == "all" || partition == "validation") parts.push_back({"validation", metric_eval_val});
-        if (partition == "all" || partition == "test") parts.push_back({"test", metric_eval_test});
-        const BatcherPhase phases[] = {train_batcher_phase, val_batcher_phase, test_batcher_phase};
+        if (partition == "all" || partition == "train")
+            parts.push_back({"train", metric_eval_train, train_batcher_phase, config_.metric_sampling == MetricSampling::None});
+        if ((partition == "all" || partition == "validation") && num_val_samples > 0)
+            parts.push_back({"validation", metric_eval_val, val_batcher_phase});
+        if ((partition == "all" || partition == "test") && num_test_samples > 0)
+            parts.push_back({"test", metric_eval_test, test_batcher_phase});
         try {
             model_->SetTraining(false);
-            for (auto& part : parts) {
-                if (!part.rows) continue;
-                part.rows->SetPhase(part.partition == "train" ? phases[0]
-                                    : part.partition == "validation" ? phases[1] : phases[2]);
-            }
             const size_t rows = WriteEmbeddingsParquet(
-                parts, [this](const Batch& batch) { return ForwardBatch(batch); },
+                parts, [this](const Batch& batch) { return ForwardEmbeddings(*model_, config_, batch); },
                 config_.embedding_output_metadata, config_.embedding_output_path);
             for (auto& part : parts) {
                 if (part.rows) part.rows->SetPhase(train_batcher_phase);
@@ -2803,10 +2859,30 @@ void TrainingExecutor::Train(
     }
 }
 
-Tensor TrainingExecutor::ForwardBatch(const Batch& batch) {
-    if (!model_) throw std::runtime_error("TrainingExecutor::ForwardBatch: the model is not built");
-    last_predictions_ = ForwardRows(*model_, config_, batch);
-    return last_predictions_;
+MetricEvaluation TrainingExecutor::EvaluateRowMetrics(IBatcher& rows, BatcherPhase phase, BatcherPhase training_phase,
+                                                      size_t score_steps) {
+    if (!model_) throw std::runtime_error("TrainingExecutor::EvaluateRowMetrics: the model is not built");
+    MetricEvaluationSpec spec = MetricEvaluationSpecFor(config_);
+    spec.score_bins = score_steps;
+    rows.SetPhase(phase);
+    MetricEvaluation evaluation = EvaluateMetricLearning(
+        rows, [this](const Batch& batch) { return ForwardEmbeddings(*model_, config_, batch); }, spec,
+        [this] { return ShouldStop(); });
+    rows.SetPhase(training_phase);
+    return evaluation;
+}
+
+std::string TrainingExecutor::SetAngularMargins(std::optional<int> epoch) {
+    std::string words;
+    for (size_t i = 0; objective_ && i < objective_->Count(); ++i) {
+        auto* loss = dynamic_cast<AngularMarginLoss*>(&objective_->LossAt(i));
+        if (!loss) continue;
+        const AngularMarginSettings settings = ResolveAngularMargin(objective_->ViewOf(i).loss_params);
+        const float margin = epoch ? AngularMarginInEpoch(settings, *epoch) : settings.margin;
+        loss->SetMargin(margin);
+        words += (words.empty() ? "" : " / ") + fmt::format("{:.2f}", margin);
+    }
+    return words;
 }
 
 void TrainingExecutor::PublishGradNorm() {
@@ -3645,6 +3721,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     // Every loss's sums (TOFIX251 251.15): the epoch's loss is their total;
     // accuracy, MAE and RMSE are the first loss's (`metrics`).
     if (!objective_) throw std::runtime_error("TrainingExecutor: the loss is not built");
+    UpdateMetrics([margin = SetAngularMargins(epoch)](TrainingMetrics& m) { m.angular_margin = margin; });
     ObjectivePass pass(*objective_, batchers_.sequence_labels, batches.Sequences());
     PassMetrics& metrics = pass.First();
     // A preference run's margins, read with the loss
@@ -4163,6 +4240,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     // The pass's loss and metrics summed on the device, read once at its end
     // (TOFIX242 2.2a); one pass for every kind of data (2.2c).
     if (!objective_) throw std::runtime_error("TrainingExecutor: the loss is not built");
+    SetAngularMargins(std::nullopt);  // the whole margin, so every epoch's validation asks the same
     ObjectivePass pass(*objective_, batchers_.sequence_labels, batches.Sequences());
     PassMetrics& metrics = pass.First();
     PreferenceMarginAccumulator pair_margins;
@@ -4267,7 +4345,7 @@ bool TrainingExecutor::RunValidation(TrainingPassBatches& batches) {
             m.val_mae = evaluation.mae;
             m.val_rmse = evaluation.rmse;
         }
-        m.val_measure = evaluation.measure.value_or(RunMeasureValue{});
+        if (evaluation.measure) m.val_measure = *evaluation.measure;
     });
     return true;
 }

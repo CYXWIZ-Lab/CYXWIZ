@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <sstream>
 #include <string>
@@ -56,7 +57,7 @@ inline std::string TrainingRunComparisonCsvHeader() {
            "best_val_accuracy_epoch,final_train_loss,"
            "final_train_accuracy,final_test_loss,final_test_accuracy,"
            "elapsed_seconds,finished_at,epochs_run,device_backend,"
-           "device_name,device_fallback";
+           "device_name,device_fallback,val_measure,test_measure";
 }
 
 inline std::string TrainingRunComparisonToCsvRow(
@@ -119,7 +120,9 @@ inline std::string TrainingRunComparisonToCsvRow(
         << record.epochs_run << ','
         << EscapeTrainingRunComparisonCsvField(record.device_backend) << ','
         << EscapeTrainingRunComparisonCsvField(record.device_name) << ','
-        << (record.device_fallback ? "true" : "false");
+        << (record.device_fallback ? "true" : "false") << ','
+        << EscapeTrainingRunComparisonCsvField(record.val_measure) << ','
+        << EscapeTrainingRunComparisonCsvField(record.test_measure);
     return out.str();
 }
 
@@ -330,7 +333,15 @@ inline TrainingRunComparisonRecord MakeTrainingRunComparisonRecord(
         metrics.has_validation_metrics ||
         !metrics.val_loss_history.empty() ||
         !metrics.val_accuracy_history.empty();
-    record.has_test_metrics = metrics.has_test_metrics;
+    record.has_test_metrics = metrics.has_test_metrics && std::isfinite(metrics.test_loss);
+    if (MeasuresHeldOutClasses(metrics.measure)) {
+        const RunMeasure& measure = *metrics.measure;
+        if (metrics.best_val_measure)
+            record.val_measure = MeasureMidName(measure) + " " + MeasureText(measure, *metrics.best_val_measure) +
+                                 " at epoch " + std::to_string(metrics.best_measure_epoch);
+        if (metrics.has_test_metrics && metrics.test_measure.value)
+            record.test_measure = MeasureMidName(measure) + " " + MeasureText(measure, *metrics.test_measure.value);
+    }
 
     if (!metrics.val_loss_history.empty()) {
         record.best_val_loss = metrics.val_loss_history.front();

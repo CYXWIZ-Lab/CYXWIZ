@@ -13,12 +13,8 @@ namespace {
 
 using audio_input_view::Row;
 
-// The graph reads recordings: its classes are people.
-bool OverRecordings(const TrainingConfiguration* compiled) {
-    if (!compiled) return false;
-    return compiled->class_parts ? compiled->class_parts->recordings
-                                 : compiled->preprocessing_domain == PreprocessingDomain::Audio;
-}
+// Recordings: the classes are people. No compile yet: not known, classes.
+bool OverPeople(const TrainingConfiguration* compiled) { return compiled && OverRecordings(*compiled); }
 
 const CompiledLayer* LayerOf(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
     if (compiled)
@@ -77,13 +73,13 @@ void MarginNotes(const ::gui::MLNode& node, const TrainingConfiguration* compile
     notes.push_back({kMarginGrowParameter,
                      "The right class must win by " + Plain(settings.margin) + " (" + std::to_string(degrees) +
                          (degrees == 1 ? " degree" : " degrees") + "), not just win. " +
-                         (OverRecordings(compiled)
+                         (OverPeople(compiled)
                               ? "This pulls one person's recordings together and pushes people apart."
                               : "This pulls the rows of one class together and pushes the classes apart.")});
 }
 
 void PairMetricsNotes(const ::gui::MLNode& node, const TrainingConfiguration* compiled, std::vector<SettingsNote>& notes) {
-    const ClassWords words = ClassWordsFor(OverRecordings(compiled));
+    const ClassWords words = ClassWordsFor(OverPeople(compiled));
     if (!ComparesEveryPair(node.parameters)) {
         notes.push_back({"threshold", std::string("Needs a threshold typed by hand, and compares only ") + words.items +
                                           " that fall in one batch."});
@@ -119,7 +115,7 @@ std::vector<SettingsNote> SettingsNotes(const ::gui::MLNode& node, const Trainin
 }
 
 std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
-    const bool recordings = OverRecordings(compiled);
+    const bool recordings = OverPeople(compiled);
     const CompiledLayer* layer = LayerOf(node, compiled);
     if (node.type == ::gui::NodeType::AttentivePool) {
         std::string gives = "Twice the channels";

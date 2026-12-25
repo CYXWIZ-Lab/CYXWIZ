@@ -896,7 +896,7 @@ struct TrainingConfiguration {
     int pair_metrics_node_id = -1;
     // The layer the graph's side nodes (Pair / Retrieval Metrics, Embedding
     // Output, Pair Score Output) read: the model runs up to it for them
-    // (IExecutableModel::ForwardTo). -1: the model's own output.
+    // (ForwardEmbeddings, training_pass.h). -1: the model's own output.
     int embedding_node_id = -1;
     std::string embedding_layer;  // its name; empty with no side node
     size_t embedding_size = 0;    // the numbers it gives a row; 0: not known

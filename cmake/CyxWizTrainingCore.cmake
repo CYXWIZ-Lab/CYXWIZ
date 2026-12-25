@@ -127,6 +127,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/metric_learning_sampling.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_evaluation.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_metrics.cpp
+    ${_cyxwiz_engine_src}/core/pair_scores.cpp
     ${_cyxwiz_engine_src}/core/training_generation_preview.cpp
     ${_cyxwiz_engine_src}/core/training_generation_preview_settings.cpp
     ${_cyxwiz_engine_src}/core/generation_preview_presentation.cpp

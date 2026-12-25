@@ -16,6 +16,9 @@ struct PairMetricResult {
     double negative_distance_mean = 0.0;
     size_t positive_count = 0;
     size_t negative_count = 0;
+    // The threshold and the two means are cosines (a pair at or above the
+    // threshold is one class), not distances (at or below it).
+    bool cosine = false;
 };
 
 struct RetrievalMetricResult {

@@ -89,8 +89,8 @@ struct RunFacts {
         std::optional<double> best;
     };
     std::optional<Measure> measure;
-    // The run shows its measure and no accuracy.
-    bool MeasuredOnly() const { return measure && MeasuredInsteadOfAccuracy(measure->what); }
+    // The run's training rows show its measure and no accuracy.
+    bool MeasuredOnly() const { return measure && TrainMeasuredOnly(measure->what); }
 };
 
 enum class Tone { Good, Bad, Error, Plain, Faint };

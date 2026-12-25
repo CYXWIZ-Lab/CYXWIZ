@@ -7,6 +7,7 @@
 #include "layer_capture_store.h"
 #include "training_health.h"
 #include "metric_learning_metrics.h"
+#include "pair_scores.h"
 #include "dataset_batcher.h"  // Includes ArrowDatasetBatcher + IBatcher
 #include "parquet_arrow_batcher.h"
 #include "parquet_backed_dataset.h"
@@ -36,6 +37,7 @@ namespace cyxwiz {
 class StudioLiveDebug;
 class TrainingGenerationPreview;
 struct GenerationPreviewPoint;
+struct MetricEvaluation;
 
 inline bool UsesRegressionMetrics(const TrainingConfiguration& config) {
     return UsesContinuousTargetMetrics(config);
@@ -89,6 +91,13 @@ struct TrainingRunLive {
     std::vector<float> report_loss_parts;
     std::vector<float> val_loss_parts;
 
+    // The last epoch whose validation pass ran (a run whose Validation classes
+    // are not in Train validates by its measure and has no val_loss).
+    int last_validated_epoch = 0;
+    // The Angular Margin Losses' margin in the current epoch, as the log shows
+    // it ("0.20"); empty without one.
+    std::string angular_margin;
+
     // Validation metrics
     float val_loss = 0.0f;
     float val_accuracy = 0.0f;
@@ -97,6 +106,8 @@ struct TrainingRunLive {
     bool has_validation_metrics = false;
 
     // Held-out test metrics, populated after training when a test split exists.
+    // test_loss is NaN when the Test classes are not in Train
+    // (MeasuresHeldOutClasses): test_measure is the test then.
     float test_loss = 0.0f;
     float test_accuracy = 0.0f;
     float test_mae = 0.0f;
@@ -109,6 +120,8 @@ struct TrainingRunLive {
     std::optional<RetrievalMetricResult> val_retrieval_metrics;
     std::optional<PairMetricResult> test_pair_metrics;
     std::optional<RetrievalMetricResult> test_retrieval_metrics;
+    // Pair Metrics over every pair: the held-out test rows' scores.
+    std::optional<PairScores> test_pair_scores;
     // Embedding Output: the file written after training and its row count.
     std::string embedding_output_file;
     size_t embedding_output_rows = 0;
@@ -726,8 +739,15 @@ private:
     // strict execution).
     void LogFirstBatchSample(const Batch& batch, const Tensor& predictions);
 
-    // A row batch through the model (training_pass.h's ForwardRows).
-    Tensor ForwardBatch(const Batch& batch);
+    // Pair / Retrieval Metrics over the rows of one part of `rows` (its phase
+    // `phase`, then `training_phase` again), the model run up to the layer
+    // they read. `score_steps`: Pair Metrics' scores counted too.
+    MetricEvaluation EvaluateRowMetrics(IBatcher& rows, BatcherPhase phase, BatcherPhase training_phase,
+                                        size_t score_steps);
+    // The Angular Margin Losses' margins (TOFIX251 251.21e): those of training
+    // epoch `epoch`, which grow; no epoch: the whole margins, for an
+    // evaluation. Returns them in words ("0.20"), empty without such a loss.
+    std::string SetAngularMargins(std::optional<int> epoch);
 
     /**
      * Accumulate current model gradients and step optimizer at the configured

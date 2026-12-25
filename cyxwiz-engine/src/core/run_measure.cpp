@@ -1,7 +1,9 @@
 #include "run_measure.h"
 
+#include "class_part_counts.h"
 #include "graph_compiler.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 
@@ -51,9 +53,57 @@ RunMeasure CIndexMeasure() {
     return m;
 }
 
+RunMeasure EqualErrorRateMeasure(const TrainingConfiguration& config) {
+    const bool people = OverRecordings(config);
+    const ClassWords words = ClassWordsFor(people);
+    const std::string many = words.many, one = words.one;
+    RunMeasure m;
+    m.key = kEqualErrorRateKey;
+    m.name = "Equal error rate";
+    m.unit = "%";
+    m.scale = 100.0;
+    m.decimals = 1;
+    m.higher_is_better = false;
+    // A metric-learning loss has no class outputs: it reads any class.
+    m.held_out_classes =
+        config.dataset_roles.policy.whole_classes && config.metric_sampling == MetricSampling::None;
+    m.instead_of_accuracy = m.held_out_classes;
+    m.chart_title = "Equal error rate (%), lower is better";
+    if (m.held_out_classes) m.val_curve = "Validation: " + many + " not in Train";
+    const std::string what = "the rate at the threshold where the model mistakes two " + many +
+                             " for one as often as it takes one " + one + " for two (0 % is perfect, 50 % is chance).";
+    m.val_what = "The equal error rate over every pair of Validation " + std::string(words.items);
+    m.val_about = what;
+    m.train_what = "The equal error rate of the training " + std::string(words.items);
+    m.train_about = what;
+    m.test_about = "The equal error rate: " + what +
+                   (m.held_out_classes ? " The Test " + many + " are not in Train, so there is no loss or accuracy." : "");
+    m.none_card = "no pairs";
+    m.none_test = "no pairs to compare";
+    m.none_header = "(no pairs to compare)";
+    m.none_log = "none";
+    return m;
+}
+
+std::optional<RunMeasure> RunMeasureByKey(std::string_view key) {
+    if (key == kCIndexKey) return CIndexMeasure();
+    if (key == kEqualErrorRateKey) return EqualErrorRateMeasure(TrainingConfiguration{});
+    return std::nullopt;
+}
+
 std::shared_ptr<const RunMeasure> RunMeasureOf(const TrainingConfiguration& config) {
     if (UsesTimeToEventTargets(config)) return std::make_shared<const RunMeasure>(CIndexMeasure());
+    if (config.pair_metrics && config.pair_every_pair)
+        return std::make_shared<const RunMeasure>(EqualErrorRateMeasure(config));
     return nullptr;
+}
+
+std::string MeasureMidName(const RunMeasure& measure) {
+    std::string name = measure.name;
+    // A word, not letters that stand for one: its second letter is a small one.
+    if (name.size() > 1 && std::islower(static_cast<unsigned char>(name[1])))
+        name[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[0])));
+    return name;
 }
 
 bool BetterMeasure(const RunMeasure& measure, double a, double b) {

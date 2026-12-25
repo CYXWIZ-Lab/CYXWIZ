@@ -41,9 +41,16 @@ struct RunMeasure {
     bool judges_run = true;
     // The run shows it instead of an accuracy (or MAE and RMSE); false: both.
     bool instead_of_accuracy = true;
+    // The Validation and Test rows are of classes the loss has no output for (a
+    // Data Split of whole classes, TOFIX251 251.21e): they have no loss and no
+    // accuracy, only the measure. The Train rows keep both.
+    bool held_out_classes = false;
     // The curves' chart, with the unit: "SI-SDR gain (dB)". Empty: they are
     // drawn with the run's other metrics (Custom Metrics).
     std::string chart_title;
+    // The validation curve's name in that chart when "Validation" says too
+    // little: "Validation: people not in Train".
+    std::string val_curve;
 
     // The cards' hover: "<val_what> after epoch 3: <val_about>" and
     // "<train_what> in epoch 3, <train_about>".
@@ -90,6 +97,18 @@ inline constexpr const char* kCIndexKey = "c_index";
 // (the C-index is the mean over that many).
 RunMeasure CIndexMeasure();
 
+inline constexpr const char* kEqualErrorRateKey = "eer";
+
+// The equal error rate of a Pair Metrics node over every pair of the
+// Validation or Test rows (TOFIX251 251.21e): the lower the better, and it
+// judges the run. The figures of its passes: "threshold" and
+// "min_detection_cost", and "pairs" (metric_learning_evaluation.h makes them).
+RunMeasure EqualErrorRateMeasure(const TrainingConfiguration& config);
+
+// The measure a file names by its key, for the words of the values it keeps
+// (name, unit, direction); nullopt: not one of these.
+std::optional<RunMeasure> RunMeasureByKey(std::string_view key);
+
 // The run's measure; null when it has none (its loss, with accuracy or MAE
 // and RMSE). Shared: a run's live state is copied each batch and each frame.
 std::shared_ptr<const RunMeasure> RunMeasureOf(const TrainingConfiguration& config);
@@ -97,6 +116,18 @@ std::shared_ptr<const RunMeasure> RunMeasureOf(const TrainingConfiguration& conf
 inline bool MeasuredInsteadOfAccuracy(const std::shared_ptr<const RunMeasure>& measure) {
     return measure && measure->instead_of_accuracy;
 }
+// Validation and Test have the measure alone, no loss (held_out_classes).
+inline bool MeasuresHeldOutClasses(const std::shared_ptr<const RunMeasure>& measure) {
+    return measure && measure->held_out_classes;
+}
+// The Train rows show the measure and no accuracy, MAE or RMSE.
+inline bool TrainMeasuredOnly(const std::shared_ptr<const RunMeasure>& measure) {
+    return MeasuredInsteadOfAccuracy(measure) && !MeasuresHeldOutClasses(measure);
+}
+
+// The measure's name inside a sentence: "equal error rate"; "C-index" and
+// "SI-SDR gain" stay as they are.
+std::string MeasureMidName(const RunMeasure& measure);
 
 // `a` is the better value of the two.
 bool BetterMeasure(const RunMeasure& measure, double a, double b);

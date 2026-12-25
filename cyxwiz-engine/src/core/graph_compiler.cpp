@@ -2553,9 +2553,14 @@ void CompileWholeClasses(const std::vector<gui::MLNode>& nodes, const std::vecto
                    " Dataset input, or " + rows);
     const float shares[3] = {config.train_ratio, config.val_ratio, config.test_ratio};
     const bool judged = shares[1] > 0.0f || shares[2] > 0.0f;
-    if (judged && !config.pair_metrics && !config.retrieval_metrics)
-        refuse("so Validation and Test hold classes the model has no output for, and nothing here would judge the "
-               "run: add a Pair Metrics node on the layer before the class outputs, or " + rows);
+    // A metric-learning loss has no class outputs and judges any class.
+    if (judged && config.metric_sampling == MetricSampling::None && !(config.pair_metrics && config.pair_every_pair))
+        refuse(std::string("so Validation and Test hold classes the model has no output for, and nothing here would "
+                           "judge the run: ") +
+               (config.pair_metrics ? "set the Pair Metrics node's Pairs to Every pair of the part"
+                                    : "add a Pair Metrics node over every pair of the part, on the layer before the "
+                                      "class outputs") +
+               ", or " + rows);
 
     // Rows a group column keeps together stay together with their class.
     const std::string& column = config.dataset_roles.policy.group_column;

@@ -19,6 +19,8 @@
 //   graph.cyxgraph, datasets.json   who the checkpoint belongs to
 //   decision.json      the kept decision: a sidecar outside the manifest,
 //                      edited after training
+//   pair_scores.json   the pairs' scores of the model's last test (Pair
+//                      Metrics over every pair): a sidecar too
 //
 // Randomness is not stored as generator state: every epoch and batch draws
 // from (seed, epoch[, batch]), so the seeds and the scheme are enough.
@@ -28,6 +30,7 @@
 #include "checkpoint_tokenizer.h"
 #include "label_policy.h"
 #include "metric_totals.h"
+#include "pair_scores.h"
 #include "role_transform.h"
 #include "sequence_tag_metrics.h"
 #include "training_randomness.h"
@@ -302,6 +305,10 @@ struct CheckpointSummary {
     int next_batch = 0;  // > 0: taken inside epoch completed_epoch + 1
     float val_loss = 0.0f;
     bool val_loss_known = false;
+    // The run's own measure by its key (run_measure.h; empty: none), its best
+    // validation value and the last one.
+    std::string measure;
+    std::optional<float> best_val_measure, last_val_measure;
     std::string saved_at;  // UTC, ISO 8601
     // Continues a run exactly (runtime schema 2); else why not.
     bool can_resume = false;
@@ -345,6 +352,10 @@ public:
     const CheckpointMetadata& Record() const { return record_; }
     // The kept decision (ModelDecision JSON), or empty.
     std::string Decision() const;
+    // The pairs' scores of the model's last test (WriteCheckpointPairScores):
+    // the threshold and how the scores lie around it. nullopt: none is kept,
+    // or, with `error`, it cannot be read.
+    std::optional<PairScores> TestPairScores(std::string& error) const;
 
 private:
     friend std::optional<CheckpointView> OpenCheckpoint(const std::filesystem::path& path, std::string& error);
@@ -408,6 +419,10 @@ bool SetAsideLaterCheckpoints(const std::filesystem::path& run_folder, int resum
 // checkpoint folder: decision.json beside the manifest. "" when written,
 // else why not (a checkpoint of format 1.0 is read only).
 std::string WriteCheckpointDecision(const std::filesystem::path& checkpoint, const std::string& decision_json);
+
+// The same for the pairs' scores of the model's Test rows (TOFIX251 251.21e):
+// pair_scores.json, written by the run's own test and by Run Test.
+std::string WriteCheckpointPairScores(const std::filesystem::path& checkpoint, const PairScores& scores);
 
 // The scheduler payload's JSON (scheduler.json).
 std::string SchedulerResumeStateJson(const TrainingSchedulerResumeState& state);

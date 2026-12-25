@@ -1,5 +1,7 @@
 #include "trial_runner.h"
 
+#include "run_measure.h"
+
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -133,6 +135,10 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
     TrainingConfiguration config;
     std::string error;
     if (!TrialConfiguration(setup, changes, config, error)) return finish(error);
+
+    if (MeasuresHeldOutClasses(RunMeasureOf(config)))
+        return finish("a trial is scored by the validation loss or accuracy, and this graph has neither: its Data "
+                      "Split keeps whole classes apart. Set Parts are made of to Rows for the search");
 
     // The trial's checkpoints go to a scratch folder removed after; nothing
     // is kept as the project's model.

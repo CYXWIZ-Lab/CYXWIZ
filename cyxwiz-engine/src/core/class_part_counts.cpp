@@ -208,6 +208,11 @@ ClassWords ClassWordsFor(bool recordings) {
                       : ClassWords{"class", "classes", "No class", "saw", "rows"};
 }
 
+bool OverRecordings(const TrainingConfiguration& config) {
+    return config.class_parts ? config.class_parts->recordings
+                              : config.preprocessing_domain == PreprocessingDomain::Audio;
+}
+
 std::string WholeClassPartsText(const ClassPartCounts& counts) {
     const ClassWords words = ClassWordsFor(counts.recordings);
     return std::to_string(counts.classes) + " " + (counts.classes == 1 ? words.one : words.many) + ": " +

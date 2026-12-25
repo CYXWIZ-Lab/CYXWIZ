@@ -44,6 +44,8 @@ struct ClassWords {
     const char* items;  // "recordings" / "rows"
 };
 ClassWords ClassWordsFor(bool recordings);
+// The graph reads recordings (its class parts counted, or its data steps).
+bool OverRecordings(const TrainingConfiguration& config);
 
 // "28 people: 22 in Train, 3 in Validation, 3 in Test. No one is in two parts,
 // so the scores are about people the model never heard."

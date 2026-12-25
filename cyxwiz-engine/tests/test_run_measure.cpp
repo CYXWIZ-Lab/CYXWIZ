@@ -201,7 +201,7 @@ void CheckDashboard() {
         const auto cards = td::BuildCards(f);
         const td::Card* val = Find(cards, "##kpi_val_err");
         Check(val && val->value == "15.0 %" && val->direction == -1 && val->change_tone == td::Tone::Good &&
-                  Contains(val->change, "5.0 %") && Contains(val->tooltip, "the lowest validation Error rate"),
+                  Contains(val->change, "5.0 %") && Contains(val->tooltip, "the lowest validation error rate"),
               "a lower error rate is better, against the last epoch that had one: " +
                   (val ? val->value + " | " + val->change + " | " + val->tooltip : "none"));
         Check(!Find(cards, "##kpi_train_err") && !Find(cards, "##kpi_no_event"), "no training card without training values");
@@ -224,7 +224,7 @@ void CheckDashboard() {
     h.test_measure = Value(Gain(), 8.2);
     td::Header head = td::BuildHeader(done, h);
     Check(head.test == "Held-out test: Gain +8.2 dB, loss -8.1250", "the held-out test: " + head.test);
-    Check(head.outcome == "Stopped early: the validation Gain did not improve for 3 epochs.", "the outcome: " + head.outcome);
+    Check(head.outcome == "Stopped early: the validation gain did not improve for 3 epochs.", "the outcome: " + head.outcome);
     h.measure = std::make_shared<const RunMeasure>(ErrorRate());
     h.test_measure = Value(ErrorRate(), 0.098);
     h.classification = true;

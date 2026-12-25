@@ -42,6 +42,7 @@ constexpr const char* kPreparationPath = "preparation.json";
 constexpr const char* kGraphPath = "graph.cyxgraph";
 constexpr const char* kDatasetsPath = "datasets.json";
 constexpr const char* kDecisionPath = "decision.json";
+constexpr const char* kPairScoresPath = "pair_scores.json";
 // The tokenizer's files (checkpoint_tokenizer.h), each its own payload.
 constexpr const char* kTokenizerPaths[] = {"tokenizer/config.json", "tokenizer/vocab.txt", "tokenizer/sequence.json"};
 // How the run's random draws follow from its seeds (training_executor.cpp).
@@ -321,7 +322,8 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
                                   {"checkpoint_id", r.best->checkpoint_id},
                                   {"manifest_sha256", r.best->manifest_sha256},
                                   {"epoch", r.best->epoch},
-                                  {"val_loss", r.best->val_loss}}
+                                  {"val_loss", std::isfinite(r.best->val_loss) ? json(r.best->val_loss)
+                                                                               : json(nullptr)}}
                            : json(nullptr)},
            {"early_stopping",
             {{"best_val_loss", r.best_val_loss_set ? json(r.best_val_loss) : json(nullptr)},
@@ -421,7 +423,8 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         best.checkpoint_id = b.at("checkpoint_id").get<std::string>();
         best.manifest_sha256 = b.at("manifest_sha256").get<std::string>();
         best.epoch = b.at("epoch").get<int>();
-        best.val_loss = b.at("val_loss").get<float>();
+        best.val_loss = b.at("val_loss").is_null() ? std::numeric_limits<float>::quiet_NaN()
+                                                   : b.at("val_loss").get<float>();
         r.best = best;
     }
     const auto& early = j.at("early_stopping");
@@ -1216,29 +1219,31 @@ bool CheckpointView::LoadTrainingState(IExecutableModel& model, Optimizer& optim
     return true;
 }
 
-std::string CheckpointView::Decision() const {
-    if (summary_.format == 1) return record_.decision_json;
-    std::ifstream in(path_ / kDecisionPath, std::ios::binary);
+namespace {
+
+// A sidecar beside checkpoint v2's immutable payloads; empty without one.
+std::string ReadCheckpointSidecar(const fs::path& checkpoint, const char* name) {
+    std::ifstream in(checkpoint / name, std::ios::binary);
     if (!in.is_open()) return {};
-    const json decision = json::parse(in, nullptr, false);
-    return decision.is_object() ? decision.dump() : std::string{};
+    const json content = json::parse(in, nullptr, false);
+    return content.is_object() ? content.dump() : std::string{};
 }
 
-std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::string& decision_json) {
+// Empty `content_json` removes it. Returns "" or what went wrong.
+std::string WriteCheckpointSidecar(const fs::path& checkpoint, const char* name, const std::string& content_json) {
     try {
         const fs::path dir = fs::is_directory(checkpoint) ? checkpoint : checkpoint.parent_path();
         std::error_code ec;
         if (fs::exists(dir / "manifest.json", ec)) {
-            // Checkpoint v2: the sidecar beside the immutable payloads.
-            const fs::path path = dir / kDecisionPath;
-            if (decision_json.empty()) {
+            const fs::path path = dir / name;
+            if (content_json.empty()) {
                 fs::remove(path, ec);
                 return ec ? "could not remove " + path.string() + ": " + ec.message() : "";
             }
-            const fs::path temporary = dir / "decision.json.tmp";
+            const fs::path temporary = dir / (std::string(name) + ".tmp");
             {
                 std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-                out << json::parse(decision_json).dump(2);
+                out << json::parse(content_json).dump(2);
                 if (!out.good()) return "could not write " + temporary.string();
             }
             fs::rename(temporary, path);
@@ -1250,6 +1255,26 @@ std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::strin
     } catch (const std::exception& error) {
         return error.what();
     }
+}
+
+}  // namespace
+
+std::string CheckpointView::Decision() const {
+    return summary_.format == 1 ? record_.decision_json : ReadCheckpointSidecar(path_, kDecisionPath);
+}
+
+std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::string& decision_json) {
+    return WriteCheckpointSidecar(checkpoint, kDecisionPath, decision_json);
+}
+
+std::optional<PairScores> CheckpointView::TestPairScores(std::string& error) const {
+    error.clear();
+    const std::string text = summary_.format == 1 ? std::string() : ReadCheckpointSidecar(path_, kPairScoresPath);
+    return text.empty() ? std::nullopt : PairScoresFromJson(text, error);
+}
+
+std::string WriteCheckpointPairScores(const fs::path& checkpoint, const PairScores& scores) {
+    return WriteCheckpointSidecar(checkpoint, kPairScoresPath, PairScoresToJson(scores));
 }
 
 bool CheckpointView::MatchesReplayEnvironment(const CheckpointView& target, std::string& reason) const {
@@ -1596,6 +1621,10 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
             summary.val_loss = record.val_loss_history.back();
             summary.val_loss_known = std::isfinite(summary.val_loss);
         }
+        summary.measure = record.measure;
+        summary.best_val_measure = record.best_val_measure;
+        if (!record.val_measure_history.empty() && std::isfinite(record.val_measure_history.back()))
+            summary.last_val_measure = record.val_measure_history.back();
         summary.plan = record.plan;
         summary.graph_fingerprint = manifest->graph_fingerprint;
         // A checkpoint saved before a Data Input's Apply stopped changing

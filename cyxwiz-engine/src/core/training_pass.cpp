@@ -466,6 +466,9 @@ std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const 
     if (!measure) return std::nullopt;
     if (measure->key == kCIndexKey)
         return MeasureValueOf(ReadPassConcordance(pass.Part(0), config, batcher, operation, where));
+    // Not of the pass's predictions: a pass of its own up to the compared
+    // layer (EvaluateMetricLearning).
+    if (measure->key == kEqualErrorRateKey) return std::nullopt;
     throw std::runtime_error("the run's measure '" + measure->key + "' is not read from its passes");
 }
 
