@@ -4,6 +4,7 @@
 #include "audio_manifest.h"
 #include "graph_compiler.h"
 #include "graph_compiler_dataset_hooks.h"
+#include "image_batchers.h"
 #include "label_policy.h"
 #include "parquet_arrow_batcher.h"
 #include "parquet_backed_dataset.h"
@@ -30,7 +31,8 @@ std::string NotLoaded(const TrainingConfiguration& config) {
     return "'" + config.dataset_name + "' is not loaded (open the Data Input and click Apply)";
 }
 
-SampleSplitSettings SplitOf(const TrainingConfiguration& config) {
+// The split of a table's batches (training_batcher_setup.cpp).
+SampleSplitSettings TableSplitOf(const TrainingConfiguration& config) {
     return {config.train_ratio,
             config.val_ratio,
             config.test_ratio,
@@ -52,7 +54,7 @@ ClassPartCounts CountRecordings(const TrainingConfiguration& config, const Audio
     counts.recordings = true;
     counts.classes = manifest.class_names.size();
     const std::vector<int> labels = manifest.Labels();
-    const SampleSplitParts parts = SplitSamples(manifest.UsableRows(), labels, SplitOf(config), manifest.Groups());
+    const SampleSplitParts parts = SplitSamples(manifest.UsableRows(), labels, AudioTrainingSplit(config), manifest.Groups());
     const std::vector<size_t>* by_part[3] = {&parts.train, &parts.val, &parts.test};
     for (size_t p = 0; p < 3; ++p) {
         std::vector<bool> seen(counts.classes, false);
@@ -69,7 +71,7 @@ ClassPartCounts CountRecordings(const TrainingConfiguration& config, const Audio
 
 ClassPartCounts CountImages(const TrainingConfiguration& config) {
     ClassPartCounts counts;
-    const auto images = GraphImageSplit(config.dataset_name, SplitOf(config), config.image_excluded_files);
+    const auto images = GraphImageSplit(config.dataset_name, ImageSplitOf(config), config.image_excluded_files);
     if (!images || !images->known) {
         counts.reason = images && !images->reason.empty() ? images->reason : NotLoaded(config);
         return counts;
@@ -88,7 +90,7 @@ ClassPartCounts CountImages(const TrainingConfiguration& config) {
 ClassPartCounts CountTable(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& arrow,
                            const std::shared_ptr<ParquetBackedDataset>& parquet, const std::string& label) {
     ClassPartCounts counts;
-    const SampleSplitSettings split = SplitOf(config);
+    const SampleSplitSettings split = TableSplitOf(config);
     LabelPass pass(LabelMode::ClassIndex, label, kMostClasses);
     if (arrow) {
         const auto column = arrow->GetArrowTable()->GetColumnByName(label);
@@ -154,7 +156,7 @@ ClassPartCounts KeptTableCounts(const TrainingConfiguration& config, const std::
     using Key = std::tuple<const void*, std::string, float, float, float, uint32_t, bool, bool>;
     static std::mutex mutex;
     static std::map<Key, Kept> kept;
-    const SampleSplitSettings split = SplitOf(config);
+    const SampleSplitSettings split = TableSplitOf(config);
     const Key key{identity.get(), label,      split.train,   split.val,
                   split.test,     split.seed, split.shuffle, split.whole_classes};
     {

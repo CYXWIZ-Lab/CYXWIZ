@@ -168,6 +168,7 @@
 #include "../core/layer_view_presentation.h"
 #include "../core/runtime_log_store.h"
 #include "../core/training_executor.h"
+#include "../core/metric_learning_evaluation.h"
 #include "../core/metric_learning_inference_outputs.h"
 #include "../core/model_builder.h"
 #include "../core/training_checkpoint.h"
@@ -6581,6 +6582,11 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
             ShowOperationError("Cannot run test", "The graph changed since training (" + changed +
                                                       "). Train again, or load the matching checkpoint.");
             return;
+        }
+        if (config.pair_metrics && !cyxwiz::GivesTheModelsThreshold(trained_run->config, config)) {
+            spdlog::info("Run Test: the Pair Metrics node is not set as the model trained with it, so the test's "
+                         "threshold is not kept with the checkpoint");
+            test_checkpoint_.clear();
         }
     }
 

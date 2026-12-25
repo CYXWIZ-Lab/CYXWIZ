@@ -20,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -333,6 +334,22 @@ void CheckRunTest() {
     Same(chart.note, "Early stopping and the best checkpoint follow the equal error rate.", "what the picture's rate does");
 }
 
+// Run Test keeps its threshold with the checkpoint only when the graph still
+// measures the pairs the model was trained on.
+void CheckThresholdsModel() {
+    const auto trained = SpeakerCompile();
+    Check(GivesTheModelsThreshold(trained, trained), "the graph the model trained with gives its threshold");
+    const auto refused = [&](const char* what, const std::function<void(TrainingConfiguration&)>& change) {
+        auto now = trained;
+        change(now);
+        Check(!GivesTheModelsThreshold(trained, now) && !GivesTheModelsThreshold(now, trained), what);
+    };
+    refused("not one that compares by the distance", [](auto& c) { c.pair_cosine = !c.pair_cosine; });
+    refused("not one of the pairs within batches", [](auto& c) { c.pair_every_pair = false; });
+    refused("not one of another layer's rows", [](auto& c) { c.embedding_node_id += 1; });
+    refused("not one without Pair Metrics", [](auto& c) { c.pair_metrics = false; });
+}
+
 void CheckSidecar() {
     const auto scores = PairScoresOf(Evaluated(), SpeakerCompile());
     Check(scores.has_value(), "the scores");
@@ -369,6 +386,7 @@ int main() {
     CheckPairMetrics();
     CheckMeasure();
     CheckRunTest();
+    CheckThresholdsModel();
     CheckSidecar();
     if (failures) {
         std::cout << failures << " checks failed\n";

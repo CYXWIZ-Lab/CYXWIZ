@@ -44,6 +44,7 @@ std::string Seconds(double seconds) {
 // How often, in round words before what it counts: "about 1 in 10", "almost no".
 std::string HowOften(double share) {
     if (share >= 0.995) return "all";
+    if (share >= 0.95) return "almost all";
     if (share > 0.3) return "about " + std::to_string(static_cast<int>(std::lround(share * 10.0))) + " in 10";
     if (share < 0.0005) return "almost no";
     double of = std::round(1.0 / share);

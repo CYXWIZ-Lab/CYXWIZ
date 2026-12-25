@@ -2130,7 +2130,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"val_ratio", "Fraction for validation when derived from Train (e.g., 0.1)"},
             {"test_ratio", "Fraction for test when derived from Train (e.g., 0.1)"},
             {"parts_of", "Rows, or whole classes: a class in one part only, so Validation and Test are about classes "
-                         "the model never saw. A Pair Metrics or Retrieval Metrics node then judges the run"},
+                         "the model never saw. A Pair Metrics node over every pair then judges the run"},
             {"stratified", "Preserve class distribution when labels allow (not for text sequences); with a regression loss, each quantile bin of the target"},
             {"shuffle", "Shuffle the rows before splitting them (seeded); off cuts them in file order. "
                         "Time series are always cut in time order"},

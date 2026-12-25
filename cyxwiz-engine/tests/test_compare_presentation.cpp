@@ -141,6 +141,13 @@ void TestThreshold() {
     Check(Has(compare::HowSureTexts(facts, 0.95)[0], "almost no pairs of different people") &&
               Has(compare::HowSureTexts(facts, 0.95)[0], "and all pairs of the same person are missed"),
           "at the ends: almost no, and all");
+    auto most = facts;
+    most.scores->same.assign(most.scores->same.size(), 0);
+    most.scores->same.front() = 97;
+    most.scores->same.back() = 3;
+    most.scores->same_pairs = 100;
+    Check(Has(compare::HowSureTexts(most, 0.45)[0], "and almost all pairs of the same person are missed"),
+          "97 of 100 are almost all: " + compare::HowSureTexts(most, 0.45)[0]);
 
     const auto none = WithoutTest();
     Check(!compare::TestThreshold(none), "without a Test there is none");

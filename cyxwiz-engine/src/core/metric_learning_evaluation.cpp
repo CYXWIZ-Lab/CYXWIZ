@@ -171,6 +171,12 @@ std::string DescribeMetricEvaluation(const MetricEvaluation& evaluation) {
     return text;
 }
 
+bool GivesTheModelsThreshold(const TrainingConfiguration& trained, const TrainingConfiguration& now) {
+    const auto over_every_pair = [](const TrainingConfiguration& c) { return c.pair_metrics && c.pair_every_pair; };
+    return over_every_pair(trained) && over_every_pair(now) && trained.pair_cosine == now.pair_cosine &&
+           trained.embedding_node_id == now.embedding_node_id;
+}
+
 std::optional<PairScores> PairScoresOf(const MetricEvaluation& evaluation, const TrainingConfiguration& config) {
     if (!evaluation.verification) return std::nullopt;
     const PairVerificationResult& result = *evaluation.verification;

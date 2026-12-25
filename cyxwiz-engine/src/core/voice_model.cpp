@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <numeric>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -31,8 +32,22 @@ namespace cyxwiz {
 
 namespace {
 
-// Recordings that go through the model together.
+// Recordings that go through the model together, and the seconds of sound a
+// batch may hold with each as long as its longest: whole recordings can be
+// hours long, and the device's memory is not.
 constexpr size_t kRecordingsAtATime = 16;
+constexpr int64_t kSecondsAtATime = 480;
+
+// How many of the recordings from `begin` on go through together; one at least.
+size_t TogetherFrom(const std::vector<int64_t>& samples, size_t begin, int64_t most_samples) {
+    int64_t longest = samples[begin];
+    size_t count = 1;
+    for (; count < kRecordingsAtATime && begin + count < samples.size(); ++count) {
+        longest = std::max(longest, samples[begin + count]);
+        if (longest * static_cast<int64_t>(count + 1) > most_samples) break;
+    }
+    return count;
+}
 
 [[noreturn]] void CannotCompare(const std::string& why) {
     throw std::runtime_error("This model cannot compare voices: " + why);
@@ -156,6 +171,11 @@ std::unique_ptr<VoiceModel> VoiceModel::Load(const std::filesystem::path& checkp
     if (facts.clip_mode != AudioClipMode::Whole)
         facts.clip_seconds = static_cast<double>(made.clip_samples) / std::max(1, facts.sample_rate);
     facts.scores = checkpoint->TestPairScores(facts.no_scores);
+    // A cosine's threshold says nothing about a distance.
+    if (facts.scores && facts.scores->cosine != facts.cosine) {
+        facts.scores.reset();
+        facts.no_scores = "its last Test compared by the " + std::string(facts.cosine ? "distance" : "cosine");
+    }
     if (!facts.scores) {
         const bool tests_give_one = loaded->config_.pair_metrics && loaded->config_.pair_every_pair;
         if (!tests_give_one)
@@ -215,6 +235,7 @@ bool VoiceModel::Hear(const std::vector<std::filesystem::path>& recordings, cons
     }
     const auto& rows = entry.manifest->rows;
     const auto name = [&recordings](size_t i) { return "'" + PathText(recordings[i].filename()) + "'"; };
+    std::vector<int64_t> read(rows.size());  // the samples the model reads of each
     for (size_t i = 0; i < rows.size(); ++i) {
         if (!rows[i].Usable()) throw std::runtime_error(name(i) + " cannot be used: " + rows[i].unusable);
         if (rows[i].rms < kSilentRms)
@@ -224,6 +245,7 @@ bool VoiceModel::Hear(const std::vector<std::filesystem::path>& recordings, cons
             RefuseShortestClip(config_, {facts_.sample_rate, samples, samples}, name(i)))
             throw std::runtime_error(name(i) + " is too short for this model: it has " + SecondsText(rows[i].Seconds()) +
                                      ". Choose a longer recording.");
+        read[i] = facts_.clip_mode == AudioClipMode::Whole ? samples : clip_samples_;
     }
 
     PreparedAudioReader reader(entry, config_.audio_preprocessing, static_cast<int>(kRecordingsAtATime), "VoiceModel");
@@ -246,11 +268,12 @@ bool VoiceModel::Hear(const std::vector<std::filesystem::path>& recordings, cons
         throw;
     }
 
-    for (size_t begin = 0; begin < rows.size(); begin += kRecordingsAtATime) {
+    for (size_t begin = 0, together = 0; begin < rows.size(); begin += together) {
         if (stopped()) return false;
+        together = TogetherFrom(read, begin, kSecondsAtATime * facts_.sample_rate);
         if (progress) progress("Hearing the recordings", static_cast<int>(begin), count);
-        std::vector<size_t> indices;
-        for (size_t i = begin; i < rows.size() && i < begin + kRecordingsAtATime; ++i) indices.push_back(i);
+        std::vector<size_t> indices(together);
+        std::iota(indices.begin(), indices.end(), begin);
         std::vector<int32_t> frames;
         af::array features =
             reader.Scale(reader.ClipFeatures(indices.data(), indices.size(), AudioClipDraw{}, frames), frames);

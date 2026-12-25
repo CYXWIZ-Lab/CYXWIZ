@@ -259,6 +259,34 @@ void TestCancel(const Files& files) {
     Check(now.result && now.result != first && now.run_error.empty(), "then it is compared");
 }
 
+// Whole recordings are as long as they are: only so many seconds of them go
+// through the model together.
+void TestLongRecordings(const Files& files) {
+    std::puts("long recordings, whole");
+    std::vector<fs::path> files_of;
+    for (size_t p = 0; p < 3; ++p) {
+        const auto voice = cyxwiz::test::speaker_graph::VoiceSamples(p, 0);
+        std::vector<float> samples;
+        while (samples.size() < 200u * kRate) samples.insert(samples.end(), voice.begin(), voice.end());
+        samples.resize(200u * kRate);
+        files_of.push_back(Written(files.root / ("long" + std::to_string(p) + ".wav"), samples));
+    }
+    const fs::path checkpoint =
+        made_of::Made(made_of::SpeakerGraph("voices", made_of::EveryPair()), cyxwiz::AudioClipMode::Whole).Save(files.root);
+    std::vector<int> begun;
+    const Rows rows = VoiceModel::Load(checkpoint)->Embed(files_of, {}, [&](const std::string& stage, int step, int) {
+        if (stage == kHeard[1]) begun.push_back(step);
+    });
+    Check(begun == std::vector<int>{0, 2}, "three of 200 s go through as two and one");
+    const auto alone = VoiceModel::Load(checkpoint);
+    double off = 0.0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const Rows one = alone->Embed({files_of[i]});
+        for (size_t n = 0; n < one[0].size(); ++n) off = std::max(off, std::fabs(static_cast<double>(one[0][n]) - rows[i][n]));
+    }
+    Check(rows.size() == 3 && off < 1e-4, "each as heard alone (" + std::to_string(off) + " apart)");
+}
+
 void TestModels(const Files& files) {
     std::puts("models");
     auto facts = VoiceModel::Load(files.checkpoint)->About();
@@ -270,6 +298,10 @@ void TestModels(const Files& files) {
     Check(cyxwiz::WriteCheckpointPairScores(tested, made_of::TestScores()).empty(), "a Test is kept with it");
     facts = VoiceModel::Load(tested)->About();
     Check(facts.scores && facts.scores->threshold == 0.37 && facts.no_scores.empty(), "then its threshold is there");
+    Check(cyxwiz::WriteCheckpointPairScores(tested, made_of::TestScores(false)).empty(), "a Test by the distance");
+    facts = VoiceModel::Load(tested)->About();
+    Check(!facts.scores && Has(facts.no_scores, "its last Test compared by the distance. Run Train > Test > Run Test"),
+          "its threshold is none for the cosine: " + facts.no_scores);
 
     // Pairs within a batch give no threshold for any two recordings.
     made_of::Settings within;
@@ -314,6 +346,7 @@ int main() {
         TestDistance(files);
         TestRefusals(files);
         TestCancel(files);
+        TestLongRecordings(files);
         TestModels(files);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());

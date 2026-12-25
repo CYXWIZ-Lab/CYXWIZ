@@ -88,6 +88,9 @@ RunMeasureValue MeasureValueOf(const MetricEvaluation& evaluation, const Trainin
 // The same as the pairs' scores (spec.score_bins steps); nullopt without an
 // equal error rate.
 std::optional<PairScores> PairScoresOf(const MetricEvaluation& evaluation, const TrainingConfiguration& config);
+// Whether the threshold of a test with `now` is one for the model trained with
+// `trained`: every pair of the same layer's rows, compared in the same way.
+bool GivesTheModelsThreshold(const TrainingConfiguration& trained, const TrainingConfiguration& now);
 
 // Embedding Output: the embeddings of each part's rows, written to one Parquet
 // file: e0 .. e(D-1) and, with metadata, class (int64), partition (string) and
