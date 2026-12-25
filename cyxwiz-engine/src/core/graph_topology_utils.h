@@ -52,8 +52,10 @@ int TrainingInputFeeder(const std::vector<gui::MLNode>& nodes, const std::vector
 
 // Data Input nodes Train loads before it compiles (a reopened project keeps
 // the settings, not the loaded data): they name a file or folder, feed a
-// Data Loader, and `is_loaded` says their dataset_name is not loaded (an
-// empty name is not loaded). HDF5 file sources follow the same rule.
+// Data Loader or a Data Split (a graph that trains nothing is
+// cross-validated from its Data Split's rows), and `is_loaded` says their
+// dataset_name is not loaded (an empty name is not loaded). HDF5 file
+// sources follow the same rule.
 std::vector<int> CollectDataInputsToLoad(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,

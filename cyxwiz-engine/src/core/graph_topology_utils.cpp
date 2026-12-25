@@ -150,14 +150,16 @@ std::vector<int> CollectDataInputsToLoad(
     const std::vector<gui::NodeLink>& links,
     const std::function<bool(const std::string& dataset_name)>& is_loaded) {
 
-    std::vector<int> loaders;
+    // What training reads: the Data Loaders, and the Data Split (a graph that
+    // trains nothing is cross-validated from its Data Split's rows).
+    std::vector<int> readers;
     for (const auto& node : nodes)
-        if (node.type == gui::NodeType::DataLoader) loaders.push_back(node.id);
-    if (loaders.empty()) return {};
-    const auto feeding_loader = CollectAncestorsOf(loaders, BuildIncomingNodeMap(links));
+        if (node.type == gui::NodeType::DataLoader || node.type == gui::NodeType::DataSplit) readers.push_back(node.id);
+    if (readers.empty()) return {};
+    const auto feeding = CollectAncestorsOf(readers, BuildIncomingNodeMap(links));
     std::vector<int> ids;
     for (const auto& node : nodes) {
-        if (node.type != gui::NodeType::DataInput || !feeding_loader.count(node.id)) continue;
+        if (node.type != gui::NodeType::DataInput || !feeding.count(node.id)) continue;
         const std::string source_type = Parameter(node, "source_type");
         if (!source_type.empty() && source_type != "file") continue;
         const std::string file = Parameter(node, "file_path");

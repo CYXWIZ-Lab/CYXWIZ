@@ -387,6 +387,24 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
                       std::to_string(lower) + " of " + std::to_string(both) + " folds.";
         }
     }
+    // What the folds' fits left out (a fitted-model graph): each note once,
+    // with the folds that gave it ("Fold 2 and fold 4: left out of the fit,
+    // one value in every row: 'flag' (coefficient 0).").
+    std::vector<std::pair<std::string, std::vector<std::string>>> notes;
+    for (const auto* r : runs) {
+        if (r->note.empty()) continue;
+        const std::string name =
+            "fold " + std::to_string(r->fold) + (repeats ? " of repeat " + std::to_string(r->repeat) : std::string());
+        const auto it = std::find_if(notes.begin(), notes.end(), [&](const auto& n) { return n.first == r->note; });
+        if (it == notes.end()) notes.push_back({r->note, {name}});
+        else it->second.push_back(name);
+    }
+    for (const auto& [text, names] : notes) {
+        std::string who;
+        for (size_t i = 0; i < names.size(); ++i) who += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+        if (!v.note.empty()) v.note += " ";
+        v.note += Capitalised(who) + ": " + text + ".";
+    }
     return v;
 }
 
@@ -637,8 +655,11 @@ std::string OutcomeCsv(const CrossValidationOutcome& o) {
     return out.str();
 }
 
-GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes) {
+GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     GraphTarget target;
+    // A graph that trains nothing, its Data Split fed through a Cox Model.
+    target.fitted = FittedModelStepOf(nodes, links);
+    if (target.fitted) target.kind = CrossValidationTarget::TimeToEvent;
     bool split = false;
     for (const auto& node : nodes) {
         switch (node.type) {
@@ -698,7 +719,8 @@ std::string NodeSettingsLine(const std::string& node_name, const CrossValidation
         if (s.repeats > 1) line += " \xC3\x97 " + std::to_string(s.repeats) + " repeats";
         if (s.stratified && target.kind != CrossValidationTarget::Numbers)
             line += time_to_event ? ", event shares kept" : ", class shares kept";
-        if (UsesValidationPart(s.validation_part, target.kind))
+        // A fitted model has no epochs to pick: no validation part.
+        if (!target.fitted && UsesValidationPart(s.validation_part, target.kind))
             line += ", validation part " + Fixed(target.validation_share * 100.0, 0) + "% of the training rows";
         if (time_to_event) {
             const std::string strata = s.strata_column.value_or(target.loss_strata_column);

@@ -114,7 +114,12 @@ CrossValidationSettings FoldsView::Settings() {
     }
     s.repeats = repeats_;
     s.stratified = stratified_ == 0;
-    s.validation_part = validation_part_ < 0 ? ValidationPart::ByTarget : validation_part_ == 0 ? ValidationPart::On : ValidationPart::Off;
+    // A fitted model (a Cox Model before the Data Split of a graph that trains
+    // nothing) has no epochs to pick: no validation part.
+    s.validation_part = target_.fitted          ? ValidationPart::Off
+                        : validation_part_ < 0  ? ValidationPart::ByTarget
+                        : validation_part_ == 0 ? ValidationPart::On
+                                                : ValidationPart::Off;
     s.strata_column = strata_;
     return s;
 }
@@ -146,7 +151,12 @@ void FoldsView::Render() {
 
 void FoldsView::RenderLocked() {
     const ui::Tokens& t = ui::CurrentTokens();
-    Wrapped(t.text_dim, mode_ == Mode::CrossValidation
+    // A graph that trains nothing: its Cox Model is fitted per fold (target_
+    // is the open graph's, read by the settings row each frame).
+    Wrapped(t.text_dim, mode_ == Mode::CrossValidation && target_.fitted
+                            ? "Fits the open graph's Cox Model once per fold on the other folds' rows, and scores the fold it "
+                              "did not see by the C-index of its risk. Nothing trains; the graph's own test rows stay out."
+                        : mode_ == Mode::CrossValidation
                             ? "Trains the open graph once per fold with fresh weights, each time on the other folds, and scores "
                               "the fold it did not see. Epochs, batch size, optimiser and device come from the graph; the "
                               "graph's own test rows stay out."
@@ -223,24 +233,29 @@ void FoldsView::RenderSettings(bool running) {
                 ImGui::SetTooltip("%s", time_to_event ? "Each fold keeps the table's share of events (stratified by the event column)"
                                                       : "Classes: each fold keeps the table's class shares (stratified)");
         }
-        // The validation part: on by default for time to event (owner D6).
-        const std::string share = target_.validation_share > 0.0
-                                      ? std::to_string(static_cast<int>(std::lround(target_.validation_share * 100.0))) + "%"
-                                      : std::string("On");
-        const char* const parts[] = {share.c_str(), "Off"};
-        int part = validation_part_ >= 0 ? validation_part_ : UsesValidationPart(ValidationPart::ByTarget, target_.kind) ? 0 : 1;
-        row.Next(ImGui::CalcTextSize("Validation part").x + ui::SegmentedControlWidth(parts, 2) + 16.0f);
-        Label("Validation part");
-        if (ui::SegmentedControl("##validation_part", parts, 2, &part)) validation_part_ = part;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(time_to_event
-                                  ? "Each fold keeps part of its training rows to pick the best epoch by its C-index (and stop "
-                                    "early as the graph does); the fold is scored with that epoch. It takes %s of the fold's "
-                                    "training rows: the Data Split's validation share of its training and validation rows"
-                                  : "Each fold keeps part of its training rows to pick the best epoch by its loss (and stop "
-                                    "early as the graph does); the fold is scored with that epoch. It takes %s of the fold's "
-                                    "training rows: the Data Split's validation share of its training and validation rows",
-                              share.c_str());
+        // The validation part: on by default for time to event (owner D6). A
+        // fitted model has no epochs to pick, so none.
+        if (!target_.fitted) {
+            const std::string share = target_.validation_share > 0.0
+                                          ? std::to_string(static_cast<int>(std::lround(target_.validation_share * 100.0))) + "%"
+                                          : std::string("On");
+            const char* const parts[] = {share.c_str(), "Off"};
+            int part = validation_part_ >= 0 ? validation_part_ : UsesValidationPart(ValidationPart::ByTarget, target_.kind) ? 0 : 1;
+            row.Next(ImGui::CalcTextSize("Validation part").x + ui::SegmentedControlWidth(parts, 2) + 16.0f);
+            Label("Validation part");
+            if (ui::SegmentedControl("##validation_part", parts, 2, &part)) validation_part_ = part;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(time_to_event
+                                      ? "Each fold keeps part of its training rows to pick the best epoch by its C-index (and "
+                                        "stop early as the graph does); the fold is scored with that epoch. It takes %s of the "
+                                        "fold's training rows: the Data Split's validation share of its training and "
+                                        "validation rows"
+                                      : "Each fold keeps part of its training rows to pick the best epoch by its loss (and stop "
+                                        "early as the graph does); the fold is scored with that epoch. It takes %s of the "
+                                        "fold's training rows: the Data Split's validation share of its training and "
+                                        "validation rows",
+                                  share.c_str());
+        }
         if (time_to_event) {
             // The strata the C-index is scored inside: the Cox Loss's until chosen.
             const std::string current = strata_.value_or(target_.loss_strata_column);

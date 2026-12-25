@@ -17,7 +17,7 @@ namespace cyxwiz {
 using namespace training_input;
 
 std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::MLNode>& nodes,
-                                                         const std::vector<gui::NodeLink>& links) {
+                                                         const std::vector<gui::NodeLink>& links, bool in_order_too) {
     const auto* split = FindTrainingSplit(nodes);
     if (!split) return std::nullopt;
 
@@ -92,7 +92,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         policy.train = std::max(0.0f, 1.0f - policy.val - policy.test);
         return policy;
     }
-    if (!policy.stratified && !policy.shuffle) return std::nullopt;
+    if (!policy.stratified && !policy.shuffle && !in_order_too) return std::nullopt;
     return policy;
 }
 

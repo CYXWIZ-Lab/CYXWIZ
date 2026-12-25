@@ -119,6 +119,14 @@ int main() {
     Check(cyxwiz::CollectDataInputsToLoad(nodes, links, none_loaded).empty(), "only file sources");
     nodes[2].parameters.clear();
     Check(cyxwiz::CollectDataInputsToLoad(nodes, links, none_loaded).empty(), "an unset node is left to the compiler");
+    // A graph that trains nothing (rows -> Cox Model -> Data Split) is
+    // cross-validated from its Data Split's rows: its Data Input loads too.
+    const std::vector<gui::MLNode> fitted = {Node(1, gui::NodeType::DataInput, "rows"), Node(2, gui::NodeType::CoxModel, "model"),
+                                             Node(3, gui::NodeType::DataSplit, "split")};
+    std::vector<gui::MLNode> fitted_nodes = fitted;
+    fitted_nodes[0].parameters = {{"source_type", "file"}, {"file_path", "rows.csv"}};
+    Check(cyxwiz::CollectDataInputsToLoad(fitted_nodes, {Link(1, 1, 2), Link(2, 2, 3)}, none_loaded) == std::vector<int>{1},
+          "the Data Input feeding a Data Split with no Data Loader loads");
 
     std::cout << "Graph topology utils passed\n";
     return 0;

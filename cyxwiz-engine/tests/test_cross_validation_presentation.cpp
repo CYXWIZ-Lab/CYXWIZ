@@ -428,11 +428,75 @@ void CheckTimeToEvent() {
     split.id = 2;
     split.type = gui::NodeType::DataSplit;
     split.parameters = {{"train_ratio", "0.7"}, {"val_ratio", "0.15"}, {"test_ratio", "0.15"}};
-    const GraphTarget from_nodes = GraphTargetOf({cox, split});
+    const GraphTarget from_nodes = GraphTargetOf({cox, split}, {});
     Check(from_nodes.kind == CrossValidationTarget::TimeToEvent && from_nodes.loss_strata_column == "variant" &&
               std::abs(from_nodes.validation_share - 0.15 / 0.85) < 1e-9 && std::abs(from_nodes.split_test - 0.15) < 1e-9 &&
-              std::abs(GraphTargetOf({cox}).validation_share - 0.1 / 0.9) < 1e-9,
+              std::abs(GraphTargetOf({cox}, {}).validation_share - 0.1 / 0.9) < 1e-9 && !from_nodes.fitted,
           "a Cox Loss graph is time to event");
+
+    // A graph that trains nothing, its Data Split's rows through a Cox Model
+    // (rows -> Cox Model -> Data Split): time to event, fitted, no validation
+    // part (no epochs), its strata the settings' only.
+    const auto pin = [](int id, bool input) {
+        gui::NodePin p;
+        p.id = id;
+        p.type = gui::PinType::Dataset;
+        p.is_input = input;
+        return p;
+    };
+    gui::MLNode rows{};
+    rows.id = 10;
+    rows.type = gui::NodeType::DataInput;
+    rows.outputs = {pin(101, false)};
+    gui::MLNode model{};
+    model.id = 11;
+    model.type = gui::NodeType::CoxModel;
+    model.name = "Cox Model";
+    model.parameters = {{"target_col", "duration"}, {"event_column", "event"}};
+    model.inputs = {pin(111, true)};
+    model.outputs = {pin(112, false)};
+    gui::MLNode cut = split;
+    cut.id = 12;
+    cut.inputs = {pin(121, true)};
+    const std::vector<gui::NodeLink> wires = {{1, 10, 101, 11, 111}, {2, 11, 112, 12, 121}};
+    const GraphTarget fitted = GraphTargetOf({rows, model, cut}, wires);
+    Check(fitted.kind == CrossValidationTarget::TimeToEvent && fitted.fitted && fitted.fitted->event_column == "event" &&
+              fitted.fitted->time_column == "duration" && fitted.fitted->risk_column == "risk" &&
+              fitted.loss_strata_column.empty(),
+          "a Cox Model before the Data Split of a graph with no loss is time to event, fitted");
+    Check(!GraphTargetOf({rows, model, cut, cox}, wires).fitted, "with a loss it trains: not fitted");
+    CrossValidationSettings by_strata;
+    by_strata.strata_column = "variant";
+    const std::string fitted_line = NodeSettingsLine("Cross-Validation", by_strata, fitted, false);
+    Check(fitted_line.find("validation part") == std::string::npos && fitted_line.find("strata variant") != std::string::npos &&
+              fitted_line.find("event shares kept") != std::string::npos,
+          "the node's line has no validation part for a fitted graph: " + fitted_line);
+
+    // The folds' fits that left a column out: one note line naming them.
+    CrossValidationOutcome left;
+    left.ok = true;
+    left.kind = CrossValidationTarget::TimeToEvent;
+    left.fitted = true;
+    left.folds = 3;
+    for (int k = 1; k <= 3; ++k) {
+        CrossValidationRun r;
+        r.fold = k;
+        r.train_rows = 200;
+        r.val_rows = 100;
+        r.val.c_index = 0.70;
+        r.val.events = 40;
+        if (k != 2) r.note = "left out of the fit, one value in every row: 'flag' (coefficient 0)";
+        left.runs.push_back(r);
+    }
+    const auto left_view = BuildCrossValidationView(left);
+    Check(left_view.note == "Fold 1 and fold 3: left out of the fit, one value in every row: 'flag' (coefficient 0).",
+          "the note names the folds and the column left out: " + left_view.note);
+    std::vector<std::string> left_columns;
+    for (const auto& column : OutcomeColumns(left)) left_columns.push_back(column.name);
+    Check(std::find(left_columns.begin(), left_columns.end(), "epochs") == left_columns.end() &&
+              std::find(left_columns.begin(), left_columns.end(), "best_epoch") == left_columns.end() &&
+              std::find(left_columns.begin(), left_columns.end(), "val_c_index") != left_columns.end(),
+          "a fitted run's table has no epochs or best epoch");
     Check(CurveScores(CrossValidationTarget::Numbers)[0] == CurveScore::Mae, "numbers' curve scores");
 }
 

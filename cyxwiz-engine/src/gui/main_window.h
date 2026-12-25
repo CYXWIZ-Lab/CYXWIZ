@@ -230,6 +230,10 @@ private:
         // The graph launched is the canvas's (its recipes count in the model
         // fingerprint); false: an architecture search's graph.
         bool editor_graph = true;
+        // A graph that trains nothing (a cross-validation of the Cox Model
+        // before its Data Split, TOFIX272 272.3): after Train's data loads,
+        // this runs instead of the compile gate and the dispatch.
+        std::function<void()> without_training{};
     };
     std::optional<MarkedLaunch> marked_launch_;
     // Train's launch ends here and does not come back: the picked resume
@@ -291,6 +295,11 @@ private:
     uint64_t folds_task_ = 0;  // the running cross-validation / learning curve task
     void StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, const cyxwiz::CrossValidationSettings& settings);
     ::gui::GraphTrainingDispatch MakeFoldsDispatch(const FoldsLaunch& launch);
+    // The run on a task that reports into the view and publishes the
+    // finished run's table: `run` is RunCrossValidation or
+    // RunFittedModelCrossValidation with the launch's settings.
+    using FoldsRun = std::function<cyxwiz::CrossValidationOutcome(const cyxwiz::CrossValidationCallbacks&)>;
+    void StartFoldsTask(const FoldsLaunch& launch, FoldsRun run);
     // Hyperparameter Search's trials and Architecture Search's versions: the
     // prepared data becomes a TrialSetup for the runner's panel.
     void StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> nodes, std::vector<NodeLink> links);

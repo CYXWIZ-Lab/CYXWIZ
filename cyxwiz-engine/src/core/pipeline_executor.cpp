@@ -5916,13 +5916,11 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     }
     // Stratified by the label, or by the event column of a time-to-event
     // target (owner D7).
-    const std::string& strata_column = policy.stratify_column.empty() ? policy.label_column : policy.stratify_column;
-    const bool stratify = policy.stratified && dataset->GetArrowTable()->schema()->GetFieldIndex(strata_column) >= 0;
-    if (policy.stratified && !stratify)
-        spdlog::warn("[Pipeline] the column '{}' is not in '{}': its partition is not stratified", strata_column, name);
-    const SplitPartitionOptions split{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle,
-                                      policy.seed, stratify, "[Pipeline] Train rows of '" + name + "'",
-                                      policy.continuous_target, policy.stratify_column};
+    const SplitPartitionOptions split =
+        SplitOptionsOf(policy, *dataset->GetArrowTable(), "[Pipeline] Train rows of '" + name + "'");
+    if (policy.stratified && !split.stratified)
+        spdlog::warn("[Pipeline] the column '{}' is not in '{}': its partition is not stratified",
+                     policy.stratify_column.empty() ? policy.label_column : policy.stratify_column, name);
     // A cross-validation fold marks by the fold plan; the split's test rows
     // are left out of the table.
     auto partitioned = policy.fold ? MarkFoldRows(dataset->GetArrowTable(), split, *policy.fold, split.log_context)
