@@ -62,6 +62,12 @@ measure a model: point the graph's Data Input at the full dataset for that.
 
 ## Downloaded, not shipped
 
+- `librispeech_voices/` (`make_librispeech_voices.py`): Mini LibriSpeech
+  (openslr.org/31, CC BY 4.0), 2,608 clips of 54 people reading aloud, 16 kHz
+  FLAC, one folder per person, 440 MB. For the speaker verification example
+  (`cyxgraph/speaker_verification/speaker_verification.cyxgraph`, see its
+  `README.md`). The folder is git-ignored and not in release packages: run the
+  script once.
 - `speech_sentiment/` (`make_speech_sentiment.py`): acted emotional speech
   from CREMA-D (91 actors, 16 kHz WAV; github.com/CheyneyComputerScience/CREMA-D,
   ODbL 1.0, clips under DbCL 1.0), sorted into `positive/` (happy),

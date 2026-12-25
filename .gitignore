@@ -167,6 +167,8 @@ install-solana*.ps1
 /examples/cyxgraph/Sentiment analysis/fitted_state.cyxstate.json
 # Downloaded by examples/datasets/make_speech_sentiment.py (CREMA-D); never committed.
 /examples/datasets/speech_sentiment/
+# Downloaded by examples/datasets/make_librispeech_voices.py (Mini LibriSpeech); never committed.
+/examples/datasets/librispeech_voices/
 /scripts/token-metadata/
 /plugins/simulation/mujoco/mujoco-*.zip
 /engine_todo.md

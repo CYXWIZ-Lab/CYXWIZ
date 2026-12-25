@@ -10,6 +10,7 @@ This directory contains public sample inputs and integration examples. Examples 
 - `cyxgraph/` — saved graph examples and contract fixtures. Try the [handwritten digit classifier](cyxgraph/digits_sequence/README.md) to inspect LSTM and attention captures.
 - `cyxgraph/branching/` — [graphs that branch](cyxgraph/branching/README.md): residual, Split, two losses, and a text CNN with kernels 3, 4 and 5 side by side.
 - `cyxgraph/speech/` — a [tiny text to speech model](cyxgraph/speech/README.md): train it on made-up recordings, then make it speak.
+- `cyxgraph/speaker_verification/` — [tell people apart by voice](cyxgraph/speaker_verification/README.md): train on Mini LibriSpeech (a script downloads it), then compare two recordings.
 - `data/` — small redistributable input samples used by examples and the Engine build.
 - `python/` and `python_tests/` — Python API examples and parity checks.
 - `server-node/` — a server node settings file and a small graph for a first remote training job.

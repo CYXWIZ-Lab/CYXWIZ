@@ -79,6 +79,13 @@
       "validation_level": "automated_contract"
     },
     {
+      "id": "audio_speaker_verification",
+      "path": "examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a model that tells people apart by voice, judged by the equal error rate over people it never heard.",
+      "validation_level": "automated_contract"
+    },
+    {
       "id": "audio_mel_spectrogram_features",
       "path": "examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph",
       "workflow_lane": "audio",
