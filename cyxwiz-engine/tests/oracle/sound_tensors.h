@@ -1,7 +1,8 @@
 #pragma once
 
-// A fixture's clips of different lengths as one padded batch, and a padded result
-// against each clip's own reference (test_oracle_apply_mask).
+// What test_oracle_apply_mask and test_oracle_sound_losses share: a fixture's
+// clips of different lengths as one padded batch, and a padded result against
+// each clip's own reference.
 
 #include "audio_oracle.h"
 

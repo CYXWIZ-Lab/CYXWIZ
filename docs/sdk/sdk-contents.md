@@ -124,6 +124,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/layers/recurrent.h` |  | `LSTMLayer`, `RNNLayer`, `GRULayer` |
 | `cyxwiz/layers/transformer.h` |  | `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` |
 | `cyxwiz/layers/upsampling.h` |  | `Upsample2DLayer`, `PixelShuffleLayer`, `UpsampleMode` |
+| `cyxwiz/losses/audio.h` | Losses that compare a sound with the sound it should be. Predictions and targets are float32 clips, [batch, samples] or [batch, samples, 1] each; the gradient has the predictions' shape. Each clip gives one loss from its own samples, so a clip's loss is the one it gives alone, whatever its batch... | `SISDRLoss`, `StftResolution`, `MultiResolutionStftOptions`, `MultiResolutionStftLoss` |
 | `cyxwiz/losses/classification.h` |  | `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `SequenceTargetLogProb` |
 | `cyxwiz/losses/loss_base.h` |  | `Loss`, `LossType`, `Reduction` |
 | `cyxwiz/losses/metric_learning.h` |  | `CosineEmbeddingLoss`, `TripletLossGradients`, `TripletLoss`, `ContrastiveLoss`, `DistanceType` |

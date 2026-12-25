@@ -149,6 +149,7 @@ set(BACKEND_SOURCES
     src/algorithms/loss.cpp
     src/algorithms/losses/loss_utils.cpp
     src/algorithms/losses/regression_losses.cpp
+    src/algorithms/losses/audio_losses.cpp
     src/algorithms/losses/probability_losses.cpp
     src/algorithms/losses/classification_losses.cpp
     src/algorithms/losses/metric_learning_losses.cpp
@@ -330,6 +331,7 @@ set(BACKEND_HEADERS
     include/cyxwiz/losses/metric_learning.h
     include/cyxwiz/losses/probability.h
     include/cyxwiz/losses/regression.h
+    include/cyxwiz/losses/audio.h
     include/cyxwiz/activation.h
     include/cyxwiz/layer.h
     include/cyxwiz/model.h

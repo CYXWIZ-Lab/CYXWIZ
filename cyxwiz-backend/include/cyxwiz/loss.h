@@ -2,6 +2,7 @@
 // Part of the CyxWiz plugin SDK (see cmake/sdk/NOTICE).
 #pragma once
 
+#include "losses/audio.h"
 #include "losses/classification.h"
 #include "losses/loss_base.h"
 #include "losses/metric_learning.h"
