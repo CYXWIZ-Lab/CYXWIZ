@@ -79,6 +79,13 @@
       "validation_level": "automated_contract"
     },
     {
+      "id": "audio_noise_removal",
+      "path": "examples/cyxgraph/noise_removal/noise_removal.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a small model that takes noise out of recordings, from clean voices and a folder of noises, then clean recordings with it.",
+      "validation_level": "automated_contract"
+    },
+    {
       "id": "audio_mel_spectrogram_features",
       "path": "examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph",
       "workflow_lane": "audio",

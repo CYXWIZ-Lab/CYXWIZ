@@ -58,7 +58,15 @@ measure a model: point the graph's Data Input at the full dataset for that.
   the repository's. For the Audio Augmentation example
   (`cyxgraph/audio/test_14_noise_and_rooms.cyxgraph`). For real work use MUSAN's
   noises (openslr.org/17, CC BY 4.0) and RIRS_NOISES' rooms (openslr.org/28,
-  Apache 2.0).
+  Apache 2.0). The noise removal example
+  (`cyxgraph/noise_removal/noise_removal.cyxgraph`) trains with the noises.
+- `noisy_digits/` (`make_noisy_digits.py`): eight digits spoken by one speaker
+  of `spoken_digits/` (the Free Spoken Digit Dataset, Z. Jackson et al., CC
+  BY-SA 4.0; joined with pauses, the level changed), as `clean.wav`, and the same
+  under three made-up noises, 5 dB below the voice: `fan.wav`, `shower.wav` and
+  `wind.wav`. 8 kHz WAV, 7 s each, 0.5 MB, under the same licence as the voice.
+  To clean with the noise removal example, whose training hears neither this
+  voice nor these noises (see its `README.md`).
 
 ## Downloaded, not shipped
 
