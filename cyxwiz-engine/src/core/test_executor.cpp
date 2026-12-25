@@ -127,7 +127,10 @@ void TestExecutor::SetModel(std::shared_ptr<IExecutableModel> model,
                             std::optional<ProcessDeviceSelection> model_device) {
     model_ = std::move(model);
     // A padded batch's lengths reach the layers that read them, as in training
-    if (model_) RouteSequenceLengths(*model_, config_);
+    if (model_) {
+        RouteSequenceLengths(*model_, config_);
+        GiveNodeEnds(*model_, config_);
+    }
     model_device_ = model_device;
     if (model_ && !model_device_) {
         if (const auto* current = Device::GetCurrentDevice()) {
@@ -157,6 +160,7 @@ bool TestExecutor::BuildModelFromConfig() {
 
     model_ = std::make_shared<SequentialExecutableModel>(std::move(built.model));
     RouteSequenceLengths(*model_, config_);
+    GiveNodeEnds(*model_, config_);
     return true;
 }
 

@@ -2305,8 +2305,9 @@ public:
     Tensor ForwardIncremental(const Tensor& input, size_t position_offset);
     void ResetIncrementalState();
 
-    /** Execute a CSR input through a Linear first module, then continue dense. */
-    Tensor ForwardSparseCsr(const LinearSparseCsrBatchView& input);
+    /** Execute a CSR input through a Linear first module, then continue dense
+     *  (`end`: the modules before it only, as ForwardModules). */
+    Tensor ForwardSparseCsr(const LinearSparseCsrBatchView& input, size_t end = static_cast<size_t>(-1));
 
     /**
      * @brief Backward pass through all layers (reverse order)

@@ -2691,6 +2691,41 @@ QuietModelBuildScope::~QuietModelBuildScope() {
     g_quiet_build_log = previous_;
 }
 
+namespace {
+
+// Where each node's modules end; a node without one (a Dropout of 0) ends
+// where the layer before it did.
+std::map<int, size_t> NodeEnds(const std::vector<BuiltModuleProvenance>& provenance) {
+    std::map<int, size_t> ends;
+    size_t modules = 0;
+    for (const auto& entry : provenance) {
+        if (entry.module_index) modules = *entry.module_index + 1;
+        ends[entry.node_id] = modules;
+    }
+    return ends;
+}
+
+}  // namespace
+
+void GiveNodeEnds(IExecutableModel& model, const TrainingConfiguration& config) {
+    auto* chain = dynamic_cast<SequentialExecutableModel*>(&model);
+    if (!chain || chain->HasNodeEnds() || config.embedding_node_id < 0) return;
+    const QuietModelBuildScope quiet;
+    std::vector<BuiltModuleProvenance> provenance;
+    std::string error;
+    const bool built = VisitModelLayers(
+        config, std::vector<bool>(config.layers.size(), false),
+        [&provenance](const SequentialModel&, const std::vector<BuiltModuleProvenance>& layer) {
+            provenance.insert(provenance.end(), layer.begin(), layer.end());
+        },
+        error);
+    if (!built) {
+        spdlog::error("ModelBuilder: the layers of the model could not be counted: {}", error);
+        return;  // the forward that stops after a layer refuses
+    }
+    chain->SetNodeEnds(NodeEnds(provenance));
+}
+
 BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
     if (config.RunsOnGraphRuntime()) {
         return BuildGraphExecutableFromConfig(config, labels);
@@ -2704,8 +2739,9 @@ BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& conf
         return out;
     }
 
-    out.model = std::make_unique<SequentialExecutableModel>(
-        std::move(sequential.model));
+    auto model = std::make_unique<SequentialExecutableModel>(std::move(sequential.model));
+    model->SetNodeEnds(NodeEnds(sequential.module_provenance));
+    out.model = std::move(model);
     RouteSequenceLengths(*out.model, config);
     out.loss = std::move(sequential.loss);
     out.optimizer = std::move(sequential.optimizer);

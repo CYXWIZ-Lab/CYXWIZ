@@ -116,6 +116,12 @@ public:
         throw std::runtime_error(
             "Executable model does not support sparse CSR input");
     }
+    // From now on a forward runs only what node `node_id`'s output needs and
+    // returns that output (a layer inside the model whose numbers are compared:
+    // ForwardEmbeddings, training_pass.h); nullopt: the whole model again. No
+    // backward follows a forward that stopped. Throws std::invalid_argument
+    // for a node that is no part of the model.
+    virtual void StopAfterNode(std::optional<int> node_id) = 0;
     virtual void SetTraining(bool training) = 0;
 
     virtual std::map<std::string, Tensor> GetParameters() = 0;
@@ -242,6 +248,11 @@ public:
     void BackwardSparseCsr(
         const LinearSparseCsrBatchView& input,
         const Tensor& grad_output) override;
+    // Where each node's modules end, by node id (the builder gives it): what
+    // StopAfterNode knows.
+    void SetNodeEnds(std::map<int, size_t> node_ends) { node_ends_ = std::move(node_ends); }
+    bool HasNodeEnds() const { return !node_ends_.empty(); }
+    void StopAfterNode(std::optional<int> node_id) override;
     void SetTraining(bool training) override;
 
     std::map<std::string, Tensor> GetParameters() override;
@@ -261,6 +272,8 @@ public:
 private:
     std::shared_ptr<SequentialModel> model_;
     std::shared_ptr<DenseChainRunner> dense_chains_;
+    std::map<int, size_t> node_ends_;
+    std::optional<size_t> stop_;  // the modules a forward runs; none: all
 };
 
 } // namespace cyxwiz

@@ -7724,7 +7724,8 @@ TrainingConfiguration GraphCompiler::Compile(
             if (layer.node_id == node_id) return &layer.output_shape;
         const auto& ops = config.graph_op_node_ids;
         const gui::MLNode* node = FindNodeById(node_id, nodes);
-        if (!branched || !node || node->outputs.empty() || std::find(ops.begin(), ops.end(), node_id) == ops.end())
+        // A Split gives several outputs, and the forward stops after one.
+        if (!branched || !node || node->outputs.empty() || node->type == gui::NodeType::Split || std::find(ops.begin(), ops.end(), node_id) == ops.end())
             return nullptr;
         const auto found = pin_shapes.find(node->outputs.front().id);
         return found == pin_shapes.end() ? nullptr : &found->second;

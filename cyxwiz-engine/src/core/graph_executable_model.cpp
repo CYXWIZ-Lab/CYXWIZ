@@ -579,6 +579,23 @@ void GraphExecutableModel::RunOnlyPart(CompiledGraphPlan part) {
     IndexNodeEdges();
 }
 
+void GraphExecutableModel::StopAfterNode(std::optional<int> node_id) {
+    stop_after_.reset();
+    stop_nodes_.clear();
+    if (!node_id) return;
+    if (!IsLayerNode(*node_id) && !IsGraphOpNode(*node_id))
+        throw std::invalid_argument("the model has no layer of node " + std::to_string(*node_id) + " to stop after");
+    stop_after_ = node_id;
+    std::vector<int> open{*node_id};
+    while (!open.empty()) {
+        const int node = open.back();
+        open.pop_back();
+        if (!stop_nodes_.insert(node).second) continue;
+        for (const auto& edge : plan_.edges)
+            if (edge.to_node_id == node) open.push_back(edge.from_node_id);
+    }
+}
+
 bool GraphExecutableModel::CanRunLinearPlan(const CompiledGraphPlan& plan,
                                             const std::vector<int>& layer_node_ids,
                                             std::string* reason) {
@@ -749,6 +766,7 @@ Tensor GraphExecutableModel::RunPlan() {
             node.node_id == plan_.optimizer_node_id) {
             continue;
         }
+        if (stop_after_ && !stop_nodes_.count(node.node_id)) continue;
 
         size_t module_index = 0;
         Tensor output;
@@ -859,7 +877,10 @@ Tensor GraphExecutableModel::RunPlan() {
             CacheTensor(node.node_id, output_pin_id, output);
         }
         BoundKeptDeviceMemory();
+        if (stop_after_ == node.node_id) return output;
     }
+    if (stop_after_)
+        throw std::runtime_error("GraphExecutableModel: node " + std::to_string(*stop_after_) + " made no output");
 
     // Every head's prediction, kept on its loss's Predictions pin (no copy:
     // the pin shares the tensor); the forward returns the first's.

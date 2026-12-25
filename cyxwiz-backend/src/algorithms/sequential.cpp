@@ -151,7 +151,7 @@ bool SequentialModel::SupportsSparseCsrInput() const {
 }
 
 Tensor SequentialModel::ForwardSparseCsr(
-    const LinearSparseCsrBatchView& input) {
+    const LinearSparseCsrBatchView& input, size_t end) {
     auto* first = modules_.empty()
         ? nullptr
         : dynamic_cast<LinearModule*>(modules_.front().get());
@@ -175,7 +175,7 @@ Tensor SequentialModel::ForwardSparseCsr(
             duration_ms);
     }
 
-    for (size_t index = 1; index < modules_.size(); ++index) {
+    for (size_t index = 1; index < (std::min)(end, modules_.size()); ++index) {
         auto& module = modules_[index];
         const auto input_shape = trace_layers
             ? current.Shape()

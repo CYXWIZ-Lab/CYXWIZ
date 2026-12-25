@@ -186,6 +186,11 @@ std::optional<int> ClassificationMetricIgnoreIndex(const TrainingConfiguration& 
 Tensor ForwardRows(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch);
 // The model's output for any step (a token batch's ids as they are).
 Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config, const TrainingStepInput& step);
+// The numbers a row batch's rows are compared by (TOFIX251 251.21e): the output
+// of the layer the graph's side nodes read (TrainingConfiguration::
+// embedding_node_id), the model run no further than it; -1: the model's output.
+// A padded batch's lengths reach the layers that read them, as in a step.
+Tensor ForwardEmbeddings(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch);
 // The step's target lengths to the loss (TOFIX251 251.14), on every step: a
 // loss that reads them (SequenceLengthReader: the regression losses) gets the
 // step's, or null for a step without them, so no step inherits another's

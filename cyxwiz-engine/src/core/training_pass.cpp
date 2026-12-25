@@ -268,6 +268,18 @@ Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config,
     return model.Forward(step.batch->data);
 }
 
+Tensor ForwardEmbeddings(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch) {
+    TrainingStepInput step;
+    step.batch = &batch;
+    step.size = batch.size;
+    struct WholeModelAgain {
+        IExecutableModel& model;
+        ~WholeModelAgain() { model.StopAfterNode(std::nullopt); }
+    } whole_again{model};
+    if (config.embedding_node_id >= 0) model.StopAfterNode(config.embedding_node_id);
+    return ForwardStep(model, config, step);
+}
+
 void GiveLossTargetLengths(Loss& loss, const TrainingStepInput& step) {
     if (auto* reader = dynamic_cast<SequenceLengthReader*>(&loss)) {
         reader->SetSequenceLengths(step.target_lengths);
