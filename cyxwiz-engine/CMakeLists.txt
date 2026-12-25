@@ -6325,6 +6325,14 @@ target_link_libraries(test_tiny_tts_pitch_example PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_tiny_tts_pitch_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_tiny_tts_pitch_example)
 
+# ===== Test: the noise removal example: trained on its samples, then cleaning a voice and noises it never heard (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_example
+    tests/test_noise_removal_example.cpp
+)
+target_link_libraries(test_noise_removal_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_noise_removal_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_noise_removal_example)
+
 # ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
 add_executable(test_speak_session
     tests/test_speak_session.cpp
@@ -6332,14 +6340,6 @@ add_executable(test_speak_session
 target_link_libraries(test_speak_session PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speak_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speak_session)
-
-# ===== Test: what the Speak window and a recording's preview say and draw (TOFIX251 251.19) =====
-add_executable(test_sound_presentation
-    tests/test_sound_presentation.cpp
-)
-target_link_libraries(test_sound_presentation PRIVATE cyxwiz-engine-lib)
-target_link_libraries(test_sound_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
-configure_training_executor_harness(test_sound_presentation)
 
 # ===== Test: the noise removal model behind Clean a Recording: lengths, pieces, refusals (TOFIX251 251.21d) =====
 add_executable(test_clean_model
@@ -6382,6 +6382,14 @@ target_link_libraries(test_compare_presentation PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_compare_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_compare_presentation)
 add_test(NAME compare_presentation COMMAND test_compare_presentation)
+
+# ===== Test: what the Speak window and a recording's preview say and draw (TOFIX251 251.19) =====
+add_executable(test_sound_presentation
+    tests/test_sound_presentation.cpp
+)
+target_link_libraries(test_sound_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_presentation)
 
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
@@ -10227,6 +10235,11 @@ if(MSVC)
 endif()
 add_test(NAME noise_removal_compile COMMAND test_noise_removal_compile)
 
+# ===== Test: a sound of any length through a model in pieces that fade into each other (TOFIX251 251.21d) =====
+add_executable(test_sound_pieces tests/test_sound_pieces.cpp)
+target_link_libraries(test_sound_pieces PRIVATE cyxwiz-training-core)
+add_test(NAME sound_pieces COMMAND test_sound_pieces)
+
 # ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
 add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
 target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -10235,11 +10248,6 @@ target_link_libraries(test_length_regulator_graph_training PRIVATE cyxwiz-traini
 if(MSVC)
     target_link_options(test_length_regulator_graph_training PRIVATE /STACK:4194304)
 endif()
-# ===== Test: a sound of any length through a model in pieces that fade into each other (TOFIX251 251.21d) =====
-add_executable(test_sound_pieces tests/test_sound_pieces.cpp)
-target_link_libraries(test_sound_pieces PRIVATE cyxwiz-training-core)
-add_test(NAME sound_pieces COMMAND test_sound_pieces)
-
 add_test(NAME length_regulator_graph_training COMMAND test_length_regulator_graph_training)
 
 # ===== Test: Monotonic Alignment in the training step: the made target read after the forward, the aligner's lengths, Q3 on a synthetic corpus, A7 (TOFIX251 251.16a) =====
@@ -10572,6 +10580,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_speech_pitch_training
     test_tiny_tts_example
     test_tiny_tts_pitch_example
+    test_noise_removal_example
     test_sound_presentation
     test_audio_training
     test_speaker_graph_compile
@@ -10583,6 +10592,9 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_voice_activity
     test_audio_augmentation_recordings
     test_noise_removal_training
+    test_clean_model
+    test_clean_session
+    test_compare_session
     test_audio_preparation
     test_prepared_audio_set
     test_audio_wired_roles
@@ -10592,9 +10604,6 @@ set(CYXWIZ_ORACLE_TESTS
     test_run_test_trained_labels
     test_sequence_ignore_index
     test_one_batch_type
-    test_clean_model
-    test_clean_session
-    test_compare_session
     test_token_lengths
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor

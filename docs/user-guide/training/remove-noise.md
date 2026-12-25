@@ -1,6 +1,6 @@
 ---
 title: Remove noise from recordings
-description: Train a model that takes noise and echo out of recordings, from clean clips and a folder of noises, and read how much it helps.
+description: Train a model that takes noise and echo out of recordings, from clean clips and a folder of noises, read how much it helps, and clean your recordings with it.
 type: how-to
 area: training
 audience: user
@@ -37,6 +37,10 @@ flowchart LR
     A -- Targets --> F
 ```
 
+To see the whole path first, open
+`examples/cyxgraph/noise_removal/noise_removal.cyxgraph`. It trains on small
+samples that come with the Engine and needs no graphics card.
+
 ## Before you start
 
 - A folder of clean recordings: close to the microphone, without music or
@@ -59,6 +63,9 @@ flowchart LR
    - **Recorded noise**: connect a second Data Input with the noises to the
      **Noise** pin ([how](audio.md#add-recorded-noise)), **Probability** 1, and
      an SNR range such as -5 to 20 dB.
+   - **Gain**: **Probability** 1 and a range as wide as the levels of the
+     recordings you will clean, such as -20 to 6 dB. A model that only heard
+     loud clips hardly cleans a quiet recording.
    - **Room**: optional, for models that also have to remove echo.
    - **Gaussian noise**: **Probability** 0, unless you have no noise
      recordings.
@@ -120,6 +127,68 @@ A silent clip has no SI-SDR, and a clip that got no noise has nothing to take
 out. Both are left out of the gain, and Run Test says how many. Give the noise
 a probability of 1 so every clip counts.
 
+## Clean a recording
+
+**Tools > Clean a Recording** takes the noise out of a file with a trained
+model. It reads the checkpoint folder alone, not the training data or the
+graph on the canvas.
+
+1. Open the window. It loads the last model trained or loaded in this session,
+   when that run kept a best checkpoint. For another model, choose **Change
+   model...** (**Choose a model...** when none is loaded) and pick a run's
+   folder, or one of its checkpoint folders. A model that was not trained to
+   take noise out is refused with the reason.
+2. Next to **Recording**, press **Choose...** and pick the file. Any length,
+   sample rate and number of channels will do.
+3. Optional: choose a **Clean recording to compare with**, of the same moment.
+   The window then measures how much closer to it the sound came.
+4. Press **Clean**. It runs in the background with its stage on screen;
+   **Cancel** stops it, and the sound before it stays.
+5. **Play** the result. **After** and **Before** switch between the cleaned
+   sound and the recording at the same place, also while it plays. Below are
+   both waveforms and both spectra, each pair drawn to one scale.
+6. Press **Save WAV...** for a 16-bit WAV file. Nothing is saved otherwise,
+   and your recording stays as it is: if you pick its own name, the window asks
+   first.
+
+**Noise left in (%)** puts back part of what the model took out: 0 is as clean
+as the model can, 100 is the recording as it was. A little often sounds more
+natural. You hear, see and save the change at once; the model does not run
+again.
+
+### What the figures say
+
+With a clean recording, the window shows the **SI-SDR before** and **after**
+and the **Gain**, as Run Test does, for the sound you hear.
+
+| What the window says | What to do |
+| --- | --- |
+| The clean recording is longer or shorter: the two are compared over the length both have | Nothing, if they start at the same time |
+| The two have hardly anything in common | Choose the clean recording of the same moment. It must start at the same time and run at the same speed; a few milliseconds apart is too much |
+| The clean recording is silent | Choose another one |
+
+### What happens to the sound
+
+- The model works at the sample rate it was trained at, with one channel. The
+  recording is taken there first, several channels as their average, and the
+  cleaned file has that rate and one channel. From 48000 Hz to a model of
+  16000 Hz, what lies above 8000 Hz is not kept.
+- The cleaned file has as many samples as the recording at that rate, so it
+  stays in step with a video or another track.
+- A long recording is cleaned in pieces of 10 seconds, or as long as the clips
+  the model was trained on when those are longer. The pieces overlap by about a
+  second and fade into each other. The model needs no more memory for an hour
+  than for a minute; the recording itself is held in memory.
+- A model with a layer made for one clip length (a **Flatten**) gets exactly
+  such clips. A GRU, an LSTM and convolutions take any length: a short
+  recording goes through them whole.
+- A **Voice Activity** node in the graph shortens the training clips only. The
+  silence in your recording stays.
+
+The window takes turns with training, Run Test, Explain, Feature Importance,
+Language Model Generation and Speak. While one of them runs, **Clean** is off
+and says why. Closing the window stops the job and frees the model's memory.
+
 ## The two losses
 
 - **SI-SDR Loss**: how far the clean sound stands above everything else in the
@@ -175,12 +244,22 @@ get loud errors. Set **Hop length** to a quarter of the window.
 **its Long window needs clips of more than ... samples**: the clips are too
 short for that window. Make the window shorter or the clips longer.
 
+**This model cannot clean a recording: it was not trained to take noise out**:
+the run in that folder is of another kind. Choose a run whose loss compares the
+sound with the clean clips.
+
+**This model cannot clean a recording: this Engine computes audio features by
+version ...**: another version of the Engine trained it, and its model would
+hear something else now. Train again.
+
 ## Limits
 
 - A graph trains on clean clips or on labels, not on both.
 - Local Debug, Smoke Run and Explain run one loss, so they refuse a graph with
   both losses. Cross-Validation does not take these graphs.
-- Run Test keeps no cleaned sounds, so there are no predictions to export.
+- Run Test keeps no cleaned sounds, so there are no predictions to export. To
+  hear the model, use **Tools > Clean a Recording**.
+- **Clean a Recording** cleans one file at a time, and writes WAV only.
 - The PyTorch code export writes the model, both losses and a loop that reads
   noisy and clean sounds; it does not mix the noise itself. TensorFlow, Keras
   and PyCyxWiz refuse the graph by name.

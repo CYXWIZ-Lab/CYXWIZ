@@ -506,6 +506,9 @@ int main(int argc, char** argv) {
         // test_tiny_tts_pitch_example train them and make them speak.
         root / "speech" / "tiny_tts.cyxgraph",
         root / "speech" / "tiny_tts_pitch.cyxgraph",
+        // Taking noise out of recordings; test_noise_removal_example trains it
+        // and cleans with it.
+        root / "noise_removal" / "noise_removal.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
         root / "cats_dogs_classifier.cyxgraph",
