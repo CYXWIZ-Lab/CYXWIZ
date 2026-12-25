@@ -64095,7 +64095,7 @@
   {
    "name": "speech_aligner",
    "summary": "a Monotonic Alignment on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> Embedding 64 x 8 -> a per-token means head (4 units); the aligner on the means and the audio's 4 Mel bands (each recording as many frames as hidden durations 1-3 sum to, padded to the batch's longest) finds each character's frames; the means repeated by them, MSE on the audio; the embeddings repeated by them (a per-token duration head as Predicted), a per-frame head (4 units), L1 on the audio; MSE of the duration head on the found durations (log(1 + target)); every loss the mean over its real elements, weight 1; Adam clip; 20 steps",
-   "export_sha256": "4fb16a7fc0c3f1c756bbe5498b9931816a8eeb5ebc233abd3ff51d84186814c6",
+   "export_sha256": "2ace58138701649a9a0b20f95e2f8e9a7b742f85c849ece30cc39907b07ac86b",
    "task": "several_losses",
    "rows": 80,
    "batch_size": 4,
@@ -84353,7 +84353,7 @@
   {
    "name": "speech_conv_voice",
    "summary": "a voice model with Conv1D blocks on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> Embedding 64 x 8 plus the speaker's Embedding 3 x 8; a transformer encoder (d 8, 2 heads, ff 16) and a block (Conv1D 8 k3 same, ReLU, Conv1D 8 k3 same, Add, Layer Norm) on the characters; the aligner on a means head (12 units) and the audio's 12 Mel bands finds each character's frames; the means repeated by them, MSE on the audio; the characters repeated by them, a second encoder and a block of kernel 5, a per-frame head (12 units), L1 on the audio; Conv1D 6 k3 same, ReLU, Layer Norm and a per-token duration head, MSE on the found durations (log(1 + target)), weight 0.1; every loss the mean over its real elements; SGD momentum; 6 steps",
-   "export_sha256": "ce3e6d702852e3638b1596e0e3d70a18764b81e125cd8047c7ec91d838691c97",
+   "export_sha256": "f99cf8da9e598f11d6fff39523fe9f7cccab1fec7c1789b0474f6e504fd6aa9e",
    "task": "several_losses",
    "rows": 24,
    "batch_size": 4,
@@ -116369,7 +116369,7 @@
   {
    "name": "speech_length_regulator",
    "summary": "a Length Regulator on a paired speech Data Loader's named pins: text (pad 0, lengths 1-7) -> Embedding 12 x 8, transformer encoder (d 8, 2 heads, ff 16; the text's pad keys hidden); a per-token duration head (1 unit), MSE on the padded durations (1-4, log(1 + target)), weight 0.1; the encodings repeated by the durations pin (the duration head as Predicted), a transformer encoder over the frames (keys past each row's made length hidden), a per-frame head (12 units), L1 on the audio's 12 Mel bands (each recording as many frames as its durations sum to, padded to the batch's longest), the mean over the real frames; Adam clip; 20 steps",
-   "export_sha256": "4a4a55ce6b013a3478f8c87309c7f9777b7779fda1a771f6dbb1cdcefea5a9ca",
+   "export_sha256": "8104878e6422e71c13bff152c83173d42a4dc76bb03b820ecfab0a64c8639994",
    "task": "several_losses",
    "rows": 80,
    "batch_size": 4,
@@ -182711,7 +182711,7 @@
   {
    "name": "speech_pitch",
    "summary": "the recordings' pitch on a paired speech Data Loader's named pins: the speech_aligner model (text of 1-5 characters -> Embedding 64 x 8, a means head, the aligner on 4 Mel bands, a duration head) with a Duration Average: each character's mean of the pitch part over its voiced frames, 0 without one, through Conv1D 8 k3 same onto the embeddings the decoder repeats, and the target of a per-token pitch head, MSE, weight 0.1; the other three losses weight 1; every loss the mean over its real elements; SGD momentum; 20 steps",
-   "export_sha256": "135bce8a807b810fb1ae3d2812c2e8a162be5f413084c061b8e0bfe7f0949a09",
+   "export_sha256": "554f8776b2790bb16e3ac321519492530df46c5c01800814d12ae3a71082975a",
    "task": "several_losses",
    "rows": 80,
    "batch_size": 4,

@@ -2,9 +2,9 @@
  "summary": "examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph, 20 steps by its PyTorch export on its corpus",
  "torch_version": "2.10.0+cpu",
  "torchaudio_version": "2.10.0+cpu",
- "numpy_version": "2.3.5",
+ "numpy_version": "2.5.5",
  "seed": 25129,
- "export_sha256": "3ed72aaeed50ba80768679d66ddcc433ca8a39dde5e8a19e3d8eb8cbcf4b7430",
+ "export_sha256": "08d32450cf8b678ebe82da692dce17ff695c1757a0f5148aeb689bb01320fc65",
  "corpus_sha256": "94305e1af707a9212fdcb4bcdf6706834bb719f5970be1b6b22a35ccde516030",
  "export_against_torch": {
   "outputs": 7.152557373046875e-07,
