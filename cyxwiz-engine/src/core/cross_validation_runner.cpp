@@ -275,11 +275,13 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
         result.ok = false;
         return result;
     };
-    // A paired speech set (TOFIX251 251.13) has no table: its parts leave by
-    // its Data Loader's named pins (251.13b), which the folds do not read.
+    // A set with named parts (paired speech, TOFIX251 251.13; the noisy and the
+    // clean sound of a noise removal graph, 251.21d) has no table to fold.
     if (config.HasFields())
-        return fail("'" + config.dataset_name + "' is paired speech, given on its Data Loader's named pins, and "
-                    "cross-validation folds the rows of a prepared table: train it with Train and its Data Split");
+        return fail("'" + config.dataset_name + "' is " +
+                    (UsesSoundTargets(config) ? "sound the graph learns to take noise out of"
+                                              : "paired speech, given on its Data Loader's named pins") +
+                    ", and cross-validation folds the rows of a prepared table: train it with Train and its Data Split");
     if (!dataset || !dataset->GetArrowTable()) return fail("the prepared table is not in memory");
     if (config.sequence_batch.enabled)
         return fail("cross-validation trains tables of rows; token and sequence graphs are not supported yet");

@@ -205,6 +205,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/sequence_paths.cpp
     ${_cyxwiz_engine_src}/core/audio_features.cpp
     ${_cyxwiz_engine_src}/core/audio_normalize.cpp
+    ${_cyxwiz_engine_src}/core/noise_removal.cpp
+    ${_cyxwiz_engine_src}/core/noise_removal_compile.cpp
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp
     ${_cyxwiz_engine_src}/core/mel_to_audio_compile.cpp
     ${_cyxwiz_engine_src}/core/model_graph_compile.cpp

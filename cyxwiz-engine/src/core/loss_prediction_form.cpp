@@ -113,6 +113,7 @@ PredictionForm PredictionFormOfNode(gui::NodeType type) {
         case gui::NodeType::LengthRegulator:
         case gui::NodeType::MonotonicAlignment:
         case gui::NodeType::DurationAverage:
+        case gui::NodeType::ApplyMask:
         case gui::NodeType::LinearAttention:
         case gui::NodeType::TransformerEncoder:
         case gui::NodeType::TransformerDecoder:
@@ -161,6 +162,8 @@ std::string LossDisplayName(gui::NodeType loss_type) {
         case gui::NodeType::NLLLoss: return "NLL Loss";
         case gui::NodeType::PreferencePairLoss: return "Preference Loss (DPO)";
         case gui::NodeType::CoxLoss: return "Cox Loss";
+        case gui::NodeType::SISDRLoss: return "SI-SDR Loss";
+        case gui::NodeType::MultiResolutionStftLoss: return "Multi-Resolution STFT Loss";
         case gui::NodeType::MSELoss: return "MSE Loss";
         case gui::NodeType::L1Loss: return "L1 Loss";
         case gui::NodeType::SmoothL1Loss: return "Smooth L1 Loss";

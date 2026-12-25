@@ -729,6 +729,11 @@ enum class NodeType {
     Chroma,             // audio features: how much of each note of the octave a frame holds
     VoiceActivity,      // the recordings without their silence, before a clip is cut from them
 
+    // ===== Appended noise removal (TOFIX251 251.21d) =====
+    ApplyMask,               // the noisy sound's spectrum times the model's mask, back to sound
+    SISDRLoss,               // minus the scale-invariant signal to distortion ratio, in dB
+    MultiResolutionStftLoss, // how far two sounds' spectrograms are apart, at three window lengths
+
     // Special sentinel value
     Unknown
 };

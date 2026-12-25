@@ -46,6 +46,7 @@ std::vector<std::vector<size_t>> OutputShapes(const TrainingConfiguration& confi
 struct Outputs {
     uint64_t input = 0;
     std::vector<uint64_t> sizes;
+    uint64_t parts = 0;  // of the batch, beside the model's input; no gradient
     std::vector<std::string> unknown;
 
     void Add(const std::string& name, const std::vector<size_t>& shape) {
@@ -58,7 +59,14 @@ struct Outputs {
 Outputs OutputsOf(const TrainingConfiguration& config, const ModelLayers& layers) {
     Outputs out;
     out.input = config.input_shape.empty() ? config.input_size : ElementCount(config.input_shape);
-    if (config.HasFields()) out.unknown.push_back("the batch's named parts (" + std::to_string(config.fields.size()) + ")");
+    if (UsesSoundTargets(config)) {
+        // The features are the input above; the sounds beside them hold more.
+        for (const CompiledFieldPin& field : config.fields) out.parts += ElementCount(field.sample_shape);
+        out.unknown.push_back("the spectra that Apply Mask and the losses on the sound make for a moment, a few clips at a "
+                              "time");
+    } else if (config.HasFields()) {
+        out.unknown.push_back("the batch's named parts (" + std::to_string(config.fields.size()) + ")");
+    }
     // A layer that makes several modules lists each; its output is kept once.
     std::set<size_t> seen;
     for (const auto& entry : layers.provenance)
@@ -304,7 +312,7 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     const Held held = HeldByModules(config, layers);
     const uint64_t all = std::accumulate(outputs.sizes.begin(), outputs.sizes.end(), uint64_t{0});
     out.output_elements_per_sample = outputs.input + all;
-    out.activation_elements_per_sample = out.output_elements_per_sample + held.kept;
+    out.activation_elements_per_sample = out.output_elements_per_sample + outputs.parts + held.kept;
     // A stack passes one gradient back at a time. The graph runtime keeps the
     // gradient at every pin until its backward pass is over.
     if (config.RunsOnGraphRuntime()) {

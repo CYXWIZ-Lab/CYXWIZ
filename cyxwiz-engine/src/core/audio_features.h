@@ -33,6 +33,8 @@ inline constexpr std::array<const char*, 4> kAudioKaldiWindowWords{"povey", "han
 inline constexpr const char* kAudioPcenWord = "pcen";
 inline constexpr std::array<const char*, 2> kAudioTrimWords{"ends", "all"};  // audio::SilenceTrim
 inline constexpr std::array<const char*, 2> kAudioRoomsWords{"recorded", "made"};  // AudioRooms
+inline constexpr std::array<const char*, 2> kAudioAppliesToWords{"train", "all"};  // AudioAppliesTo
+inline constexpr const char* kAppliesToParameter = "applies_to";
 // AudioFrameValues, in the order a frame holds them.
 inline constexpr std::array<const char*, 5> kAudioFrameValueWords{"rms", "zero_crossings", "spectral_centroid",
                                                                   "spectral_bandwidth", "spectral_rolloff"};

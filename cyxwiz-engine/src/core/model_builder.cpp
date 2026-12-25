@@ -2,6 +2,7 @@
 #include "guarded_extension_module.h"
 #include "model_builder.h"
 #include "label_policy.h"
+#include "noise_removal.h"
 #include "frozen_layers.h"
 #include "dense_activation_configuration_policy.h"
 #include "error_codes.h"
@@ -1012,6 +1013,22 @@ bool BuildSequential(
                 break;
             }
 
+            case gui::NodeType::ApplyMask: {
+                // The noisy sound's spectrum times the mask, back to sound
+                // (TOFIX251 251.21d); the graph runtime feeds its two inputs
+                // (ApplyMaskModule::ForwardInputs). Compile kept the frames of
+                // the mask's Spectrogram with the layer.
+                ApplyMaskSettings settings;
+                if (const std::string error = ReadApplyMask(layer_cfg.parameters, settings); !error.empty())
+                    throw std::invalid_argument("Apply Mask '" + layer_cfg.name + "': " + error);
+                model.Add<ApplyMaskModule>(settings.frames, settings.kind);
+                static_cast<ApplyMaskModule*>(model.GetModule(model.Size() - 1))->SetSoundGradient(settings.sound_gradient);
+                CYXWIZ_BUILDER_INFO("  [{}] ApplyMask({}, n_fft={}, win_length={}, hop_length={})", i,
+                                    kMaskKindWords[static_cast<size_t>(settings.kind)], settings.frames.n_fft,
+                                    settings.frames.WinLength(), settings.frames.HopLength());
+                break;
+            }
+
             case gui::NodeType::LinearAttention: {
                 // Kernel self-attention over [batch, length, embed_dim] (TOFIX140 Group C).
                 const auto param = [&](const char* key, const char* fallback) {
@@ -1868,6 +1885,8 @@ bool BuildSequential(
             case gui::NodeType::JaccardLoss:
             case gui::NodeType::PreferencePairLoss:
             case gui::NodeType::CoxLoss:
+            case gui::NodeType::SISDRLoss:
+            case gui::NodeType::MultiResolutionStftLoss:
             // Optimizers
             case gui::NodeType::SGD:
             case gui::NodeType::Adam:
@@ -2163,6 +2182,9 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
             break;
         // One mean over the batch's events (Breslow ties): no reduction to choose.
         case gui::NodeType::CoxLoss:
+        // The mean over the clips, each counting once.
+        case gui::NodeType::SISDRLoss:
+        case gui::NodeType::MultiResolutionStftLoss:
             out.reduction = Reduction::Mean;
             break;
         // One mean over the pairs; beta scales the margin inside the sigmoid.
@@ -2336,6 +2358,25 @@ std::unique_ptr<Loss> BuildLossFromConfigImpl(const TrainingConfiguration& confi
             // events, on the device (time + event targets, [B, 2]).
             CYXWIZ_BUILDER_INFO("TrainingExecutor: Using Cox loss (Breslow ties, mean over the batch's events)");
             return std::make_unique<CoxLoss>();
+        case gui::NodeType::SISDRLoss: {
+            bool zero_mean = false;
+            if (const std::string error = ReadSiSdrLoss(config.loss_params, zero_mean); !error.empty())
+                throw std::invalid_argument("SI-SDR Loss: " + error);
+            CYXWIZ_BUILDER_INFO("TrainingExecutor: Using SI-SDR loss (each clip's mean {}, mean over the clips)",
+                                zero_mean ? "removed first" : "kept");
+            return std::make_unique<SISDRLoss>(zero_mean);
+        }
+        case gui::NodeType::MultiResolutionStftLoss: {
+            StftLossSettings settings;
+            const int sample_rate = config.audio_preprocessing.spec.sample_rate;
+            std::string error = ReadStftLoss(config.loss_params, settings);
+            if (error.empty()) error = StftLossRefusal(settings, sample_rate);
+            if (!error.empty()) throw std::invalid_argument("Multi-Resolution STFT Loss: " + error);
+            CYXWIZ_BUILDER_INFO("TrainingExecutor: Using multi-resolution STFT loss (weights {} and {}). {}",
+                                settings.options.convergence_weight, settings.options.magnitude_weight,
+                                StftLossRateNote(settings, sample_rate));
+            return std::make_unique<MultiResolutionStftLoss>(StftLossResolutions(settings, sample_rate), settings.options);
+        }
         case gui::NodeType::PluginCustom: {
             // An extension loss (TOFIX125 P7): its factory builds the loss,
             // guarded so its result is checked and errors name the node.

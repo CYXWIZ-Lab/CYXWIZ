@@ -1,5 +1,6 @@
 #include "graph_compiler.h"
 #include "loss_node_types.h"
+#include "noise_removal.h"
 #include "rl_graph_compile.h"
 #include "column_list.h"
 #include "fitted_state_link.h"
@@ -954,24 +955,6 @@ bool IsExtensionLossNode(const gui::MLNode& node) {
 // The graph's training objective: a built-in loss or an extension loss.
 bool IsLossNode(const gui::MLNode& node) {
     return IsBuiltInLossNodeType(node.type) || IsExtensionLossNode(node);
-}
-
-// A loss node's Targets input: the Labels pin every loss makes, or in an
-// older graph the input named Targets; null when it has none.
-const gui::NodePin* LossTargetsPin(const gui::MLNode& loss) {
-    for (const auto& pin : loss.inputs)
-        if (pin.type == gui::PinType::Labels) return &pin;
-    for (const auto& pin : loss.inputs)
-        if (pin.name == "Targets") return &pin;
-    return nullptr;
-}
-
-// A loss node's Predictions input: the pin named so, or in an older graph its
-// first input; null when it has none.
-const gui::NodePin* LossPredictionsPin(const gui::MLNode& loss) {
-    for (const auto& pin : loss.inputs)
-        if (pin.name == "Predictions") return &pin;
-    return loss.inputs.empty() ? nullptr : &loss.inputs.front();
 }
 
 // A node's category as the node registry has it (the node's own when the
@@ -2213,6 +2196,8 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
             case gui::NodeType::LSTM:
             case gui::NodeType::GRU:
             case gui::NodeType::RNN:
+            // Each clip's own frames, from its sound's length (251.21d).
+            case gui::NodeType::ApplyMask:
                 break;
             case gui::NodeType::GlobalAvgPool:
             case gui::NodeType::GlobalMaxPool:
@@ -2410,6 +2395,7 @@ void CheckSequencePaths(TrainingConfiguration& config) {
     };
     if (RunHasSequenceLengths(config))
         for (const SequenceMergeDifference& difference : paths.differences) {
+            if (StepsHaveOneLength(config, difference.first)) continue;
             const auto merge = std::find_if(
                 config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
                 [&](const CompiledGraphNode& node) { return node.node_id == difference.merge_node; });
@@ -3670,22 +3656,26 @@ void ValidateSeveralLosses(const std::vector<gui::MLNode>& nodes, const std::vec
         }
     }
 
-    // Each loss on its own prediction pin.
-    std::map<int, const gui::MLNode*> by_prediction;  // the output pin feeding a Predictions pin -> its loss
-    for (const gui::MLNode* loss : loss_nodes) {
+    // Each loss on its own prediction pin. A cleaned sound is one prediction
+    // that several losses judge, against the same clean clips (251.21d).
+    std::map<int, size_t> by_prediction;  // the output pin feeding a Predictions pin -> its loss
+    for (size_t i = 0; i < loss_nodes.size(); ++i) {
+        const gui::MLNode* loss = loss_nodes[i];
         const gui::NodePin* predictions = LossPredictionsPin(*loss);
         if (!predictions) continue;
         for (const auto& link : links) {
             if (link.to_node != loss->id || link.to_pin != predictions->id) continue;
-            const auto [first, inserted] = by_prediction.emplace(link.from_pin, loss);
-            if (inserted) continue;
+            const auto [first, inserted] = by_prediction.emplace(link.from_pin, i);
+            if (inserted || (config.losses[first->second].target_part == kCleanPart &&
+                             config.losses[i].target_part == kCleanPart))
+                continue;
             const gui::MLNode* source = FindNodeById(nodes, link.from_node);
             std::string pin_name = "output";
             if (source)
                 for (const auto& pin : source->outputs)
                     if (pin.id == link.from_pin) pin_name = pin.name;
             AddIssue(config, IssueLevel::Error,
-                     quoted(first->second->name) + " and " + quoted(loss->name) + " read the same prediction (" +
+                     quoted(loss_nodes[first->second]->name) + " and " + quoted(loss->name) + " read the same prediction (" +
                          (source ? quoted(source->name) + " " : std::string()) + pin_name +
                          "): give each loss its own prediction pin",
                      loss->id, loss->name, errors::Compiler::InvalidConnectivity);
@@ -5544,18 +5534,33 @@ TrainingConfiguration GraphCompiler::Compile(
     // rows of the run: the graph compiles as it does with nothing wired to
     // them, so no split, label or shape check takes them for its data, and
     // they are checked against the result.
-    if (!RecordingsLinks(nodes, links).empty()) {
+    const bool recordings_wired = !RecordingsLinks(nodes, links).empty();
+    TrainingConfiguration config;
+    if (recordings_wired) {
         const std::unordered_set<int> recordings = RecordingsInputIds(nodes, links);
         std::vector<gui::MLNode> run_nodes;
         for (const auto& node : nodes)
             if (!recordings.count(node.id)) run_nodes.push_back(node);
-        TrainingConfiguration config = Compile(run_nodes, LinksOfRows(nodes, links), allow_unloaded_data, purpose);
-        CompileAugmentationRecordings(nodes, links, allow_unloaded_data, config);
-        config.is_valid = !config.HasErrors();
-        config.error_message = JoinErrorMessages(config.issues);
-        return config;
+        config = CompileRun(run_nodes, LinksOfRows(nodes, links), allow_unloaded_data, purpose);
+    } else {
+        config = CompileRun(nodes, links, allow_unloaded_data, purpose);
     }
+    const size_t found = config.issues.size();
+    if (recordings_wired) CompileAugmentationRecordings(nodes, links, allow_unloaded_data, config);
+    // What a noise removal run hears is known only now.
+    CheckNoiseRemoval(nodes, config);
+    if (config.issues.size() == found) return config;
+    config.is_valid = !config.HasErrors();
+    config.error_message = JoinErrorMessages(config.issues);
+    return config;
+}
 
+TrainingConfiguration GraphCompiler::CompileRun(
+    const std::vector<gui::MLNode>& nodes,
+    const std::vector<gui::NodeLink>& links,
+    bool allow_unloaded_data,
+    Purpose purpose)
+{
     const auto compile_started = std::chrono::steady_clock::now();
     auto stage_start = compile_started;
     std::vector<std::pair<const char*, double>> stage_ms;
@@ -6559,7 +6564,8 @@ TrainingConfiguration GraphCompiler::Compile(
         const gui::MLNode* node = FindNodeById(id, nodes);
         if (node &&
             (node->type == gui::NodeType::CrossAttention || node->type == gui::NodeType::LengthRegulator ||
-             node->type == gui::NodeType::MonotonicAlignment || node->type == gui::NodeType::DurationAverage) &&
+             node->type == gui::NodeType::MonotonicAlignment || node->type == gui::NodeType::DurationAverage ||
+             node->type == gui::NodeType::ApplyMask) &&
             ContainsWhenFiltered(training_path_ids, id)) {
             config.multi_input_layer_node_ids.push_back(id);
         }
@@ -6584,8 +6590,10 @@ TrainingConfiguration GraphCompiler::Compile(
     // A paired speech set's parts, each bound by its pin on the field node
     // (TOFIX251 251.13, 251.13b); the text and durations pins' sample shapes
     // for the walk below.
-    const std::map<int, std::vector<size_t>> field_start_shapes =
+    std::map<int, std::vector<size_t>> field_start_shapes =
         CompileFieldBinding(nodes, links, dataset_node, field_node, config);
+    // Or the sound itself beside a plain audio set's features (251.21d).
+    field_start_shapes.merge(CompileSoundParts(nodes, links, config));
     CompilePitch(nodes, links, field_node, config);
     BindMadeLossTargets(nodes, links, config);
     // A6 (TOFIX251 251.16a, a warning): an aligner whose Durations nothing
@@ -6663,10 +6671,12 @@ TrainingConfiguration GraphCompiler::Compile(
     // On the field node (a paired speech set's Data Loader) the text and
     // durations pins keep their tokens and the speaker pin its one id per row,
     // whichever step records the node; its audio pin feeds the feature node.
+    // The pins a sound itself leaves by keep its samples (251.21d).
     const auto record_outputs = [&](const gui::MLNode& n, const std::vector<size_t>& shape) {
-        for (const auto& pin : n.outputs) pin_shapes[pin.id] = shape;
-        if (n.id == config.field_node_id)
-            for (const auto& [pin_id, part] : field_start_shapes) pin_shapes[pin_id] = part;
+        for (const auto& pin : n.outputs) {
+            const auto part = field_start_shapes.find(pin.id);
+            pin_shapes[pin.id] = part == field_start_shapes.end() ? shape : part->second;
+        }
     };
     // The sample axis of a batched dim (dim 1 = the first sample axis).
     const auto sample_axis = [](int dim, size_t rank) -> std::optional<size_t> {
@@ -7016,6 +7026,8 @@ TrainingConfiguration GraphCompiler::Compile(
                 layer.output_shape = CompileMonotonicAlignment(*node, nodes, links, pin_shapes, config);
             } else if (node->type == gui::NodeType::DurationAverage) {
                 layer.output_shape = CompileDurationAverage(*node, nodes, links, pin_shapes, config);
+            } else if (node->type == gui::NodeType::ApplyMask) {
+                layer.output_shape = CompileApplyMask(*node, nodes, links, pin_shapes, config, layer);
             } else if (node->type == gui::NodeType::LinearAttention) {
                 // [length, embed_dim] in and out (TOFIX140 Group C).
                 const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
@@ -7096,12 +7108,13 @@ TrainingConfiguration GraphCompiler::Compile(
 
             // Infer output shape
             if (node->type == gui::NodeType::LengthRegulator || node->type == gui::NodeType::MonotonicAlignment ||
-                node->type == gui::NodeType::DurationAverage) {
+                node->type == gui::NodeType::DurationAverage || node->type == gui::NodeType::ApplyMask) {
                 // Set above (CompileLengthRegulator: [frames, D], not its
                 // Encodings' [characters, D]; CompileMonotonicAlignment:
                 // [characters], not its Means' [characters, F];
                 // CompileDurationAverage: [characters, 1], not its Values'
-                // [frames, 1]).
+                // [frames, 1]; CompileApplyMask: [samples, 1], not its Mask's
+                // [frames, bins]).
             } else if (spatial::IsSequenceWindowLayer(node->type)) {
                 // [steps, features]: any layer that gives steps, or the data's rows.
                 layer.output_shape.clear();
@@ -7294,6 +7307,7 @@ TrainingConfiguration GraphCompiler::Compile(
         if (!target_steps || !path.origin || path.rule.KeepsEveryLength()) return false;
         const std::string unit = config.sequence_batch.enabled                    ? "token"
                                  : compiled_loss.target_part == kSpeechAudioField ? "frame"
+                                 : compiled_loss.target_part == kCleanPart        ? "sample"
                                                                                   : "character";
         AddIssue(config, IssueLevel::Error,
                  "'" + head + "' needs one prediction per " + unit + ", but " + StepsChangedText(config, path),
@@ -7345,9 +7359,13 @@ TrainingConfiguration GraphCompiler::Compile(
         if (compiled_loss.target_padded && LossReadsTargetLengths(compiled_loss.type) && predicted && wanted &&
             head_node) {
             const gui::MLNode* loss = FindNodeById(head.loss_node_id, nodes);
-            if (std::string refusal =
-                    PaddedTargetShapeRefusal(head_node->name, *predicted, compiled_loss.TargetPart(), *wanted);
-                loss && !refusal.empty())
+            std::string refusal =
+                PaddedTargetShapeRefusal(head_node->name, *predicted, compiled_loss.TargetPart(), *wanted);
+            if (loss && !refusal.empty() && compiled_loss.target_part == kCleanPart)
+                refusal = "'" + loss->name + "' compares the prediction with the clean clip sample by sample, and '" +
+                          head_node->name + "' gives [" + ShapeListText(*predicted) +
+                          "] a clip: turn it into sound with an Apply Mask and wire that node's output to Prediction";
+            if (loss && !refusal.empty())
                 AddIssue(config, IssueLevel::Error, std::move(refusal), loss->id, loss->name,
                          errors::Compiler::LabelOutputShapeMismatch);
         }
@@ -7951,12 +7969,15 @@ TrainingConfiguration GraphCompiler::Compile(
                      augmentation->name, errors::Compiler::InvalidParameter);
     }
 
-    if (const auto clips = GraphAudioClipsOf(config.dataset_name); clips && clips->unlabeled) {
+    // The labels are read: by every run but one on the sound itself.
+    if (const auto clips = GraphAudioClipsOf(config.dataset_name);
+        clips && clips->unlabeled && !UsesSoundTargets(config)) {
         const gui::MLNode* input = FindTrainingDataInput(nodes, links);
         const std::string name = input ? input->name : config.dataset_name;
         AddIssue(config, IssueLevel::Error,
-                 "'" + name + "' was loaded with No labels, which is for the Noise and Rooms pins of an Audio Augmentation, "
-                 "and the run reads it as its clips: open it and set Labels from to Class folders or a labels CSV",
+                 "'" + name + "' was loaded with No labels, which is for the Noise and Rooms pins of an Audio Augmentation "
+                 "and for a model that takes noise out, and the loss of this run reads labels: open it and set Labels "
+                 "from to Class folders or a labels CSV",
                  input ? input->id : -1, name, errors::Compiler::InvalidConnectivity);
     }
 
@@ -8765,6 +8786,7 @@ bool GraphCompiler::IsModelLayer(gui::NodeType type) const {
         case gui::NodeType::LengthRegulator:
         case gui::NodeType::MonotonicAlignment:
         case gui::NodeType::DurationAverage:
+        case gui::NodeType::ApplyMask:
         case gui::NodeType::ConvTranspose2D:
         case gui::NodeType::Upsample:
         case gui::NodeType::PixelShuffle:
@@ -10499,6 +10521,11 @@ void GraphCompiler::ValidateLossTargetsReachLabels(
     const std::unordered_set<int> field_pins = PairedSpeechFieldPinIds(nodes);
     for (const auto& node : nodes) {
         if (!IsLossNode(node)) continue;
+        // The clips themselves as targets, and every target of a loss on
+        // sound, are CompileSoundParts' to check (TOFIX251 251.21d).
+        if (IsSoundLossType(node.type) ||
+            (LossReadsTargetLengths(node.type) && ClipsWireInto(node, LossTargetsPin(node), nodes, links)))
+            continue;
 
         // Identify Targets pin. Every loss node above creates the
         // Targets input as PinType::Labels (see node_editor_nodes.cpp);

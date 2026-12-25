@@ -67,7 +67,7 @@ PitchStatistics FitPitchStatistics(PreparedAudioReader& reader, const std::vecto
         if (stopped && stopped()) throw std::runtime_error("stopped while the pitch statistics were being fitted");
         const size_t n = std::min(kChunkClips, train.size() - first);
         std::vector<int32_t> own_frames;
-        const af::array hz = reader.ClipFeatures(train.data() + first, n, false, 0, own_frames);
+        const af::array hz = reader.ClipFeatures(train.data() + first, n, {}, own_frames);
         for (const int32_t f : own_frames) frames += f;
         const af::array voiced = hz > 0.0f, one = voiced.as(type);
         const af::array logs = af::log(af::select(voiced, hz, 1.0).as(type));  // 0 where unvoiced

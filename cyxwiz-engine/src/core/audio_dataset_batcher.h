@@ -31,8 +31,9 @@ namespace cyxwiz {
  * were alone (audio_features.h); with a Random window or an Audio
  * Augmentation's step on the waveforms, every recording whole, the features computed
  * per batch by the same core from its window. The Audio Augmentation changes a
- * training pass's Train clips only, on the device (audio_augmentation.h):
- * gain, room echo, recorded and Gaussian noise on the waveforms, masks on the features after Normalize. On a GPU the set stays on the device for the run
+ * training pass's Train clips, on the device (audio_augmentation.h):
+ * gain, room echo, recorded and Gaussian noise on the waveforms, masks on the features after Normalize.
+ * When it applies to Validation and Test too, their clips are drawn once each, the same in every pass and run. On a GPU the set stays on the device for the run
  * when it fits the device budget (device_data_budget.h); otherwise, and on
  * ArrayFire's CPU backend, each batch is read from the mapped file. No batch decodes a file. Then the graph's Normalize, if it
  * has one: nothing else scales the features. The batch is one Float32 tensor,
@@ -47,6 +48,11 @@ namespace cyxwiz {
  * batch is [batch_size, samples, 1], the prepared set keeps waveforms, and
  * the lengths are each clip's own samples (the masks, measured in bins and
  * frames, are refused).
+ *
+ * A noise removal graph (TOFIX251 251.21d, noise_removal.h) reads the sound
+ * itself too: the batch is then its named parts, "audio" (the features or the
+ * waveform above), "sound" and "clean" (SetParts), and data, labels and
+ * lengths stay empty.
  *
  * The clips split once into train, validation and test (SplitSamples, the
  * rule every training path uses; TOFIX178 1.5); the phase picks the part a
@@ -87,8 +93,9 @@ public:
     bool IsEpochComplete() const override;
     size_t GetNumBatches() const override;
     size_t GetNumSamples() const override;
-    // Clips by number, as validation sees them: no augmentation (TOFIX178
-    // 6.0b, Local Debug's picked sample).
+    // Clips by number, as validation sees them: augmented only when the Audio
+    // Augmentation applies to Validation too (TOFIX178 6.0b, Local Debug's
+    // picked sample).
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
     size_t SourceSampleCount() const override;
     // The part (of the three this batcher holds) the clip falls in.
@@ -128,6 +135,14 @@ public:
                                    std::shared_ptr<AugmentationRecordings> rooms) {
         reader_.SetAugmentationRecordings(std::move(noise), std::move(rooms));
     }
+    // A wired Validation or Test set's reads those of the run's own set.
+    void ShareAugmentationRecordings(const AudioDatasetBatcher& train) {
+        reader_.ShareAugmentationRecordings(train.reader_);
+    }
+    // The batch gives named parts: the features as "audio", and of the sound
+    // itself those asked for (kSoundPart, kCleanPart; noise_removal.h). Needs
+    // AudioPreprocessingConfig::reads_waves.
+    void SetParts(bool sound, bool clean);
     // The set it reads (null until prepared), and the recordings it decoded
     // (0 when the set came from the cache).
     const PreparedAudioSet* PreparedSet() const { return reader_.PreparedSet(); }
@@ -149,9 +164,10 @@ public:
     std::vector<int> ClassesOf(BatcherPhase phase) const;
 
 private:
-    // These clips as one batch: the features, Normalize and the label form;
-    // augmented when `augment` (a training pass's Train clips).
-    Batch AssembleBatch(const size_t* indices, size_t n, bool augment);
+    // These clips as one batch: the features, Normalize and the label form, or
+    // the named parts. `train`: a training pass's Train clips, drawn from the
+    // epoch; else as Validation and Test read them.
+    Batch AssembleBatch(const size_t* indices, size_t n, bool train);
 
     std::shared_ptr<const AudioManifest> manifest_;
     // The set and its features; the parts and the order a pass reads (made
@@ -161,6 +177,7 @@ private:
 
     // The role transform's targets (unset: no transform yet).
     std::optional<RoleTransform> targets_;
+    bool parts_ = false, sound_part_ = false, clean_part_ = false;  // SetParts
 };
 
 // The group column whose rows the entry's split keeps together (its
@@ -191,8 +208,9 @@ std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(
 
 // Gives a training run's batcher the recordings the Audio Augmentation's Noise
 // and Rooms pins read (TOFIX251 251.21a): the datasets of their Data Inputs, at
-// the batcher's sample rate. Only the batcher whose Train part trains needs
-// them; Validation, Test, Run Test and Local Debug change no clip. Gives the
+// the batcher's sample rate. The batcher whose Train part trains needs them;
+// Validation, Test, Run Test and Local Debug only when the node applies to them
+// too (AudioPreprocessingConfig::AugmentsHeldOut). Gives the
 // datasets read with their files' fingerprints. Throws, naming the pin and the
 // dataset, when one is not loaded, holds paired speech, or cannot be read.
 std::map<std::string, std::string> ReadAugmentationRecordings(AudioDatasetBatcher& batcher,

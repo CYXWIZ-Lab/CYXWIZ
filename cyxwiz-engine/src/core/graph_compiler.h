@@ -281,9 +281,15 @@ struct AudioPreprocessingConfig {
     AudioClipMode clip_mode = AudioClipMode::Head;
 
     // The Audio Augmentation node's (TOFIX251 251.9): its steps on the
-    // Train clips' waveforms, masks on their features (audio_augmentation.h).
+    // clips' waveforms, masks on their features (audio_augmentation.h).
     bool has_augmentation = false;
     AudioAugmentationSpec augmentation;
+    // The graph reads the sound itself beside its features (the parts of a
+    // noise removal graph, noise_removal.h): the prepared set keeps waveforms.
+    bool reads_waves = false;
+
+    // Whether Validation and Test clips are changed too.
+    bool AugmentsHeldOut() const { return has_augmentation && augmentation.applies_to == AudioAppliesTo::AllParts; }
 
     // Unset: the graph asks for no pitch, and none is measured.
     std::optional<AudioPitchConfig> pitch;
@@ -376,7 +382,11 @@ enum class TargetValueKind {
     // A time and an event column (TOFIX269 269.1): the label is the time, the
     // event column says whether the event happened (1) or the row is censored
     // (0). Read as Float [B, 2]; a time-to-event loss (Cox) decides it.
-    TimeToEvent
+    TimeToEvent,
+    // The clean clips of a noise removal run (TOFIX251 251.21d): the batch's
+    // "clean" part, each clip over its own samples, whatever loss reads it.
+    // Judged by the SI-SDR gain, never by an accuracy or an MAE.
+    Sound
 };
 
 struct TargetContract {
@@ -1008,6 +1018,8 @@ struct TrainingConfiguration {
             case gui::NodeType::CosineEmbeddingLoss: return "CosineEmbedding";
             case gui::NodeType::PreferencePairLoss: return "PreferencePair";
             case gui::NodeType::CoxLoss: return "Cox";
+            case gui::NodeType::SISDRLoss: return "SI-SDR";
+            case gui::NodeType::MultiResolutionStftLoss: return "Multi-Resolution STFT";
             case gui::NodeType::PluginCustom: return loss_extension_name;
             default: return "CrossEntropy";
         }
@@ -1042,12 +1054,18 @@ inline bool UsesTimeToEventTargets(const TrainingConfiguration& config) {
     return config.target.value_kind == TargetValueKind::TimeToEvent;
 }
 
-// Targets read as values, never as classes: a continuous target, or a time and
-// an event. The label policy and class balancing follow it. A stratified split
-// keeps the quantile bins of a continuous label, and a time-to-event target's
-// event shares by its event column (TOFIX272 D7, training_batcher_setup.cpp).
+// The clean clips are the targets (TOFIX251 251.21d): no label is read.
+inline bool UsesSoundTargets(const TrainingConfiguration& config) {
+    return config.target.value_kind == TargetValueKind::Sound;
+}
+
+// Targets read as values, never as classes: a continuous target, a time and
+// an event, or a clean clip. The label policy and class balancing follow it. A
+// stratified split keeps the quantile bins of a continuous label, and a
+// time-to-event target's event shares by its event column (TOFIX272 D7,
+// training_batcher_setup.cpp).
 inline bool UsesValueTargets(const TrainingConfiguration& config) {
-    return UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config);
+    return UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config) || UsesSoundTargets(config);
 }
 
 // The run's losses (TOFIX251 251.15): `losses` as Compile made them. A
@@ -1276,6 +1294,11 @@ public:
         const std::vector<gui::NodeLink>& links) const;
 
 private:
+    // Compile's own work on the graph a run trains: without a Mel to Audio
+    // node and the recordings an Audio Augmentation reads.
+    TrainingConfiguration CompileRun(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                     bool allow_unloaded_data, Purpose purpose);
+
     // An RL graph: Environment -> layers -> Policy Head / Value Head -> PPO (rl_graph_compile.cpp)
     TrainingConfiguration CompileReinforcementLearning(const std::vector<gui::MLNode>& nodes,
                                                        const std::vector<gui::NodeLink>& links);
@@ -1439,6 +1462,31 @@ private:
     // made from that node too (it would learn to copy its target).
     void BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                              TrainingConfiguration& config) const;
+
+    // A graph that trains on the sound itself (TOFIX251 251.21d;
+    // noise_removal_compile.cpp): the parts of a plain audio set's batch it
+    // reads (config.fields: "audio", what the model reads; "sound", for an
+    // Apply Mask; "clean", the target), each loss on the clean clips, and the
+    // wires that cannot train refused by name. Returns the sample shapes of
+    // the pins the sounds leave by. Nothing for a graph that reads none.
+    std::map<int, std::vector<size_t>> CompileSoundParts(const std::vector<gui::MLNode>& nodes,
+                                                         const std::vector<gui::NodeLink>& links,
+                                                         TrainingConfiguration& config) const;
+
+    // An Apply Mask in the shape walk: its mask made from a Spectrogram's
+    // frames, one row a frame and as many values as its frequencies (twice for
+    // Complex); that Spectrogram's frames kept with `layer`. Returns the
+    // cleaned sound's sample shape, [samples, 1].
+    std::vector<size_t> CompileApplyMask(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
+                                         const std::vector<gui::NodeLink>& links,
+                                         const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
+                                         TrainingConfiguration& config, CompiledLayer& layer) const;
+
+    // What such a run hears and how it is judged, in its finished
+    // configuration with the Noise and Rooms recordings: nothing adds noise,
+    // Validation and Test hear clean recordings, a loss whose settings or
+    // resolutions do not fit the clips, no loss that sees the level.
+    void CheckNoiseRemoval(const std::vector<gui::MLNode>& nodes, TrainingConfiguration& config) const;
 
     // The Mel to Audio nodes (TOFIX251 251.18; mel_to_audio_compile.cpp) of a
     // graph compiled without them into `config`: config.mel_to_audio, and

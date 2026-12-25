@@ -1,5 +1,6 @@
 #include "model_summary_presentation.h"
 
+#include "noise_removal.h"
 #include "spatial_layer_shapes.h"
 #include "transformer_configuration_policy.h"
 
@@ -65,6 +66,7 @@ bool IsZeroCostLayer(gui::NodeType type) {
         case gui::NodeType::LengthRegulator:
         case gui::NodeType::MonotonicAlignment:
         case gui::NodeType::DurationAverage:
+        case gui::NodeType::ApplyMask:
         case gui::NodeType::SqueezeExcitation:
         case gui::NodeType::PluginCustom:
             return false;
@@ -203,6 +205,14 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
             case gui::NodeType::DurationAverage:
                 return NotCounted("Depends on the recordings' frames, which the compile does not record: frames x "
                                   "characters, twice (the sum and the weights).");
+            case gui::NodeType::ApplyMask: {
+                ApplyMaskSettings settings;
+                if (!ReadApplyMask(layer.parameters, settings).empty() || layer.input_shape.size() != 2)
+                    return NotCounted("its frames are not known yet");
+                return NotCounted("Fourier transforms, which are no multiply-adds of weights: " +
+                                  Count(static_cast<long long>(layer.input_shape[0])) + " frames of " +
+                                  std::to_string(settings.frames.n_fft) + " samples, there and back.");
+            }
             case gui::NodeType::PluginCustom:
                 return NotCounted("An extension node: its cost is its own code's.");
             case gui::NodeType::SqueezeExcitation: {

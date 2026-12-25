@@ -75,6 +75,7 @@ inline const char* LayerTypeName(gui::NodeType type) {
         case gui::NodeType::LengthRegulator: return "LengthRegulator";
         case gui::NodeType::MonotonicAlignment: return "MonotonicAlignment";
         case gui::NodeType::DurationAverage: return "DurationAverage";
+        case gui::NodeType::ApplyMask: return "ApplyMask";
         case gui::NodeType::LinearAttention: return "LinearAttention";
         case gui::NodeType::ConvTranspose2D: return "ConvTranspose2D";
         case gui::NodeType::Upsample: return "Upsample";
@@ -141,6 +142,8 @@ inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::Nod
         case gui::NodeType::MonotonicAlignment:  // the score's one batched matmul, then the search
         case gui::NodeType::DurationAverage:  // one batched matmul (alignment transposed x values)
             return F::DenseMatmul;
+        case gui::NodeType::ApplyMask:  // Fourier transforms of the clips' frames, there and back
+            return F::Transform;
         case gui::NodeType::Embedding:
             return F::EmbeddingIndexing;
         case gui::NodeType::BatchNorm:
@@ -249,6 +252,7 @@ inline bool IsKnownArrayFireTensorLayer(gui::NodeType type) {
         case gui::NodeType::LengthRegulator:
         case gui::NodeType::MonotonicAlignment:  // BatchMatMul, sums, lookups
         case gui::NodeType::DurationAverage:
+        case gui::NodeType::ApplyMask:
         case gui::NodeType::TransformerEncoder:
         case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:

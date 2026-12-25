@@ -1,13 +1,12 @@
 #include "audio_features.h"
 
 #include "audio_clip_policy.h"
+#include "node_value_reader.h"
 
 #include <arrayfire.h>
 
 #include <algorithm>
 #include <cmath>
-#include <locale>
-#include <sstream>
 #include <stdexcept>
 #include <string_view>
 
@@ -15,72 +14,7 @@ namespace cyxwiz {
 
 namespace {
 
-// The whole of `text` as a number; false for anything else.
-template <typename Number>
-bool ReadNumber(const std::string& text, Number& out) {
-    std::istringstream in(text);
-    in.imbue(std::locale::classic());
-    Number value{};
-    if (!(in >> value) || !(in >> std::ws).eof()) return false;
-    out = value;
-    return true;
-}
-
-// Reads one node's parameters; keeps the first one that cannot be used.
-struct NodeReader {
-    const std::map<std::string, std::string>& parameters;
-    std::string error{};
-
-    // Null when the node does not hold it (or holds nothing): the default stays.
-    const std::string* Find(const char* name) const {
-        const auto it = parameters.find(name);
-        return it == parameters.end() || it->second.empty() ? nullptr : &it->second;
-    }
-    void Refuse(const char* name, const std::string& text, const std::string& wanted) {
-        if (error.empty()) error = std::string(name) + " must be " + wanted + ", not '" + text + "'";
-    }
-    void Whole(const char* name, int least, int& out) {
-        const std::string* text = Find(name);
-        if (!text) return;
-        int value = 0;
-        if (ReadNumber(*text, value) && value >= least) out = value;
-        else Refuse(name, *text, "a whole number, " + std::to_string(least) + " or more");
-    }
-    template <typename Number>
-    void Real(const char* name, Number& out) {
-        const std::string* text = Find(name);
-        if (!text) return;
-        Number value{};
-        if (ReadNumber(*text, value) && std::isfinite(value)) out = value;
-        else Refuse(name, *text, "a number");
-    }
-    void Flag(const char* name, bool& out) {
-        const std::string* text = Find(name);
-        if (!text) return;
-        if (*text == "true" || *text == "false") out = *text == "true";
-        else Refuse(name, *text, "true or false");
-    }
-    template <typename Enum, size_t Count>
-    void Choice(const char* name, const std::array<const char*, Count>& words, Enum& out) {
-        const std::string* text = Find(name);
-        if (!text) return;
-        std::string wanted;
-        for (size_t i = 0; i < Count; ++i) {
-            if (*text == words[i]) {
-                out = static_cast<Enum>(i);
-                return;
-            }
-            wanted += (i == 0 ? "" : i + 1 == Count ? " or " : ", ") + std::string(words[i]);
-        }
-        Refuse(name, *text, wanted);
-    }
-    // What the node holds of `name`, for a value Real or Whole took and the
-    // node's own rule refuses.
-    std::string Text(const char* name) const {
-        const std::string* held = Find(name);
-        return held ? *held : std::string();
-    }
-};
+using NodeReader = NodeValueReader;
 
 void ReadStftFrames(NodeReader& read, audio::AudioFeatureSpec& spec) {
     read.Whole("n_fft", 2, spec.n_fft);
@@ -213,7 +147,7 @@ std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingCo
     read.Choice("deltas", kAudioDeltaWords, config.deltas);
     if (const std::string* window = read.Find("delta_win_length")) {
         int value = 0;
-        if (ReadNumber(*window, value) && value >= kMinDeltaWindow && value <= kMaxDeltaWindow && value % 2 == 1)
+        if (ReadNodeNumber(*window, value) && value >= kMinDeltaWindow && value <= kMaxDeltaWindow && value % 2 == 1)
             config.delta_win_length = value;
         else
             read.Refuse("delta_win_length", *window,
@@ -237,6 +171,7 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
         read.Real(high_name, high);
         if (low > high) read.Refuse(low_name, text(low_name), std::string("at most ") + high_name + " (" + text(high_name) + ")");
     };
+    read.Choice(kAppliesToParameter, kAudioAppliesToWords, spec.applies_to);
     probability("gain_probability", spec.gain_probability);
     range("gain_min_db", "gain_max_db", spec.gain_min_db, spec.gain_max_db);
     probability("noise_probability", spec.noise_probability);
