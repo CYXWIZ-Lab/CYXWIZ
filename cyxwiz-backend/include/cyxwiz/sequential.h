@@ -745,6 +745,16 @@ public:
     // Backward holds the gate laid over the map and two products of the map's size.
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
 
+protected:
+    // Makes gate_, the value per channel, from the squeezed channels [N,C].
+    void MakeGate(const Tensor& squeezed);
+    // The gradient of the squeezed channels from the gate's [N,C]; the
+    // weights' gradients are kept on the way.
+    Tensor GateBackward(const Tensor& to_gate);
+    size_t Channels() const { return channels_; }
+
+    Tensor gate_;  // [N,C], the last Forward's
+
 private:
     // The gate [N,C] laid over the map's shape [H,W,C,N].
     Tensor Over(const std::vector<size_t>& shape) const;
@@ -759,7 +769,33 @@ private:
     SqueezeExcitationOptions options_;
     Tensor reduce_out_;  // before the activation
     Tensor expand_out_;  // before the gate
-    Tensor gate_;        // [N,C]
+};
+
+/**
+ * @brief Squeeze-and-Excitation over time: SqueezeExcitationModule's gate on a
+ * sequence [N,T,C] (time first: a 1-D convolution's [T,C,N]). The squeeze is
+ * each channel's mean over the row's steps, and every step of the row is
+ * multiplied by the row's one value per channel. Reads a padded batch's lengths
+ * as SequencePoolModule does: the mean is over the row's own steps, and the
+ * padded steps are never read, give 0 and get a gradient of exactly 0.
+ * Parameters, options and their defaults are the image module's.
+ *
+ * A module of its own, not lengths on the image one: the model gives the
+ * batch's lengths to every module that is a SequenceLengthReader, and an image
+ * has none to read.
+ */
+class CYXWIZ_API SequenceSqueezeExcitationModule : public SqueezeExcitationModule, public WindowedSequenceLengthReader {
+public:
+    SequenceSqueezeExcitationModule(size_t channels, size_t squeeze_channels, SqueezeExcitationOptions options = {},
+                                    SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::string GetName() const override;
+
+private:
+    std::unique_ptr<SequencePoolLayer> mean_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;  // the last Forward's, for its Backward
 };
 
 /**
