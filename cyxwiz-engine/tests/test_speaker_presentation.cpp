@@ -214,7 +214,7 @@ void CheckPairMetrics() {
     const auto pairs = NodeOf(T::PairMetrics, 9);  // as added now: every pair, by cosine
     Same(Joined(Notes(pairs, &speaker)),
          "compare_by | Gives the equal error rate: the threshold where the model mistakes two people for one as often as it "
-         "takes one person for two. No threshold to type. // compare_by | Up to 4096 recordings, which is 8.4 million pairs.",
+         "takes one person for two. No threshold to type. // compare_by | Up to 4096 recordings, about 8 million pairs.",
          "Pair Metrics over every pair");
     Same(RowOf(pairs, &speaker, "Embeddings"), "Dense 192, a layer in the middle of the graph.", "the layer it reads");
     Same(RowOf(pairs, &speaker, "Reports"), "Equal error rate, its threshold, detection cost (P 0.01).", "what it reports");

@@ -90,7 +90,7 @@ void PairMetricsNotes(const ::gui::MLNode& node, const TrainingConfiguration* co
                                             " for one as often as it takes one " + one +
                                             " for two. No threshold to type."});
     notes.push_back({kCompareParameter,
-                     std::string("Up to 4096 ") + words.items + ", which is 8.4 million pairs."});
+                     std::string("Up to 4096 ") + words.items + ", about 8 million pairs."});
 }
 
 }  // namespace

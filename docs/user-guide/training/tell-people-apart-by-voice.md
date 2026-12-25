@@ -195,7 +195,7 @@ people. Whole people are kept apart without it: pick no group column.
 
 ## Limits
 
-- Up to 4,096 recordings of a part are compared (8.4 million pairs). Of a
+- Up to 4,096 recordings of a part are compared (about 8 million pairs). Of a
   larger part that many are taken, spread evenly over it, and the Console says
   so.
 - With whole classes, the Data Split makes Validation and Test itself: datasets
