@@ -587,6 +587,19 @@ inline arrow::Result<std::vector<uint32_t>> ClassIdsOfColumn(const std::shared_p
     return ids;
 }
 
+// Whole classes apart: each row has to say its class.
+inline std::string EmptyClassCellsRefusal(const std::string& label_column) {
+    return "whole classes apart needs a class in every row; '" + label_column + "' has empty cells";
+}
+
+// ClassIdsOfColumn for parts of whole classes.
+inline arrow::Result<std::vector<uint32_t>> WholeClassIdsOfColumn(const std::shared_ptr<arrow::Table>& table,
+                                                                 const std::string& label_column) {
+    const auto column = table->GetColumnByName(label_column);
+    if (column && column->null_count() > 0) return arrow::Status::Invalid(EmptyClassCellsRefusal(label_column));
+    return ClassIdsOfColumn(table, label_column);
+}
+
 // Each row's quantile bin of a continuous label column (QuantileBins). A
 // missing or NaN value is refused: it has no bin.
 inline arrow::Result<std::vector<uint32_t>> QuantileBinIdsOfColumn(const std::shared_ptr<arrow::Table>& table,
@@ -631,7 +644,7 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
     const size_t total = static_cast<size_t>(table->num_rows());
     std::vector<uint32_t> class_of_row;
     if (options.whole_classes) {
-        ARROW_ASSIGN_OR_RAISE(class_of_row, ClassIdsOfColumn(table, options.label_column));
+        ARROW_ASSIGN_OR_RAISE(class_of_row, WholeClassIdsOfColumn(table, options.label_column));
         const auto split = AssignGroupedSplitPartitions(std::vector<int64_t>(class_of_row.begin(), class_of_row.end()),
                                                         options.train_split, options.val_split, options.test_split,
                                                         options.shuffle, options.seed);

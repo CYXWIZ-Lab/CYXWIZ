@@ -95,7 +95,7 @@ ClassPartCounts CountTable(const TrainingConfiguration& config, const std::share
         if (!column) throw std::runtime_error("it has no column '" + label + "'");
         pass.Add(*column);
         if (split.whole_classes) {
-            const auto ids = ClassIdsOfColumn(arrow->GetArrowTable(), label);
+            const auto ids = WholeClassIdsOfColumn(arrow->GetArrowTable(), label);
             if (!ids.ok()) throw std::runtime_error(ids.status().message());
             const auto parts = AssignGroupedSplitPartitions(std::vector<int64_t>(ids->begin(), ids->end()), split.train,
                                                             split.val, split.test, split.shuffle, split.seed);

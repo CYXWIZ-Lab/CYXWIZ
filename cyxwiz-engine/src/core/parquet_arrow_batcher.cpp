@@ -364,7 +364,7 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
         // Each class whole in one part (AssignGroupParts), numbered in order
         // of first appearance as a table in memory is.
         if (ids.count(NullClassKey())) {
-            error = "whole classes apart needs a class in every row; '" + stratify_column + "' has empty cells";
+            error = EmptyClassCellsRefusal(stratify_column);
             return nullptr;
         }
         std::vector<SplitGroup> classes;

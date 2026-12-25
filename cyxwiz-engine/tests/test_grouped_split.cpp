@@ -341,6 +341,9 @@ void CheckWholeClassesRefused() {
     Check(!read(Classes(true).table, error) &&
               error == "whole classes apart needs a class in every row; 'name' has empty cells",
           "on disk, a row without a class: " + error);
+    const auto empty_cell = cyxwiz::AddSplitPartitionColumn(Classes(true).table, options);
+    Check(!empty_cell.ok() && empty_cell.status().message() == error,
+          "in memory, the same words: " + empty_cell.status().message());
 }
 
 // The classes' numbers: Train's from 0 in the usual order (names sorted,
