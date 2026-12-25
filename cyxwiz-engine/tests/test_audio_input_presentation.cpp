@@ -10,6 +10,7 @@
 #include "../src/core/audio_input_presentation.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/node_metadata_registry.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/sample_split.h"
@@ -256,7 +257,30 @@ void TestNormalize() {
     Check(view::ScalingFacts("per_bin") == "per bin, fitted on the Train clips", "the Data Input's Scaling row");
 }
 
+void TestPitchWords() {
+    const auto computes = [](const std::map<std::string, std::string>& settings) {
+        gui::MLNode pitch;
+        pitch.id = 9;
+        pitch.type = gui::NodeType::Pitch;
+        pitch.parameters = settings;
+        const auto rows = view::WhatItDoes(pitch, nullptr);
+        return rows.empty() ? std::string() : rows.front().value;
+    };
+    const std::string own = computes({}), whole = computes({{"fmin", "80"}, {"fmax", "400"}, {"normalization", "whole_set"}});
+    Check(own.find("from 65 to 600 Hz") != std::string::npos && own.find("each speaker's own mean") != std::string::npos,
+          "Pitch says its range and its scale: " + own);
+    Check(whole.find("from 80 to 400 Hz") != std::string::npos && whole.find("the whole set") != std::string::npos,
+          "and those that were set: " + whole);
+    Check(computes({{"normalization", "loud"}}).empty(), "a setting that is wrong gets no words of what it does");
+    const auto* metadata = cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(gui::NodeType::Pitch);
+    const auto scale = std::find_if(metadata->parameters.begin(), metadata->parameters.end(),
+                                    [](const auto& p) { return p.name == "normalization"; });
+    Check(scale != metadata->parameters.end() && scale->enum_labels.size() == scale->enum_values.size(),
+          "Normalization's choices are words, not saved names");
+}
+
 void TestWhatItDoes() {
+    TestPitchWords();
     std::cout << "what it does\n";
     gui::MLNode mel;
     mel.id = 4;

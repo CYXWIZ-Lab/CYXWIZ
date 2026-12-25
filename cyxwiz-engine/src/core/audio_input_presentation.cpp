@@ -804,6 +804,23 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
         rows.push_back({"Matches", "The rule written out frame by frame in float64; no library computes it."});
         return rows;
     }
+    if (node.type == ::gui::NodeType::Pitch) {
+        AudioPitchConfig pitch;
+        if (!ReadPitchNode(node, pitch).empty()) return rows;  // the settings say what is wrong
+        rows.push_back({"Computes",
+                        "How high the voice is at each frame of the Mel Spectrogram on the same pin, from " +
+                            Plain(pitch.spec.f_min) + " to " + Plain(pitch.spec.f_max) +
+                            " Hz (YIN, then the least-cost path through the clip's frames). It gives (ln Hz - mean) / std by " +
+                            (pitch.per_speaker ? "each speaker's own mean and std" : "one mean and std of the whole set") +
+                            ", and 0 where a frame has no pitch."});
+        rows.push_back({"Fitted on", "The voiced frames of the Train recordings; kept with the checkpoint."});
+        rows.push_back({"Runs on", "The run's training device (CUDA, OpenCL or the ArrayFire CPU), once for every recording, "
+                                   "into the prepared audio set."});
+        rows.push_back({"Runs in", "Train, Validation, Test and Run Test. Speak has no recording: there the model's own "
+                                   "predicted pitch stands in."});
+        rows.push_back({"Matches", "The same sums and the same path written out in float64, and tones of known pitch."});
+        return rows;
+    }
     if (node.type == ::gui::NodeType::AudioAugmentation) {
         AudioPreprocessingConfig read;
         if (!ReadAudioAugmentationNode(node, read).empty()) return rows;  // the settings say what is wrong
