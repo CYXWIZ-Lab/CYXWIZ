@@ -69,7 +69,7 @@ void CheckEcho(const json& fixture) {
     // No echo: a lone direct sound of any size and place, a response of zeros.
     af::array quiet = af::constant(0.0f, taps, clips, f32);
     quiet(40, 0) = -0.3f;
-    quiet(taps - 1, 1) = 2.0f;
+    quiet(static_cast<int>(taps - 1), 1) = 2.0f;
     Expect(SameBits(audio::AddRoomEcho(x, quiet, Lengths(lengths)), x),
            "a response with nothing after its direct sound must give the clip back bit for bit");
 }

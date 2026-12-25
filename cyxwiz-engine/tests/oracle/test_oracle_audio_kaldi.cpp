@@ -135,7 +135,7 @@ void CheckTenMinutes() {
     const af::array cut = audio::KaldiFbank(clip(af::seq(start, start + 160 * 99 + 399)), whole);
     Compare("frames 41,900 .. 41,999 against a cut", all(af::span, af::seq(kFrom, kFrom + 99)), cut, kFbankTolerance);
     const af::array end = audio::KaldiFbank(clip(af::seq(kSamples - 16000, kSamples - 1)), spec);
-    Compare("the last 50 frames against the last second", all(af::span, af::seq(all.dims(1) - 50, all.dims(1) - 1)),
+    Compare("the last 50 frames against the last second", all(af::span, af::seq(static_cast<double>(all.dims(1) - 50), static_cast<double>(all.dims(1) - 1))),
             end(af::span, af::seq(50, 99)), kFbankTolerance);
 }
 
