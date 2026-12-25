@@ -493,6 +493,11 @@ GetPipelineFailClosedRuntimeCapabilities() {
          gui::NodeType::PreferencePairLoss, std::nullopt, false},
         {"CoxLoss", "CoxLoss is a training loss node; PipelineExecutor loss execution is not implemented",
          gui::NodeType::CoxLoss, std::nullopt, false},
+        {"SISDRLoss", "SISDRLoss is a training loss node; PipelineExecutor loss execution is not implemented",
+         gui::NodeType::SISDRLoss, std::nullopt, false},
+        {"MultiResolutionStftLoss",
+         "MultiResolutionStftLoss is a training loss node; PipelineExecutor loss execution is not implemented",
+         gui::NodeType::MultiResolutionStftLoss, std::nullopt, false},
         {"SGD", "SGD is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
          gui::NodeType::SGD, std::nullopt, false},
         {"Adam", "Adam is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
@@ -1294,6 +1299,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::DurationAverage, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a four-input layer without weights or gradient (Values, Weights, Durations, Predicted) in the "
          "graph runtime: it gives each character's average"},
+        {gui::NodeType::ApplyMask, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a two-input layer without weights (Mask, Sound) in the graph runtime: it gives the sound with "
+         "the mask on its spectrum"},
         {gui::NodeType::MultiHeadAttention, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable CPU-backed self-attention layer"},
         {gui::NodeType::LinearAttention, PipelineTrainingSupportRole::ModelLayer,
@@ -1442,6 +1450,11 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         // event column as the target.
         {gui::NodeType::CoxLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration over the batch's time and event targets"},
+        // Noise removal (TOFIX251 251.21d): the clean clips are the targets.
+        {gui::NodeType::SISDRLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over the clean clips"},
+        {gui::NodeType::MultiResolutionStftLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over the clean clips"},
         // Metric learning (TOFIX140 A5): the loss splits the stacked
         // [anchors; positives; negatives] embeddings of one model pass.
         {gui::NodeType::TripletLoss, PipelineTrainingSupportRole::Loss,

@@ -19,6 +19,7 @@
 #include "optimizer_step.h"
 #include "run_measure.h"
 #include "sequence_tag_metrics.h"
+#include "sound_gain.h"
 
 #include <cyxwiz/loss.h>
 #include <cyxwiz/sequence_lengths.h>
@@ -226,6 +227,9 @@ public:
     // A time-to-event pass (TOFIX269 269.1): no counts or MAE; its rows are
     // kept for the C-index (`concordance`), scored after the pass.
     bool TimeToEvent() const { return time_to_event_; }
+    // The targets are clean clips (TOFIX251 251.21d): the loss's sums alone;
+    // the pass's SI-SDR gain is ObjectivePass's.
+    bool Sound() const { return sound_; }
     bool Sequences() const { return sequences_; }
     // Token tagging: its accuracy is known on the host after every batch.
     bool Tagging() const { return sequences_ && !language_model_; }
@@ -259,6 +263,7 @@ private:
     bool sequences_ = false;
     bool regression_ = false;
     bool time_to_event_ = false;
+    bool sound_ = false;
     bool language_model_ = false;
     std::optional<int> ignore_index_;
 };
@@ -328,6 +333,9 @@ public:
     PassMetrics& First() { return *parts_.front(); }
     PassMetrics& Part(size_t i) { return *parts_[i]; }
     const PassMetrics& Part(size_t i) const { return *parts_[i]; }
+    // The SI-SDR gain of a run whose targets are clean clips (TOFIX251
+    // 251.21d), from the first loss's predictions; null for any other run.
+    SoundGain* Gain() const { return gain_.get(); }
     // The step's losses on the device (StepLossForward), in the losses' order.
     std::vector<Tensor> Forward(const std::vector<Tensor>& predictions, const TrainingStepInput& step) const;
     // Forward's losses added to their sums, each with its weight in its
@@ -354,6 +362,7 @@ public:
 private:
     const RunObjective& objective_;
     std::vector<std::unique_ptr<PassMetrics>> parts_;
+    std::unique_ptr<SoundGain> gain_;
 };
 
 // The pass's value of the run's own measure (RunMeasureOf), read once at its

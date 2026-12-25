@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -122,6 +123,37 @@ void TestReplace() {
           "of many in a row the last plays");
 }
 
+void TestFromAPlace() {
+    std::puts("a sound from a place in it");
+    AudioPlayer player(AudioPlayer::Output::Silent);
+    const auto start = Clock::now();
+    const bool played = player.Play(Seconds(60), 8000, "before", 59.7);
+    const double first = player.Position();
+    Check(played && first >= 59.7, "it starts there: " + std::to_string(first) + " s");
+    double least = 60.0, furthest = 0.0;
+    const bool ended = Within(5.0, [&] {
+        const double at = player.Position();
+        if (!player.Playing()) return true;
+        least = std::min(least, at);
+        furthest = std::max(furthest, at);
+        return false;
+    });
+    Check(ended && least >= 59.7 && furthest <= 60.0 && Since(start) < 5.0,
+          "and plays what is left of it (from " + std::to_string(least) + " to " + std::to_string(furthest) + " s in " +
+              std::to_string(Since(start)) + " s)");
+    // Another sound at the same place, as the window that compares two does.
+    player.Play(Seconds(60), 8000, "before", 30.0);
+    Check(Within(5.0, [&] { return player.Position() > 30.05; }), "one is under way");
+    const double at = player.Position();
+    player.Play(Seconds(60), 8000, "after", at);
+    Check(player.Playing("after") && player.Position() >= at - 1.0 / 8000 &&
+              Within(5.0, [&] { return player.Position() > at; }),
+          "the other goes on from the same place");
+    for (const double from : {60.0, 1000.0, -1.0})
+        Check(player.Play(Seconds(60), 8000, "past", from) && player.Position() < 1.0,
+              "from " + std::to_string(from) + " s, outside it, it starts at its start");
+}
+
 void TestRefusals() {
     std::puts("what cannot be played");
     AudioPlayer player(AudioPlayer::Output::Silent);
@@ -170,6 +202,7 @@ int main() {
     TestToTheEnd();
     TestStop();
     TestReplace();
+    TestFromAPlace();
     TestRefusals();
     TestClosing();
     if (failures) std::printf("FAILED: %d checks\n", failures);

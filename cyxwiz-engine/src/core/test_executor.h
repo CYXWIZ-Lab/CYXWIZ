@@ -70,6 +70,9 @@ struct ConfusionMatrix {
 // per-row results are not.
 inline constexpr const char* kTestRowsNotKept =
     "Per-row results are not kept for a graph that reads several inputs: the loss and accuracy cover every row.";
+// The same of a model that gives sound (TOFIX251 251.21d).
+inline constexpr const char* kTestSoundsNotKept =
+    "The cleaned clips are not kept: the loss and the gain cover every clip.";
 
 // One loss of a graph with several (TOFIX251 251.15): its label, its weight
 // in the total and its test loss.

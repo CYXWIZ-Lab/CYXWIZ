@@ -174,6 +174,12 @@ writes), so the export is tested too:
   1e-5. `pitch` and `voiced` are made here, a value per frame, some characters
   without a voiced one. The generator holds the export against torch's own
   modules and each character's mean taken a value at a time.
+- `noise_removal`: noise taken out of whole recordings (TOFIX251 251.21d), 20
+  steps held to 1e-4 and its first step to 1e-5 (each gradient to 1e-4 of its
+  largest). The recordings, the noise and the features are made here, eight
+  recordings read again and again. The generator holds the export in float64
+  against torch's own modules, `torch.stft` and `torch.istft` on each recording
+  alone and the losses of `generate_sound_loss_fixtures.py`.
 
 After changing a zoo model or the export:
 

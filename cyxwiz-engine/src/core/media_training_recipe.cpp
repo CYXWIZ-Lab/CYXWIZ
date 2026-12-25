@@ -327,6 +327,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                                                    SampleSplitSettings{0.0f, dev ? 1.0f : 0.0f, dev ? 0.0f : 1.0f, false,
                                                                        static_cast<uint32_t>(config.split_seed)},
                                                    labels ? &labels : nullptr);
+                    if (config.audio_preprocessing.AugmentsHeldOut()) set->ShareAugmentationRecordings(*batcher);
                 } catch (const std::exception& e) {
                     error = "'" + role->dataset_name + "' (wired as " + part + "): " + e.what();
                     return nullptr;
@@ -387,6 +388,8 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 (void)MakeAudioTrainingBatcher(audio_entry, config, batch_size, AudioTrainingSplit(config), &labels);
             }
             auto batcher = MakeAudioTrainingBatcher(entry, config, batch_size, split, !whole || labels ? &labels : nullptr);
+            // The noises and rooms the test clips get, when they get any.
+            if (config.audio_preprocessing.AugmentsHeldOut()) (void)ReadAugmentationRecordings(*batcher, config);
             // The test part's clips (GetNumSamples counts the current phase's,
             // Train's until SetPhase below): a wired set holds them all.
             if (batcher->SamplesIn(BatcherPhase::Test) == 0) {

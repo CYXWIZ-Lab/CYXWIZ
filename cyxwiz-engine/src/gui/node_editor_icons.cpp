@@ -188,6 +188,7 @@ constexpr NodeType IconFamily(NodeType type) {
         case NodeType::KaldiFilterbank: return NodeType::MelSpectrogram;
         case NodeType::Chroma: return NodeType::Spectrogram;
         case NodeType::DurationAverage: return NodeType::Average;
+        case NodeType::ApplyMask: return NodeType::Conv2D;  // a grid: the mask over time and frequency
         case NodeType::AttentivePool: return NodeType::Normalize;
         case NodeType::CosineDense: return NodeType::Dense;
         case NodeType::FilterDesigner: return NodeType::FilterRows;
@@ -391,6 +392,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
             case NodeType::CoxLoss:
+            case NodeType::SISDRLoss:
+            case NodeType::MultiResolutionStftLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -893,6 +896,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
             case NodeType::CoxLoss:
+            case NodeType::SISDRLoss:
+            case NodeType::MultiResolutionStftLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1273,6 +1278,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
             case NodeType::CoxLoss:
+            case NodeType::SISDRLoss:
+            case NodeType::MultiResolutionStftLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1613,6 +1620,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
             case NodeType::CoxLoss:
+            case NodeType::SISDRLoss:
+            case NodeType::MultiResolutionStftLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1953,6 +1962,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::NLLLoss:
             case NodeType::PreferencePairLoss:
             case NodeType::CoxLoss:
+            case NodeType::SISDRLoss:
+            case NodeType::MultiResolutionStftLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -2223,6 +2234,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         case NodeType::NLLLoss:
         case NodeType::PreferencePairLoss:
         case NodeType::CoxLoss:
+        case NodeType::SISDRLoss:
+        case NodeType::MultiResolutionStftLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -2581,7 +2594,6 @@ constexpr const char* MappedIcon(IconPack pack, NodeType type) {
 
 constexpr bool CoversCatalog(IconPack pack) {
     for (int i = 0; i < static_cast<int>(NodeType::Unknown); ++i) {
-        if (IsReservedNodeTypeNumber(i)) continue;
         const char* glyph = MappedIcon(pack, static_cast<NodeType>(i));
         if (!glyph || !*glyph) return false;
     }

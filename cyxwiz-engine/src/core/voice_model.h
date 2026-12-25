@@ -13,15 +13,13 @@
 #include "audio_clip_mode.h"
 #include "fitted_step.h"
 #include "graph_compiler.h"
+#include "loaded_model.h"
 #include "pair_scores.h"
 #include "role_transform.h"
-
-#include <cyxwiz/device.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -30,9 +28,6 @@
 namespace cyxwiz {
 
 class IExecutableModel;
-
-// True: stop. Asked between the stages and before each batch of recordings.
-using VoiceCancel = std::function<bool()>;
 
 class VoiceModel {
 public:
@@ -54,7 +49,8 @@ public:
     // device. Refused by name: a model that reads no recordings, whose graph
     // names no layer to compare, or that was made by another version of the
     // audio features.
-    static std::unique_ptr<VoiceModel> Load(const std::filesystem::path& checkpoint, const VoiceCancel& cancel = {});
+    static std::unique_ptr<VoiceModel> Load(const std::filesystem::path& checkpoint, const ModelCancel& cancel = {},
+                                            const ModelProgress& progress = {});
     ~VoiceModel();
     VoiceModel(const VoiceModel&) = delete;
     VoiceModel& operator=(const VoiceModel&) = delete;
@@ -65,14 +61,13 @@ public:
     // it (no scaling). Any rate and any file type the Engine reads. A recording
     // that training could not use is refused by its name. Empty when stopped.
     std::vector<std::vector<float>> Embed(const std::vector<std::filesystem::path>& recordings,
-                                          const VoiceCancel& cancel = {});
+                                          const ModelCancel& cancel = {});
 
 private:
     VoiceModel();
-    void ActivateDevice() const;
 
     Facts facts_;
-    ProcessDeviceSelection device_;
+    ModelDevice device_;
     TrainingConfiguration config_;
     std::unique_ptr<IExecutableModel> model_;
     int64_t clip_samples_ = 0;

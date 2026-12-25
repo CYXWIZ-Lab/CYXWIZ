@@ -10,17 +10,16 @@
 // Errors are std::runtime_error with what to change.
 
 #include "graph_compiler.h"
+#include "loaded_model.h"
 #include "paired_speech_text.h"
 #include "speak_plan.h"
 
 #include <cyxwiz/audio_dsp.h>
-#include <cyxwiz/device.h>
 #include <cyxwiz/sequential.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,12 +38,6 @@ struct PitchStatistics;
 inline constexpr int kMaxSpokenSeconds = 60;
 // SpeakOptions::pitch_semitones is from minus this to this.
 inline constexpr float kMaxPitchShift = 12.0f;
-
-// True: stop. Asked between the stages and before each Griffin-Lim step.
-using SpeakCancel = std::function<bool()>;
-// The stage in words, and its step `step` of `steps` (0 of 1 for a stage of
-// one piece).
-using SpeakProgress = std::function<void(const std::string& stage, int step, int steps)>;
 
 struct SpeakOptions {
     float speed = 1.0f;  // 2: twice as fast, each character half as long
@@ -95,8 +88,8 @@ public:
     // input, was made by another version of the audio features, has no Predicted
     // durations or no Predicted pitch (BuildSpeakPlan's rules), or whose
     // Normalize or Mel settings cannot be undone.
-    static std::unique_ptr<SpeakModel> Load(const std::filesystem::path& checkpoint, const SpeakCancel& cancel = {},
-                                            const SpeakProgress& progress = {});
+    static std::unique_ptr<SpeakModel> Load(const std::filesystem::path& checkpoint, const ModelCancel& cancel = {},
+                                            const ModelProgress& progress = {});
     ~SpeakModel();
     SpeakModel(const SpeakModel&) = delete;
     SpeakModel& operator=(const SpeakModel&) = delete;
@@ -105,22 +98,22 @@ public:
 
     // Speaks `text` as `speaker` (one of About().speakers; may be empty when
     // there is at most one). The same model, text and options give the same
-    // samples on one device. One call at a time.
+    // samples on one device. `cancel` is asked before each Griffin-Lim step
+    // too. One call at a time.
     SpokenAudio Speak(const std::string& text, const std::string& speaker, const SpeakOptions& options = {},
-                      const SpeakCancel& cancel = {}, const SpeakProgress& progress = {});
+                      const ModelCancel& cancel = {}, const ModelProgress& progress = {});
 
 private:
     SpeakModel();
     void ReadPreparation(const CheckpointView& checkpoint);
     void FindLimits();
-    void ActivateDevice() const;
     int64_t SpeakerId(const std::string& speaker) const;
     void SetSpeed(float speed);
     void SetPitch(float semitones, int64_t speaker);
     af::array MakeMel(const std::vector<int32_t>& ids, int64_t speaker, SpokenAudio& spoken);
 
     Facts facts_;
-    ProcessDeviceSelection device_;
+    ModelDevice device_;
     TrainingConfiguration config_;
     SpeakPlan speak_;
     std::unique_ptr<GraphExecutableModel> model_;

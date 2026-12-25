@@ -592,6 +592,17 @@ void TestCompile(const fs::path& root) {
     Graph long_room = Augmented();
     Wire(long_room, cyxwiz::kRoomsPin, "long_room", "Room recordings");
     refused(long_room, "Room recordings", "is 140 s long, and a room recording");
+    // The reader asks again: the run may be at another rate than the one compiled.
+    const auto read_as = [&](const char* what) -> std::string {
+        try {
+            cyxwiz::AugmentationRecordings(Loaded(root / "long"), kRate, what, "test");
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+        return {};
+    };
+    Check(Has(read_as("room"), "is 140 s long, and a room recording") && read_as("noise").empty(),
+          "the reader refuses it as a room, not as a noise: " + read_as("room") + read_as("noise"));
     cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("long_room");
 }
 
@@ -630,7 +641,7 @@ void TestProperties() {
         for (const auto& group : v.groups) text += group.name + ", ";
         return text;
     };
-    const std::string order = "Gain, Gaussian noise, Recorded noise, Room, Frequency masks, Time masks, ";
+    const std::string order = "Clips, Gain, Gaussian noise, Recorded noise, Room, Frequency masks, Time masks, ";
     Graph wired = Augmented();
     Wire(wired, cyxwiz::kNoisePin, kNoises, "Noise recordings");
     Wire(wired, cyxwiz::kRoomsPin, kRooms, "Room recordings");

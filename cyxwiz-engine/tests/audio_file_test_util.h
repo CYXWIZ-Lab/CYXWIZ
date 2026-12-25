@@ -28,12 +28,14 @@ inline std::vector<float> Tone(size_t samples, double hz, int rate, double level
     return out;
 }
 
-// One channel written in `format` (SF_FORMAT_*).
-inline void WriteAudio(const std::filesystem::path& path, int format, int rate, const std::vector<float>& samples) {
+// `samples` written in `format` (SF_FORMAT_*): one channel, or `channels` of
+// them interleaved.
+inline void WriteAudio(const std::filesystem::path& path, int format, int rate, const std::vector<float>& samples,
+                       int channels = 1) {
     std::filesystem::create_directories(path.parent_path());
     SF_INFO info{};
     info.samplerate = rate;
-    info.channels = 1;
+    info.channels = channels;
     info.format = format;
 #ifdef _WIN32
     SNDFILE* file = sf_wchar_open(path.c_str(), SFM_WRITE, &info);
@@ -41,9 +43,10 @@ inline void WriteAudio(const std::filesystem::path& path, int format, int rate, 
     SNDFILE* file = sf_open(path.c_str(), SFM_WRITE, &info);
 #endif
     if (!file) throw std::runtime_error("cannot write " + PathText(path) + ": " + sf_strerror(nullptr));
-    const auto wrote = sf_writef_float(file, samples.data(), static_cast<sf_count_t>(samples.size()));
+    const auto frames = static_cast<sf_count_t>(samples.size()) / channels;
+    const auto wrote = sf_writef_float(file, samples.data(), frames);
     sf_close(file);
-    if (wrote != static_cast<sf_count_t>(samples.size())) throw std::runtime_error("short write: " + PathText(path));
+    if (wrote != frames) throw std::runtime_error("short write: " + PathText(path));
 }
 
 // Sets the frame count a FLAC file's header states (STREAMINFO: 36 bits from

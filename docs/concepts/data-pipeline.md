@@ -95,7 +95,10 @@ dataset or change your files.
   so the model sees many versions of each image instead of one.
 - **Training rows only.** Validation and test batches skip the random
   steps (Random Crop takes the centre instead), so their scores are measured
-  on the images as they are.
+  on the images as they are. An **Audio Augmentation** does the same unless its
+  **Applies to** includes them: then each clip keeps one draw for every epoch
+  and run, as [a model that takes noise out](../user-guide/training/remove-noise.md)
+  needs.
 - **Repeatable.** The draws follow the run's seed, so the same seed gives
   the same versions. See [Seeds and reproducibility](seeds-and-reproducibility.md).
 

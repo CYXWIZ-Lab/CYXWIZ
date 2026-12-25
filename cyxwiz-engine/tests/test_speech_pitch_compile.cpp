@@ -292,13 +292,30 @@ void CheckAverageRefusals() {
                 "Duration Average 'Pitch average' needs Predicted of one value per character, [batch, characters] or "
                 "[batch, characters, 1]; it gets [11, 2]: use a Time Distributed head with 1 unit.");
     }
+    const std::string untrained =
+        "Duration Average 'Pitch average': nothing trains its Predicted pitch. Add an MSE Loss whose Targets are "
+        "this node's output.";
     {
         Built b = PitchGraph();
         std::erase_if(b.a.g.links, [&](const ::gui::NodeLink& l) { return l.to_node == b.p.loss || l.from_node == b.p.loss; });
         std::erase_if(b.a.g.nodes, [&](const ::gui::MLNode& n) { return n.id == b.p.loss; });
-        Refuses(b.a.g, "Pitch average",
-                "Duration Average 'Pitch average': nothing trains its Predicted pitch. Add an MSE Loss whose Targets are "
-                "this node's output.");
+        Refuses(b.a.g, "Pitch average", untrained);
+    }
+    {
+        // The average teaches another head than the one Speak plays.
+        Built b = PitchGraph();
+        const int other = b.a.g.Add(T::TimeDistributed, "Other head", {{"units", "1"}});
+        b.a.g.Link(b.a.embedding, other);
+        Unlink(b.a.g, b.p.loss, 0);
+        b.a.g.Link(other, b.p.loss, 0, 0);
+        Refuses(b.a.g, "Pitch average", untrained);
+    }
+    {
+        // The head Speak plays learns something else than the average: the durations.
+        Built b = PitchGraph();
+        Unlink(b.a.g, b.p.average, 3);
+        b.a.g.Link(b.a.duration_head, b.p.average, 0, 3);
+        Refuses(b.a.g, "Pitch average", untrained);
     }
     {
         const auto config = Compile(PitchGraph({}, false).a.g);

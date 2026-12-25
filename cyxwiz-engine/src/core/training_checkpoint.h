@@ -104,6 +104,9 @@ struct TrainingEpochProgress {
     // after the first, in the losses' order (`totals` is the first's). Empty
     // with one loss.
     std::vector<MetricTotals> loss_totals;
+    // A noise removal run's SI-SDR gain so far (SoundGain::Totals, TOFIX251
+    // 251.21d); empty for every other run.
+    std::vector<MetricTotals> gain_totals;
     std::uint64_t sample_count = 0;
     SequenceTagMetrics metrics;  // token tagging's counts (made on the host)
     PreferenceMarginTotals margins;  // a preference (DPO) run's pairs so far

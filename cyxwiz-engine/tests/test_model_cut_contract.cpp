@@ -7,6 +7,7 @@
 #include "cross_attention_graph_test_util.h"
 #include "example_graph_test_util.h"
 #include "layer_family_graph_test_util.h"
+#include "noise_removal_graph_test_util.h"
 #include "paired_speech_graph_test_util.h"
 #include "preference_model_test_util.h"
 
@@ -502,6 +503,32 @@ void CheckSpeech() {
     Check(!out.empty() && out.find("gradient") == std::string::npos, "nothing before the average is trained by it: " + out);
 }
 
+// Apply Mask reads the noisy sound itself, which no layer before it needs: a
+// cut anywhere before it takes the sound along, and no gradient goes back to it.
+void CheckNoiseRemoval() {
+    using namespace test::noise_graph;
+    InstallRecordings();
+    const NoiseRemoval n = NoiseRemovalGraph();
+    const auto config = test::noise_graph::Compile(n.g);
+    Check(!config.HasErrors(), "the noise removal graph compiles: " + ErrorsOf(config));
+    const auto c = Describe("noise removal", config);
+    const auto crosses = [&](const std::string& before, const std::string& line) {
+        std::vector<std::string> lines;
+        for (const auto& value : c.cuts[UnitNamed(c, before) - 1].crossing) lines.push_back(ValueText(c, value));
+        Check(std::find(lines.begin(), lines.end(), line) != lines.end(),
+              "before '" + before + "' crosses " + line + ": " + Joined(lines));
+    };
+    crosses("Cleaned sound", "activation 'Sigmoid' [63,65] gradient -> 'Cleaned sound'");
+    crosses("Cleaned sound", "lengths sound [] -> 'Cleaned sound'");
+    for (const char* before : {"Bins", "Cleaned sound"}) {
+        crosses(before, "input sound [2000,1] -> 'Cleaned sound'");
+        crosses(before, "target clean [2000,1] -> 'Cleaned sound'");
+    }
+    Check(c.units[UnitNamed(c, "Cleaned sound")].reads_lengths && c.losses.size() == 2 && c.losses[0].reads_target_lengths &&
+              c.losses[1].reads_target_lengths,
+          "the mask and both losses read each clip's own samples");
+}
+
 void CheckFingerprint() {
     const std::string mlp = "mnist_mlp.cyxgraph";
     const std::string relu = DescribeExample(mlp).model_fingerprint;
@@ -605,8 +632,9 @@ int main() {
     run("fingerprint", CheckFingerprint);
     run("refusals", CheckRefusals);
     run("versions", CheckVersions);
-    // Last: it tells the compiler of a speech set under every name.
+    // Last: they tell the compiler of a speech set, and of recordings, under every name.
     run("speech", CheckSpeech);
+    run("noise removal", CheckNoiseRemoval);
     std::cout << checks << " checks, " << failures << " failed\n";
     return failures == 0 ? 0 : 1;
 }

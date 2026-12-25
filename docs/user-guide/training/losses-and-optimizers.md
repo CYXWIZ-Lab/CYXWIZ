@@ -61,6 +61,7 @@ at training start.
 | Embeddings, pairs and triplets | **Contrastive Loss**, **Cosine Embedding Loss**, **Triplet Loss** | See [Metric learning](metric-learning.md) |
 | Classes that are to be compared, not only named (people by their voice) | **Angular Margin Loss** | The output of a **Cosine Dense**. See [Tell people apart by voice](tell-people-apart-by-voice.md) |
 | Time to event (a time and an event column; also called survival analysis) | **Cox Loss** | One log risk per row, no activation. See [Train a time-to-event model](time-to-event.md) |
+| Clean sound from noisy recordings | **SI-SDR Loss** with **Multi-Resolution STFT Loss** | Sound, from **Apply Mask**. See [Remove noise from recordings](remove-noise.md) |
 
 CrossEntropy and Focal Loss apply the softmax themselves, and BCE with
 Logits the sigmoid: a last **Softmax** (or Sigmoid) before them is left out
@@ -71,10 +72,11 @@ Sigmoid followed by **BCE Loss**: it is the numerically stable form. How the
 label column becomes each loss's targets is in [How training reads the
 label](labels-and-targets.md).
 
-Every loss but the Preference Loss, the Cox Loss and the Angular Margin Loss has
-**Reduction**: `mean` (default), `sum` or `none`. The Angular Margin Loss is the
-mean over its batch's rows. The Cox Loss is the mean over its batch's
-events. The settings that matter most:
+Most losses have **Reduction**: `mean` (default), `sum` or `none`. The
+Preference Loss, the Cox Loss, the Angular Margin Loss and the two losses on
+sound have none: the Cox Loss is the mean over its batch's events, the Angular
+Margin Loss the mean over its batch's rows, the SI-SDR and Multi-Resolution STFT
+Losses the mean over the clips. The settings that matter most:
 
 | Loss | Setting | Default | Effect |
 | --- | --- | --- | --- |
@@ -89,6 +91,9 @@ events. The settings that matter most:
 | Tversky | `alpha`, `beta` | 0.5, 0.5 | Penalty of false positives and false negatives. |
 | Angular Margin Loss | **Margin**, **Grow over (epochs)** | 0.2, 10 | The angle (radians) the right class has to win by, and the epoch it has grown to that value by, from 0 in the first. Validation always reads the whole margin. The scale is the Cosine Dense's. |
 | Cox Loss | **Ties**, **Strata column** | Breslow, none | Breslow's approximation for tied times; the strata column scores the C-index inside each group (the loss is unchanged). |
+| SI-SDR Loss | **Remove each clip's mean first** | off | For recordings with a constant offset. |
+| Multi-Resolution STFT Loss | **Shape of the spectrum**, **Log magnitude** | 1, 1 | How much each of its two terms counts; 0 leaves one out. |
+| Multi-Resolution STFT Loss | **Window (ms)**, **Hop (ms)** | 10 and 2, 25 and 5, 50 and 10 | The three resolutions, in milliseconds. |
 
 ## Padded targets
 
@@ -103,6 +108,10 @@ the stop. Every other loss reads every position of its targets, the padding
 too, and Compile refuses a padded target into it by name. How to wire a
 durations model is in
 [Train a durations model](speech-data.md#train-a-durations-model).
+
+The clean clips of a [noise removal graph](remove-noise.md) are padded too.
+The same four losses, the **SI-SDR Loss** and the **Multi-Resolution STFT
+Loss** read each clip over its own samples.
 
 ## Several losses
 
@@ -132,8 +141,10 @@ optimizer's **Loss** input, which takes any number of links.
   that loss.
 - Compile refuses, naming the losses: gradient accumulation above 1, an
   extension loss beside another loss, a metric-learning loss or a **Preference Loss** beside another,
-  token tagging and language models, two losses on one prediction, and two
-  losses that read the labels in different ways.
+  token tagging and language models, two losses on one prediction (allowed
+  when both compare it with the clean clips of a [noise removal
+  graph](remove-noise.md)), and two losses that read the labels in different
+  ways.
 - The PyTorch code export writes every loss: a criterion for each, named
   after its target (`criterion_durations`, `criterion_speaker`; `head1`,
   `head2` ... when the losses share the labels), a `forward` that returns
@@ -237,6 +248,8 @@ To find a good learning rate or other values automatically, see
 
 - Changed in 1.0.8: `lr_schedule` `one_cycle`.
 - Added in 1.0.8: the **Cox Loss** for time-to-event targets.
+- Added in 1.0.8: the **SI-SDR Loss** and the **Multi-Resolution STFT Loss**
+  for models that take noise out of recordings.
 - Added in 1.0.8: the **Angular Margin Loss** for embeddings learned from classes.
 
 ## Related
@@ -244,6 +257,7 @@ To find a good learning rate or other values automatically, see
 - [Train a model and watch it](train-and-watch.md)
 - [Train on unbalanced classes](class-imbalance.md)
 - [Train a time-to-event model](time-to-event.md)
+- [Remove noise from recordings](remove-noise.md)
 - [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md)
 - [Learning-rate schedulers](../../reference/nodes/categories/training.md#learning-rate-schedulers)
 - [Regularization nodes](../../reference/nodes/categories/regularization.md)

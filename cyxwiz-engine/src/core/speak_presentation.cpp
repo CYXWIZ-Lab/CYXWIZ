@@ -4,21 +4,14 @@
 #include "sound_presentation.h"
 
 #include <algorithm>
-#include <cctype>
-#include <cstdio>
 #include <utility>
+#include <vector>
 
 namespace cyxwiz::speak {
 
 namespace {
 
 constexpr const char* kDot = " \xC2\xB7 ";
-
-std::string Number(double value) {
-    char text[32];
-    std::snprintf(text, sizeof(text), "%g", value);
-    return text;
-}
 
 std::string Joined(const std::vector<std::string>& items) {
     std::string text;
@@ -39,48 +32,27 @@ std::string UnknownText(const SpeechUnknownCharacters& unknown) {
 
 }  // namespace
 
-ModelName NameOf(const std::filesystem::path& checkpoint) {
-    const std::filesystem::path folder =
-        checkpoint.has_filename() ? checkpoint : checkpoint.parent_path();  // "run/best-0012/"
-    ModelName model;
-    model.name = PathText(folder.filename());
-    for (const auto& [prefix, kind] :
-         {std::pair{"best-", "best checkpoint, epoch "}, {"resume-", "checkpoint, epoch "}}) {
-        const std::string start = prefix;
-        if (model.name.rfind(start, 0) != 0) continue;
-        std::string epoch;
-        for (size_t i = start.size(); i < model.name.size() && std::isdigit(static_cast<unsigned char>(model.name[i]));
-             ++i)
-            epoch += model.name[i];
-        if (epoch.empty()) break;
-        epoch.erase(0, std::min(epoch.find_first_not_of('0'), epoch.size() - 1));
-        model.kind = kind + epoch;
-        if (const auto run = PathText(folder.parent_path().filename()); !run.empty()) model.name = run;
-        break;
-    }
-    return model;
-}
-
-std::string FactsLine(const SpeakModel::Facts& facts) {
-    std::string text = std::to_string(facts.mel.n_mels) + " mel bins" + kDot + "hop " +
-                       std::to_string(facts.mel.HopLength()) + kDot + std::to_string(facts.mel.sample_rate) + " Hz" +
-                       kDot + Counted(static_cast<int64_t>(facts.characters.size()), "character");
-    if (!facts.speakers.empty()) text += kDot + Counted(static_cast<int64_t>(facts.speakers.size()), "speaker");
-    return text;
-}
-
-std::vector<Fact> Details(const SpeakModel::Facts& facts, const std::string& device) {
+model_window::Description Describe(const SpeakModel::Facts& facts, const std::string& device) {
+    model_window::Description model;
+    model.checkpoint = facts.checkpoint;
+    model.line = std::to_string(facts.mel.n_mels) + " mel bins" + kDot + "hop " +
+                 std::to_string(facts.mel.HopLength()) + kDot + std::to_string(facts.mel.sample_rate) + " Hz" + kDot +
+                 Counted(static_cast<int64_t>(facts.characters.size()), "character");
+    if (!facts.speakers.empty())
+        model.line += kDot + Counted(static_cast<int64_t>(facts.speakers.size()), "speaker");
     std::vector<std::string> characters = facts.characters;
     for (auto& c : characters)
         if (c == " ") c = "space";
-    return {{"Mel", MelSettingsText(facts.mel)},
-            {"Mel made by", facts.mel_output},
-            {"Device", device},
-            {"Letter case", facts.lowercase ? "lowered, as in training" : "kept, as in training"},
-            {"Characters", Joined(characters)},
-            {"Speakers", facts.speakers.empty() ? "the model reads none" : Joined(facts.speakers)},
-            {"Longest text", Counted(static_cast<int64_t>(facts.max_characters), "character")},
-            {"Longest sound", Counted(static_cast<int64_t>(facts.max_frames), "Mel frame")}};
+    model.details = {{"Mel", MelSettingsText(facts.mel)},
+                     {"Mel made by", facts.mel_output},
+                     {"Device", device},
+                     {"Letter case", facts.lowercase ? "lowered, as in training" : "kept, as in training"},
+                     {"Characters", Joined(characters)},
+                     {"Speakers", facts.speakers.empty() ? "the model reads none" : Joined(facts.speakers)},
+                     {"Longest text", Counted(static_cast<int64_t>(facts.max_characters), "character")},
+                     {"Longest sound", Counted(static_cast<int64_t>(facts.max_frames), "Mel frame")}};
+    model.checks = {"The stored weights fit the stored graph", "The Mel's settings can be turned back into sound"};
+    return model;
 }
 
 CharacterVocabulary VocabularyOf(const SpeakModel::Facts& facts) {
@@ -120,32 +92,7 @@ TextCheck CheckText(const std::string& text, const SpeakModel::Facts& facts, con
 }
 
 std::string GenerateBlocker(const SpeakSession::Status& now, const TextCheck& text, const std::string& device_busy) {
-    using Job = SpeakSession::Job;
-    if (now.stopping) return "Stopping";
-    if (now.job == Job::Loading) return "The model is loading";
-    if (now.job != Job::None) return "Already working";
-    if (!now.facts) return "Load a speech model first";
-    if (!text.refusal.empty()) return text.refusal;
-    if (!device_busy.empty()) return device_busy + "; generate when it ends";
-    return {};
-}
-
-Stage StageOf(const SpeakSession::Status& now) {
-    using Job = SpeakSession::Job;
-    Stage stage;
-    if (now.job == Job::None || now.job == Job::Closing) return stage;
-    if (now.stopping) {
-        stage.text = "Stopping";
-    } else if (now.stage.empty()) {
-        stage.text = "Starting";
-    } else {
-        stage.text = now.stage;
-        // Steps are counted only where there are many (Griffin-Lim's).
-        if (now.job == Job::Speaking && now.steps > 1)
-            stage.text += ", " + std::to_string(now.step) + " of " + std::to_string(now.steps);
-    }
-    if (now.steps > 0) stage.fraction = std::clamp(static_cast<float>(now.step) / now.steps, 0.0f, 1.0f);
-    return stage;
+    return model_window::RunBlocker(now, "a speech model", text.refusal, device_busy, "generate");
 }
 
 std::string ResultLine(const SpokenAudio& spoken, const std::string& speaker) {
@@ -158,15 +105,6 @@ std::string ResultLine(const SpokenAudio& spoken, const std::string& speaker) {
 std::string MelCaption(const SpokenAudio& spoken, audio::FeatureScale scale) {
     return Counted(static_cast<int64_t>(spoken.bins), "bin") + " \xC3\x97 " +
            Counted(static_cast<int64_t>(spoken.frames), "frame") + kDot + ScaleWord(scale);
-}
-
-std::string SavedText(const AudioWriteResult& written, const std::filesystem::path& file) {
-    const std::string name = PathText(file.filename());
-    if (!written.valid) return name + " was not saved: " + written.error_message;
-    std::string text = "Saved " + name;
-    if (written.clipped > 0)
-        text += kDot + Counted(written.clipped, "sample") + " beyond full scale, written at full scale";
-    return text;
 }
 
 }  // namespace cyxwiz::speak

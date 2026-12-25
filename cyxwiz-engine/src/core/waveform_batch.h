@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <vector>
 
 namespace cyxwiz {
@@ -41,5 +42,14 @@ WaveformBatch MakeWaveformBatch(const char* batcher, const std::vector<AudioData
 // the reason, as AudioProcessing::ReadAudio.
 AudioData ReadClipWindow(const std::filesystem::path& file, int file_rate, int64_t first, int64_t samples,
                          int sample_rate, int64_t& skip);
+
+// A whole recording as its windows are read: one channel at `sample_rate`.
+// Decoded, resampled on the calling thread's device and brought back a minute
+// at a time, so nothing but the sound itself grows with its length. `facts`:
+// AudioProcessing::CheckAudio's of the file. `go_on` is asked before each
+// minute with those read and all there are; false ends it, with an empty
+// result. Throws with the file's name and what is wrong.
+std::vector<float> ReadWholeRecording(const char* reader, const std::filesystem::path& file, const AudioFileFacts& facts,
+                                      int sample_rate, const std::function<bool(int done, int count)>& go_on = {});
 
 }  // namespace cyxwiz

@@ -212,7 +212,9 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
         case NodeType::PreferencePairLoss:
-        case NodeType::CoxLoss: {
+        case NodeType::CoxLoss:
+        case NodeType::SISDRLoss:
+        case NodeType::MultiResolutionStftLoss: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -264,6 +266,7 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::LengthRegulator:
         case NodeType::MonotonicAlignment:
         case NodeType::DurationAverage:
+        case NodeType::ApplyMask:
         case NodeType::CosineDense: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;

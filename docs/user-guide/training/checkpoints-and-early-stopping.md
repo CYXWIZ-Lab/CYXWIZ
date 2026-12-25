@@ -86,6 +86,8 @@ is the epoch with the highest validation C-index, patience counts the checks
 without a new best one, and the stop code is
 `validation_c_index_plateau_patience_3`. After each validation the Console
 says which epoch leads: `Best so far: epoch 21, val_c_index=0.731`.
+A [noise removal run](remove-noise.md) is judged the same way by its SI-SDR
+gain, with the stop code `validation_si_sdr_gain_plateau_patience_3`.
 
 A graph with a **Pair Metrics** node over every pair of the part is judged by its
 equal error rate in the same way: the lowest validation rate is the best epoch, and

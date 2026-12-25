@@ -20,31 +20,49 @@ void SoundView::ReleaseMel() {
     mel_texture_ = 0;
 }
 
-void SoundView::PlayRow(AudioPlayer& player, const std::string& id,
-                        const std::shared_ptr<const std::vector<float>>& samples, int sample_rate) {
-    const auto& t = ui::CurrentTokens();
+void SoundView::PlayButton(AudioPlayer& player, const std::string& id, const Samples& samples, int sample_rate,
+                           bool icon_only) {
     const bool playing = player.Playing(id);
     const bool any = samples && !samples->empty() && sample_rate > 0;
-    const char* play = ICON_FA_PLAY " Play";
-    const char* stop = ICON_FA_STOP " Stop";
-    // One width for both, so what follows does not move.
-    const float width = std::max(ui::ButtonWidth(play, ui::ButtonSize::Regular),
-                                 ui::ButtonWidth(stop, ui::ButtonSize::Regular));
+    const char* why_not = "There is no sound to play";
+    bool pressed = false;
     ImGui::PushID("play");
-    if (ui::PrimaryButton(playing ? stop : play, any, "There is no sound to play", ui::ButtonSize::Regular, width)) {
-        if (playing) player.Stop();
-        else player.Play(samples, sample_rate, id);
+    ImGui::PushID(id.c_str());
+    if (icon_only) {
+        pressed = ui::GhostButton(playing ? ICON_FA_STOP : ICON_FA_PLAY, any, why_not);
+    } else {
+        const char* play = ICON_FA_PLAY " Play";
+        const char* stop = ICON_FA_STOP " Stop";
+        // One width for both, so what follows does not move.
+        const float width = std::max(ui::ButtonWidth(play, ui::ButtonSize::Regular),
+                                     ui::ButtonWidth(stop, ui::ButtonSize::Regular));
+        pressed = ui::PrimaryButton(playing ? stop : play, any, why_not, ui::ButtonSize::Regular, width);
     }
     ImGui::PopID();
-    ImGui::SameLine();
+    ImGui::PopID();
+    if (!pressed) return;
+    if (playing) player.Stop();
+    else player.Play(samples, sample_rate, id);
+}
+
+void SoundView::PlayTime(const AudioPlayer& player, const std::string& id, const Samples& samples, int sample_rate) {
+    const auto& t = ui::CurrentTokens();
+    const double length =
+        samples && sample_rate > 0 ? static_cast<double>(samples->size()) / sample_rate : 0.0;
     ImGui::AlignTextToFramePadding();
-    const double length = any ? static_cast<double>(samples->size()) / sample_rate : 0.0;
-    ImGui::TextColored(t.text_dim, "%s", SoundPositionText(playing ? player.Position() : 0.0, length).c_str());
+    ImGui::TextColored(t.text_dim, "%s",
+                       SoundPositionText(player.Playing(id) ? player.Position() : 0.0, length).c_str());
     if (const std::string error = player.Error(id); !error.empty()) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.error, "%s", error.c_str());
         ImGui::PopTextWrapPos();
     }
+}
+
+void SoundView::PlayRow(AudioPlayer& player, const std::string& id, const Samples& samples, int sample_rate) {
+    PlayButton(player, id, samples, sample_rate);
+    ImGui::SameLine();
+    PlayTime(player, id, samples, sample_rate);
 }
 
 void SoundView::Waveform(const WaveformPeaks& peaks, double length, double position, float height) {

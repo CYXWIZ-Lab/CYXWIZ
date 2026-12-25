@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 537 | 396 |
+| Engine tests | 543 | 402 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -376,6 +376,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_nas_mutation` | NAS mutations keep the graph connected: adding a layer splices it into the links that fed its target, removing one joins what fed it to what it fed. | no |
 | `test_nas_presentation` | Neural Architecture Search's presentation. | yes |
 | `test_network_worker_lifecycle` | Checks `network/datastream_client.h` *(no description in the source yet)* | yes |
+| `test_noise_removal_training` | A model that takes noise out of recordings, through the Engine's own path. | yes |
 | `test_normalize_from_training` | Normalize from the training rows. | yes |
 | `test_one_batch_type` | One batch type for every kind of data. | yes |
 | `test_one_vs_rest_curves` | Multi-class ROC / PR for the Test step. | yes |
@@ -547,6 +548,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_node_type_numbers` | Saved graphs store each node's NodeType as a number (graph_document.cpp reads the "type" integer), and saved RL policies compare layer kinds by number. | yes |
 | `test_nodes_panel_presentation` | The Nodes panel's model: the filters in plain words, the groups, the search order, a card's mark and its tooltip, read from the real node registry. | yes |
 | `test_nodes_panel_user_nodes` | The Nodes panel's Favourites and Recent. | yes |
+| `test_noise_removal_compile` | A graph that takes noise out of recordings, at Compile. | yes |
 | `test_operator_configure_resets` | Checks `core/node_executors/clustering_operators.h` *(no description in the source yet)* | no |
 | `test_outlier_detector_operator` | The Outlier Detector step. | no |
 | `test_pattern_browser_presentation` | The Pattern Browser's model. | yes |
@@ -581,6 +583,7 @@ its own program and exits with a non-zero code when a check fails.
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_appearance_options` | Checks `core/appearance_options.h` *(no description in the source yet)* | yes |
+| `test_clean_presentation` | What the window Clean a Recording says, in the words of the approved board. | yes |
 | `test_cross_validation_presentation` | Results &gt; Cross-validation and Learning curve wording. | yes |
 | `test_linear_algebra_presentation` | Tools &gt; Linear Algebra. | yes |
 | `test_menu_presentation` | Menu bar presentation model. | yes |
@@ -621,6 +624,7 @@ its own program and exits with a non-zero code when a check fails.
 | --- | --- | --- |
 | `test_async_task_cancellation` | Checks `core/async_task_manager.h` *(no description in the source yet)* | no |
 | `test_child_process` | RunHidden (core/child_process): the Python checks and venv creation start their programs with it, without a shell or a console window. | yes |
+| `test_clean_session` | The jobs of the window Clean a Recording. | yes |
 | `test_crash_heartbeat_atomic` | The crash heartbeat is replaced atomically, so a reader polling LoadLastRun while heartbeats are written never sees an empty or partial document. | no |
 | `test_engine_config_observability` | Checks `core/engine_config.h` *(no description in the source yet)* | no |
 | `test_error_codes` | Checks `core/error_codes.h` *(no description in the source yet)* | no |
@@ -643,6 +647,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_auth_refresh_order` | Checks `auth/auth_client.h` *(no description in the source yet)* | yes |
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
 | `test_class_weights` | Class weights in the run's label policy. | yes |
+| `test_clean_model` | A trained noise removal model that cleans recordings, loaded from a checkpoint folder alone. | yes |
 | `test_conv1d_branches` | Conv1D, the 1-D pools and Batch Norm in graphs that branch. | yes |
 | `test_cross_validation_folds` | The fold plan of a cross-validation and the pipeline run's marks made with it. | yes |
 | `test_cross_validation_refit` | Cross-validation of a graph with data steps before its Data Split. | yes |
@@ -661,6 +666,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_run_measure` | A run's own measure (run_measure.h): one mechanism for the C-index of a time-to-event run and every other measure. | yes |
 | `test_run_resolver` | One run resolver for every host. | yes |
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
+| `test_sound_pieces` | A sound of any length through a model that takes a piece at a time. | yes |
 | `test_speak_model` | A trained speech model speaks from its checkpoint folder alone. | yes |
 | `test_time_to_event_target` | Time to event: the target a graph with a Cox Loss compiles to, its compile checks, the batchers' [B, 2] (time, event) targets, the end-of-pass row checks and the strata read by row. | yes |
 | `test_tiny_tts_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |

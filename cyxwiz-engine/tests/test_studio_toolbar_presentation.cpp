@@ -50,7 +50,6 @@ void CheckCanvasCatalog() {
         auto* icons = io.Fonts->AddFontFromFileTTF(file.string().c_str(), 16.f, nullptr, ranges.data());
         Check(icons && io.Fonts->Build(), "Build node font atlas");
         for (int i = 0; i < static_cast<int>(NodeType::Unknown); ++i) {
-            if (IsReservedNodeTypeNumber(i)) continue;
             MLNode node{};
             node.id = i + 1;
             node.type = static_cast<NodeType>(i);

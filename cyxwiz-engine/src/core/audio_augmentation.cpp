@@ -126,7 +126,8 @@ AudioMaskDraws DrawAudioMasks(const AudioAugmentationSpec& spec, uint64_t round,
 
 af::array AugmentAudioWaveforms(const af::array& waveforms, const std::vector<int32_t>& own_samples,
                                 const std::vector<int64_t>& rows, uint64_t round, const AudioAugmentationSpec& spec,
-                                int sample_rate, const AudioAugmentationRecordings& recordings, const char* uploader) {
+                                int sample_rate, const AudioAugmentationRecordings& recordings, const char* uploader,
+                                af::array* clean) {
     const size_t clips = rows.size();
     std::vector<AudioWaveformDraws> drawn(clips);
     std::vector<float> gain(clips), snr(clips), recorded_snr(clips);
@@ -149,6 +150,10 @@ af::array AugmentAudioWaveforms(const af::array& waveforms, const std::vector<in
     if (any_gain) {
         RecordBatchUpload(uploader, "augmentation draws", BatchUploadReason::Index, {clips}, DataType::Float32);
         out = audio::Gain(out, af::array(count, gain.data()));
+    }
+    if (clean) {
+        out.eval();  // read twice: by the steps below, and as the clean clips
+        *clean = out;
     }
     if (any_echo) {
         // One response per clip; a clip that draws no echo gets one that

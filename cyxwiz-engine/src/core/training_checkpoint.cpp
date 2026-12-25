@@ -377,6 +377,11 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
             for (const MetricTotals& t : e.loss_totals) more.push_back(TotalsToJson(t));
             j["in_epoch"]["loss_sums"] = std::move(more);
         }
+        if (!e.gain_totals.empty()) {
+            json gain = json::array();
+            for (const MetricTotals& t : e.gain_totals) gain.push_back(TotalsToJson(t));
+            j["in_epoch"]["gain_sums"] = std::move(gain);
+        }
         if (e.margins.pairs > 0) {
             j["in_epoch"]["preference"] = {{"margin_sum", e.margins.margin_sum},
                                            {"preferred", e.margins.preferred},
@@ -471,6 +476,8 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         p.totals = TotalsFromJson(e.at("sums"));
         if (e.contains("loss_sums"))
             for (const auto& sums : e.at("loss_sums")) p.loss_totals.push_back(TotalsFromJson(sums));
+        if (e.contains("gain_sums"))
+            for (const auto& sums : e.at("gain_sums")) p.gain_totals.push_back(TotalsFromJson(sums));
         p.sample_count = e.at("sample_count").get<std::uint64_t>();
         p.metrics.correct_tokens = e.at("correct_tokens").get<size_t>();
         p.metrics.total_tokens = e.at("total_tokens").get<size_t>();

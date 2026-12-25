@@ -32,6 +32,8 @@ inline bool IsBuiltInLossNodeType(gui::NodeType type) {
         case gui::NodeType::CosineEmbeddingLoss:
         case gui::NodeType::PreferencePairLoss:
         case gui::NodeType::CoxLoss:
+        case gui::NodeType::SISDRLoss:
+        case gui::NodeType::MultiResolutionStftLoss:
         case gui::NodeType::AngularMarginLoss:
             return true;
         default:
@@ -39,12 +41,38 @@ inline bool IsBuiltInLossNodeType(gui::NodeType type) {
     }
 }
 
+// A loss node's Targets input: the Labels pin every loss makes, or in an
+// older graph the input named Targets; null when it has none.
+inline const gui::NodePin* LossTargetsPin(const gui::MLNode& loss) {
+    for (const auto& pin : loss.inputs)
+        if (pin.type == gui::PinType::Labels) return &pin;
+    for (const auto& pin : loss.inputs)
+        if (pin.name == "Targets") return &pin;
+    return nullptr;
+}
+
+// A loss node's Predictions input: the pin named so, or its first input; null
+// when it has none.
+inline const gui::NodePin* LossPredictionsPin(const gui::MLNode& loss) {
+    for (const auto& pin : loss.inputs)
+        if (pin.name == "Predictions") return &pin;
+    return loss.inputs.empty() ? nullptr : &loss.inputs.front();
+}
+
+// The losses that compare a sound with the sound it should be (TOFIX251
+// 251.21d): their targets are the clean clips of a noise removal run, each
+// read over its own samples, and nothing else.
+inline bool IsSoundLossType(gui::NodeType type) {
+    return type == gui::NodeType::SISDRLoss || type == gui::NodeType::MultiResolutionStftLoss;
+}
+
 // The loss nodes that read each row's length (TOFIX251 251.14): MSE, L1,
 // Smooth L1 and Huber Loss take a padded target (a paired speech set's audio
 // or durations) and average over its real steps only. One list for Compile,
 // Properties and the code export; every other loss, extension losses too,
-// reads each position of its targets, the padding too. The run finds the same
-// four by their SDK class (SequenceLengthReader).
+// reads each position of its targets, the padding too. The sound losses
+// (251.21d) read each clip's own samples. The run finds them all by their SDK
+// class (SequenceLengthReader).
 inline bool LossReadsTargetLengths(gui::NodeType type) {
     switch (type) {
         case gui::NodeType::MSELoss:
@@ -53,14 +81,15 @@ inline bool LossReadsTargetLengths(gui::NodeType type) {
         case gui::NodeType::HuberLoss:
             return true;
         default:
-            return false;
+            return IsSoundLossType(type);
     }
 }
 
-// The words for a padded part's real steps: the audio's frames, the text's
-// and the durations' tokens (the durations carry the text's lengths).
+// The words for a padded part's real steps: the audio's frames, a clean
+// clip's samples, the text's and the durations' tokens (the durations carry the
+// text's lengths).
 inline const char* PaddedPartStepsWord(const std::string& part) {
-    return part == "audio" ? "frames" : "tokens";
+    return part == "audio" ? "frames" : part == "clean" ? "samples" : "tokens";
 }
 
 // A regression loss node's `targets` parameter (TOFIX251 251.14, ruling Q4):

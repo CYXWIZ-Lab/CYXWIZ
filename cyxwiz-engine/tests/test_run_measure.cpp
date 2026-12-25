@@ -4,11 +4,17 @@
 // Run Test tiles and export, and its place in a resume checkpoint, checked on
 // three measures: the C-index (as time-to-event runs show it), one in dB
 // shown instead of accuracy, and one where lower is better, measured on the
-// validation part alone and shown beside accuracy.
+// validation part alone and shown beside accuracy. Then the SI-SDR gain itself
+// (sound_gain.h): its value on a batch worked out by hand here, the clips it
+// leaves out, and its words on every screen.
 
 #include "computation_truth/test_device_selection.h"
 #include "../src/core/run_measure.h"
+#include "../src/core/dataset_batcher.h"
 #include "../src/core/executable_model.h"
+#include "../src/core/graph_compiler.h"
+#include "../src/core/noise_removal.h"
+#include "../src/core/sound_gain.h"
 #include "../src/core/test_results_export.h"
 #include "../src/core/test_results_presentation.h"
 #include "../src/core/training_checkpoint.h"
@@ -18,7 +24,9 @@
 #include <cyxwiz/sequential.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -26,6 +34,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 namespace td = cyxwiz::training_dashboard;
@@ -349,6 +358,135 @@ void CheckCheckpoint() {
     fs::remove_all(dir, ec);
 }
 
+// SI-SDR in dB of `sound` against `clean` over the first `own` samples, in
+// float64, each less its mean first when `zero_mean`.
+double SiSdr(const std::vector<float>& sound, const std::vector<float>& clean, size_t own, bool zero_mean) {
+    double sound_mean = 0.0, clean_mean = 0.0;
+    for (size_t i = 0; zero_mean && i < own; ++i) {
+        sound_mean += sound[i] / static_cast<double>(own);
+        clean_mean += clean[i] / static_cast<double>(own);
+    }
+    double dot = 0.0, power = 0.0;
+    for (size_t i = 0; i < own; ++i) {
+        dot += (sound[i] - sound_mean) * (clean[i] - clean_mean);
+        power += (clean[i] - clean_mean) * (clean[i] - clean_mean);
+    }
+    double kept = 0.0, rest = 0.0;
+    for (size_t i = 0; i < own; ++i) {
+        const double part = dot / power * (clean[i] - clean_mean);
+        kept += part * part;
+        rest += (sound[i] - sound_mean - part) * (sound[i] - sound_mean - part);
+    }
+    return 10.0 * std::log10(kept / rest);
+}
+
+// The gain on batches: each clip over its own samples, every clip counting
+// once, a silent clip and one nothing was added to left out; the same after its
+// sums went through a checkpoint; and what the screens say of it.
+void CheckSiSdrGain() {
+    constexpr size_t kClips = 5, kLongest = 40;
+    const std::vector<int32_t> own = {40, 25, 40, 40, 33};
+    std::vector<std::vector<float>> clean(kClips), noisy(kClips), cleaned(kClips);
+    std::vector<float> all_clean, all_noisy, all_cleaned;
+    for (size_t c = 0; c < kClips; ++c) {
+        for (size_t i = 0; i < kLongest; ++i) {
+            const double t = static_cast<double>(i), scale = i < static_cast<size_t>(own[c]) ? 1.0 : 0.0;
+            const double sound = c == 1 ? 0.0 : 0.1 + 0.5 * std::sin(0.3 * t + static_cast<double>(c));
+            const double noise = c == 2 ? 0.0 : 0.05 + 0.2 * std::sin(2.1 * t * static_cast<double>(c + 1));
+            clean[c].push_back(static_cast<float>(scale * sound));
+            noisy[c].push_back(static_cast<float>(scale * (sound + noise)));
+            cleaned[c].push_back(static_cast<float>(scale * (0.7 * sound + 0.1 * static_cast<double>(c + 1) * noise)));
+        }
+        all_clean.insert(all_clean.end(), clean[c].begin(), clean[c].end());
+        all_noisy.insert(all_noisy.end(), noisy[c].begin(), noisy[c].end());
+        all_cleaned.insert(all_cleaned.end(), cleaned[c].begin(), cleaned[c].end());
+    }
+    const std::vector<size_t> shape = {kClips, kLongest, 1};
+    const Tensor lengths(std::vector<size_t>{kClips}, own.data(), DataType::Int32);
+    Batch batch;
+    batch.size = kClips;
+    batch.fields.push_back({kSoundPart, Tensor(shape, all_noisy.data(), DataType::Float32), lengths});
+    batch.fields.push_back({kCleanPart, Tensor(shape, all_clean.data(), DataType::Float32), lengths});
+    const Tensor prediction(shape, all_cleaned.data(), DataType::Float32);
+
+    TrainingConfiguration config;
+    config.target.value_kind = TargetValueKind::Sound;
+    const auto measure = RunMeasureOf(config);
+    Check(measure && measure->key == "si_sdr_gain" && MeasuredInsteadOfAccuracy(measure),
+          "a run whose targets are clean clips is judged by its SI-SDR gain, not by an accuracy");
+    if (!measure) return;
+    for (const bool zero_mean : {false, true}) {
+        config.loss_type = gui::NodeType::SISDRLoss;
+        config.loss_params = {{"zero_mean", zero_mean ? "true" : "false"}};
+        double before = 0.0, after = 0.0;
+        for (const size_t c : {size_t{0}, size_t{3}, size_t{4}}) {
+            before += SiSdr(noisy[c], clean[c], static_cast<size_t>(own[c]), zero_mean) / 3.0;
+            after += SiSdr(cleaned[c], clean[c], static_cast<size_t>(own[c]), zero_mean) / 3.0;
+        }
+        SoundGain gain(config);
+        gain.Add(prediction, batch);
+        SoundGain resumed(config);
+        resumed.Restore(gain.Read("test"));
+        gain.Add(prediction, batch);
+        resumed.Add(prediction, batch);
+        const RunMeasureValue value = gain.Value("test"), again = resumed.Value("test");
+        const std::string mean = zero_mean ? " (means taken off)" : "";
+        Check(value.value && std::fabs(*value.value - (after - before)) < 1e-3 && value.Figure("before_db") &&
+                  std::fabs(value.Figure("before_db")->value - before) < 1e-3 && value.Figure("after_db") &&
+                  std::fabs(value.Figure("after_db")->value - after) < 1e-3,
+              "the gain is the cleaned sound's SI-SDR less the noisy one's" + mean + ": " + value.text + ", by hand " +
+                  std::to_string(after - before));
+        Check(value.Count("clips") == 6 && value.Count("clips_left_out") == 4 && value.detail == "mean of 6 clips, 4 left out" &&
+                  Contains(value.note, " 4 clips are not in it: silent, or with nothing added to take out."),
+              "a silent clip and one nothing was added to are left out, and said: " + value.detail + " | " + value.note);
+        Check(again.value && value.value && std::fabs(*again.value - *value.value) < 1e-5 && again.Count("clips") == 6 &&
+                  again.Count("clips_left_out") == 4,
+              "the sums a checkpoint holds go on to the same gain");
+    }
+
+    // The words of the approved screens.
+    const auto kept = [&](double before_db, double after_db, uint64_t clips) {
+        SoundGain::Totals totals{};
+        for (MetricTotals& t : totals) t.weight_sum = static_cast<double>(clips);
+        totals[0].loss_sum = before_db * static_cast<double>(clips);
+        totals[1].loss_sum = after_db * static_cast<double>(clips);
+        totals[0].total = clips;
+        SoundGain gain(config);
+        gain.Restore(totals);
+        return gain.Value("test");
+    };
+    const RunMeasureValue train = kept(4.9, 14.4, 6000), val = kept(4.9, 13.2, 1200);
+    Check(MeasureLogText(*measure, train) == "+9.5 dB" &&
+              MeasureLogWords(*measure, &train, &val) == ", si_sdr_gain=+9.5 dB, val_si_sdr_gain=+8.3 dB",
+          "the log: " + MeasureLogWords(*measure, &train, &val));
+    TestingMetrics tested;
+    tested.is_complete = true;
+    tested.total_samples = 1200;
+    tested.test_loss = -8.0f;
+    tested.measure = measure;
+    tested.test_measure = kept(4.9, 13.1, 1200);
+    const test_report::View v = test_report::BuildView(tested, nullptr);
+    const auto tile = [&](size_t i, const char* name, const char* value, const char* detail) {
+        return i < v.measure_tiles.size() && v.measure_tiles[i].name == name && v.measure_tiles[i].value == value &&
+               v.measure_tiles[i].detail == detail;
+    };
+    Check(v.measure_tiles.size() == 3 && tile(0, "SI-SDR gain", "+8.2 dB", "mean of 1200 clips") &&
+              tile(1, "Before the model", "4.9 dB", "the noisy clips") &&
+              tile(2, "After the model", "13.1 dB", "the cleaned clips"),
+          "Run Test's tiles");
+    Check(v.note == "The gain is how much closer to the clean clip the sound is after the model than before it. 0 dB means "
+                    "the model did nothing useful." &&
+              v.headline == "Test SI-SDR gain +8.2 dB",
+          "Run Test's sentence: " + v.headline + " | " + v.note);
+    const RunMeasureValue nothing = kept(0.0, 0.0, 0);
+    Check(!nothing.value && MeasureTestWords(*measure, nothing) == "no clip with noise to take out" &&
+              MeasureLogText(*measure, nothing) == "none",
+          "a pass with nothing to take out has no gain, and says so");
+    Check(td::MeasureCurveName(*measure, true) == "Validation" && td::MeasureCurveName(*measure, false) == "Train" &&
+              measure->chart_title == "SI-SDR gain (dB)",
+          "the Dashboard's chart and its two curves");
+}
+
 }  // namespace
 
 int main() {
@@ -358,6 +496,7 @@ int main() {
         CheckDashboard();
         CheckRunTest();
         CheckCheckpoint();
+        CheckSiSdrGain();
     } catch (const std::exception& e) {
         std::cout << "FAIL: " << e.what() << std::endl;
         return 1;

@@ -94,6 +94,8 @@ Search and special kinds of training:
   trained and tested through its Data Loader's named pins.
 - [Train on audio](audio.md): recordings in class folders or with a labels
   CSV.
+- [Remove noise from recordings](remove-noise.md): a model that cleans
+  recordings, trained from clean clips and a folder of noises.
 - [Tell people apart by voice](tell-people-apart-by-voice.md): a voice
   embedding, whole people kept apart in the split, and the equal error rate.
 - [Train a time-to-event model](time-to-event.md): a time column and an event

@@ -51,6 +51,8 @@ const char* NodeTypeName(gui::NodeType type) {
         case gui::NodeType::NLLLoss: return "NLL Loss";
         case gui::NodeType::PreferencePairLoss: return "Preference Loss (DPO)";
         case gui::NodeType::CoxLoss: return "Cox Loss";
+        case gui::NodeType::SISDRLoss: return "SI-SDR Loss";
+        case gui::NodeType::MultiResolutionStftLoss: return "Multi-Resolution STFT Loss";
         case gui::NodeType::FocalLoss: return "Focal Loss";
         case gui::NodeType::SoftDiceLoss: return "Soft Dice Loss";
         case gui::NodeType::TverskyLoss: return "Tversky Loss";
@@ -176,6 +178,7 @@ nlohmann::json SelectedLossRow(
             : (UsesContinuousTargetMetrics(config)
                 ? "prediction shape must match the continuous target shape"
                 : (UsesTimeToEventTargets(config) ? "one log risk per sample; a time and an event target"
+                   : UsesSoundTargets(config)     ? "a sound as long as the clean clip"
                                                   : "one score per class; class-index targets"))},
         {"class_count", ClassCount(config)},
         {"output_width", config.output_size},
@@ -287,6 +290,13 @@ nlohmann::json RuntimeMetricRow(const TrainingConfiguration& config) {
         row["decision_rule"] = "ranking: the earlier event should have the higher risk";
         row["why_misleading"][1] =
             "The C-index is a ranking over the whole validation pass; one batch's loss says little about it.";
+        return row;
+    }
+    if (UsesSoundTargets(config)) {
+        row["metrics"] = nlohmann::json::array({"si_sdr_gain"});
+        row["decision_rule"] = "how much closer to the clean clip the sound is after the model than before it";
+        row["why_misleading"][1] =
+            "The SI-SDR gain does not hear the level: a sound that is much too quiet can have a high gain.";
         return row;
     }
     if (UsesContinuousTargetMetrics(config)) {

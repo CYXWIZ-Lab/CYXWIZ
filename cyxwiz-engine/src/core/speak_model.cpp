@@ -7,7 +7,6 @@
 #include "dataset_batcher.h"
 #include "graph_executable_model.h"
 #include "model_builder.h"
-#include "model_graph_compile.h"
 #include "normalize_divisor.h"
 #include "path_text.h"
 #include "pitch_statistics.h"
@@ -17,7 +16,6 @@
 #include "transformer_configuration_policy.h"
 
 #include <arrayfire.h>
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -30,10 +28,6 @@ namespace cyxwiz {
 namespace {
 
 [[noreturn]] void CannotSpeak(const std::string& why) { throw std::runtime_error("This model cannot speak: " + why); }
-
-void RequireNotCancelled(const SpeakCancel& cancel) {
-    if (cancel && cancel()) throw std::runtime_error("Loading was cancelled");
-}
 
 std::string NumberText(double value) {
     std::ostringstream text;
@@ -68,43 +62,23 @@ std::vector<float> HostValues(const af::array& values, const char* what) {
 
 SpeakModel::SpeakModel() = default;
 SpeakModel::~SpeakModel() {
-    // The weights are freed on the device that holds them, whatever this thread was on.
-    try {
-        if (model_) ActivateDevice();
-    } catch (const std::exception&) {  // the device is gone, and its memory with it
-    }
+    if (model_) device_.ActivateToFree();
 }
 
-void SpeakModel::ActivateDevice() const {
-    const auto activation = Device(device_.type, device_.device_id).ActivateExact(false);
-    if (!activation.success)
-        throw std::runtime_error("Cannot use the model's device: " + activation.message +
-                                 ". Choose an available device in Preferences > Devices and load the model again.");
-}
-
-std::unique_ptr<SpeakModel> SpeakModel::Load(const std::filesystem::path& checkpoint_path, const SpeakCancel& cancel,
-                                             const SpeakProgress& progress) {
+std::unique_ptr<SpeakModel> SpeakModel::Load(const std::filesystem::path& checkpoint_path, const ModelCancel& cancel,
+                                             const ModelProgress& progress) {
     std::unique_ptr<SpeakModel> loaded(new SpeakModel);
-    if (const auto selected = Device::GetProcessDevice()) {
-        loaded->device_ = *selected;
-        loaded->ActivateDevice();
-    } else if (const auto* current = Device::GetCurrentDevice()) {
-        loaded->device_ = {current->GetType(), current->GetDeviceId()};
-    }
-    RequireNotCancelled(cancel);
+    loaded->device_ = ModelDevice::Selected();
+    RequireLoadGoesOn(cancel);
 
     if (progress) progress("Reading the checkpoint", 0, 3);
     std::string error;
     const auto checkpoint = OpenChosenCheckpoint(checkpoint_path, error);
     if (!checkpoint) throw std::runtime_error(error);
-    RequireNotCancelled(cancel);
+    RequireLoadGoesOn(cancel);
 
     if (progress) progress("Compiling its graph", 1, 3);
-    if (checkpoint->Identity().graph_json.empty())
-        CannotSpeak("its checkpoint does not hold the graph it was trained with (an older Engine saved it). Train "
-                    "again");
-    if (!CompileModelGraph(WithoutDatasetNames(checkpoint->Identity().graph_json), loaded->config_, error))
-        CannotSpeak("the graph in its checkpoint does not compile in this Engine. " + error);
+    if (!CompileStoredGraph(checkpoint->Identity().graph_json, loaded->config_, error)) CannotSpeak(error);
     loaded->speak_ = BuildSpeakPlan(loaded->config_);
     loaded->facts_.checkpoint = checkpoint->Path();
     loaded->facts_.mel_output = loaded->speak_.mel_output;
@@ -115,7 +89,7 @@ std::unique_ptr<SpeakModel> SpeakModel::Load(const std::filesystem::path& checkp
         loaded->facts_.start.refine_steps = node.refine_steps;
     }
     loaded->ReadPreparation(*checkpoint);
-    RequireNotCancelled(cancel);
+    RequireLoadGoesOn(cancel);
 
     if (progress) progress("Building the model and loading the weights", 2, 3);
     auto built = BuildExecutableFromConfig(loaded->config_, checkpoint->Preparation().label_policy.get());
@@ -139,7 +113,7 @@ std::unique_ptr<SpeakModel> SpeakModel::Load(const std::filesystem::path& checkp
         loaded->averages_.push_back(average);
     }
     loaded->FindLimits();
-    RequireNotCancelled(cancel);
+    RequireLoadGoesOn(cancel);
     if (progress) progress("Ready", 3, 3);
     return loaded;
 }
@@ -358,7 +332,7 @@ af::array SpeakModel::MakeMel(const std::vector<int32_t>& ids, int64_t speaker, 
 }
 
 SpokenAudio SpeakModel::Speak(const std::string& text, const std::string& speaker, const SpeakOptions& options,
-                              const SpeakCancel& cancel, const SpeakProgress& progress) {
+                              const ModelCancel& cancel, const ModelProgress& progress) {
     // Every setting is checked before the model runs.
     if (options.griffin_lim_steps < 0) throw std::runtime_error("The Griffin-Lim steps must be 0 or more.");
     if (options.refine_steps < 0) throw std::runtime_error("The refinement steps must be 0 or more.");
@@ -385,7 +359,7 @@ SpokenAudio SpeakModel::Speak(const std::string& text, const std::string& speake
     const SpeechTokenIds ids = EncodeSpeechText(std::vector<std::string>{spoken.text}, vocabulary_, &spoken.unknown);
     if (stopped()) return spoken;
 
-    ActivateDevice();
+    device_.Activate();
     if (progress) progress("Making the Mel", 0, 1);
     af::array mel = MakeMel(ids.ids, speaker_id, spoken);
     if (stopped()) return spoken;

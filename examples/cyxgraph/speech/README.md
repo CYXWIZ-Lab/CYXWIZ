@@ -136,23 +136,29 @@ Run it as `tiny_tts` above. It has one more loss, the pitch head's.
 
 ### What to expect from it
 
-These figures are from PyTorch, not the Engine: it trained the graphs' exported
-code from different seeds, seven times this graph and four times `tiny_tts`.
+Seven trainings from different seeds (the graph's own, 7, and 1 to 6), beside
+the seven of `tiny_tts` above:
 
 | On the 36 held-out recordings | With pitch | `tiny_tts` |
 | --- | --- | --- |
-| The Mel loss (L1) | 0.311 to 0.314 | 0.308 to 0.311 |
-| The durations loss (MSE) | 0.0015 to 0.0025 | 0.0009 to 0.0012 |
-| The pitch loss (MSE) | 0.50 to 0.66 | |
-| Of 132 spoken characters, those as long as they should be | 118 to 131 | 131 to 132 |
+| The Mel loss (L1) | 0.319 to 0.326 | 0.313 to 0.317 |
+| The durations loss (MSE) | 0.0027 to 0.0047 | 0.0012 to 0.0019 |
+| The pitch loss (MSE) | 0.51 to 0.79 | |
+| Of 132 spoken characters, those as long as they should be | 111 to 124 | 124 or more |
 
-So here the pitch costs a little. Every tone of the spoken texts was still the
-right one.
+So here the pitch costs a little. Every character of the spoken texts still had
+its own sound. Those not as long as they should be were one frame off, except
+one character in one training.
+
+The validation loss moves up and down more than that of `tiny_tts`, so a
+training can stop early: one of the seven did, after 36 epochs. The best epoch
+is kept either way.
 
 The pitch loss does not go near 0. For `l`, `m` and `n`, the highest tones, the
 measured pitch is at times an octave low, and an `f`, which is a hiss, is at
 times taken for a voiced sound. The text does not tell the model when. One
 answer for every character would give 0.99.
 
-The model has no reason to follow the pitch, and it does not: with the
-predicted pitch moved up by 4 semitones, its vowels stayed where they were.
+The model has no reason to follow the pitch, and it hardly does: with the
+predicted pitch moved up by 4 semitones, half of its tones moved by less than
+0.05 semitones and none by 2.

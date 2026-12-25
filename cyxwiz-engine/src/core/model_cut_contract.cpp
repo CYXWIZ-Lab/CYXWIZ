@@ -3,6 +3,7 @@
 #include "frozen_layers.h"
 #include "graph_compiler.h"
 #include "loss_node_types.h"
+#include "noise_removal.h"
 #include "normalization_regularization_configuration_policy.h"
 #include "recurrent_configuration_policy.h"
 #include "sequence_conv_section.h"
@@ -560,8 +561,12 @@ private:
     void ReadBatch(CutValueKind kind, const std::string& part, const Reader& reader) {
         Flow& flow = FlowFor(kind, std::nullopt, 0, part);
         if (kind != CutValueKind::Lengths)
-            if (const CompiledFieldPin* field = config_.FieldNamed(part)) flow.value.dtype = field->dtype;
-        if (kind == CutValueKind::Input && part == kInputPart) flow.value.sample_shape = KnownShape(config_.input_shape);
+            if (const CompiledFieldPin* field = config_.FieldNamed(part)) {
+                flow.value.dtype = field->dtype;
+                flow.value.sample_shape = KnownShape(field->sample_shape);
+            }
+        const bool features = part == kInputPart || (part == kSpeechAudioField && UsesSoundTargets(config_));
+        if (kind == CutValueKind::Input && features) flow.value.sample_shape = KnownShape(config_.input_shape);
         flow.readers.push_back(reader);
     }
 
@@ -573,6 +578,8 @@ private:
             case T::TensorCompare:
             case T::TensorLogicalMask: return false;
             case T::LengthRegulator: return slot == 0;  // not its durations
+            case T::ApplyMask:  // the sound's only from another Apply Mask
+                return slot == 0 || sources_[unit].layer->parameters.at(kSoundGradientParameter) == "true";
             default: return true;
         }
     }
@@ -657,6 +664,8 @@ private:
                     if (config_.FieldNamed(part)) ReadLengths(unit, part);
             } else if (layer.type == T::DurationAverage) {
                 if (text) ReadLengths(unit, kSpeechTextField);
+            } else if (layer.type == T::ApplyMask) {
+                if (config_.FieldNamed(kSoundPart)) ReadLengths(unit, kSoundPart);
             } else if (MakesSequenceLengths(config_, i)) {
                 const auto& reaching = fields[i];
                 const bool reads_text = text && std::find(reaching.begin(), reaching.end(), *text) != reaching.end();

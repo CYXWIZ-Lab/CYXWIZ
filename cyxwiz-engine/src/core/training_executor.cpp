@@ -3772,6 +3772,10 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         progress.totals = metrics.totals;
         // The other losses' sums (TOFIX251 251.15).
         for (size_t i = 1; i < pass.Count(); ++i) progress.loss_totals.push_back(pass.Part(i).totals);
+        if (pass.Gain()) {
+            const SoundGain::Totals gain = pass.Gain()->Read("TrainingExecutor::ReadTrainGain");
+            progress.gain_totals.assign(gain.begin(), gain.end());
+        }
         progress.sample_count = sample_count;
         progress.metrics = metrics.tags;
         progress.margins = margin_totals;
@@ -3838,6 +3842,11 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                                      std::to_string(resume_point.loss_totals.size() + 1) + " losses; this run trains " +
                                      std::to_string(pass.Count()));
         }
+        SoundGain::Totals gain{};
+        if (resume_point.gain_totals.size() != (pass.Gain() ? gain.size() : 0))
+            throw std::runtime_error("the checkpoint holds the SI-SDR gain's sums of another kind of run");
+        std::copy(resume_point.gain_totals.begin(), resume_point.gain_totals.end(), gain.begin());
+        if (pass.Gain()) pass.Gain()->Restore(gain);
         metrics.Restore(resume_point.totals, resume_point.metrics);
         for (size_t i = 1; i < pass.Count(); ++i) pass.Part(i).Restore(resume_point.loss_totals[i - 1], {});
         pair_margins.Restore(resume_point.margins);

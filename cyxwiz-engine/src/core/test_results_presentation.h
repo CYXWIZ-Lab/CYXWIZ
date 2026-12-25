@@ -79,7 +79,7 @@ struct ComparisonRow {
 };
 
 struct View {
-    std::string kind;              // "classification", "regression", "causal_lm", "metric_learning", "time_to_event"
+    std::string kind;              // "classification", "regression", "causal_lm", "metric_learning"; RunMeasure::task
     bool classification = false;   // the class tabs apply
     std::string headline;          // "Accuracy 61.04%", "MAE 0.1234", "Token accuracy 41.20%"
     Tone headline_tone = Tone::Neutral;

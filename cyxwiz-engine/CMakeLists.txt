@@ -261,8 +261,13 @@ set(ENGINE_SOURCES
     src/core/audio_player.cpp  # the one place miniaudio is compiled
     src/core/clip_preview.cpp
     src/core/sound_presentation.cpp
+    src/core/model_window_presentation.cpp
+    src/core/model_window_session.cpp
     src/core/speak_presentation.cpp
     src/core/speak_session.cpp
+    src/core/sound_spectrum.cpp
+    src/core/clean_presentation.cpp
+    src/core/clean_session.cpp
     src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp
@@ -800,6 +805,7 @@ set(ENGINE_SOURCES
     src/gui/panels/model_panel_boundary.cpp
     src/gui/model_images.cpp
     src/gui/clip_view.cpp
+    src/gui/model_window.cpp
     src/gui/sound_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
@@ -832,6 +838,7 @@ set(ENGINE_SOURCES
     src/gui/panels/optimization_plots.cpp
     src/gui/panels/language_model_generation_panel.cpp
     src/gui/panels/speak_panel.cpp
+    src/gui/panels/clean_panel.cpp
     src/gui/panels/language_model_load_dialog.cpp
     src/gui/panels/resume_run_dialog.cpp
     src/core/data_analyzer.cpp
@@ -1122,6 +1129,7 @@ set(ENGINE_HEADERS
     src/gui/panels/optimization_plots.h
     src/gui/panels/language_model_generation_panel.h
     src/gui/panels/speak_panel.h
+    src/gui/panels/clean_panel.h
     src/gui/panels/language_model_load_dialog.h
     src/gui/panels/resume_run_dialog.h
     src/gui/tutorial/tutorial_system.h
@@ -6326,6 +6334,31 @@ target_link_libraries(test_sound_presentation PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_sound_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_sound_presentation)
 
+# ===== Test: the noise removal model behind Clean a Recording: lengths, pieces, refusals (TOFIX251 251.21d) =====
+add_executable(test_clean_model
+    tests/test_clean_model.cpp
+)
+target_link_libraries(test_clean_model PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_model PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(test_clean_model)
+
+# ===== Test: the jobs of the window Clean a Recording: clean, noise left in, compare, cancel, save (TOFIX251 251.21d) =====
+add_executable(test_clean_session
+    tests/test_clean_session.cpp
+)
+target_link_libraries(test_clean_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_clean_session)
+
+# ===== Test: what the window Clean a Recording says (TOFIX251 251.21d) =====
+add_executable(test_clean_presentation
+    tests/test_clean_presentation.cpp
+)
+target_link_libraries(test_clean_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_clean_presentation)
+add_test(NAME clean_presentation COMMAND test_clean_presentation)
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -6415,6 +6448,14 @@ add_executable(test_audio_augmentation_recordings
 target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
 target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_augmentation_recordings)
+
+# ===== Test: a graph that takes noise out of recordings: its batches' sounds, a draw that stays for Validation and Test, the SI-SDR gain in training and Run Test, resume, one clip through a checkpoint (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_training
+    tests/test_noise_removal_training.cpp
+)
+target_link_libraries(test_noise_removal_training PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_noise_removal_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_noise_removal_training)
 
 # Audio data-path benchmark (TOFIX251 251.8): manifest, prepared set, epochs.
 add_executable(cyxwiz-bench-audio-data tests/tool_bench_audio_data.cpp)
@@ -10153,6 +10194,15 @@ if(MSVC)
 endif()
 add_test(NAME speech_pitch_compile COMMAND test_speech_pitch_compile)
 
+# ===== Test: a graph that takes noise out of recordings at Compile: its parts on the pins the sounds leave by, the mask's frames, the losses' settings, each refusal by its words (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_compile tests/test_noise_removal_compile.cpp)
+target_link_libraries(test_noise_removal_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_noise_removal_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME noise_removal_compile COMMAND test_noise_removal_compile)
+
 # ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
 add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
 target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -10161,6 +10211,11 @@ target_link_libraries(test_length_regulator_graph_training PRIVATE cyxwiz-traini
 if(MSVC)
     target_link_options(test_length_regulator_graph_training PRIVATE /STACK:4194304)
 endif()
+# ===== Test: a sound of any length through a model in pieces that fade into each other (TOFIX251 251.21d) =====
+add_executable(test_sound_pieces tests/test_sound_pieces.cpp)
+target_link_libraries(test_sound_pieces PRIVATE cyxwiz-training-core)
+add_test(NAME sound_pieces COMMAND test_sound_pieces)
+
 add_test(NAME length_regulator_graph_training COMMAND test_length_regulator_graph_training)
 
 # ===== Test: Monotonic Alignment in the training step: the made target read after the forward, the aligner's lengths, Q3 on a synthetic corpus, A7 (TOFIX251 251.16a) =====
@@ -10503,6 +10558,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_feature_options
     test_audio_voice_activity
     test_audio_augmentation_recordings
+    test_noise_removal_training
     test_audio_preparation
     test_prepared_audio_set
     test_audio_wired_roles
@@ -10512,6 +10568,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_run_test_trained_labels
     test_sequence_ignore_index
     test_one_batch_type
+    test_clean_model
+    test_clean_session
     test_token_lengths
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor

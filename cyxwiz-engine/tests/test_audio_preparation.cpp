@@ -114,8 +114,16 @@ void TestRecord(const fs::path& checkpoint) {
     Check(!audio.contains("pitch") && !read->audio->pitch, "a run without pitch records none");
     cyxwiz::AudioPreparation spoken = *read->audio;
     spoken.pitch.emplace();
-    const auto kept = cyxwiz::AudioPreparationFromJson(cyxwiz::AudioPreparationToJson(spoken));
-    Check(kept.pitch && cyxwiz::AudioPreparationChange(spoken, kept).empty(), "the pitch settings read back as they were");
+    // None at its default: a setting that is not read back would be one.
+    cyxwiz::AudioPreparation set = spoken;
+    set.pitch->spec.f_min = 90.0f;
+    set.pitch->spec.f_max = 700.0f;
+    set.pitch->spec.threshold = 0.35f;
+    set.pitch->spec.pitch_version += 1;
+    set.pitch->per_speaker = false;
+    const auto kept = cyxwiz::AudioPreparationFromJson(cyxwiz::AudioPreparationToJson(set));
+    const std::string lost = kept.pitch ? cyxwiz::AudioPreparationChange(set, kept) : "no pitch";
+    Check(lost.empty(), "the pitch settings read back as they were: " + lost);
     Check(Has(cyxwiz::AudioPreparationChange(*read->audio, spoken), "the model trained without it") &&
               Has(cyxwiz::AudioPreparationChange(spoken, *read->audio), "the model trained with it"),
           "a graph that reads pitch, or stops reading it, is refused");

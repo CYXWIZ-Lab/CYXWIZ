@@ -33,10 +33,6 @@ constexpr size_t kRecordingsAtATime = 16;
     throw std::runtime_error("This model cannot compare voices: " + why);
 }
 
-void RequireNotCancelled(const VoiceCancel& cancel) {
-    if (cancel && cancel()) throw std::runtime_error("Loading was cancelled");
-}
-
 // Whether a side node names the layer whose rows are compared.
 bool NamesAnEmbedding(const TrainingConfiguration& config) {
     return config.pair_metrics || config.retrieval_metrics || config.embedding_output || config.pair_score_output;
@@ -46,38 +42,22 @@ bool NamesAnEmbedding(const TrainingConfiguration& config) {
 
 VoiceModel::VoiceModel() = default;
 VoiceModel::~VoiceModel() {
-    // The weights are freed on the device that holds them, whatever this thread was on.
-    try {
-        if (model_) ActivateDevice();
-    } catch (const std::exception&) {  // the device is gone, and its memory with it
-    }
+    if (model_) device_.ActivateToFree();
 }
 
-void VoiceModel::ActivateDevice() const {
-    const auto activation = Device(device_.type, device_.device_id).ActivateExact(false);
-    if (!activation.success)
-        throw std::runtime_error("Cannot use the model's device: " + activation.message +
-                                 ". Choose an available device in Preferences > Devices and load the model again.");
-}
-
-std::unique_ptr<VoiceModel> VoiceModel::Load(const std::filesystem::path& checkpoint_path, const VoiceCancel& cancel) {
+std::unique_ptr<VoiceModel> VoiceModel::Load(const std::filesystem::path& checkpoint_path, const ModelCancel& cancel,
+                                             const ModelProgress& progress) {
     std::unique_ptr<VoiceModel> loaded(new VoiceModel);
-    if (const auto selected = Device::GetProcessDevice()) {
-        loaded->device_ = *selected;
-        loaded->ActivateDevice();
-    } else if (const auto* current = Device::GetCurrentDevice()) {
-        loaded->device_ = {current->GetType(), current->GetDeviceId()};
-    }
-    RequireNotCancelled(cancel);
+    loaded->device_ = ModelDevice::Selected();
+    RequireLoadGoesOn(cancel);
 
+    if (progress) progress("Reading the checkpoint", 0, 3);
     std::string error;
     const auto checkpoint = OpenChosenCheckpoint(checkpoint_path, error);
     if (!checkpoint) throw std::runtime_error(error);
-    RequireNotCancelled(cancel);
-    const std::string& graph = checkpoint->Identity().graph_json;
-    if (graph.empty())
-        CannotCompare("its checkpoint does not hold the graph it was trained with (an older Engine saved it). Train "
-                      "again");
+    RequireLoadGoesOn(cancel);
+
+    if (progress) progress("Compiling its graph", 1, 3);
     const PreparationManifest& preparation = checkpoint->Preparation();
     if (!preparation.audio) CannotCompare("it was not trained on recordings");
     const AudioPreparation& made = *preparation.audio;
@@ -96,9 +76,9 @@ std::unique_ptr<VoiceModel> VoiceModel::Load(const std::filesystem::path& checkp
     const LabelPolicy* labels = preparation.label_policy.get();
     {
         const ClipsOfUnnamedDataset as_trained(clips);
-        if (!CompileModelGraph(WithCountedClasses(WithoutDatasetNames(graph), labels ? labels->num_classes : 0),
-                               loaded->config_, error))
-            CannotCompare("the graph in its checkpoint does not compile in this Engine. " + error);
+        if (!CompileStoredGraph(WithCountedClasses(checkpoint->Identity().graph_json, labels ? labels->num_classes : 0),
+                                loaded->config_, error))
+            CannotCompare(error);
     }
     if (const std::string refusal = CheckpointAudioRefusal(preparation.audio, loaded->config_); !refusal.empty())
         CannotCompare(refusal);
@@ -107,8 +87,9 @@ std::unique_ptr<VoiceModel> VoiceModel::Load(const std::filesystem::path& checkp
                       "before the class outputs and train again");
     // Only recordings as they are: the augmentation is a training pass's.
     loaded->config_.audio_preprocessing.has_augmentation = false;
-    RequireNotCancelled(cancel);
+    RequireLoadGoesOn(cancel);
 
+    if (progress) progress("Building the model and loading the weights", 2, 3);
     auto built = BuildExecutableFromConfig(loaded->config_, labels);
     if (!built.ok() || !built.model) CannotCompare("its graph cannot be built. " + built.error_message);
     loaded->model_ = std::move(built.model);
@@ -124,14 +105,15 @@ std::unique_ptr<VoiceModel> VoiceModel::Load(const std::filesystem::path& checkp
     facts.scores = checkpoint->TestPairScores(facts.no_scores);
     if (!facts.scores && facts.no_scores.empty())
         facts.no_scores = "no threshold is kept with this checkpoint: run Train > Test > Run Test on it";
-    RequireNotCancelled(cancel);
+    RequireLoadGoesOn(cancel);
+    if (progress) progress("Ready", 3, 3);
     return loaded;
 }
 
 std::vector<std::vector<float>> VoiceModel::Embed(const std::vector<std::filesystem::path>& recordings,
-                                                  const VoiceCancel& cancel) {
+                                                  const ModelCancel& cancel) {
     if (recordings.empty()) return {};
-    ActivateDevice();
+    device_.Activate();
     const auto stopped = [&cancel] { return cancel && cancel(); };
 
     // The recordings as a data set of their own, read as the training read its.
@@ -179,7 +161,7 @@ std::vector<std::vector<float>> VoiceModel::Embed(const std::vector<std::filesys
         for (size_t i = begin; i < rows.size() && i < begin + kRecordingsAtATime; ++i) indices.push_back(i);
         std::vector<int32_t> frames;
         af::array features =
-            reader.Scale(reader.ClipFeatures(indices.data(), indices.size(), /*train=*/false, 0, frames), frames);
+            reader.Scale(reader.ClipFeatures(indices.data(), indices.size(), AudioClipDraw{}, frames), frames);
         features.eval();
         Batch batch;
         batch.data = Tensor::FromRowMajorFlatArray(

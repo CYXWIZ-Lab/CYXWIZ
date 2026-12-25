@@ -211,7 +211,8 @@ bool TestExecutor::Initialize(int /*batch_size*/) {
 
     // Classification-only detail structures. Continuous targets use
     // MAE/RMSE across every output value instead of class decisions.
-    if (regression_mode || UsesTimeToEventTargets(config_) || config_.sequence_batch.create_causal_lm_targets) {
+    if (regression_mode || MeasuredInsteadOfAccuracy(RunMeasureOf(config_)) ||
+        config_.sequence_batch.create_causal_lm_targets) {
         return true;
     }
 
@@ -377,16 +378,18 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     }
 
     // Setup metrics
-    // A time-to-event model is scored by its C-index, never by classes.
+    // A time-to-event model is scored by its C-index, a noise removal model by
+    // its SI-SDR gain and a model tested on classes it has no output for by its
+    // equal error rate, never by its class outputs.
+    const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config_);
     const bool time_to_event = UsesTimeToEventTargets(config_);
     const bool regression_mode = UsesContinuousTargetMetrics(config_);
-    const bool value_mode = regression_mode || time_to_event;
+    const bool value_mode = regression_mode || MeasuredInsteadOfAccuracy(measure);
     const std::string& source_dataset = role.source_dataset;
     const std::vector<size_t> kept_shape = UsesSpatialSequentialInput(config_) ? config_.input_shape : std::vector<size_t>{};
     const bool classifier_decision = !config_.decision.Empty() && !value_mode && config_.metric_sampling == MetricSampling::None;
     const std::string applied = classifier_decision ? DescribeModelDecision(config_.decision, {}) : std::string();
     const bool calibrated = classifier_decision && config_.decision.calibration != ModelDecision::Calibration::None;
-    const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config_);
     UpdateMetrics([regression_mode, time_to_event, &measure, &source_dataset, &kept_shape, &applied,
                    calibrated](TestingMetrics& m) {
         m.time_to_event_mode = time_to_event;
@@ -549,8 +552,10 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 for (size_t i = 0; i < pass.Count(); ++i)
                     parts.push_back({objective_->At(i).label, objective_->At(i).weight, pass.Loss(i)});
                 parts_note = "The loss is the total of the graph's " + std::to_string(pass.Count()) +
-                             " losses, each times its weight; accuracy, MAE, RMSE and the per-row results are the "
-                             "first loss's ('" + objective_->At(0).label + "').";
+                             " losses, each times its weight" +
+                             (metrics.Sound() ? "."
+                                              : "; accuracy, MAE, RMSE and the per-row results are the first loss's ('" +
+                                                    objective_->At(0).label + "').");
             }
             const float accuracy = metrics.Accuracy();
             const float mae = metrics.Mae();
@@ -597,7 +602,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     // Compute final metrics: per class from the per-row confusion matrix.
     // Its accuracy is the decided classes' (the model's kept threshold or
     // calibration); without a kept decision the pass's own accuracy stands.
-    if (!value_mode && !MeasuresHeldOutClasses(measure)) {
+    if (!value_mode) {
         const float pass_accuracy = GetMetrics().test_accuracy;
         const bool keep_pass_accuracy = config_.decision.Empty() && config_.metric_sampling == MetricSampling::None;
         UpdateMetrics([pass_accuracy, keep_pass_accuracy](TestingMetrics& m) {
@@ -721,9 +726,10 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
     // A graph that reads several inputs (TOFIX251 251.13, ruling Q6): the
     // pass's loss and accuracy only; its rows are counted, not kept.
     if (batch.HasFields()) {
-        UpdateMetrics([&batch](TestingMetrics& m) {
+        const bool sound = UsesSoundTargets(config_);
+        UpdateMetrics([&batch, sound](TestingMetrics& m) {
             m.total_samples += static_cast<int64_t>(batch.size);
-            m.rows_note = kTestRowsNotKept;
+            m.rows_note = sound ? kTestSoundsNotKept : kTestRowsNotKept;
         });
         return;
     }

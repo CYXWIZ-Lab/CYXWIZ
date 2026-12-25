@@ -1,10 +1,12 @@
 #include "node_metadata_registry.h"
+#include "audio_features.h"
 #include "global_pool_statistics.h"
 #include "user_folders.h"
 #include "frozen_layers.h"
 #include "graph_topology_utils.h"
 #include "loss_node_types.h"
 #include "speaker_layers.h"
+#include "noise_removal.h"
 #include "data_convert_formats.h"
 #include "pipeline_runtime_capabilities.h"
 #include "training_parameter_contract.h"
@@ -731,6 +733,14 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         NodeType::CoxLoss,
         "time_to_event",
         "Use for a time column and an event column (1 = the event happened, 0 = censored): ranks rows by risk.");
+    apply_task_type_guidance(
+        NodeType::SISDRLoss,
+        "noise_removal",
+        "Use for a model that takes noise out of recordings, with the clean clips as the targets.");
+    apply_task_type_guidance(
+        NodeType::MultiResolutionStftLoss,
+        "noise_removal",
+        "Use beside an SI-SDR Loss: it hears the level and the shape of the spectrum, which SI-SDR does not.");
     apply_task_type_guidance(
         NodeType::AngularMarginLoss,
         "multiclass_classification",
@@ -4611,6 +4621,72 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {cox_ties, cox_strata},
         NodeImplementationStatus::Implemented});
 
+    // Noise removal (TOFIX251 251.21d): both compare a sound with the clean
+    // clip, each clip over its own samples.
+    const char* const clean_targets =
+        "The clean clips: the same wire that feeds the Audio Augmentation (the Data Loader's Data pin, or the Voice "
+        "Activity's when the graph has one). They come at the level of what the model hears, without its noise and "
+        "its room";
+    const char* const cleaned_sound = "The cleaned sound [samples, 1]: the Apply Mask's output";
+    RegisterNode({NodeType::SISDRLoss, NodeCategory::Training, "SI-SDR Loss", ICON_FA_CHART_LINE,
+        {"si-sdr", "sisdr", "si-snr", "sdr", "signal to distortion", "noise", "denoise", "speech enhancement",
+         "separation", "audio", "sound", "loss"},
+        0, false,
+        "How far the clean sound stands above everything else in the prediction",
+        "Scale-invariant signal to distortion ratio (Le Roux et al. 2019), in dB with a minus sign, so lower is better: "
+        "-12 means the clean sound stands 12 dB above the noise and the faults that are left. One value for each clip "
+        "over its own samples, then the mean, each clip counting once. It does not see how loud the prediction is, so "
+        "add a Multi-Resolution STFT Loss, or the level can drift. A silent clean clip counts 0. For a model that takes "
+        "noise out of recordings: its Targets are the clean clips.",
+        "Data Loader -> Audio Augmentation -> Spectrogram -> Normalize -> GRU -> Time Distributed -> Sigmoid -> Apply "
+        "Mask -> SI-SDR Loss, its Targets from the Data Loader",
+        {{"Prediction", PinType::Tensor, true, cleaned_sound}, {"Targets", PinType::Labels, true, clean_targets}},
+        {{"Loss", PinType::Loss, true, "Loss value"}},
+        {{cyxwiz::kZeroMeanParameter, "bool", "false",
+          "Takes each clip's mean off both sounds before they are compared, for recordings with a constant offset. Off: "
+          "they are compared as they are",
+          {}, "", "Remove each clip's mean first", "Loss"}},
+        NodeImplementationStatus::Implemented});
+    const cyxwiz::StftLossSettings stft_defaults;
+    std::vector<ParameterDefinition> stft_parameters{
+        {"convergence_weight", "float", "1",
+         "How much the shape of the spectrum counts: the size of the difference between the two spectrograms, as a share "
+         "of the clean one's size. 0 leaves it out",
+         {}, ">=0", "Shape of the spectrum", "Loss"},
+        {"magnitude_weight", "float", "1",
+         "How much the log magnitudes count: the mean distance between the logarithms of the two spectrograms, in which "
+         "quiet sounds count as much as loud ones. 0 leaves it out",
+         {}, ">=0", "Log magnitude", "Loss"}};
+    for (const cyxwiz::StftLossSettings::Resolution& resolution : stft_defaults.resolutions) {
+        const std::string name = resolution.name;
+        const auto number = [](float value) { return std::to_string(static_cast<int>(value)); };
+        stft_parameters.push_back({resolution.window, "float", number(resolution.window_ms),
+                                   name + " resolution: how long each frame is, in milliseconds, at most 1000. A short "
+                                          "one tells when a sound happens, a long one which notes it holds",
+                                   {}, ">0", name + " window (ms)", "Resolutions"});
+        stft_parameters.push_back({resolution.hop, "float", number(resolution.hop_ms),
+                                   name + " resolution: from one frame's start to the next, in milliseconds, at most the "
+                                          "window",
+                                   {}, ">0", name + " hop (ms)", "Resolutions"});
+    }
+    RegisterNode({NodeType::MultiResolutionStftLoss, NodeCategory::Training, "Multi-Resolution STFT Loss",
+        ICON_FA_CHART_AREA,
+        {"stft", "multi-resolution", "spectral", "spectrogram", "convergence", "noise", "denoise", "speech enhancement",
+         "vocoder", "audio", "sound", "loss"},
+        0, false,
+        "How far the spectrograms of prediction and clean sound are apart, at three window lengths at once",
+        "Multi-resolution STFT loss (Parallel WaveGAN, Yamamoto et al. 2020): at each of three resolutions the size of "
+        "the difference between the two spectrograms as a share of the clean one's, plus the mean distance between their "
+        "logarithms; a clip's loss is the mean over the three. It hears the level and the shape of the spectrum, which "
+        "an SI-SDR Loss does not, so the two are used together, this one at a weight of about 0.5. One value for each "
+        "clip over its own samples, then the mean. Clips must be longer than half of the longest FFT.",
+        "Data Loader -> Audio Augmentation -> Spectrogram -> Normalize -> GRU -> Time Distributed -> Sigmoid -> Apply "
+        "Mask -> SI-SDR Loss and Multi-Resolution STFT Loss (weight 0.5), the Targets of both from the Data Loader",
+        {{"Prediction", PinType::Tensor, true, cleaned_sound}, {"Targets", PinType::Labels, true, clean_targets}},
+        {{"Loss", PinType::Loss, true, "Loss value"}},
+        std::move(stft_parameters),
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,
         {"adam", "optimizer", "optimization", "training"}, 0, false,
         "Adaptive moment estimation optimizer", "", "",
@@ -5586,26 +5662,34 @@ std::vector<ParameterDefinition> AudioAugmentationParameters() {
                               "per clip",
                               {"recorded", "made"}, "", "Rooms", "Room"};
     rooms.enum_labels = {"Recorded: the Rooms pin", "Made by the Engine"};
+    ParameterDefinition applies_to{
+        kAppliesToParameter, "enum", kAudioAppliesToWords[0],
+        "Train: the model hears Validation and Test as recorded. Train, Validation and Test: a Validation or Test clip "
+        "is changed too, drawn once for the clip whatever the run's seed, so it sounds the same every epoch and every run. A "
+        "model that takes noise out needs it: without it there is no noise to take out of those clips",
+        {kAudioAppliesToWords.begin(), kAudioAppliesToWords.end()}, "", "Applies to", "Clips"};
+    applies_to.enum_labels = {"Train", "Train, Validation and Test"};
     return {
-        {"gain_probability", "float", "0.5", "The chance a Train clip gets a gain. 0 = never", {}, "0-1",
+        applies_to,
+        {"gain_probability", "float", "0.5", "The chance a clip gets a gain. 0 = never", {}, "0-1",
          "Gain probability", "Gain"},
         {"gain_min_db", "float", "-6", "The lowest gain drawn, in dB (negative: quieter)", {}, "-60-60", "Gain min (dB)",
          "Gain"},
         {"gain_max_db", "float", "6", "The highest gain drawn, in dB", {}, "-60-60", "Gain max (dB)", "Gain"},
-        {"noise_probability", "float", "0.5", "The chance a Train clip gets Gaussian noise. 0 = never. A silent clip "
+        {"noise_probability", "float", "0.5", "The chance a clip gets Gaussian noise. 0 = never. A silent clip "
          "gets none (no SNR can be measured)", {}, "0-1", "Gaussian noise probability", "Gaussian noise"},
         {"snr_min_db", "float", "10", "The lowest signal-to-noise ratio drawn, in dB over the clip's own samples "
          "(lower: louder noise)", {}, "-30-100", "SNR min (dB)", "Gaussian noise"},
         {"snr_max_db", "float", "30", "The highest signal-to-noise ratio drawn, in dB", {}, "-30-100", "SNR max (dB)",
          "Gaussian noise"},
-        {"recorded_noise_probability", "float", "0.5", "The chance a Train clip gets a piece of a noise recording. "
+        {"recorded_noise_probability", "float", "0.5", "The chance a clip gets a piece of a noise recording. "
          "0 = never", {}, "0-1", "Recorded noise probability", "Recorded noise"},
         {"recorded_snr_min_db", "float", "5", "The loudest noise: how far the clip stands above it", {}, "-30-100",
          "Recorded noise SNR min (dB)", "Recorded noise"},
         {"recorded_snr_max_db", "float", "25", "The quietest noise", {}, "-30-100", "Recorded noise SNR max (dB)",
          "Recorded noise"},
         rooms,
-        {"room_probability", "float", "0.5", "The chance a Train clip gets a room's echo. 0 = never", {}, "0-1",
+        {"room_probability", "float", "0.5", "The chance a clip gets a room's echo. 0 = never", {}, "0-1",
          "Room probability", "Room"},
         {"echo_min_s", "float", "0.2", "The time the echo takes to fall by 60 dB", {}, "0.01-10",
          "Room echo length min (s)", "Room"},
@@ -5615,7 +5699,7 @@ std::vector<ParameterDefinition> AudioAugmentationParameters() {
          "microphone", {}, "-30-60", "Room direct sound min (dB)", "Room"},
         {"direct_max_db", "float", "12", "How far the voice itself stands above its echo. Lower: further from the "
          "microphone", {}, "-30-60", "Room direct sound max (dB)", "Room"},
-        {"freq_mask_probability", "float", "0.5", "The chance a Train clip gets its frequency masks. 0 = never", {},
+        {"freq_mask_probability", "float", "0.5", "The chance a clip gets its frequency masks. 0 = never", {},
          "0-1", "Frequency mask probability", "Frequency masks"},
         {"freq_masks", "int", "1", "Frequency masks a clip gets: bands of bins set to 0 in every frame. With the "
          "feature node's Deltas, each band is set to 0 in the values and at the same bins of the deltas and "
@@ -5625,7 +5709,7 @@ std::vector<ParameterDefinition> AudioAugmentationParameters() {
         {"freq_mask_bins", "int", "10", "The widest band, in bins (mel bands, frequency bins or coefficients; "
          "with Deltas, the feature's own bins, never the deltas appended to them); the width is drawn from 0 to this",
          {}, "1-4096", "Frequency mask bins", "Frequency masks"},
-        {"time_mask_probability", "float", "0.5", "The chance a Train clip gets its time masks. 0 = never", {}, "0-1",
+        {"time_mask_probability", "float", "0.5", "The chance a clip gets its time masks. 0 = never", {}, "0-1",
          "Time mask probability", "Time masks"},
         {"time_masks", "int", "1", "Time masks a clip gets: runs of frames set to 0 in every bin, inside the clip's "
          "own frames", {}, "0-10", "Time masks", "Time masks"},
@@ -5799,6 +5883,33 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
          pitch_scale},
         NodeImplementationStatus::Implemented});
 
+    ParameterDefinition mask_kind{cyxwiz::kMaskKindParameter, "enum", "magnitude",
+        "Magnitude: one value for each frequency, how much of it to keep; the sound keeps its phase. Complex: two values "
+        "for each frequency (a real and an imaginary part), which can also mend the phase and need a stronger model",
+        {"magnitude", "complex"}, "", "Kind", "Mask"};
+    mask_kind.enum_labels = {"Magnitude", "Complex"};
+    RegisterNode({NodeType::ApplyMask, NodeCategory::Audio, "Apply Mask", ICON_FA_TABLE,
+        {"mask", "noise", "denoise", "noise removal", "speech enhancement", "separation", "stft", "istft", "audio",
+         "sound"}, 0, false,
+        "Puts the model's mask on the noisy sound's spectrum and turns it back into sound",
+        "The last step of a model that takes noise out of recordings. The model gives a mask: for each frame of the "
+        "Spectrogram it read, how much of each frequency to keep. This node computes the same Spectrogram of the noisy "
+        "Sound, multiplies it by the mask and turns the result back into sound of the same length; the losses compare "
+        "that sound with the clean clip. N FFT, window and hop come from the Spectrogram the mask was made from, so "
+        "they are set there. The layer before the mask has as many units as the Spectrogram has frequencies (N FFT / 2 + "
+        "1), or twice as many for a Complex mask. A hop of a quarter of the window (N FFT 512, hop 128) brings sound "
+        "back exactly. No weights; the gradient flows through it into the mask. In Train, Validation, Test, Run Test "
+        "and Clean a Recording, on the run's device.",
+        "Data Loader -> Audio Augmentation -> Spectrogram -> Normalize -> GRU -> Time Distributed (257 units) -> Sigmoid "
+        "-> Apply Mask (Mask); Audio Augmentation -> Apply Mask (Sound)",
+        {{"Mask", PinType::Tensor, true,
+          "What the model gives for each frame of its Spectrogram [frames, N FFT / 2 + 1], or twice the values for a "
+          "Complex mask"},
+         {"Sound", PinType::Tensor, true, "The noisy sound the model heard: the Audio Augmentation's output"}},
+        {{"Sound", PinType::Tensor, true, "The cleaned sound [samples, 1], as long as the noisy one"}},
+        {mask_kind},
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::VoiceActivity, NodeCategory::Audio, "Voice Activity", ICON_FA_WAVE_SQUARE,
         {"voice", "activity", "vad", "silence", "trim", "pause", "speech", "audio"}, 0, false,
         "Takes the silence out of the recordings",
@@ -5820,11 +5931,12 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
 
     RegisterNode({NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", ICON_FA_WAND_MAGIC_SPARKLES,
         {"audio", "augmentation", "noise", "gain", "room", "echo", "reverb", "specaugment", "mask"}, 0, false,
-        "Changes each Train clip of a training pass: a gain, a room's echo, a piece of recorded noise and Gaussian "
+        "Changes each clip of a training pass: a gain, a room's echo, a piece of recorded noise and Gaussian "
         "noise, each noise at a signal-to-noise ratio, and SpecAugment frequency and time masks, each with its own "
         "probability per clip (torchaudio's gain, fftconvolve, add_noise and mask_along_axis). Drawn from the run's "
-        "seed, the epoch and the clip, so a resumed run draws the same; Validation, Test, Run Test and the fitted "
-        "Normalize statistics read every clip unchanged. The steps before the masks run on each "
+        "seed, the epoch and the clip, so a resumed run draws the same; Validation, Test and Run Test read every clip "
+        "unchanged, or with Applies to set to Train, Validation and Test they get one draw per clip that stays the same "
+        "for every epoch and run. The fitted Normalize statistics are always of the unchanged clips. The steps before the masks run on each "
         "batch's waveforms before the feature node, so the prepared audio set keeps the recordings' waveforms and the features are computed every batch; masks alone run on the features and keep the "
         "prepared features. The noise and the room recordings come from Data Inputs of their own, wired straight to the "
         "Noise and Rooms pins with no Data Split and no Data Loader between: they are no rows of the run, their labels "
@@ -5835,13 +5947,15 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "per-bin Normalize centres them. Put one after the feature node: without it, 0 is not silence for dB, log or "
         "MFCC features but a loud value (0 dB is a power of 1), and Compile warns. With no feature node the model "
         "reads the raw waveform: the steps on waveforms run on it, and masks (in bins and frames) are refused, "
-        "so set both mask probabilities to 0. Everything runs on the training device", "", "",
+        "so set both mask probabilities to 0. For a model that takes noise out, its output is the sound the model hears and "
+        "Apply Mask cleans, and the wire into its Audio pin, the clip before the noise, goes to the losses' Targets too: "
+        "both then have the same gain. Everything runs on the training device", "", "",
         {{"Audio", PinType::Tensor, true, "Waveform"},
          {kNoisePin, PinType::Dataset, false, "Noise recordings for the Recorded noise settings: a Data Input with a "
           "folder of them, wired straight to this pin. Nothing connected: no recorded noise"},
          {kRoomsPin, PinType::Dataset, false, "Room recordings (impulse responses) for the Room settings: a Data Input "
           "with a folder of them, wired straight to this pin. Nothing connected: no recorded rooms"}},
-        {{"Augmented", PinType::Tensor, true, "Waveform (Train clips augmented)"}},
+        {{"Augmented", PinType::Tensor, true, "Waveform: the clips of the parts in Applies to changed, the others as they are"}},
         AudioAugmentationParameters(),
         NodeImplementationStatus::Implemented});
 }

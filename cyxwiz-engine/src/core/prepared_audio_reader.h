@@ -7,6 +7,7 @@
 #include "audio_augmentation.h"
 #include "audio_features.h"
 #include "audio_manifest.h"
+#include "audio_normalize.h"
 #include "prepared_audio_set.h"
 #include <algorithm>
 #include <cstdint>
@@ -41,6 +42,15 @@ std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(con
                                                                              const DataRegistry::AudioDatasetEntry& entry);
 
 class AugmentationRecordings;
+struct AudioClipWaves;  // audio_clip_waves.h
+
+// Which clips' windows and changes a batch draws, and from which round
+// (audio_clip_policy.h, audio_augmentation.h).
+struct AudioClipDraw {
+    bool random_window = false;  // Random draws the window (a training pass's Train clips), else its centre
+    bool augment = false;        // the Audio Augmentation's steps
+    uint64_t round = 0;
+};
 
 // The prepared audio set of an entry's manifest as the graph's feature node
 // reads it: made or opened before the first batch, kept on the device for the
@@ -79,11 +89,11 @@ public:
     // One clip's [frames, bins].
     const AudioFeatureShape& FeatureShape() const { return feature_shape_; }
     // The clips' features (bins, frames, clips) and each clip's own frames,
-    // from the prepared set; `train`: a training pass's Train clips (a
-    // Random window is drawn, the Audio Augmentation's steps on waveforms applied,
-    // from the epoch's draw `round`: AudioEpochOrder::AugmentationRound).
-    af::array ClipFeatures(const size_t* indices, size_t n, bool train, uint64_t round,
-                           std::vector<int32_t>& own_frames);
+    // from the prepared set, windowed and augmented (the steps on waveforms)
+    // as `draw` says. `waves`: gets the sound itself too, of a set of waveforms
+    // (AudioPreprocessingConfig::reads_waves).
+    af::array ClipFeatures(const size_t* indices, size_t n, const AudioClipDraw& draw,
+                           std::vector<int32_t>& own_frames, AudioClipWaves* waves = nullptr);
     // The Normalize node on them; the frames after each clip's own stay 0.
     af::array Scale(const af::array& features, const std::vector<int32_t>& own_frames);
     // Per bin: the statistics given (a checkpoint's, or the Train batcher's),
@@ -94,12 +104,12 @@ public:
                                                const std::vector<size_t>& train,
                                                const std::function<bool()>& stopped = {});
     // The per-bin statistics it scales by (unset: none, or not prepared).
-    const std::optional<AudioBinStatistics>& BinStatistics() const { return bin_statistics_; }
+    const std::optional<AudioBinStatistics>& BinStatistics() const { return normalize_.Bins(); }
     // The Normalize node's part of the role transform: its mean and std
     // (same), each clip's own real frames (per_clip), or the per-bin
     // statistics (per_bin, from PrepareFittedSteps).
-    void SetNormalize(const RoleTransform& transform);
-    const std::string& Statistics() const { return statistics_; }
+    void SetNormalize(const RoleTransform& transform) { normalize_.Set(transform); }
+    const std::string& Statistics() const { return normalize_.Statistics(); }
     const AudioPreprocessingConfig& Preprocessing() const { return preprocessing_; }
     AudioClipMode ClipMode() const { return clip_mode_; }
     PreparedAudioKind SetKind() const { return set_kind_; }
@@ -107,9 +117,13 @@ public:
     void RecordAugmentationDevice();
 
     // The recordings the Audio Augmentation's own pins read; prepared with the
-    // set. A training pass that draws from a pin and has none is refused.
+    // set. A pass that draws from a pin and has none is refused.
     void SetAugmentationRecordings(std::shared_ptr<AugmentationRecordings> noise,
                                    std::shared_ptr<AugmentationRecordings> rooms);
+    // Those of another set of the same run (a wired Validation or Test set's).
+    void ShareAugmentationRecordings(const PreparedAudioReader& other) {
+        SetAugmentationRecordings(other.noise_, other.rooms_);
+    }
 
 private:
     friend class AugmentationRecordings;
@@ -126,7 +140,6 @@ private:
     af::array GatherPieces(const std::vector<int64_t>& which, const std::vector<int64_t>& starts, int64_t samples);
     void KeepSetOnDevice();
     AudioBinStatistics FitBinStatistics(const std::vector<size_t>& train, const std::function<bool()>& stopped);
-    void UploadBinStatistics();
     void RecordFeatureDevice(bool from_cache);
 
     DataRegistry::AudioDatasetEntry entry_;
@@ -151,14 +164,7 @@ private:
     std::unique_ptr<Resident> resident_;
     bool resident_tried_ = false;
 
-    float norm_mean_ = 0.0f;
-    float norm_std_ = 1.0f;
-    std::string statistics_ = "none";  // none, same, per_clip or per_bin (the Normalize node's)
-    std::optional<AudioBinStatistics> bin_statistics_;
-    // bin_statistics_ as float on the device that assembles the batches
-    // (bin_device_; -1: not uploaded yet).
-    std::shared_ptr<const af::array> bin_mean_, bin_std_;
-    int bin_device_ = -1;
+    AudioNormalizer normalize_;  // the Normalize node
     bool augmentation_recorded_ = false;  // RecordAugmentationDevice said where it ran
 
     // Set for the recordings of an Audio Augmentation's pin ("noise", "room"):

@@ -6,6 +6,7 @@
 #include "datasets/class_order.h"
 #include "graph_node_factory.h"
 #include "graph_topology_utils.h"
+#include "noise_removal.h"
 #include "normalize_from_training.h"
 #include "paired_speech_text.h"
 #include "path_text.h"
@@ -500,7 +501,7 @@ namespace {
 // source with named parts (TOFIX251 251.13): the part whose lengths reach
 // layer `index`, by its pin's name.
 std::string OwnSteps(const TrainingConfiguration& compiled, size_t index) {
-    if (compiled.HasFields()) {
+    if (compiled.HasFields() && !UsesSoundTargets(compiled)) {
         const auto input = LayersSequenceLengthsInput(compiled);
         if (index < input.size() && input[index] && *input[index] < compiled.fields.size())
             return "each row up to its " + compiled.fields[*input[index]].name + " length";
@@ -733,6 +734,37 @@ std::vector<Row> MelToAudioRows(const ::gui::MLNode& node, const TrainingConfigu
     return rows;
 }
 
+// An Apply Mask's: the frames are its Spectrogram's, named by the node.
+std::vector<Row> ApplyMaskRows(const ::gui::MLNode& node, const std::vector<::gui::MLNode>* nodes,
+                               const std::vector<::gui::NodeLink>* links) {
+    std::vector<Row> rows{{"Computes", "The Spectrogram of the Sound, times the mask, turned back into sound of the "
+                                       "same length."}};
+    const ::gui::MLNode* feature = nodes && links ? MaskFeatureNodeOf(node, *nodes, *links) : nullptr;
+    AudioPreprocessingConfig read;
+    if (feature && feature->type == ::gui::NodeType::Spectrogram && ReadAudioFeatureNode(*feature, read).empty())
+        rows.push_back({"Frames", "N FFT " + std::to_string(read.spec.n_fft) + ", window " +
+                                      std::to_string(read.spec.WinLength()) + ", hop " +
+                                      std::to_string(read.spec.HopLength()) + ", from " + feature->name + " #" +
+                                      std::to_string(feature->id) + ". Change them there."});
+    else
+        rows.push_back({"Frames", "From the Spectrogram the mask was made from: none is wired yet."});
+    rows.push_back({"Runs on", "The run's training device, in Train, Validation, Test and Clean a Recording."});
+    return rows;
+}
+
+std::vector<Row> SoundLossRows(const ::gui::MLNode& node) {
+    if (node.type == ::gui::NodeType::SISDRLoss)
+        return {{"Computes", "How far the clean sound stands above everything else in the prediction, in dB, for each "
+                             "clip. Lower is better, so -12 means 12 dB."},
+                {"Level", "It does not see how loud the prediction is. Add a Multi-Resolution STFT Loss with it, or the "
+                          "level can drift."},
+                {"Silence", "A silent clean clip counts 0."}};
+    return {{"Computes", "How far the prediction's Spectrogram is from the clean sound's, for each clip at three "
+                         "resolutions: the shape of the spectrum, and the log of its magnitudes. 0 means the same sound."},
+            {"Level", "It sees how loud the prediction is, which the SI-SDR Loss does not."},
+            {"Length", "Each clip is compared over its own samples; the zeros after a shorter clip count nothing."}};
+}
+
 }  // namespace
 
 std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
@@ -746,6 +778,8 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
     if (node.type == ::gui::NodeType::GlobalAvgPool || node.type == ::gui::NodeType::GlobalMaxPool)
         return GlobalPoolRows(node, compiled);
     if (node.type == ::gui::NodeType::MelToAudio) return MelToAudioRows(node, compiled, nodes);
+    if (node.type == ::gui::NodeType::ApplyMask) return ApplyMaskRows(node, nodes, links);
+    if (IsSoundLossType(node.type)) return SoundLossRows(node);
     if (node.type == ::gui::NodeType::BatchNorm) return SequenceBatchNormRows(node, compiled);
     if (rows = speaker_view::WhatItDoes(node, compiled); !rows.empty()) return rows;
     if (node.type == ::gui::NodeType::Conv1D || node.type == ::gui::NodeType::MaxPool1D ||
@@ -831,10 +865,12 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
             spec.noise_dataset = compiled->audio_preprocessing.augmentation.noise_dataset;
             spec.rooms_dataset = compiled->audio_preprocessing.augmentation.rooms_dataset;
         }
-        rows.push_back({"Computes", "Per Train clip, each step with its own probability: " +
-                                        AudioAugmentationSummary(spec) +
+        const bool held_out = spec.applies_to == AudioAppliesTo::AllParts;
+        rows.push_back({"Computes", "Per clip, each step with its own probability: " + AudioAugmentationSummary(spec) +
                                         ". Drawn from the run's seed, the epoch and the clip: a resumed run draws "
-                                        "the same."});
+                                        "the same." +
+                                        (held_out ? " A Validation or Test clip has one draw for every epoch and run."
+                                                  : "")});
         std::string where;
         if (spec.OnWaveforms())
             where = "the steps before the masks, in that order, on each batch's waveforms, before the feature node (the "
@@ -856,8 +892,10 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
             where += "; the extra values per frame are no bins, and only a time mask sets them to 0";
         if (where.empty()) where = "nothing: every probability is 0";
         rows.push_back({"Runs on", "The run's training device (CUDA, OpenCL or the ArrayFire CPU): " + where + "."});
-        rows.push_back({"Runs in", "Train only. Validation, Test, Run Test, Local Debug's sample and the per-bin "
-                                   "Normalize statistics read every clip unchanged."});
+        rows.push_back({"Runs in", held_out ? "Train, Validation, Test and Run Test. The per-bin Normalize statistics are "
+                                              "fitted on the clips unchanged."
+                                            : "Train only. Validation, Test, Run Test, Local Debug's sample and the "
+                                              "per-bin Normalize statistics read every clip unchanged."});
         rows.push_back({"Matches", "torchaudio gain, add_noise (the noise added inside each clip's own samples; a "
                                    "silent clip is left as it is) and mask_along_axis; a room's echo is its "
                                    "fftconvolve with the response after its direct sound, added to the clip"});

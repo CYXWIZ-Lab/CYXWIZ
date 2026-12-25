@@ -143,6 +143,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::LengthRegulator:
         case NodeType::MonotonicAlignment:
         case NodeType::DurationAverage:
+        case NodeType::ApplyMask:
         case NodeType::CosineDense:
             return "Core Layers";
 
@@ -266,6 +267,8 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::NLLLoss:
         case NodeType::PreferencePairLoss:
         case NodeType::CoxLoss:
+        case NodeType::SISDRLoss:
+        case NodeType::MultiResolutionStftLoss:
         case NodeType::AngularMarginLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
@@ -942,6 +945,29 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Give only the decoder's Length Regulator the sum, not the aligner's prior",
             "Without Predicted the model trains and Speak refuses it: add the pitch head before a long training",
             "0.1 is a good first weight for the pitch loss"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::ApplyMask] = {
+        "Apply Mask",
+        "The last step of a model that takes noise out of recordings: the model's mask on the noisy sound's spectrum, "
+        "and back to sound.",
+        "Mask [frames, frequencies] and Sound [samples, 1] in, Sound [samples, 1] out. The sound's short-time Fourier "
+        "transform is multiplied by the mask, and its inverse gives a sound of the same length. The mask says how much "
+        "of each frequency to keep at each moment. N FFT, window, hop and centring come from the Spectrogram the mask "
+        "was made from, so there is one place to set them. No weights: the gradient flows through it into the mask.",
+        {
+            {"mask", "Magnitude: one value for each frequency (N FFT / 2 + 1 a frame), the noisy sound's phase kept. "
+                     "Complex: twice as many, the real parts and then the imaginary ones, which can mend the phase too"}
+        },
+        {
+            "The layer before it: Time Distributed with as many units as the Spectrogram has frequencies, then a "
+            "Sigmoid (a Tanh for Complex)",
+            "Wire Sound from the Audio Augmentation's output, the sound the model hears",
+            "Give the Spectrogram a hop of a quarter of its window: with half of it the end of a clip is rough",
+            "A Mel Spectrogram or an MFCC has no frequencies to put a mask on: use a Spectrogram",
+            "Its output is the Prediction of every loss of the graph"
         },
         "Core Layers"
     };
@@ -1652,6 +1678,46 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "The best epoch is the one with the highest validation C-index",
             "The loss reads times as 32-bit numbers: times within about 1 part in 16 million of each other count as "
             "tied (give long timestamps as durations from a start); the C-index reads them in 64-bit"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::SISDRLoss] = {
+        "SI-SDR Loss",
+        "For a model that takes noise out of recordings: how far the clean sound stands above everything else in the "
+        "prediction, in dB with a minus sign.",
+        "With e the prediction, s the clean clip and a = <e, s> / |s|^2, a clip gives -10 log10(|a s|^2 / |e - a s|^2) "
+        "over its own samples, and the loss is the mean over the clips. -12 means 12 dB. A louder or quieter "
+        "prediction gives the same value.",
+        {
+            {"zero_mean", "Takes each clip's mean off both sounds first, for recordings with a constant offset"}
+        },
+        {
+            "Prediction: the Apply Mask's output. Targets: the wire that feeds the Audio Augmentation",
+            "It does not hear the level: add a Multi-Resolution STFT Loss at a weight of about 0.5",
+            "The run is judged by the SI-SDR gain: how much closer to the clean clip the sound is after the model",
+            "A silent clean clip counts 0"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::MultiResolutionStftLoss] = {
+        "Multi-Resolution STFT Loss",
+        "How far the spectrograms of the prediction and the clean sound are apart, at three window lengths at once.",
+        "At each resolution, with S and E the magnitudes of the clean clip and the prediction: |S - E| / |S| (the root "
+        "of the sum of squares) plus the mean of |log S - log E|, each times its weight. A clip gives the mean over the "
+        "three resolutions, over its own samples, and the loss is the mean over the clips.",
+        {
+            {"convergence_weight", "How much the shape of the spectrum counts; 0 leaves it out"},
+            {"magnitude_weight", "How much the log magnitudes count; 0 leaves them out"},
+            {"short_window_ms, short_hop_ms", "The short resolution: when a sound happens"},
+            {"middle_window_ms, middle_hop_ms", "The middle one: what speech recognisers use"},
+            {"long_window_ms, long_hop_ms", "The long one: which notes a sound holds"}
+        },
+        {
+            "Use it beside an SI-SDR Loss, which does not hear the level",
+            "Windows and hops are in milliseconds, so they fit any sample rate",
+            "Clips must be longer than half of the longest FFT (32 ms with the defaults at 16000 Hz)"
         },
         "Loss Functions"
     };

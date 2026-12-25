@@ -82,6 +82,7 @@ class OptimizationPanel;
 // Text: Language Model Generation (the data tools are Explore > Text)
 class LanguageModelGenerationPanel;
 class SpeakPanel;
+class CleanPanel;
 class AudioPlayer;
 // Utilities panels (Phase 12)
 class UtilitiesPanel;
@@ -516,7 +517,7 @@ private:
 
     // New panel system
     std::unique_ptr<cyxwiz::ToolbarPanel> toolbar_;
-    std::unique_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time; Speak and the Asset Browser use it
+    std::unique_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time, whatever window plays it
     std::unique_ptr<cyxwiz::AssetBrowserPanel> asset_browser_;
     std::shared_ptr<cyxwiz::TrainingPlotPanel> training_plot_panel_;
     std::unique_ptr<cyxwiz::ScriptEditorPanel> script_editor_;
@@ -573,6 +574,7 @@ private:
     // Text: Language Model Generation
     std::unique_ptr<cyxwiz::LanguageModelGenerationPanel> language_model_generation_panel_;
     std::unique_ptr<cyxwiz::SpeakPanel> speak_panel_;
+    std::unique_ptr<cyxwiz::CleanPanel> clean_panel_;
 
     // Utilities panels (Phase 12)
     std::unique_ptr<cyxwiz::UtilitiesPanel> utilities_panel_;

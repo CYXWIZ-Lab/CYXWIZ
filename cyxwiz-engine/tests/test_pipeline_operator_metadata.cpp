@@ -794,6 +794,8 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
         gui::NodeType::NLLLoss,
         gui::NodeType::PreferencePairLoss,
         gui::NodeType::CoxLoss,
+        gui::NodeType::SISDRLoss,
+        gui::NodeType::MultiResolutionStftLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -1832,6 +1834,52 @@ void CheckMelToAudioContract(cyxwiz::NodeMetadataRegistry& metadata) {
               p[1].name == "momentum" && p[1].type == "float" && p[1].default_value == "0.99" &&
               p[2].name == "refine_steps" && p[2].type == "int" && p[2].default_value == "50",
           "Mel to Audio settings: 32 Griffin-Lim steps, momentum 0.99, 50 refinement steps");
+}
+
+// Noise removal (TOFIX251 251.21d): the pins a saved graph names, and the
+// settings with their defaults.
+void CheckNoiseRemovalContract(cyxwiz::NodeMetadataRegistry& metadata) {
+    const auto* mask = metadata.GetMetadata(gui::NodeType::ApplyMask);
+    const auto* sisdr = metadata.GetMetadata(gui::NodeType::SISDRLoss);
+    const auto* stft = metadata.GetMetadata(gui::NodeType::MultiResolutionStftLoss);
+    for (const auto* node : {mask, sisdr, stft}) {
+        Check(node && node->status == cyxwiz::NodeImplementationStatus::Implemented && node->badge.empty() &&
+                  cyxwiz::CanAddNodeToGraph(*node),
+              "Apply Mask, SI-SDR Loss and Multi-Resolution STFT Loss are implemented and can be added");
+        if (!node) return;
+        CheckSupportAxis(node, "Compile", "supported", true, TypeId(node->type));
+        for (const auto& parameter : node->parameters)
+            Check(!parameter.description.empty() && !parameter.display_name.empty(),
+                  node->name + ": '" + parameter.name + "' has a name on screen and hover text");
+    }
+    Check(mask->category == metadata.GetMetadata(gui::NodeType::Spectrogram)->category &&
+              sisdr->category == metadata.GetMetadata(gui::NodeType::MSELoss)->category &&
+              stft->category == sisdr->category,
+          "Apply Mask is of the Spectrogram's family, the two losses of the losses'");
+    Check(mask->inputs.size() == 2 && mask->inputs[0].name == "Mask" && mask->inputs[0].required &&
+              mask->inputs[1].name == "Sound" && mask->inputs[1].required && mask->outputs.size() == 1 &&
+              mask->outputs[0].name == "Sound",
+          "Apply Mask: Mask and Sound in, Sound out");
+    Check(mask->parameters.size() == 1 && mask->parameters[0].name == "mask" &&
+              mask->parameters[0].default_value == "magnitude" &&
+              mask->parameters[0].enum_values == std::vector<std::string>({"magnitude", "complex"}),
+          "Apply Mask has one setting, the mask's kind: its frames are the Spectrogram's");
+    for (const auto* loss : {sisdr, stft})
+        Check(loss->inputs.size() == 2 && loss->inputs[0].name == "Prediction" && loss->inputs[1].name == "Targets" &&
+                  loss->inputs[0].required && loss->inputs[1].required && loss->outputs.size() == 1 &&
+                  !loss->parameters.empty() && loss->parameters[0].name == "loss_weight" &&
+                  loss->parameters[0].default_value == "1",
+              loss->name + ": Prediction and Targets in, Loss out, the weight first");
+    Check(sisdr->parameters.size() == 2 && sisdr->parameters[1].name == "zero_mean" &&
+              sisdr->parameters[1].default_value == "false",
+          "SI-SDR Loss: remove each clip's mean first, off");
+    const std::vector<std::pair<std::string, std::string>> want = {
+        {"convergence_weight", "1"}, {"magnitude_weight", "1"}, {"short_window_ms", "10"}, {"short_hop_ms", "2"},
+        {"middle_window_ms", "25"},  {"middle_hop_ms", "5"},    {"long_window_ms", "50"},  {"long_hop_ms", "10"}};
+    std::vector<std::pair<std::string, std::string>> given;
+    for (size_t i = 1; i < stft->parameters.size(); ++i)
+        given.emplace_back(stft->parameters[i].name, stft->parameters[i].default_value);
+    Check(given == want, "Multi-Resolution STFT Loss: windows of 10, 25 and 50 ms every 2, 5 and 10 ms, both weights 1");
 }
 
 void CheckAttentionFamilyContract(
@@ -3780,6 +3828,7 @@ int main() {
     CheckLengthRegulatorContract(metadata);
     CheckMonotonicAlignmentContract(metadata);
     CheckMelToAudioContract(metadata);
+    CheckNoiseRemovalContract(metadata);
     CheckPitchContract(metadata);
     CheckImplementedRecurrentConfigurationContract(metadata);
     CheckDataValidatorReferenceContract(metadata);
@@ -5385,6 +5434,7 @@ int main() {
         gui::NodeType::KaldiFilterbank,
         gui::NodeType::Chroma,
         gui::NodeType::VoiceActivity,
+        gui::NodeType::ApplyMask,
         gui::NodeType::ReLU,
         gui::NodeType::Sigmoid,
         gui::NodeType::Tanh,
@@ -5407,6 +5457,8 @@ int main() {
         gui::NodeType::NLLLoss,
         gui::NodeType::PreferencePairLoss,
         gui::NodeType::CoxLoss,
+        gui::NodeType::SISDRLoss,
+        gui::NodeType::MultiResolutionStftLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -5515,6 +5567,7 @@ int main() {
         gui::NodeType::KaldiFilterbank,
         gui::NodeType::Chroma,
         gui::NodeType::VoiceActivity,
+        gui::NodeType::ApplyMask,
         gui::NodeType::ReLU,
         gui::NodeType::Sigmoid,
         gui::NodeType::Tanh,
@@ -5537,6 +5590,8 @@ int main() {
         gui::NodeType::NLLLoss,
         gui::NodeType::PreferencePairLoss,
         gui::NodeType::CoxLoss,
+        gui::NodeType::SISDRLoss,
+        gui::NodeType::MultiResolutionStftLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -5917,6 +5972,8 @@ int main() {
         {gui::NodeType::NLLLoss, "loss"},
         {gui::NodeType::PreferencePairLoss, "loss"},
         {gui::NodeType::CoxLoss, "loss"},
+        {gui::NodeType::SISDRLoss, "loss"},
+        {gui::NodeType::MultiResolutionStftLoss, "loss"},
         {gui::NodeType::SoftDiceLoss, "loss"},
         {gui::NodeType::TverskyLoss, "loss"},
         {gui::NodeType::JaccardLoss, "loss"},

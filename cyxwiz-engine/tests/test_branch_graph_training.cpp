@@ -2126,7 +2126,6 @@ void CheckLengthsReachEveryPool() {
     std::set<int> steps_only, lengths_only, in_section;
     size_t passing = 0, warned = 0;
     for (int k = 0; k < static_cast<int>(gui::NodeType::Unknown); ++k) {
-        if (gui::IsReservedNodeTypeNumber(k)) continue;
         const auto type = static_cast<gui::NodeType>(k);
         for (const auto& parameters : settings) {
             cyxwiz::CompiledLayer layer;

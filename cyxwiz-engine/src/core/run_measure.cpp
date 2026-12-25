@@ -2,6 +2,7 @@
 
 #include "class_part_counts.h"
 #include "graph_compiler.h"
+#include "sound_gain.h"
 
 #include <cctype>
 #include <cmath>
@@ -38,6 +39,7 @@ RunMeasure CIndexMeasure() {
     RunMeasure m;
     m.key = kCIndexKey;
     m.name = "C-index";
+    m.task = "time_to_event";
     m.decimals = 3;
     m.fine_decimals = 4;
     m.val_what = "Harrell's C-index of the validation rows";
@@ -60,6 +62,7 @@ RunMeasure EqualErrorRateMeasure(const TrainingConfiguration& config) {
     RunMeasure m;
     m.key = kEqualErrorRateKey;
     m.name = "Equal error rate";
+    m.task = "verification";
     m.unit = "%";
     m.scale = 100.0;
     m.decimals = 1;
@@ -93,6 +96,7 @@ std::optional<RunMeasure> RunMeasureByKey(std::string_view key) {
 
 std::shared_ptr<const RunMeasure> RunMeasureOf(const TrainingConfiguration& config) {
     if (UsesTimeToEventTargets(config)) return std::make_shared<const RunMeasure>(CIndexMeasure());
+    if (UsesSoundTargets(config)) return std::make_shared<const RunMeasure>(SiSdrGainMeasure());
     if (config.pair_metrics && config.pair_every_pair)
         return std::make_shared<const RunMeasure>(EqualErrorRateMeasure(config));
     return nullptr;

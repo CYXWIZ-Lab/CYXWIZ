@@ -106,6 +106,10 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
         // lengths stop there, and after it the text's own hold
         // (FieldsReachingLayers).
         case gui::NodeType::DurationAverage:
+        // Gives samples, not the frames of its mask (TOFIX251 251.21d): the
+        // frames' lengths stop there, and after it the clips' own samples hold
+        // (ResolveSequencePaths).
+        case gui::NodeType::ApplyMask:
             return {true, false, false};
         case gui::NodeType::Concatenate: {
             // The word + POS fusion joins the two embeddings per token

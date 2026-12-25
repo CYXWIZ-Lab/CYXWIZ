@@ -36,7 +36,7 @@ bool NumberOf(const std::string& text, double& value) {
 }  // namespace
 
 TargetForm RunTargetForm(const TrainingConfiguration& config) {
-    if (UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config)) return TargetForm::Float;
+    if (UsesValueTargets(config)) return TargetForm::Float;
     // The Pair / Triplet Dataset Builder groups rows by their class id.
     if (config.metric_sampling != MetricSampling::None) return TargetForm::ClassIndex;
     if (UsesScalarBinaryTargets(config.loss_type)) return TargetForm::Float;
