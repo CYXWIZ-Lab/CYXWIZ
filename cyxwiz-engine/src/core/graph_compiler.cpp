@@ -6523,7 +6523,7 @@ TrainingConfiguration GraphCompiler::Compile(
             const gui::MLNode& feature = *unread.front();
             // Its frames are the trimmed recordings' with a Voice Activity before it.
             const gui::NodeLink* recordings = LinkInto(feature, 0, links);
-            if (const gui::MLNode* before = recordings ? FindNodeById(nodes, recordings->from_node) : nullptr;
+            if (const gui::MLNode* before = recordings ? FindNodeById(recordings->from_node, nodes) : nullptr;
                 before && before->type == gui::NodeType::VoiceActivity)
                 ExtractPreprocessing(*before, config);
             ExtractPreprocessing(feature, config);
@@ -7985,7 +7985,7 @@ TrainingConfiguration GraphCompiler::Compile(
         config.preprocessing_domain == PreprocessingDomain::Audio && sound.has_feature_node &&
         sound.options.frame_values.Spectral() &&
         (!config.preprocessing.has_normalization || config.preprocessing.norm_statistics == "same")) {
-        const gui::MLNode* feature = FindNodeById(nodes, sound.feature_node_id);
+        const gui::MLNode* feature = FindNodeById(sound.feature_node_id, nodes);
         const std::string name = feature ? feature->name : std::string("The feature node");
         AddIssue(config, IssueLevel::Warning,
                  "'" + name + "' adds frequencies in Hz to every frame, thousands beside values of a few tens, and no "
