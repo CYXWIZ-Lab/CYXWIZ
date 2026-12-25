@@ -618,7 +618,7 @@ void CheckRefusals() {
     refused(CompileCase(false, with_beside({{"Conv a", T::Conv1D, Conv(4, 3, "same"), {"input"}},
                                             {"Dense a", T::Dense, {{"units", "3"}}, {"Conv a"}}},
                                            "Dense a")),
-            "Dense a", "use Time Distributed, a Dense on every step, or end them with a Flatten or a Global Avg / Max Pool");
+            "Dense a", "use Time Distributed, a Dense on every step, or end them with a Flatten, a Global Avg / Max Pool or an Attentive Pool");
     refused(CompileCase(false, {{"Conv a", T::Conv1D, Conv(4, 3, "same"), {"input"}},
                                 {"Flat a", T::Flatten, {}, {"Conv a"}},
                                 {"Flat b", T::Flatten, {}, {"input"}},

@@ -756,7 +756,8 @@ void CheckWholeRecordingWords() {
     const auto config = Compile(a.g);
     Check(ErrorNode(config, "'Audio flatten' needs every recording to have the same number of frames, and a paired "
                             "speech batch is as long as its longest recording: end the frames first with an LSTM, "
-                            "GRU or RNN (return sequences off) or a Global Avg / Max Pool") == "Audio flatten",
+                            "GRU or RNN (return sequences off), a Global Avg / Max Pool or an Attentive Pool") ==
+              "Audio flatten",
           "a Flatten on the frames refused, naming no clip mode: " + ErrorsOf(config));
     std::string all;
     for (const auto& issue : config.issues) all += issue.message + "; ";

@@ -119,8 +119,9 @@ int main() {
           "total time keeps a tenth: " + (time ? time->value + " / " + time->line2 : ""));
     Check(cards.size() == 5, "five cards");
     // A change too small for the card's figures is none, neither good nor bad.
-    done.val_accuracy.y.back() = done.val_accuracy.y[done.val_accuracy.y.size() - 2] - 0.001;
-    cards = td::BuildCards(done);
+    td::RunFacts still = done;
+    still.val_accuracy.y.back() = still.val_accuracy.y[still.val_accuracy.y.size() - 2] - 0.001;
+    cards = td::BuildCards(still);
     vacc = Find(cards, "##kpi_val_acc");
     Check(vacc && vacc->change == "no change since epoch 9" && vacc->direction == 0 &&
               vacc->change_tone == td::Tone::Plain,

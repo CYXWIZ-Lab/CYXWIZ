@@ -65,7 +65,7 @@ struct Made {
         const auto built = BuildExecutableFromConfig(config, state.preparation.label_policy.get());
         if (!built.ok()) throw std::runtime_error("the made graph does not build: " + built.error_message);
         static int next = 0;
-        const std::filesystem::path checkpoint = folder / ("made" + std::to_string(next++));
+        const std::filesystem::path checkpoint = folder / ("made_speakers" + std::to_string(next++));
         std::string error;
         if (!SaveTrainingCheckpoint(checkpoint, CheckpointKind::Best, *built.model, *built.optimizer, state, error))
             throw std::runtime_error("the made checkpoint is not saved: " + error);
