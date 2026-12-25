@@ -3160,7 +3160,8 @@ void CheckScheduledValidationValues(
                   label + " should publish finite validation at epoch " +
                       std::to_string(epoch));
         } else {
-            Check(values[static_cast<size_t>(epoch - 1)] == -1.0f,
+            // A loss may be below 0 (a loss in dB): no number says "none".
+            Check(std::isnan(values[static_cast<size_t>(epoch - 1)]),
                   label + " should publish the skipped-validation sentinel at epoch " +
                       std::to_string(epoch));
         }

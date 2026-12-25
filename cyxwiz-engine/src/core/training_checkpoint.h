@@ -133,10 +133,13 @@ struct TrainingResumeRuntime {
     int scheduler_step_count = 0;
     float best_val_loss = 0.0f;       // +inf when no validation improved yet
     bool best_val_loss_set = false;
-    // A time-to-event run (TOFIX269 269.1) picks its best epoch by the
-    // highest validation C-index: the best so far, when one was scored.
-    float best_val_c_index = 0.0f;
-    bool best_val_c_index_set = false;
+    // The run's own measure (run_measure.h) by its key ("c_index": the C-index
+    // of a time-to-event run, TOFIX269 269.1); empty: none. A run its measure
+    // judges picks its best epoch by it: the best so far, when one was scored.
+    // The files keep both under the key: early_stopping.best_val_<key>,
+    // histories.<key> and histories.val_<key>.
+    std::string measure;
+    std::optional<float> best_val_measure;
     int epochs_without_improvement = 0;
     std::int64_t model_seed = -1;      // < 0: unseeded run (resume not exact)
     std::int64_t dataloader_seed = -1;
@@ -158,7 +161,8 @@ struct TrainingResumeRuntime {
     // checkpoint written before these were kept).
     std::vector<float> margin_history, reward_accuracy_history;
     std::vector<float> val_margin_history, val_reward_accuracy_history;
-    std::vector<float> c_index_history, val_c_index_history;  // time to event
+    // The measure's; NaN: an epoch with nothing to measure (null in the file).
+    std::vector<float> measure_history, val_measure_history;
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
     std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };

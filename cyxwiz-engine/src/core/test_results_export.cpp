@@ -48,7 +48,7 @@ bool WriteFile(const std::string& path, const std::string& content, std::string*
 }
 
 bool Classification(const TestingMetrics& m) {
-    return !m.regression_mode && !m.causal_lm_mode && !m.time_to_event_mode;
+    return !m.regression_mode && !m.causal_lm_mode && !MeasuredInsteadOfAccuracy(m.measure);
 }
 
 // The shortest text that reads back as the same number.
@@ -63,6 +63,30 @@ std::string Shortest(T value) {
 // A risk as written: the model computes it in 32-bit, so its shortest float
 // text ("0.29340887", not the double's "0.2934088706970215").
 std::string RiskText(double risk) { return Shortest(static_cast<float>(risk)); }
+
+// The run's own measure (run_measure.h) as summary lines: "C-index,0.718",
+// "C-index (text),...", its named figures and its note.
+void WriteMeasureCsv(std::ostringstream& out, const TestingMetrics& m) {
+    if (!m.measure) return;
+    const std::string& name = m.measure->name;
+    if (m.test_measure.value) out << Field(name) << "," << *m.test_measure.value << "\n";
+    if (!m.test_measure.text.empty()) out << Field(name + " (text)") << "," << Field(m.test_measure.text) << "\n";
+    for (const RunMeasureFigure& figure : m.test_measure.figures)
+        if (!figure.name.empty()) out << Field(figure.name) << "," << figure.value << "\n";
+    if (!m.test_measure.note.empty()) out << Field(name + " note") << "," << Field(m.test_measure.note) << "\n";
+}
+
+// The same as JSON fields, under the measure's key: c_index, c_index_text,
+// c_index_note and one c_index_<figure> per named figure.
+void WriteMeasureJson(nlohmann::json& j, const TestingMetrics& m) {
+    if (!m.measure) return;
+    const std::string& key = m.measure->key;
+    if (m.test_measure.value) j[key] = *m.test_measure.value;
+    j[key + "_text"] = m.test_measure.text;
+    for (const RunMeasureFigure& figure : m.test_measure.figures)
+        if (!figure.name.empty()) j[key + "_" + figure.key] = figure.value;
+    if (!m.test_measure.note.empty()) j[key + "_note"] = m.test_measure.note;
+}
 
 // The same for JSON, whose numbers are doubles: the double nearest that text.
 double RiskNumber(double risk) {
@@ -82,13 +106,12 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
     if (std::isfinite(m.test_loss)) out << "Loss," << m.test_loss << "\n";  // a table read as a test has none
     out << "Samples," << m.total_samples << "\n";
     if (!m.source_dataset.empty()) out << "Tested table," << Field(m.source_dataset) << "\n";
+    WriteMeasureCsv(out, m);
     if (m.causal_lm_mode) {
         out << "Valid target tokens," << m.total_target_values << "\n";
         out << "Token accuracy," << m.test_accuracy << "\n";
-    } else if (m.time_to_event_mode) {
-        if (m.test_c_index >= 0.0f) out << "C-index," << m.test_c_index << "\n";
-        if (!m.test_c_index_text.empty()) out << "C-index (text)," << Field(m.test_c_index_text) << "\n";
-        if (!m.c_index_note.empty()) out << "C-index note," << Field(m.c_index_note) << "\n";
+    } else if (MeasuredInsteadOfAccuracy(m.measure)) {
+        // The measure's lines alone: no accuracy, MAE or RMSE.
     } else if (m.regression_mode) {
         out << "Target values," << m.total_target_values << "\n";
         out << "MAE," << m.test_mae << "\n";
@@ -184,6 +207,7 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
     j["time_seconds"] = m.total_time_seconds;
     j["samples_per_second"] = m.samples_per_second;
     if (!m.source_dataset.empty()) j["tested_table"] = m.source_dataset;
+    WriteMeasureJson(j, m);
     if (m.causal_lm_mode) {
         j["valid_target_tokens"] = m.total_target_values;
         j["token_accuracy"] = m.test_accuracy;
@@ -193,9 +217,6 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
             j["reward_accuracy"] = m.test_reward_accuracy;
         }
     } else if (m.time_to_event_mode) {
-        if (m.test_c_index >= 0.0f) j["c_index"] = m.test_c_index;
-        j["c_index_text"] = m.test_c_index_text;
-        if (!m.c_index_note.empty()) j["c_index_note"] = m.c_index_note;
         nlohmann::json out_rows = nlohmann::json::array();
         for (size_t i = 0; i < m.risks.size(); ++i) {
             nlohmann::json row = {{"risk", RiskNumber(m.risks[i])}};
@@ -305,6 +326,7 @@ std::string ClassLabel(const TestingMetrics& m, int index) {
 std::vector<RowPrediction> RowPredictionChoices(const TestingMetrics& m) {
     if (m.causal_lm_mode || m.metric_learning_mode) return {};
     if (m.time_to_event_mode || m.regression_mode) return {RowPrediction::Value};
+    if (!Classification(m)) return {};  // its measure alone
     return {RowPrediction::Class, RowPrediction::Probability};
 }
 

@@ -43,11 +43,11 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
         double previous, latest;
         bool percent, lower_is_better, show;
     };
-    const bool classification = !b.regression_mode && !b.causal_lm_mode && !b.time_to_event_mode;
+    const bool measured_only = MeasuredInsteadOfAccuracy(b.measure);
+    const bool classification = !b.regression_mode && !b.causal_lm_mode && !measured_only;
     const Row rows[] = {
         {"Loss", a.test_loss, b.test_loss, false, true, true},
-        {"C-index", a.test_c_index, b.test_c_index, false, false, b.time_to_event_mode && a.time_to_event_mode},
-        {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, !b.regression_mode && !b.time_to_event_mode},
+        {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, !b.regression_mode && !measured_only},
         {"Macro precision", a.macro_precision, b.macro_precision, true, false, classification},
         {"Macro recall", a.macro_recall, b.macro_recall, true, false, classification},
         {"Macro F1", a.macro_f1, b.macro_f1, true, false, classification},
@@ -74,6 +74,22 @@ void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
         out.change = text;
         if (delta != 0.0) out.change_tone = (r.lower_is_better ? delta < 0.0 : delta > 0.0) ? Tone::Ok : Tone::Warning;
         v.comparison.push_back(std::move(out));
+        // The model's own measure, when both tests have it: after the loss.
+        if (&r == &rows[0] && a.measure && b.measure && a.measure->key == b.measure->key) {
+            const RunMeasure& measure = *b.measure;
+            const std::optional<double> before = a.test_measure.value, now = b.test_measure.value;
+            ComparisonRow row;
+            row.metric = measure.name;
+            row.previous = before ? FineMeasureText(measure, *before) : measure.none_test;
+            row.latest = now ? FineMeasureText(measure, *now) : measure.none_test;
+            if (before && now) {
+                const double change = *now - *before;
+                row.change = (change < 0.0 ? "-" : "+") + MeasureChangeText(measure, change);
+                if (change != 0.0)
+                    row.change_tone = BetterMeasure(measure, *now, *before) ? Tone::Ok : Tone::Warning;
+            }
+            v.comparison.push_back(std::move(row));
+        }
     }
     if (a.partial || b.partial)
         v.comparison_note = a.partial && b.partial ? "Both runs were quick tests (first batches only)."
@@ -101,7 +117,7 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     View v;
     v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression" : m.time_to_event_mode ? "time_to_event"
            : m.metric_learning_mode ? "metric_learning" : "classification";
-    v.classification = !m.causal_lm_mode && !m.regression_mode && !m.time_to_event_mode;
+    v.classification = !m.causal_lm_mode && !m.regression_mode && !MeasuredInsteadOfAccuracy(m.measure);
     v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples") +
                  (m.total_time_seconds > 0.0f ? ", " + Fixed(m.total_time_seconds, 2) + " s" : std::string());
     if (m.partial)
@@ -123,19 +139,16 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
                        {Percent(m.test_reward_accuracy), "Reward accuracy",
                         "Share of pairs where the model prefers the chosen answer."}};
         }
-    } else if (m.time_to_event_mode) {
-        // Time to event (TOFIX269 269.1): the ranking the model is judged by.
-        v.headline = "Test C-index " + (m.test_c_index_text.empty() ? std::string("no comparable pairs")
-                                                                     : m.test_c_index_text);
+    } else if (MeasuredInsteadOfAccuracy(m.measure)) {
+        // The model's own measure is what it is judged by (a time-to-event
+        // model's C-index, TOFIX269 269.1).
+        v.headline = "Test " + m.measure->name + " " + MeasureTestWords(*m.measure, m.test_measure);
         v.headline_tone = Tone::Neutral;
-        if (std::isfinite(m.test_loss)) v.chips.push_back({"Cox loss " + Fixed(m.test_loss, 4), Tone::Neutral});
+        if (std::isfinite(m.test_loss))
+            v.chips.push_back({(m.time_to_event_mode ? "Cox loss " : "loss ") + Fixed(m.test_loss, 4), Tone::Neutral});
         if (m.batches_without_event > 0)
             v.chips.push_back({Count(static_cast<long long>(m.batches_without_event)) + " batches with no event",
                                Tone::Warning});
-        const std::string about = "Harrell's C-index: the share of comparable pairs of test rows the model orders "
-                                  "right (0.5 is chance, 1 a perfect ranking).";
-        v.note = m.c_index_note.empty() ? (v.note.empty() ? about : about + " " + v.note)
-                                        : m.c_index_note + (v.note.empty() ? "" : " " + v.note);
     } else if (m.regression_mode) {
         v.headline = "MAE " + Fixed(m.test_mae, 4);
         v.headline_tone = Tone::Neutral;
@@ -162,6 +175,18 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
                        {Fixed(m.macro_f1, 4), "macro F1"},
                        {Fixed(m.weighted_f1, 4), "weighted F1"}};
         }
+    }
+    // The model's own measure: its tiles (the value with its detail, then the
+    // figures that have a name), and what it means or why it is not what was
+    // asked for.
+    if (m.measure) {
+        if (!m.test_measure.detail.empty())
+            v.measure_tiles.push_back(
+                {m.measure->name, MeasureTestWords(*m.measure, m.test_measure), m.test_measure.detail});
+        for (const RunMeasureFigure& figure : m.test_measure.figures)
+            if (!figure.name.empty()) v.measure_tiles.push_back({figure.name, figure.text, figure.detail});
+        const std::string& about = m.test_measure.note.empty() ? m.measure->test_about : m.test_measure.note;
+        if (!about.empty()) v.note = v.note.empty() ? about : about + " " + v.note;
     }
     // A graph that reads several inputs keeps no rows (TOFIX251 251.13).
     if (!m.rows_note.empty()) v.note = v.note.empty() ? m.rows_note : m.rows_note + " " + v.note;

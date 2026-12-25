@@ -381,8 +381,12 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     const bool classifier_decision = !config_.decision.Empty() && !value_mode && config_.metric_sampling == MetricSampling::None;
     const std::string applied = classifier_decision ? DescribeModelDecision(config_.decision, {}) : std::string();
     const bool calibrated = classifier_decision && config_.decision.calibration != ModelDecision::Calibration::None;
-    UpdateMetrics([regression_mode, time_to_event, &source_dataset, &kept_shape, &applied, calibrated](TestingMetrics& m) {
+    const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config_);
+    UpdateMetrics([regression_mode, time_to_event, &measure, &source_dataset, &kept_shape, &applied,
+                   calibrated](TestingMetrics& m) {
         m.time_to_event_mode = time_to_event;
+        m.measure = measure;
+        m.test_measure = {};
         m.current_batch = 0;
         m.total_batches = 0;
         m.total_samples = 0;
@@ -534,20 +538,25 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
             const float mae = metrics.Mae();
             const float rmse = metrics.Rmse();
             const uint64_t values = metrics.totals.regression_values;
+            // The C-index's own rows are kept too; any other measure is its value.
             std::optional<PassConcordance> concordance;
-            if (metrics.TimeToEvent())
+            std::optional<RunMeasureValue> measured;
+            if (metrics.TimeToEvent()) {
                 concordance = ReadPassConcordance(metrics, config_, batches.Batcher(), "TestExecutor::ReadTestConcordance",
                                                   "the test rows");
+                measured = MeasureValueOf(*concordance);
+            } else {
+                measured = ReadPassMeasure(pass, config_, batches.Batcher(), "TestExecutor::ReadTestMeasure",
+                                           "the test rows");
+            }
             UpdateMetrics([&](TestingMetrics& m) {
                 m.test_loss = loss;
                 m.loss_parts = parts;
                 m.loss_parts_note = parts_note;
+                if (measured) m.test_measure = std::move(*measured);
                 if (concordance) {
-                    m.test_c_index = static_cast<float>(concordance->result.index.value_or(-1.0));
-                    m.test_c_index_text = DescribeConcordance(concordance->result);
                     m.test_c_index_strata = concordance->result.strata;
                     m.test_events = concordance->result.events;
-                    m.c_index_note = concordance->note;
                     m.batches_without_event = concordance->batches_without_event;
                     // The rows the C-index read, in its order (the same batches as row_ids).
                     if (concordance->row_ids.size() == concordance->risks.size()) m.row_ids = concordance->row_ids;
@@ -598,8 +607,10 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     final_metrics = GetMetrics();
     spdlog::info("TestExecutor: Testing complete");
     spdlog::info("  Loss: {:.4f}", final_metrics.test_loss);
-    if (final_metrics.time_to_event_mode) {
-        spdlog::info("  C-index: {}", final_metrics.test_c_index_text);
+    if (final_metrics.measure)
+        spdlog::info("  {}: {}", final_metrics.measure->name, MeasureTestWords(*final_metrics.measure, final_metrics.test_measure));
+    if (MeasuredInsteadOfAccuracy(final_metrics.measure)) {
+        // No accuracy, MAE or RMSE.
     } else if (final_metrics.regression_mode) {
         spdlog::info("  MAE: {:.4f}", final_metrics.test_mae);
         spdlog::info("  RMSE: {:.4f}", final_metrics.test_rmse);

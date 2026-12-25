@@ -156,7 +156,7 @@ struct CrossValidationFoldData {
     int64_t trained_rows = 0;
     int64_t scored_rows = 0;
     int64_t validated_rows = 0;  // the validation part's rows its validation batcher served
-    std::vector<double> val_c_index_history;  // time to event: the validation part's C-index each epoch
+    std::vector<double> val_c_index_history;  // time to event: the validation part's C-index each epoch (NaN: none)
     int restored_epoch = 0;                   // the best epoch restored before scoring (0: none)
 };
 

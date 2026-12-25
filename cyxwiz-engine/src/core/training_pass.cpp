@@ -425,6 +425,38 @@ PassConcordance ReadPassConcordance(const PassMetrics& metrics, const TrainingCo
     return out;
 }
 
+RunMeasureValue MeasureValueOf(const PassConcordance& concordance) {
+    RunMeasureValue out;
+    out.value = concordance.result.index;
+    out.text = DescribeConcordance(concordance.result);
+    out.note = concordance.note;
+    out.log_extra = ", batches without an event=" + std::to_string(concordance.batches_without_event) + " of " +
+                    std::to_string(concordance.batches);
+    const auto count = [&out](const char* key, size_t value) {
+        RunMeasureFigure figure;
+        figure.key = key;
+        figure.value = static_cast<double>(value);
+        out.figures.push_back(std::move(figure));
+    };
+    count("batches", concordance.batches);
+    count("batches_without_event", concordance.batches_without_event);
+    if (concordance.result.stratified) {
+        count("strata", concordance.result.strata.size());
+        out.qualifier = "mean of " + std::to_string(concordance.result.strata.size()) + " strata";
+    }
+    return out;
+}
+
+std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const TrainingConfiguration& config,
+                                               const IBatcher* batcher, std::string_view operation,
+                                               const std::string& where) {
+    const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config);
+    if (!measure) return std::nullopt;
+    if (measure->key == kCIndexKey)
+        return MeasureValueOf(ReadPassConcordance(pass.Part(0), config, batcher, operation, where));
+    throw std::runtime_error("the run's measure '" + measure->key + "' is not read from its passes");
+}
+
 float PassMetrics::Accuracy() {
     if (!sequences_) return static_cast<float>(totals.Accuracy());
     FinalizeSequenceTagMetricRates(tags);

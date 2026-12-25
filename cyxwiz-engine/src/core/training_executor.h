@@ -16,11 +16,12 @@
 #include "training_scheduler_controller.h"
 #include "training_randomness.h"
 #include "training_checkpoint.h"
-#include "concordance_collector.h"
+#include "run_measure.h"
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/optimizer.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/loss.h>
+#include <cmath>
 #include <functional>
 #include <atomic>
 #include <mutex>
@@ -146,26 +147,17 @@ struct TrainingRunLive {
     float train_reward_accuracy = 0.0f;
     float val_reward_accuracy = 0.0f;
     float test_reward_accuracy = 0.0f;
-    // Time to event (TOFIX269 269.1): Harrell's C-index of the epoch's
-    // training rows (each scored as its batch trained, as train accuracy is)
-    // and of the latest validation pass, -1 without a comparable pair. The
-    // text names each stratum when the Cox Loss has a strata column ("0.641
-    // (A 0.652, B 0.630)"). Batches without an event add nothing to the loss;
-    // they are counted. The best epoch is the highest validation C-index.
-    bool time_to_event_metrics = false;
-    float train_c_index = -1.0f;
-    float val_c_index = -1.0f;
-    float test_c_index = -1.0f;  // the held-out test rows', after training
-    std::string train_c_index_text;
-    std::string val_c_index_text;
-    std::string test_c_index_text;
-    std::string c_index_note;  // why the strata could not be used, when they could not
-    size_t val_strata = 0;     // > 0: the validation C-index is the mean over these strata
-    size_t train_batches = 0;
-    size_t train_batches_without_event = 0;
-    size_t val_batches_without_event = 0;
-    float best_val_c_index = -1.0f;
-    int best_c_index_epoch = 0;
+    // The run's own measure beside its loss (run_measure.h: a time-to-event
+    // run's C-index); null: none. Its value over the epoch's training rows
+    // (each scored as its batch trained, as train accuracy is), the latest
+    // validation pass and, after training, the held-out test. The best
+    // validation value so far and its epoch when the measure judges the run.
+    std::shared_ptr<const RunMeasure> measure;
+    RunMeasureValue train_measure;
+    RunMeasureValue val_measure;
+    RunMeasureValue test_measure;
+    std::optional<float> best_val_measure;
+    int best_measure_epoch = 0;
 
     // Timing
     float epoch_time_seconds = 0.0f;   // the epoch's training and validation
@@ -217,10 +209,10 @@ struct TrainingRunSeries {
     std::vector<float> val_accuracy_history;
     std::vector<float> val_mae_history;
     std::vector<float> val_rmse_history;
-    // Time to event: the C-index an epoch (validation: an epoch that
-    // validated, -1 without a comparable pair); empty for any other loss.
-    std::vector<float> c_index_history;
-    std::vector<float> val_c_index_history;
+    // The run's measure an epoch (validation: an epoch that validated), NaN
+    // when a pass had nothing to measure; empty without a measure.
+    std::vector<float> measure_history;
+    std::vector<float> val_measure_history;
     // Preference Loss (DPO): one entry an epoch (validation: an epoch that
     // validated); empty for any other loss.
     std::vector<float> margin_history;
@@ -252,7 +244,7 @@ struct ObjectiveEvaluationMetrics {
     // order (`loss` is their total); empty with one.
     std::vector<float> losses;
     PreferenceMarginTotals margins;  // a preference (DPO) pass's pairs
-    std::optional<PassConcordance> concordance;  // a time-to-event pass's C-index
+    std::optional<RunMeasureValue> measure;  // the run's measure over this pass
 };
 
 // One batch as the training and evaluation loops see it, and one pass's
@@ -260,6 +252,11 @@ struct ObjectiveEvaluationMetrics {
 struct TrainingStepInput;
 class TrainingPassBatches;
 class RunObjective;
+
+// An epoch's validation loss, as the callbacks and hooks below get it, is of
+// an epoch that validated: NaN when validation skipped it (a loss in dB is
+// below 0, so no number says "none").
+inline bool EpochValidated(float val_loss) { return !std::isnan(val_loss); }
 
 /**
  * Callback types for training progress
@@ -684,7 +681,7 @@ private:
     int hook_total_epochs_ = 0;  // the run's epochs, for plugin batch hooks
     int resume_model_seed_ = -1;
     float resume_best_val_loss_ = 0.0f;
-    std::optional<float> resume_best_val_c_index_;  // a time-to-event run's best so far
+    std::optional<float> resume_best_val_measure_;  // the best so far of a run its measure judges
     int resume_epochs_without_improvement_ = 0;
     // The Train role's transform (its batcher's), kept in checkpoints.
     std::optional<RoleTransform> train_role_transform_;

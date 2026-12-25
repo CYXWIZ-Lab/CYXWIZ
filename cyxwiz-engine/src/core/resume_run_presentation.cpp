@@ -183,6 +183,14 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         reward = rewards[i - first];
         return true;
     };
+    // The measure's value of entry `i` of a loss history of `losses` entries;
+    // a shorter series covers the latest ones, as above.
+    const auto measure_at = [](size_t i, size_t losses, const std::vector<float>& values) -> std::optional<double> {
+        if (values.empty() || values.size() > losses || i >= losses) return std::nullopt;
+        const size_t first = losses - values.size();
+        if (i < first || !std::isfinite(values[i - first])) return std::nullopt;
+        return static_cast<double>(values[i - first]);
+    };
     for (int epoch = 1; epoch <= completed; ++epoch) {
         const size_t i = static_cast<size_t>(epoch - 1);
         if (i >= restored.loss_history.size()) break;
@@ -197,6 +205,7 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         if (e.train_losses.size() != restored.loss_histories.size()) e.train_losses.clear();
         e.has_margin = preference_at(i, restored.loss_history.size(), restored.margin_history,
                                      restored.reward_accuracy_history, e.train_margin, e.train_reward_accuracy);
+        e.train_measure = measure_at(i, restored.loss_history.size(), restored.measure_history);
         out.push_back(e);
     }
     // The validation series: one entry for each epoch that validated.
@@ -210,7 +219,7 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
     }
     for (size_t v = 0; v < validated.size() && v < restored.val_loss_history.size(); ++v) {
         ResumedEpoch& e = out[validated[v]];
-        e.val_loss = at(restored.val_loss_history, v);
+        e.val_loss = static_cast<double>(restored.val_loss_history[v]);
         e.val_accuracy = at(restored.val_accuracy_history, v);
         e.val_mae = at(restored.val_mae_history, v);
         e.val_rmse = at(restored.val_rmse_history, v);
@@ -219,6 +228,7 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         if (e.val_losses.size() != restored.loss_histories.size()) e.val_losses.clear();
         e.has_val_margin = preference_at(v, restored.val_loss_history.size(), restored.val_margin_history,
                                          restored.val_reward_accuracy_history, e.val_margin, e.val_reward_accuracy);
+        e.val_measure = measure_at(v, restored.val_loss_history.size(), restored.val_measure_history);
     }
     return out;
 }

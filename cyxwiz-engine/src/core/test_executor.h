@@ -3,6 +3,7 @@
 #include "concordance_index.h"
 #include "graph_compiler.h"
 #include "metric_learning_metrics.h"
+#include "run_measure.h"
 #include "dataset_batcher.h"
 #include "test_dataset_selection.h"
 #include "training_recipe.h"
@@ -102,14 +103,13 @@ struct TestingMetrics {
     float weighted_f1 = 0.0f;
     bool regression_mode = false;
     bool causal_lm_mode = false;
-    // A time-to-event model (Cox Loss, TOFIX269 269.1): Harrell's C-index of
-    // the test rows (-1 without a comparable pair), its text naming each
-    // stratum when the loss has a strata column, and why the strata could not
-    // be used, when they could not. No accuracy or class results.
+    // The model's own measure (run_measure.h: a time-to-event model's C-index)
+    // and its value over the test rows; null: none.
+    std::shared_ptr<const RunMeasure> measure;
+    RunMeasureValue test_measure;
+    // A time-to-event model (Cox Loss, TOFIX269 269.1), scored by its C-index
+    // (the measure). No accuracy or class results.
     bool time_to_event_mode = false;
-    float test_c_index = -1.0f;
-    std::string test_c_index_text;
-    std::string c_index_note;
     // Each stratum's C-index (by name) and the events among the test rows
     // (cross-validation's per-fold results, TOFIX272 272.2).
     std::vector<StratumConcordance> test_c_index_strata;

@@ -81,6 +81,12 @@ for 3 epochs.", and Run details shows the stop code
 example "7 of 10 epochs". An early stop is a controlled end, not a failure:
 the best checkpoint is loaded back as for a finished run.
 
+A time-to-event run is judged by its C-index instead: the best checkpoint
+is the epoch with the highest validation C-index, patience counts the checks
+without a new best one, and the stop code is
+`validation_c_index_plateau_patience_3`. After each validation the Console
+says which epoch leads: `Best so far: epoch 21, val_c_index=0.731`.
+
 A plugin can also end a run early; Run details then shows
 `plugin_requested_early_stop`.
 

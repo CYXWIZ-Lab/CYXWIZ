@@ -103,9 +103,10 @@ std::optional<double> StratumIndex(const CrossValidationScores& s, const std::st
 std::optional<SingleTest> SingleTestOf(const TestingMetrics& m) {
     if (m.causal_lm_mode) return std::nullopt;
     if (m.time_to_event_mode) {
-        if (m.test_c_index < 0.0f) return std::nullopt;
-        return SingleTest{CrossValidationTarget::TimeToEvent, static_cast<double>(m.test_c_index)};
+        if (!m.test_measure.value) return std::nullopt;
+        return SingleTest{CrossValidationTarget::TimeToEvent, *m.test_measure.value};
     }
+    if (MeasuredInsteadOfAccuracy(m.measure)) return std::nullopt;  // another measure is not in the table
     if (m.regression_mode) return SingleTest{CrossValidationTarget::Numbers, static_cast<double>(m.test_mae)};
     return SingleTest{CrossValidationTarget::Classes, static_cast<double>(m.test_accuracy)};
 }
