@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include "../plugin/registries/plugin_training_hook_manager.h"
+#include "noise_removal.h"
 #include "normalize_from_training.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
@@ -56,8 +57,9 @@ std::vector<TrainingPlotPanel::RunLoss> DashboardLosses(const TrainingConfigurat
         // A padded target is read by each row's length (the loss refuses it
         // otherwise): the audio's frames, or a text part's tokens.
         if (loss.target_padded)
-            shown.scope = loss.target_part == "audio" ? training_dashboard::LossScope::RealFrames
-                                                      : training_dashboard::LossScope::RealTokens;
+            shown.scope = loss.target_part == "audio"      ? training_dashboard::LossScope::RealFrames
+                          : loss.target_part == kCleanPart ? training_dashboard::LossScope::OwnSamples
+                                                           : training_dashboard::LossScope::RealTokens;
         out.push_back(std::move(shown));
     }
     return out;
@@ -1187,7 +1189,7 @@ void TrainingManager::TrainingThreadFunc(
             exec && exec->GetConfig().sequence_batch.enabled;
         const bool regression_mode =
             exec && UsesRegressionMetrics(exec->GetConfig());
-        const TrainingRunLive objective_metrics = exec
+        TrainingRunLive objective_metrics = exec
             ? exec->GetLiveMetrics()
             : TrainingRunLive{};
         const bool validated = EpochValidated(val_loss);
@@ -1199,6 +1201,13 @@ void TrainingManager::TrainingThreadFunc(
         // place of accuracy, MAE and RMSE.
         const std::shared_ptr<const RunMeasure> measure = objective_metrics.measure;
         const bool measured_only = TrainMeasuredOnly(measure);
+        // The run judges this epoch after this callback, by the same rule: the
+        // best shown is not one epoch behind.
+        if (measure && measure->judges_run && measure_validated &&
+            BecomesBest(*measure, objective_metrics.val_measure.value, objective_metrics.best_val_measure)) {
+            objective_metrics.best_val_measure = static_cast<float>(*objective_metrics.val_measure.value);
+            objective_metrics.best_measure_epoch = epoch;
+        }
         {
             std::lock_guard<std::mutex> lock(metrics_mutex_);
             cached_metrics_.current_epoch = epoch;
@@ -1343,8 +1352,9 @@ void TrainingManager::TrainingThreadFunc(
                 }
                 facts.latest_train = run.train_measure;
                 facts.latest_val = run.val_measure;
-                facts.best_epoch = run.best_measure_epoch;
-                if (run.best_val_measure) facts.best = static_cast<double>(*run.best_val_measure);
+                facts.best_epoch = objective_metrics.best_measure_epoch;
+                if (objective_metrics.best_val_measure)
+                    facts.best = static_cast<double>(*objective_metrics.best_val_measure);
                 panel->SetMeasureFacts(std::move(facts));
             }
             // Pair / Retrieval Metrics (TOFIX140 A5), in percent like accuracy.

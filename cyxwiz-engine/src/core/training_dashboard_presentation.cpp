@@ -199,6 +199,7 @@ std::string LossScopeWords(LossScope scope) {
     switch (scope) {
         case LossScope::RealFrames: return "over real frames only";
         case LossScope::RealTokens: return "over real tokens only";
+        case LossScope::OwnSamples: return "over each clip's own samples";
         case LossScope::EveryRow: break;
     }
     return "over every row";

@@ -32,8 +32,9 @@ struct Point {
 };
 
 // What a loss averages over (the Data Loader's lengths of its target): every
-// row's values, or a padded target's real audio frames or text tokens only.
-enum class LossScope { EveryRow, RealFrames, RealTokens };
+// row's values, a padded target's real audio frames or text tokens only, or a
+// clean clip's own samples.
+enum class LossScope { EveryRow, RealFrames, RealTokens, OwnSamples };
 
 // One loss of a graph with several (TOFIX251 251.15): its own values (not
 // times its weight), as the run's are kept.
@@ -293,7 +294,8 @@ std::string MeasureCurveName(const RunMeasure& measure, bool validation);
 constexpr int kTotalLossColour = 4;  // the training-loss colour (coral)
 // The theme series colour of loss `index` (1, 3, 2, 5, 0, then again).
 int LossColour(size_t index);
-// "over real frames only", "over real tokens only", "over every row".
+// "over real frames only", "over real tokens only", "over each clip's own
+// samples", "over every row".
 std::string LossScopeWords(LossScope scope);
 // The total from the labels and weights: "1 x mel + 0.1 x durations", with a
 // times sign for the x.

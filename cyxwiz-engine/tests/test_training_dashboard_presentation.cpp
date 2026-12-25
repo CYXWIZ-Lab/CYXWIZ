@@ -660,6 +660,8 @@ int main() {
           "two losses: the loss card's line");
     Check(td::LossColour(0) == 1 && td::LossColour(4) == 0 && td::LossColour(5) == 1, "loss colours cycle after five");
     Check(td::LossScopeWords(td::LossScope::EveryRow) == "over every row", "a table's loss: over every row");
+    Check(td::LossScopeWords(td::LossScope::OwnSamples) == "over each clip's own samples",
+          "a sound's loss: over each clip's own samples");
 
     if (g_failures) {
         std::printf("%d training dashboard checks failed\n", g_failures);
