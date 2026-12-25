@@ -145,7 +145,7 @@ void CheckClips(const json& c) {
 }
 
 void CheckEdges(const json& c) {
-    std::cout << "A silent target, a silent prediction, a prediction equal to the target\n";
+    std::cout << "A silent target, a silent prediction, a prediction equal to the target, a target near the floor\n";
     const Sounds s(c);
     const std::vector<StftResolution> resolutions = Resolutions(c.at("resolutions"));
     CheckLoss("SI-SDR, edges", SISDRLoss(), s, c.at("si_sdr"));

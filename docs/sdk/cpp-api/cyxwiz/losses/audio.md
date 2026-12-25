@@ -31,7 +31,7 @@ loss = -10 log10((|a s|^2 + eps) / (|e - a s|^2 + eps)).
 
 The prediction's level does not matter (a s is the part of e that is the target), so nothing holds the output to the target's level. zero_mean takes each clip's mean off both first, as the paper does for recordings with a constant offset; off by default.
 
-Finite everywhere, as is its gradient: a prediction equal to the target gives -10 log10((|s|^2 + eps) / eps), the lowest loss it can have; a silent prediction gives 0 with gradient 0. A silent target has no level to compare with: its loss is 10 log10((|e|^2 + eps) / eps), 0 where the prediction is silent too and larger the louder it is (110 dB for |e|^2 = 1000 at the default eps), and its gradient makes the prediction quieter.
+Finite everywhere, as is its gradient: a prediction equal to the target gives -10 log10((|s|^2 + eps) / eps), the lowest loss it can have; a silent prediction gives 0 with gradient 0. A silent target, |s|^2 &lt;= eps, has no level to compare with: that clip counts 0 with gradient 0, whatever the prediction (the formula alone would give up to 110 dB there and outweigh the other clips). A loss that sees the level teaches silence; the multi-resolution STFT loss does.
 
 - `explicit SISDRLoss(bool zero_mean = false, float eps = 1e-8f, Reduction reduction = Reduction::Mean)`: Throws std::invalid_argument for an eps that is not a number above 0.
 - `Tensor Forward(const Tensor& predictions, const Tensor& targets) override`
@@ -69,7 +69,7 @@ At each resolution, with S and E the magnitudes of target and prediction, sqrt(r
 
 convergence_weight x |S - E| / |S| (|.| the root of the sum of squares) + magnitude_weight x mean |log S - log E|,
 
-and a clip's loss is the mean over the resolutions. The floor keeps both terms and the gradient finite where a sound is silent; where S = E the gradient is 0. A target that is silent throughout leaves only the floor to divide by, so its convergence is in the hundreds and outweighs the other clips: train on clips whose target holds sound, or with convergence_weight 0. The STFT is torch.stft's with a periodic Hann window, center and reflect padding, each clip at its own end.
+and a clip's loss is the mean over the resolutions. The floor keeps both terms and the gradient finite where a sound is silent; where S = E the gradient is 0. A target whose mean power at a resolution is not above the floor has no size to compare with: its convergence counts 0 there, and the log magnitudes alone teach the prediction to be silent. The STFT is torch.stft's with a periodic Hann window, center and reflect padding, each clip at its own end.
 
 A resolution needs clips longer than n_fft / 2 samples. A batch shorter than that is refused; a shorter clip in a longer batch has no frame there, and that resolution counts 0 in its mean.
 

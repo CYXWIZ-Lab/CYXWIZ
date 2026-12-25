@@ -463,9 +463,9 @@
    "generator_sha256": "cc295a1a94d710f1136920fe05b71efa65cfd9b62ef6d07906c07d09658dcdc0"
   },
   "sound_losses_pytorch.json": {
-   "fixture_sha256": "3326b1f29f4b98c3d87709cb40b664e100b518c0d009d76974f4fd7009546774",
+   "fixture_sha256": "c813030e03cde24ec0740006b05ca51c4c01e3023ba7270ed51ff4c0597dfbcd",
    "generator": "reference/generate_sound_loss_fixtures.py",
-   "generator_sha256": "e3ae6023fd91318711b10d26fb214925b17cbe535bc7e55302b82420098d84bd"
+   "generator_sha256": "ab543c3b58b2be67bf59a1706e42573c86d0a69f2028229ab8aa42594324fc51"
   },
   "sparse_linear_pytorch.json": {
    "fixture_sha256": "db97ed8d077c1250b63d23dbfe46fa6e6af3a7e15d8e0d9b83f65eae1ee16061",

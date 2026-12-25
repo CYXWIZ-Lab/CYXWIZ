@@ -38,10 +38,11 @@ namespace cyxwiz {
  *
  * Finite everywhere, as is its gradient: a prediction equal to the target gives
  * -10 log10((|s|^2 + eps) / eps), the lowest loss it can have; a silent
- * prediction gives 0 with gradient 0. A silent target has no level to compare
- * with: its loss is 10 log10((|e|^2 + eps) / eps), 0 where the prediction is
- * silent too and larger the louder it is (110 dB for |e|^2 = 1000 at the default
- * eps), and its gradient makes the prediction quieter.
+ * prediction gives 0 with gradient 0. A silent target, |s|^2 <= eps, has no
+ * level to compare with: that clip counts 0 with gradient 0, whatever the
+ * prediction (the formula alone would give up to 110 dB there and outweigh the
+ * other clips). A loss that sees the level teaches silence; the multi-resolution
+ * STFT loss does.
  */
 class CYXWIZ_API SISDRLoss : public Loss, public SequenceLengthReader {
 public:
@@ -96,9 +97,9 @@ struct MultiResolutionStftOptions {
  *
  * and a clip's loss is the mean over the resolutions. The floor keeps both terms
  * and the gradient finite where a sound is silent; where S = E the gradient is
- * 0. A target that is silent throughout leaves only the floor to divide by, so
- * its convergence is in the hundreds and outweighs the other clips: train on
- * clips whose target holds sound, or with convergence_weight 0. The STFT is
+ * 0. A target whose mean power at a resolution is not above the floor has no
+ * size to compare with: its convergence counts 0 there, and the log magnitudes
+ * alone teach the prediction to be silent. The STFT is
  * torch.stft's with a periodic Hann window, center and reflect padding, each clip
  * at its own end.
  *

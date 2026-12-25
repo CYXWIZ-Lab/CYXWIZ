@@ -112,6 +112,7 @@ af::array LessMean(const af::array& clips, const af::array& own) {
 // The sums the loss and its gradient are made of, one value per clip.
 struct Projection {
     af::array power;     // |s|^2
+    af::array heard;     // whether the target holds sound at all, b8
     af::array target;    // |s|^2 + eps
     af::array scale;     // a = <e, s> / (|s|^2 + eps)
     af::array matched;   // |a s|^2 + eps
@@ -124,6 +125,7 @@ Projection Project(const ClipPair& pair, float eps) {
     const af::array& s = pair.target;
     Projection out;
     out.power = af::sum(s * s, 0);
+    out.heard = out.power > eps;
     out.target = out.power + eps;
     out.scale = af::sum(e * s, 0) / out.target;
     out.matched = out.scale * out.scale * out.power + eps;
@@ -185,11 +187,15 @@ af::array ResolutionLoss(const ClipPair& pair, const audio::AudioFeatureSpec& sp
     const af::array own = audio::detail::OwnFrameMask(own_frames, bins, frames).as(f32);
     const af::array any = own_frames > 0;
     const af::array values = af::select(any, own_frames.as(f32) * static_cast<float>(bins), 1.0);
-    const af::array target_norm = af::select(any, af::sqrt(PerClipSum(s * s * own)), 1.0);
+    // A target no louder than the floor has no size to compare with: the floor
+    // alone would make the convergence hundreds of times any other clip's.
+    const af::array target_power = PerClipSum(s * s * own);
+    const af::array heard = any && target_power > 2.0f * options.power_floor * values;
+    const af::array target_norm = af::select(heard, af::sqrt(target_power), 1.0);
     const af::array difference = e - s;
     const af::array distance = af::sqrt(PerClipSum(difference * difference));
     const af::array log_difference = af::log(e) - af::log(s);
-    const af::array loss = options.convergence_weight * distance / target_norm +
+    const af::array loss = af::select(heard, options.convergence_weight * distance / target_norm, 0.0) +
                            options.magnitude_weight * PerClipSum(af::abs(log_difference)) / values;
     loss.eval();
     if (!gradient) return loss;
@@ -197,7 +203,7 @@ af::array ResolutionLoss(const ClipPair& pair, const audio::AudioFeatureSpec& sp
         return af::tile(af::moddims(per_clip, 1, 1, clips), static_cast<unsigned>(bins), static_cast<unsigned>(frames));
     };
     // |S - E| has no slope where the two are equal; 0 there, as torch takes it.
-    const af::array apart = distance > 0.0f;
+    const af::array apart = heard && distance > 0.0f;
     const af::array convergence =
         af::select(apart, options.convergence_weight / (af::select(apart, distance, 1.0) * target_norm), 0.0);
     // dL/dE times dE/dX = X / E.
@@ -241,7 +247,8 @@ SISDRLoss::SISDRLoss(bool zero_mean, float eps, Reduction reduction)
 Tensor SISDRLoss::Forward(const Tensor& predictions, const Tensor& targets) {
     try {
         const Projection p = Project(ReadForSISDR(predictions, targets, lengths_.get(), zero_mean_), eps_);
-        return Reduced(static_cast<float>(kDecibels) * (af::log(p.error) - af::log(p.matched)), reduction_);
+        const af::array decibels = static_cast<float>(kDecibels) * (af::log(p.error) - af::log(p.matched));
+        return Reduced(af::select(p.heard, decibels, 0.0), reduction_);
     } catch (const af::exception& e) {
         loss_detail::ThrowLossDeviceError("SISDRLoss::Forward", e);
     }
@@ -259,7 +266,8 @@ Tensor SISDRLoss::Backward(const Tensor& predictions, const Tensor& targets) {
         const af::array of_error = af::sum(p.residual * pair.target, 0) / p.target / p.error;
         const af::array of_matched = p.scale * p.power / p.target / p.matched;
         const af::array gradient =
-            p.residual / Across(p.error, samples) - pair.target * Across(of_error + of_matched, samples);
+            af::select(Across(p.heard, samples),
+                       p.residual / Across(p.error, samples) - pair.target * Across(of_error + of_matched, samples), 0.0);
         const float factor = static_cast<float>(2.0 * kDecibels) * ClipShare(reduction_, clips);
         // The mean taken off the prediction takes the gradient's own mean off.
         return GradientLike(factor * (zero_mean_ ? LessMean(gradient, pair.own) : gradient), predictions);

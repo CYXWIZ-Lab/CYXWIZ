@@ -8,19 +8,22 @@ here from seeded noise; the inputs have four decimals, so the file holds them
 exactly and the Engine reads the same float32 values.
 
   si_sdr   -10 log10((|a s|^2 + eps) / (|e - a s|^2 + eps)), a = <e, s> / (|s|^2
-           + eps), with and without the means taken off
+           + eps), with and without the means taken off; 0 for a target of |s|^2 <= eps
   stft     per resolution |S - E| / |S| + mean |log S - log E| with magnitudes
            sqrt(re^2 + im^2 + floor) of torch.stft (periodic Hann, center,
-           reflect); the mean over the resolutions, one without a frame counting 0
+           reflect); the mean over the resolutions, one without a frame counting 0;
+           the first term 0 where the target's mean power is not above the floor
 
 Cases (fixtures/sound_losses_pytorch.json):
   clips    clips of different lengths, each a target, a prediction near it, and an
            offset on both: SI-SDR with and without zero_mean, and the STFT loss at
            three small resolutions with both terms and with each alone; one clip is
            too short for the largest resolution
-  edges    a silent target, a silent prediction and a prediction equal to the
-           target, for both losses; the silent ones are shorter than the batch, so
-           that what counts after a clip's own frames shows against a silent target
+  edges    a silent target, a silent prediction, a prediction equal to the target,
+           and a target of 0.0001 whose power is above the floor in the two longer
+           windows and under it in the shortest, for both losses; the silent ones
+           are shorter than the batch, so that what counts after a clip's own
+           frames shows against a silent target
   default  the STFT loss at each of the three default resolutions at 8000 Hz
   chain    a mask, magnitude and complex, applied to a sound (torch.istft(mask x
            torch.stft)), into the mean of each loss over the clips: the mask's
@@ -72,6 +75,8 @@ def rounded(a: np.ndarray) -> torch.Tensor:
 def si_sdr(e: torch.Tensor, s: torch.Tensor, zero_mean: bool = False) -> torch.Tensor:
     if zero_mean:
         e, s = e - e.mean(), s - s.mean()
+    if float((s * s).sum()) <= EPS:
+        return 0.0 * e.sum()
     a = (e * s).sum() / ((s * s).sum() + EPS)
     return -10.0 * torch.log10((((a * s) ** 2).sum() + EPS) / (((e - a * s) ** 2).sum() + EPS))
 
@@ -90,7 +95,8 @@ def stft_loss(e: torch.Tensor, s: torch.Tensor, resolutions: list[tuple[int, int
             return torch.sqrt(z.real ** 2 + z.imag ** 2 + POWER_FLOOR)
 
         big_e, big_s = magnitudes(e), magnitudes(s)
-        total = total + convergence * torch.linalg.vector_norm(big_s - big_e) / torch.linalg.vector_norm(big_s)
+        if float((big_s ** 2).mean()) > 2 * POWER_FLOOR:
+            total = total + convergence * torch.linalg.vector_norm(big_s - big_e) / torch.linalg.vector_norm(big_s)
         total = total + magnitude * (big_s.log() - big_e.log()).abs().mean()
     return total / len(resolutions)
 
@@ -147,7 +153,11 @@ def edges_case(rng: np.random.Generator) -> dict[str, Any]:
     noise = rounded(rng.normal(0.0, 0.1, 200))
     silence = torch.zeros(200)
     # In the order the test names them; the silent ones shorter than the batch.
-    clips = [(noise[:170], silence[:170]), (silence[:140], noise[:140]), (noise, noise)]
+    faint = rounded(np.where(np.arange(190) % 7 < 3, 1e-4, -1e-4) * np.where(np.arange(190) % 5 < 2, 1, -1))
+    clips = [(noise[:170], silence[:170]), (silence[:140], noise[:140]), (noise, noise), (noise[:190], faint)]
+    powers = [float(torch.stft(faint.double(), n, h, w, torch.hann_window(w, dtype=torch.float64), center=True,
+                               pad_mode="reflect", return_complex=True).abs().square().mean()) for n, w, h in SMALL]
+    assert powers[0] > 1.3 * POWER_FLOOR and powers[1] > 1.3 * POWER_FLOOR and powers[2] < 0.95 * POWER_FLOOR, powers
     return stored(clips) | {
         "resolutions": SMALL,
         "si_sdr": of_clips(si_sdr, clips),
