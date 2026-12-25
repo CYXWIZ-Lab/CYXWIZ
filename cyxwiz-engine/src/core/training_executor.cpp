@@ -953,6 +953,7 @@ void TrainingExecutor::Train(
         m.restored_checkpoint_epoch = 0;
         m.restored_checkpoint_step = 0;
         m.checkpoint_used.clear();
+        m.best_checkpoint.clear();
         m.active_model_provenance = "run_final_state";
         m.is_training = true;
         m.is_complete = false;
@@ -2543,10 +2544,14 @@ void TrainingExecutor::Train(
     // The best restore and the held-out test follow a training run; a stop
     // skips them, and a range test (which trains a throwaway copy) by intent.
     const bool after_training = !stop_requested_.load() && !range_test_;
+    if (save_best_checkpoint && best_record_) {
+        final_metrics.best_checkpoint = (run_folder_ / best_record_->folder).string();
+        UpdateMetrics([&](TrainingMetrics& m) { m.best_checkpoint = final_metrics.best_checkpoint; });
+    }
     // The best is restored whole (TRN-20): the weights, the optimizer's
     // moments and steps, and the scheduler, as saved at the best epoch.
     if (after_training && save_best_checkpoint && best_record_) {
-        const std::string best_checkpoint = (run_folder_ / best_record_->folder).string();
+        const std::string best_checkpoint = final_metrics.best_checkpoint;
         std::string best_error;
         const auto best = OpenCheckpoint(best_checkpoint, best_error);
         TrainingCheckpointState best_state;

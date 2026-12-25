@@ -32,6 +32,9 @@ struct ActiveModelInfo {
     std::optional<TrainingConfiguration> evaluation_config;
     ActiveModelOrigin origin = ActiveModelOrigin::None;
     std::string checkpoint_path;
+    // The best checkpoint a stopped run left on disk: the model in use is its
+    // state at the stop, not this one. "" when checkpoint_path is the model's.
+    std::string best_checkpoint_kept;
     // The graph the model belongs to (ModelGraphFingerprint, graph_fingerprint.h):
     // the open graph's at a checkpoint load, the trained graph's at the end
     // of training; "" when not known.

@@ -1736,6 +1736,7 @@ void TrainingManager::TrainingThreadFunc(
             // Training worker thread: its active backend holds the weights.
             info->model_device = CurrentThreadModelDevice();
             info->checkpoint_path = final_metrics.checkpoint_used;
+            if (info->checkpoint_path.empty()) info->best_checkpoint_kept = final_metrics.best_checkpoint;
             const auto& completed_config = current_executor_->GetConfig();
             info->evaluation_config = completed_config;
             info->graph_fingerprint = completed_config.graph_fingerprint;

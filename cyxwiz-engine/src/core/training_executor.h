@@ -129,6 +129,8 @@ struct TrainingRunLive {
     // Active-model provenance after training. Run-history fields above remain
     // about executed work; restored checkpoint state is reported separately.
     std::string checkpoint_used;
+    // The best checkpoint the run left on disk, also when a stop skipped its restore.
+    std::string best_checkpoint;
     int restored_checkpoint_epoch = 0;
     int restored_checkpoint_step = 0;
     // The restored best's own validation figures (val_loss / val_accuracy

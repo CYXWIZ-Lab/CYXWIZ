@@ -52,8 +52,11 @@ void ModelWindow::TakeSessionModel() {
     const auto model = TrainingManager::Instance().GetActiveModelSnapshot().info;
     if (model && model->serial != seen_serial_) {
         seen_serial_ = model->serial;
-        if (!model->checkpoint_path.empty()) {
-            wanted_ = PathFromText(model->checkpoint_path);
+        // After a Stop, the best checkpoint the run kept.
+        const std::string& kept =
+            model->checkpoint_path.empty() ? model->best_checkpoint_kept : model->checkpoint_path;
+        if (!kept.empty()) {
+            wanted_ = PathFromText(kept);
             origin_ = model->origin == ActiveModelOrigin::TrainedInSession ? "trained in this session"
                                                                            : "loaded in this session";
         }
