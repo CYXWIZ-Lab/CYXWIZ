@@ -217,15 +217,17 @@ void TestPlace() {
         refused(g, "Second", "another Voice Activity node, 'Voice Activity'");
     }
     {
-        // One nothing reads, first or last in the graph's order: no matter.
+        // One nothing reads, first or last in the graph's order: that is all it is told.
         Graph g = MelGraph({});
         const int stray = g.Add(T::VoiceActivity, "Stray", {{"remove", "all"}});
         g.Link(Named(g, "Loader"), stray);
         for (int i = 0; i < 2; ++i) {
             const auto config = Compile(g);
-            Check(config.is_valid && config.audio_preprocessing.voice_activity &&
+            const std::string errors = ErrorsOf(config);
+            Check(Has(errors, "on node 'Stray' has no outgoing connection") && !Has(errors, "another Voice Activity") &&
+                      config.audio_preprocessing.voice_activity &&
                       config.audio_preprocessing.voice_activity->trim == audio::SilenceTrim::Ends,
-                  "an unused Voice Activity changes nothing: " + ErrorsOf(config));
+                  "a Voice Activity nothing reads is not the second one: " + errors);
             std::swap(g.nodes.front(), g.nodes.back());
         }
     }
