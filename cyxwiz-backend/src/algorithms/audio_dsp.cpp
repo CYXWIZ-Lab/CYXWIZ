@@ -244,6 +244,9 @@ af::array InFrameBlocks(const af::array& signals, dim_t frames, dim_t size, dim_
 af::array MirrorOwn(const af::array& clips, const af::array& own, dim_t before, dim_t rows, bool edge_twice) {
     const dim_t samples = clips.dims(0), count = clips.dims(1);
     RequireIndexable(clips.elements(), "a waveform batch");
+    // A clip forwards and backwards, and the rows asked for, are counted in s32.
+    if (2 * samples + std::max(rows, std::max<dim_t>(0, before)) > std::numeric_limits<int>::max())
+        Refuse("a clip of " + std::to_string(samples) + " samples is too long to be mirrored at its ends");
     const af::array flat = af::flat(clips);
     const af::array held = WithinRow(own, 1, samples);  // a clip of none: zeros, below
     const int ahead = static_cast<int>(std::max<dim_t>(0, before));

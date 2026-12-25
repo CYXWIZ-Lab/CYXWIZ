@@ -504,6 +504,7 @@ void TestCompile(const fs::path& root) {
           std::tuple{"echo_max_s", "11", "echo_max_s must be at most 10, not '11'"},
           std::tuple{"recorded_snr_min_db", "26", "recorded_snr_min_db must be at most recorded_snr_max_db (25), not '26'"},
           std::tuple{"direct_min_db", "13", "direct_min_db must be at most direct_max_db (12), not '13'"},
+          std::tuple{"direct_min_db", "-101", "direct_min_db must be at least -100, not '-101'"},
           std::tuple{"rooms", "cellar", "rooms must be recorded or made, not 'cellar'"}})
         refused(Augmented({{name, value}}), kNode, words);
 

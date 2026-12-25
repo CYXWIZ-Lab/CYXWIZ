@@ -449,7 +449,7 @@ CYXWIZ_API af::array MaskAlongAxis(const af::array& features, const af::array& f
 // clips) or (taps, 1) for one kernel for all: (samples + taps - 1, clips). At
 // most 2^20 taps. The transforms follow the kernel's length, not the clip's,
 // and go over the clips in blocks, so the working memory beside input and
-// output stays bounded for a long clip.
+// output is about one more copy of the clips.
 CYXWIZ_API af::array Convolve(const af::array& waveforms, const af::array& kernels);
 
 // A room's echo on each clip of waveforms (samples, clips): `responses` are
@@ -468,10 +468,13 @@ CYXWIZ_API af::array Convolve(const af::array& waveforms, const af::array& kerne
 // `lengths` is an integer or float vector, one value per clip.
 CYXWIZ_API af::array AddRoomEcho(const af::array& waveforms, const af::array& responses, const af::array& lengths);
 
+// The least MadeRoom::direct_to_echo_db: an echo 100 dB above the voice.
+inline constexpr float kMinDirectToEchoDb = -100.0f;
+
 // A made room, for MakeRoomResponses.
 struct CYXWIZ_API MadeRoom {
     float rt60_seconds = 0.4f;       // the time in which the echo falls by 60 dB; above 0
-    float direct_to_echo_db = 6.0f;  // the direct sound's energy over the whole echo's; infinity: no echo
+    float direct_to_echo_db = 6.0f;  // the direct sound's energy over the whole echo's; kMinDirectToEchoDb or more, infinity: no echo
     uint64_t key = 0;                // the noise the echo is made of (CounterNormal)
 };
 

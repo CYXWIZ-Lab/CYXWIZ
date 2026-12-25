@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -91,7 +92,12 @@ inline void Compare(const std::string& name, const af::array& actual, const af::
     Within(name, Worst(Host(actual), Host(expected)), tolerance);
 }
 
-inline bool SameBits(const af::array& a, const af::array& b) { return a.dims() == b.dims() && Host(a) == Host(b); }
+// Bit for bit: -0 is not 0, and a NaN is itself.
+inline bool SameBits(const af::array& a, const af::array& b) {
+    if (a.dims() != b.dims()) return false;
+    const auto x = Host(a), y = Host(b);
+    return x.empty() || std::memcmp(x.data(), y.data(), x.size() * sizeof(x[0])) == 0;
+}
 
 // The call must throw std::invalid_argument whose message holds `says`.
 inline void Refused(const std::string& what, const std::string& says, const std::function<af::array()>& call) {

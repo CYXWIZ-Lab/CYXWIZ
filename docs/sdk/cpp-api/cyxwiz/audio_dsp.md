@@ -170,7 +170,7 @@ The mask torchaudio.functional.mask_along_axis(_iid) draws from its two uniform 
 A made room, for MakeRoomResponses.
 
 - `float rt60_seconds = 0.4f`: the time in which the echo falls by 60 dB; above 0
-- `float direct_to_echo_db = 6.0f`: the direct sound's energy over the whole echo's; infinity: no echo
+- `float direct_to_echo_db = 6.0f`: the direct sound's energy over the whole echo's; kMinDirectToEchoDb or more, infinity: no echo
 - `uint64_t key = 0`: the noise the echo is made of (CounterNormal)
 
 ## RecordingPiece
@@ -299,7 +299,7 @@ In `cyxwiz::audio`:
 
 **Rooms and recorded noise, for training**
 
-- `af::array Convolve(const af::array& waveforms, const af::array& kernels)`: torchaudio.functional.fftconvolve(mode="full") along the samples: each clip of waveforms (samples, clips) convolved with its kernel, kernels (taps, clips) or (taps, 1) for one kernel for all: (samples + taps - 1, clips). At most 2^20 taps. The transforms follow the kernel's length, not the clip's, and go over the clips in blocks, so the working memory beside input and output stays bounded for a long clip.
+- `af::array Convolve(const af::array& waveforms, const af::array& kernels)`: torchaudio.functional.fftconvolve(mode="full") along the samples: each clip of waveforms (samples, clips) convolved with its kernel, kernels (taps, clips) or (taps, 1) for one kernel for all: (samples + taps - 1, clips). At most 2^20 taps. The transforms follow the kernel's length, not the clip's, and go over the clips in blocks, so the working memory beside input and output is about one more copy of the clips.
 
 - `af::array AddRoomEcho(const af::array& waveforms, const af::array& responses, const af::array& lengths)`: A room's echo on each clip of waveforms (samples, clips): `responses` are room impulse responses, (taps, clips) or (taps, 1) for one room for all, at the waveforms' sample rate, shorter ones ending in zeros. The direct sound is a response's largest value by size: the response is divided by it and starts at it, and what lies before it is dropped. The result is the clip plus the clip convolved with the rest of the response, so the direct sound is the clip itself, sample for sample: the clean clip stays the exact target for a network that removes the echo. The loudness is not set back to what it was. A response with nothing after its direct sound, or all zeros, leaves the clip as it is, bit for bit.
 
@@ -344,6 +344,10 @@ In `cyxwiz::audio`:
 In `cyxwiz::audio`:
 
 - `constexpr int kDspVersion = 1`: The version of these computations. A store of prepared features keys on it: a change that alters any result raises it.
+
+**Rooms and recorded noise, for training**
+
+- `constexpr float kMinDirectToEchoDb = -100.0f`: The least MadeRoom::direct_to_echo_db: an echo 100 dB above the voice.
 
 **The pitch of speech**
 
