@@ -2134,6 +2134,150 @@ void CheckDurationAverageExport() {
           "Keras: a Duration Average is refused by name");
 }
 
+// The layers and the loss of a graph that tells people apart (TOFIX251
+// 251.21e), and Squeeze-Excitation: written for PyTorch with the settings of
+// the graph, reading each row's own steps; refused by name when the classes
+// are not known and for the other frameworks. That the classes in the script
+// compute what the Engine's layers do is
+// computation_truth/reference/verify_speaker_code_export.py's to show.
+void CheckSpeakerExport() {
+    struct Speaker {
+        Graph graph;
+        int squeeze = 0, pool = 0, scores = 0, loss = 0;
+    };
+    const auto speaker = [](std::map<std::string, std::string> classes, std::map<std::string, std::string> margin) {
+        Speaker s;
+        Graph& g = s.graph;
+        const int clips = g.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
+        const int mfcc = g.Add(gui::NodeType::MFCC, "MFCC", {{"n_mfcc", "13"}});
+        s.squeeze = g.Add(gui::NodeType::SqueezeExcitation, "Squeeze",
+                          {{"width_mode", "reduction"}, {"reduction", "4"}, {"gate", "hardsigmoid"}});
+        s.pool = g.Add(gui::NodeType::AttentivePool, "Pool", {{"attention_size", "8"}});
+        const int voice = g.Add(gui::NodeType::Dense, "Voice", {{"units", "16"}});
+        s.scores = g.Add(gui::NodeType::CosineDense, "People", std::move(classes));
+        s.loss = g.Add(gui::NodeType::AngularMarginLoss, "Margin", std::move(margin));
+        const int pairs = g.Add(gui::NodeType::PairMetrics, "Pairs");
+        const int adam = g.Add(gui::NodeType::Adam, "Adam");
+        g.Connect(clips, mfcc);
+        g.Connect(mfcc, s.squeeze);
+        g.Connect(s.squeeze, s.pool);
+        g.Connect(s.pool, voice);
+        g.Connect(voice, s.scores);
+        g.Connect(voice, pairs);
+        g.Connect(s.scores, s.loss);
+        g.Connect(s.loss, adam);
+        return s;
+    };
+    const std::map<std::string, std::string> typed = {{"classes", "typed"}, {"num_classes", "5"}, {"scale", "20"}};
+    const Speaker grown = speaker(typed, {{"margin", "0.3"}, {"grow_epochs", "5"}});
+    const std::string code = PyTorchOf(grown.graph);
+    Check(Contains(code, "self.layer0 = SqueezeExcitation(reduction=4, activation='relu', gate='hardsigmoid', bias=True)\n") &&
+              Contains(code, "self.layer1 = AttentivePool(attention_size=8, context=True)\n") &&
+              Contains(code, "self.layer3 = CosineDense(classes=5, scale=20)\n"),
+          "the speaker layers are written with the graph's settings");
+    for (const char* name : {"SqueezeExcitation", "AttentivePool", "CosineDense", "AngularMarginLoss"}) {
+        const std::string head = std::string("class ") + name + "(";
+        Check(Contains(code, head) && code.find(head) < code.find("class GeneratedModel(") &&
+                  code.find(head) == code.rfind(head),
+              std::string(name) + " is written once, before the model");
+    }
+    Check(!Contains(PyTorchOf(Mlp()), "class AttentivePool"), "a graph without them does not get their classes");
+    Check(Contains(code, "        x = self.layer0(x)\n        x = self.layer1(x)\n        x = self.layer2(x)\n"
+                         "        x = self.layer3(x)\n        return x\n"),
+          "the model gives the class scores: the Pair Metrics on the layer before them changes nothing");
+    Check(Contains(code, "    criterion = AngularMarginLoss(scale=20, margin=0.3)\n") &&
+              Contains(code, "    # for epoch in range(num_epochs):\n    #     criterion.margin = 0.3 * min(epoch / 4, 1.0)"),
+          "the loss has the Cosine Dense's scale, and its margin grows from 0 over the epochs of the graph");
+    Check(!Contains(PyTorchOf(speaker(typed, {{"margin", "0.3"}, {"grow_epochs", "1"}}).graph), "criterion.margin ="),
+          "a margin that is whole from the start is not set again");
+
+    cyxwiz::CodeExportOptions whole;
+    whole.timestamp = false;
+    whole.lengths_argument = true;
+    whole.packed_layer_nodes = {grown.squeeze, grown.pool};
+    const std::string padded =
+        cyxwiz::ExportGraphCode(grown.graph.nodes, grown.graph.links, cyxwiz::CodeFramework::PyTorch, whole).code;
+    Check(Contains(padded, "    def forward(self, x, lengths=None):") && Contains(padded, "x = self.layer0(x, lengths)\n") &&
+              Contains(padded, "x = self.layer1(x, lengths)\n"),
+          "whole clips: both layers read each clip's own steps");
+
+    // After a Conv1D that halves the steps, each row has fewer of its own.
+    Graph halved;
+    const int tokens = halved.Add(gui::NodeType::DataInput, "Tokens", {{"shape", "[12]"}});
+    const int embed = halved.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "6"}});
+    const int conv = halved.Add(gui::NodeType::Conv1D, "Half",
+                                {{"filters", "8"}, {"kernel_size", "3"}, {"stride", "2"}, {"padding", "valid"}});
+    const int squeeze = halved.Add(gui::NodeType::SqueezeExcitation, "Squeeze");
+    const int pool = halved.Add(gui::NodeType::AttentivePool, "Pool", {{"context", "false"}});
+    const int people = halved.Add(gui::NodeType::CosineDense, "People", typed);
+    halved.Connect(tokens, embed);
+    halved.Connect(embed, conv);
+    halved.Connect(conv, squeeze);
+    halved.Connect(squeeze, pool);
+    halved.Connect(pool, people);
+    halved.Connect(people, halved.Add(gui::NodeType::AngularMarginLoss, "Margin"));
+    cyxwiz::CodeExportOptions rows;
+    rows.timestamp = false;
+    rows.token_pad_id = 0;
+    rows.packed_layer_nodes = {conv, squeeze, pool};
+    const std::string windowed =
+        cyxwiz::ExportGraphCode(halved.nodes, halved.links, cyxwiz::CodeFramework::PyTorch, rows).code;
+    Check(Contains(windowed, "def steps_after(lengths, add, stride, shortest):") &&
+              Contains(windowed, "x = self.layer2(x, steps_after(lengths, -1, 2, 3))") &&
+              Contains(windowed, "x = self.layer3(x, steps_after(lengths, -1, 2, 3))") &&
+              Contains(windowed, "context=False"),
+          "after a Conv1D both layers read the steps it leaves of each row");
+
+    const auto refused = [](const Graph& g, const std::string& words, const std::string& what,
+                            cyxwiz::CodeFramework framework = cyxwiz::CodeFramework::PyTorch) {
+        const std::string out = cyxwiz::ExportGraphCode(g.nodes, g.links, framework).code;
+        Check(Contains(out, words) && Contains(out, "raise ValueError(") && !Contains(out, "class GeneratedModel"), what);
+    };
+    refused(speaker({}, {}).graph,
+            "People: it has one output for each Train class, and code export cannot count them; load the data, or set "
+            "Classes to Typed and type their number",
+            "classes nobody counted: refused, with the way out");
+    refused(speaker({{"classes", "typed"}, {"num_classes", "1"}}, {}).graph, "People: Number of classes must be a whole number from 2",
+            "a setting Compile refuses is refused in the same words");
+    Graph plain;
+    const int data = plain.Add(gui::NodeType::DataInput, "Data", {{"shape", "[8]"}});
+    const int dense = plain.Add(gui::NodeType::Dense, "Head", {{"units", "3"}});
+    plain.Connect(data, dense);
+    plain.Connect(dense, plain.Add(gui::NodeType::AngularMarginLoss, "Margin"));
+    refused(plain, "Margin: it reads the scores and the scale of a Cosine Dense, and none is linked to its Predictions",
+            "a margin loss on a Dense: refused, naming what it needs");
+    refused(grown.graph, "Squeeze: TensorFlow export does not support Squeeze-Excitation; export to PyTorch",
+            "TensorFlow refuses Squeeze-Excitation by name", cyxwiz::CodeFramework::TensorFlow);
+    Graph alone;
+    const int row = alone.Add(gui::NodeType::DataInput, "Data", {{"shape", "[8]"}});
+    const int faces = alone.Add(gui::NodeType::CosineDense, "Faces", typed);
+    alone.Connect(row, faces);
+    refused(alone, "Faces: Keras export does not support the Cosine Dense; export to PyTorch",
+            "Keras refuses a Cosine Dense by name", cyxwiz::CodeFramework::Keras);
+
+    // On a feature map the places of the map are the steps, and what follows
+    // still reads a feature map.
+    Graph image;
+    const int pixels = image.Add(gui::NodeType::DataInput, "Pixels", {{"shape", "[64]"}});
+    const int shaped = image.Add(gui::NodeType::Reshape, "Image", {{"shape", "8,8,1"}});
+    const int stem = image.Add(gui::NodeType::Conv2D, "Stem", {{"filters", "8"}, {"kernel_size", "3"}});
+    const int gate = image.Add(gui::NodeType::SqueezeExcitation, "Gate",
+                               {{"width_mode", "exact"}, {"squeeze_channels", "3"}, {"use_bias", "false"}});
+    const int norm = image.Add(gui::NodeType::BatchNorm, "Norm");
+    const int average = image.Add(gui::NodeType::GlobalAvgPool, "Average");
+    image.Connect(pixels, shaped);
+    image.Connect(shaped, stem);
+    image.Connect(stem, gate);
+    image.Connect(gate, norm);
+    image.Connect(norm, average);
+    image.Connect(average, image.Add(gui::NodeType::Dense, "Head", {{"units", "2"}}));
+    const std::string map = PyTorchOf(image);
+    Check(Contains(map, "SqueezeExcitation(squeeze=3, activation='relu', gate='sigmoid', bias=False)") &&
+              Contains(map, "x = self.layer1(x.flatten(2).transpose(1, 2)).transpose(1, 2).reshape(x.shape)\n") &&
+              Contains(map, "nn.LazyBatchNorm2d(") && Contains(map, "nn.AdaptiveAvgPool2d(1)"),
+          "Squeeze-Excitation on a feature map: its places are the steps, and a feature map comes out");
+}
+
 int main() {
     std::cout << "test_code_export\n";
     try {
@@ -2162,6 +2306,7 @@ int main() {
         CheckLengthRegulatorExport();
         CheckMonotonicAlignmentExport();
         CheckDurationAverageExport();
+        CheckSpeakerExport();
         CheckPaddedTargetOnSecondLoss();
         CheckSeveralLossesOutsideBranchForm();
         CheckOneLossWeight();

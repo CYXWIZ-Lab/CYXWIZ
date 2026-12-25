@@ -500,6 +500,11 @@ model. Then: slopes measured by moving the input and the weights, a margin of 0
 against `CrossEntropyLoss` bit for bit, and the sequence's squeeze-excitation
 without lengths against the image's.
 
+The PyTorch export writes these layers and the loss as classes of its own.
+`reference/verify_speaker_code_export.py` (oracle venv, no build needed) takes their
+text from `core/code_export.cpp` and runs it on the same cases: run it after a change
+to either.
+
 `test_oracle_pair_verification` (ctest
 `oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`
 (`core/metric_learning_metrics.h`): every pair of rows compared, the equal error
