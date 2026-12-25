@@ -305,9 +305,18 @@ void TestClosing(const fs::path& checkpoint) {
     while (plain.Now().job != Job::None) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     Check(plain.Now().loaded && !model.expired(), "a model is there");
     Gate busy;
-    busy.Arm("busy");
-    tasks.RunAsync("a long task", [&](cyxwiz::LambdaTask&) { busy.Watch("busy"); });
-    busy.Reached();
+    const auto keep_busy = [&] {
+        busy.Arm("busy");
+        tasks.RunAsync("a long task", [&](cyxwiz::LambdaTask&) { busy.Watch("busy"); });
+        busy.Reached();
+    };
+    keep_busy();
+    Check(plain.Load("two").empty() && !model.expired(), "another model waits in the queue");
+    plain.Cancel();
+    busy.Open();
+    while (plain.Now().job != Job::None) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    Check(!plain.Now().loaded && model.expired(), "stopped there, it leaves no model, shown or held");
+    keep_busy();
     const auto start = std::chrono::steady_clock::now();
     {
         SpeakSession session;
@@ -315,11 +324,7 @@ void TestClosing(const fs::path& checkpoint) {
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     Check(ms < 1000.0, "closing does not wait for the queue");
-    Check(plain.Load("two").empty() && !model.expired(), "another model waits in the queue");
-    plain.Cancel();
     busy.Open();
-    while (plain.Now().job != Job::None) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    Check(!plain.Now().loaded && model.expired(), "stopped there, it leaves no model, shown or held");
     tasks.Shutdown();
     Check(DeviceFree(), "and the turn it held is given back");
 }

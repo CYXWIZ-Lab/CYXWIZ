@@ -121,7 +121,7 @@ void CheckCompiles() {
 
     // Nor where the model reads the samples: a Normalize scales them for it,
     // and the gain needs the sound as it is.
-    const NoiseRemoval waves = WaveformGraph();
+    NoiseRemoval waves = WaveformGraph();
     const auto wave = Compile(waves.g);
     const auto* read = wave.FieldNamed("audio");
     const auto* sound = wave.FieldNamed("sound");

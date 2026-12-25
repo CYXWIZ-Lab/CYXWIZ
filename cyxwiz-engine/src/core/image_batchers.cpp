@@ -52,11 +52,6 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
     return batcher;
 }
 
-SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run) {
-    return {run.train_ratio, run.val_ratio, run.test_ratio, run.stratified, static_cast<uint32_t>(run.split_seed),
-            run.dataset_roles.policy.shuffle, run.dataset_roles.policy.whole_classes};
-}
-
 std::vector<std::string> LeftOutImages(const TrainingConfiguration& run) {
     std::vector<std::string> left_out = run.image_excluded_files;
     left_out.insert(left_out.end(), run.image_unreadable_files.begin(), run.image_unreadable_files.end());

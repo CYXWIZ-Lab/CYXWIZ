@@ -334,7 +334,7 @@ void TestWaveformGain(const Entry& entry) {
           "before the model is the noisy sound's own SI-SDR (" +
               std::to_string(noise.Figure("before_db") ? noise.Figure("before_db")->value : 0.0) + " dB, by hand " +
               std::to_string(before) + "), and that sound given back gains nothing");
-    const auto [none, all] = gain_of({{"noise_probability", "0"}}, before);
+    const auto [none, all] = gain_of({{"applies_to", "train"}}, before);
     Check(!none.value && none.Count("clips") == 0 && none.Count("clips_left_out") == all,
           "clips nothing was added to are left out, scaled or not");
 }
