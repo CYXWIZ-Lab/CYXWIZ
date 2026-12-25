@@ -256,7 +256,25 @@ void TestNormalize() {
     Check(view::ScalingFacts("per_bin") == "per bin, fitted on the Train clips", "the Data Input's Scaling row");
 }
 
+void TestPitchWords() {
+    const auto computes = [](const std::map<std::string, std::string>& settings) {
+        gui::MLNode pitch;
+        pitch.id = 9;
+        pitch.type = gui::NodeType::Pitch;
+        pitch.parameters = settings;
+        const auto rows = view::WhatItDoes(pitch, nullptr);
+        return rows.empty() ? std::string() : rows.front().value;
+    };
+    const std::string own = computes({}), whole = computes({{"fmin", "80"}, {"fmax", "400"}, {"normalization", "whole_set"}});
+    Check(own.find("from 65 to 600 Hz") != std::string::npos && own.find("each speaker's own mean") != std::string::npos,
+          "Pitch says its range and its scale: " + own);
+    Check(whole.find("from 80 to 400 Hz") != std::string::npos && whole.find("the whole set") != std::string::npos,
+          "and those that were set: " + whole);
+    Check(computes({{"normalization", "loud"}}).empty(), "a setting that is wrong gets no words of what it does");
+}
+
 void TestWhatItDoes() {
+    TestPitchWords();
     std::cout << "what it does\n";
     gui::MLNode mel;
     mel.id = 4;

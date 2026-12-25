@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 527 | 382 |
+| Engine tests | 528 | 383 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -654,7 +654,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
 | `test_speak_model` | A trained speech model speaks from its checkpoint folder alone. | yes |
 | `test_time_to_event_target` | Time to event: the target a graph with a Cox Loss compiles to, its compile checks, the batchers' [B, 2] (time, event) targets, the end-of-pass row checks and the strata read by row. | yes |
-| `test_tiny_tts_example` | The text to speech example (examples/cyxgraph/speech/tiny_tts.cyxgraph on examples/datasets/tiny_speech) does what its README says. | yes |
+| `test_tiny_tts_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
+| `test_tiny_tts_pitch_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
 | `test_tutorial_content` | The built-in tutorials. | yes |
 | `test_user_folders` | Where the Engine writes (core/user_folders.h). | yes |
 | `test_weight_download` | Checks `network/weight_download.h` *(no description in the source yet)* | yes |

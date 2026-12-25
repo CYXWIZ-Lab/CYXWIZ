@@ -34,9 +34,26 @@ std::optional<size_t> LayerOf(const TrainingConfiguration& config, int id) {
 
 // A Length Regulator's input pins, in the node's order.
 enum RegulatorInput : size_t { kEncodings = 0, kDurations = 1, kPredicted = 2 };
+// A Duration Average's.
+enum AverageInput : size_t { kValues = 0, kWeights = 1, kAverageDurations = 2, kAveragePredicted = 3 };
 
 int InputPin(const CompiledGraphNode& node, size_t input) {
     return input < node.input_pin_ids.size() ? node.input_pin_ids[input] : -1;
+}
+
+// The node's input pins that only a recording fills, and the pin a trained head
+// fills in their place when speaking. Neither: the node reads the text's side.
+struct RecordingInputs {
+    std::vector<int> pins;
+    int predicted = -1;
+};
+RecordingInputs RecordingInputsOf(const CompiledGraphNode& node) {
+    if (node.type == gui::NodeType::LengthRegulator)
+        return {{InputPin(node, kDurations)}, InputPin(node, kPredicted)};
+    if (node.type == gui::NodeType::DurationAverage)
+        return {{InputPin(node, kValues), InputPin(node, kWeights), InputPin(node, kAverageDurations)},
+                InputPin(node, kAveragePredicted)};
+    return {};
 }
 
 bool Wired(const CompiledGraphPlan& plan, int node, int pin) {
@@ -55,12 +72,14 @@ struct Ancestors {
 
 Ancestors AncestorsOf(const TrainingConfiguration& config, const CompiledGraphEdge& output) {
     const CompiledGraphPlan& plan = config.graph_plan;
-    // Durations are what Speak has not: a regulator with a head to predict
-    // them does without.
+    // Durations and a measured pitch are what Speak has not: a node with a
+    // head to predict them does without.
     const auto left_out = [&](const CompiledGraphEdge& edge) {
         const CompiledGraphNode* node = NodeOf(plan, edge.to_node_id);
-        return node && node->type == gui::NodeType::LengthRegulator && edge.to_pin_id == InputPin(*node, kDurations) &&
-               Wired(plan, node->node_id, InputPin(*node, kPredicted));
+        if (!node) return false;
+        const RecordingInputs recorded = RecordingInputsOf(*node);
+        return std::find(recorded.pins.begin(), recorded.pins.end(), edge.to_pin_id) != recorded.pins.end() &&
+               Wired(plan, node->node_id, recorded.predicted);
     };
     const auto in_model = [&](int id) {
         return LayerOf(config, id) || std::find(config.graph_op_node_ids.begin(), config.graph_op_node_ids.end(), id) !=
@@ -179,13 +198,18 @@ SpeakPlan BuildSpeakPlan(const TrainingConfiguration& config) {
     SpeakPlan speak;
     speak.mel_output = NameOf(plan, output.link.from_node_id);
     for (const CompiledGraphNode& node : plan.nodes) {
-        if (!needed.nodes.count(node.node_id) || node.type != gui::NodeType::LengthRegulator) continue;
+        const bool regulator = node.type == gui::NodeType::LengthRegulator;
+        if (!needed.nodes.count(node.node_id) || !(regulator || node.type == gui::NodeType::DurationAverage)) continue;
         const auto layer = LayerOf(config, node.node_id);
         if (!layer) continue;
-        if (!Wired(plan, node.node_id, InputPin(node, kPredicted)))
-            CannotSpeak("Length Regulator '" + node.name + "' has no Predicted durations. Wire a duration head to its "
-                        "Predicted durations and train again");
-        speak.regulators.push_back(*layer);
+        if (!Wired(plan, node.node_id, RecordingInputsOf(node).predicted))
+            CannotSpeak(regulator ? "Length Regulator '" + node.name + "' has no Predicted durations. Wire a duration "
+                                    "head to its Predicted durations and train again"
+                                  : "Duration Average '" + node.name + "' has no Predicted, and without a recording "
+                                    "there is no pitch to measure. Wire a pitch head (a Time Distributed with 1 unit, "
+                                    "from the text before the Add) to its Predicted and into an MSE Loss whose "
+                                    "Targets are this node's output, and train again");
+        (regulator ? speak.regulators : speak.averages).push_back(*layer);
     }
     for (const CompiledFieldPin& part : config.fields) {
         const auto read = needed.parts.find(part.pin_id);
@@ -208,9 +232,10 @@ SpeakPlan BuildSpeakPlan(const TrainingConfiguration& config) {
     std::erase_if(part.nodes, [&](const CompiledGraphNode& node) {
         return !needed.nodes.count(node.node_id) && node.node_id != loss && node.node_id != plan.field_node_id;
     });
-    for (CompiledGraphNode& node : part.nodes)
-        if (node.type == gui::NodeType::LengthRegulator)
-            node.optional_input_pin_ids.push_back(InputPin(node, kDurations));
+    for (CompiledGraphNode& node : part.nodes) {
+        const RecordingInputs recorded = RecordingInputsOf(node);
+        node.optional_input_pin_ids.insert(node.optional_input_pin_ids.end(), recorded.pins.begin(), recorded.pins.end());
+    }
     part.edges = needed.edges;
     std::erase_if(part.heads, [loss](const CompiledLossHead& head) { return head.loss_node_id != loss; });
     for (CompiledFieldPin& field : part.field_pins)

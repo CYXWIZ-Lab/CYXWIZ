@@ -5591,6 +5591,12 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
           {}, ">=0", "Mel refinement", "Sound"}},
         NodeImplementationStatus::Implemented});
 
+    ParameterDefinition pitch_scale{"normalization", "enum", "per_speaker",
+        "Per speaker: each speaker's pitch by their own mean and std, so the value says how the voice moves and the "
+        "speaker embedding says how high it is (wire the speaker pin). Whole set: one mean and std for every "
+        "recording. A speaker without a voiced Train recording takes the whole set's.",
+        {"per_speaker", "whole_set"}, "", "Normalization", "Normalization"};
+    pitch_scale.enum_labels = {"Per speaker", "Whole set"};
     RegisterNode({NodeType::Pitch, NodeCategory::Audio, "Pitch", ICON_FA_WAVE_SQUARE,
         {"pitch", "f0", "fundamental frequency", "voiced", "melody", "speech", "tts", "yin", "fastpitch"}, 0, false,
         "Measures the pitch of the recordings, one value per Mel frame, and which frames have one",
@@ -5621,11 +5627,7 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
           "How regular a frame must be to count as voiced, above 0 and below 1. Lower: only very regular frames "
           "have a pitch. Higher: breathy and noisy frames get one too.",
           {}, "0-1", "Voicing threshold", "Range"},
-         ParameterDefinition{"normalization", "enum", "per_speaker",
-          "Per speaker: each speaker's pitch by their own mean and std, so the value says how the voice moves and the "
-          "speaker embedding says how high it is (wire the speaker pin). Whole set: one mean and std for every "
-          "recording. A speaker without a voiced Train recording takes the whole set's.",
-          {"per_speaker", "whole_set"}, "", "Normalization", "Normalization"}},
+         pitch_scale},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::VoiceActivity, NodeCategory::Audio, "Voice Activity", ICON_FA_WAVE_SQUARE,

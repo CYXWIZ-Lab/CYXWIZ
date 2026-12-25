@@ -906,6 +906,26 @@ void DataInputDialog::RenderPreprocessingNodes() {
                                     : "A Mel Spectrogram, Spectrogram or MFCC node makes the audio features.");
         return;
     }
+    // Recordings for an Audio Augmentation's pins: no other node prepares them.
+    if (!text && !image) {
+        const auto links = cyxwiz::RecordingsLinks(node_editor_->GetNodes(), node_editor_->GetLinks());
+        const auto link = std::find_if(links.begin(), links.end(), [&](const auto& l) { return l.from->id == node_->id; });
+        if (link != links.end() &&
+            cyxwiz::RecordingsInputIds(node_editor_->GetNodes(), node_editor_->GetLinks()).count(node_->id)) {
+            const int reader = link->to->id;
+            ImGui::TextColored(t.text_dim, "%s", link->pin->name == cyxwiz::kRoomsPin ? "Rooms for" : "Noise for");
+            ImGui::SameLine();
+            ImGui::TextUnformatted(link->to->name.c_str());
+            ImGui::SameLine();
+            const bool focus = cyxwiz::ui::LinkButton("Show on canvas");
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("It reads every recording whole, at the sample rate of the clips it changes. The sample "
+                                "rate and the clip length set here do not change that.");
+            ImGui::PopTextWrapPos();
+            if (focus) node_editor_->FocusNode(reader);
+            return;
+        }
+    }
     // What this kind of data needs from its nodes (TOFIX129 B-8, B-9).
     const auto wanted = [&](NodeType type) {
         if (text)
@@ -1013,7 +1033,7 @@ void DataInputDialog::RenderPreprocessingNodes() {
         ImGui::TextColored(t.warning, "No Resize yet: images of different sizes cannot share a batch.");
         if (cyxwiz::ui::LinkButton("Add a Resize")) node_editor_->AddModelInputStepAfter(node_->id, NodeType::Resize);
     } else if (!text && !image && found.empty()) {
-        ImGui::TextColored(t.warning, "No feature node yet: the model cannot read raw audio.");
+        ImGui::TextColored(t.text_dim, "No feature node: the model reads the raw waveform.");
         if (cyxwiz::ui::LinkButton("Add Mel Spectrogram"))
             node_editor_->AddModelInputStepAfter(node_->id, NodeType::MelSpectrogram);
         ImGui::SameLine();

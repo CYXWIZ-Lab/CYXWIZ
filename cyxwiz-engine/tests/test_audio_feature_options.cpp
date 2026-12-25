@@ -127,7 +127,7 @@ void TestCompile() {
     refused({{"preemphasis", "1.5"}}, T::MelSpectrogram, "preemphasis must be from 0 (off) to 1, not '1.5'");
     refused({{"rolloff_share", "1"}}, T::MelSpectrogram, "rolloff_share must be above 0 and below 1, not '1'");
     refused({{"rms", "loud"}}, T::MelSpectrogram, "rms must be");
-    refused({{"scale", "pcen"}, {"pcen_time_constant", "0"}}, T::MelSpectrogram, "time_constant");
+    refused({{"scale", "pcen"}, {"pcen_time_constant", "0"}}, T::MelSpectrogram, "PCEN's time constant must be above 0");
     refused({{"scale", "pcen"}, {"pcen_power", "0"}}, T::Spectrogram, "power");
     refused({{"window", "blackman"}}, T::KaldiFilterbank, "window must be povey, hann, hamming or rectangular");
     refused({{"n_mels", "3"}}, T::KaldiFilterbank, "n_mels must be");
@@ -180,15 +180,17 @@ af::array Expected(const std::vector<float>& clip, const cyxwiz::AudioPreprocess
         return audio::KaldiFbank(o.kaldi_sixteen_bit ? wave * 32768.0f : wave, kaldi);
     }
     const audio::AudioFeatureSpec spec = cyxwiz::AudioFeatureSpecOf(config, kRate);
+    audio::AudioFeatureSpec unscaled = spec;  // the spectrogram functions end with their spec's own scale
+    unscaled.scale = audio::FeatureScale::Linear;
     if (o.preemphasis != 0.0f) wave = audio::Preemphasis(wave, o.preemphasis);
     if (config.feature_type == cyxwiz::AudioFeatureType::Chroma)
-        return audio::ChromaSpectrogram(audio::Spectrogram(wave, spec), spec, o.chroma_classes, o.chroma_tuning);
+        return audio::ChromaSpectrogram(audio::Spectrogram(wave, unscaled), spec, o.chroma_classes, o.chroma_tuning);
     af::array out;
     if (config.feature_type == cyxwiz::AudioFeatureType::MFCC) out = audio::Mfcc(wave, spec);
     else {
         const af::array linear = config.feature_type == cyxwiz::AudioFeatureType::Spectrogram
-                                     ? audio::Spectrogram(wave, spec)
-                                     : audio::MelSpectrogram(wave, spec);
+                                     ? audio::Spectrogram(wave, unscaled)
+                                     : audio::MelSpectrogram(wave, unscaled);
         out = o.pcen ? audio::Pcen(linear, spec, *o.pcen) : audio::ScaleFeatures(linear, spec);
     }
     if (config.deltas != cyxwiz::AudioDeltas::None) {
@@ -200,7 +202,7 @@ af::array Expected(const std::vector<float>& clip, const cyxwiz::AudioPreprocess
         out = af::join(0, out, both);
     }
     // librosa's: on the magnitude spectrum, whatever the feature's Power is.
-    audio::AudioFeatureSpec magnitude = spec;
+    audio::AudioFeatureSpec magnitude = unscaled;
     magnitude.power = 1.0f;
     const af::array spectrum = audio::Spectrogram(wave, magnitude);
     const cyxwiz::AudioFrameValues& extra = o.frame_values;
@@ -350,6 +352,7 @@ void TestThroughTheSet(const Entry& entry) {
     Check(plain->FeatureShape().bins == width && per_bin->BinStatistics() && per_bin->BinStatistics()->mean.size() == width,
           "the batcher's frames hold both blocks and the two values; Per bin fits each of the " + std::to_string(width));
     double worst_mean = 0.0, worst_std = 0.0;
+    size_t judged[2] = {0, 0};
     bool raw_hz = false;
     for (size_t row = 0; row < entry.manifest->rows.size(); ++row) {
         const auto unscaled = plain->GetSourceSamples({row});
@@ -359,17 +362,24 @@ void TestThroughTheSet(const Entry& entry) {
         const float* raw = unscaled->data.ReadData<float>();
         const float* v = scaled->data.ReadData<float>();  // [1, frames, width]
         for (const size_t column : {width - 2, width - 1}) {
+            // A steady tone's loudness is only centred (the reader's rule for a std under 1e-4).
+            double raw_sum = 0.0, raw_squares = 0.0;
+            for (size_t f = 0; f < own; ++f) raw_sum += raw[f * width + column];
+            for (size_t f = 0; f < own; ++f) raw_squares += std::pow(raw[f * width + column] - raw_sum / own, 2);
             double sum = 0.0, squares = 0.0;
             for (size_t f = 0; f < own; ++f) sum += v[f * width + column];
             for (size_t f = 0; f < own; ++f) squares += std::pow(v[f * width + column] - sum / own, 2);
             worst_mean = std::max(worst_mean, std::fabs(sum / own));
+            if (std::sqrt(raw_squares / own) < 1e-3) continue;
+            ++judged[column - (width - 2)];
             worst_std = std::max(worst_std, std::fabs(std::sqrt(squares / own) - 1.0));
         }
         raw_hz = raw_hz || raw[width - 1] > 100.0f;
     }
-    char text[96];
-    std::snprintf(text, sizeof(text), "largest |mean| %.1e, largest |std - 1| %.1e", worst_mean, worst_std);
-    Check(raw_hz && worst_mean < 1e-3 && worst_std < 1e-2,
+    char text[128];
+    std::snprintf(text, sizeof(text), "largest |mean| %.1e, largest |std - 1| %.1e of %zu and %zu clips", worst_mean, worst_std,
+                  judged[0], judged[1]);
+    Check(raw_hz && judged[0] > 0 && judged[1] > 0 && worst_mean < 1e-3 && worst_std < 1e-2,
           std::string("Per clip scales each extra value by its own mean and std: ") + text);
 
     // Masks: a frequency mask over every bin of both blocks, never the extras.
@@ -510,7 +520,8 @@ void TestProperties() {
         return names;
     };
     const auto mel = view({}, T::MelSpectrogram);
-    Check(groups(mel) == Names({"Frames", "Before the frames", "Mel bands", "Values", "Extra values per frame", "Deltas"}),
+    Check(groups(mel) == Names({"Frames", "Before the frames", "Mel bands", "Values", "Extra values per frame", "Deltas",
+                                "Advanced settings"}),
           "a Mel's groups in the mockup's order: " + Joined(groups(mel)));
     const auto has = [](const Names& names, const std::string& name) {
         return std::find(names.begin(), names.end(), name) != names.end();
@@ -540,7 +551,8 @@ void TestProperties() {
           line({{"n_mfcc", "13"}, {"deltas", "delta_delta"}, {"rms", "true"}}, T::MFCC));
     Check(groups(view({}, T::KaldiFilterbank)) == Names({"Frames", "Mel bands", "Values"}) &&
               Labels(Group(view({}, T::KaldiFilterbank), "Frames")) ==
-                  Names({"Frame length (ms)", "Frame shift (ms)", "Window", "Pre-emphasis", "Remove each frame's mean",
+                  Names({"Length (ms)", "Shift (ms)", "Window",  // the group's word is not said again
+                         "Pre-emphasis", "Remove each frame's mean",
                          "Only whole frames", "FFT length to a power of two"}),
           "Kaldi Filterbank: " + Joined(Labels(Group(view({}, T::KaldiFilterbank), "Frames"))));
     Check(groups(view({}, T::Chroma)) == Names({"Frames", "Pitch classes"}) &&

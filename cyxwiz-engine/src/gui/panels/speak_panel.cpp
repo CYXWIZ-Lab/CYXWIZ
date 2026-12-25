@@ -374,6 +374,17 @@ void SpeakPanel::RenderSettings() {
     speed.step = 0.1;
     speed.hint = "Divides the durations the model predicts: 2 is twice as fast, 0.5 half as fast.";
     ui::NumberField("##speed", &options_.speed, speed);
+    if (facts_->predicts_pitch) {
+        ui::FieldLabel("Pitch (semitones)");
+        ui::NumberFieldOptions pitch;
+        pitch.min = -kMaxPitchShift;
+        pitch.max = kMaxPitchShift;
+        pitch.step = 1.0;
+        pitch.format = "%g";
+        pitch.hint = "Moves the voice up or down.\n12 is one octave; 0 is the voice as the model speaks it.\n"
+                     "Far from 0 it sounds less natural: the model never heard those pitches.";
+        ui::NumberField("##pitch", &options_.pitch_semitones, pitch);
+    }
     ImGui::Spacing();
     ui::SettingsSection("Sound from the Mel");
     Wrapped(t.text, "Griffin-Lim" + std::string(kDot) + Counted(options_.griffin_lim_steps, "iteration"));

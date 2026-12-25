@@ -900,6 +900,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Wire Values and Weights from the Pitch node's two outputs",
             "The pitch head, the duration head and the aligner's Means read the text before the Add",
             "Give only the decoder's Length Regulator the sum, not the aligner's prior",
+            "Without Predicted the model trains and Speak refuses it: add the pitch head before a long training",
             "0.1 is a good first weight for the pitch loss"
         },
         "Core Layers"
@@ -923,6 +924,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Wire both outputs to one Duration Average: no other layer may read them",
             "With several speakers, wire the Data Loader's speaker pin too, or choose Whole set",
             "If the log's usual pitch looks wrong for a voice, check the range first",
+            "The PyTorch code takes pitch and voiced as two inputs of its forward: it does not measure them",
             "One Pitch node per graph"
         },
         "Audio"
