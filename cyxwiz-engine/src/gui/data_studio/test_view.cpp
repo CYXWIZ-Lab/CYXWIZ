@@ -434,7 +434,7 @@ void TestView::RenderHeader(const TestingMetrics& m) {
         ImGui::TextColored(TestToneColour(view_.headline_tone), "%s", view_.headline.c_str());
     }
     Wrapped(t.text_dim, view_.subtitle);
-    if (!view_.note.empty()) Wrapped(t.caution, view_.note);
+    if (!view_.note.empty()) Wrapped(TestToneColour(view_.note_tone), view_.note);
     ui::FlowRow chips;
     for (const auto& chip : view_.chips) {
         chips.Next(ui::ChipWidth(chip.text.c_str()));

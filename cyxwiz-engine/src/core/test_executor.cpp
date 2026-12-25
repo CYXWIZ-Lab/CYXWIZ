@@ -481,8 +481,9 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         const ClassWords words = ClassWordsFor(OverRecordings(config_));
         UpdateMetrics([&words](TestingMetrics& m) {
             m.test_loss = std::numeric_limits<float>::quiet_NaN();
-            m.rows_note = std::string("There are no results for each row: the Test ") + words.many +
-                          " are not in Train, so the model does not name them.";
+            m.rows_note = std::string("The Test ") + words.many +
+                          " are not in Train: the model does not name them, so there is no loss, no accuracy and no "
+                          "result for each row.";
         });
     } else {
         // The run's evaluation (training_pass.h): forward, the loss with its

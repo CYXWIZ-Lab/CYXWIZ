@@ -4,6 +4,7 @@
 #include "algorithms/arrayfire_host_values.h"
 #include "arrow_dataset.h"
 #include "class_part_counts.h"
+#include "fused_work_limit.h"
 #include "graph_compiler.h"
 
 #include <arrayfire.h>
@@ -217,7 +218,8 @@ RunMeasureValue MeasureValueOf(const MetricEvaluation& evaluation, const Trainin
     // and read on screen.
     const double threshold = config.pair_cosine ? result.threshold : -result.threshold;
     const std::string threshold_text = config.pair_cosine ? fmt::format("{:.2f}", threshold) : fmt::format("{:.3g}", threshold);
-    const std::string pairs = std::to_string(result.same_pairs + result.other_pairs) + " pairs";
+    const std::string pairs =
+        GroupedWork(static_cast<std::uint64_t>(result.same_pairs + result.other_pairs)) + " pairs";
     out.value = result.equal_error_rate;
     out.text = MeasureText(measure, result.equal_error_rate) + " (threshold " + threshold_text + ", " + pairs + ")";
     out.detail = std::to_string(evaluation.classes) + " " + (evaluation.classes == 1 ? words.one : words.many) +

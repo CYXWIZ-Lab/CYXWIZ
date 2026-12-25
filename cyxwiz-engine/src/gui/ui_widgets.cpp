@@ -203,6 +203,28 @@ void KeyValueTable(const char* id, const std::vector<KeyValue>& rows, int pairs_
     ImGui::EndTable();
 }
 
+std::string FitInMiddle(const std::string& text, float width) {
+    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
+    // Whole characters only: a byte 10xxxxxx goes on with the character before it.
+    const auto inside = [&text](size_t at) { return at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80; };
+    size_t head = text.size() / 2;
+    size_t tail = head;
+    std::string cut;
+    do {
+        // The longer side loses its character next to the gap.
+        if (head >= text.size() - tail) {
+            if (head == 0) break;
+            do --head; while (head > 0 && inside(head));
+        } else {
+            do ++tail; while (inside(tail));
+        }
+        while (inside(tail)) ++tail;
+        while (head > 0 && inside(head)) --head;
+        cut = text.substr(0, head) + "\xE2\x80\xA6" + text.substr(tail);
+    } while (ImGui::CalcTextSize(cut.c_str()).x > width);
+    return cut;
+}
+
 void TextWrapAnywhere(const std::string& text, const ImVec4& colour) {
     const float width = std::max(ImGui::GetFontSize(), ImGui::GetContentRegionAvail().x);
     const char* s = text.c_str();

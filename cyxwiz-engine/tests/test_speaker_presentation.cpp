@@ -320,8 +320,14 @@ void CheckRunTest() {
               view.measure_tiles[0].value == "9.8 %" && view.measure_tiles[1].name == "Threshold" &&
               view.measure_tiles[2].name == "Detection cost",
           "Run Test's three tiles");
-    Check(view.note.find("The Test people are not in Train, so there is no loss or accuracy.") != std::string::npos,
-          "Run Test says why there is no accuracy: " + view.note);
+    Check(view.note.find("0 % is perfect") != std::string::npos && view.note_tone == test_report::Tone::Neutral,
+          "Run Test says what the rate means, not as a warning: " + view.note);
+    {
+        TestingMetrics quick = m;
+        quick.partial = true;
+        Check(test_report::BuildView(quick, nullptr).note_tone == test_report::Tone::Warning,
+              "a quick test's note is a warning");
+    }
     const auto& chart = view.pair_scores;
     Same(chart.title, "Scores of the Test pairs", "the picture's title");
     Check(chart.same_name == "the same person" && chart.other_name == "different people" && chart.axis == "cosine",

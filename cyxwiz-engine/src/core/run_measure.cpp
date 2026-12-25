@@ -79,8 +79,7 @@ RunMeasure EqualErrorRateMeasure(const TrainingConfiguration& config) {
     m.val_about = what;
     m.train_what = "The equal error rate of the training " + std::string(words.items);
     m.train_about = what;
-    m.test_about = "The equal error rate: " + what +
-                   (m.held_out_classes ? " The Test " + many + " are not in Train, so there is no loss or accuracy." : "");
+    m.test_about = "The equal error rate: " + what;
     m.none_card = "no pairs";
     m.none_test = "no pairs to compare";
     m.none_header = "(no pairs to compare)";

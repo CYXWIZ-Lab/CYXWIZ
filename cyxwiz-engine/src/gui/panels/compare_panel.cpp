@@ -203,7 +203,7 @@ bool ComparePanel::RenderRow(Row& row) {
     const bool heard = sound && sound->error.empty();
     SoundView::PlayButton(player_, row.id, heard ? sound->samples : nullptr, heard ? sound->sample_rate : 0, true);
     ImGui::SameLine();
-    // The name takes what the length and the cross leave, cut off when it is longer.
+    // The name takes what the length and the cross leave.
     const std::string length = row.Seconds() >= 0.0 ? SoundLengthText(row.Seconds()) : std::string();
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float right = ImGui::CalcTextSize(length.c_str()).x +
@@ -219,7 +219,7 @@ bool ComparePanel::RenderRow(Row& row) {
     const float line = at.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->PushClipRect(at, ImVec2(at.x + width, at.y + height), true);
-    draw->AddText(ImVec2(at.x, line), ui::ToU32(t.text), row.recording.name.c_str());
+    draw->AddText(ImVec2(at.x, line), ui::ToU32(t.text), ui::FitInMiddle(row.recording.name, width).c_str());
     draw->PopClipRect();
     if (!length.empty()) {
         ImGui::SameLine();

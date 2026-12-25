@@ -34,7 +34,10 @@ bool FileRow(const char* label, const clip::Recording* recording, const char* bu
     draw->AddRectFilled(p, end, ui::ToU32(t.bg_input), ImGui::GetStyle().FrameRounding);
     draw->PushClipRect(ImVec2(p.x + pad, p.y), ImVec2(end.x - pad, end.y), true);
     const float y = p.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
-    const std::string name = recording ? recording->name : "None";
+    // Its facts are read whole: a long name gives way.
+    const float facts = recording ? ImGui::CalcTextSize(recording->facts.c_str()).x + 12.0f : 0.0f;
+    const std::string name =
+        recording ? ui::FitInMiddle(recording->name, std::max(60.0f, width - 2.0f * pad - facts)) : "None";
     draw->AddText(ImVec2(p.x + pad, y), ui::ToU32(recording ? t.text_bright : t.text_faint), name.c_str());
     if (recording)
         draw->AddText(ImVec2(p.x + pad + ImGui::CalcTextSize(name.c_str()).x + 12.0f, y), ui::ToU32(t.text_dim),

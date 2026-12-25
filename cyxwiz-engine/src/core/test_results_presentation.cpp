@@ -140,6 +140,8 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         v.note = "Quick test: the first " + std::to_string(m.batch_limit) + " of " + std::to_string(m.total_batches) +
                  " batches. Train > Test > Run Test covers the whole test split.";
 
+    if (m.partial || !m.test_measure.note.empty()) v.note_tone = Tone::Warning;
+
     if (m.causal_lm_mode) {
         v.headline = "Token accuracy " + Percent(m.test_accuracy);
         v.headline_tone = AccuracyTone(m.test_accuracy);

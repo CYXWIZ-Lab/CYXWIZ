@@ -7170,7 +7170,7 @@ void MainWindow::LoadCheckpointForTesting() {
                 panel->SetVisible(true);
             }
             spdlog::info(
-                "LoadCheckpoint: active model is ready for Tools > Test");
+                "LoadCheckpoint: active model is ready for Train > Test");
         });
 }
 

@@ -69,6 +69,7 @@ struct View {
     Tone headline_tone = Tone::Neutral;
     std::string subtitle;          // "5,311 test samples, 1.50 s"
     std::string note;              // quick test, 1-NN explanation
+    Tone note_tone = Tone::Neutral;  // Warning: a part was tested, or a figure is missing
     std::vector<Chip> chips;
     std::vector<MeasureTile> measure_tiles;  // the model's own measure and its figures; empty: none to show so
     PairScoresChart pair_scores;             // Pair Metrics over every pair of the test rows
