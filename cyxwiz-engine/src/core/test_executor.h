@@ -1,5 +1,6 @@
 #pragma once
 
+#include "concordance_index.h"
 #include "graph_compiler.h"
 #include "metric_learning_metrics.h"
 #include "dataset_batcher.h"
@@ -109,6 +110,10 @@ struct TestingMetrics {
     float test_c_index = -1.0f;
     std::string test_c_index_text;
     std::string c_index_note;
+    // Each stratum's C-index (by name) and the events among the test rows
+    // (cross-validation's per-fold results, TOFIX272 272.2).
+    std::vector<StratumConcordance> test_c_index_strata;
+    size_t test_events = 0;
     size_t batches_without_event = 0;
     // Each test row's risk (the model's log risk; higher = the event sooner),
     // in row_ids order, for the per-row export (TOFIX269 269.4).

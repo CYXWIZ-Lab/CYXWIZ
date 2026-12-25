@@ -183,6 +183,15 @@ void CheckPitchRefusals() {
         Built b = PitchGraph();
         const int second = b.a.g.Add(T::Pitch, "Melody");
         b.a.g.Field("audio", second);
+        // Nothing reads it, first or last in the graph's order: no matter.
+        for (int i = 0; i < 2; ++i) {
+            const auto config = Compile(b.a.g);
+            Check(!config.HasErrors() && config.FieldNamed("pitch") && config.FieldNamed("pitch")->node_id == b.p.pitch,
+                  "an unused Pitch changes nothing" + IssuesOf(config));
+            std::swap(b.a.g.nodes.front(), b.a.g.nodes.back());
+        }
+        Unlink(b.a.g, b.p.average, 1);
+        b.a.g.Link(second, b.p.average, 1, 1);
         Refuses(b.a.g, "Melody", "'Pitch' and 'Melody' both measure pitch: keep one.");
     }
     {

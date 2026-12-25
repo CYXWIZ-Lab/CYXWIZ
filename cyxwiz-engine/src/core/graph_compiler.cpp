@@ -43,6 +43,7 @@
 #include "label_column_resolver.h"
 #include "time_to_event_target.h"
 #include "graph_topology_utils.h"
+#include "training_input_graph.h"
 #include "worker_defaults.h"
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
@@ -3387,15 +3388,8 @@ std::string RequestedLabelColumn(const gui::MLNode& data_input, const std::vecto
 // Split's wins, as its Label column does.
 std::string RequestedEventColumn(const gui::MLNode& data_input, const std::vector<gui::MLNode>& nodes,
                                  const std::unordered_set<int>& reachable) {
-    std::string event;
-    if (const auto it = data_input.parameters.find("event_column"); it != data_input.parameters.end())
-        event = TrimAscii(it->second);
-    if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
-        const auto split_event = split->parameters.find("event_column");
-        if (split_event != split->parameters.end() && !TrimAscii(split_event->second).empty())
-            event = TrimAscii(split_event->second);
-    }
-    return event;
+    return training_input::EventColumnOf(data_input,
+                                         FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit));
 }
 
 // The columns a Data Input's roles keep out of the features (TOFIX129 D7a
@@ -3946,11 +3940,13 @@ bool DurationsOfTheText(const gui::NodeLink& durations, const std::vector<gui::M
 // A Voice Activity (TOFIX251 251.21b) is run when the recordings are prepared,
 // before anything else reads them, and there is one prepared set: so one such
 // node, on the recordings themselves, and nothing that reads them past it.
+// One the run does not use says nothing about it.
 void CheckVoiceActivityPlace(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
-                             const std::vector<gui::NodeLink>& links) {
+                             const std::vector<gui::NodeLink>& links,
+                             const std::unordered_set<int>& training_path_ids) {
     const gui::MLNode* first = nullptr;
     for (const auto& node : nodes) {
-        if (node.type != gui::NodeType::VoiceActivity) continue;
+        if (node.type != gui::NodeType::VoiceActivity || !training_path_ids.count(node.id)) continue;
         if (first) {
             AddIssue(config, IssueLevel::Error,
                      "'" + node.name + "': the graph has another Voice Activity node, '" + first->name +
@@ -3994,7 +3990,7 @@ void CheckVoiceActivityPlace(TrainingConfiguration& config, const std::vector<gu
 void CheckAudioNodeOrder(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
                          const std::vector<gui::NodeLink>& links, const std::unordered_set<int>& training_path_ids) {
     if (config.preprocessing_domain != PreprocessingDomain::Audio) return;
-    CheckVoiceActivityPlace(config, nodes, links);
+    CheckVoiceActivityPlace(config, nodes, links, training_path_ids);
     if (!config.audio_preprocessing.has_feature_node) return;
     const gui::MLNode* feature = FindNodeById(nodes, config.audio_preprocessing.feature_node_id);
     if (!feature) return;
@@ -8759,6 +8755,8 @@ bool GraphCompiler::IsModelLayer(gui::NodeType type) const {
         case gui::NodeType::Dropout:
         case gui::NodeType::BatchNorm:
         case gui::NodeType::LayerNorm:
+        case gui::NodeType::GroupNorm:
+        case gui::NodeType::InstanceNorm:
         case gui::NodeType::SqueezeExcitation:
         case gui::NodeType::PReLU:  // learned slopes: a layer, not an inline activation
         case gui::NodeType::MultiHeadAttention:
@@ -11466,8 +11464,14 @@ void GraphCompiler::CompilePitch(const std::vector<gui::MLNode>& nodes, const st
                                  const gui::MLNode* field_node, TrainingConfiguration& config) const {
     const CompiledFieldPin* audio = field_node ? config.FieldNamed(kSpeechAudioField) : nullptr;
     const gui::MLNode* first = nullptr;
+    // Off the training path nothing reads it, and nothing is measured.
+    const auto used = [&config](const gui::MLNode& node) {
+        const auto& planned = config.graph_plan.nodes;
+        return std::any_of(planned.begin(), planned.end(),
+                           [&node](const CompiledGraphNode& n) { return n.node_id == node.id; });
+    };
     for (const gui::MLNode& node : nodes) {
-        if (node.type != gui::NodeType::Pitch || node.outputs.size() < 2) continue;
+        if (node.type != gui::NodeType::Pitch || node.outputs.size() < 2 || !used(node)) continue;
         const std::string name = "Pitch '" + node.name + "'";
         const auto issue = [&](IssueLevel level, const std::string& words, const std::string& code) {
             AddIssue(config, level, words, node.id, node.name, code);
@@ -11536,11 +11540,7 @@ void GraphCompiler::CompilePitch(const std::vector<gui::MLNode>& nodes, const st
                      reader->id, reader->name, errors::Compiler::InvalidConnectivity);
         }
 
-        // Off the training path nothing reads it, and nothing is measured.
-        const auto& planned = config.graph_plan.nodes;
-        if (!on_audio || kaldi || std::none_of(planned.begin(), planned.end(),
-                                      [&](const CompiledGraphNode& n) { return n.node_id == node.id; }))
-            continue;
+        if (!on_audio || kaldi) continue;
         config.audio_preprocessing.pitch = pitch;
         for (size_t i = 0; i < 2; ++i) {
             CompiledFieldPin field;

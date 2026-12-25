@@ -3,6 +3,7 @@
 
 #include "../../core/async_task_manager.h"
 #include "../../core/arrow_dataset.h"
+#include "../../core/data_input_parameters.h"
 #include "../../core/data_registry.h"
 #include "../../core/dataset_audit.h"
 #include "../../core/formats/text_dataset.h"
@@ -292,9 +293,7 @@ CompletedLoadDescription TextLoader::DescribeCompletedLoad(
     CompletedLoadDescription d;
     d.memory_is_estimate = false;
 
-    d.node_description_suffix =
-        std::to_string(state.rows) + " samples, " +
-        std::to_string(state.num_classes) + " classes";
+    d.node_description_suffix = cyxwiz::TextLoadSummary(state.rows, static_cast<int64_t>(state.num_classes));
 
     fs::path p(state.source_path);
     d.default_status_message = std::string("Loaded text from ") +

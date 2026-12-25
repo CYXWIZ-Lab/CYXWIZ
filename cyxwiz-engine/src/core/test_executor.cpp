@@ -545,6 +545,8 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 if (concordance) {
                     m.test_c_index = static_cast<float>(concordance->result.index.value_or(-1.0));
                     m.test_c_index_text = DescribeConcordance(concordance->result);
+                    m.test_c_index_strata = concordance->result.strata;
+                    m.test_events = concordance->result.events;
                     m.c_index_note = concordance->note;
                     m.batches_without_event = concordance->batches_without_event;
                     // The rows the C-index read, in its order (the same batches as row_ids).

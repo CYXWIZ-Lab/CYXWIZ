@@ -30,6 +30,7 @@ namespace gui {
 void NodeEditor::DetachFromFile() {
     current_file_path_.clear();
     saved_fingerprint_ = 0;
+    saved_text_.clear();
     fingerprint_baseline_frames_ = 0;
     unsaved_ = true;
 }
@@ -397,7 +398,8 @@ bool NodeEditor::SaveGraph(const std::string& filepath) {
             return false;
         }
         current_file_path_ = filepath;
-        saved_fingerprint_ = FingerprintOf(std::move(j));
+        saved_text_ = ComparableText(std::move(j));
+        saved_fingerprint_ = std::hash<std::string>{}(saved_text_);
         unsaved_ = false;
         cyxwiz::SetGraphDataSearchDirectoryFromGraphFile(filepath);
         spdlog::info("Graph saved to: {}", filepath);

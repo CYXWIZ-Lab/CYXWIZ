@@ -9,13 +9,20 @@
 #include "weight_match.h"
 
 #include <filesystem>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
 
-// Every module of the model that holds parameters, with its node's name.
+// Every module of the model that holds parameters, with its node's name. The
+// second takes each module's parameters by name and shape instead of the
+// model, for one that is not built whole (model_memory_estimate.h).
 std::vector<weight_match::LayerSlot> WeightSlots(IExecutableModel& model,
+                                                 const std::vector<BuiltModuleProvenance>& provenance);
+using ModuleParameterShapes = std::map<size_t, std::vector<std::pair<std::string, std::vector<size_t>>>>;
+std::vector<weight_match::LayerSlot> WeightSlots(const ModuleParameterShapes& parameters,
                                                  const std::vector<BuiltModuleProvenance>& provenance);
 
 // Reads the file, matches it to the model and sets the weights of the layers

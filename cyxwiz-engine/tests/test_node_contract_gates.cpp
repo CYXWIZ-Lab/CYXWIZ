@@ -151,6 +151,16 @@ void CheckParameterSchema(const cyxwiz::NodeMetadata& metadata) {
             Check(parameter.enum_values.empty() && parameter.enum_labels.empty(),
                   "non-choice parameter declares options: " + context);
         }
+        // A column picker's empty choice says what the node then reads.
+        if (parameter.type == "column") {
+            const std::string empty = cyxwiz::ColumnParameterEmptyChoice(metadata.type, parameter.name);
+            const bool strata = parameter.name == "strata_column";
+            const char* want = !strata ? "(the Data Input's label)"
+                               : metadata.type == gui::NodeType::CoxLoss ? "(none)"
+                               : metadata.type == gui::NodeType::CrossValidationNode ? "(the Cox Loss's strata column)"
+                                                                                       : "";
+            Check(empty == want, "column parameter's empty choice: " + context + " shows '" + empty + "'");
+        }
     }
 }
 

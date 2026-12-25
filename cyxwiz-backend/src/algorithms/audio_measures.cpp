@@ -82,6 +82,12 @@ std::string ValidatePcen(const PcenSpec& pcen) {
         return "PCEN's time constant must be above 0 seconds (" + std::to_string(pcen.time_constant) + ")";
     if (!(number(pcen.epsilon) && pcen.epsilon > 0.0f))
         return "PCEN's epsilon must be above 0 (" + std::to_string(pcen.epsilon) + ")";
+    // In silence the energies are divided by epsilon^gain: e^85 is the last
+    // whole power of e below float32's largest number with room to spare.
+    if (-static_cast<double>(pcen.gain) * std::log(static_cast<double>(pcen.epsilon)) > 85.0)
+        return "PCEN's gain " + std::to_string(pcen.gain) +
+               " is too large for its epsilon: silence would be raised past the largest number. Lower the gain or "
+               "raise the epsilon";
     return {};
 }
 

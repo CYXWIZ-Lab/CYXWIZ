@@ -1,10 +1,12 @@
 #include "cross_validation_runner.h"
 
 #include "arrow_dataset.h"
+#include "concordance_collector.h"
 #include "cross_validation_folds.h"
 #include "data_registry.h"
 #include "graph_topology_utils.h"
 #include "label_policy.h"
+#include "normalize_from_training.h"
 #include "prepared_data_cache.h"
 #include "run_resolver.h"
 #include "split_partitioning.h"
@@ -63,6 +65,12 @@ CrossValidationScores ScoresFrom(const TestingMetrics& m) {
     s.mae = m.test_mae;
     s.rmse = m.test_rmse;
     s.r2 = RegressionRSquared(m);
+    if (m.time_to_event_mode) {
+        if (m.test_c_index >= 0.0f) s.c_index = m.test_c_index;
+        s.c_index_text = m.test_c_index_text;
+        s.strata = m.test_c_index_strata;
+        s.events = static_cast<int64_t>(m.test_events);
+    }
     return s;
 }
 
@@ -113,9 +121,12 @@ struct FoldSteps {
 // step that learns and is missed would leak without a word). A time series
 // is marked by its own split, and a path the pipeline run cannot make
 // (images) is prepared by training: their table is folded as it is. False
-// with `error` when the steps cannot run per fold.
+// with `error` when the steps cannot run per fold. `stratify_column`: the
+// column whose shares the folds keep ("" none); `validation_column`: the one
+// the validation part keeps (time to event: always the event).
 bool FoldStepsOf(const TrainingConfiguration& config, const CrossValidationGraph* graph, const std::string& label_column,
-                 bool stratify, const FoldPlanSettings& plan, FoldSteps& steps, std::string& error) {
+                 const std::string& stratify_column, const std::string& validation_column, const FoldPlanSettings& plan,
+                 FoldSteps& steps, std::string& error) {
     if (!graph || config.is_time_series) return true;
     const int feeder = TrainingInputFeeder(graph->nodes, graph->links);
     const gui::MLNode* fed = training_input::FindNode(graph->nodes, feeder);
@@ -145,7 +156,8 @@ bool FoldStepsOf(const TrainingConfiguration& config, const CrossValidationGraph
         policy.seed = static_cast<uint32_t>(std::max(0, config.split_seed));
         policy.stratified = config.stratified;
         policy.shuffle = config.dataset_roles.policy.shuffle;
-        policy.continuous_target = UsesValueTargets(config);
+        policy.continuous_target = UsesContinuousTargetMetrics(config);
+        if (UsesTimeToEventTargets(config)) policy.stratify_column = config.target.event_column;
     }
     // A separate Test input stays out of every fold (owner D10).
     policy.test_input = -1;
@@ -155,9 +167,15 @@ bool FoldStepsOf(const TrainingConfiguration& config, const CrossValidationGraph
     TrainingSplitFold fold;
     fold.folds = plan.folds;
     fold.seed = plan.seed;
-    fold.stratify_column = stratify ? policy.label_column : std::string();
+    // The label as the graph's split names it (classes), or the event column.
+    const auto as_named = [&](const std::string& column) {
+        return !column.empty() && column == label_column ? policy.label_column : column;
+    };
+    fold.stratify_column = as_named(stratify_column);
+    fold.validation_stratify_column = as_named(validation_column);
     fold.validation_share = plan.validation_share;
     fold.given_folds = plan.given_folds;
+    fold.given_validation = plan.given_validation;
     policy.fold = std::move(fold);
     steps.run = true;
     steps.feeder = feeder;
@@ -175,14 +193,77 @@ struct RegisteredUntilEnd {
 
 }  // namespace
 
+CrossValidationTarget CrossValidationTargetOf(const TrainingConfiguration& config) {
+    if (UsesTimeToEventTargets(config)) return CrossValidationTarget::TimeToEvent;
+    return UsesContinuousTargetMetrics(config) ? CrossValidationTarget::Numbers : CrossValidationTarget::Classes;
+}
+
+bool UsesValidationPart(ValidationPart part, CrossValidationTarget target) {
+    switch (part) {
+        case ValidationPart::On: return true;
+        case ValidationPart::Off: return false;
+        case ValidationPart::ByTarget: return target == CrossValidationTarget::TimeToEvent;
+    }
+    return false;
+}
+
+std::string TooFewEventsReason(int folds, int64_t smallest_fold_events) {
+    if (smallest_fold_events >= 2) return "";
+    return "Too few events for " + std::to_string(folds) + " folds: the smallest fold would hold " +
+           std::to_string(smallest_fold_events) + (smallest_fold_events == 1 ? " event" : " events");
+}
+
+std::string TooFewValidationEventsReason(int fold, int repeat, int repeats, int64_t events) {
+    if (events >= 2) return "";
+    return "Too few events in a validation part: fold " + std::to_string(fold) +
+           (repeats > 1 ? " of repeat " + std::to_string(repeat) : std::string()) + "'s would hold " +
+           std::to_string(events) + (events == 1 ? " event" : " events") +
+           ", and its C-index picks the best epoch. Use fewer folds, give the Data Split a larger validation share, "
+           "or turn the validation part off";
+}
+
+namespace {
+CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
+                                const std::string& label_column, int epochs, int batch_size,
+                                const CrossValidationSettings& settings, const CrossValidationCallbacks& callbacks,
+                                const CrossValidationGraph* graph, std::string& where);
+}  // namespace
+
 CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
                                          const std::string& label_column, int epochs, int batch_size,
                                          const CrossValidationSettings& settings, const CrossValidationCallbacks& callbacks,
                                          const CrossValidationGraph* graph) {
+    // Whatever goes wrong inside (a fold's scoring, a step, a callback) ends
+    // the run with its words and the fold it was in, so the view that
+    // started it always hears how it ended and never stays "running".
+    std::string where;
+    const auto failed = [&](const std::string& what) {
+        CrossValidationOutcome out;
+        out.target = label_column;
+        out.folds = settings.folds;
+        out.repeats = settings.repeats;
+        out.error = where.empty() ? what : where + ": " + what;
+        return out;
+    };
+    try {
+        return RunFolds(config, dataset, label_column, epochs, batch_size, settings, callbacks, graph, where);
+    } catch (const std::exception& e) {
+        return failed(e.what());
+    } catch (...) {
+        return failed("an unexpected error stopped the run");
+    }
+}
+
+namespace {
+CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
+                                const std::string& label_column, int epochs, int batch_size,
+                                const CrossValidationSettings& settings, const CrossValidationCallbacks& callbacks,
+                                const CrossValidationGraph* graph, std::string& where) {
     const auto start = std::chrono::steady_clock::now();
     CrossValidationOutcome result;
     result.target = label_column;
     result.folds = settings.folds;
+    result.repeats = settings.repeats;
     const auto fail = [&result](std::string why) {
         result.error = std::move(why);
         result.ok = false;
@@ -197,25 +278,63 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
     if (config.sequence_batch.enabled)
         return fail("cross-validation trains tables of rows; token and sequence graphs are not supported yet");
     if (settings.folds < 2 || settings.folds > 20) return fail("folds must be 2 to 20");
+    if (settings.repeats < 1 || settings.repeats > kMaxCrossValidationRepeats)
+        return fail("repeats must be 1 to " + std::to_string(kMaxCrossValidationRepeats));
     for (const double share : settings.train_shares)
         if (!(share > 0.0 && share <= 1.0)) return fail("each share of the training rows must be above 0 and at most 1");
+    const bool curve = !settings.train_shares.empty();
+    if (!settings.fold_of_row.empty() && settings.repeats > 1)
+        return fail("a fold column gives one set of folds, and each repeat draws new folds: set Repeats to 1, or "
+                    "leave the fold column out to draw the folds");
+    if (!settings.validation_rows_of_fold.empty() && settings.fold_of_row.empty())
+        return fail("given validation parts need given folds");
     epochs = std::max(1, epochs);
     batch_size = std::max(1, batch_size);
-    // A time-to-event graph (Cox Loss) is scored by its C-index, which the
-    // folds' table and views do not hold yet (TOFIX269 follow-up).
-    if (UsesTimeToEventTargets(config))
-        return fail("cross-validation scores accuracy or MAE; a time-to-event graph (Cox Loss) is scored by its "
-                    "C-index, which cross-validation does not report yet. Train it with a Data Split and read the "
-                    "validation C-index on the Training Dashboard");
-    result.regression = UsesContinuousTargetMetrics(config);
+    result.kind = CrossValidationTargetOf(config);
+    const bool time_to_event = result.kind == CrossValidationTarget::TimeToEvent;
+    // The learning curve's views follow accuracy or MAE per share (follow-up:
+    // per-share C-index).
+    if (time_to_event && curve)
+        return fail("the learning curve scores accuracy or MAE at each share; a time-to-event graph (Cox Loss) is "
+                    "scored by its C-index, which the learning curve does not report yet. Use Cross-validation, "
+                    "which scores each fold by its C-index");
     // Each fold carves its own parts from the training rows (owner D10).
     if (config.dataset_roles.dev.IsSupplied())
         return fail("cross-validation carves each fold's rows from the training rows, and this Data Split takes a "
                     "separate Validation input: remove that input to cross-validate the graph (a separate Test input "
                     "may stay; it is left out of the folds)");
+    // The validation part (owner D6): the Data Split's validation share of
+    // its training and validation rows. A learning curve keeps every fold's
+    // training rows for its shares.
+    result.validation_part = !curve && UsesValidationPart(settings.validation_part, result.kind);
+    if (result.validation_part) {
+        const double parts = static_cast<double>(config.train_ratio) + static_cast<double>(config.val_ratio);
+        result.validation_share = parts > 0.0 ? static_cast<double>(config.val_ratio) / parts : 0.0;
+        if (!(result.validation_share > 0.0 && result.validation_share < 1.0))
+            return fail("the validation part takes the Data Split's validation share of each fold's training rows, and "
+                        "the graph's validation share is 0: give the Data Split a validation share, or turn the "
+                        "validation part off");
+    }
 
     std::shared_ptr<arrow::Table> table = dataset->GetArrowTable();
     if (!table->GetColumnByName(label_column)) return fail("the target column '" + label_column + "' is not in the prepared table");
+    // Time to event: the event column, and the strata column the C-index is
+    // scored inside (the Cox Loss's unless the settings name one).
+    const std::string event_column = time_to_event ? config.target.event_column : std::string();
+    if (time_to_event) {
+        if (event_column.empty() || !table->GetColumnByName(event_column))
+            return fail("the event column '" + event_column + "' is not in the prepared table");
+        result.strata_column = settings.strata_column.value_or(ConcordanceStrataColumn(config.loss_params));
+        // Named before anything trains, with where it was set (a graph saved
+        // before By strata kept "(none)" as its strata column).
+        if (!result.strata_column.empty() && !table->GetColumnByName(result.strata_column))
+            return fail(settings.strata_column
+                            ? "the Cross-Validation strata column '" + result.strata_column +
+                                  "' is not a column of the prepared table: pick one of its columns, or turn By strata off"
+                            : "the Cox Loss's strata column '" + result.strata_column +
+                                  "' is not a column of the prepared table: pick one of its columns in the Cox Loss, or "
+                                  "turn the Cross-Validation's By strata off");
+    }
     // The classes numbered once over the whole table by the run's label
     // policy (texts, or numbers it renumbers), so every fold numbers them
     // alike, whichever rows its Train part has.
@@ -245,34 +364,77 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
     if (used < static_cast<size_t>(settings.folds) * 2)
         return fail(std::to_string(used) + " rows are too few for " + std::to_string(settings.folds) + " folds");
 
-    // The fold plan: given folds, folds that keep each class's share, or
-    // shuffled ones.
-    const bool stratify = !result.regression && settings.stratified;
+    // The fold plan: given folds, folds that keep each class's share (time
+    // to event: the event's share), or shuffled ones.
+    const std::string stratify_column = !settings.stratified ? std::string()
+                                        : time_to_event       ? event_column
+                                        : result.kind == CrossValidationTarget::Classes ? label_column
+                                                                                        : std::string();
+    // The validation part keeps the folds' shares; a time-to-event one keeps
+    // the event share even when the folds do not (its C-index picks the best
+    // epoch, and needs events).
+    const std::string validation_column = time_to_event ? event_column : stratify_column;
     FoldPlanSettings plan;
     plan.folds = settings.folds;
+    plan.repeats = settings.repeats;
     plan.seed = settings.seed;
+    plan.validation_share = result.validation_part ? result.validation_share : 0.0;
     plan.given_folds = settings.fold_of_row;
+    plan.given_validation = settings.validation_rows_of_fold;
     FoldSteps steps;
-    if (!FoldStepsOf(config, graph, label_column, stratify, plan, steps, error)) return fail(error);
+    if (!FoldStepsOf(config, graph, label_column, stratify_column, validation_column, plan, steps, error)) return fail(error);
 
-    // Without steps to run again: the folds of the table in memory.
-    std::vector<int> strata, fold_of_row;
-    std::vector<std::vector<int64_t>> fold_rows(static_cast<size_t>(settings.folds));
-    if (!steps.run) {
-        if (stratify) {
-            auto read = StrataOfColumn(table, label_column);
-            if (!read.ok()) return fail("the classes of '" + label_column + "' cannot be read: " + read.status().ToString());
-            strata = std::move(*read);
-        }
-        fold_of_row = FoldOfRows(is_test, strata, plan, 0, error);
-        if (fold_of_row.empty()) return fail(error);
+    // Each repeat's folds of the table in memory: the folds a run without
+    // steps to run again trains, and (time to event) the events each fold
+    // would hold, checked before anything trains.
+    std::vector<int> strata;
+    if (!stratify_column.empty()) {
+        auto read = StrataOfColumn(table, stratify_column);
+        if (!read.ok()) return fail("the classes of '" + stratify_column + "' cannot be read: " + read.status().ToString());
+        strata = std::move(*read);
+    }
+    std::vector<int> validation_strata = strata;
+    if (validation_column != stratify_column) {
+        auto read = StrataOfColumn(table, validation_column);
+        if (!read.ok()) return fail("the classes of '" + validation_column + "' cannot be read: " + read.status().ToString());
+        validation_strata = std::move(*read);
+    }
+    std::vector<char> events;
+    if (time_to_event) {
+        auto read = EventsOfColumn(table, event_column);
+        if (!read.ok()) return fail(read.status().message());
+        events = std::move(*read);
         for (size_t row = 0; row < n; ++row)
-            if (fold_of_row[row] >= 0) fold_rows[static_cast<size_t>(fold_of_row[row])].push_back(static_cast<int64_t>(row));
+            if (!is_test[row] && events[row]) ++result.events;
+    }
+    std::vector<std::vector<int>> fold_plans;
+    for (int r = 0; r < settings.repeats; ++r) {
+        fold_plans.push_back(FoldOfRows(is_test, strata, plan, r, error));
+        if (fold_plans.back().empty()) return fail(error);
+        if (time_to_event) {
+            std::vector<int64_t> fold_events(static_cast<size_t>(settings.folds), 0);
+            for (size_t row = 0; row < n; ++row)
+                if (fold_plans.back()[row] >= 0 && events[row]) ++fold_events[static_cast<size_t>(fold_plans.back()[row])];
+            const std::string too_few =
+                TooFewEventsReason(settings.folds, *std::min_element(fold_events.begin(), fold_events.end()));
+            if (!too_few.empty()) return fail(too_few);
+            // And each fold's validation part, before anything trains. Not
+            // when the data steps run again per fold: their rows come from
+            // the training input, not this prepared table, and can differ (a
+            // step that drops rows), so each fold's own check decides.
+            for (int k = 0; result.validation_part && !steps.run && k < settings.folds; ++k) {
+                const auto marks = FoldMarks(fold_plans.back(), validation_strata, plan, r, k);
+                int64_t validation_events = 0;
+                for (size_t row = 0; row < n; ++row)
+                    if (marks[row] == kFoldValidation && events[row]) ++validation_events;
+                const std::string reason = TooFewValidationEventsReason(k + 1, r + 1, settings.repeats, validation_events);
+                if (!reason.empty()) return fail(reason);
+            }
+        }
     }
 
-    const std::vector<double> shares = settings.train_shares.empty() ? std::vector<double>{1.0} : settings.train_shares;
-    const bool curve = !settings.train_shares.empty();
-    const int runs = static_cast<int>(shares.size()) * settings.folds;
+    const std::vector<double> shares = curve ? settings.train_shares : std::vector<double>{1.0};
+    const int runs = static_cast<int>(shares.size()) * settings.repeats * settings.folds;
 
     // Checkpoints of the folds go to a scratch folder that is removed after.
     static std::atomic<uint64_t> next{0};
@@ -287,240 +449,383 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
 
     int run_number = 0;
     for (const double share : shares) {
-        for (int k = 0; k < settings.folds; ++k) {
-            ++run_number;
-            const auto run_start = std::chrono::steady_clock::now();
-            CrossValidationProgress progress{run_number, runs, k + 1, settings.folds, share, 0, epochs, result.regression};
-            if (callbacks.on_progress) callbacks.on_progress(progress);
+        for (int r = 0; r < settings.repeats; ++r) {
+            for (int k = 0; k < settings.folds; ++k) {
+                ++run_number;
+                const std::string which = "fold " + std::to_string(k + 1) +
+                                          (settings.repeats > 1 ? " (repeat " + std::to_string(r + 1) + ")" : std::string());
+                where = which;  // named by a failure thrown inside the fold
+                const auto run_start = std::chrono::steady_clock::now();
+                CrossValidationProgress progress;
+                progress.run = run_number;
+                progress.runs = runs;
+                progress.fold = k + 1;
+                progress.folds = settings.folds;
+                progress.repeat = r + 1;
+                progress.repeats = settings.repeats;
+                progress.share = share;
+                progress.epochs = epochs;
+                progress.kind = result.kind;
+                progress.validation_part = result.validation_part;
+                progress.may_stop_early = result.validation_part && config.early_stopping_patience > 0;
+                if (callbacks.on_progress) callbacks.on_progress(progress);
 
-            // The fold's rows and each one's mark (0 training, 1 validation, 2
-            // held out): its data steps run again with its marks, or the table
-            // in memory marked by the plan.
-            std::shared_ptr<arrow::Table> fold_table = table;
-            std::vector<int8_t> marks;
-            std::vector<int64_t> training, held_out;
-            // The fold's step files leave with the fold (after its table is
-            // unregistered), not only with the run.
-            RemoveAfter fold_step_files;
-            RegisteredUntilEnd made_here;
-            if (steps.run) {
-                StepRunOverride run_override{steps.policy, scratch / ("steps_" + std::to_string(run_number))};
-                fold_step_files.path = run_override.scratch;
-                run_override.policy.fold->fold = k;
-                const PreparedStepResult prepared =
-                    PrepareStepResult(graph->nodes, graph->links, steps.feeder, DataRegistry::Instance(), graph->roots,
-                                      MaterializationCacheConfig{}, callbacks.should_cancel, {}, nullptr, &run_override);
-                if (prepared.ran && prepared.ok) made_here.name = prepared.dataset;
-                if (prepared.cancelled) {
-                    result.cancelled = true;
-                    return fail("cancelled");
+                // The fold's rows and each one's mark (0 training, 1 validation, 2
+                // held out): its data steps run again with its marks, or the table
+                // in memory marked by the plan.
+                std::shared_ptr<arrow::Table> fold_table = table;
+                std::vector<int8_t> marks;
+                std::vector<int64_t> training, held_out;
+                // The fold's step files leave with the fold (after its table is
+                // unregistered), not only with the run.
+                RemoveAfter fold_step_files;
+                // So do its checkpoints (declared before the run that writes
+                // them, so they go after it): a run of many folds never keeps
+                // more than one fold's on disk.
+                const std::filesystem::path checkpoints = scratch / ("run_" + std::to_string(run_number));
+                RemoveAfter fold_checkpoints{checkpoints};
+                RegisteredUntilEnd made_here;
+                if (steps.run) {
+                    StepRunOverride run_override{steps.policy, scratch / ("steps_" + std::to_string(run_number))};
+                    fold_step_files.path = run_override.scratch;
+                    run_override.policy.fold->repeat = r;
+                    run_override.policy.fold->fold = k;
+                    const PreparedStepResult prepared =
+                        PrepareStepResult(graph->nodes, graph->links, steps.feeder, DataRegistry::Instance(), graph->roots,
+                                          MaterializationCacheConfig{}, callbacks.should_cancel, {}, nullptr, &run_override);
+                    if (prepared.ran && prepared.ok) made_here.name = prepared.dataset;
+                    if (prepared.cancelled) {
+                        result.cancelled = true;
+                        return fail("cancelled");
+                    }
+                    if (!prepared.ok) return fail(which + ": the data steps before the Data Split failed: " + prepared.error);
+                    const auto made = DataRegistry::Instance().GetArrowDataset(prepared.dataset);
+                    if (!made || !made->GetArrowTable())
+                        return fail(which + ": the data steps' table is kept on disk, and cross-validation reads it from "
+                                    "memory. Raise the data budget (Preferences) or use fewer rows.");
+                    fold_table = made->GetArrowTable();
+                    if (!fold_table->GetColumnByName(label_column))
+                        return fail(which + ": the target column '" + label_column + "' is not in the data steps' table");
+                    // Its classes numbered as the whole table's, so every fold
+                    // names them alike.
+                    if (classes) {
+                        auto numbered = WithClassColumn(fold_table, *classes);
+                        if (!numbered.ok())
+                            return fail(which + ": cannot number the classes of '" + label_column + "': " +
+                                        numbered.status().ToString());
+                        fold_table = *numbered;
+                    }
+                    marks = PartitionValues(fold_table);
+                    if (marks.size() != static_cast<size_t>(fold_table->num_rows()))
+                        return fail(which + ": the data steps' table has lost the fold's marks");
+                } else {
+                    marks = FoldMarks(fold_plans[static_cast<size_t>(r)], validation_strata, plan, r, k);
                 }
-                if (!prepared.ok)
-                    return fail("fold " + std::to_string(k + 1) + ": the data steps before the Data Split failed: " + prepared.error);
-                const auto made = DataRegistry::Instance().GetArrowDataset(prepared.dataset);
-                if (!made || !made->GetArrowTable())
-                    return fail("fold " + std::to_string(k + 1) + ": the data steps' table is kept on disk, and "
-                                "cross-validation reads it from memory. Raise the data budget (Preferences) or use fewer rows.");
-                fold_table = made->GetArrowTable();
-                if (!fold_table->GetColumnByName(label_column))
-                    return fail("fold " + std::to_string(k + 1) + ": the target column '" + label_column + "' is not in the data steps' table");
-                // Its classes numbered as the whole table's, so every fold
-                // names them alike.
-                if (classes) {
-                    auto numbered = WithClassColumn(fold_table, *classes);
-                    if (!numbered.ok())
-                        return fail("fold " + std::to_string(k + 1) + ": cannot number the classes of '" + label_column + "': " +
-                                    numbered.status().ToString());
-                    fold_table = *numbered;
+                // The validation part's events as the fold's run marks them (the
+                // steps' table included), before it trains.
+                if (time_to_event && result.validation_part) {
+                    std::vector<char> steps_events;
+                    if (steps.run) {
+                        auto read = EventsOfColumn(fold_table, event_column);
+                        if (!read.ok()) return fail(which + ": " + read.status().message());
+                        steps_events = std::move(*read);
+                    }
+                    const std::vector<char>& fold_events = steps.run ? steps_events : events;
+                    int64_t validation_events = 0;
+                    for (size_t row = 0; row < marks.size() && row < fold_events.size(); ++row)
+                        if (marks[row] == kFoldValidation && fold_events[row]) ++validation_events;
+                    const std::string reason = TooFewValidationEventsReason(k + 1, r + 1, settings.repeats, validation_events);
+                    if (!reason.empty()) return fail(reason);
                 }
-                marks = PartitionValues(fold_table);
-                if (marks.size() != static_cast<size_t>(fold_table->num_rows()))
-                    return fail("fold " + std::to_string(k + 1) + ": the data steps' table has lost the fold's marks");
                 for (size_t row = 0; row < marks.size(); ++row) {
                     if (marks[row] == kFoldHeldOut) held_out.push_back(static_cast<int64_t>(row));
                     else if (marks[row] == kFoldTrain || marks[row] == kFoldValidation) training.push_back(static_cast<int64_t>(row));
                 }
-            } else {
-                marks = FoldMarks(fold_of_row, strata, plan, 0, k);
-                held_out = fold_rows[static_cast<size_t>(k)];
-                for (int j = 0; j < settings.folds; ++j)
-                    if (j != k) training.insert(training.end(), fold_rows[static_cast<size_t>(j)].begin(), fold_rows[static_cast<size_t>(j)].end());
-            }
-            if (training.empty() || held_out.empty())
-                return fail("fold " + std::to_string(k + 1) + " has no rows to " + (training.empty() ? "train on" : "score"));
-            if (share < 1.0) {
-                std::mt19937 rng(settings.seed + static_cast<uint32_t>(k) * 1009u + static_cast<uint32_t>(std::lround(share * 1000.0)));
-                cyxwiz::portable::Shuffle(training.begin(), training.end(), rng);
-                training.resize(std::max<size_t>(1, static_cast<size_t>(std::lround(share * static_cast<double>(training.size())))));
-            }
-            std::sort(training.begin(), training.end());
-            // The training rows keep their marks, so the Train batcher reads
-            // every row marked 0 (whatever the steps marked before); the
-            // held-out rows are scored whole, without marks.
-            std::vector<int8_t> training_marks;
-            training_marks.reserve(training.size());
-            for (const int64_t row : training) training_marks.push_back(marks[static_cast<size_t>(row)]);
-            auto train_table = TakeRows(fold_table, training, error);
-            auto held_table = train_table ? TakeRows(fold_table, held_out, error) : nullptr;
-            if (!train_table || !held_table) return fail(error);
-            {
-                auto marked = split_partition_detail::AppendPartitionColumn(train_table, training_marks);
-                if (!marked.ok()) return fail("cannot mark the fold's training rows: " + marked.status().ToString());
-                train_table = *marked;
-                if (const int at = held_table->schema()->GetFieldIndex(kSplitPartitionColumn); at >= 0) {
-                    auto unmarked = held_table->RemoveColumn(at);
-                    if (!unmarked.ok()) return fail("cannot take the fold's held-out rows: " + unmarked.status().ToString());
-                    held_table = *unmarked;
+                if (training.empty() || held_out.empty())
+                    return fail(which + " has no rows to " + (training.empty() ? "train on" : "score"));
+                if (share < 1.0) {
+                    std::mt19937 rng(settings.seed + static_cast<uint32_t>(k) * 1009u + static_cast<uint32_t>(r) * 7919u +
+                                     static_cast<uint32_t>(std::lround(share * 1000.0)));
+                    cyxwiz::portable::Shuffle(training.begin(), training.end(), rng);
+                    training.resize(std::max<size_t>(1, static_cast<size_t>(std::lround(share * static_cast<double>(training.size())))));
                 }
-            }
-            const auto train_data = std::make_shared<ArrowDataset>(train_table, kTrainName);
-            const auto val_data = std::make_shared<ArrowDataset>(held_table, kHeldOutName);
+                std::sort(training.begin(), training.end());
+                // The training rows keep their marks, so the Train batcher reads
+                // every row marked 0 and the validation batcher every row marked 1
+                // (whatever the steps marked before); the held-out rows are
+                // scored whole, without marks.
+                std::vector<int8_t> training_marks;
+                training_marks.reserve(training.size());
+                for (const int64_t row : training) training_marks.push_back(marks[static_cast<size_t>(row)]);
+                auto train_table = TakeRows(fold_table, training, error);
+                auto held_table = train_table ? TakeRows(fold_table, held_out, error) : nullptr;
+                if (!train_table || !held_table) return fail(error);
+                {
+                    auto marked = split_partition_detail::AppendPartitionColumn(train_table, training_marks);
+                    if (!marked.ok()) return fail("cannot mark the fold's training rows: " + marked.status().ToString());
+                    train_table = *marked;
+                    if (const int at = held_table->schema()->GetFieldIndex(kSplitPartitionColumn); at >= 0) {
+                        auto unmarked = held_table->RemoveColumn(at);
+                        if (!unmarked.ok()) return fail("cannot take the fold's held-out rows: " + unmarked.status().ToString());
+                        held_table = *unmarked;
+                    }
+                }
+                const auto train_data = std::make_shared<ArrowDataset>(train_table, kTrainName);
+                const auto val_data = std::make_shared<ArrowDataset>(held_table, kHeldOutName);
 
-            // The graph's configuration with this fold's marked training rows
-            // as its one table; trained for its epochs, scored at the last one
-            // (no validation part: early stopping and the best-epoch restore
-            // would pick the epoch by the fold being scored).
-            TrainingConfiguration fold = config;
-            fold.dataset_roles.train.dataset_name = kTrainName;
-            fold.dataset_roles.train.label_column = label_column;
-            fold.dataset_roles.dev = {};
-            fold.dataset_roles.test = {};
-            fold.dataset_roles.policy.train_ratio = 1.0f;
-            fold.dataset_roles.policy.dev_ratio = 0.0f;
-            fold.dataset_roles.policy.test_ratio = 0.0f;
-            fold.train_ratio = 1.0f;
-            fold.val_ratio = 0.0f;
-            fold.test_ratio = 0.0f;
-            fold.early_stopping_patience = 0;
-            fold.save_best_checkpoint = false;
-            fold.checkpoint_dir = scratch.string();
-            fold.epochs = epochs;
-            fold.dataset_name = kTrainName;
-            // The fold's run is made as every run is (run_resolver.h), from its
-            // one marked table.
-            RunDatasets tables;
-            tables.arrow = [&train_data](const std::string& name) -> std::shared_ptr<ArrowDataset> {
-                return name == kTrainName ? train_data : nullptr;
-            };
-            const TrainingRecipe recipe = ResolveRun(fold, tables);
-            std::string made_error = recipe.error;
-            const std::unique_ptr<TrainingExecutor> made =
-                recipe ? recipe.make(fold, batch_size, made_error) : nullptr;
-            if (!made) return fail("fold " + std::to_string(k + 1) + ": " + made_error);
-            TrainingExecutor& executor = *made;
-            bool cancelled = false;
-            const BatchCallback on_batch = [&](int, int, int, float, float) {
-                if (!cancelled && callbacks.should_cancel && callbacks.should_cancel()) {
-                    cancelled = true;
-                    executor.Stop();
+                // The graph's configuration with this fold's marked training rows
+                // as its one table. With a validation part it trains as the graph
+                // does (its early stopping), keeps the best epoch and is scored
+                // with it; without one, for its epochs, scored at the last one
+                // (early stopping and the best-epoch restore would pick the epoch
+                // by the fold being scored).
+                TrainingConfiguration fold = config;
+                fold.dataset_roles.train.dataset_name = kTrainName;
+                fold.dataset_roles.train.label_column = label_column;
+                fold.dataset_roles.dev = {};
+                fold.dataset_roles.test = {};
+                fold.dataset_roles.policy.train_ratio = 1.0f;
+                fold.dataset_roles.policy.dev_ratio = 0.0f;
+                fold.dataset_roles.policy.test_ratio = 0.0f;
+                fold.train_ratio = 1.0f;
+                fold.val_ratio = 0.0f;
+                fold.test_ratio = 0.0f;
+                fold.early_stopping_patience = result.validation_part ? config.early_stopping_patience : 0;
+                fold.save_best_checkpoint = result.validation_part;
+                fold.checkpoint_dir = checkpoints.string();
+                fold.epochs = epochs;
+                fold.dataset_name = kTrainName;
+                // The C-index (validation part and held-out rows) inside the
+                // settings' strata; the loss itself does not read them.
+                if (time_to_event) {
+                    fold.loss_params["strata_column"] = result.strata_column;
+                    for (auto& loss : fold.losses)
+                        if (loss.type == gui::NodeType::CoxLoss) loss.params["strata_column"] = result.strata_column;
                 }
-            };
-            // Cancel also ends a wait for another training run's GPU (no batch runs meanwhile)
-            // and the tab says why it waits
-            executor.SetGpuWaitHooks({[&](const std::string& reason) {
-                                          progress.waiting = reason;
-                                          if (callbacks.on_progress) callbacks.on_progress(progress);
-                                      },
-                                      [&]() {
-                                          if (callbacks.should_cancel && callbacks.should_cancel()) cancelled = true;
-                                          return cancelled;
-                                      }});
-            const EpochCallback on_epoch = [&](int epoch, float, float, float, float, float) {
-                progress.epoch = epoch;  // the executor numbers epochs from 1
-                if (callbacks.on_progress) callbacks.on_progress(progress);
-            };
-            try {
-                executor.Train(epochs, batch_size, on_batch, on_epoch);
-            } catch (const std::exception& e) {
-                return fail("fold " + std::to_string(k + 1) + ": training failed: " + e.what());
-            }
-            if (cancelled) {
-                result.cancelled = true;
-                return fail("cancelled");
-            }
-            const TrainingMetrics trained = executor.GetMetrics();
-            if (trained.terminal_status == "failed")
-                return fail("fold " + std::to_string(k + 1) + ": " +
-                            (trained.terminal_reason.empty() ? std::string("training failed") : trained.terminal_reason));
-            std::shared_ptr<IExecutableModel> model = executor.ReleaseModel();
-            if (!model) return fail("fold " + std::to_string(k + 1) + ": training gave no model");
-            // The fold is scored with the run it trained in: its classes and
-            // the loss's class weights worked out from this fold's Train rows
-            // (class_weight=balanced), which the graph's configuration does
-            // not hold (TOFIX242 2.4e).
-            const TrainedRun trained_run{executor.GetConfig(), executor.GetLabelPolicy()};
+                // The fold's run is made as every run is (run_resolver.h), from its
+                // one marked table.
+                RunDatasets tables;
+                tables.arrow = [&train_data](const std::string& name) -> std::shared_ptr<ArrowDataset> {
+                    return name == kTrainName ? train_data : nullptr;
+                };
+                const TrainingRecipe recipe = ResolveRun(fold, tables);
+                std::string made_error = recipe.error;
+                const std::unique_ptr<TrainingExecutor> made =
+                    recipe ? recipe.make(fold, batch_size, made_error) : nullptr;
+                if (!made) return fail(which + ": " + made_error);
+                TrainingExecutor& executor = *made;
+                bool cancelled = false;
+                const BatchCallback on_batch = [&](int, int, int, float, float) {
+                    if (!cancelled && callbacks.should_cancel && callbacks.should_cancel()) {
+                        cancelled = true;
+                        executor.Stop();
+                    }
+                };
+                // Cancel also ends a wait for another training run's GPU (no batch runs meanwhile)
+                // and the tab says why it waits
+                executor.SetGpuWaitHooks({[&](const std::string& reason) {
+                                              progress.waiting = reason;
+                                              if (callbacks.on_progress) callbacks.on_progress(progress);
+                                          },
+                                          [&]() {
+                                              if (callbacks.should_cancel && callbacks.should_cancel()) cancelled = true;
+                                              return cancelled;
+                                          }});
+                const EpochCallback on_epoch = [&](int epoch, float, float, float, float, float) {
+                    progress.epoch = epoch;  // the executor numbers epochs from 1
+                    progress.waiting.clear();
+                    if (time_to_event && result.validation_part) {
+                        const float c = executor.GetLiveMetrics().val_c_index;
+                        progress.val_c_index = c >= 0.0f ? std::optional<double>(c) : std::nullopt;
+                    }
+                    if (callbacks.on_progress) callbacks.on_progress(progress);
+                };
+                try {
+                    executor.Train(epochs, batch_size, on_batch, on_epoch);
+                } catch (const std::exception& e) {
+                    return fail(which + ": training failed: " + e.what());
+                }
+                if (cancelled) {
+                    result.cancelled = true;
+                    return fail("cancelled");
+                }
+                const TrainingMetrics trained = executor.GetMetrics();
+                if (trained.terminal_status == "failed")
+                    return fail(which + ": " + (trained.terminal_reason.empty() ? std::string("training failed") : trained.terminal_reason));
+                CrossValidationRun run;
+                run.fold = k + 1;
+                run.repeat = r + 1;
+                run.share = share;
+                for (const int8_t mark : training_marks) (mark == kFoldValidation ? run.fit_val_rows : run.train_rows) += 1;
+                run.val_rows = static_cast<int64_t>(held_out.size());
+                run.epochs = trained.current_epoch > 0 ? trained.current_epoch : epochs;
+                if (result.validation_part) {
+                    // Scored with the best epoch's weights, which the run put back.
+                    // No C-index in any epoch is the validation part's; a best
+                    // epoch whose weights did not come back is the checkpoint's.
+                    if (trained.restored_checkpoint_epoch <= 0)
+                        return fail(time_to_event && trained.best_val_c_index < 0.0f
+                                        ? which + ": its validation part gave no C-index in any epoch (no pair of rows to "
+                                                  "compare), so no epoch could be picked: use fewer folds, or turn the "
+                                                  "validation part off"
+                                        : which + ": the best epoch's weights could not be saved or put back, so the fold "
+                                                  "cannot be scored with them (see the log)");
+                    run.best_epoch = trained.restored_checkpoint_epoch;
+                    if (time_to_event && trained.best_val_c_index >= 0.0f) run.best_val_c_index = trained.best_val_c_index;
+                    if (!time_to_event) run.best_val_loss = trained.restored_checkpoint_val_loss;
+                }
+                std::shared_ptr<IExecutableModel> model = executor.ReleaseModel();
+                if (!model) return fail(which + ": training gave no model");
+                // The fold is scored with the run it trained in: its classes and
+                // the loss's class weights worked out from this fold's Train rows
+                // (class_weight=balanced), which the graph's configuration does
+                // not hold (TOFIX242 2.4e).
+                const TrainedRun trained_run{executor.GetConfig(), executor.GetLabelPolicy()};
+                // Scored with the Normalize values this fold's run measured on
+                // its Train rows (statistics training), as Run Test takes the
+                // trained model's: the graph's configuration has none, and the
+                // tester would refuse it as a changed graph.
+                TrainingConfiguration scoring = fold;
+                if (const std::string refusal =
+                        TakeTrainedNormalization(trained_run.config.preprocessing, scoring.preprocessing);
+                    !refusal.empty())
+                    return fail(which + ": " + refusal);
 
-            int64_t scored_rows = 0;
-            const auto score = [&](const std::shared_ptr<ArrowDataset>& rows, CrossValidationScores& out) {
-                TestExecutor tester(fold, rows, label_column, TestDatasetScope::EntireProvidedDataset);
-                tester.SetModel(model);
-                tester.SetTrainedRun(trained_run);
-                tester.Test(batch_size);
-                const TestingMetrics m = tester.GetMetrics();
-                if (!m.is_complete) {
-                    error = "fold " + std::to_string(k + 1) + ": scoring failed: " + m.status_message;
-                    return false;
+                int64_t scored_rows = 0;
+                const auto score = [&](const std::shared_ptr<ArrowDataset>& rows, CrossValidationScores& out) {
+                    TestExecutor tester(scoring, rows, label_column, TestDatasetScope::EntireProvidedDataset);
+                    tester.SetModel(model);
+                    tester.SetTrainedRun(trained_run);
+                    tester.Test(batch_size);
+                    const TestingMetrics m = tester.GetMetrics();
+                    if (!m.is_complete) {
+                        error = which + ": scoring failed: " + m.status_message;
+                        return false;
+                    }
+                    out = ScoresFrom(m);
+                    scored_rows = m.total_samples;
+                    if (time_to_event && !out.c_index) {
+                        error = which + ": its held-out rows have no pair of rows to compare, so their C-index is not "
+                                        "defined: use fewer folds";
+                        return false;
+                    }
+                    return true;
+                };
+                if (!score(val_data, run.val)) return fail(error);
+                if (callbacks.on_fold_data) {
+                    CrossValidationFoldData data;
+                    data.fold = run.fold;
+                    data.repeat = run.repeat;
+                    data.share = share;
+                    data.train = train_table;
+                    data.held_out = held_table;
+                    data.trained_rows = static_cast<int64_t>(trained.train_sample_count);
+                    data.scored_rows = scored_rows;
+                    data.validated_rows = static_cast<int64_t>(trained.val_sample_count);
+                    data.val_c_index_history.assign(trained.val_c_index_history.begin(), trained.val_c_index_history.end());
+                    data.restored_epoch = trained.restored_checkpoint_epoch;
+                    callbacks.on_fold_data(data);
                 }
-                out = ScoresFrom(m);
-                scored_rows = m.total_samples;
-                return true;
-            };
-            CrossValidationRun run;
-            run.fold = k + 1;
-            run.share = share;
-            run.train_rows = static_cast<int64_t>(training.size());
-            run.val_rows = static_cast<int64_t>(held_out.size());
-            run.epochs = trained.current_epoch > 0 ? trained.current_epoch : epochs;
-            if (!score(val_data, run.val)) return fail(error);
-            if (callbacks.on_fold_data)
-                callbacks.on_fold_data({run.fold, share, train_table, held_table,
-                                        static_cast<int64_t>(trained.train_sample_count), scored_rows});
-            if (curve && !score(train_data, run.train)) return fail(error);
-            run.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - run_start).count();
-            spdlog::info("Cross-validation fold {} of {} (share {:.2f}): {} training rows, {} validation rows, {} {:.4f}",
-                         run.fold, settings.folds, share, run.train_rows, run.val_rows, result.regression ? "MAE" : "accuracy",
-                         result.regression ? run.val.mae : run.val.accuracy);
-            if (callbacks.on_run) callbacks.on_run(run);
-            result.runs.push_back(run);
+                if (curve && !score(train_data, run.train)) return fail(error);
+                run.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - run_start).count();
+                if (time_to_event)
+                    spdlog::info("Cross-validation {} of {} (repeat {} of {}): {} training / {} validation / {} held-out rows, "
+                                 "best epoch {}, C-index {}",
+                                 which, settings.folds, run.repeat, settings.repeats, run.train_rows, run.fit_val_rows,
+                                 run.val_rows, run.best_epoch, run.val.c_index_text);
+                else
+                    spdlog::info("Cross-validation {} of {} (share {:.2f}): {} training rows, {} validation rows, {} {:.4f}", which,
+                                 settings.folds, share, run.train_rows, run.val_rows,
+                                 result.kind == CrossValidationTarget::Numbers ? "MAE" : "accuracy",
+                                 result.kind == CrossValidationTarget::Numbers ? run.val.mae : run.val.accuracy);
+                if (callbacks.on_run) callbacks.on_run(run);
+                result.runs.push_back(run);
+                where.clear();
+            }
         }
     }
     result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     result.ok = true;
     return result;
 }
+}  // namespace
+
+std::vector<OutcomeColumn> OutcomeColumns(const CrossValidationOutcome& o) {
+    const bool curve = std::any_of(o.runs.begin(), o.runs.end(), [](const CrossValidationRun& r) { return r.share < 1.0 - 1e-9; });
+    std::vector<OutcomeColumn> columns;
+    const auto add = [&](std::string name, bool whole, auto pick) {
+        OutcomeColumn column{std::move(name), whole, {}};
+        column.values.reserve(o.runs.size());
+        for (const auto& r : o.runs) column.values.push_back(pick(r));
+        columns.push_back(std::move(column));
+    };
+    const auto whole = [](int64_t v) { return static_cast<double>(v); };
+    add("repeat", true, [&](const CrossValidationRun& r) { return whole(r.repeat); });
+    add("fold", true, [&](const CrossValidationRun& r) { return whole(r.fold); });
+    add("share", false, [](const CrossValidationRun& r) { return r.share; });
+    add("train_rows", true, [&](const CrossValidationRun& r) { return whole(r.train_rows); });
+    add("val_rows", true, [&](const CrossValidationRun& r) { return whole(r.val_rows); });
+    if (o.validation_part) {
+        add("fit_val_rows", true, [&](const CrossValidationRun& r) { return whole(r.fit_val_rows); });
+        add("best_epoch", true, [&](const CrossValidationRun& r) { return whole(r.best_epoch); });
+        if (o.kind != CrossValidationTarget::TimeToEvent)
+            add("best_val_loss", false, [](const CrossValidationRun& r) { return r.best_val_loss.value_or(NAN); });
+    }
+    const auto scores = [&](const std::string& prefix, const CrossValidationScores CrossValidationRun::*part) {
+        if (o.kind == CrossValidationTarget::TimeToEvent) {
+            add(prefix + "events", true, [&](const CrossValidationRun& r) { return whole((r.*part).events); });
+            add(prefix + "c_index", false, [&](const CrossValidationRun& r) { return (r.*part).c_index.value_or(NAN); });
+            // One column per stratum any run scored, by name.
+            std::vector<std::string> names;
+            for (const auto& r : o.runs)
+                for (const auto& s : (r.*part).strata)
+                    if (std::find(names.begin(), names.end(), s.stratum) == names.end()) names.push_back(s.stratum);
+            std::sort(names.begin(), names.end());
+            for (const auto& name : names)
+                add(prefix + "c_index_" + name, false, [&](const CrossValidationRun& r) {
+                    for (const auto& s : (r.*part).strata)
+                        if (s.stratum == name) return s.index.value_or(NAN);
+                    return static_cast<double>(NAN);
+                });
+            return;
+        }
+        const bool numbers = o.kind == CrossValidationTarget::Numbers;
+        add(prefix + (numbers ? "mae" : "accuracy"), false,
+            [&](const CrossValidationRun& r) { return numbers ? (r.*part).mae : (r.*part).accuracy; });
+        add(prefix + (numbers ? "rmse" : "macro_f1"), false,
+            [&](const CrossValidationRun& r) { return numbers ? (r.*part).rmse : (r.*part).macro_f1; });
+        add(prefix + (numbers ? "r2" : "loss"), false,
+            [&](const CrossValidationRun& r) { return numbers ? (r.*part).r2 : (r.*part).loss; });
+    };
+    scores("val_", &CrossValidationRun::val);
+    if (o.kind == CrossValidationTarget::TimeToEvent && o.validation_part)
+        add("best_val_c_index", false, [](const CrossValidationRun& r) { return r.best_val_c_index.value_or(NAN); });
+    if (curve) scores("train_", &CrossValidationRun::train);
+    add("epochs", true, [&](const CrossValidationRun& r) { return whole(r.epochs); });
+    add("seconds", false, [](const CrossValidationRun& r) { return r.seconds; });
+    return columns;
+}
 
 std::shared_ptr<arrow::Table> CrossValidationTable(const CrossValidationOutcome& o) {
-    const bool curve = std::any_of(o.runs.begin(), o.runs.end(), [](const CrossValidationRun& r) { return r.share < 1.0 - 1e-9; });
-    arrow::Int64Builder fold, train_rows, val_rows, epochs;
-    arrow::DoubleBuilder share, seconds;
-    arrow::DoubleBuilder val[3], train[3];
-    const auto three = [&o](const CrossValidationScores& s) {
-        return o.regression ? std::array<double, 3>{s.mae, s.rmse, s.r2} : std::array<double, 3>{s.accuracy, s.macro_f1, s.loss};
-    };
-    for (const auto& r : o.runs) {
-        if (!fold.Append(r.fold).ok() || !share.Append(r.share).ok() || !train_rows.Append(r.train_rows).ok() ||
-            !val_rows.Append(r.val_rows).ok() || !epochs.Append(r.epochs).ok() || !seconds.Append(r.seconds).ok())
-            return nullptr;
-        const auto v = three(r.val), t = three(r.train);
-        for (size_t i = 0; i < 3; ++i)
-            if (!val[i].Append(v[i]).ok() || (curve && !train[i].Append(t[i]).ok())) return nullptr;
-    }
-    const char* names[3] = {o.regression ? "mae" : "accuracy", o.regression ? "rmse" : "macro_f1", o.regression ? "r2" : "loss"};
     std::vector<std::shared_ptr<arrow::Field>> fields;
     std::vector<std::shared_ptr<arrow::Array>> arrays;
-    const auto add = [&](const std::string& name, const std::shared_ptr<arrow::DataType>& type, arrow::ArrayBuilder& builder) {
+    for (const auto& column : OutcomeColumns(o)) {
         std::shared_ptr<arrow::Array> array;
-        if (!builder.Finish(&array).ok()) return false;
-        fields.push_back(arrow::field(name, type));
+        if (column.whole) {
+            arrow::Int64Builder builder;
+            for (const double v : column.values)
+                if (!builder.Append(static_cast<int64_t>(std::llround(v))).ok()) return nullptr;
+            if (!builder.Finish(&array).ok()) return nullptr;
+        } else {
+            arrow::DoubleBuilder builder;
+            for (const double v : column.values)
+                if (!(std::isfinite(v) ? builder.Append(v) : builder.AppendNull()).ok()) return nullptr;
+            if (!builder.Finish(&array).ok()) return nullptr;
+        }
+        fields.push_back(arrow::field(column.name, column.whole ? arrow::int64() : arrow::float64()));
         arrays.push_back(array);
-        return true;
-    };
-    bool ok = add("fold", arrow::int64(), fold) && add("share", arrow::float64(), share) && add("train_rows", arrow::int64(), train_rows) &&
-              add("val_rows", arrow::int64(), val_rows);
-    for (size_t i = 0; i < 3 && ok; ++i) ok = add(std::string("val_") + names[i], arrow::float64(), val[i]);
-    for (size_t i = 0; i < 3 && ok && curve; ++i) ok = add(std::string("train_") + names[i], arrow::float64(), train[i]);
-    ok = ok && add("epochs", arrow::int64(), epochs) && add("seconds", arrow::float64(), seconds);
-    return ok ? arrow::Table::Make(arrow::schema(fields), arrays) : nullptr;
+    }
+    return arrow::Table::Make(arrow::schema(fields), arrays);
 }
 
 ScoreSummary SummariseRuns(const std::vector<CrossValidationRun>& runs, double share,

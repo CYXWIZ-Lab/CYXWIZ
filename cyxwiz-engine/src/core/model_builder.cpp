@@ -19,6 +19,7 @@
 #include "sequence_conv_section.h"
 #include "sequence_length_readers.h"
 #include "sequence_pool_layers.h"
+#include <arrayfire.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cctype>
@@ -425,13 +426,22 @@ size_t SequenceInputFeatures(const CompiledLayer& layer, size_t running_width) {
 }
 
 
+// VisitModelLayers' run of the builder: `model` holds one layer at a time.
+struct LayerWalk {
+    const std::vector<bool>& describe;
+    const BuiltLayerVisitor& visit;
+};
+// Of dropped layers, before their memory goes back to the device.
+constexpr size_t kWalkKeepsBytes = size_t{64} << 20;
+
 // Populate `model` with modules per config.layers. Returns false if
 // config produced zero layers. Logging is identical to the pre-extraction
 // path so existing training regression tests still match on log output.
 bool BuildSequential(
     SequentialModel& model,
     const TrainingConfiguration& config,
-    std::vector<BuiltModuleProvenance>* provenance) {
+    std::vector<BuiltModuleProvenance>* provenance,
+    const LayerWalk* walk = nullptr) {
     CYXWIZ_BUILDER_INFO("TrainingExecutor: Building model from {} layer configs", config.layers.size());
 
     if (provenance) {
@@ -481,9 +491,16 @@ bool BuildSequential(
         if (!whole_sample) current_input_size = config.input_shape[1];
     }
 
+    std::optional<size_t> table_module;  // the last Embedding, for a projection that shares its table
+    size_t table_rows = 0, table_width = 0;
+    size_t dropped_modules = 0;  // by a walk, before this layer
+    size_t dropped_bytes = 0;    // of them, not given back to the device yet
     for (size_t i = 0; i < config.layers.size(); ++i) {
         const auto& layer_cfg = config.layers[i];
         const size_t module_count_before = model.Size();
+        // A layer a walk asks to describe: its module's name instead of the module
+        const bool describe = walk && walk->describe[i];
+        std::string described;
 
         DenseActivationConfiguration dense_activation_configuration;
         if (const auto reason = ResolveDenseActivationConfiguration(
@@ -553,7 +570,8 @@ bool BuildSequential(
             case gui::NodeType::Dense: {
                 const size_t out_features =
                     dense_activation_configuration.dense_units;
-                model.Add<LinearModule>(current_input_size, out_features, true);
+                if (describe) described = "Linear";
+                else model.Add<LinearModule>(current_input_size, out_features, true);
                 CYXWIZ_BUILDER_INFO("  [{}] Linear({} -> {})", i, current_input_size, out_features);
                 current_input_size = out_features;
                 break;
@@ -660,7 +678,7 @@ bool BuildSequential(
                 const float max_norm =
                     ParseFloatParam(layer_cfg, "max_norm", 0.0f);
 
-                if (!weights_file.empty()) {
+                if (!weights_file.empty()) {  // built either way: only the file says whether it fits
                     auto embedding = std::make_unique<EmbeddingModule>(
                         num_embeddings, embedding_dim, padding_idx, max_norm);
                     try {
@@ -676,10 +694,16 @@ bool BuildSequential(
                             weights_file + "': " + e.what());
                     }
                     model.AddModule(std::move(embedding));
+                } else if (describe) {
+                    described = "Embedding";
                 } else {
                     model.Add<EmbeddingModule>(num_embeddings, embedding_dim,
                                                padding_idx, max_norm);
                 }
+
+                table_module = dropped_modules + module_count_before;
+                table_rows = num_embeddings;
+                table_width = embedding_dim;
 
                 // Shape tracking: input is [batch, seq_len] with
                 // current_input_size = seq_len. Embedding output is
@@ -1178,31 +1202,30 @@ bool BuildSequential(
                 if (tie) {
                     // Share the nearest upstream Embedding table (tofix112):
                     // logits = h E^T, no bias, one saved tensor.
-                    EmbeddingModule* embedding = nullptr;
-                    for (size_t k = model.Size(); k-- > 0 && !embedding;) {
-                        embedding = dynamic_cast<EmbeddingModule*>(model.GetModule(k));
-                    }
-                    if (!embedding) {
+                    if (!table_module) {
                         throw std::runtime_error(
                             "TimeDistributed tie_embedding=true needs an Embedding node earlier in the model");
                     }
-                    if (embedding->EmbeddingDim() != current_input_size ||
-                        embedding->NumEmbeddings() != out_features) {
+                    if (table_width != current_input_size || table_rows != out_features) {
                         throw std::runtime_error(
                             "TimeDistributed tie_embedding=true needs input width = embedding_dim (" +
-                            std::to_string(embedding->EmbeddingDim()) + ") and units = vocabulary size (" +
-                            std::to_string(embedding->NumEmbeddings()) + "); got " +
+                            std::to_string(table_width) + ") and units = vocabulary size (" +
+                            std::to_string(table_rows) + "); got " +
                             std::to_string(current_input_size) + " -> " + std::to_string(out_features));
                     }
-                    model.Add<TiedOutputProjectionModule>(*embedding, false);
+                    // A walk dropped the Embedding, and this holds nothing of its own
+                    if (walk) described = "TiedOutputProjection";
+                    else model.Add<TiedOutputProjectionModule>(
+                        dynamic_cast<EmbeddingModule&>(*model.GetModule(*table_module)), false);
                     CYXWIZ_BUILDER_INFO("  [{}] TiedOutputProjection({} -> {}) shares the Embedding table",
                                  i, current_input_size, out_features);
                     current_input_size = out_features;
                     break;
                 }
-                model.Add<TimeDistributedDenseModule>(current_input_size,
-                                                      out_features,
-                                                      true);
+                if (describe) described = "TimeDistributedDense";
+                else model.Add<TimeDistributedDenseModule>(current_input_size,
+                                                           out_features,
+                                                           true);
                 CYXWIZ_BUILDER_INFO("  [{}] TimeDistributedDense({} -> {}) - output "
                              "[batch, seq_len, {}]",
                              i, current_input_size, out_features,
@@ -1958,11 +1981,11 @@ bool BuildSequential(
             if (module_count_after == module_count_before) {
                 provenance->push_back({
                     i,
-                    std::nullopt,
+                    described.empty() ? std::nullopt : std::optional<size_t>(dropped_modules),
                     layer_cfg.node_id,
                     layer_cfg.name,
                     layer_cfg.type,
-                    {},
+                    described,
                     layer_cfg.input_shape,
                     layer_cfg.output_shape,
                     layer_cfg.parameters,
@@ -1974,7 +1997,7 @@ bool BuildSequential(
                     Module* module = model.GetModule(module_index);
                     provenance->push_back({
                         i,
-                        module_index,
+                        dropped_modules + module_index,
                         layer_cfg.node_id,
                         layer_cfg.name,
                         layer_cfg.type,
@@ -1986,7 +2009,24 @@ bool BuildSequential(
                 }
             }
         }
+
+        if (walk) {
+            walk->visit(model, *provenance);
+            dropped_modules += described.empty() ? model.Size() : 1;
+            for (const auto& [name, tensor] : model.GetParameters()) dropped_bytes += tensor.NumBytes();
+            model = SequentialModel{};
+            provenance->clear();
+            // ArrayFire keeps freed buffers, one set for each size: layers of
+            // different sizes would add up to the model again.
+            if (dropped_bytes >= kWalkKeepsBytes) {
+                af::sync();
+                af::deviceGC();
+                dropped_bytes = 0;
+            }
+        }
     }
+
+    if (walk) return true;
 
     if (model.Size() == 0) {
         spdlog::error("TrainingExecutor: No layers were added to the model!");
@@ -2559,6 +2599,19 @@ BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const 
     }
 
     return out;
+}
+
+bool VisitModelLayers(const TrainingConfiguration& config, const std::vector<bool>& describe,
+                      const BuiltLayerVisitor& visit, std::string& error) {
+    try {
+        SequentialModel layer;
+        std::vector<BuiltModuleProvenance> provenance;
+        const LayerWalk walk{describe, visit};
+        return BuildSequential(layer, config, &provenance, &walk);
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
 }
 
 QuietModelBuildScope::QuietModelBuildScope() : previous_(g_quiet_build_log) {

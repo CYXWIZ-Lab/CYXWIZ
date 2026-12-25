@@ -1003,13 +1003,20 @@ private:
     // does not see the node that names it.
     void KeepNamedStateFiles() const;
     nlohmann::json GraphDocumentJson();
-    // Fingerprint of a saved-graph document (same text settings for save and
-    // check), without what a data load notes about this session.
-    static size_t FingerprintOf(nlohmann::json document);
-    // Fingerprint of the current graph, or nullopt when it cannot be captured (logged once per message).
+    // The text of a saved-graph document as the unsaved check compares it
+    // (same text settings for save and check), without what a data load
+    // notes about this session; the fingerprint is its hash.
+    static std::string ComparableText(nlohmann::json document);
+    // The current graph's comparable text and fingerprint, or nullopt when it
+    // cannot be captured (logged once per message).
+    std::optional<std::string> GraphComparableText();
     std::optional<size_t> GraphFingerprint();
     std::string fingerprint_error_;
     size_t saved_fingerprint_ = 0;
+    // The last save's or load's comparable text: when the mark appears, the
+    // log names what differs from it (GraphDocumentChanges), so a change
+    // nobody typed can be traced to what made it.
+    std::string saved_text_;
     int fingerprint_baseline_frames_ = 2;  // take the baseline once a load settles
     double fingerprint_checked_at_ = -1.0;
     // The unsaved check runs only when something may have changed the graph.

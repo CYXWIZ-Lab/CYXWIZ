@@ -50,8 +50,8 @@ was recorded, so there is no licence to follow but the repository's.
 ## Try
 
 - Open **Room** in Properties and set **Rooms** to **Made by the Engine**: no
-  recordings are needed, and every clip gets a room of its own. Compile then says
-  that the Room recordings are not read; remove their link.
+  recordings are needed, and each clip that gets an echo gets a room of its own.
+  Compile then says that the Room recordings are not read; remove their link.
 - Turn **SNR min (dB)** under **Recorded noise** down to 0: noise as loud as the
   voice.
 - For real work, use real noises and rooms: the noise part of MUSAN

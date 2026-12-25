@@ -15,6 +15,7 @@
 #include "../core/graph_compiler.h"  // for cyxwiz::ValidationIssue
 #include "../core/clip_preview.h"
 #include "../core/compile_report_presentation.h"
+#include "../core/cross_validation_presentation.h"
 #include "../core/cross_validation_runner.h"
 #include "../core/model_format.h"
 #include "graph_training_launcher.h"
@@ -261,6 +262,32 @@ private:
     std::optional<FoldsNode> FindFoldsNode(bool learning_curve) const;
     // Results' Add to the graph: the node after the graph's Data Input.
     std::string AddFoldsNode(bool learning_curve, const cyxwiz::CrossValidationSettings& settings);
+    // What Results' fold views set before a run: the graph's target kind and
+    // split shares, and (time to event) its training table's columns and the
+    // events the folds would use, counted once per table.
+    cyxwiz::folds_view::GraphTarget FoldsGraphTarget();
+    // Keyed by the dataset's name, the table itself (weakly: a table freed and
+    // another made at its address is not the same one) and the event column.
+    struct FoldsEventCount {
+        std::string dataset;
+        std::weak_ptr<const arrow::Table> table;
+        std::string event_column;
+        int64_t events = -1;
+        std::vector<std::string> columns;
+    };
+    FoldsEventCount folds_event_count_;
+    // The results tables cross-validation registered, with the graph each
+    // ran on (folds_view::GraphIdentity): released when another graph or
+    // project opens, as the canvas runs' tables are, unless the name now
+    // holds another table.
+    struct FoldsResultsTable {
+        std::string name;
+        std::weak_ptr<arrow::Table> table;
+        std::string graph;
+    };
+    std::vector<FoldsResultsTable> folds_results_tables_;
+    std::string OpenGraphIdentity() const;
+    void ReleaseOtherGraphsFoldsTables();
     uint64_t folds_task_ = 0;  // the running cross-validation / learning curve task
     void StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, const cyxwiz::CrossValidationSettings& settings);
     ::gui::GraphTrainingDispatch MakeFoldsDispatch(const FoldsLaunch& launch);

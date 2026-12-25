@@ -268,6 +268,14 @@ const std::vector<NodeCategory> NodeMetadataRegistry::category_order_ = {
     NodeCategory::Plugin
 };
 
+const char* ColumnParameterEmptyChoice(NodeType type, const std::string& parameter) {
+    if (parameter == "strata_column") {
+        if (type == NodeType::CoxLoss) return "(none)";
+        if (type == NodeType::CrossValidationNode) return "(the Cox Loss's strata column)";
+    }
+    return "(the Data Input's label)";
+}
+
 const char* GetCategoryIcon(NodeCategory category) {
     switch (category) {
         // Data I/O
@@ -350,11 +358,19 @@ void NodeMetadataRegistry::Initialize() {
     spdlog::debug("NodeMetadataRegistry: Registered {} nodes", metadata_.size());
 }
 
+// The node lists are split over several functions to keep each one's stack
+// frame small: the compiler gives every temporary of a function its own
+// slot, and one function with every analytics node took about 280 KB, which
+// overflowed a 1 MB stack when the registry was first read from deep in a
+// caller (test_pipeline_executor_operator_routing).
 void NodeMetadataRegistry::InitializeBuiltinNodes() {
     InitializeDataSourceNodes();
     InitializeDataTransformNodes();
     InitializeAnalyticsNodes();
+    InitializeEvaluationNodes();
+    InitializePreprocessingNodes();
     InitializeLayerNodes();
+    InitializeMoreLayerNodes();
     InitializeActivationNodes();
     InitializeTrainingNodes();
     InitializeDNNNodes();
@@ -1396,7 +1412,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         {{"train_ratio", "float", "0.8", "Training fraction", {}, "0-1", "", "Split", false, false},
          {"val_ratio", "float", "0.1", "Validation fraction", {}, "0-1", "", "Split", false, false},
          {"test_ratio", "float", "0.1", "Held-out test fraction", {}, "0-1", "", "Split", false, false},
-         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
+         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. With a Cox Loss (time to event): keep the share of events (1) and censored rows (0) of the Event column in every part, the same for a table in memory and on disk. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
          {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
          {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false},
@@ -2667,7 +2683,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"prediction_col", "string", "prediction", "Name of the appended prediction column", {}, "", "Prediction column", "Output"},
          {"probability_columns", "bool", "false", "Also append one probability column per class, named <prediction column>_p_<class> (for ROC and precision-recall)", {}, "", "Probability columns", "Output"}},
         NodeImplementationStatus::Implemented});
+}
 
+void NodeMetadataRegistry::InitializeEvaluationNodes() {
     // Model Evaluation. Their tables are results to look at: an output need not
     // be read further (an unread required output fails Compile and blocks Train).
     RegisterNode({NodeType::ConfusionMatrixNode, NodeCategory::Analytics, "Confusion Matrix", ICON_FA_TABLE_CELLS,
@@ -2722,14 +2740,35 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         {"cross", "validation", "cv", "folds"}, 0, false, "Train once per fold; score each fold once",
         "Holds the settings of Train > Cross-validate: the graph is trained once per fold with fresh weights and scored "
         "on the fold it did not see. The data steps before the Data Split run again in each fold and learn from its "
-        "training rows only, so the fold never shapes them. Data passes through unchanged, so Train trains as usual; "
-        "the fold table is the second output after a run.", "",
+        "training rows only, so the fold never shapes them. A time-to-event graph (Cox Loss) is scored by each fold's "
+        "C-index, with the best epoch picked on a validation part of its training rows. Repeats draw new folds and "
+        "train them all again. Data passes through unchanged, so Train trains as usual; the fold table is the second "
+        "output after a run.", "",
         {{"Data", PinType::Dataset, true, "Data"}},
         {{"Data", PinType::Dataset, true, "The same data, for the rest of the graph"},
-         {"Results", PinType::Dataset, false, "The last run: one row per fold (rows, scores)"}},
+         {"Results", PinType::Dataset, false,
+          "The last run: one row per training (repeat, fold, rows, scores; time to event: events, best epoch, C-index)"}},
         {{"folds", "int", "5", "Folds, 2 to 20", {}, ""},
-         {"stratified", "bool", "true", "Keep each fold's class shares", {}, ""},
-         {"seed", "int", "42", "Seed for the folds", {}, ""},
+         {"repeats", "int", "1",
+          "Repeats, 1 to 10: each draws new folds (the next seed) and trains every fold again, so the mean leans less on "
+          "one draw of the folds. Folds x repeats trainings in all.", {}, ""},
+         {"stratified", "bool", "true",
+          "Keep each fold's class shares; for a time-to-event graph, its share of events (stratified by the event column).",
+          {}, ""},
+         {"validation_part", "enum", "auto",
+          "Carve a validation part from each fold's training rows (the Data Split's validation share of its training "
+          "and validation rows) that picks the best epoch and drives early stopping; the fold is scored with that "
+          "epoch's weights. A time-to-event graph's part keeps the event share even with stratified off. auto: on for "
+          "a time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs).",
+          {"auto", "on", "off"}, ""},
+         {"by_strata", "bool", "true",
+          "Time to event: score each C-index inside the groups of a strata column (Strata column, else the Cox Loss's), "
+          "then average them. Off: one C-index over all the rows.", {}, "", "By strata"},
+         {"strata_column", "column", "",
+          "Time to event, with By strata on: the column whose groups each C-index is scored inside, then averaged, "
+          "with one score per group in the table. Empty: the Cox Loss's strata column.",
+          {}, "", "Strata column"},
+         {"seed", "int", "42", "Seed for the folds (repeat n uses seed + n - 1).", {}, ""},
          {"results_table", "string", "cross_validation_results", "Name the last run's table is published under", {}, ""}},
         NodeImplementationStatus::Implemented});
 
@@ -2779,7 +2818,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"Worst rows", PinType::Dataset, false, "The most confident mistakes, or the largest errors, by dataset row"}},
         {{"worst_rows", "int", "20", "How many worst rows to keep", {}, "1-10000"}},
         NodeImplementationStatus::Implemented});
+}
 
+void NodeMetadataRegistry::InitializePreprocessingNodes() {
     // Preprocessing (Phase 4)
     RegisterNode({NodeType::StandardScaler, NodeCategory::Preprocessing, "Standard Scaler", ICON_FA_SCALE_BALANCED,
         {"standardize", "zscore", "scaler"}, 0, false, "Z-score standardization",
@@ -3402,7 +3443,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
          {"norm_first", "bool", "false", "Apply normalization before each sublayer (pre-norm, as in GPT-2 and LLaMA). Off is the original post-norm layout.", {}, "",
           "Pre-Norm", "Transformer", false, true}},
         NodeImplementationStatus::Implemented});
+}
 
+void NodeMetadataRegistry::InitializeMoreLayerNodes() {
     // The decoder block's settings, shared by Transformer Decoder and Cyx
     // Transformer Decoder (which adds repeat and step_signal), so the two
     // nodes cannot drift apart.

@@ -174,6 +174,8 @@ void CheckRefusals() {
     Refused("a ratio that is no number", "room 0: direct_to_echo_db", [] {
         return audio::MakeRoomResponses(100, 8000, {{0.3f, std::numeric_limits<float>::quiet_NaN(), 1}});
     });
+    Refused("an echo past float32", "room 0: direct_to_echo_db must be -100 decibels or more",
+            [] { return audio::MakeRoomResponses(100, 8000, {{0.3f, -400.0f, 1}}); });
     Refused("no tap", "1 .. 1048576 taps", [] { return audio::MakeRoomResponses(0, 8000, {{0.3f, 0.0f, 1}}); });
     const af::array recordings = af::constant(0.1f, 50);
     Refused("a recording past the end", "piece 0: the recording of 41 samples from 10",

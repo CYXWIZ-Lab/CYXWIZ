@@ -903,7 +903,7 @@ void DataInputDialog::RenderPreprocessingNodes() {
     if (!node_editor_ || !node_) {
         ImGui::TextDisabled(text ? "A Text Tokenizer node after this input tokenizes the text."
                             : image ? "A Resize node after the Data Loader sets the image size."
-                                    : "A Mel Spectrogram, Spectrogram or MFCC node makes the audio features.");
+                                    : "A feature node (Mel Spectrogram, MFCC, ...) makes the audio features.");
         return;
     }
     // Recordings for an Audio Augmentation's pins: no other node prepares them.

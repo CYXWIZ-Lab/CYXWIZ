@@ -160,6 +160,7 @@ void CheckRefusals(const af::array& sounds) {
     pcen("a bias below 0", "PCEN's bias", [](P& p) { p.bias = -1.0f; });
     pcen("a time constant of 0", "PCEN's time constant", [](P& p) { p.time_constant = 0.0f; });
     pcen("an epsilon of 0", "PCEN's epsilon", [](P& p) { p.epsilon = 0.0f; });
+    pcen("a gain that raises silence past float32", "too large for its epsilon", [](P& p) { p.gain = 6.5f; });
     pcen("a gain that is no number", "PCEN's gain", [](P& p) { p.gain = std::numeric_limits<float>::quiet_NaN(); });
 }
 

@@ -148,8 +148,9 @@ af::array MakeRoomResponses(int64_t taps, int sample_rate, const std::vector<Mad
         const std::string name = "room " + std::to_string(r) + ": ";
         if (!(std::isfinite(room.rt60_seconds) && room.rt60_seconds > 0.0f))
             Refuse(name + "rt60_seconds must be above 0 (" + std::to_string(room.rt60_seconds) + ")");
-        if (std::isnan(room.direct_to_echo_db) || room.direct_to_echo_db == -std::numeric_limits<float>::infinity())
-            Refuse(name + "direct_to_echo_db must be a number of decibels, or infinity for no echo");
+        if (!(room.direct_to_echo_db >= kMinDirectToEchoDb))
+            Refuse(name + "direct_to_echo_db must be " + std::to_string(static_cast<int>(kMinDirectToEchoDb)) +
+                   " decibels or more, or infinity for no echo");
         // 60 dB down after rt60 seconds: 10^(-3 t / rt60).
         decay[r] = static_cast<float>(-3.0 / (static_cast<double>(sample_rate) * room.rt60_seconds));
         energy[r] = static_cast<float>(std::pow(10.0, -room.direct_to_echo_db / 10.0));  // 0 for infinity

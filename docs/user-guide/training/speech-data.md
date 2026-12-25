@@ -607,7 +607,7 @@ flowchart LR
 | **Lowest pitch (Hz)** | 65 | The lowest pitch looked for, at least 1 |
 | **Highest pitch (Hz)** | 600 | The highest, at most a quarter of the recordings' sample rate |
 | **Voicing threshold** | 0.3 | How regular a voiced frame must be; higher counts more frames as voiced |
-| **Normalization** | per_speaker | Each speaker's pitch by their own mean and spread, or `whole_set`: one for all recordings |
+| **Normalization** | Per speaker | Each speaker's pitch by their own mean and spread, or **Whole set**: one for all recordings |
 
 The pitch is measured once, on the training device, and kept in the
 project's prepared audio set; only a change of the range, the threshold, the
@@ -798,7 +798,7 @@ audio_lengths=None)`, each `[batch, frames, 1]` on the audio's frames. The
 script does not measure them, as it does not make a Mel: give it what the
 Engine's Pitch node gives. That is, the logarithm of the pitch less the mean
 and divided by the spread of the Train recordings' voiced frames (each
-speaker's own with `per_speaker`), 0 where a frame has no pitch, and `voiced`
+speaker's own with **Per speaker**), 0 where a frame has no pitch, and `voiced`
 1 or 0. Another pitch tracker gives other values, and a model trained on them
 is another model. A **Duration Average** is written as a `DurationAverage`
 module with the Engine's arithmetic and no gradient: `x = self.layer6(pitch,

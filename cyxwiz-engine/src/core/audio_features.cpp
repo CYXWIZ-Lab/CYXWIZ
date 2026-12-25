@@ -250,6 +250,9 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
     if (spec.echo_max_s > kMaxMadeEchoSeconds)
         read.Refuse("echo_max_s", text("echo_max_s"), "at most " + std::to_string(static_cast<int>(kMaxMadeEchoSeconds)));
     range("direct_min_db", "direct_max_db", spec.direct_min_db, spec.direct_max_db);
+    if (spec.direct_min_db < audio::kMinDirectToEchoDb)
+        read.Refuse("direct_min_db", text("direct_min_db"),
+                    "at least " + std::to_string(static_cast<int>(audio::kMinDirectToEchoDb)));
     probability("freq_mask_probability", spec.freq_mask_probability);
     read.Whole("freq_masks", 0, spec.freq_masks);
     read.Whole("freq_mask_bins", 1, spec.freq_mask_bins);

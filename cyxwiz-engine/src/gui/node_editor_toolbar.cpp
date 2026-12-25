@@ -85,23 +85,28 @@ void Section(const char* name) {
 
 }  // namespace
 
-size_t NodeEditor::FingerprintOf(nlohmann::json document) {
+std::string NodeEditor::ComparableText(nlohmann::json document) {
     // What a data load notes in the graph about this session (a run loads
     // the Data Inputs it needs first) is not a change (WithoutSessionState).
     // Invalid UTF-8 (for example a text field cut inside a character) is
     // replaced instead of throwing.
-    return std::hash<std::string>{}(cyxwiz::WithoutSessionState(std::move(document))
-                                        .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    return cyxwiz::WithoutSessionState(std::move(document)).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 std::optional<size_t> NodeEditor::GraphFingerprint() {
+    const auto text = GraphComparableText();
+    if (!text) return std::nullopt;
+    return std::hash<std::string>{}(*text);
+}
+
+std::optional<std::string> NodeEditor::GraphComparableText() {
     // Runs from the toolbar after edits (at most twice a second), so it must never throw: capturing
     // an expanded subgraph throws on a missing node, pin or boundary target, and
     // an uncaught exception here could close the Engine without a log line (TOFIX146).
     try {
-        const size_t fingerprint = FingerprintOf(GraphDocumentJson());
+        std::string text = ComparableText(GraphDocumentJson());
         fingerprint_error_.clear();
-        return fingerprint;
+        return text;
     } catch (const std::exception& e) {
         if (fingerprint_error_ != e.what()) {
             fingerprint_error_ = e.what();
@@ -117,9 +122,10 @@ void NodeEditor::UpdateUnsavedState() {
     if (fingerprint_baseline_frames_ > 0) {
         if (--fingerprint_baseline_frames_ == 0) {
             KeepNamedStateFiles();
-            const auto fingerprint = GraphFingerprint();
-            saved_fingerprint_ = fingerprint.value_or(0);
-            unsaved_ = !fingerprint.has_value();
+            const auto text = GraphComparableText();
+            saved_text_ = text.value_or(std::string());
+            saved_fingerprint_ = text ? std::hash<std::string>{}(*text) : 0;
+            unsaved_ = !text.has_value();
         }
         return;
     }
@@ -151,8 +157,14 @@ void NodeEditor::UpdateUnsavedState() {
     // An edit may have typed or picked a State file.
     KeepNamedStateFiles();
     // A graph that cannot be captured counts as unsaved; Save reports why.
-    const auto fingerprint = GraphFingerprint();
-    unsaved_ = !fingerprint.has_value() || *fingerprint != saved_fingerprint_;
+    const auto text = GraphComparableText();
+    const bool was_unsaved = unsaved_;
+    unsaved_ = !text.has_value() || std::hash<std::string>{}(*text) != saved_fingerprint_;
+    // Name what changed when the mark appears: an edit, or a run or a panel
+    // that wrote into the graph (which should not).
+    if (unsaved_ && !was_unsaved && text && !saved_text_.empty())
+        spdlog::info("The graph now differs from its last save or load: {}",
+                     cyxwiz::GraphDocumentChanges(saved_text_, *text));
 }
 
 bool NodeEditor::UserInputEnded() {

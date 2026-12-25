@@ -62,7 +62,9 @@ constexpr ClBool kClTrue = 1;
 constexpr ClUint kClDeviceType = 0x1000;
 constexpr ClUint kClDeviceVendorId = 0x1001;
 constexpr ClUint kClDeviceGlobalMemSize = 0x101F;
+constexpr ClUint kClDeviceName = 0x102B;
 constexpr ClUint kClDeviceVendor = 0x102C;
+constexpr ClUint kClDeviceHostUnifiedMemory = 0x1035;
 constexpr ClUint kClDriverVersion = 0x102D;
 constexpr ClUint kClDeviceExtensions = 0x1030;
 constexpr ClUint kClDevicePlatform = 0x1031;
@@ -172,6 +174,16 @@ void EnrichOpenClIdentity(DeviceInfo& info) {
         return;
     }
 
+    // The device's own name: with two OpenCL devices ArrayFire 3.10.0's
+    // af::deviceInfo can give one the other's (a processor named as the GPU)
+    const std::string name =
+        DeviceDisplayName(api.QueryString(device, kClDeviceName));
+    if (!name.empty()) {
+        info.name = name;
+        info.name_known = true;
+        info.name_is_fallback = false;
+    }
+
     ClUlong type = 0;
     if (api.Query(device, kClDeviceType, type)) {
         if ((type & kClDeviceTypeCpu) != 0) {
@@ -189,6 +201,12 @@ void EnrichOpenClIdentity(DeviceInfo& info) {
         info.memory_total = static_cast<size_t>(total_memory);
         info.memory_total_known = true;
     }
+
+    ClBool host_unified = 0;
+    info.shares_host_memory_known =
+        api.Query(device, kClDeviceHostUnifiedMemory, host_unified);
+    info.shares_host_memory =
+        info.shares_host_memory_known && host_unified == kClTrue;
 
     info.provider = api.QueryString(device, kClDeviceVendor);
     info.provider_known = !info.provider.empty();
@@ -325,6 +343,13 @@ void EnrichCudaIdentity(DeviceInfo& info) {
     }
 
     if (cu_device_get_attribute) {
+        constexpr int kIntegrated = 18;
+        int integrated = 0;
+        info.shares_host_memory_known =
+            cu_device_get_attribute(&integrated, kIntegrated, cuda_device) == 0;
+        info.shares_host_memory =
+            info.shares_host_memory_known && integrated != 0;
+
         constexpr int kPciBusId = 33;
         constexpr int kPciDeviceId = 34;
         constexpr int kPciDomainId = 50;
@@ -413,6 +438,11 @@ void EnrichSelectedDeviceIdentity(DeviceInfo& info) {
 #endif
     } catch (const std::exception&) {
         // Optional identity telemetry remains explicitly unknown.
+    }
+    // A processor's memory is the computer's, whichever backend runs it.
+    if (info.kind == DeviceKind::CPU) {
+        info.shares_host_memory = true;
+        info.shares_host_memory_known = true;
     }
     // What the device has free right now, for every program (a reading at
     // listing time; ReadDeviceMemoryFree gives a fresh one). The card is named

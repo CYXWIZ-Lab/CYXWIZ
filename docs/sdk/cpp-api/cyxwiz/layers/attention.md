@@ -33,8 +33,9 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `std::string GetName() const override`: Layer name for debugging/serialization.
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: The keys' lengths for the next Forward only: each batch row's keys past its length get no attention (PyTorch's key_padding_mask), added to the scores as -infinity by a select, with a causal mask too (PyTorch's is_causal with key_padding_mask); padded queries are computed as torch's standard path does. The fused kernels take the lengths where a provider serves them (CUDA, OpenCL); otherwise such a Forward runs ArrayFire's masked path. Null: every key is real.
 - `Tensor GetAttentionWeights() const`
-- `Tensor GetLastKeyGradient() const`
+- `Tensor GetLastKeyGradient() const`: Cross attention's key and value gradients of the last Backward. Empty after self-attention (one tensor as query, key and value): the input gradient Backward returned is the sum of all three.
 - `Tensor GetLastValueGradient() const`
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `void SetRotaryEmbedding(bool enabled, float base = 10000.0f, float fraction = 1.0f)`: Rotary position embedding (RoFormer, arXiv:2104.09864; LLaMA/GPT-NeoX half-split convention): Q and K of every head are rotated by position \* base^(-2i/head_dim) before the scores. Positions start at 0 for both query and key. Requires an even head_dim and the ArrayFire path. fraction &lt; 1 rotates only the first round_down_even(fraction \* head_dim) features of each head (partial RoPE, GPT-NeoX rotary_pct); the frequencies then use that rotary width.
 - `bool UsesRotaryEmbedding() const`
 - `float GetRotaryBase() const`
@@ -45,6 +46,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `void SetLogitSoftcap(float cap)`: Logit soft-capping (Gemma 2): scores = cap \* tanh(scores / cap) before masks and ALiBi. 0 disables.
 - `float GetLogitSoftcap() const`
 - `int GetNumKvHeads() const`
+- `float GetDropout() const`
 - `void DeclareStandardMask(bool causal, int sliding_window = 0)`: Fused (FlashAttention-style) provider dispatch. Declare the standard causal mask (optionally windowed) or no mask. A null attn_mask then uses this declaration on both execution routes. Clear the declaration before using a custom mask. The fused kernel builds its own mask without materializing scores, so GetAttentionWeights() is empty after a fused pass.
 - `void ClearStandardMaskDeclaration()`
 - `bool LastForwardUsedFusedAttention() const`

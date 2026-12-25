@@ -19,6 +19,7 @@
 #include <cyxwiz/optimizers/optimizer_base.h>
 #include <cyxwiz/tensor.h>
 
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <optional>
@@ -51,6 +52,10 @@ struct OptimizerStepSettings {
     AdamRoute* joint_adam = nullptr;
 };
 
+// From this many bytes of trained weights on, a model's Adam steps layer by
+// layer: the joint step's three new tensors a weight would be the peak.
+inline constexpr size_t kJointAdamLimitBytes = size_t{64} << 20;
+
 // The gradients' global norm before clipping, as the step left it; neither
 // value with clipping off.
 struct GradientNorm {
@@ -59,7 +64,8 @@ struct GradientNorm {
 };
 
 // gradients: averaged over the batch, by parameter name (changed in place by
-// the penalty and, on the per-tensor path, the clip).
+// the penalty and, on the per-tensor path, the clip). Per tensor, each layer's
+// new weights go into the model before the next layer is stepped.
 GradientNorm ApplyOptimizerStep(IExecutableModel& model, Optimizer& optimizer,
                                 std::map<std::string, Tensor>& gradients, const OptimizerStepSettings& settings);
 

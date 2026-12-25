@@ -46,6 +46,7 @@ LSTM on ArrayFire (the CPU option is ArrayFire's CPU backend). A unidirectional 
 - `bool IsBatchFirst() const`
 - `bool IsBidirectional() const`
 - `int GetNumDirections() const`
+- `float GetDropout() const`
 
 ## RNNLayer
 
@@ -97,3 +98,4 @@ GRU on ArrayFire; same routing and bidirectional composition as LSTMLayer. Final
 - `bool IsBatchFirst() const`
 - `bool IsBidirectional() const`
 - `int GetNumDirections() const`
+- `float GetDropout() const`

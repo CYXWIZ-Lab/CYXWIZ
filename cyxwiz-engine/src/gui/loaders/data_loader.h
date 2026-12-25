@@ -82,6 +82,7 @@ struct AsyncLoadState {
     std::string previous_source_path;
     std::string source_path;         // file_path or folder_path that was loaded
     size_t num_classes = 0;          // set by image/audio/text loaders
+    bool unlabeled = false;          // recordings without labels: num_classes counts nothing
     int audit_errors = 0;            // metadata/data sanity audit result
     int audit_warnings = 0;
     std::string audit_message;       // compact status suffix for the UI
@@ -231,7 +232,9 @@ struct RestoreState {
 // rules (images → "N images, K classes", tabular → "N rows, M cols")
 // in the owning loader instead of an if/else-if chain in the dialog.
 struct CompletedLoadDescription {
-    std::string node_description_suffix;  // appended after "<filename>\n"
+    // The load summary (core/data_input_parameters.h builds and recognises
+    // it), written after "<filename>\n" by DataInputLoadDescription.
+    std::string node_description_suffix;
     std::string default_status_message;   // fallback when state->message is empty
     bool memory_is_estimate = false;      // true for lazy-loaded backends
 };
