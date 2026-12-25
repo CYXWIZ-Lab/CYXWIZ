@@ -283,6 +283,11 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
     if (!dataset || !dataset->GetArrowTable()) return fail("the prepared table is not in memory");
     if (config.sequence_batch.enabled)
         return fail("cross-validation trains tables of rows; token and sequence graphs are not supported yet");
+    // Folds are drawn from the rows: every class would be in every fold.
+    if (config.dataset_roles.policy.whole_classes)
+        return fail("this Data Split keeps whole classes apart, and cross-validation draws its folds from the rows, so "
+                    "every class would be in every fold: set the Data Split's Parts are made of to Rows, or train the "
+                    "graph once");
     if (settings.folds < 2 || settings.folds > 20) return fail("folds must be 2 to 20");
     if (settings.repeats < 1 || settings.repeats > kMaxCrossValidationRepeats)
         return fail("repeats must be 1 to " + std::to_string(kMaxCrossValidationRepeats));

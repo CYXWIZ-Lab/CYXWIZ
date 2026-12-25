@@ -108,7 +108,9 @@ std::vector<int> AudioDatasetBatcher::ClassesOf(BatcherPhase phase) const {
     return classes;
 }
 
-std::vector<std::string> AudioDatasetBatcher::ClassNames() const { return manifest_->class_names; }
+std::vector<std::string> AudioDatasetBatcher::ClassNames() const {
+    return RunClassNames(targets_ ? targets_->labels.get() : nullptr, manifest_->class_names);
+}
 
 Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_size, bool augment) {
     if (!targets_)

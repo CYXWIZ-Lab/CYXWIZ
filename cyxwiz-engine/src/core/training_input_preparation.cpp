@@ -5,6 +5,7 @@
 #include "node_executors/pipeline_operator_factory.h"
 #include "pipeline_runtime_capabilities.h"
 #include "sparse_feature_dataset.h"
+#include "speaker_layers.h"
 
 #include <spdlog/spdlog.h>
 
@@ -45,6 +46,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     const std::string shuffle = param(*split, "shuffle");
     policy.shuffle = shuffle.empty() || shuffle == "true" || shuffle == "1";
     policy.label_column = param(*split, "label_column");
+    policy.whole_classes = SplitsWholeClasses(split->parameters);
     // A continuous loss stratifies by the target's quantile bins (the loss
     // types UsesContinuousTargetMetrics reads; a plugin loss's targets are
     // known only at compile). A time-to-event loss stratifies by its event
@@ -92,7 +94,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         policy.train = std::max(0.0f, 1.0f - policy.val - policy.test);
         return policy;
     }
-    if (!policy.stratified && !policy.shuffle) return std::nullopt;
+    if (!policy.stratified && !policy.shuffle && !policy.whole_classes) return std::nullopt;
     return policy;
 }
 

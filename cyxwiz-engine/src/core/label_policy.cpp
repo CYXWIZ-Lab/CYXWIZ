@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -136,10 +137,11 @@ int32_t LabelPolicy::ClassOf(std::string_view text, std::string_view role, int64
                              " is not one of the training classes");
 }
 
-LabelPass::LabelPass(LabelMode mode, std::string column, size_t outputs)
+LabelPass::LabelPass(LabelMode mode, std::string column, size_t outputs, bool whole_classes)
     : mode_(mode),
       column_(std::move(column)),
       outputs_(mode == LabelMode::Binary ? 2 : outputs),
+      whole_classes_(whole_classes && mode == LabelMode::ClassIndex),
       // One more than the classes can hold is enough to refuse: the pass
       // never keeps a value per row of an id column (L11).
       keep_(outputs_ > 0 ? outputs_ + 1 : std::numeric_limits<size_t>::max()) {}
@@ -148,12 +150,14 @@ void LabelPass::AddCell(int8_t part, const arrow::Array& chunk, int64_t i) {
     if (part < 0 || part > 2) return;
     const LabelCell cell = ReadLabelCell(chunk, i, column_);
     Part& p = parts_[part];
+    // Whole classes apart: every Validation / Test class gets a number.
+    const size_t keep = whole_classes_ && part > 0 ? std::numeric_limits<size_t>::max() : keep_;
     if (cell.kind == LabelCell::Kind::Missing) {
         ++p.missing;
     } else if (cell.kind == LabelCell::Kind::Text) {
         const auto it = p.texts.find(cell.text);
         if (it != p.texts.end()) ++it->second;
-        else if (p.texts.size() < keep_) p.texts.emplace(std::string(cell.text), 1);
+        else if (p.texts.size() < keep) p.texts.emplace(std::string(cell.text), 1);
         else p.more = true;
     } else if (cell.kind == LabelCell::Kind::Number) {
         p.low = std::min(p.low, cell.number);
@@ -164,7 +168,7 @@ void LabelPass::AddCell(int8_t part, const arrow::Array& chunk, int64_t i) {
         }
         const auto it = p.numbers.find(cell.number);
         if (it != p.numbers.end()) ++it->second;
-        else if (p.numbers.size() < keep_) p.numbers.emplace(cell.number, 1);
+        else if (p.numbers.size() < keep) p.numbers.emplace(cell.number, 1);
         else p.more = true;
     }
 }
@@ -243,7 +247,7 @@ std::shared_ptr<LabelPolicy> LabelPass::Finish() const {
         const double high = train.numbers.rbegin()->first;
         const double limit = outputs_ > 0 ? static_cast<double>(outputs_)
                                           : static_cast<double>(std::numeric_limits<int32_t>::max()) + 1.0;
-        if (low >= 0.0 && high < limit) {
+        if (low >= 0.0 && high < limit && !whole_classes_) {
             if (outputs_ > 0) {
                 policy->train_counts.assign(outputs_, 0);
                 for (const auto& [value, rows] : train.numbers) policy->train_counts[static_cast<size_t>(value)] = rows;
@@ -257,8 +261,35 @@ std::shared_ptr<LabelPolicy> LabelPass::Finish() const {
         }
     }
     if (outputs_ == 0 && policy->classes.empty()) policy->train_counts.clear();
+    if (whole_classes_) NumberOtherClasses(*policy);
     policy->warnings = CheckAgainst(*policy);
     return policy;
+}
+
+void LabelPass::NumberOtherClasses(LabelPolicy& policy) const {
+    std::vector<std::string> texts;
+    std::set<double> numbers;
+    for (int part = 1; part <= 2; ++part) {
+        const Part& p = parts_[part];
+        if (p.fractions > 0) throw std::runtime_error(NotAClass(column_, p.fractions, RoleName(part), p.first_fraction));
+        for (const auto& [text, rows] : p.texts)
+            if (!policy.text_classes.count(text)) texts.push_back(text);
+        for (const auto& [value, rows] : p.numbers)
+            if (!policy.number_classes.count(value)) numbers.insert(value);
+    }
+    SortClassNames(texts);
+    texts.erase(std::unique(texts.begin(), texts.end()), texts.end());
+    const auto next = [&policy] {
+        return static_cast<int32_t>(policy.classes.size() + policy.other_classes.size());
+    };
+    for (const std::string& text : texts) {
+        policy.text_classes.emplace(text, next());
+        policy.other_classes.push_back(text);
+    }
+    for (const double value : numbers) {
+        policy.number_classes.emplace(value, next());
+        policy.other_classes.push_back(FormatLabelNumber(value));
+    }
 }
 
 std::vector<std::string> LabelPass::CheckAgainst(const LabelPolicy& policy) const {

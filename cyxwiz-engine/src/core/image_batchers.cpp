@@ -54,7 +54,7 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
 
 SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run) {
     return {run.train_ratio, run.val_ratio, run.test_ratio, run.stratified, static_cast<uint32_t>(run.split_seed),
-            run.dataset_roles.policy.shuffle};
+            run.dataset_roles.policy.shuffle, run.dataset_roles.policy.whole_classes};
 }
 
 std::vector<std::string> LeftOutImages(const TrainingConfiguration& run) {
@@ -98,7 +98,7 @@ TestRoleBuilder ImageTestRole(DataRegistry::ImageDatasetEntry training_images) {
         spdlog::info("Run Test: {} test images of '{}'", batcher->GetNumSamples(), entry.folder_path);
         TestRoleBatcher role;
         role.labels = labels;
-        role.class_names = entry.ShownClassNames();
+        role.class_names = RunClassNames(labels.get(), entry.ShownClassNames());
         role.source_dataset = DataRegistry::ImageIndexName(whole ? wired.dataset_name : config.dataset_name);
         role.row_file = batcher->RowFileLookup();
         role.rows = std::move(batcher);

@@ -220,6 +220,9 @@ struct CheckpointDataSplit {
     // The column whose rows the split kept together (SplitPolicy::group_column);
     // empty: none, and absent from the file (checkpoints before it read as none).
     std::string group_column;
+    // The parts are made of whole classes (SplitPolicy::whole_classes); absent
+    // from the file when not.
+    bool whole_classes = false;
 };
 
 // What a checkpoint records about its run, as dialogs and Run Test show it:

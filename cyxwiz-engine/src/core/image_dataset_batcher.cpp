@@ -306,7 +306,9 @@ void ImageDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     for (float& s : augmentation_.channel_std) s = NormalizeDivisor(s);
 }
 
-std::vector<std::string> ImageDatasetBatcher::ClassNames() const { return images_->ClassNames(); }
+std::vector<std::string> ImageDatasetBatcher::ClassNames() const {
+    return RunClassNames(targets_ ? targets_->labels.get() : nullptr, images_->ClassNames());
+}
 
 void ImageDatasetBatcher::SetImageTransforms(const image::ImageAugmentation& compiled) {
     augmentation_.ops = compiled.ops;

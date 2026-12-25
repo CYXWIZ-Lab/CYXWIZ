@@ -408,7 +408,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             batcher->Reset();
             TestRoleBatcher role;
             role.labels = labels;
-            role.class_names = entry.class_names;
+            role.class_names = RunClassNames(labels.get(), entry.class_names);
             role.rows = std::move(batcher);
             return role;
         });

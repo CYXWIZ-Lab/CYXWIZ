@@ -3212,7 +3212,8 @@ CheckpointDataSplit RecordedDataSplit(const TrainingConfiguration& config) {
     // With a group column the split was not by class: the record says what
     // the split did.
     split.group_column = config.dataset_roles.policy.group_column;
-    split.stratified = config.stratified && split.group_column.empty();
+    split.whole_classes = config.dataset_roles.policy.whole_classes;
+    split.stratified = config.stratified && split.group_column.empty() && !split.whole_classes;
     split.seed = config.split_seed;
     split.shuffle = config.dataset_roles.policy.shuffle;
     split.excluded_files = config.image_excluded_files;

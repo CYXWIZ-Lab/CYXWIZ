@@ -247,6 +247,7 @@ inline std::string BuildTrainingRunPartitionFingerprint(
     manifest.seed = config.split_seed;
     manifest.shuffle = config.dataset_roles.policy.shuffle;
     manifest.stratified = config.dataset_roles.policy.stratified;
+    manifest.whole_classes = config.dataset_roles.policy.whole_classes;
     manifest.train_rows = static_cast<int64_t>(metrics.train_sample_count);
     manifest.dev_rows = static_cast<int64_t>(metrics.val_sample_count);
     manifest.test_rows = static_cast<int64_t>(metrics.test_sample_count);

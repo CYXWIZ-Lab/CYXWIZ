@@ -660,6 +660,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             // The groups it kept whole (none in checkpoints before them): the
             // audio recipe's Run Test refuses a Data Input that keeps others.
             trained.dataset_roles.policy.group_column = metadata->split.group_column;
+            trained.dataset_roles.policy.whole_classes = metadata->split.whole_classes;
         }
         last_trained_model_ = std::move(loaded_model);
         last_optimizer_.reset();

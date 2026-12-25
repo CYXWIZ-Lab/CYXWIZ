@@ -524,16 +524,21 @@ json LabelPolicyToJson(const LabelPolicy& p) {
     std::map<std::string, int32_t> sorted_texts(p.text_classes.begin(), p.text_classes.end());
     json texts = json::array();
     for (const auto& [text, cls] : sorted_texts) texts.push_back({text, cls});
-    return {{"mode", LabelModeName(p.mode)},
-            {"column", p.column},
-            {"num_classes", p.num_classes},
-            {"ignore_index", p.ignore_index},
-            {"classes", p.classes},
-            {"number_classes", std::move(numbers)},
-            {"text_classes", std::move(texts)},
-            {"train_counts", p.train_counts},
-            {"train_missing", p.train_missing},
-            {"class_weights", p.class_weights}};
+    json j{{"mode", LabelModeName(p.mode)},
+           {"column", p.column},
+           {"num_classes", p.num_classes},
+           {"ignore_index", p.ignore_index},
+           {"classes", p.classes},
+           {"number_classes", std::move(numbers)},
+           {"text_classes", std::move(texts)},
+           {"train_counts", p.train_counts},
+           {"train_missing", p.train_missing},
+           {"class_weights", p.class_weights}};
+    // Only when set (whole classes apart): every other run writes the file it
+    // always wrote.
+    if (!p.other_classes.empty()) j["other_classes"] = p.other_classes;
+    if (!p.item_classes.empty()) j["item_classes"] = p.item_classes;
+    return j;
 }
 
 std::shared_ptr<LabelPolicy> LabelPolicyFromJson(const json& j) {
@@ -549,6 +554,8 @@ std::shared_ptr<LabelPolicy> LabelPolicyFromJson(const json& j) {
     p->train_counts = j.at("train_counts").get<std::vector<uint64_t>>();
     p->train_missing = j.at("train_missing").get<uint64_t>();
     p->class_weights = j.at("class_weights").get<std::vector<float>>();
+    p->other_classes = j.value("other_classes", std::vector<std::string>());
+    p->item_classes = j.value("item_classes", std::vector<int32_t>());
     return p;
 }
 
@@ -614,6 +621,7 @@ json DataSplitToJson(const CheckpointDataSplit& s) {
               {"excluded_files", s.excluded_files}};
     // Only when set: a split without one writes the file it always wrote.
     if (!s.group_column.empty()) j["group_column"] = s.group_column;
+    if (s.whole_classes) j["whole_classes"] = true;
     return j;
 }
 
@@ -629,6 +637,7 @@ CheckpointDataSplit DataSplitFromJson(const json& j) {
     s.shuffle = j.at("shuffle").get<bool>();
     s.excluded_files = j.at("excluded_files").get<std::vector<std::string>>();
     s.group_column = j.value("group_column", std::string());
+    s.whole_classes = j.value("whole_classes", false);
     return s;
 }
 
