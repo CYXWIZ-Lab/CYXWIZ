@@ -9,6 +9,9 @@
 #include "sample_split.h"
 #include "count_text.h"
 #include "class_label_range.h"
+#include "class_part_counts.h"
+#include "role_transform.h"
+#include "speaker_layers.h"
 #include "classification_decision.h"
 #include "loss_prediction_form.h"
 #include "training_batcher_setup.h"
@@ -61,6 +64,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <optional>
@@ -466,7 +470,7 @@ void FinalizeResolvedPartitionContract(TrainingConfiguration& config) {
     policy.dev_ratio = config.val_ratio;
     policy.test_ratio = config.test_ratio;
     policy.seed = config.split_seed;
-    policy.stratified = config.stratified && !config.is_time_series;
+    policy.stratified = config.stratified && !config.is_time_series && !policy.whole_classes;
 
     const bool all_roles_external =
         partitions.dev.IsSupplied() && partitions.test.IsSupplied();
@@ -517,6 +521,7 @@ void FinalizeResolvedPartitionContract(TrainingConfiguration& config) {
     manifest.seed = config.split_seed;
     manifest.shuffle = policy.shuffle;
     manifest.stratified = policy.stratified;
+    manifest.whole_classes = policy.whole_classes;
     manifest.training_source_fingerprint =
         partitions.train.source_fingerprint;
     manifest.validation_source_fingerprint = partitions.dev.IsSupplied()
@@ -2213,6 +2218,7 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
             case gui::NodeType::LSTM:
             case gui::NodeType::GRU:
             case gui::NodeType::RNN:
+            case gui::NodeType::AttentivePool:
                 break;
             case gui::NodeType::GlobalAvgPool:
             case gui::NodeType::GlobalMaxPool:
@@ -2232,7 +2238,7 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
                              (paired ? std::string("a paired speech batch is as long as its longest recording: end the ")
                                      : "Whole clip on the Data Input gives each batch the length of its longest clip: "
                                        "choose Head, Centre or Random there, or end the ") +
-                             steps + " first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool",
+                             steps + " first with an LSTM, GRU or RNN (return sequences off), a Global Avg / Max Pool or an Attentive Pool",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
         }
@@ -2381,6 +2387,246 @@ size_t ParseSizeParam(const std::map<std::string, std::string>& params,
     }
 }
 
+// The Quality Analyzer's verdict on the run's images at the Resize size
+// (its files to leave out, or why there is none); empty without the node.
+std::optional<GraphImageQualityResult> ImageQualityVerdict(const TrainingConfiguration& config,
+                                                           const std::vector<gui::MLNode>& nodes) {
+    if (config.image_quality_node_id < 0 || !GraphDatasetIsKind(config.dataset_name, GraphDatasetKind::Image))
+        return std::nullopt;
+    const gui::MLNode* quality = FindNodeById(nodes, config.image_quality_node_id);
+    if (!quality) return std::nullopt;
+    const auto decoded = DecodedImageShape(config);
+    return GraphImageQuality(config.dataset_name, static_cast<int>(decoded.width), static_cast<int>(decoded.height),
+                             quality->parameters);
+}
+
+// The classes in each part of the run's Data Split, counted once per compile
+// (class_part_counts.h). Asked for only by a Cosine Dense and by whole classes
+// apart: a table's label column is read for it.
+const ClassPartCounts& ClassPartsOf(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                                    const std::vector<gui::NodeLink>& links, const gui::MLNode* dataset_node) {
+    if (!config.class_parts) {
+        // The files a Quality Analyzer leaves out are in no part.
+        if (const auto verdict = ImageQualityVerdict(config, nodes); verdict && verdict->error.empty())
+            config.image_excluded_files = verdict->excluded;
+        config.class_parts = CountClassParts(
+            config, config.training_data_needs_pipeline_run ||
+                        (dataset_node && DataStepReadsTheSource(nodes, links, dataset_node->id)));
+    }
+    return *config.class_parts;
+}
+
+// An Attentive Pool's settings and shape: [steps, channels] to the channels'
+// means, then their stds.
+std::vector<size_t> CompileAttentivePool(const gui::MLNode& node, const std::vector<size_t>& sample,
+                                         TrainingConfiguration& config) {
+    try {
+        (void)ResolveAttentivePool(node.parameters);
+    } catch (const std::invalid_argument& error) {
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + error.what(), node.id, node.name,
+                 errors::Compiler::InvalidParameter);
+    }
+    if (sample.size() == 2) return {2 * sample[1]};
+    if (!sample.empty())
+        AddIssue(config, IssueLevel::Error,
+                 "'" + node.name + "' pools steps over time, [steps, channels], and gets [" + ShapeListText(sample) +
+                     "]: put it after a Conv1D or a recurrent layer that returns its sequences, or on audio features",
+                 node.id, node.name, errors::Compiler::TensorShapeMismatch);
+    return sample;
+}
+
+// A Cosine Dense's settings, classes and shape: [features] to one value per
+// class, the Train classes counted from the data unless they are typed.
+std::vector<size_t> CompileCosineDense(const gui::MLNode& node, const std::vector<size_t>& sample,
+                                       const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                       const gui::MLNode* dataset_node, TrainingConfiguration& config,
+                                       CompiledLayer& layer) {
+    const auto refuse = [&](const std::string& words, const char* code) {
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "' " + words, node.id, node.name, code);
+    };
+    if (sample.size() > 1)
+        refuse("reads one row of numbers per sample and gets [" + ShapeListText(sample) +
+                   "]: end the steps first with an Attentive Pool or a Global Avg Pool, or put a Flatten before it",
+               errors::Compiler::TensorShapeMismatch);
+    CosineDenseSettings settings;
+    try {
+        settings = ResolveCosineDense(node.parameters);
+    } catch (const std::invalid_argument& error) {
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + error.what(), node.id, node.name,
+                 errors::Compiler::InvalidParameter);
+        return {};
+    }
+    const ClassPartCounts& counts = ClassPartsOf(config, nodes, links, dataset_node);
+    const ClassWords words = ClassWordsFor(counts.recordings);
+    const size_t train = counts.known ? counts.ModelClasses() : 0;
+    if (settings.counted) {
+        if (!counts.known) {
+            refuse("has one output for each Train class, and they cannot be counted: " + counts.reason +
+                       ". Set Classes to Typed to type their number",
+                   errors::Compiler::InvalidParameter);
+            return {};
+        }
+        if (train < 2) {
+            refuse("has one output for each Train class, and Train has " + std::to_string(train) + " " +
+                       (train == 1 ? words.one : words.many) + ": it needs two at least",
+                   errors::Compiler::LabelOutputShapeMismatch);
+            return {};
+        }
+    } else if (counts.known && settings.classes != train) {
+        refuse("has " + std::to_string(settings.classes) + " classes typed, and Train has " + std::to_string(train) +
+                   " " + (train == 1 ? words.one : words.many) +
+                   ": set Classes to One for each Train class, or type " + std::to_string(train),
+               errors::Compiler::LabelOutputShapeMismatch);
+    }
+    layer.units = static_cast<int>(settings.counted ? train : settings.classes);
+    return {static_cast<size_t>(layer.units)};
+}
+
+// Each Angular Margin Loss reads a Cosine Dense, whose scale is the loss's too
+// (the loss has none of its own to set).
+void CompileAngularMarginLosses(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                const std::vector<const gui::MLNode*>& loss_nodes, TrainingConfiguration& config) {
+    for (size_t i = 0; i < loss_nodes.size() && i < config.losses.size(); ++i) {
+        const gui::MLNode& loss = *loss_nodes[i];
+        if (loss.type != gui::NodeType::AngularMarginLoss) continue;
+        try {
+            (void)ResolveAngularMargin(loss.parameters);
+        } catch (const std::invalid_argument& error) {
+            AddIssue(config, IssueLevel::Error, "'" + loss.name + "': " + error.what(), loss.id, loss.name,
+                     errors::Compiler::InvalidParameter);
+        }
+        const gui::MLNode* source = nullptr;
+        if (const gui::NodePin* predictions = LossPredictionsPin(loss))
+            for (const auto& link : links)
+                if (link.to_node == loss.id && link.to_pin == predictions->id) source = FindNodeById(nodes, link.from_node);
+        if (!source) continue;  // refused as an unlinked loss
+        if (source->type != gui::NodeType::CosineDense) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + loss.name + "' needs a Cosine Dense before it, which says how well the direction of the "
+                     "numbers fits each class and gives the scale; '" + source->name + "' feeds it. Put a Cosine "
+                     "Dense between them (or in its place), or use Cross Entropy",
+                     loss.id, loss.name, errors::Compiler::InvalidConnectivity);
+            continue;
+        }
+        char text[32];
+        try {
+            std::snprintf(text, sizeof(text), "%.9g", ResolveCosineDense(source->parameters).scale);
+        } catch (const std::invalid_argument&) {
+            continue;  // refused on the Cosine Dense
+        }
+        config.losses[i].params[kMarginScaleParameter] = text;
+        if (i == 0) config.loss_params[kMarginScaleParameter] = text;
+    }
+}
+
+// The Data Split makes its parts of whole classes (TOFIX251 251.21e): what
+// that needs of the graph and of the data, by the counts of the split training
+// makes, on the Data Split node.
+void CompileWholeClasses(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                         const gui::MLNode* dataset_node, TrainingConfiguration& config) {
+    if (!config.dataset_roles.policy.whole_classes) return;
+    const gui::MLNode* split_node = FindNodeById(nodes, config.data_split_node_id);
+    const int node_id = split_node ? split_node->id : -1;
+    const std::string node_name = split_node ? split_node->name : std::string("Data Split");
+    const std::string head = "'" + node_name + "' keeps whole classes apart, ";
+    const auto refuse = [&](const std::string& words) {
+        AddIssue(config, IssueLevel::Error, head + words, node_id, node_name, errors::Data::InvalidSplit);
+    };
+    const std::string rows = "set Parts are made of to Rows";
+    if (config.HasFields() || config.sequence_batch.enabled || config.is_time_series ||
+        GraphDatasetIsKind(config.dataset_name, GraphDatasetKind::Sparse) ||
+        GraphDatasetIsKind(config.dataset_name, GraphDatasetKind::Text)) {
+        refuse("and this data does not give each row one class to keep together: " + rows);
+        return;
+    }
+    if (RunTargetForm(config) != TargetForm::ClassIndex) {
+        refuse(config.image_augmentation.mix != image::BatchMix::None
+                   ? "and mixup and cutmix mix the classes of two images: turn the mixing off, or " + rows
+                   : "and the loss does not read one class per row: " + rows + ", or train with a class loss (Angular "
+                     "Margin Loss, Cross Entropy)");
+        return;
+    }
+    for (const auto& [role, part] : {std::pair{&config.dataset_roles.dev, "Validation"},
+                                     std::pair{&config.dataset_roles.test, "Test"}})
+        if (role->IsSupplied())
+            refuse(std::string("so it makes ") + part + " itself, of classes that are not in Train: unlink its " + part +
+                   " Dataset input, or " + rows);
+    const float shares[3] = {config.train_ratio, config.val_ratio, config.test_ratio};
+    const bool judged = shares[1] > 0.0f || shares[2] > 0.0f;
+    if (judged && !config.pair_metrics && !config.retrieval_metrics)
+        refuse("so Validation and Test hold classes the model has no output for, and nothing here would judge the "
+               "run: add a Pair Metrics node on the layer before the class outputs, or " + rows);
+
+    // Rows a group column keeps together stay together with their class.
+    const std::string& column = config.dataset_roles.policy.group_column;
+    if (const auto clips = GraphAudioClipsOf(config.dataset_name);
+        !column.empty() && clips && clips->manifest && clips->manifest->group_column == column) {
+        const std::vector<int64_t> groups = clips->manifest->Groups();
+        const std::vector<int> labels = clips->manifest->Labels();
+        std::map<int64_t, int> class_of;
+        for (const size_t row : clips->manifest->UsableRows()) {
+            if (groups[row] < 0) continue;
+            const auto [it, fresh] = class_of.emplace(groups[row], labels[row]);
+            if (fresh || it->second == labels[row]) continue;
+            refuse("and the Data Input keeps the rows of each '" + column +
+                   "' together, one of which has rows of two classes: pick no group column, or " + rows);
+            break;
+        }
+    }
+
+    const ClassPartCounts& counts = ClassPartsOf(config, nodes, links, dataset_node);
+    if (!counts.known) {
+        AddIssue(config, IssueLevel::Info, head + "and the classes of each part are known when the run starts: " + counts.reason,
+                 node_id, node_name);
+        return;
+    }
+    const ClassWords words = ClassWordsFor(counts.recordings);
+    const char* parts[3] = {"Train", "Validation", "Test"};
+    bool enough = true;
+    for (size_t p = 0; p < 3; ++p) {
+        if (shares[p] <= 0.0f) continue;
+        if (counts.classes_in[p] < 2) {
+            enough = false;
+            refuse("and " + std::string(parts[p]) + " has " + std::to_string(counts.classes_in[p]) + " of the " +
+                   std::to_string(counts.classes) + " " + words.many + ": a part needs two at least, to tell one from "
+                   "another. Give it a larger share, add more " + words.many + ", or " + rows);
+        } else if (p > 0 && counts.rows[p] <= counts.classes_in[p]) {
+            enough = false;
+            refuse("and each " + std::string(words.one) + " in " + parts[p] + " has one row only: comparing them "
+                   "needs two " + words.items + " of one " + words.one + ". Add more " + words.items + ", or " + rows);
+        }
+    }
+    // The class outputs are the Train classes (a Cosine Dense says so itself).
+    const bool cosine = std::any_of(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
+        return layer.type == gui::NodeType::CosineDense;
+    });
+    if (enough && !cosine && config.metric_sampling == MetricSampling::None && config.output_size > 0 &&
+        config.output_size != counts.ModelClasses())
+        refuse("so the model learns the " + std::to_string(counts.ModelClasses()) + " " + words.many +
+               " in Train, and it has " + std::to_string(config.output_size) + " class outputs: give the last layer " +
+               std::to_string(counts.ModelClasses()) + ", or use a Cosine Dense, which counts them");
+    if (enough && counts.classes_in[0] < 100)
+        AddIssue(config, IssueLevel::Warning,
+                 "Train has " + std::to_string(counts.classes_in[0]) + " " + words.many +
+                     ". A model that learns from fewer than about 100 knows these " + words.many + ", not " + words.many +
+                     " in general: expect it to do worse on new ones, or add more",
+                 node_id, node_name, errors::Data::InvalidSplit);
+
+    auto& manifest = config.dataset_roles.manifest;
+    manifest.train_rows = static_cast<int64_t>(counts.rows[0]);
+    manifest.dev_rows = static_cast<int64_t>(counts.rows[1]);
+    manifest.test_rows = static_cast<int64_t>(counts.rows[2]);
+    const auto three = [](const std::array<size_t, 3>& n) {
+        return CountText(n[0]) + " / " + CountText(n[1]) + " / " + CountText(n[2]);
+    };
+    AddIssue(config, IssueLevel::Info,
+             "Whole classes: " + three(counts.classes_in) + " " + words.many + " and " + three(counts.rows) + " " +
+                 words.items + " in Train / Validation / Test" +
+                 (config.dataset_roles.policy.shuffle ? " (seed " + std::to_string(config.split_seed) + ")."
+                                                      : std::string(", in file order.")),
+             node_id, node_name);
+}
+
 // "'Conv b' changes the number of steps (12 to 10). Use ..." for a path whose
 // windows do not keep every length.
 std::string StepsChangedText(const TrainingConfiguration& config, const SequencePath& path) {
@@ -2424,7 +2670,7 @@ void CheckSequencePaths(TrainingConfiguration& config) {
             refuse(layer, "'" + layer.name + "' reads one row of values per sample, and " +
                               (path.conv_steps ? "a Conv1D's or a pool's" : "a sequence's") +
                               " steps reach it: use Time Distributed, a Dense on every step, or end them with a "
-                              "Flatten or a Global Avg / Max Pool");
+                              "Flatten, a Global Avg / Max Pool or an Attentive Pool");
         // Its slopes act on dimension 1, the steps of [N, L, C].
         if (path.conv_steps && layer.type == gui::NodeType::PReLU &&
             ParseSizeParam(layer.parameters, "num_parameters", 1) != 1)
@@ -2989,12 +3235,16 @@ void ExtractMetricSamplingConfiguration(const std::vector<gui::MLNode>& nodes,
     }
 }
 
-// Pair / Retrieval Metrics (TOFIX140 A5): side nodes that measure a metric
-// model. Their Embeddings input must come from the layer that feeds the loss
-// (the evaluation embeds rows with the trained model's output).
+// The graph's side nodes (TOFIX140 A5, TOFIX251 251.21e): Pair / Retrieval
+// Metrics measure the numbers a layer gives each row, Embedding Output writes
+// them, Pair Score Output serves them. The layer is the model's output or any
+// layer before it that gives one row of numbers per row of the data; the
+// evaluation runs the model up to it, so all of them read the same one.
+// `shape_of`: the sample shape after a layer or merge of the model, by node id.
 void ExtractMetricEvaluationConfiguration(const std::vector<gui::MLNode>& nodes,
                                           const std::vector<gui::NodeLink>& links,
                                           const gui::MLNode* loss_node,
+                                          const std::function<const std::vector<size_t>*(int)>& shape_of,
                                           TrainingConfiguration& config) {
     const auto source_of = [&](const gui::MLNode& node, size_t input) -> int {
         if (input >= node.inputs.size()) return -1;
@@ -3003,7 +3253,55 @@ void ExtractMetricEvaluationConfiguration(const std::vector<gui::MLNode>& nodes,
         }
         return -1;
     };
-    const int embedding_source = loss_node ? source_of(*loss_node, 0) : -1;
+    const gui::NodePin* predictions = loss_node ? LossPredictionsPin(*loss_node) : nullptr;
+    int model_output = -1;
+    for (const auto& link : links)
+        if (predictions && link.to_node == loss_node->id && link.to_pin == predictions->id) model_output = link.from_node;
+    // The rows are compared by their class numbers.
+    const bool classes = config.target.value_kind == TargetValueKind::Categorical && !config.HasFields() &&
+                         !config.sequence_batch.enabled && !config.is_time_series;
+    const gui::MLNode* first_side = nullptr;  // the first one that is linked right, and its layer
+    int embedding_source = -1;
+    const auto reads_layer = [&](const gui::MLNode& node, const std::string& what) {
+        const std::string head = what + " '" + node.name + "' ";
+        const auto refuse = [&](const std::string& words, const char* code) {
+            AddIssue(config, IssueLevel::Error, head + words, node.id, node.name, code);
+            return false;
+        };
+        if (node.id == model_output)
+            return refuse("gives the loss nothing to train on: link the loss from the layer before it, and keep this "
+                          "node beside it",
+                          errors::Compiler::InvalidConnectivity);
+        if (!classes)
+            return refuse("compares rows by their class, and this graph's targets are not one class per row: remove it, "
+                          "or train on classes",
+                          errors::Compiler::InvalidConnectivity);
+        const int source = source_of(node, 0);
+        const gui::MLNode* layer = source < 0 ? nullptr : FindNodeById(nodes, source);
+        const std::vector<size_t>* shape = layer ? shape_of(source) : nullptr;
+        if (!layer || (!shape && source != model_output))
+            return refuse(std::string(layer ? "reads '" + layer->name + "', which is no layer of the model"
+                                            : "has nothing on its Embeddings input") +
+                              ": link it from the layer whose numbers it reads, such as the Dense before the class "
+                              "outputs",
+                          errors::Compiler::InvalidConnectivity);
+        if (shape && shape->size() > 1)
+            return refuse("reads one row of numbers per sample, and '" + layer->name + "' gives [" +
+                              ShapeListText(*shape) + "]: link it from a layer after the pooling or the Flatten",
+                          errors::Compiler::TensorShapeMismatch);
+        if (first_side && source != embedding_source)
+            return refuse("reads '" + layer->name + "' and '" + first_side->name + "' reads '" + config.embedding_layer +
+                              "': link both from the same layer",
+                          errors::Compiler::InvalidConnectivity);
+        if (!first_side) {
+            first_side = &node;
+            embedding_source = source;
+            config.embedding_node_id = source == model_output ? -1 : source;
+            config.embedding_layer = gui::EffectiveNodeName(*layer);
+            config.embedding_size = shape && shape->size() == 1 ? shape->front() : 0;
+        }
+        return true;
+    };
     bool seen_pair = false;
     bool seen_retrieval = false;
     bool seen_embedding_output = false;
@@ -3011,122 +3309,97 @@ void ExtractMetricEvaluationConfiguration(const std::vector<gui::MLNode>& nodes,
     for (const auto& node : nodes) {
         const bool embedding_output = node.type == gui::NodeType::EmbeddingOutput;
         const bool pair_score_output = node.type == gui::NodeType::PairScoreOutput;
-        if (embedding_output || pair_score_output) {
-            const std::string what = embedding_output ? "Embedding Output" : "Pair Score Output";
-            bool& seen = embedding_output ? seen_embedding_output : seen_pair_score_output;
-            if (seen) {
-                AddIssue(config, IssueLevel::Error, "The graph already has a " + what + " node; remove '" + node.name + "'",
-                         node.id, node.name, errors::Compiler::InvalidConnectivity);
-                continue;
-            }
-            seen = true;
-            if (config.metric_sampling == MetricSampling::None) {
-                AddIssue(config, IssueLevel::Error,
-                         what + " '" + node.name + "' exports a metric-learning model: train it with a Pair or "
-                         "Triplet Dataset Builder and its loss",
-                         node.id, node.name, errors::Compiler::InvalidConnectivity);
-                continue;
-            }
-            if (embedding_source < 0 || source_of(node, 0) != embedding_source) {
-                AddIssue(config, IssueLevel::Error,
-                         what + " '" + node.name + "' takes the encoder output: link its Embeddings input from the "
-                         "layer that feeds the loss",
-                         node.id, node.name, errors::Compiler::InvalidConnectivity);
-                continue;
-            }
-            const auto param = [&](const char* key, const char* fallback) {
-                const auto it = node.parameters.find(key);
-                return it == node.parameters.end() || it->second.empty() ? std::string(fallback) : it->second;
-            };
-            if (embedding_output) {
-                const std::string path = param("file_path", "exports/embeddings.parquet");
-                const std::string partition = param("partition", "all");
-                if (partition != "all" && partition != "train" && partition != "validation" && partition != "test") {
-                    AddIssue(config, IssueLevel::Error,
-                             "Invalid Embedding Output partition '" + partition + "': choose all, train, validation "
-                             "or test",
-                             node.id, node.name, errors::Compiler::InvalidParameter);
-                    continue;
-                }
-                config.embedding_output = true;
-                config.embedding_output_path = path;
-                config.embedding_output_partition = partition;
-                config.embedding_output_metadata = param("include_metadata", "true") != "false";
-            } else {
-                const std::string mode = param("score_mode", "distance");
-                const std::string threshold_text = param("threshold", "0.5");
-                double threshold = 0.0;
-                bool ok = mode == "distance" || mode == "negative_distance" || mode == "cosine_similarity";
-                try {
-                    size_t used = 0;
-                    threshold = std::stod(threshold_text, &used);
-                    ok = ok && used == threshold_text.size() && std::isfinite(threshold);
-                } catch (const std::exception&) {
-                    ok = false;
-                }
-                if (!ok) {
-                    AddIssue(config, IssueLevel::Error,
-                             "Invalid Pair Score Output settings: score_mode '" + mode +
-                                 "' (distance, negative_distance or cosine_similarity), threshold '" +
-                                 threshold_text + "' (a number)",
-                             node.id, node.name, errors::Compiler::InvalidParameter);
-                    continue;
-                }
-                config.pair_score_output = true;
-                config.pair_score_mode = mode;
-                config.pair_score_threshold = threshold;
-            }
-            continue;
-        }
         const bool pair = node.type == gui::NodeType::PairMetrics;
-        if (!pair && node.type != gui::NodeType::RetrievalMetrics) continue;
-        const std::string what = pair ? "Pair Metrics" : "Retrieval Metrics";
-        if ((pair && seen_pair) || (!pair && seen_retrieval)) {
+        if (!embedding_output && !pair_score_output && !pair && node.type != gui::NodeType::RetrievalMetrics) continue;
+        const std::string what = embedding_output    ? "Embedding Output"
+                                 : pair_score_output ? "Pair Score Output"
+                                 : pair              ? "Pair Metrics"
+                                                     : "Retrieval Metrics";
+        bool& seen = embedding_output    ? seen_embedding_output
+                     : pair_score_output ? seen_pair_score_output
+                     : pair              ? seen_pair
+                                         : seen_retrieval;
+        if (seen) {
             AddIssue(config, IssueLevel::Error, "The graph already has a " + what + " node; remove '" + node.name + "'",
                      node.id, node.name, errors::Compiler::InvalidConnectivity);
             continue;
         }
-        (pair ? seen_pair : seen_retrieval) = true;
-        if (config.metric_sampling == MetricSampling::None) {
-            AddIssue(config, IssueLevel::Error,
-                     what + " '" + node.name + "' measures a metric-learning model: train it with a Pair or Triplet "
-                     "Dataset Builder and its loss",
-                     node.id, node.name, errors::Compiler::InvalidConnectivity);
-            continue;
-        }
-        if (embedding_source < 0 || source_of(node, 0) != embedding_source) {
-            AddIssue(config, IssueLevel::Error,
-                     what + " '" + node.name + "' measures the encoder output: link its Embeddings input from the "
-                     "layer that feeds the loss",
-                     node.id, node.name, errors::Compiler::InvalidConnectivity);
-            continue;
-        }
-        const char* key = pair ? "threshold" : "k";
-        const auto it = node.parameters.find(key);
-        const std::string text = it == node.parameters.end() || it->second.empty() ? (pair ? "0.5" : "10")
-                                                                                     : it->second;
-        bool ok = false;
-        double value = 0.0;
-        try {
-            size_t used = 0;
-            value = std::stod(text, &used);
-            ok = used == text.size() && std::isfinite(value) &&
-                 (pair ? value >= 0.0 && value <= 1.0e6 : value >= 1.0 && value <= 1000.0 && value == std::floor(value));
-        } catch (const std::exception&) {
-        }
-        if (!ok) {
-            AddIssue(config, IssueLevel::Error,
-                     "Invalid " + what + " " + key + " '" + text + "': must be " +
-                         (pair ? "a number from 0 to 1000000" : "a whole number from 1 to 1000"),
-                     node.id, node.name, errors::Compiler::InvalidParameter);
-            continue;
-        }
-        if (pair) {
+        seen = true;
+        if (!reads_layer(node, what)) continue;
+        const auto param = [&](const char* key, const char* fallback) {
+            const auto it = node.parameters.find(key);
+            return it == node.parameters.end() || it->second.empty() ? std::string(fallback) : it->second;
+        };
+        // A finite number, or none.
+        const auto number = [](const std::string& text) -> std::optional<double> {
+            try {
+                size_t used = 0;
+                const double value = std::stod(text, &used);
+                if (used == text.size() && std::isfinite(value)) return value;
+            } catch (const std::exception&) {
+            }
+            return std::nullopt;
+        };
+        const auto invalid = [&](const std::string& words) {
+            AddIssue(config, IssueLevel::Error, words, node.id, node.name, errors::Compiler::InvalidParameter);
+        };
+        if (embedding_output) {
+            const std::string partition = param("partition", "all");
+            if (partition != "all" && partition != "train" && partition != "validation" && partition != "test") {
+                invalid("Invalid Embedding Output partition '" + partition + "': choose all, train, validation or test");
+                continue;
+            }
+            config.embedding_output = true;
+            config.embedding_output_path = param("file_path", "exports/embeddings.parquet");
+            config.embedding_output_partition = partition;
+            config.embedding_output_metadata = param("include_metadata", "true") != "false";
+        } else if (pair_score_output) {
+            const std::string mode = param("score_mode", "distance");
+            const std::string threshold_text = param("threshold", "0.5");
+            const auto threshold = number(threshold_text);
+            if (!threshold || (mode != "distance" && mode != "negative_distance" && mode != "cosine_similarity")) {
+                invalid("Invalid Pair Score Output settings: score_mode '" + mode +
+                        "' (distance, negative_distance or cosine_similarity), threshold '" + threshold_text +
+                        "' (a number)");
+                continue;
+            }
+            config.pair_score_output = true;
+            config.pair_score_mode = mode;
+            config.pair_score_threshold = *threshold;
+        } else if (pair) {
+            const std::string pairs = param(kPairsParameter, kPairsWithinBatch);
+            const std::string compare = param(kCompareParameter, kCompareDistance);
+            if ((pairs != kPairsWithinBatch && pairs != kPairsAll) ||
+                (compare != kCompareDistance && compare != kCompareCosine)) {
+                invalid("Invalid Pair Metrics settings: pairs '" + pairs + "' (batch or all), compare_by '" + compare +
+                        "' (distance or cosine)");
+                continue;
+            }
+            const bool cosine = compare == kCompareCosine;
+            // Every pair of the part gives its own threshold; the typed one is not read.
+            if (pairs == kPairsWithinBatch) {
+                const std::string text = param("threshold", "0.5");
+                const auto value = number(text);
+                if (!value || *value < (cosine ? -1.0 : 0.0) || *value > (cosine ? 1.0 : 1.0e6)) {
+                    invalid("Invalid Pair Metrics threshold '" + text + "': must be a number from " +
+                            (cosine ? "-1 to 1, a cosine" : "0 to 1000000"));
+                    continue;
+                }
+                config.pair_metric_threshold = *value;
+            }
             config.pair_metrics = true;
-            config.pair_metric_threshold = value;
+            config.pair_every_pair = pairs == kPairsAll;
+            config.pair_cosine = cosine;
+            config.pair_metrics_node_id = node.id;
         } else {
+            const std::string text = param("k", "10");
+            const auto value = number(text);
+            if (!value || *value < 1.0 || *value > 1000.0 || *value != std::floor(*value)) {
+                invalid("Invalid Retrieval Metrics k '" + text + "': must be a whole number from 1 to 1000");
+                continue;
+            }
             config.retrieval_metrics = true;
-            config.retrieval_k = static_cast<size_t>(value);
+            config.retrieval_k = static_cast<size_t>(*value);
         }
     }
 }
@@ -5298,6 +5571,7 @@ void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguratio
         // shuffle orders the batches and no longer decides this.
         if (split_node.parameters.count("shuffle"))
             config.dataset_roles.policy.shuffle = IsTruthyParameterValue(split_node.parameters.at("shuffle"));
+        config.dataset_roles.policy.whole_classes = SplitsWholeClasses(split_node.parameters);
     } catch (const std::exception& e) {
         spdlog::warn("GraphCompiler: DataSplit param parse error ({}) - using defaults", e.what());
     }
@@ -7151,7 +7425,11 @@ TrainingConfiguration GraphCompiler::Compile(
                                  errors::Compiler::TensorShapeMismatch);
                     }
                 }
-            } else if (spatial::IsSpatialLayer(node->type)) {
+            } else if (node->type == gui::NodeType::AttentivePool) {
+                layer.output_shape = CompileAttentivePool(*node, current_shape, config);
+            } else if (node->type == gui::NodeType::CosineDense) {
+                layer.output_shape = CompileCosineDense(*node, current_shape, nodes, links, dataset_node, config, layer);
+            } else if (spatial::IsSpatialLayer(node->type, current_shape)) {
                 // The one spatial rule (spatial_layer_shapes.h): the same
                 // formulas feed the model builder and the training ingress.
                 layer.output_shape = current_shape;
@@ -7277,7 +7555,7 @@ TrainingConfiguration GraphCompiler::Compile(
             config.layers.push_back(layer);
 
             // Track output size from final class/logit projection layers.
-            if (node->type == gui::NodeType::Dense ||
+            if (node->type == gui::NodeType::Dense || node->type == gui::NodeType::CosineDense ||
                 node->type == gui::NodeType::TimeDistributed) {
                 config.output_size = layer.units;
             }
@@ -7414,6 +7692,7 @@ TrainingConfiguration GraphCompiler::Compile(
     if (!config.losses.empty()) config.losses.front().continuous = UsesContinuousTargetMetrics(config);
     for (size_t i = 0; i < config.losses.size() && i < loss_nodes.size(); ++i)
         ValidateLossParameters(*loss_nodes[i], config.losses[i], config);
+    CompileAngularMarginLosses(nodes, links, loss_nodes, config);
     LabelLosses(loss_nodes, config);
     ValidateSeveralLosses(nodes, links, loss_nodes, optimizer_node, UsesContinuousTargetMetrics(config), config);
     ValidateLossesOnDataInput(nodes, links, dataset_node, loss_nodes, optimizer_node, config);
@@ -7439,7 +7718,18 @@ TrainingConfiguration GraphCompiler::Compile(
     ExtractSchedulerConfiguration(nodes, links, optimizer_node, config);
     ExtractRegularizationConfiguration(nodes, links, loss_node, optimizer_node, config);
     ExtractMetricSamplingConfiguration(nodes, training_path_ids, loss_node, config);
-    ExtractMetricEvaluationConfiguration(nodes, links, loss_node, config);
+    // What leaves a layer of the model, or a merge on its path, per row.
+    const auto shape_after = [&](int node_id) -> const std::vector<size_t>* {
+        for (const auto& layer : config.layers)
+            if (layer.node_id == node_id) return &layer.output_shape;
+        const auto& ops = config.graph_op_node_ids;
+        const gui::MLNode* node = FindNodeById(node_id, nodes);
+        if (!branched || !node || node->outputs.empty() || std::find(ops.begin(), ops.end(), node_id) == ops.end())
+            return nullptr;
+        const auto found = pin_shapes.find(node->outputs.front().id);
+        return found == pin_shapes.end() ? nullptr : &found->second;
+    };
+    ExtractMetricEvaluationConfiguration(nodes, links, loss_node, shape_after, config);
 
     // The class-index losses (Cross Entropy, Focal, NLL, Preference): at
     // least two outputs, and the Output node's class count is the output width.
@@ -7571,7 +7861,10 @@ TrainingConfiguration GraphCompiler::Compile(
     // pass. Its refusals are the run start's (a fraction; more different
     // values than outputs). A Parquet table and data a step changes first (a
     // Text Tokenizer, a Row Filter, a binning step): the run start.
+    // Whole classes apart: the outputs are the Train classes only
+    // (CompileWholeClasses compares them).
     if (dataset_node && loss_node && !config.training_data_needs_pipeline_run &&
+        !config.dataset_roles.policy.whole_classes &&
         !DataStepReadsTheSource(nodes, links, dataset_node->id) &&
         config.target.origin == TargetOrigin::DatasetColumn && !config.target.primary_column.empty() &&
         !GraphParquetDataset(config.dataset_name)) {
@@ -7818,11 +8111,7 @@ TrainingConfiguration GraphCompiler::Compile(
             if (config.image_quality_node_id >= 0 && has_resize &&
                 GraphDatasetIsKind(config.dataset_name, GraphDatasetKind::Image)) {
                 const gui::MLNode* quality = FindNodeById(config.image_quality_node_id, nodes);
-                const auto decoded = DecodedImageShape(config);
-                const auto verdict = quality
-                    ? GraphImageQuality(config.dataset_name, static_cast<int>(decoded.width),
-                                        static_cast<int>(decoded.height), quality->parameters)
-                    : std::nullopt;
+                const auto verdict = ImageQualityVerdict(config, nodes);
                 const std::string quality_name = quality ? quality->name : std::string();
                 if (!verdict) {
                     AddIssue(config, IssueLevel::Error,
@@ -7940,6 +8229,7 @@ TrainingConfiguration GraphCompiler::Compile(
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config, dataset_node);
     CheckAudioNodeOrder(config, nodes, links, training_path_ids);
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CompileAudioGroupedSplit(config, nodes);
+    CompileWholeClasses(nodes, links, dataset_node, config);
 
     if (const auto& sound = config.audio_preprocessing; sound.has_augmentation && sound.spec.sample_rate > 0) {
         const auto augmentation = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
@@ -8229,15 +8519,18 @@ TrainingConfiguration GraphCompiler::Compile(
         // or pools a sequence's steps (sequence_pool_layers.h).
         for (size_t i = 0; i < config.layers.size(); ++i) {
             const auto& layer = config.layers[i];
-            if (!spatial::IsGlobalPoolLayer(layer.type)) continue;
-            try {
-                GlobalPoolStatistic(layer.type, layer.parameters);
-            } catch (const std::invalid_argument& error) {
-                AddIssue(config, IssueLevel::Error, layer.name + ": " + error.what(), layer.node_id, layer.name,
-                         errors::Compiler::InvalidParameter);
-                continue;
+            const bool attentive = layer.type == gui::NodeType::AttentivePool;
+            if (!attentive && !spatial::IsGlobalPoolLayer(layer.type)) continue;
+            if (!attentive) {
+                try {
+                    GlobalPoolStatistic(layer.type, layer.parameters);
+                } catch (const std::invalid_argument& error) {
+                    AddIssue(config, IssueLevel::Error, layer.name + ": " + error.what(), layer.node_id, layer.name,
+                             errors::Compiler::InvalidParameter);
+                    continue;
+                }
             }
-            if (PoolsSequenceSteps(config, i)) {
+            if (attentive || PoolsSequenceSteps(config, i)) {
                 // The batches carry each row's length and they do not reach
                 // the pool: it pools the padding too (TOFIX251 251.10a R10a-1).
                 if (const auto stop = SequenceLengthsStop(config, i)) {
@@ -8252,7 +8545,7 @@ TrainingConfiguration GraphCompiler::Compile(
             if (sequence_section && sequence_section->close_index == i) continue;
             const bool after_spatial =
                 i == 0 ? UsesSpatialSequentialInput(config)
-                       : spatial::IsSpatialLayer(config.layers[i - 1].type) ||
+                       : spatial::IsSpatialLayer(config.layers[i - 1].type, config.layers[i - 1].input_shape) ||
                              spatial::IsShapePreservingLayer(config.layers[i - 1].type);
             if (!UsesSpatialSequentialInput(config) || !after_spatial) {
                 AddIssue(config, IssueLevel::Error,
@@ -8726,6 +9019,8 @@ bool GraphCompiler::IsModelLayer(gui::NodeType type) const {
         case gui::NodeType::AvgPool1D:
         case gui::NodeType::GlobalMaxPool:
         case gui::NodeType::GlobalAvgPool:
+        case gui::NodeType::AttentivePool:
+        case gui::NodeType::CosineDense:
         case gui::NodeType::AdaptiveAvgPool:
         case gui::NodeType::Flatten:
         case gui::NodeType::Reshape:
@@ -8853,6 +9148,8 @@ void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::ve
 void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node) {
     const auto& names = config.image_split.class_names;
     if (!config.image_split.known || names.empty()) return;
+    // Whole classes apart: the outputs are the Train classes (CompileWholeClasses).
+    if (config.dataset_roles.policy.whole_classes) return;
     if (UsesScalarBinaryTargets(config.loss_type)) {
         const std::string refusal = BinaryLossClassCountRefusal("'" + dataset_node.name + "'", names);
         if (!refusal.empty())
@@ -8881,7 +9178,8 @@ void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::M
 // be cut finer); the counts, and that the split is not by class.
 void CompileAudioGroupedSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes) {
     const std::string& column = config.dataset_roles.policy.group_column;
-    if (column.empty()) return;
+    // Whole classes apart keep a group with its class (CompileWholeClasses).
+    if (column.empty() || config.dataset_roles.policy.whole_classes) return;
     const auto clips = GraphAudioClipsOf(config.dataset_name);
     if (!clips || !clips->manifest || clips->manifest->group_column != column) return;
     const AudioManifest& manifest = *clips->manifest;
@@ -8949,8 +9247,9 @@ void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLN
     const int node_id = split_node ? split_node->id : -1;
     const std::string node_name = split_node ? split_node->name : std::string();
     const bool shuffled = config.dataset_roles.policy.shuffle;
+    const bool whole_classes = config.dataset_roles.policy.whole_classes;
     const SampleSplitSettings split{config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
-                                    static_cast<uint32_t>(config.split_seed), shuffled};
+                                    static_cast<uint32_t>(config.split_seed), shuffled, whole_classes};
     const auto counts = GraphImageSplit(config.dataset_name, split, config.image_excluded_files);
     if (!counts || !counts->known) return;
     config.image_split = *counts;
@@ -8980,6 +9279,7 @@ void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLN
     manifest.train_rows = static_cast<int64_t>(counts->parts[0]);
     manifest.dev_rows = static_cast<int64_t>(val);
     manifest.test_rows = static_cast<int64_t>(test);
+    if (whole_classes) return;  // CompileWholeClasses gives the counts
     char seed[32];
     std::snprintf(seed, sizeof(seed), "%d", config.split_seed);
     AddIssue(config, IssueLevel::Info,

@@ -13,6 +13,7 @@
 #include "sample_split.h"
 #include "sequence_length_readers.h"
 #include "sequence_pool_layers.h"
+#include "speaker_presentation.h"
 #include "../gui/node_editor.h"
 
 #include <algorithm>
@@ -746,6 +747,7 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
         return GlobalPoolRows(node, compiled);
     if (node.type == ::gui::NodeType::MelToAudio) return MelToAudioRows(node, compiled, nodes);
     if (node.type == ::gui::NodeType::BatchNorm) return SequenceBatchNormRows(node, compiled);
+    if (rows = speaker_view::WhatItDoes(node, compiled); !rows.empty()) return rows;
     if (node.type == ::gui::NodeType::Conv1D || node.type == ::gui::NodeType::MaxPool1D ||
         node.type == ::gui::NodeType::AvgPool1D)
         return SequenceWindowRows(node, compiled);

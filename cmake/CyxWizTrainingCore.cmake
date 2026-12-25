@@ -153,6 +153,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/token_lengths.cpp
     ${_cyxwiz_engine_src}/core/label_vocabulary.cpp
     ${_cyxwiz_engine_src}/core/label_policy.cpp
+    ${_cyxwiz_engine_src}/core/class_part_counts.cpp
     ${_cyxwiz_engine_src}/core/role_transform.cpp
     ${_cyxwiz_engine_src}/core/model_builder.cpp
     ${_cyxwiz_engine_src}/core/model_memory_estimate.cpp

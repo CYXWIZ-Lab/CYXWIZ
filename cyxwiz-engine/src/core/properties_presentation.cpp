@@ -7,6 +7,7 @@
 #include "graph_node_factory.h"
 #include "graph_topology_utils.h"
 #include "prepared_audio_set.h"
+#include "speaker_presentation.h"
 #include "../gui/node_editor.h"
 #include "../gui/properties_parameter_rules.h"
 #include "fitted_state_link.h"
@@ -219,6 +220,21 @@ void AddVoiceActivityResult(const Inputs& in, const gui::MLNode& node, View& vie
     view.groups.push_back(std::move(result));
 }
 
+// The lines under the settings of the Data Split, Cosine Dense, Angular
+// Margin Loss and Pair Metrics (speaker_presentation.h), each under its row.
+void AddSpeakerNotes(const Inputs& in, const gui::MLNode& node, View& view) {
+    for (auto& note : speaker_view::SettingsNotes(node, in.compiled ? in.compiled->config : nullptr)) {
+        for (SettingGroup& group : view.groups) {
+            const auto row = std::find_if(group.rows.begin(), group.rows.end(),
+                                          [&note](const Setting& setting) { return setting.key == note.after; });
+            if (row == group.rows.end()) continue;
+            group.notes.push_back({std::move(note.text), GroupNote::Tone::Muted,
+                                   static_cast<size_t>(row - group.rows.begin()) + 1});
+            break;
+        }
+    }
+}
+
 }  // namespace
 
 const char* ChipKindName(ChipKind kind) {
@@ -395,6 +411,7 @@ View Build(const Inputs& in) {
         AddFeatureNotes(node, v);
         AddAugmentationNotes(in, node, v);
         AddVoiceActivityResult(in, node, v);
+        AddSpeakerNotes(in, node, v);
         // Every setting hidden: the dialog has them, when the node has one (a
         // Policy Head under SAC keeps none and has none)
         if (v.groups.empty() && in.has_dialog) v.settings_note = "Configure this node from its dialog.";

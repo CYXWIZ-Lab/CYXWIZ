@@ -3,6 +3,7 @@
 #include "audio_augmentation.h"
 #include "audio_clip_mode.h"
 #include "bert_encoder_contract.h"
+#include "class_part_counts.h"
 #include "compiled_graph_plan.h"
 #include "dataset_partitions.h"
 #include "fitted_step.h"
@@ -881,11 +882,24 @@ struct TrainingConfiguration {
     MetricMining metric_mining = MetricMining::Random;
     int metric_builder_node_id = -1;
     float pair_decision_threshold = 0.0f;
-    // Pair / Retrieval Metrics nodes on the encoder output (TOFIX140 A5):
-    // evaluated at validated epochs, on the held-out test rows and in the
-    // Test step (metric_learning_evaluation.h).
+    // Pair / Retrieval Metrics nodes on the encoder output (TOFIX140 A5) or on
+    // a layer before the class outputs (TOFIX251 251.21e): evaluated at
+    // validated epochs, on the held-out test rows and in the Test step
+    // (metric_learning_evaluation.h).
     bool pair_metrics = false;
     double pair_metric_threshold = 0.5;
+    // The node's choices (speaker_layers.h). Every pair of the part gives the
+    // equal error rate and its own threshold; pairs within each batch are
+    // judged at pair_metric_threshold.
+    bool pair_every_pair = false;
+    bool pair_cosine = false;
+    int pair_metrics_node_id = -1;
+    // The layer the graph's side nodes (Pair / Retrieval Metrics, Embedding
+    // Output, Pair Score Output) read: the model runs up to it for them
+    // (IExecutableModel::ForwardTo). -1: the model's own output.
+    int embedding_node_id = -1;
+    std::string embedding_layer;  // its name; empty with no side node
+    size_t embedding_size = 0;    // the numbers it gives a row; 0: not known
     bool retrieval_metrics = false;
     size_t retrieval_k = 10;
     // Embedding Output: after training, the partition's embeddings are
@@ -900,6 +914,10 @@ struct TrainingConfiguration {
     bool pair_score_output = false;
     std::string pair_score_mode = "distance";
     double pair_score_threshold = 0.5;
+
+    // The classes in each part of the Data Split, when a Cosine Dense or whole
+    // classes apart asked for them (class_part_counts.h).
+    std::optional<ClassPartCounts> class_parts;
 
     // A reinforcement learning graph (Environment, Policy Head, Value Head,
     // PPO; TOFIX195 S4.3): set instead of the supervised fields above.
@@ -1006,6 +1024,7 @@ struct TrainingConfiguration {
             case gui::NodeType::TripletLoss: return "Triplet";
             case gui::NodeType::ContrastiveLoss: return "Contrastive";
             case gui::NodeType::CosineEmbeddingLoss: return "CosineEmbedding";
+            case gui::NodeType::AngularMarginLoss: return "AngularMargin";
             case gui::NodeType::PreferencePairLoss: return "PreferencePair";
             case gui::NodeType::CoxLoss: return "Cox";
             case gui::NodeType::PluginCustom: return loss_extension_name;
@@ -1210,7 +1229,8 @@ DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
 // splits a paired speech set by to check its Train rows (TOFIX251 251.13).
 inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
-            static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle};
+            static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle,
+            config.dataset_roles.policy.whole_classes};
 }
 
 // How a graph iterates its training data (see GraphCompiler::ReadLoopSettings).
