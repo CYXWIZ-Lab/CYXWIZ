@@ -8,10 +8,12 @@
 #include "extension_node_metadata.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
+#include "graph_compiler_dataset_hooks.h"
 #include "graph_node_factory.h"
 #include "graph_topology_utils.h"
 #include "loss_node_types.h"
 #include "node_metadata_registry.h"
+#include "noise_removal.h"
 #include "pipeline_runtime_capabilities.h"
 #include "recurrent_configuration_policy.h"
 #include "rl/engine_terms.h"
@@ -186,10 +188,17 @@ std::string PackedRecurrentLines(const std::string& call, const std::string& len
 // the node may say "Tanh".
 std::string RecurrentNonlinearity(const MLNode& node) { return RnnNonlinearity(node.parameters); }
 
+std::string PyNumber(double v) {
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "%.7g", v);  // the settings are floats
+    return buf;
+}
+
 // The example loop's criterion: its setup line and its call's arguments.
 struct PyTorchCriterion {
     std::string setup;
     std::string arguments = "output, target";
+    bool takes_lengths = false;  // called with each row's length: criterion(output, target, lengths)
 };
 
 // per_token: the model ends in a per-token head (TimeDistributed), its output
@@ -197,7 +206,9 @@ struct PyTorchCriterion {
 // token, so both are flattened (torch's class axis is the last one then).
 // masked: a padded target (TOFIX251 251.14), so a regression criterion gives
 // a value per element (reduction='none') and masked_loss reduces it.
-PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool masked) {
+// sample_rate: the recordings', for a loss whose windows are in milliseconds; 0
+// when it is not known.
+PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool masked, int sample_rate = 0) {
     PyTorchCriterion out;
     const std::string token_arguments = "output.flatten(0, -2), target.flatten()";
     if (!node) {
@@ -260,6 +271,29 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool ma
                                 : "output, target.view_as(output).float()";
             break;
         }
+        // The losses on a sound (TOFIX251 251.21d): classes of the script
+        // (SoundLossClasses), each clip over its own samples.
+        case NodeType::SISDRLoss: {
+            bool zero_mean = false;
+            ReadSiSdrLoss(node->parameters, zero_mean);
+            out.setup = std::string("    criterion = SISDRLoss(zero_mean=") + (zero_mean ? "True" : "False") + ")\n";
+            out.takes_lengths = true;
+            break;
+        }
+        case NodeType::MultiResolutionStftLoss: {
+            StftLossSettings settings;
+            ReadStftLoss(node->parameters, settings);
+            std::string windows;
+            for (const StftLossSettings::Resolution& of : settings.resolutions)
+                windows += (windows.empty() ? "(" : ", (") + PyNumber(of.window_ms) + ", " + PyNumber(of.hop_ms) + ")";
+            out.setup = "    criterion = MultiResolutionStftLoss(sample_rate=" +
+                        std::to_string(sample_rate > 0 ? sample_rate : 16000) + ", resolutions_ms=[" + windows +
+                        "], convergence_weight=" + PyNumber(settings.options.convergence_weight) + ", magnitude_weight=" +
+                        PyNumber(settings.options.magnitude_weight) + ")" +
+                        (sample_rate > 0 ? "" : "  # set sample_rate to your recordings'") + "\n";
+            out.takes_lengths = true;
+            break;
+        }
         // DPO needs the chosen and rejected windows and a frozen reference
         // model: no criterion call takes those.
         case NodeType::PreferencePairLoss:
@@ -312,6 +346,98 @@ bool IsAudioDataStep(NodeType type) {
            type == NodeType::AudioAugmentation;
 }
 
+// The classes a script needs for a model that gives sound (TOFIX251 251.21d),
+// each only where the graph has its node: the Engine's arithmetic clip by clip
+// with torch.stft and torch.istft, so a clip counts the same whatever its batch
+// and its padding.
+constexpr const char* kPyTorchApplyMask =
+    R"(class ApplyMask(nn.Module):
+    # The model's mask on the noisy sound's spectrum, and back to sound, as the Engine computes it: each clip over its own
+    # samples, 0 after them. mask: [batch, frames, bins], or twice the bins for a complex one (each bin's real part, then
+    # each imaginary part); sound: [batch, samples, 1]. Returns the cleaned sound in the same shape.
+    def __init__(self, n_fft, win_length, hop_length, window='hann', center=True, pad_mode='reflect', complex_mask=False):
+        super().__init__()
+        make = {'hann': torch.hann_window, 'hamming': torch.hamming_window, 'rectangular': torch.ones}[window]
+        self.register_buffer('window', make(win_length), persistent=False)
+        self.frames = dict(n_fft=n_fft, hop_length=hop_length, win_length=win_length, center=center)
+        self.pad_mode, self.complex_mask = pad_mode, complex_mask
+
+    def forward(self, mask, sound, sound_lengths=None):
+        cleaned = torch.zeros_like(sound)
+        for b in range(sound.size(0)):
+            own = sound.size(1) if sound_lengths is None else int(sound_lengths[b])
+            window = self.window.to(sound.dtype)
+            spectrum = torch.stft(sound[b, :own, 0], window=window, pad_mode=self.pad_mode, return_complex=True, **self.frames)
+            factor = mask[b, :spectrum.size(1)].transpose(0, 1)
+            if self.complex_mask:
+                factor = torch.complex(*factor.chunk(2, dim=0))
+            cleaned[b, :own, 0] = torch.istft(spectrum * factor, window=window, length=own, **self.frames)
+        return cleaned
+
+)";
+constexpr const char* kPyTorchSiSdrLoss =
+    R"(class SISDRLoss(nn.Module):
+    # SI-SDR (Le Roux et al. 2019) in dB with a minus sign, so lower is better: each clip over its own samples, then the
+    # mean over the clips. A silent clean clip counts 0. It does not see how loud the prediction is.
+    def __init__(self, zero_mean=False, eps=1e-8):
+        super().__init__()
+        self.zero_mean, self.eps = zero_mean, eps
+
+    def forward(self, output, target, lengths=None):
+        output, target = output.flatten(1), target.flatten(1).to(output.dtype)
+        clips = []
+        for b in range(output.size(0)):
+            own = output.size(1) if lengths is None else int(lengths[b])
+            sound, clean = output[b, :own], target[b, :own]
+            if self.zero_mean:
+                sound, clean = sound - sound.mean(), clean - clean.mean()
+            power = (clean * clean).sum()
+            if power <= self.eps:
+                clips.append(0.0 * sound.sum())
+                continue
+            scaled = (sound * clean).sum() / (power + self.eps) * clean
+            clips.append(-10.0 * torch.log10(((scaled ** 2).sum() + self.eps) / (((sound - scaled) ** 2).sum() + self.eps)))
+        return torch.stack(clips).mean()
+
+)";
+constexpr const char* kPyTorchStftLoss =
+    R"(class MultiResolutionStftLoss(nn.Module):
+    # Parallel WaveGAN's loss (Yamamoto et al. 2020): at each resolution |S - E| / |S| + mean |log S - log E|, S and E the
+    # magnitudes of the clean sound and the prediction; the mean over the resolutions, then over the clips, each clip over
+    # its own samples. A clip too short for a window counts 0 there; so does the first term of a silent clean clip.
+    def __init__(self, sample_rate, resolutions_ms, convergence_weight=1.0, magnitude_weight=1.0, power_floor=1e-7):
+        super().__init__()
+        self.convergence_weight, self.magnitude_weight = convergence_weight, magnitude_weight
+        self.power_floor = power_floor
+        self.resolutions = []  # n_fft, window and hop in samples; n_fft the next power of two at or above the window
+        for window_ms, hop_ms in resolutions_ms:
+            window, hop = (math.floor(ms * sample_rate / 1000.0 + 0.5) for ms in (window_ms, hop_ms))
+            self.resolutions.append((2 ** math.ceil(math.log2(window)), window, hop))
+
+    def magnitudes(self, sound, n_fft, window, hop):
+        spectrum = torch.stft(sound, n_fft, hop, window, torch.hann_window(window, dtype=sound.dtype, device=sound.device),
+                              return_complex=True)
+        return torch.sqrt(spectrum.real ** 2 + spectrum.imag ** 2 + self.power_floor)
+
+    def forward(self, output, target, lengths=None):
+        output, target = output.flatten(1), target.flatten(1).to(output.dtype)
+        clips = []
+        for b in range(output.size(0)):
+            own = output.size(1) if lengths is None else int(lengths[b])
+            total = 0.0 * output[b, :own].sum()
+            for n_fft, window, hop in self.resolutions:
+                if own <= n_fft // 2:
+                    continue
+                e = self.magnitudes(output[b, :own], n_fft, window, hop)
+                s = self.magnitudes(target[b, :own], n_fft, window, hop)
+                if (s ** 2).mean() > 2 * self.power_floor:
+                    total = total + self.convergence_weight * torch.linalg.vector_norm(s - e) / torch.linalg.vector_norm(s)
+                total = total + self.magnitude_weight * (s.log() - e.log()).abs().mean()
+            clips.append(total / len(self.resolutions))
+        return torch.stack(clips).mean()
+
+)";
+
 // A name or value in a comment stays on its line.
 std::string OnOneLine(std::string text) {
     std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
@@ -343,7 +469,9 @@ std::string AudioStepsNote(const std::vector<MLNode>& nodes, const std::vector<N
         "# named has its default.\n";
     for (const MLNode* step : steps) {
         note += "# - " + NodeTypeLabel(step->type) + " '" + OnOneLine(step->name) + "'";
-        if (step->type == NodeType::AudioAugmentation) note += " (training clips only)";
+        if (step->type == NodeType::AudioAugmentation &&
+            GetParamOrDefault(*step, kAppliesToParameter, kAudioAppliesToWords.front()) == kAudioAppliesToWords.front())
+            note += " (training clips only)";
         const auto* metadata = NodeMetadataRegistry::Instance().GetMetadata(step->type);
         std::string settings;
         for (const auto& param : metadata ? metadata->parameters : std::vector<ParameterDefinition>{}) {
@@ -361,11 +489,11 @@ std::string AudioStepsNote(const std::vector<MLNode>& nodes, const std::vector<N
 }
 
 // A layer of several inputs the PyTorch export writes (TOFIX251 251.16 /
-// 251.16a, design tofix251_s16 section 28; the Duration Average 251.20b):
-// each input read from its own source, as a merge's.
+// 251.16a, design tofix251_s16 section 28; the Duration Average 251.20b;
+// Apply Mask 251.21d): each input read from its own source, as a merge's.
 bool IsSeveralInputLayer(NodeType type) {
     return type == NodeType::LengthRegulator || type == NodeType::MonotonicAlignment ||
-           type == NodeType::DurationAverage;
+           type == NodeType::DurationAverage || type == NodeType::ApplyMask;
 }
 
 // A layer, activation, pool, normalization, attention, recurrent, shape,
@@ -689,6 +817,12 @@ private:
     // 251.13, 251.13b): that Data Loader, and the parts the model reads in pin
     // order (CodeExportOptions::named_inputs, else from one compile here).
     const MLNode* named_source_ = nullptr;
+    // A plain audio set whose clean clips are the losses' targets (TOFIX251
+    // 251.21d), and the first such loss: named_source_ is then the node the
+    // clean clips leave by, and the parts leave by the Audio Augmentation and
+    // the Spectrogram after it.
+    const MLNode* clean_loss_ = nullptr;
+    int sample_rate_ = 0;  // the recordings', when a loss's windows need it
     std::vector<ExportNamedInput> named_inputs_;
     // The lengths each Length Regulator makes and the layers that read them
     // (TOFIX251 251.16, CodeExportOptions::made_lengths).
@@ -706,13 +840,12 @@ private:
     // The padded parts losses read by each row's length (TOFIX251 251.14,
     // 251.15; CodeExportOptions::padded_targets); empty for none.
     std::vector<std::string> padded_targets_;
-    // The part a model node's input reads straight from the Data Loader's
-    // pin, or the pitch the batches carry, from the Pitch node's (TOFIX251
-    // 251.20b); null for any other source.
+    // The part a model node's input reads straight from the pin it leaves by:
+    // the Data Loader's, the Pitch node's (TOFIX251 251.20b), or the Audio
+    // Augmentation's and the Spectrogram's (251.21d); null for any other source.
     const ExportNamedInput* NamedInputAt(const ModelSource& source) const {
         const MLNode* node = named_source_ ? FindNodeById(source.node) : nullptr;
-        if (!node || (node != named_source_ && node->type != NodeType::Pitch) || source.pin >= node->outputs.size())
-            return nullptr;
+        if (!node || source.pin >= node->outputs.size()) return nullptr;
         for (const auto& input : named_inputs_)
             if (input.pin_id == node->outputs[source.pin].id) return &input;
         return nullptr;
@@ -918,6 +1051,8 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     // PyTorch takes each part the model reads as an argument, from the
     // caller's compile or from one here.
     named_source_ = nullptr;
+    clean_loss_ = nullptr;
+    sample_rate_ = 0;
     named_inputs_.clear();
     made_lengths_.clear();
     padded_targets_.clear();
@@ -926,6 +1061,17 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
             named_source_ = node;
             break;
         }
+    for (const MLNode* loss : ExportLosses()) {
+        if (named_source_ || !LossReadsTargetLengths(loss->type)) continue;
+        if (const NodeLink* clips = ClipsWireInto(*loss, LossTargetsPin(*loss), nodes_, links_)) {
+            named_source_ = FindNodeById(clips->from_node);
+            clean_loss_ = loss;
+        }
+    }
+    if (framework == CodeFramework::PyTorch &&
+        std::any_of(nodes_.begin(), nodes_.end(),
+                    [](const MLNode& n) { return n.type == NodeType::MultiResolutionStftLoss; }))
+        if (const auto clips = GraphAudioClipsOf(compiled().dataset_name)) sample_rate_ = clips->sample_rate;
     if (named_source_ && framework == CodeFramework::PyTorch) {
         named_inputs_ = options_.named_inputs;
         made_lengths_ = options_.made_lengths;
@@ -951,7 +1097,14 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
 }
 
 std::optional<std::string> GraphCodeExporter::FindExportRefusal(CodeFramework framework) const {
-    if (named_source_) {
+    if (clean_loss_) {
+        const std::string loss = EffectiveNodeName(*clean_loss_);
+        if (framework != CodeFramework::PyTorch)
+            return loss + " compares sounds, and code export writes that for PyTorch only yet; export PyTorch or train it "
+                          "in Studio";
+        if (named_inputs_.empty())
+            return loss + ": code export finds no sound that the model reads; compile the graph to see why";
+    } else if (named_source_) {
         std::string pins;
         for (const char* pin : ::gui::kPairedSpeechFieldPins) pins += (pins.empty() ? "" : ", ") + std::string(pin);
         if (framework != CodeFramework::PyTorch)
@@ -987,12 +1140,6 @@ bool GraphCodeExporter::IsRLGraph(const std::vector<int>& sorted_ids) const {
 }
 
 namespace {
-
-std::string PyNumber(double v) {
-    char buf[40];
-    std::snprintf(buf, sizeof(buf), "%.7g", v);  // the settings are floats
-    return buf;
-}
 
 std::string PyString(const std::string& s) {
     std::string out = "\"";
@@ -1456,6 +1603,9 @@ GraphCodeExporter::ModelSource GraphCodeExporter::PredictionSource(const ModelGr
 
 std::string GraphCodeExporter::ExportTargetOf(const MLNode& loss) const {
     if (!named_source_ || loss.inputs.size() < 2) return "target";
+    if (clean_loss_)
+        return LossReadsTargetLengths(loss.type) && ClipsWireInto(loss, LossTargetsPin(loss), nodes_, links_) ? kCleanPart
+                                                                                                              : "target";
     const NodeLink* link = FeedingLink(loss.id, loss.inputs[1].id);
     // Back through data steps (the audio's Mel node): the batch's part is
     // what they make of the pin (TOFIX251 251.16).
@@ -1554,9 +1704,11 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             if (const MLNode* node = FindNodeById(id);
                 node && (IsSeveralInputLayer(node->type) || node->type == NodeType::Pitch))
                 return BlockedCodegenConfiguration(
-                    "PyTorch", EffectiveNodeName(*node) + ": code export writes the " + NodeTypeLabel(node->type) +
-                                   " only in a graph on a Data Loader's named pins (a paired speech set); train it in "
-                                   "Studio");
+                    "PyTorch",
+                    EffectiveNodeName(*node) + ": code export writes the " + NodeTypeLabel(node->type) + " only in a graph " +
+                        (node->type == NodeType::ApplyMask
+                             ? "whose losses compare its sound with the clean clips; compile the graph to see what is missing"
+                             : "on a Data Loader's named pins (a paired speech set); train it in Studio"));
 
     std::string code;
 
@@ -1576,7 +1728,11 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     const bool made_masked = std::any_of(all_losses.begin(), all_losses.end(), [this](const MLNode* loss) {
         return MadeTargetOf(*loss) && LossReadsTargetLengths(loss->type);
     });
-    if (!padded_targets_.empty() || made_masked) {
+    // A loss on a sound reads the lengths itself.
+    const bool per_element = std::any_of(all_losses.begin(), all_losses.end(), [](const MLNode* loss) {
+        return LossReadsTargetLengths(loss->type) && !IsSoundLossType(loss->type);
+    });
+    if ((!padded_targets_.empty() && per_element) || made_masked) {
         code += "def masked_loss(criterion, output, target, lengths, reduction='mean'):\n";
         code += "    \"\"\"criterion with reduction='none'; only each row's first lengths[b] steps count.\"\"\"\n";
         code += "    steps = torch.arange(target.shape[1], device=target.device)\n";
@@ -1868,6 +2024,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "        return durations\n";
         code += "\n";
     }
+    if (has_type(NodeType::ApplyMask)) code += kPyTorchApplyMask;
+    if (has_type(NodeType::SISDRLoss)) code += kPyTorchSiSdrLoss;
+    if (has_type(NodeType::MultiResolutionStftLoss)) code += kPyTorchStftLoss;
     if (has_type(NodeType::DurationAverage)) {
         code += "class DurationAverage(nn.Module):\n";
         code += "    # One value per token from one per frame (FastPitch's pitch per character), as the Engine computes it, with\n";
@@ -1987,7 +2146,23 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     ModelGraph graph = ReadModelGraph(sorted_ids);
     const bool follow_branches = named || (fusion_embedding_layer.empty() && graph.entry_nodes <= 1);
     std::set<int> off_forward;
-    if (named) {
+    if (clean_loss_) {
+        // The Engine makes both sounds and the features: every node up to the
+        // pins the parts leave by.
+        std::vector<int> up;
+        for (const auto& node : nodes_)
+            for (const auto& pin : node.outputs)
+                if (std::any_of(named_inputs_.begin(), named_inputs_.end(),
+                                [&](const ExportNamedInput& input) { return input.pin_id == pin.id; }))
+                    up.push_back(node.id);
+        while (!up.empty()) {
+            const int id = up.back();
+            up.pop_back();
+            if (!off_forward.insert(id).second) continue;
+            for (const auto& link : links_)
+                if (link.to_node == id) up.push_back(link.from_node);
+        }
+    } else if (named) {
         off_forward.insert(named_source_->id);
         if (const MLNode* source = ::gui::DataInputUpstreamOf(*named_source_, nodes_, links_))
             off_forward.insert(source->id);
@@ -2118,8 +2293,14 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         for (const auto& input : named_inputs_)
             if (lengths_given(input)) signature += ", " + input.name + "_lengths=None";
         code += signature + "):\n";
-        code += "        # One argument per part of the Data Input, in pin order, as the Engine's batches give them "
-                "(a part after a feature node: its features)\n";
+        code += clean_loss_
+                    ? "        # audio: the noisy sound as the layers read it (after a feature node: its features, scaled by "
+                      "Normalize when the graph has one)" +
+                          std::string(NamedInputCalled(kSoundPart) ? "; sound: the same noisy sound, [batch, samples, 1]"
+                                                                   : "") +
+                          "\n"
+                    : "        # One argument per part of the Data Input, in pin order, as the Engine's batches give them "
+                      "(a part after a feature node: its features)\n";
         // Pitch's: this script does not measure them (TOFIX251 251.20b).
         std::string measured;
         for (const int id : graph.order) {
@@ -2291,6 +2472,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                     code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) + ", " +
                             part_lengths(kSpeechTextField) + ", " + part_lengths(kSpeechAudioField) +
                             ")  # each character's frames, found with no gradient\n";
+                } else if (node->type == NodeType::ApplyMask) {
+                    code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) + ", " +
+                            part_lengths(kSoundPart) + ")  # the mask on the noisy sound's spectrum, back to sound\n";
                 } else if (node->type == NodeType::DurationAverage) {
                     code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) + ", " + input_at(2) + ", " +
                             input_at(3) + ", " + part_lengths(kSpeechTextField) +
@@ -2691,7 +2875,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     // 251.14): the criterion gives a value per element, and masked_loss
     // averages (or sums) each row's real steps.
     const bool masked = !padded_targets_.empty() && loss_node && LossReadsTargetLengths(loss_node->type);
-    const PyTorchCriterion criterion = PyTorchCriterionFor(loss_node, per_token, masked);
+    const PyTorchCriterion criterion = PyTorchCriterionFor(loss_node, per_token, masked, sample_rate_);
     code += "    # Loss (from the graph's loss node) and optimizer (from its optimizer node)\n";
     code += criterion.setup;
     code += PyTorchOptimizerSetup();
@@ -2712,7 +2896,10 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     if (masked && LossTargetsLog1p(loss_node->parameters))
         code += "    #         " + target + " = torch.log1p(" + target + ".float())  # Targets: log(1 + target)\n";
     const std::string weight = OneLossWeight().empty() ? std::string() : OneLossWeight() + " * ";
-    code += masked ? "    #         loss = " + weight + "masked_loss(criterion, output, " + target + ", " + target +
+    code += criterion.takes_lengths
+                ? "    #         loss = " + weight + "criterion(output, " + target +
+                      (masked ? ", " + target + "_lengths" : std::string()) + ")\n"
+            : masked ? "    #         loss = " + weight + "masked_loss(criterion, output, " + target + ", " + target +
                          "_lengths, '" + GetParamOrDefault(*loss_node, "reduction", "mean") + "')\n"
                    : "    #         loss = " + weight + "criterion(" + criterion.arguments + ")\n";
     code += PyTorchPenaltyLines();
@@ -2817,7 +3004,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         const Head& head = heads[i];
         const MLNode* output = FindNodeById(predictions[i].node);
         const bool per_token = output && output->type == NodeType::TimeDistributed;
-        const PyTorchCriterion criterion = PyTorchCriterionFor(head.loss, per_token, head.masked);
+        const PyTorchCriterion criterion = PyTorchCriterionFor(head.loss, per_token, head.masked, sample_rate_);
         const std::string criterion_name = "criterion_" + head.name;
         // A loss's own smoothing variable (BCE writes one) is named apart;
         // Cross Entropy's label_smoothing= keyword stays as torch spells it.
@@ -2827,7 +3014,10 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         const std::string prediction = head.name + "_pred";
         const std::string weight = PyNumber(LossWeightOf(head.loss->parameters).value_or(1.0f));
         terms.push_back(weight + " * " +
-                        (head.masked ? "masked_loss(" + criterion_name + ", " + prediction + ", " + head.read + ", " +
+                        (criterion.takes_lengths
+                             ? criterion_name + "(" + prediction + ", " + head.read +
+                                   (head.masked ? ", " + head.target + "_lengths" : std::string()) + ")"
+                         : head.masked ? "masked_loss(" + criterion_name + ", " + prediction + ", " + head.read + ", " +
                                            head.target + "_lengths, '" +
                                            GetParamOrDefault(*head.loss, "reduction", "mean") + "')"
                                      : criterion_name + "(" +
@@ -3867,6 +4057,7 @@ GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node)
             case NodeType::TimeDistributed:
             case NodeType::LengthRegulator:  // [batch, frames, features]
             case NodeType::DurationAverage:  // [batch, characters, 1]
+            case NodeType::ApplyMask:        // [batch, samples, 1]
                 return InputLayout::Sequence;
             case NodeType::LSTM:
             case NodeType::GRU:
@@ -3980,7 +4171,8 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
                 return std::to_string(AudioFeatureBins(feature));
             }
             case NodeType::DurationAverage:
-                return "1";  // one value per character
+            case NodeType::ApplyMask:
+                return "1";  // one value per character; one per sample
             case NodeType::Add: {
                 // Inputs of one rank broadcast where one of them is 1, as in
                 // PyTorch: a width of 1 (a gate per step) meets the other's.
@@ -4338,6 +4530,21 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
         case NodeType::DurationAverage:
             code = "DurationAverage()";
             break;
+        case NodeType::ApplyMask: {
+            // Its frames are the Spectrogram's its mask was made from.
+            const MLNode* feature = MaskFeatureNodeOf(node, nodes_, links_);
+            AudioPreprocessingConfig read;
+            if (feature) ReadAudioFeatureNode(*feature, read);
+            ApplyMaskSettings settings;
+            ReadApplyMask(node.parameters, settings);
+            const auto& frames = read.spec;
+            code = "ApplyMask(n_fft=" + std::to_string(frames.n_fft) + ", win_length=" + std::to_string(frames.WinLength()) +
+                   ", hop_length=" + std::to_string(frames.HopLength()) + ", window='" +
+                   kAudioWindowWords[static_cast<size_t>(frames.window)] + "', center=" + (frames.center ? "True" : "False") +
+                   ", pad_mode='" + kAudioPadWords[static_cast<size_t>(frames.pad_mode)] + "', complex_mask=" +
+                   (settings.kind == ApplyMaskModule::MaskKind::Complex ? "True" : "False") + ")";
+            break;
+        }
 
         default:
             // Activation functions and others don't need layers in __init__

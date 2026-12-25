@@ -198,7 +198,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/audio_layers.h",
    "status": "covered",
-   "checks": "torch.istft(mask x torch.stft(sound)) and autograd in float64: output, the mask's gradient and the sound's for magnitude and complex masks on six STFT settings, each clip of a padded batch with NaN behind it (inputs and gradient) vs itself alone, a clip without a frame 0; a mask of ones gives the sound back; 1,100,000 samples across the blocks' edge; the lengths serve one forward; no gradient of the sound when none is wanted; settings that cannot come back refused at construction, wrong shapes refused by name; ten times torch's float32 rounding, at least 2e-6; the mask's gradient through it into both sound losses; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "torch.istft(mask x torch.stft(sound)) and autograd in float64: output, the mask's gradient and the sound's for magnitude and complex masks on six STFT settings, each clip of a padded batch with NaN behind it (inputs and gradient) vs itself alone, a clip without a frame 0; a mask of ones gives the sound back; 1,100,000 samples across the blocks' edge; the lengths serve one forward; no gradient of the sound when none is wanted; settings that cannot come back refused at construction, wrong shapes refused by name; ten times torch's float32 rounding, at least 2e-6; the mask's gradient through it into both sound losses; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); level 2: 20 steps of a noise removal graph (GRU, a per-frame head, the mask, both losses) through TrainingExecutor vs PyTorch running the Engine's export, which is held to torch's own modules on each recording alone in float64",
    "evidence": [
     {
      "test": "test_oracle_apply_mask",
@@ -220,6 +220,13 @@
       "chain/si_sdr_complex",
       "chain/stft_magnitude",
       "chain/stft_complex"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/noise_removal"
      ]
     }
    ],
@@ -2343,7 +2350,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/audio.h",
    "status": "covered",
-   "checks": "the formula on torch.stft with autograd, float64: three small resolutions with both terms and each alone, each clip of a padded batch (NaN behind it, one without a frame at the largest resolution), their mean and sum; a silent target, a silent prediction, a prediction equal to the target; each default resolution at 8000 Hz; the gradient of a mask through Apply Mask; 40 clips in two groups; resolutions, weights and clips that cannot work refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "the formula on torch.stft with autograd, float64: three small resolutions with both terms and each alone, each clip of a padded batch (NaN behind it, one without a frame at the largest resolution), their mean and sum; a silent target, a silent prediction, a prediction equal to the target; each default resolution at 8000 Hz; the gradient of a mask through Apply Mask; 40 clips in two groups; resolutions, weights and clips that cannot work refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); level 2: 20 steps of a noise removal graph beside SI-SDR through TrainingExecutor vs PyTorch running the Engine's export, whole recordings of different lengths",
    "evidence": [
     {
      "test": "test_oracle_sound_losses",
@@ -2356,6 +2363,13 @@
       "default/stft",
       "chain/stft_magnitude",
       "chain/stft_complex"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/noise_removal"
      ]
     }
    ],
@@ -2962,7 +2976,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/audio.h",
    "status": "covered",
-   "checks": "the formula in torch with autograd, float64: each clip of a padded batch (NaN behind it), their mean and sum, with and without zero_mean; a silent target, a silent prediction, a prediction equal to the target; the same loss at a quarter and at eight times the level; the gradient of a mask through Apply Mask; an eps of 0 and wrong shapes refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "the formula in torch with autograd, float64: each clip of a padded batch (NaN behind it), their mean and sum, with and without zero_mean; a silent target, a silent prediction, a prediction equal to the target; the same loss at a quarter and at eight times the level; the gradient of a mask through Apply Mask; an eps of 0 and wrong shapes refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); level 2: 20 steps of a noise removal graph through TrainingExecutor vs PyTorch running the Engine's export, whole recordings of different lengths",
    "evidence": [
     {
      "test": "test_oracle_sound_losses",
@@ -2973,6 +2987,13 @@
       "edges/si_sdr",
       "chain/si_sdr_magnitude",
       "chain/si_sdr_complex"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/noise_removal"
      ]
     }
    ],

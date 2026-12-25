@@ -4,6 +4,7 @@
 #include "../src/core/code_export.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/sequence_length_readers.h"
+#include "noise_removal_graph_test_util.h"
 #include "paired_speech_graph_test_util.h"
 
 #include <algorithm>
@@ -2134,6 +2135,118 @@ void CheckDurationAverageExport() {
           "Keras: a Duration Average is refused by name");
 }
 
+// A graph that takes noise out of recordings (TOFIX251 251.21d): the forward
+// takes what the layers read and the noisy sound, never the clean one; the mask
+// and the two losses are classes of the script; the loop compares the one
+// cleaned sound with the clean clips twice, by their own samples. Its text
+// against PyTorch: test_oracle_train.
+void CheckNoiseRemovalExport() {
+    namespace noisy = cyxwiz::test::noise_graph;
+    using noisy::T;
+    // Compile reads the clips' rate and length from the loaded set.
+    noisy::InstallRecordings();
+    const noisy::NoiseRemoval n = noisy::NoiseRemovalGraph();
+    const auto export_of = [](const noisy::Graph& g, cyxwiz::CodeFramework framework = cyxwiz::CodeFramework::PyTorch) {
+        cyxwiz::CodeExportOptions options;
+        options.timestamp = false;
+        options.output_activation_left_out_node_id = -1;
+        return cyxwiz::ExportGraphCode(g.nodes, g.links, framework, options);
+    };
+    const auto out = export_of(n.g);
+    const std::string& code = out.code;
+    const std::string sigmoid = "v" + std::to_string(n.sigmoid);
+    Check(Contains(code, "class ApplyMask(nn.Module):\n") && Contains(code, "class SISDRLoss(nn.Module):\n") &&
+              Contains(code, "class MultiResolutionStftLoss(nn.Module):\n") && !Contains(code, "def masked_loss("),
+          "noise removal: the mask and the losses are classes of the script, and no loss is per element");
+    Check(Contains(code, "# - Audio Augmentation 'Noise': applies_to = all, noise_probability = 1, snr_min_db = 0, "
+                         "snr_max_db = 5, "),
+          "an Audio Augmentation on every clip is not called one of the training clips");
+    Check(Contains(code, ModuleOf(out, n.gru) + " = nn.GRU(input_size=65, hidden_size=8, ") &&
+              Contains(code, ModuleOf(out, n.mask) + " = ApplyMask(n_fft=128, win_length=128, hop_length=32, "
+                                                     "window='hann', center=True, pad_mode='reflect', "
+                                                     "complex_mask=False)\n"),
+          "Apply Mask: the frames of the Spectrogram its mask is made from");
+    Check(Contains(code, "    def forward(self, audio, sound, sound_lengths=None):\n"
+                         "        # audio: the noisy sound as the layers read it (after a feature node: its features, "
+                         "scaled by Normalize when the graph has one); sound: the same noisy sound, [batch, samples, 1]\n") &&
+              Contains(code, "        x = audio\n        x, h_n = " + ModuleOf(out, n.gru) + "(x)\n        x = " +
+                                 ModuleOf(out, n.head) + "(x)\n        x = torch.sigmoid(x)\n        " + sigmoid +
+                                 " = x\n        x = " + ModuleOf(out, n.mask) + "(" + sigmoid +
+                                 ", sound, sound_lengths)  # the mask on the noisy sound's spectrum, back to sound\n"
+                                 "        return x, x  # one prediction per loss, in the losses' order\n"),
+          "Apply Mask: the features to the layers, the sound to the mask, the cleaned sound to both losses");
+    Check(Contains(code, "    criterion_head1 = SISDRLoss(zero_mean=False)\n"
+                         "    criterion_head2 = MultiResolutionStftLoss(sample_rate=8000, resolutions_ms=[(10, 2), "
+                         "(25, 5), (50, 10)], convergence_weight=1, magnitude_weight=1)\n") &&
+              Contains(code, "    #     for batch_idx, (audio, sound, sound_lengths, clean, clean_lengths) in "
+                             "enumerate(train_loader):\n") &&
+              Contains(code, "    #         head1_pred, head2_pred = model(audio, sound, sound_lengths)\n"
+                             "    #         loss = 1 * criterion_head1(head1_pred, clean, clean_lengths) + 0.5 * "
+                             "criterion_head2(head2_pred, clean, clean_lengths)\n"),
+          "the losses: their settings, the recordings' rate, the clean clips once, each over its own samples");
+
+    noisy::NoiseRemoval other = noisy::NoiseRemovalGraph({{"applies_to", "train"}},
+                                                         {{"win_length", "100"}, {"window", "hamming"}, {"center", "true"}});
+    other.g.Node(other.mask).parameters["mask"] = "complex";
+    other.g.Node(other.head).parameters["units"] = "130";
+    other.g.Node(other.si_sdr).parameters["zero_mean"] = "true";
+    noisy::Remove(other.g, other.stft);
+    const std::string one = export_of(other.g).code;
+    Check(Contains(one, "# - Audio Augmentation 'Noise' (training clips only)") &&
+              Contains(one, "win_length=100, hop_length=32, window='hamming', center=True, pad_mode='reflect', "
+                            "complex_mask=True)\n") &&
+              Contains(one, "    criterion = SISDRLoss(zero_mean=True)\n") &&
+              Contains(one, "    #         loss = criterion(output, clean, clean_lengths)\n") &&
+              !Contains(one, "class MultiResolutionStftLoss"),
+          "one loss, a complex mask and other frames: each setting reaches the script");
+
+    // Whole recordings: the layers read each one's own frames as well.
+    noisy::InstallRecordings(static_cast<int64_t>(noisy::kSamples), 1200);
+    const std::string whole = export_of(n.g).code;
+    Check(Contains(whole, "    def forward(self, audio, sound, audio_lengths=None, sound_lengths=None):\n") &&
+              Contains(whole, "        x = nn.utils.rnn.pack_padded_sequence(x, audio_lengths, batch_first=True, "
+                              "enforce_sorted=False)\n") &&
+              Contains(whole, "model(audio, sound, audio_lengths, sound_lengths)\n"),
+          "whole recordings: the features come with each one's frames");
+    noisy::InstallRecordings();
+
+    for (const auto& [framework, name] : std::vector<std::pair<cyxwiz::CodeFramework, std::string>>{
+             {cyxwiz::CodeFramework::TensorFlow, "TensorFlow"},
+             {cyxwiz::CodeFramework::Keras, "Keras"},
+             {cyxwiz::CodeFramework::PyCyxWiz, "PyCyxWiz"}})
+        Check(Contains(export_of(n.g, framework).code, "Cleaned sound: " + name + " export does not support the Apply Mask; "
+                                                       "export to PyTorch, or train it in Studio"),
+              name + ": Apply Mask is refused by name");
+
+    // The layers give the sound themselves: only the losses are PyTorch's.
+    noisy::NoiseRemoval straight = noisy::NoiseRemovalGraph();
+    noisy::Graph& g = straight.g;
+    g.Node(straight.head).parameters["units"] = "1";
+    noisy::Rewire(g, straight.gru, 0, straight.augment);
+    for (const int loss : {straight.si_sdr, straight.stft}) noisy::Rewire(g, loss, 0, straight.head);
+    for (const int gone : {straight.mask, straight.sigmoid, straight.scale, straight.spectrogram}) noisy::Remove(g, gone);
+    const std::string samples = export_of(g).code;
+    Check(Contains(samples, "    def forward(self, audio):\n        # audio: the noisy sound as the layers read it") &&
+              !Contains(samples, "class ApplyMask") &&
+              Contains(samples, "criterion_head1(head1_pred, clean, clean_lengths)"),
+          "a model on the samples themselves takes one sound, and its losses the clean one");
+    Check(Contains(export_of(g, cyxwiz::CodeFramework::Keras).code,
+                   "SI-SDR compares sounds, and code export writes that for PyTorch only yet; export PyTorch or train it in "
+                   "Studio"),
+          "Keras: a loss on sounds is refused by name");
+
+    // No loss compares its sound: nothing says what the forward should take.
+    noisy::NoiseRemoval alone = noisy::NoiseRemovalGraph();
+    noisy::Remove(alone.g, alone.si_sdr);
+    noisy::Remove(alone.g, alone.stft);
+    Check(Contains(export_of(alone.g).code,
+                   "Cleaned sound: code export writes the Apply Mask only in a graph whose losses compare its sound with the "
+                   "clean clips; compile the graph to see what is missing"),
+          "PyTorch: an Apply Mask that no loss reads is refused by name");
+    cyxwiz::SetGraphDatasetCatalog({});
+    cyxwiz::SetGraphCompilerDatasetHooks({});
+}
+
 int main() {
     std::cout << "test_code_export\n";
     try {
@@ -2162,6 +2275,7 @@ int main() {
         CheckLengthRegulatorExport();
         CheckMonotonicAlignmentExport();
         CheckDurationAverageExport();
+        CheckNoiseRemovalExport();
         CheckPaddedTargetOnSecondLoss();
         CheckSeveralLossesOutsideBranchForm();
         CheckOneLossWeight();
