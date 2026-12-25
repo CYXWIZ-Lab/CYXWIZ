@@ -46,8 +46,10 @@ void Label(const char* label, bool required = false, const char* tooltip = nullp
 // whether it was clicked; *drawn says whether it fit (else the caller draws
 // its own beside the editor).
 bool LabelWithReset(const char* label, bool required, const char* tooltip, const char* reset_tooltip, bool* drawn);
-// A muted note on its own full-width row (a hint under a setting).
+// A note on its own row, in line with the editors (a hint under a setting):
+// muted, or in `colour`.
 void Note(const char* text);
+void Note(const char* text, const ImVec4& colour);
 // The clip for something a cell draws across the whole row: the panel's width,
 // the column's visible height range, so it is not drawn over the panel's title or
 // tabs when the row scrolls past the top.
