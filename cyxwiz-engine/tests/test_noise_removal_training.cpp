@@ -36,9 +36,10 @@
 #include "../src/core/clean_session.h"
 #include "../src/core/compiled_node_presentation.h"
 #include "../src/core/fitted_step.h"
+#include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_document.h"
+#include "../src/core/loaded_model.h"
 #include "../src/core/model_builder.h"
-#include "../src/core/model_graph_compile.h"
 #include "../src/core/node_metadata_registry.h"
 #include "../src/core/noise_removal.h"
 #include "../src/core/project_cache_dir.h"
@@ -475,8 +476,15 @@ void TestCleansOne(const fs::path& run_folder) {
     const auto last = cyxwiz::FindRunCheckpoint(run_folder, cyxwiz::RunCheckpoint::LatestResume);
     const auto checkpoint = last ? cyxwiz::OpenChosenCheckpoint(*last, error) : std::nullopt;
     if (!checkpoint) throw std::runtime_error("the last checkpoint does not open: " + error);
+    // The checkpoint says what clips the graph was compiled for.
+    const auto& made = checkpoint->Preparation().audio;
+    if (!made) throw std::runtime_error("it holds no record of the features");
+    cyxwiz::GraphAudioClips clips;
+    clips.sample_rate = made->spec.sample_rate;
+    clips.samples = made->clip_samples;
+    const cyxwiz::ClipsOfUnnamedDataset as_trained(clips);
     cyxwiz::TrainingConfiguration config;
-    const bool compiled = cyxwiz::CompileModelGraph(checkpoint->Identity().graph_json, config, error);
+    const bool compiled = cyxwiz::CompileStoredGraph(checkpoint->Identity().graph_json, config, error);
     Check(compiled && config.FieldNamed("sound") && config.FieldNamed("audio"),
           "its graph compiles without the recordings: " + error);
     if (!compiled) return;
@@ -499,8 +507,7 @@ void TestCleansOne(const fs::path& run_folder) {
     const auto& spec = preparation.audio->spec;
     af::array mean, std_dev;
     cyxwiz::AudioBinValues(cyxwiz::AudioBinStatisticsOf(*fitted), mean, std_dev);
-    const af::array features =
-        cyxwiz::NormalizeAudio(audio::ScaleFeatures(audio::Spectrogram(wave, spec), spec), mean, std_dev);
+    const af::array features = cyxwiz::NormalizeAudio(audio::Spectrogram(wave, spec), mean, std_dev);
     const auto frames = static_cast<int32_t>(features.dims(1));
     cyxwiz::Batch batch;
     batch.size = 1;
