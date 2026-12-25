@@ -133,7 +133,7 @@ Tensor AttentivePoolLayer::Forward(const Tensor& input) {
         if (lengths_) score = af::select(valid, score, -static_cast<double>((std::numeric_limits<float>::max)()));
         score.eval();
         // Less the row's largest score: no overflow, and the sum is at least 1.
-        af::array weights = af::exp(score - af::tile(af::max(score, 1), 1, static_cast<unsigned>(t)));
+        af::array weights = af::exp(score - af::tile((af::max)(score, 1), 1, static_cast<unsigned>(t)));
         weights = weights / af::tile(af::sum(weights, 1), 1, static_cast<unsigned>(t));
         weights.eval();
         weights_ = Tensor::FromSemanticArray(weights, steps_shape);

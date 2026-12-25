@@ -25,7 +25,7 @@ struct UnitRows {
 
     explicit UnitRows(const af::array& matrix) {
         length = af::sqrt(af::sum(matrix * matrix, 1));
-        rows = matrix / Wide(af::max(length, static_cast<double>(CosineDenseLayer::kNormFloor)), matrix.dims(1));
+        rows = matrix / Wide((af::max)(length, static_cast<double>(CosineDenseLayer::kNormFloor)), matrix.dims(1));
         rows.eval();
     }
 
@@ -37,7 +37,7 @@ struct UnitRows {
         const af::array along = Wide(af::sum(rows * to_rows, 1), width);
         const double floor = static_cast<double>(CosineDenseLayer::kNormFloor);
         return af::select(Wide(length >= floor, width), to_rows - rows * along, to_rows) /
-               Wide(af::max(length, floor), width);
+               Wide((af::max)(length, floor), width);
     }
 
 private:
