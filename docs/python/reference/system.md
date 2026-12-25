@@ -1,6 +1,6 @@
 ---
 title: pycyxwiz.system
-description: The Engine's memory: what it holds on the compute device, what the device has free, host tensors.
+description: "The Engine's memory: what it holds on the compute device, what the device has free, host tensors."
 type: reference
 area: python
 audience: user

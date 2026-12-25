@@ -91,6 +91,11 @@ def check_page(path: Path, rel: Path, docs: Path, errors: list[str]) -> None:
         if fields is None:
             errors.append(f"{where}: missing front matter")
         else:
+            for line in text.splitlines()[1:body_start - 1]:
+                m = re.match(r"^([A-Za-z_]+):\s+([^\"'\[{].*)$", line)
+                if m and re.search(r":\s", m.group(2).split(" #", 1)[0]):
+                    errors.append(f"{where}: front matter '{m.group(1)}' holds a colon, so its value needs double quotes "
+                                  "(without them the website drops the whole front matter)")
             for name in REQUIRED:
                 if not fields.get(name):
                     errors.append(f"{where}: front matter '{name}' is missing")

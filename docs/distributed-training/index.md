@@ -1,6 +1,6 @@
 ---
 title: Training on other machines
-description: What remote training is in this build: reserve one server node, send it a graph, and get the trained result back, with its limits.
+description: "What remote training is in this build: reserve one server node, send it a graph, and get the trained result back, with its limits."
 type: explanation
 area: remote
 audience: user

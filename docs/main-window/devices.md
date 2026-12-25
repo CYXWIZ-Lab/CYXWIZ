@@ -1,6 +1,6 @@
 ---
 title: Devices
-description: The Preferences > Devices page: the backend in use, the execution policy, installed packs and their actions, the compute devices and selection errors.
+description: "The Preferences > Devices page: the backend in use, the execution policy, installed packs and their actions, the compute devices and selection errors."
 type: reference
 area: general
 audience: user

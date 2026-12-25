@@ -1,6 +1,6 @@
 ---
 title: Join a training group
-description: Run a server node as a member of a training group by hand: what it needs, how to start it, what its log says, and what a group's graph must be.
+description: "Run a server node as a member of a training group by hand: what it needs, how to start it, what its log says, and what a group's graph must be."
 type: how-to
 area: remote
 audience: operator

@@ -1,6 +1,6 @@
 ---
 title: Servers and CyxCloud
-description: The server side of CyxWiz: server nodes that train, CyxCloud that stores datasets, and the central server that connects them.
+description: "The server side of CyxWiz: server nodes that train, CyxCloud that stores datasets, and the central server that connects them."
 type: landing
 area: server-and-cloud
 audience: operator

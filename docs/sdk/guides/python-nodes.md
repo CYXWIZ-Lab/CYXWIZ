@@ -1,6 +1,6 @@
 ---
 title: Describe a Python module as a node
-description: Turn a Python module or loss into a node: identity, settings, shape rule, bundle, approval and use in the Engine.
+description: "Turn a Python module or loss into a node: identity, settings, shape rule, bundle, approval and use in the Engine."
 type: how-to
 area: sdk
 audience: plugin-developer
