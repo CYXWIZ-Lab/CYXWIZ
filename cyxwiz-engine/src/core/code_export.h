@@ -30,11 +30,13 @@ enum class CodeFramework {
 // (the text: `text != 0`), else given beside it, `<name>_lengths=None`
 // (the audio's frames, as whole audio clips give theirs).
 // The layers in `slot_reader_nodes` read its lengths on one of their inputs
-// (TOFIX251 251.16 / 251.16a: a Length Regulator its text's, a Monotonic
-// Alignment its text's and its audio's), so they are written for them too.
+// (TOFIX251 251.16 / 251.16a / 251.20b: a Length Regulator and a Duration
+// Average their text's, a Monotonic Alignment its text's and its audio's), so
+// they are written for them too. A Pitch node's two outputs are parts of the
+// batch too ("pitch", "voiced"): the forward takes what the Engine measured.
 struct ExportNamedInput {
     std::string name;
-    int pin_id = -1;  // the Data Loader's output pin
+    int pin_id = -1;  // the Data Loader's output pin, or a Pitch node's
     std::optional<int64_t> pad_id;
     std::vector<int> packed_layer_nodes;
     std::vector<int> slot_reader_nodes;

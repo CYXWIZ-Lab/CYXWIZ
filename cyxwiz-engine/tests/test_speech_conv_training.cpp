@@ -16,6 +16,9 @@
 // same model with the recordings' pitch (AddPitch, TOFIX251 251.20b), 20 steps:
 // also each character's average, which is the pitch loss's target, at every
 // step. Frames marked unvoiced hold 40, so an average that counts them misses.
+// The trained model then speaks with the pitch its own head predicts, as it is
+// and moved by 4, -7 and 12 semitones, each in its speaker's own scale: a shift
+// by another std, or one the Conv1D does not read, misses.
 //
 // Also, for both: what the padding holds (real characters, large frames, loud
 // voiced pitch) changes nothing in a step.
@@ -29,6 +32,7 @@
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/paired_speech_text.h"
+#include "../src/core/pitch_statistics.h"
 #include "../src/core/speak_model.h"
 #include "../src/core/training_pass.h"
 
@@ -368,6 +372,13 @@ void CheckSpeak(const Voice& voice, const json& fixture, const fs::path& root) {
     cyxwiz::SetGraphCompilerDatasetHooks({});
     cyxwiz::SetGraphDatasetCatalog({});
     cyxwiz::test::speak_checkpoint::Made made(voice.graph.g, fixture.at("tokens").get<std::vector<std::string>>());
+    if (fixture.contains("pitch_scale")) {
+        const auto part = [](const json& j) { return cyxwiz::PitchStatistics::Part{j.at(0).get<double>(), j.at(1).get<double>(), j.at(2).get<size_t>()}; };
+        cyxwiz::PitchStatistics scale{part(fixture.at("pitch_scale").at("whole")), {}};
+        for (const json& speaker : fixture.at("pitch_scale").at("speakers")) scale.speakers.push_back(part(speaker));
+        made.Drop(cyxwiz::kAudioPitchStatistics);
+        made.state.preparation.fitted_steps.push_back(cyxwiz::PitchStatisticsStep(scale, "", 8));
+    }
     const json& trained = fixture.at("held").at(std::to_string(fixture.at("losses").size()));
     made.weights = [&](std::map<std::string, cyxwiz::Tensor>& all) {
         if (all.size() != trained.size()) throw std::runtime_error("the checkpoint has other parameters than the fixture");
@@ -381,6 +392,7 @@ void CheckSpeak(const Voice& voice, const json& fixture, const fs::path& root) {
     for (const json& c : fixture.at("spoken")) {
         cyxwiz::SpeakOptions options;
         options.speed = c.at("speed").get<float>();
+        options.pitch_semitones = c.value("semitones", 0.0f);
         options.griffin_lim_steps = 1;
         const auto spoken = model->Speak(c.at("text").get<std::string>(), c.at("speaker").get<std::string>(), options);
         const auto expected = c.at("mel").at("values").get<std::vector<double>>();
@@ -431,9 +443,12 @@ int main() {
         const Voice voice(false);
         CheckTraining(voice, fixture);
         std::cout << "with the recordings' pitch\n";
-        CheckTraining(Voice(true), Fixture("speech_pitch"));
+        const json pitch_fixture = Fixture("speech_pitch");
+        const Voice pitched(true);
+        CheckTraining(pitched, pitch_fixture);
         // Last: it takes the loaded set away.
         CheckSpeak(voice, fixture, root);
+        CheckSpeak(pitched, pitch_fixture, root);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }

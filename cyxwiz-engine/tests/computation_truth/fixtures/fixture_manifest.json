@@ -475,7 +475,7 @@
   "speech_conv_pytorch.json": {
    "fixture_sha256": "b6363e9b8b75d05e15b97870aac257d9216d0220992c78239fe43450f16623e2",
    "generator": "reference/generate_speech_conv_fixtures.py",
-   "generator_sha256": "2a9d73f52d3a0f25c542767f3c5c3e29b568dc173e85ee05ce4f44a42d74798e"
+   "generator_sha256": "977828668e9abae42bbb6bfa623ca0b1de7245c68f3b19e4042173cfe84f0d81"
   },
   "speech_durations_numpy.json": {
    "fixture_sha256": "13b65813ef8c318eb5f7bbbcbcb6b200a00082944f82a0eb975aca6a217c8f67",
@@ -484,9 +484,9 @@
    "note": "NumPy only; test_paired_speech_source (durations counted in other frames, seconds or milliseconds)"
   },
   "speech_pitch_pytorch.json": {
-   "fixture_sha256": "fa5a8520ce0e36a8a9b6ff07f4def89427b37dcbc1948f0b3e72953224b473ac",
+   "fixture_sha256": "8a97a361ed5fbfcaf7a2515a7d34fdd395f2c82725118fd9e8f6cfee4846e4bf",
    "generator": "reference/generate_speech_pitch_fixtures.py",
-   "generator_sha256": "d8207fe73fcd432cd4ee73981ae5d3c4abfa7fa16715aaca6670595b9d96f047"
+   "generator_sha256": "b7561c2906d727a02ca57fa5b6d68039b9612a186ba6136d01ac575bee904a0d"
   },
   "statistical_tests_scipy.json": {
    "fixture_sha256": "870f66d4b1082730e81b9c99d39470acd16ff00f4dcb122ddd4b174d7a99c682",
@@ -528,15 +528,20 @@
    "generator": "reference/generate_time_to_event_fixtures.py",
    "generator_sha256": "bed1372c44f70ea83d9aa74a0944c96659069a5a854b030af7756859059fc83b"
   },
+  "tiny_tts_pitch_pytorch.json": {
+   "fixture_sha256": "1e224633ade2e5035e0880b7754313d4995319c24a54e6924a4036fcbc5dfcf8",
+   "generator": "reference/generate_tiny_tts_fixtures.py",
+   "generator_sha256": "5516fd3441239b86f5061fca8a131d7faca240b5313e4977962ef6d1fe1e0ce3"
+  },
   "tiny_tts_pytorch.json": {
    "fixture_sha256": "c85258259d8ac51ba86ba03e33450113e47d0ed5364027db85b31bdfb2f296e9",
    "generator": "reference/generate_tiny_tts_fixtures.py",
-   "generator_sha256": "4fc36a05bb3f4653ec9e25380716e48c3d133a39a808f286c8846205fdc86e79"
+   "generator_sha256": "5516fd3441239b86f5061fca8a131d7faca240b5313e4977962ef6d1fe1e0ce3"
   },
   "train_trajectory_pytorch.json": {
-   "fixture_sha256": "0c849275aaeffa4380fc340e0f4776f3952b2d1d4028e8c9bd516c7fc93fa958",
+   "fixture_sha256": "6743645d84a18391ddbf1cfa0df287723eb5cf2b050aa9de57dccec0e5fe4287",
    "generator": "reference/generate_train_trajectory_fixtures.py",
-   "generator_sha256": "8ae2f82c6661227b378397c296f890ec5cee16f8e3d17cadbef3c3782ee92dbf",
+   "generator_sha256": "575fbcee1b7ad89c616fb4d81b3c9a77312927d17ae3d0058f9312bf7a4f3f9b",
    "note": "made from the committed exports in train_trajectory/ (test_oracle_train --write-exports); the test checks a fresh export equals them and the fixture's export_sha256"
   },
   "training_core_pytorch.json": {

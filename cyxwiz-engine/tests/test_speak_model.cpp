@@ -7,7 +7,10 @@
 //     Length Regulator (speaking uses none);
 //   - Align mode with the Monotonic Alignment and its prior, three speakers,
 //     Normalize Per bin;
-//   - durations from a column, no Normalize.
+//   - durations from a column, no Normalize;
+//   - Align mode with three speakers and the recordings' pitch (AddPitch): it
+//     speaks with the pitch its own head predicts, and moved by semitones of the
+//     speaker's own scale.
 // For each: the Mel and every character's frames against the same model worked
 // out here by hand from the checkpoint's weights, at several speeds; the sound
 // against audio::MelToAudio of that Mel; and, with the recordings deleted, a
@@ -22,9 +25,9 @@
 //
 // Then every refusal of Load and Speak by its words, cancel and progress at
 // each stage, a loaded set of the same name that must change nothing, the
-// position tables' limits, durations that are not numbers or too long, and a
-// Mel that is not numbers. Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND
-// asks for.
+// position tables' limits, durations or a pitch that are not numbers, durations
+// too long, and a Mel that is not numbers. Runs on the device
+// CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
 #include "audio_file_test_util.h"
 #include "oracle/training_oracle_test.h"
@@ -42,6 +45,7 @@
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/paired_speech_text.h"
+#include "../src/core/pitch_statistics.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/speak_model.h"
 #include "../src/core/test_executor.h"
@@ -128,8 +132,9 @@ void AddNormalize(paired::Graph& g, const paired::Params& params) {
 
 size_t Samples(size_t row) { return 2000 + 500 * (row % 4); }
 
-// Row r: speaker r % 3, a tone at that speaker's pitch. With `durations`, a
-// durations column that shares the row's Mel frames between its characters.
+// Row r: speaker r % 3, a tone near that speaker's pitch, 2 % higher with each
+// row, so that no speaker's pitch is one value. With `durations`, a durations
+// column that shares the row's Mel frames between its characters.
 Entry WriteSet(const fs::path& folder, bool speakers, bool durations) {
     cyxwiz::audio::AudioFeatureSpec mel;
     mel.sample_rate = kRate;
@@ -142,7 +147,10 @@ Entry WriteSet(const fs::path& folder, bool speakers, bool durations) {
         const size_t speaker = r % kSpeakers.size();
         const std::string name = "wavs/r" + std::to_string(r) + ".wav";
         cyxwiz::test::WriteAudio(folder / name, cyxwiz::test::kWav, kRate,
-                                 cyxwiz::test::Tone(Samples(r), 250.0 + 450.0 * static_cast<double>(speaker), kRate, 0.3));
+                                 cyxwiz::test::Tone(Samples(r),
+                                                    (250.0 + 450.0 * static_cast<double>(speaker)) *
+                                                        (1.0 + 0.02 * static_cast<double>(r)),
+                                                    kRate, 0.3));
         out << name << '|' << kTexts[r];
         if (speakers) out << '|' << kSpeakers[speaker];
         if (durations) {
@@ -252,8 +260,11 @@ struct ByHand {
 };
 
 // Embedding (+ the speaker's) -> the duration head's max(1, round(e^p - 1) /
-// speed)) frames of each character -> the frames head -> Normalize undone.
-ByHand WorkOut(const Stored& stored, const std::string& text, int speaker, double speed) {
+// speed)) frames of each character -> the frames head -> Normalize undone. With
+// a pitch head: its value of each character, moved by `semitones` of the
+// speaker's own scale (ln 2 / 12 over their std), through the Conv1D of 3 and
+// added to the character before its frames are made.
+ByHand WorkOut(const Stored& stored, const std::string& text, int speaker, double speed, double semitones = 0.0) {
     const auto& steps = stored.state.preparation.fitted_steps;
     const auto vocabulary = cyxwiz::CharacterVocabularyOf(*cyxwiz::FindFittedStep(steps, cyxwiz::kTextCharacters));
     const auto& w = stored.weights;
@@ -274,6 +285,8 @@ ByHand WorkOut(const Stored& stored, const std::string& text, int speaker, doubl
         }
     }
     ByHand out;
+    std::vector<std::vector<double>> characters;
+    std::vector<double> pitch;
     for (const char c : text) {
         const auto found = std::find(vocabulary.tokens.begin(), vocabulary.tokens.end(), std::string(1, c));
         const size_t id = found == vocabulary.tokens.end() ? 1 : static_cast<size_t>(found - vocabulary.tokens.begin());
@@ -285,7 +298,21 @@ ByHand WorkOut(const Stored& stored, const std::string& text, int speaker, doubl
         const auto frames =
             static_cast<int32_t>(std::max(1.0, std::round(std::expm1(linear("Duration head", x, 0)) / speed)));
         out.frames.push_back(frames);
-        for (int32_t f = 0; f < frames; ++f)
+        if (w.count("Pitch head.weight")) {
+            const auto scale = cyxwiz::PitchStatisticsOf(*cyxwiz::FindFittedStep(steps, cyxwiz::kAudioPitchStatistics));
+            pitch.push_back(linear("Pitch head", x, 0) + semitones * std::log(2.0) / 12.0 / scale.Of(speaker).std);
+        }
+        characters.push_back(std::move(x));
+    }
+    for (size_t i = 0; i < characters.size(); ++i) {
+        std::vector<double>& x = characters[i];
+        for (size_t d = 0; d < (pitch.empty() ? 0 : kWidth); ++d) {
+            x[d] += w.at("Pitch conv.bias").at(d);
+            for (size_t k = 0; k < 3; ++k)  // [filters, 1, 3]; nothing before the first and after the last
+                if (i + k >= 1 && i + k - 1 < pitch.size())
+                    x[d] += static_cast<double>(w.at("Pitch conv.weights").at(d * 3 + k)) * pitch[i + k - 1];
+        }
+        for (int32_t f = 0; f < out.frames[i]; ++f)
             for (size_t b = 0; b < kBins; ++b)
                 out.mel.push_back(linear("Frames head", x, b) * deviation[b] + mean[b]);
     }
@@ -362,6 +389,7 @@ struct Case {
     paired::Graph graph;
     bool speakers = false;
     bool durations = true;
+    bool pitch = false;
 };
 
 void TestTrained(Case c, const fs::path& root) {
@@ -385,10 +413,11 @@ void TestTrained(Case c, const fs::path& root) {
     const auto& about = model->About();
     Check(about.speakers == (c.speakers ? kSpeakers : std::vector<std::string>{}) && about.mel.sample_rate == kRate &&
               about.mel.n_mels == static_cast<int>(kBins) && about.mel_output == "'Frames head'" && about.lowercase &&
+              about.predicts_pitch == c.pitch &&
               std::find(about.characters.begin(), about.characters.end(), "t") != about.characters.end() &&
               std::none_of(about.characters.begin(), about.characters.end(),
                            [](const std::string& token) { return token.size() > 1; }),
-          "it says its speakers, characters and Mel");
+          "it says its speakers, characters, Mel and whether it predicts a pitch");
 
     const std::string text = "the red cat";
     size_t compared = 0;
@@ -423,6 +452,29 @@ void TestTrained(Case c, const fs::path& root) {
     Check(again.samples == spoken.samples && again.mel == spoken.mel, "spoken twice, it sounds the same");
     if (c.speakers)
         Check(model->Speak(text, "ann").mel != spoken.mel, "another speaker sounds another way");
+    if (c.pitch) {
+        double off = 0.0, moved = std::numeric_limits<double>::infinity();
+        bool frames_kept = true;
+        for (const float semitones : {4.0f, -7.0f, cyxwiz::kMaxPitchShift, -cyxwiz::kMaxPitchShift}) {
+            for (size_t s = 0; s < kSpeakers.size(); ++s) {
+                SpeakOptions options;
+                options.griffin_lim_steps = 0;
+                const SpokenAudio own = model->Speak(text, kSpeakers[s], options);
+                options.pitch_semitones = semitones;
+                const SpokenAudio shifted = model->Speak(text, kSpeakers[s], options);
+                const ByHand hand = WorkOut(stored, text, static_cast<int>(s), 1.0, semitones);
+                off = std::max(off, Off(shifted.mel, hand.mel));
+                moved = std::min(moved, Off(own.mel, hand.mel));
+                frames_kept = frames_kept && shifted.frames_per_character == own.frames_per_character;
+            }
+        }
+        Check(off < 1e-5, "moved by semitones, its Mel is the hand-worked model's in each speaker's scale (off by " +
+                              std::to_string(off * 1e6) + "e-6)");
+        Check(moved > 1e-3, "which is another Mel than at its own pitch (" + std::to_string(moved) + ")");
+        Check(frames_kept, "and no character lasts longer or shorter");
+        const SpokenAudio back = model->Speak(text, "bob");
+        Check(back.samples == spoken.samples, "at 0 again, it sounds as before the shift");
+    }
 
     // The same words, typed another way; characters it never saw.
     const SpokenAudio typed = model->Speak("  The RED cat\n", c.speakers ? "bob" : "");
@@ -676,6 +728,19 @@ void TestLoadRefusals(const fs::path& root) {
         refused("no speaker map", made, {"speaker map was not kept with it: train again"});
     }
     {
+        // A decoder that reads each character's pitch, and no head to predict it.
+        paired::Graph pitched = Frames();
+        paired::AddPitch(pitched, NodeNamed(pitched, "Regulator"), 8, {}, false);
+        refused("a pitch without a head", Made(pitched),
+                {"Duration Average 'Pitch average' has no Predicted", "Wire a pitch head", "MSE Loss", "train again"});
+        paired::Graph headed = Frames();
+        paired::AddPitch(headed, NodeNamed(headed, "Regulator"));
+        Made made(headed);
+        Check(ThrownBy([&] { SpeakModel::Load(made.Save(root)); }).empty(), "with a head it loads");
+        made.Drop(cyxwiz::kAudioPitchStatistics);
+        refused("no pitch scale", made, {"scale of the pitch", "was not kept with it: train again"});
+    }
+    {
         Made made(Frames());
         made.state.identity.graph_json = paired::SavedGraphJson(paired::SpeechFramesGraph(6, kBins).g);
         const std::string why = ThrownBy([&] { SpeakModel::Load(made.Save(root)); });
@@ -722,6 +787,10 @@ void TestSpeakRefusals(const fs::path& root) {
     options = {};
     options.momentum = 1.0f;
     refused("momentum 1", *one, "cat", "", options, {"momentum must be 0 or more and below 1"});
+    options = {};
+    options.pitch_semitones = 2.0f;
+    refused("a pitch shift for a model without a pitch", *one, "cat", "", options,
+            {"predicts no pitch", "by 2 semitones", "Leave the pitch shift at 0"});
     options = {};
     options.speed = 4.0f;
     refused("one frame", *one, "c", "", options, {"only 1 frame", "too short to become sound"});
@@ -770,6 +839,25 @@ void TestSpeakRefusals(const fs::path& root) {
         loud.Fill("Frames head.bias", 1000.0f);  // 10^100
         Check(!ThrownBy([&] { SpeakModel::Load(loud.Save(root))->Speak("cat", ""); }).empty(),
               "a Mel too loud for a float is refused");
+    }
+
+    {
+        paired::Graph pitched = Frames();
+        paired::AddPitch(pitched, NodeNamed(pitched, "Regulator"));
+        const Made made(pitched);
+        const auto sings = SpeakModel::Load(made.Save(root));
+        for (const auto& [value, what] : {std::pair{12.5f, "12.5"}, std::pair{-13.0f, "-13"},
+                                          std::pair{std::numeric_limits<float>::quiet_NaN(), "nan"},
+                                          std::pair{std::numeric_limits<float>::infinity(), "inf"}}) {
+            options = {};
+            options.pitch_semitones = value;
+            refused(std::string("a pitch shift of ") + what, *sings, "cat", "", options,
+                    {"pitch shift must be from -12 to 12 semitones", what});
+        }
+        Made broken = made;
+        broken.Fill("Pitch head.bias", std::numeric_limits<float>::quiet_NaN());
+        refused("a pitch of NaN", *SpeakModel::Load(broken.Save(root)), "cat", "", {},
+                {"pitch values that are not finite numbers", "Duration Average 'Pitch average'", "earlier checkpoint"});
     }
 
     // Position tables: 5 characters, and 20 frames.
@@ -958,6 +1046,13 @@ int main(int argc, char** argv) {
         TestTrained(std::move(align), root);
 
         TestTrained({"no_normalize", Frames()}, root);
+
+        paired::Aligner aligned = paired::AlignerGraph(kBins);
+        paired::AddPitch(aligned.g, aligned.decoder, 8, {{"fmin", "200"}, {"fmax", "1600"}});
+        Case pitch{"pitch", std::move(aligned.g), true, false, true};
+        AddNormalize(pitch.graph, {{"statistics", "per_bin"}});
+        AddSpeaker(pitch.graph, NodeNamed(pitch.graph, "Text embedding"));
+        TestTrained(std::move(pitch), root);
 
         TestVoiceGraph(root);
         TestAgainstPyTorch(root);

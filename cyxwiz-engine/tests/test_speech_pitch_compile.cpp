@@ -342,18 +342,40 @@ void CheckSpeakers() {
     Install();
 }
 
-// No framework's code writes the pitch yet; a script without it would train
-// another model.
-void CheckExportRefused() {
+// The compile's two parts are two arguments of the PyTorch export's forward
+// (AddSequenceLengthsToExport), after the Data Loader's own, and the average
+// reads the text's lengths; the other frameworks refuse the pitch by name: a
+// script without it would train another model. The text itself: test_code_export.
+void CheckExport() {
     std::cout << "code export\n";
     const Built b = PitchGraph();
-    for (const auto framework : {cyxwiz::CodeFramework::PyTorch, cyxwiz::CodeFramework::TensorFlow,
-                                 cyxwiz::CodeFramework::Keras, cyxwiz::CodeFramework::PyCyxWiz}) {
-        cyxwiz::CodeExportOptions options;
-        options.timestamp = false;
-        const std::string code = cyxwiz::ExportGraphCode(b.a.g.nodes, b.a.g.links, framework, options).code;
-        Check(Has(code, "code export does not write the recordings") &&
-                  Has(code, "yet; train it in Studio") && !Has(code, "class "),
+    const auto config = Compile(b.a.g);
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = config.output_activation_left_out_node_id;
+    cyxwiz::AddSequenceLengthsToExport(config, options);
+    std::string parts;
+    for (const auto& input : options.named_inputs) parts += (parts.empty() ? "" : ", ") + input.name;
+    Check(parts == "text, speaker, audio, pitch, voiced", "the export's parts: " + parts);
+    for (const auto& input : options.named_inputs) {
+        const auto reads = [&input](const std::vector<int>& nodes, int id) {
+            return std::find(nodes.begin(), nodes.end(), id) != nodes.end();
+        };
+        Check(reads(input.slot_reader_nodes, b.p.average) == (input.name == "text") &&
+                  reads(input.packed_layer_nodes, b.p.conv) == (input.name == "text"),
+              "the average and the Conv1D after it read the text's lengths, not '" + input.name + "'s");
+    }
+    const auto code = [&](cyxwiz::CodeFramework framework) {
+        return cyxwiz::ExportGraphCode(b.a.g.nodes, b.a.g.links, framework, options).code;
+    };
+    Check(Has(code(cyxwiz::CodeFramework::PyTorch),
+              "    def forward(self, text, speaker, audio, pitch, voiced, audio_lengths=None):\n"),
+          "PyTorch: pitch and voiced are arguments of the forward");
+    for (const auto framework : {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras,
+                                 cyxwiz::CodeFramework::PyCyxWiz}) {
+        const std::string refused = code(framework);
+        Check(Has(refused, "Pitch: ") && Has(refused, " export does not support the recordings") &&
+                  Has(refused, "pitch; export to PyTorch, or train it in Studio") && !Has(refused, "class "),
               "refused by name in framework " + std::to_string(static_cast<int>(framework)));
     }
 }
@@ -369,7 +391,7 @@ int main() {
     CheckAverageRefusals();
     CheckMadeTarget();
     CheckSpeakers();
-    CheckExportRefused();
+    CheckExport();
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " (" << failures << " failures)\n";
     return failures == 0 ? 0 : 1;
 }

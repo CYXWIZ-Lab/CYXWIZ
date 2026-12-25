@@ -149,11 +149,13 @@ def train(start: dict[str, torch.Tensor], batches, make=Voice, step_of=step_of, 
     return run
 
 
-def speak(model: Voice) -> list[dict[str, Any]] | None:
-    """What the model says; None when a duration could round either way."""
+def speak(model: Voice, said=SPOKEN, decoder_reads=lambda x, case: x) -> list[dict[str, Any]] | None:
+    """What the model says of `said`, its decoder on what `decoder_reads` makes
+    of the characters; None when a duration could round either way."""
     spoken = []
     with torch.no_grad():
-        for name, text, speaker, speed in SPOKEN:
+        for case in said:
+            name, text, speaker, speed = case[:4]
             ids = torch.tensor([TOKENS.index(c) for c in text])
             x, predicted = model.characters(ids, torch.tensor(SPEAKERS.index(speaker)))
             frames = torch.expm1(predicted) / speed
@@ -161,7 +163,8 @@ def speak(model: Voice) -> list[dict[str, Any]] | None:
                 return None
             durations = (frames + 0.5).floor().clamp(min=1).long()
             spoken.append({"name": name, "text": text, "speaker": speaker, "speed": speed,
-                           "frames": durations.tolist(), "mel": plain(model.mel(x, durations))})
+                           "frames": durations.tolist(),
+                           "mel": plain(model.mel(decoder_reads(x, case), durations))})
     return spoken
 
 

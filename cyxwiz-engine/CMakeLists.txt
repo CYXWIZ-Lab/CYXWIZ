@@ -6304,6 +6304,15 @@ target_link_libraries(test_tiny_tts_example PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_tiny_tts_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_tiny_tts_example)
 
+# ===== Test: the same for the example that reads the recordings' pitch (TOFIX251 251.20b) =====
+add_executable(test_tiny_tts_pitch_example
+    tests/test_tiny_tts_example.cpp
+)
+target_compile_definitions(test_tiny_tts_pitch_example PRIVATE CYXWIZ_TINY_TTS_PITCH)
+target_link_libraries(test_tiny_tts_pitch_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_tiny_tts_pitch_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_tiny_tts_pitch_example)
+
 # ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
 add_executable(test_speak_session
     tests/test_speak_session.cpp
@@ -10360,6 +10369,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_speech_conv_training
     test_speech_pitch_training
     test_tiny_tts_example
+    test_tiny_tts_pitch_example
     test_sound_presentation
     test_audio_training
     test_audio_clip_policy
