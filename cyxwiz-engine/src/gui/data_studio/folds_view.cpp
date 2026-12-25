@@ -115,11 +115,12 @@ CrossValidationSettings FoldsView::Settings() {
     s.repeats = repeats_;
     s.stratified = stratified_ == 0;
     // A fitted model (a Cox Model before the Data Split of a graph that trains
-    // nothing) has no epochs to pick: no validation part.
-    s.validation_part = target_.fitted          ? ValidationPart::Off
-                        : validation_part_ < 0  ? ValidationPart::ByTarget
-                        : validation_part_ == 0 ? ValidationPart::On
-                                                : ValidationPart::Off;
+    // nothing) has no epochs to pick, and its control is not shown: the
+    // default (auto: none for such a graph) runs, and is what Add to the
+    // graph writes, so a Cox Loss added later keeps the default.
+    s.validation_part = target_.fitted || validation_part_ < 0 ? ValidationPart::ByTarget
+                        : validation_part_ == 0                ? ValidationPart::On
+                                                               : ValidationPart::Off;
     s.strata_column = strata_;
     return s;
 }
