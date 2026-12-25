@@ -1,11 +1,11 @@
 ---
 title: Data loading
-description: The DuckDB data loader: CSV, Parquet and JSON files, SQL queries and batches.
+description: "The DuckDB data loader: CSV, Parquet and JSON files, SQL queries and batches."
 type: reference
 area: python
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: python
 last_reviewed: 2026-11-25
 generated: true

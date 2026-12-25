@@ -5,7 +5,7 @@ type: reference
 area: evaluation
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: evaluation
 last_reviewed: 2026-12-11
 related:

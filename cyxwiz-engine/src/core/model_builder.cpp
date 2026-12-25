@@ -1002,6 +1002,16 @@ bool BuildSequential(
                 break;
             }
 
+            case gui::NodeType::DurationAverage: {
+                // One value per character of the recordings' values (TOFIX251
+                // 251.20b); the graph runtime feeds its four inputs
+                // (DurationAverageModule::ForwardInputs). No weights, no
+                // gradient, no settings.
+                model.Add<DurationAverageModule>();
+                CYXWIZ_BUILDER_INFO("  [{}] DurationAverage", i);
+                break;
+            }
+
             case gui::NodeType::LinearAttention: {
                 // Kernel self-attention over [batch, length, embed_dim] (TOFIX140 Group C).
                 const auto param = [&](const char* key, const char* fallback) {

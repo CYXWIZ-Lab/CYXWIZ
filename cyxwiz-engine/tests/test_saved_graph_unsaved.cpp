@@ -393,11 +393,13 @@ void CheckLoadLines() {
         int64_t rows, cols;
         size_t classes;
         const char* expected;
+        bool unlabeled = false;
     };
     for (const Case& c : {Case{1, 1146, 234, 0, "1146 rows, 234 cols"},
                           Case{2, 52681, 12, 0, "52681 rows, 12 cols (disk-backed)"},
                           Case{3, 120, 0, 3, "120 images, 3 classes"},
                           Case{4, 80, 0, 4, "80 audio files, 4 classes"},
+                          Case{4, 7, 0, 1, "7 audio files, no labels", true},
                           Case{4, 80, 0, 0, "80 recordings with text"},
                           Case{5, 500, 0, 2, "500 samples, 2 classes"}}) {
         cyxwiz::loaders::AsyncLoadState state;
@@ -405,6 +407,7 @@ void CheckLoadLines() {
         state.rows = c.rows;
         state.cols = c.cols;
         state.num_classes = c.classes;
+        state.unlabeled = c.unlabeled;
         state.source_path = "data/other_source";
         cyxwiz::loaders::DataLoader* loader = cyxwiz::loaders::GetByBackendTag(c.backend);
         Check(loader != nullptr, "a loader for backend " + std::to_string(c.backend));

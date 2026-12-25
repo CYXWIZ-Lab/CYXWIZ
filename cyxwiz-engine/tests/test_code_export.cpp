@@ -427,14 +427,20 @@ void CheckWidthsAndNoModel() {
              {gui::NodeType::MFCC, {}, "40", "MFCC with no settings: torchaudio's 40 coefficients"},
              {gui::NodeType::MFCC, {{"n_mfcc", "13"}, {"deltas", "delta_delta"}}, "39",
               "MFCC with deltas and delta-deltas: 3 x 13"},
-             {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}, {"deltas", "delta"}}, "128", "Mel Spectrogram with deltas"}}) {
+             {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}, {"deltas", "delta"}}, "128", "Mel Spectrogram with deltas"},
+             {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}, {"rms", "true"}, {"spectral_centroid", "true"}}, "66",
+              "Mel Spectrogram with two extra values a frame"},
+             {gui::NodeType::KaldiFilterbank, {{"n_mels", "40"}}, "40", "Kaldi Filterbank: its bands"},
+             {gui::NodeType::Chroma, {}, "12", "Chroma: its classes"}}) {
         Graph clips;
         const int input = clips.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
+        const int trim = clips.Add(gui::NodeType::VoiceActivity, "Trim");
         const int feature = clips.Add(type, "Feature", params);
         const int augment = clips.Add(gui::NodeType::AudioAugmentation, "Augment");
         const int scale = clips.Add(gui::NodeType::Normalize, "Scale", {{"statistics", "per_bin"}});
         const int gru = clips.Add(gui::NodeType::GRU, "GRU", {{"hidden_size", "8"}});
-        clips.Connect(input, feature);
+        clips.Connect(input, trim);
+        clips.Connect(trim, feature);
         clips.Connect(feature, augment);
         clips.Connect(augment, scale);
         clips.Connect(scale, gru);
@@ -448,6 +454,48 @@ void CheckWidthsAndNoModel() {
     analysis.Connect(table, pca);
     Check(Contains(PyTorchOf(analysis), "raise ValueError('the graph has no model layers"),
           "a data or analysis pipeline: no model to write, said so (not an empty model and a failing optimizer)");
+}
+
+// What a run does to the recordings before the model (TOFIX251 251.21a): not
+// written, and said above the code with each step's settings; the noise and room
+// recordings are no input of the model.
+void CheckAudioSteps() {
+    const auto clips = [](bool recordings) {
+        Graph g;
+        const int input = g.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
+        const int noise = recordings ? g.Add(gui::NodeType::DataInput, "Street\nimport os", {{"file_category", "audio"}}) : 0;
+        const int scale = g.Add(gui::NodeType::Normalize, "Scale", {{"statistics", "per_bin"}});
+        const int feature = g.Add(gui::NodeType::MelSpectrogram, "Mel", {{"n_mels", "64"}, {"scale", "pcen"}});
+        const int augment = g.Add(gui::NodeType::AudioAugmentation, "Augment", {{"rooms", "made"}});
+        const int trim = g.Add(gui::NodeType::VoiceActivity, "Trim", {{"remove", "all"}});
+        const int gru = g.Add(gui::NodeType::GRU, "GRU", {{"hidden_size", "8"}});
+        const int head = g.Add(gui::NodeType::Dense, "Head", {{"units", "3"}});
+        g.Connect(input, trim);
+        g.Connect(trim, augment);
+        g.Connect(augment, feature);
+        g.Connect(feature, scale);
+        g.Connect(scale, gru);
+        g.Connect(gru, head);
+        if (recordings) g.Connect(noise, augment, 0, 1);
+        cyxwiz::CodeExportOptions options;
+        options.timestamp = false;
+        return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    };
+    const std::string plain = clips(false), noisy = clips(true);
+    const std::string head = plain.substr(0, plain.find("# - Normalize"));
+    Check(Contains(head, "# named has its default.\n# - Voice Activity 'Trim': remove = all\n"
+                         "# - Audio Augmentation 'Augment' (training clips only): rooms = made\n"
+                         "# - Mel Spectrogram 'Mel': ") &&
+              Contains(head, "n_mels = 64") && Contains(head, "scale = pcen") &&
+              Contains(plain, "\n# - Normalize 'Scale': statistics = per_bin\n"),
+          "the steps before the model, in the run's order, with the settings that are not their defaults: " + head);
+    // The noise recordings change the comment alone: one forward input, the same model.
+    std::string expected = plain;
+    const std::string made = "rooms = made\n";
+    expected.replace(expected.find(made), made.size(), "rooms = made; its Noise pin reads 'Street import os'\n");
+    Check(Contains(plain, "nn.GRU(input_size=64") && noisy == expected,
+          "the recordings of a Noise pin are no input of the model, and their name stays on its line");
+    Check(!Contains(PyTorchOf(Mlp()), "recordings"), "a graph without audio says nothing of it");
 }
 
 // Branches and image layers (ORA-20, ORA-26): a residual block, a pool.
@@ -1942,6 +1990,150 @@ void CheckMonotonicAlignmentExport() {
               name + ": Monotonic Alignment is refused by name");
 }
 
+// The PyTorch export of the recordings' pitch (TOFIX251 251.20b, design
+// tofix251_s20b section 9), on the aligner graph with AddPitch: `pitch` and
+// `voiced` are two more arguments of the forward, beside the features, with a
+// comment that says the script does not measure them; the Duration Average is a
+// helper module under no gradient, read with the voiced frames as its weights
+// and the aligner's durations; its Conv1D is masked by the text's lengths; the
+// forward returns the average after the aligner's durations and the loop trains
+// the pitch head on it, as it is (no log). The run's parts give the same text;
+// a graph with only that loss, one off a Data Loader's named pins and the other
+// frameworks are refused by name. Fail-first: every framework refused it.
+void CheckDurationAverageExport() {
+    using T = gui::NodeType;
+    namespace paired = cyxwiz::test::paired_graph;
+    paired::Aligner a = paired::AlignerGraph(4);
+    auto& g = a.g;
+    const paired::PitchParts p = paired::AddPitch(g, a.decoder);
+    const auto pin = [](paired::Graph& graph, int node, size_t output) { return graph.Node(node).outputs.at(output).id; };
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = -1;
+    options.named_inputs = {
+        {"text", g.PinId(g.loader, "text", false), 0, {p.conv}, {a.aligner, a.prior, a.decoder, p.average}},
+        {"audio", g.PinId(g.loader, "audio", false), std::nullopt, {}, {a.aligner}},
+        {"pitch", pin(g, p.pitch, 0), std::nullopt, {}, {}},
+        {"voiced", pin(g, p.pitch, 1), std::nullopt, {}, {}}};
+    options.made_lengths = {{a.prior, "audio", {}}, {a.decoder, "audio", {}}};
+    options.padded_targets = {"audio"};
+    const auto out = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options);
+    const std::string& code = out.code;
+    const auto v = [](int id) { return "v" + std::to_string(id); };
+    const size_t helper = code.find("class DurationAverage(nn.Module):\n");
+    const std::string average = helper == std::string::npos ? std::string() : code.substr(helper, 2600);
+    Check(Contains(average, "        with torch.no_grad():\n            if values is None:\n") &&
+              Contains(average, "            total = torch.bmm(alignment.transpose(1, 2), torch.stack([weighted, weight], 2))\n"
+                                "            return torch.where(total[:, :, 1:] != 0, total[:, :, :1] / total[:, :, 1:], 0.0)\n"),
+          "Duration Average: its helper module, no gradient, the weighted mean by one batched matmul, 0 without a weight");
+    Check(Contains(code, ModuleOf(out, p.average) + " = DurationAverage()\n") &&
+              Contains(code, "    def forward(self, text, audio, pitch, voiced, audio_lengths=None):\n") &&
+              Contains(code, "        # pitch, voiced: [batch, frames, 1] on the audio's frames, measured by the Engine's "
+                             "Pitch node and not by this script: "),
+          "Duration Average: its module; the forward takes pitch and voiced and says who measures them");
+    Check(Contains(code, "        x = " + ModuleOf(out, p.average) + "(pitch, voiced, " + v(a.aligner) + ", " + v(p.head) +
+                             ", text_lengths)  # each character's mean over its frames, no gradient\n        " +
+                             v(p.average) + " = x\n"),
+          "Duration Average: the pitch, the voiced frames as weights, the aligner's durations, the head's values and "
+          "the text's lengths");
+    Check(Contains(code, "        x = x.masked_fill(past_steps(x, text_lengths)[..., None], 0.0)  # the padding after each "
+                         "row's own steps\n        x = " + ModuleOf(out, p.conv) + "(x.transpose(1, 2)).transpose(1, 2)") &&
+              Contains(code, "        x = " + v(a.embedding) + " + " + v(p.conv) + "\n") &&
+              Contains(code, "        x, _ = " + ModuleOf(out, a.decoder) + "(" + v(p.sum) + ", " + v(a.aligner)),
+          "Duration Average: its Conv1D over the text's own characters, added to the text the decoder repeats");
+    Check(Contains(code, "        return x, " + v(a.prior) + ", " + v(a.duration_head) + ", " + v(p.head) + ", " +
+                             v(a.aligner) + ", " + v(p.average) +
+                             "  # one prediction per loss, in the losses' order, then the targets the model made (a pitch, "
+                             "or durations, per character)\n"),
+          "Duration Average: the forward returns it after the predictions and the aligner's durations");
+    Check(Contains(code, "    #     for batch_idx, (text, audio, pitch, voiced, audio_lengths) in enumerate(train_loader):\n") &&
+              Contains(code, "    #         head1_pred, head2_pred, head3_pred, head4_pred, aligned_durations, average_pitch = "
+                             "model(text, audio, pitch, voiced, audio_lengths)\n") &&
+              Contains(code, "    #         average_pitch_lengths = (text != 0).sum(dim=1).clamp(min=1)  # one per character: "
+                             "the text's lengths\n") &&
+              Contains(code, " + 0.1 * masked_loss(criterion_head4, head4_pred, average_pitch, average_pitch_lengths, "
+                             "'mean')\n") &&
+              !Contains(code, "torch.log1p(average_pitch"),
+          "Duration Average: the loop trains the pitch head on it, as it is, by the text's lengths");
+
+    cyxwiz::CodeExportOptions plain;
+    plain.timestamp = false;
+    plain.output_activation_left_out_node_id = -1;
+    Check(cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, plain).code == code,
+          "Duration Average: the parts from the export's own compile give the same text");
+    for (const auto& [framework, name] : std::vector<std::pair<cyxwiz::CodeFramework, std::string>>{
+             {cyxwiz::CodeFramework::TensorFlow, "TensorFlow"},
+             {cyxwiz::CodeFramework::Keras, "Keras"},
+             {cyxwiz::CodeFramework::PyCyxWiz, "PyCyxWiz"}})
+        Check(Contains(cyxwiz::ExportGraphCode(g.nodes, g.links, framework, options).code,
+                       "Pitch: " + name + " export does not support the recordings\\' pitch; export to PyTorch, or "
+                                          "train it in Studio"),
+              name + ": the recordings' pitch is refused by name");
+
+    // Two Duration Averages: each target by its node's id.
+    paired::Graph twice = g;
+    const int second = twice.Add(T::DurationAverage, "Second average");
+    const int second_head = twice.Add(T::TimeDistributed, "Second head", {{"units", "1"}});
+    const int second_loss = twice.Add(T::MSELoss, "Second loss");
+    twice.Link(p.pitch, second, 0, 0);
+    twice.Link(p.pitch, second, 1, 1);
+    twice.Link(a.aligner, second, 0, 2);
+    twice.Link(a.embedding, second_head);
+    twice.Link(second_head, second_loss, 0, 0);
+    twice.Link(second, second_loss, 0, 1);
+    twice.Link(second_loss, a.adam);
+    const std::string both = cyxwiz::ExportGraphCode(twice.nodes, twice.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    const std::string names = "average_pitch_" + std::to_string(p.average) + ", average_pitch_" + std::to_string(second);
+    Check(Contains(both, "aligned_durations, " + names + " = model(") &&
+              Contains(both, "(pitch, voiced, " + v(a.aligner) + ", None, "),
+          "two Duration Averages: two targets, each by its node's id; Predicted unwired: None");
+
+    // Its loss alone: the one-loss loop has no target made by the model.
+    paired::Graph alone = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss);
+    const int text = alone.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int head = alone.Add(T::TimeDistributed, "Pitch head", {{"units", "1"}});
+    const int pitch = alone.Add(T::Pitch, "Pitch");
+    const int mean = alone.Add(T::DurationAverage, "Pitch average");
+    alone.Field("audio", alone.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "4"}}));
+    alone.Field("text", text);
+    alone.Link(text, head);
+    alone.Link(head, alone.loss, 0, 0);
+    alone.Field("audio", pitch);
+    alone.Link(pitch, mean, 0, 0);
+    alone.Link(pitch, mean, 1, 1);
+    alone.Field("durations", mean, 2);
+    alone.Link(mean, alone.loss, 0, 1);
+    cyxwiz::CodeExportOptions parts;
+    parts.timestamp = false;
+    parts.output_activation_left_out_node_id = -1;
+    parts.named_inputs = {{"text", alone.PinId(alone.loader, "text", false), 0, {}, {mean}},
+                          {"durations", alone.PinId(alone.loader, "durations", false), std::nullopt, {}, {}},
+                          {"pitch", pin(alone, pitch, 0), std::nullopt, {}, {}},
+                          {"voiced", pin(alone, pitch, 1), std::nullopt, {}, {}}};
+    Check(Contains(cyxwiz::ExportGraphCode(alone.nodes, alone.links, cyxwiz::CodeFramework::PyTorch, parts).code,
+                   "Loss: code export writes a loss on the Duration Average\\'s output only beside the loss that trains the "
+                   "Mel (the one-loss loop has no target made by the model); train it in Studio"),
+          "PyTorch: the pitch loss alone is refused by name");
+
+    Graph rows;
+    const int ids = rows.Add(T::DataInput, "Ids");
+    const int embed = rows.Add(T::Embedding, "Embed", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int lone = rows.Add(T::DurationAverage, "Lone average");
+    const int frames = rows.Add(T::TimeDistributed, "Frames", {{"units", "4"}});
+    const int loss = rows.Add(T::MSELoss, "Loss");
+    rows.Connect(ids, embed);
+    rows.Connect(embed, lone);
+    rows.Connect(lone, frames);
+    rows.Connect(frames, loss);
+    Check(Contains(PyTorchOf(rows), "Lone average: code export writes the Duration Average only in a graph on a Data "
+                                    "Loader\\'s named pins (a paired speech set); train it in Studio"),
+          "PyTorch: a Duration Average off a Data Loader's named pins is refused by name");
+    Check(Contains(cyxwiz::ExportGraphCode(rows.nodes, rows.links, cyxwiz::CodeFramework::Keras, {}).code,
+                   "Lone average: Keras export does not support the Duration Average; export to PyTorch, or train it in "
+                   "Studio"),
+          "Keras: a Duration Average is refused by name");
+}
+
 int main() {
     std::cout << "test_code_export\n";
     try {
@@ -1950,6 +2142,7 @@ int main() {
         CheckRefusals();
         CheckRecurrentAndLoss();
         CheckRecurrentOnWindowRows();
+        CheckAudioSteps();
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckBroadcastingAdd();
@@ -1968,6 +2161,7 @@ int main() {
         CheckSeveralLosses();
         CheckLengthRegulatorExport();
         CheckMonotonicAlignmentExport();
+        CheckDurationAverageExport();
         CheckPaddedTargetOnSecondLoss();
         CheckSeveralLossesOutsideBranchForm();
         CheckOneLossWeight();

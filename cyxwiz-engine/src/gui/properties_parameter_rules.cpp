@@ -1,3 +1,4 @@
+#include "../core/audio_features.h"
 #include "../core/fitted_state_link.h"
 #include "../core/frozen_layers.h"
 #include "../core/image_cv_steps.h"
@@ -143,6 +144,18 @@ bool ShouldHideGenericParameter(
         const auto signal = node.parameters.find("step_signal");
         const bool none = signal == node.parameters.end() || signal->second.empty() || signal->second == "none";
         return !repeats && none;
+    }
+
+    if (cyxwiz::IsAudioFeatureNode(type)) {
+        // PCEN's numbers with PCEN, Top dB with dB, the share with the
+        // rolloff (TOFIX251 251.21c mockup). An MFCC has only dB and the log.
+        const auto text = [&node](const char* name) {
+            const auto it = node.parameters.find(name);
+            return it == node.parameters.end() ? std::string() : it->second;
+        };
+        if (param.name.rfind("pcen_", 0) == 0) return text("scale") != cyxwiz::kAudioPcenWord;
+        if (param.name == "top_db") return !text("scale").empty() && text("scale") != "db";
+        if (param.name == "rolloff_share") return text("spectral_rolloff") != "true";
     }
 
     if (type == NodeType::TD3 && param.name == "action_noise_std") {

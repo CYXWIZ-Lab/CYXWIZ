@@ -7,6 +7,10 @@
 // a warm start and a resume of the same settings on the same device read the
 // same file.
 //
+// The pitch of the recordings (AudioFeatureType::Pitch) is a set of its own, on
+// the frames of the Mel node's: the two files do not share a key, so asking for
+// pitch, or for another threshold, leaves the Mel's as it is.
+//
 // Two kinds:
 // - Features: each usable recording's clip (Head, Centre: its window at the
 //   length cap; Whole: all of it) decoded, resampled and given to the feature
@@ -16,16 +20,23 @@
 //   length's frames, zeros after the clip's own; Whole: list rows of its own
 //   frames).
 // - Waveform: what cannot be kept as features (a Random window, which moves
-//   every epoch; gain or noise of an Audio Augmentation, drawn every epoch;
+//   every epoch; the steps an Audio Augmentation has on waveforms, drawn every epoch;
 //   its masks run on the features and keep this kind): each usable
 //   recording whole at the Data Input's rate (resampled once on the run's
 //   device when its file has another). The batches cut their windows from it
 //   and compute the features with the same core.
 //
+// A Voice Activity node (TOFIX251 251.21b) takes each recording's silence out
+// first, in both kinds: the recording is decoded and resampled whole, judged
+// and trimmed on the device, and the clip is cut from what is left (from a
+// waveform set by the batches). One with nothing above its background stays
+// whole. The file holds what was left of each part (Activity).
+//
 // The file's name is its key: a hash of the format, the recordings (the
-// manifest's fingerprint), the sample rate, the clip mode and length, the
-// feature node's spec and kind (features only), the DSP version and the
-// device that computes it. Each record batch carries a checksum of its
+// manifest's fingerprint), the sample rate, the Voice Activity's settings when
+// there is one, the clip mode and length, the feature node's spec and kind
+// (features only), the DSP version and the device that computes it. Each record
+// batch carries a checksum of its
 // buffers; a file that is not whole, or whose bytes do not match, is refused
 // when it is opened and made again. No ImGui.
 
@@ -38,6 +49,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -67,7 +79,7 @@ struct PreparedAudioSpec {
 };
 
 // The kind a run needs: Waveform for a Random window, an Audio Augmentation
-// with gain or noise, or no feature node (the model reads the raw waveform);
+// with a step on the waveforms, or no feature node (the model reads the raw waveform);
 // Features otherwise (masks alone included).
 PreparedAudioKind PreparedAudioKindFor(AudioClipMode mode, const AudioPreprocessingConfig& features);
 
@@ -79,6 +91,29 @@ std::string PreparedAudioDeviceId();
 std::string PreparedAudioSetKey(const DataRegistry::AudioDatasetEntry& entry, const PreparedAudioSpec& spec,
                                 const std::string& device);
 std::filesystem::path PreparedAudioSetPath(const std::string& key);
+
+// What a Voice Activity node left of a set's recordings, in samples at the
+// set's rate.
+struct PreparedAudioActivity {
+    int sample_rate = 0;
+    int64_t recorded = 0;  // of every recording together
+    int64_t kept = 0;
+    size_t kept_whole = 0;  // recordings with nothing above their background
+    int64_t shortest = 0;   // what is left of the one with the least, and with the most
+    int64_t longest = 0;
+};
+
+// What this session's prepared sets (made or opened) of the recordings with
+// `fingerprint` at `sample_rate` say of these settings; nothing before one was.
+// The serial grows with every answer that is new.
+std::optional<PreparedAudioActivity> KnownVoiceActivity(const std::string& fingerprint, int sample_rate,
+                                                        const AudioVoiceActivity& settings);
+uint64_t KnownVoiceActivitySerial();
+// "Kept 5 h 40 min of 6 h 36 min (86 %)."
+std::string VoiceActivityKeptText(const PreparedAudioActivity& activity);
+// "3 clips had nothing above their background. They were kept whole."; empty
+// when every clip had something.
+std::string VoiceActivityKeptWholeText(const PreparedAudioActivity& activity);
 
 class PreparedAudioSet {
 public:
@@ -110,6 +145,8 @@ public:
     const std::filesystem::path& Path() const { return path_; }
     const std::string& Key() const { return key_; }
     const std::string& Device() const { return device_; }
+    // Of a set made with a Voice Activity node.
+    const std::optional<PreparedAudioActivity>& Activity() const { return activity_; }
 
     // The set at `path` when it is whole and its key is `key`: nullptr, with
     // the reason, otherwise (not there, cut short, another format or key, a
@@ -129,6 +166,7 @@ private:
     std::vector<const float*> values_;
     std::vector<int64_t> row_of_;
     uint64_t total_values_ = 0;
+    std::optional<PreparedAudioActivity> activity_;
     std::filesystem::path path_;
     std::string key_;
     std::string device_;

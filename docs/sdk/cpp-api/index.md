@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -51,7 +51,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 |---|---|
 | [`cyxwiz/activation.h`](cyxwiz/activation.md) | Declares `Activation`, `ReLUActivation`, `LeakyReLUActivation`, `ELUActivation`, `GELUActivation`, `SwishActivation`, `SigmoidActivation`, `TanhActivation` and more. |
 | [`cyxwiz/api_export.h`](cyxwiz/api_export.md) | This header includes the CMake-generated export header and provides the CYXWIZ_API macro for backward compatibility |
-| [`cyxwiz/audio_dsp.h`](cyxwiz/audio_dsp.md) | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, band-limited resampling, the training augmentations (gain, noise at an SNR, masks), and a mel... |
+| [`cyxwiz/audio_dsp.h`](cyxwiz/audio_dsp.md) | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN, chroma, energy and spectral values per frame, band-limited... |
 | [`cyxwiz/audio_processing.h`](cyxwiz/audio_processing.md) | Declares `AudioData`, `AudioFileFacts`, `AudioFileHeader`, `AudioWriteResult`, `SpectrogramConfig`, `MelConfig`, `MFCCConfig`, `AudioFeatures` and more. |
 | [`cyxwiz/backend_fallback_reason.h`](cyxwiz/backend_fallback_reason.md) | Declares `BackendFallbackReason`, `BackendFallbackReasonName`. |
 | [`cyxwiz/calculus.h`](cyxwiz/calculus.md) | Integrals, derivatives and curvature of a typed formula. The formula is a cyxwiz::Expression; its points are evaluated on the selected ArrayFire device, many at a time (float64 where the device has it). |

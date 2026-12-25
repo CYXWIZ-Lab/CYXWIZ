@@ -61,8 +61,9 @@ std::vector<TimeMark> TimeMarksOf(double length, size_t most = 6);
 
 // "dB", "natural log", "linear".
 const char* ScaleWord(audio::FeatureScale scale);
-// "n_fft 256, hop 64, 40 HTK bins, dB top 80".
-std::string MelSettingsText(const audio::AudioFeatureSpec& spec);
+// "n_fft 256, hop 64, 40 HTK bins, dB top 80"; `scale`: the word for a scale
+// that is none of the spec's (PCEN).
+std::string MelSettingsText(const audio::AudioFeatureSpec& spec, const char* scale = nullptr);
 
 // "6,405".
 std::string GroupedCount(int64_t value);

@@ -26,8 +26,9 @@
 // first step holds both outputs, each loss and every gradient of the
 // weighted backward to torch's. A Length Regulator model
 // (speech_length_regulator, TOFIX251 251.16) and a Monotonic Alignment model
-// (speech_aligner, 251.16a) train 20 steps each and a voice model with Conv1D
-// blocks (speech_conv_voice, 251.20a) 6, held to 1e-4 (their first
+// (speech_aligner, 251.16a) train 20 steps each, a voice model with Conv1D
+// blocks (speech_conv_voice, 251.20a) 6 and the aligner's with the recordings'
+// pitch (speech_pitch, 251.20b) 20, held to 1e-4 (their first
 // step to 1e-5); the aligner's durations, a target the model makes, are
 // held exactly at every step, and each search's closest decision is kept
 // past a score bound so rounding cannot pick another path.
@@ -1096,7 +1097,27 @@ cyxwiz::test::paired_graph::Graph VoiceTrainingGraph() {
     return g;
 }
 
-// The generator's spec for the three (the rows are made there: the text with
+// The recordings' pitch (TOFIX251 251.20b): the aligner graph with 4 Mel
+// bands and AddPitch (paired_speech_graph_test_util.h): each character's mean
+// pitch over its voiced frames through a Conv1D onto the characters the decoder
+// repeats, and the target of a pitch head's loss (weight 0.1). Its export takes
+// `pitch` and `voiced` as two more arguments, writes the Duration Average as a
+// helper module under no gradient and returns its values after the aligner's
+// durations. SGD, as for the voice.
+const char* const kPitchModel = "speech_pitch";
+
+cyxwiz::test::paired_graph::Graph PitchTrainingGraph() {
+    cyxwiz::test::paired_graph::Aligner a = cyxwiz::test::paired_graph::AlignerGraph(4);
+    cyxwiz::test::paired_graph::AddPitch(a.g, a.decoder);
+    for (auto& node : a.g.nodes)
+        if (node.type == NodeType::Adam) {
+            node.type = NodeType::SGD;
+            node.parameters = {{"learning_rate", "0.05"}, {"momentum", "0.9"}};
+        }
+    return a.g;
+}
+
+// The generator's spec for the four (the rows are made there: the text with
 // no id twice in a row, the audio's features from templates of the
 // characters, each recording as many frames as its durations sum to, padded
 // to its batch's longest), each run's steps and its tolerance.
@@ -1150,6 +1171,26 @@ json SpeechPartsSpec(const std::string& name, const cyxwiz::test::paired_graph::
         spec["losses"] = json::array({{{"name", "audio"}, {"weight", 1.0}},
                                       {{"name", "prior"}, {"weight", 1.0}},
                                       {{"name", "aligned_durations"}, {"weight", 0.1}}});
+    } else if (name == kPitchModel) {
+        spec["summary"] =
+            "the recordings' pitch on a paired speech Data Loader's named pins: the speech_aligner model (text of 1-5 "
+            "characters -> Embedding 64 x 8, a means head, the aligner on 4 Mel bands, a duration head) with a "
+            "Duration Average: each character's mean of the pitch part over its voiced frames, 0 without one, through "
+            "Conv1D 8 k3 same onto the embeddings the decoder repeats, and the target of a per-token pitch head, MSE, "
+            "weight 0.1; the other three losses weight 1; every loss the mean over its real elements; SGD momentum; 20 "
+            "steps";
+        spec["speech_parts"] = {{"data_seed", 0},
+                                {"text", {{"ids", 12}, {"steps", 5}}},
+                                {"durations_top", 3},
+                                {"audio", {{"bins", 4}, {"scale", 3.0}, {"noise", 0.3}}},
+                                {"pitch", {{"voiced", 0.6}, {"scale", 1.0}}},
+                                {"aligner", true},
+                                {"score_bound", kAlignmentScoreBound},
+                                {"held_rows", true}};
+        spec["losses"] = json::array({{{"name", "audio"}, {"weight", 1.0}},
+                                      {{"name", "prior"}, {"weight", 1.0}},
+                                      {{"name", "aligned_durations"}, {"weight", 1.0}},
+                                      {{"name", "average_pitch"}, {"weight", 0.1}}});
     } else {
         spec["summary"] =
             "a Monotonic Alignment on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> "
@@ -1226,7 +1267,8 @@ int WriteExports(const fs::path& dir) {
          std::vector<std::pair<std::string, cyxwiz::test::paired_graph::Graph>>{
              {kLengthRegulatorModel, LengthRegulatorGraph()},
              {kAlignerModel, AlignerTrainingGraph()},
-             {kVoiceModel, VoiceTrainingGraph()}}) {
+             {kVoiceModel, VoiceTrainingGraph()},
+             {kPitchModel, PitchTrainingGraph()}}) {
         const auto speech_exported = NamedInputsExport(speech_graph);
         std::ofstream(dir / (speech_name + ".py"), std::ios::binary) << speech_exported.code;
         std::ofstream(dir / (speech_name + ".json"), std::ios::binary)
@@ -1381,13 +1423,14 @@ private:
 };
 
 // A speech-parts fixture's rows (speech_length_regulator, speech_aligner,
-// speech_conv_voice) as
+// speech_conv_voice, speech_pitch) as
 // the speech batcher hands them out: the text Int64 [B, steps] padded with 0
 // and its lengths; the durations Int32 [B, steps] with the text's lengths,
 // where the fixture has them; the audio's features Float32 [B, frames, bins]
 // padded with 0 to the batch's longest recording (the speech batcher's
 // padding: a Length Regulator's frame count is that width) and each
-// recording's frames; in order, Train only.
+// recording's frames; the pitch and voiced Float32 [B, frames, 1] on the same
+// frames, where the fixture has them; in order, Train only.
 class SpeechPartsBatches final : public cyxwiz::IBatcher {
 public:
     SpeechPartsBatches(const json& c, size_t batch_size)
@@ -1401,6 +1444,8 @@ public:
             durations_ = parts.at(cyxwiz::kSpeechDurationsField).at("values").get<std::vector<float>>();
         if (parts.contains(cyxwiz::kSpeechSpeakerField))
             speaker_ = parts.at(cyxwiz::kSpeechSpeakerField).at("values").get<std::vector<float>>();
+        for (const char* part : {cyxwiz::kSpeechPitchField, cyxwiz::kSpeechVoicedField})
+            if (parts.contains(part)) frame_parts_.emplace_back(part, parts.at(part).at("values").get<std::vector<float>>());
         const auto shape = parts.at(cyxwiz::kSpeechAudioField).at("shape").get<std::vector<size_t>>();
         steps_ = text_lengths_.empty() ? 0 : text_.size() / text_lengths_.size();
         frames_ = shape.size() == 3 ? shape[1] : 0;
@@ -1448,6 +1493,13 @@ public:
             batch.fields.push_back(
                 {cyxwiz::kSpeechDurationsField,
                  cyxwiz::Tensor(std::vector<size_t>{n, steps_}, durations.data(), cyxwiz::DataType::Int32), text_lengths});
+        for (const auto& [part, values] : frame_parts_) {
+            std::vector<float> cut(n * width);
+            for (size_t r = 0; r < n; ++r)
+                std::copy_n(values.begin() + (first + r) * frames_, width, cut.begin() + r * width);
+            batch.fields.push_back({part, cyxwiz::Tensor(std::vector<size_t>{n, width, 1}, cut.data(), cyxwiz::DataType::Float32),
+                                    cyxwiz::Tensor(std::vector<size_t>{n}, frames.data(), cyxwiz::DataType::Int32)});
+        }
         for (size_t r = 0; r < n; ++r) batch.row_ids.push_back(static_cast<int64_t>(first + r));
         batch.size = n;
         batch.last = first + n == text_lengths_.size();
@@ -1466,6 +1518,7 @@ public:
 
 private:
     std::vector<float> text_, audio_, durations_, speaker_;
+    std::vector<std::pair<std::string, std::vector<float>>> frame_parts_;  // a value per frame: pitch, voiced
     std::vector<int32_t> text_lengths_, audio_lengths_;
     size_t batch_size_ = 1;
     size_t steps_ = 0, frames_ = 0, bins_ = 0;
@@ -2256,6 +2309,8 @@ int main(int argc, char** argv) {
         CheckSpeechPartsTraining(fixture, kAlignerModel, AlignerTrainingGraph());
         CheckNamedExport(fixture, kVoiceModel, VoiceTrainingGraph());
         CheckSpeechPartsTraining(fixture, kVoiceModel, VoiceTrainingGraph());
+        CheckNamedExport(fixture, kPitchModel, PitchTrainingGraph());
+        CheckSpeechPartsTraining(fixture, kPitchModel, PitchTrainingGraph());
         const std::string device_problem = cyxwiz::test::TrainingDeviceProblem();
         Check(device_problem.empty(), "every run on the requested device: " + device_problem);
     } catch (const std::exception& e) {

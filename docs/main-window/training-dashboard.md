@@ -1,6 +1,6 @@
 ---
 title: Training Dashboard
-description: The panel that follows a training run: its state, the cards and charts, how it ended, the active model and the runs of the session.
+description: "The panel that follows a training run: its state, the cards and charts, how it ended, the active model and the runs of the session."
 type: reference
 area: training
 audience: user

@@ -5,7 +5,7 @@ type: how-to
 area: server-and-cloud
 audience: operator
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: server-and-cloud
 last_reviewed: 2026-12-06
 related:

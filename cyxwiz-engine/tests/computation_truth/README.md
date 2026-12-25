@@ -169,6 +169,11 @@ writes), so the export is tested too:
   float64 against torch's own modules run on each recording alone (the outputs
   on the real characters and frames, every gradient, the found durations
   exactly).
+- `speech_pitch`: the aligner's graph with the recordings' pitch averaged per
+  character (TOFIX251 251.20b), 20 steps held to 1e-4 and its first step to
+  1e-5. `pitch` and `voiced` are made here, a value per frame, some characters
+  without a voiced one. The generator holds the export against torch's own
+  modules and each character's mean taken a value at a time.
 
 After changing a zoo model or the export:
 
@@ -412,6 +417,74 @@ own float32 result is from its float64 one (`float32_noise`), and a case may be
 10 times that off (4 times measured). `torch.istft` past the frames is wide too
 (1e-4, 3e-5 measured): the last samples are divided by a window that is nearly 0.
 
+`test_oracle_audio_room` (ctest `oracle_oracle_audio_room_<device>`) checks rooms
+and recorded noise (`fixtures/audio_room_torchaudio.json`,
+`reference/generate_audio_room_fixtures.py`):
+
+- `Convolve` against `torchaudio.functional.fftconvolve`: one tap, a kernel per
+  clip or one for all, more taps than samples, a clip of several transforms.
+- `AddRoomEcho` against the clip plus `fftconvolve` with the response after its
+  direct sound, each clip cut at its own length. A response with nothing after
+  its direct sound gives the clip back bit for bit: a training target stays exact.
+- `MakeRoomResponses` against its formula in numpy float64. The generator checks
+  that a line through Schroeder's backward sum falls 60 dB in `rt60` seconds.
+- `RecordingPieces` against index arithmetic, bit for bit.
+- 5,000,000 samples, 40 clips of 65,536 taps and 2 x 700,000 samples, which are
+  computed in blocks, against the same without blocks; every refusal by name.
+
+`test_oracle_audio_kaldi` (ctest `oracle_oracle_audio_kaldi_<device>`) checks
+`KaldiFbank` against `torchaudio.compliance.kaldi.fbank` without dither
+(`fixtures/audio_kaldi_torchaudio.json`,
+`reference/generate_audio_kaldi_fixtures.py`): every setting of the struct, clips of
+several lengths in a batch against each alone (torchaudio has no lengths) with NaN
+after them, a clip shorter than a frame (torchaudio refuses it; the fixture mirrors
+it first), and ten minutes of sound against cuts of it, below 400 MB of device
+memory; and `Preemphasis` against `torchaudio.functional.preemphasis`.
+
+`test_oracle_audio_measures` (ctest `oracle_oracle_audio_measures_<device>`)
+checks what torchaudio does not have against librosa 1.1
+(`fixtures/audio_measures_librosa.json`,
+`reference/generate_audio_measures_fixtures.py`): `Pcen`, `ChromaFilterbank`,
+`ChromaSpectrogram`, `RmsEnergy`, `ZeroCrossingRate`, `SpectralCentroid`,
+`SpectralBandwidth` and `SpectralRolloff`. Where the Engine does otherwise on
+purpose, the generator asks librosa for the same: PCEN starts from the clip's first
+frame (`zi`; librosa's own start is 1), and the frames of a waveform are padded
+as the spectrogram's (`center=False` on frames numpy has padded). PCEN over 5000
+frames is also compared with the plain recursion, and a later frame must not
+change an earlier one.
+
+`test_oracle_audio_activity` (ctest `oracle_oracle_audio_activity_<device>`)
+checks `VoiceActivity` and `TrimSilence`. No library computes this rule, so the
+reference is the rule written out frame by frame in float64 with none of the
+Engine's shortcuts (`fixtures/audio_activity_reference.json`,
+`reference/generate_audio_activity_fixtures.py`). Twelve thresholds from 0.05 to 3000
+pin every frame's score down from both sides; no threshold lies within 0.1 % of a
+score, so every mark must be equal. Then: a clip is judged on its own samples
+alone, its level does not matter, five minutes of sound are marked right across
+the edge of a block, and the samples left after trimming are compared by a
+checksum of their bytes.
+
+The tolerances of these tests are about ten times the error of the same steps in
+numpy's float32; marks, noise pieces and trimmed clips must be equal.
+
+`test_oracle_audio_pitch` (ctest `oracle_oracle_audio_pitch_<device>`) checks
+`MeasurePitch` against YIN's sums and the path over the frames, written as
+straight loops in float64 (`fixtures/audio_pitch_reference.json`,
+`reference/generate_audio_pitch_fixtures.py`, plain Python): the same frames
+voiced and the same period, Hz within 1e-3. Then against tones of a known pitch
+at four sample rates, a glide that shows where each frame lies, a jump of an
+octave, sounds without a pitch, a clip alone and in a batch, and the mel spectrogram's frame counts.
+
+`test_oracle_audio_pitch_digits` (ctest
+`oracle_oracle_audio_pitch_digits_<device>`) compares it with librosa's pYIN on
+the 400 clips of `examples/datasets/spoken_digits`
+(`fixtures/audio_pitch_digits_librosa.json`,
+`reference/generate_audio_pitch_digits_fixtures.py`, in a venv with librosa
+1.1.0): how many frames are far apart, and how many of those pYIN is sure of
+are voiced wrongly, with a bound on each: for the two speakers the path's costs
+were chosen on, the two held out, and all. With `--score` the generator
+does the same with the straight loops, without the Engine.
+
 `test_audio_ingress` (ctest `oracle_audio_ingress_<device>`) checks what comes
 before: `AudioProcessing::ReadAudio` against `scipy.io.wavfile`
 (`fixtures/audio_decode_scipy.json`, same generator: 8, 16, 24 and 32 bit and
@@ -446,8 +519,14 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_dsp_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_node_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_synthesis_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_room_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_kaldi_fixtures.py
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json
 ```
+
+`generate_audio_measures_fixtures.py` needs librosa: a venv of its own with
+Python 3.14.0, librosa 1.1.0, numpy 2.5.5 and scipy 1.18.1.
+`generate_audio_activity_fixtures.py` runs in any Python 3 with numpy.
 
 Initial target cases:
 
@@ -496,6 +575,14 @@ Initial target cases:
   + 1e-4 relative); then four texts spoken by the trained model from a
   checkpoint: each character's frames, and the Mel within 1e-5 of its largest
   value. A learning rate 1.1 times as large must miss.
+- The same model with the recordings' pitch (Pitch, Duration Average, a Conv1D
+  and an Add before the decoder's Length Regulator, a pitch head whose target is
+  the average), 20 steps. Consumes `fixtures/speech_pitch_pytorch.json`,
+  generated by `reference/generate_speech_pitch_fixtures.py`: also each
+  character's average at every step, and the fourth loss. Frames marked unvoiced
+  hold 40, and one recording has no voiced frame. The trained model then speaks
+  four texts with the pitch its own head predicts, as it is and moved by 4, -7
+  and 12 semitones in each speaker's scale: the Mel within the same 1e-5.
 - Not against a reference: what the padding holds, and Local Debug.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
 
@@ -523,6 +610,22 @@ Initial target cases:
   the generator, then `check_oracle_fixtures.py . --update tiny_tts_pytorch.json`.
   `--seeds 1 2 3` trains with other seeds and prints the figures behind the
   bounds.
+- Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
+
+`test_tiny_tts_pitch_example` (ctest `oracle_tiny_tts_pitch_example_<device>`)
+
+- The same source, checks and generator for
+  `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`, which also reads the
+  recordings' pitch. Consumes `fixtures/tiny_tts_pitch_pytorch.json` and
+  `fixtures/tiny_tts_pitch/` (`generate_tiny_tts_fixtures.py tiny_tts_pitch`).
+- In the reference, the pitch of each recording is measured by the straight
+  loops of `generate_audio_pitch_fixtures.py` and scaled by its speaker's voiced
+  Train frames in float64, so the 20 steps also hold the Engine's measurement,
+  scale, averages and pitch loss on whole recordings.
+- Not against a reference: the held-out pitch loss below its bound, and the
+  texts spoken 4 semitones up (other samples, every character as long). How far
+  the tones move is printed only: in this corpus the letter fixes the tone. The
+  corpus itself is checked by `test_tiny_tts_example`.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
 
 `test_normalize_from_checkpoint` (ctest `oracle_normalize_from_checkpoint_<device>`)

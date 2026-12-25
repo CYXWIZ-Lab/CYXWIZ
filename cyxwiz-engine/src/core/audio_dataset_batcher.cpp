@@ -2,6 +2,7 @@
 #include "audio_augmentation.h"
 #include "audio_clip_policy.h"
 #include "batch_uploads.h"
+#include "graph_topology_utils.h"
 #include "path_text.h"
 #include "training_batcher_setup.h"
 #include <arrayfire.h>
@@ -124,7 +125,8 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
         // The masks after Normalize: a masked value is the scaled features' 0.
         features = MaskAudioFeatures(features, own_frames, std::vector<int64_t>(indices, indices + actual_size),
                                      order_.AugmentationRound(), preprocessing.augmentation,
-                                     AudioFeatureBlocks(preprocessing), kUploader);
+                                     AudioFeatureBlocks(preprocessing),
+                                     static_cast<size_t>(preprocessing.options.frame_values.Count()), kUploader);
         reader_.RecordAugmentationDevice();
     }
     features.eval();
@@ -204,7 +206,37 @@ std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry
         labels = *run_labels;
     }
     batcher->SetRoleTransform(ItemRoleTransform(config, labels, batcher->ClassNames(), "audio"));
+    batcher->SetPreparedCheck(ShortestTrimmedClipCheck(config, entry));
     return batcher;
+}
+
+std::map<std::string, std::string> ReadAugmentationRecordings(AudioDatasetBatcher& batcher,
+                                                              const TrainingConfiguration& config) {
+    std::map<std::string, std::string> files;
+    const AudioPreprocessingConfig& sound = config.audio_preprocessing;
+    if (!sound.has_augmentation) return files;
+    const auto read = [&](const std::string& dataset, const char* pin,
+                          const char* what) -> std::shared_ptr<AugmentationRecordings> {
+        const std::string named = "'" + dataset + "', wired to the Audio Augmentation's " + pin + " pin, ";
+        const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset);
+        if (!entry || !entry->manifest)
+            throw std::runtime_error(named + "is not a loaded audio dataset: open its Data Input and select Apply");
+        if (const std::string refusal = AudioPairedSpeechRefusal(dataset, *entry); !refusal.empty())
+            throw std::runtime_error(refusal + " (wired to the Audio Augmentation's " + pin + " pin)");
+        try {
+            auto recordings = std::make_shared<AugmentationRecordings>(*entry, batcher.SampleRate(), what, kUploader);
+            files[dataset] = entry->manifest->fingerprint;
+            return recordings;
+        } catch (const std::exception& e) {
+            throw std::runtime_error(named + "cannot be read: " + e.what());
+        }
+    };
+    const AudioAugmentationSpec& spec = sound.augmentation;
+    std::shared_ptr<AugmentationRecordings> noise, rooms;
+    if (spec.RecordedNoise()) noise = read(spec.noise_dataset, kNoisePin, "noise");
+    if (spec.Room() && spec.rooms == AudioRooms::Recorded) rooms = read(spec.rooms_dataset, kRoomsPin, "room");
+    batcher.SetAugmentationRecordings(std::move(noise), std::move(rooms));
+    return files;
 }
 
 } // namespace cyxwiz

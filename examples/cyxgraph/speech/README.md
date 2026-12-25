@@ -5,6 +5,8 @@
 
 A small model that turns a text into sound, in one of three voices. It trains
 from text and exact durations, then **Tools > Speak** says what you type.
+`tiny_tts_pitch.cyxgraph` is the same model with the recordings' pitch:
+[see below](#the-same-with-the-recordings-pitch).
 
 ```
 Data Input -> Data Split -> Data Loader
@@ -95,3 +97,68 @@ they should, and the rest were one frame off.
   shape, higher and shorter from `low` to `high`.
 - With PyTorch chosen as the framework, **Code > Save as .py** writes the same
   model with its two losses.
+
+## The same with the recordings' pitch
+
+**Graph:** `tiny_tts_pitch.cyxgraph`. **Guide:**
+[Give the model the recordings' pitch](../../../docs/user-guide/training/speech-data.md#give-the-model-the-recordings-pitch).
+
+**This graph shows how to wire the pitch nodes. It does not sound better than
+`tiny_tts`.** In this made-up data the letter fixes the pitch: an `a` of `low`
+is always the same tone. So the pitch tells the model nothing the text does
+not. In real speech one sentence can be said high or low, rising or falling.
+There the text does not say which, and the pitch is what the model lacks.
+
+It is `tiny_tts` with six more nodes, 36,810 parameters:
+
+```
+  audio -----> Pitch ---- Pitch, Voiced --> Pitch average <-- durations
+                                              |       ^
+     Add ("With speaker") --> Pitch head -----|-------+ Predicted
+       |                        |             |
+       |                        +-> MSE Loss (weight 0.1) <- Targets: the average
+       |                                      |
+       |                                 Pitch conv (Conv1D, 32 filters, kernel 3)
+       |                                      |
+       +-----------------------------> Add ("With pitch") -> Length Regulator -> ...
+```
+
+- **Pitch** measures the recordings once, between 250 and 2000 Hz, since the
+  tones lie there. A voice needs the defaults, 65 to 600 Hz.
+- **Pitch average**, a Duration Average, gives each character the mean of its
+  voiced frames.
+- **Pitch conv** makes it as wide as the encodings, and **With pitch** adds it
+  to them.
+- **Pitch head** learns the average from the text. In **Speak** there is no
+  recording to measure, so the model reads this head instead.
+
+Run it as `tiny_tts` above. It has one more loss, the pitch head's.
+
+### What to expect from it
+
+Seven trainings from different seeds (the graph's own, 7, and 1 to 6), beside
+the seven of `tiny_tts` above:
+
+| On the 36 held-out recordings | With pitch | `tiny_tts` |
+| --- | --- | --- |
+| The Mel loss (L1) | 0.319 to 0.326 | 0.313 to 0.317 |
+| The durations loss (MSE) | 0.0027 to 0.0047 | 0.0012 to 0.0019 |
+| The pitch loss (MSE) | 0.51 to 0.79 | |
+| Of 132 spoken characters, those as long as they should be | 111 to 124 | 124 or more |
+
+So here the pitch costs a little. Every character of the spoken texts still had
+its own sound. Those not as long as they should be were one frame off, except
+one character in one training.
+
+The validation loss moves up and down more than that of `tiny_tts`, so a
+training can stop early: one of the seven did, after 36 epochs. The best epoch
+is kept either way.
+
+The pitch loss does not go near 0. For `l`, `m` and `n`, the highest tones, the
+measured pitch is at times an octave low, and an `f`, which is a hiss, is at
+times taken for a voiced sound. The text does not tell the model when. One
+answer for every character would give 0.99.
+
+The model has no reason to follow the pitch, and it hardly does: with the
+predicted pitch moved up by 4 semitones, half of its tones moved by less than
+0.05 semitones and none by 2.

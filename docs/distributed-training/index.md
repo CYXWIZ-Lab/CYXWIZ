@@ -1,19 +1,18 @@
 ---
 title: Training on other machines
-description: What remote training is in this build: reserve one server node, send it a graph, and get the trained result back, with its limits.
+description: "What remote training is in this build: reserve one server node, send it a graph, and get the trained result back, with its limits."
 type: explanation
 area: remote
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: remote
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-19
 related:
   - run-a-remote-job.md
   - data-shipping.md
   - limits.md
   - set-up-a-lab.md
-  - training-in-rounds.md
   - ../server-and-cloud/index.md
 ---
 
@@ -25,9 +24,7 @@ related:
 The Engine trains on your own computer. Remote training sends a graph to
 **one** other machine, a CyxWiz [server node](../server-and-cloud/server-node/index.md),
 and trains it there: useful when that machine has a better GPU, more memory
-or simply time to spare. Several nodes can also train one model together in
-rounds, joined by hand on machines you control: see
-[Training in rounds](training-in-rounds.md).
+or simply time to spare. A job always trains on one node.
 
 ## How a remote job runs
 
@@ -84,8 +81,4 @@ sequenceDiagram
   a file in CyxCloud.
 - [Set up a test lab](set-up-a-lab.md): the machines and roles for trying
   remote training on your own network.
-- [Training in rounds](training-in-rounds.md): how a group of nodes trains
-  one model together.
-- [Join a training group](join-a-training-group.md): run a node as a member
-  of a group.
 - [Limits](limits.md): what remote training cannot do yet.

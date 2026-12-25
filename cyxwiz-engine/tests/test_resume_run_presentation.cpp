@@ -406,6 +406,55 @@ int main() {
         Check(mismatched.rows.size() == 1 && !mismatched.rows.front().can_resume,
               "a manifest fingerprint that is not its own graph's is compared as recorded");
     }
+    // A checkpoint saved before a node type gained inputs (an Audio
+    // Augmentation's Noise and Rooms): every pin id after them moved. The
+    // unchanged graph resumes it; one with a link at another input does not.
+    {
+        const auto graph = [](std::vector<int> inputs, int first_after) {
+            std::vector<gui::MLNode> nodes(3);
+            const gui::NodeType types[] = {gui::NodeType::DataInput, gui::NodeType::AudioAugmentation,
+                                           gui::NodeType::Dense};
+            for (int i = 0; i < 3; ++i) nodes[i].id = i + 1, nodes[i].type = types[i], nodes[i].name = "n" + std::to_string(i);
+            nodes[0].parameters["dataset_name"] = "voices";  // counted by the oldest rule only
+            const auto pin = [](int id) { gui::NodePin p; p.id = id; return p; };
+            nodes[0].outputs = {pin(1)};
+            for (const int id : inputs) nodes[1].inputs.push_back(pin(id));
+            nodes[1].outputs = {pin(first_after)};
+            nodes[2].inputs = {pin(first_after + 1)};
+            return nodes;
+        };
+        const auto wires = [](int into, int out) {
+            std::vector<gui::NodeLink> links(2);
+            links[0].id = 1, links[0].from_node = 1, links[0].from_pin = 1, links[0].to_node = 2, links[0].to_pin = into;
+            links[1].id = 2, links[1].from_node = 2, links[1].from_pin = out, links[1].to_node = 3, links[1].to_pin = out + 1;
+            return links;
+        };
+        const auto trained = graph({2}, 3);
+        auto without_pins = trained;  // counts the ids, as the rule before did
+        for (auto& node : without_pins) node.inputs.clear(), node.outputs.clear();
+        auto document = nlohmann::json::parse(GraphJson(trained, wires(2, 3)));
+        for (auto& link : document["links"]) link["from_pin_index"] = 0, link["to_pin_index"] = 0;
+        int run = 0;
+        for (const std::string& recorded :
+             {cyxwiz::TrainingGraphFingerprint(without_pins, wires(2, 3)),
+              cyxwiz::EarlierTrainingGraphFingerprint(trained, wires(2, 3))}) {
+            const fs::path before = work / ("fewer-inputs-" + std::to_string(run++));
+            Save(before / "train-1" / cyxwiz::TrainingResumeCheckpointName(1, 0), cyxwiz::CheckpointKind::Resume, 0, 0,
+                 recorded, {}, document.dump(4));
+            auto opened = cyxwiz::ResumeRequestFromGraph(graph({2, 3, 4}, 5), wires(2, 5));
+            opened.batch_size = 8;  // the checkpoints' (Save)
+            Check(opened.graph_fingerprint != recorded, "the ids moved, so the recorded fingerprint is another");
+            const auto list = cyxwiz::BuildResumeRunList(before, opened);
+            Check(list.rows.size() == 1 && list.rows.front().can_resume,
+                  "a graph whose node type gained inputs resumes its older checkpoint (" +
+                      (list.rows.empty() ? std::string("no row") : list.rows.front().refusal) + ")");
+            auto rewired = cyxwiz::ResumeRequestFromGraph(graph({2, 3, 4}, 5), wires(3, 5));
+            rewired.batch_size = 8;
+            const auto other = cyxwiz::BuildResumeRunList(before, rewired);
+            Check(other.rows.size() == 1 && other.rows.front().refusal == "the checkpoint belongs to a different graph",
+                  "a link at another input is another graph");
+        }
+    }
     // Another batch size; fewer epochs than the checkpoint's.
     {
         cyxwiz::ResumeRunRequest batch = now;
