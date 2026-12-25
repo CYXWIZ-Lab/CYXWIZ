@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <string>
 #include <type_traits>
@@ -38,7 +39,12 @@ struct SplitPartitionOptions {
     bool quantile_bins = false;
     // Stratified by this column's classes instead of the label's: a
     // time-to-event target's event column, so each part keeps its share of
-    // events (owner D7, TOFIX272). Empty: the label.
+    // events (owner D7, TOFIX272). Empty: the label. A row with no value
+    // there (empty, or NaN) is a class of its own, as in the folds' strata
+    // (StrataOfColumn): the split spreads those rows over the parts like any
+    // class, and a step after the source (a fill, a row filter) or the
+    // time-to-event check decides about them (TOFIX272 272.3). A missing
+    // label is still refused.
     std::string stratify_column = {};
 };
 
@@ -212,20 +218,33 @@ inline std::vector<std::array<uint64_t, 3>> CountsPerClass(const std::vector<uin
     return counts;
 }
 
+// The refusal of a missing value in a stratified split's column, naming it.
+inline arrow::Status MissingLabelStatus(const std::string& column, bool not_a_number) {
+    return not_a_number ? arrow::Status::Invalid("stratified split requires labels that are numbers, not NaN: the column '" +
+                                                 column + "' holds NaN")
+                        : arrow::Status::Invalid("stratified split requires non-null labels: the column '" + column +
+                                                 "' has an empty cell");
+}
+
+// `missing`: when given, a missing value (empty, or NaN in a float column)
+// is noted there (1, label 0) instead of refused; every other row notes 0.
 template <typename ArrayType>
-arrow::Status AppendNumericLabels(const std::shared_ptr<arrow::Array>& chunk,
-                                  std::vector<int64_t>& labels) {
+arrow::Status AppendNumericLabels(const std::shared_ptr<arrow::Array>& chunk, const std::string& column,
+                                  std::vector<int64_t>& labels, std::vector<char>* missing) {
     auto typed = std::static_pointer_cast<ArrayType>(chunk);
     for (int64_t i = 0; i < typed->length(); ++i) {
-        if (typed->IsNull(i)) {
-            return arrow::Status::Invalid(
-                "stratified split requires non-null labels");
-        }
         using Value = std::decay_t<decltype(typed->Value(i))>;
+        bool not_a_number = false;
+        if constexpr (std::is_floating_point_v<Value>) not_a_number = !typed->IsNull(i) && std::isnan(typed->Value(i));
+        if (typed->IsNull(i) || not_a_number) {
+            if (!missing) return MissingLabelStatus(column, not_a_number);
+            labels.push_back(0);
+            missing->push_back(1);
+            continue;
+        }
+        if (missing) missing->push_back(0);
         if constexpr (std::is_floating_point_v<Value>) {
-            // A NaN has no class; casting it is undefined.
-            if (std::isnan(typed->Value(i)))
-                return arrow::Status::Invalid("stratified split requires labels that are numbers, not NaN");
+            // A NaN has no class (above); casting it is undefined.
             const double value = static_cast<double>(typed->Value(i));
             labels.push_back(value >= -9.2e18 && value <= 9.2e18 ? static_cast<int64_t>(value) : -1);
         } else {
@@ -235,9 +254,10 @@ arrow::Status AppendNumericLabels(const std::shared_ptr<arrow::Array>& chunk,
     return arrow::Status::OK();
 }
 
+// `missing`: see AppendNumericLabels.
 inline arrow::Result<std::vector<int64_t>> ReadLabels(
     const std::shared_ptr<arrow::Table>& table,
-    const std::string& label_column) {
+    const std::string& label_column, std::vector<char>* missing = nullptr) {
 
     if (label_column.empty()) {
         return arrow::Status::Invalid(
@@ -256,47 +276,47 @@ inline arrow::Result<std::vector<int64_t>> ReadLabels(
         switch (chunk->type_id()) {
             case arrow::Type::INT8:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::Int8Array>(chunk, labels));
+                    AppendNumericLabels<arrow::Int8Array>(chunk, label_column, labels, missing));
                 break;
             case arrow::Type::INT16:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::Int16Array>(chunk, labels));
+                    AppendNumericLabels<arrow::Int16Array>(chunk, label_column, labels, missing));
                 break;
             case arrow::Type::INT32:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::Int32Array>(chunk, labels));
+                    AppendNumericLabels<arrow::Int32Array>(chunk, label_column, labels, missing));
                 break;
             case arrow::Type::INT64:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::Int64Array>(chunk, labels));
+                    AppendNumericLabels<arrow::Int64Array>(chunk, label_column, labels, missing));
                 break;
             case arrow::Type::UINT8:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::UInt8Array>(chunk, labels));
+                    AppendNumericLabels<arrow::UInt8Array>(chunk, label_column, labels, missing));
                 break;
             case arrow::Type::UINT16:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::UInt16Array>(chunk, labels));
+                    AppendNumericLabels<arrow::UInt16Array>(chunk, label_column, labels, missing));
                 break;
             case arrow::Type::UINT32:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::UInt32Array>(chunk, labels));
+                    AppendNumericLabels<arrow::UInt32Array>(chunk, label_column, labels, missing));
                 break;
             case arrow::Type::UINT64:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::UInt64Array>(chunk, labels));
+                    AppendNumericLabels<arrow::UInt64Array>(chunk, label_column, labels, missing));
                 break;
             case arrow::Type::FLOAT:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::FloatArray>(chunk, labels));
+                    AppendNumericLabels<arrow::FloatArray>(chunk, label_column, labels, missing));
                 break;
             case arrow::Type::DOUBLE:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::DoubleArray>(chunk, labels));
+                    AppendNumericLabels<arrow::DoubleArray>(chunk, label_column, labels, missing));
                 break;
             case arrow::Type::BOOL:
                 ARROW_RETURN_NOT_OK(
-                    AppendNumericLabels<arrow::BooleanArray>(chunk, labels));
+                    AppendNumericLabels<arrow::BooleanArray>(chunk, label_column, labels, missing));
                 break;
             default:
                 return arrow::Status::Invalid(
@@ -524,31 +544,56 @@ inline GroupedSplit AssignGroupedSplitPartitions(const std::vector<int64_t>& gro
 
 // Each row's class, numbered from 0 in order of first appearance: numbers
 // by value, text by string (a label not yet encoded, TOFIX178 S0-g2). The
-// same classes give the same ids whichever way the label is stored.
+// same classes give the same ids whichever way the label is stored. A
+// missing value (empty, or NaN) is refused, naming the column; with
+// `missing_is_class` it is one class of its own instead (an event column,
+// SplitPartitionOptions::stratify_column), numbered where it first appears.
 inline arrow::Result<std::vector<uint32_t>> ClassIdsOfColumn(const std::shared_ptr<arrow::Table>& table,
-                                                            const std::string& label_column) {
+                                                            const std::string& label_column,
+                                                            bool missing_is_class = false) {
     if (label_column.empty()) return arrow::Status::Invalid("stratified split requires an explicit label column");
     auto column = table->GetColumnByName(label_column);
     if (!column) return arrow::Status::Invalid("stratified split label column '" + label_column + "' was not found");
     std::vector<uint32_t> ids;
     ids.reserve(static_cast<size_t>(table->num_rows()));
+    // The missing class's id, given where it first appears (after the
+    // classes seen before it).
+    std::optional<uint32_t> missing_id;
+    const auto missing_class = [&missing_id](size_t classes_seen) {
+        if (!missing_id) missing_id = static_cast<uint32_t>(classes_seen);
+        return *missing_id;
+    };
     const auto type = column->type()->id();
     if (type == arrow::Type::STRING || type == arrow::Type::LARGE_STRING) {
         std::unordered_map<std::string, uint32_t> seen;
         for (const auto& chunk : column->chunks()) {
             for (int64_t i = 0; i < chunk->length(); ++i) {
-                if (chunk->IsNull(i)) return arrow::Status::Invalid("stratified split requires non-null labels");
+                if (chunk->IsNull(i)) {
+                    if (!missing_is_class) return split_partition_detail::MissingLabelStatus(label_column, false);
+                    ids.push_back(missing_class(seen.size()));
+                    continue;
+                }
                 const std::string value = type == arrow::Type::STRING
                     ? std::static_pointer_cast<arrow::StringArray>(chunk)->GetString(i)
                     : std::static_pointer_cast<arrow::LargeStringArray>(chunk)->GetString(i);
-                ids.push_back(seen.emplace(value, static_cast<uint32_t>(seen.size())).first->second);
+                const uint32_t next = static_cast<uint32_t>(seen.size() + (missing_id ? 1 : 0));
+                ids.push_back(seen.emplace(value, next).first->second);
             }
         }
         return ids;
     }
-    ARROW_ASSIGN_OR_RAISE(auto labels, split_partition_detail::ReadLabels(table, label_column));
+    std::vector<char> missing;
+    ARROW_ASSIGN_OR_RAISE(auto labels,
+                          split_partition_detail::ReadLabels(table, label_column, missing_is_class ? &missing : nullptr));
     std::map<int64_t, uint32_t> seen;
-    for (const int64_t label : labels) ids.push_back(seen.emplace(label, static_cast<uint32_t>(seen.size())).first->second);
+    for (size_t row = 0; row < labels.size(); ++row) {
+        if (!missing.empty() && missing[row]) {
+            ids.push_back(missing_class(seen.size()));
+            continue;
+        }
+        const uint32_t next = static_cast<uint32_t>(seen.size() + (missing_id ? 1 : 0));
+        ids.push_back(seen.emplace(labels[row], next).first->second);
+    }
     return ids;
 }
 
@@ -570,7 +615,8 @@ inline arrow::Result<std::vector<uint32_t>> QuantileBinIdsOfColumn(const std::sh
         const auto doubles = std::static_pointer_cast<arrow::DoubleArray>(chunk);
         for (int64_t i = 0; i < doubles->length(); ++i) {
             if (doubles->IsNull(i) || std::isnan(doubles->Value(i)))
-                return arrow::Status::Invalid("stratified split requires labels that are numbers, not empty or NaN");
+                return arrow::Status::Invalid("stratified split requires labels that are numbers, not empty or NaN: the "
+                                              "column '" + label_column + "' has an empty or NaN cell");
             all.push_back(doubles->Value(i));
         }
     }
@@ -599,10 +645,11 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
     if (options.stratified && options.quantile_bins && !by_column) {
         ARROW_ASSIGN_OR_RAISE(class_of_row, QuantileBinIdsOfColumn(table, options.label_column));
     } else if (options.stratified) {
-        ARROW_ASSIGN_OR_RAISE(class_of_row, ClassIdsOfColumn(table, by_column ? options.stratify_column : options.label_column));
+        const std::string& column = by_column ? options.stratify_column : options.label_column;
+        ARROW_ASSIGN_OR_RAISE(class_of_row, ClassIdsOfColumn(table, column, /*missing_is_class=*/by_column));
         if (class_of_row.size() != total) {
-            return arrow::Status::Invalid(
-                "stratified split label count does not match row count");
+            return arrow::Status::Invalid("stratified split: the column '" + column +
+                                          "' has a different number of values than the table has rows");
         }
     }
     const auto partitions = AssignSplitPartitions(total, class_of_row, options.train_split, options.val_split,

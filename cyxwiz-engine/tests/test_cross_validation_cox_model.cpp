@@ -12,6 +12,10 @@
 //  - A column with one value in a fold's training rows is left out of that
 //    fold's fit (coefficient 0): the fold matches lifelines without it, and
 //    the result's note names the fold and the column.
+//  - Missing events dropped (Row Filter) or filled (Missing Value) before
+//    the Cox Model, the Data Split stratified: the rows are still marked (a
+//    missing event is a stratum of its own), the Cox Model fits the Train
+//    rows only and the folds plan and run.
 //  - The committed example graph: the graph's test rows stay out, no
 //    validation part, no epochs, the published table and CSV hold no
 //    best-epoch, validation-part, epoch or accuracy columns, repeats draw new
@@ -20,6 +24,7 @@
 #include "oracle/oracle_test.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/concordance_index.h"
+#include "../src/core/cox_model.h"
 #include "../src/core/cross_validation_presentation.h"
 #include "../src/core/cross_validation_runner.h"
 #include "../src/core/data_registry.h"
@@ -639,6 +644,68 @@ int main() {
         Check(policy && policy->stratified && policy->stratify_column == "event" && !policy->continuous_target,
               "a Cox Model graph's stratified Data Split keeps each part's share of events (the Cox Model's event column)" +
                   (policy ? " (stratified by '" + policy->stratify_column + "')" : std::string()));
+    }
+    std::cout << "Missing events dropped or filled before the Cox Model, Data Split stratified\n";
+    {
+        // A few rows have no event. The stratified split marks the source rows
+        // before the step that drops or fills them: a missing event is a
+        // stratum of its own (as in the folds' strata), so the rows are
+        // marked, the Cox Model fits the Train rows only (its risk is the fit
+        // on those rows) and the folds plan and run.
+        const auto base = OracleTable(rows, cox);
+        const auto event = Doubles(base, "event");
+        arrow::Int64Builder holed;
+        for (size_t i = 0; i < event.size(); ++i)
+            (void)(i % 11 == 5 ? holed.AppendNull() : holed.Append(static_cast<int64_t>(event[i])));
+        std::shared_ptr<arrow::Array> holed_array;
+        (void)holed.Finish(&holed_array);
+        source_with("cox_missing_events",
+                    *base->SetColumn(base->schema()->GetFieldIndex("event"), arrow::field("event", arrow::int64()),
+                                     std::make_shared<arrow::ChunkedArray>(holed_array)));
+        const nlohmann::json stratified = {{"stratified", "true"}, {"seed", "42"}};
+        const std::vector<std::pair<std::string, Step>> cleanings = {
+            {"a Row Filter (event IS NOT EMPTY)", {gui::NodeType::FilterRows, "Drop Missing", {{"condition", "event IS NOT EMPTY"}}}},
+            {"a Missing Value fill (mode of event)",
+             {gui::NodeType::FillMissingValues, "Missing Value", {{"strategy", "mode"}, {"columns", "event"}}}}};
+        for (const auto& [what, cleaning] : cleanings) {
+            const auto document = Parse(StepsGraph("cox_missing_events", {cleaning, CoxStep("x1,x2,x3", 0.1)}, stratified));
+            constexpr int kCoxNode = 3;
+            const auto prepared = cyxwiz::PrepareStepResult(document.nodes, document.links, kCoxNode, registry, roots,
+                                                            cyxwiz::MaterializationCacheConfig{});
+            const auto made = prepared.ok ? registry.GetArrowDataset(prepared.dataset) : nullptr;
+            const auto table = made ? made->GetArrowTable() : nullptr;
+            const auto parts = Doubles(table, cyxwiz::kSplitPartitionColumn);
+            // The fit on the result's Train rows, the features read as float32
+            // as the Cox Model reads them.
+            const auto x1 = Doubles(table, "x1"), x2 = Doubles(table, "x2"), x3 = Doubles(table, "x3");
+            const auto times = Doubles(table, "duration"), events = Doubles(table, "event"), risk = Doubles(table, "risk");
+            std::vector<std::vector<double>> all_x, train_x;
+            std::vector<double> train_t, train_e;
+            for (size_t i = 0; i < parts.size() && i < risk.size(); ++i) {
+                all_x.push_back({static_cast<float>(x1[i]), static_cast<float>(x2[i]), static_cast<float>(x3[i])});
+                if (parts[i] != 0.0) continue;
+                train_x.push_back(all_x.back());
+                train_t.push_back(times[i]);
+                train_e.push_back(events[i]);
+            }
+            cyxwiz::CoxFitOptions options;
+            options.penalizer = 0.1;
+            const cyxwiz::CoxFit fit = cyxwiz::FitCoxModel(train_x, train_t, train_e, options);
+            const auto want = fit.success ? cyxwiz::CoxLogPartialHazard(all_x, fit.coef, fit.mean, fit.left_out)
+                                          : std::vector<double>{};
+            int misses = 0;
+            for (size_t i = 0; i < want.size(); ++i) misses += !(std::abs(want[i] - risk[i]) < 1e-9);
+            const auto outcome = prepared.outcomes.find(kCoxNode);
+            Check(prepared.ok && !parts.empty() && !want.empty() && want.size() == risk.size() && misses == 0 &&
+                      train_x.size() < parts.size() && outcome != prepared.outcomes.end() &&
+                      outcome->second.find("Train C-index") != std::string::npos,
+                  "with " + what + ": the rows are marked and the Cox Model fits the " + std::to_string(train_x.size()) +
+                      " Train rows of " + std::to_string(parts.size()) + " (" + std::to_string(misses) +
+                      " risks differ from that fit)" + (prepared.error.empty() ? "" : ": " + prepared.error));
+            const auto r = cyxwiz::RunFittedModelCrossValidation(
+                cyxwiz::CrossValidationGraph{document.nodes, document.links, roots}, cyxwiz::CrossValidationSettings{});
+            Check(r.ok && r.runs.size() == 5, "with " + what + ": the folds plan and run" + (r.error.empty() ? "" : ": " + r.error));
+        }
     }
 
     // ---- Refusals, in words ----

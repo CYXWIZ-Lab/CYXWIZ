@@ -147,7 +147,9 @@ text vectorizer's columns included) with the features as its other columns.
   the learning curve does not report a C-index yet and refuses a
   time-to-event graph.
 - The Data Split's **Stratified** gives Train, Validation and Test the
-  table's share of events (it stratifies by the event column).
+  table's share of events (it stratifies by the event column). Rows with no
+  event value are a group of their own, so a step after the Data Input can
+  drop or fill them.
 - Code export writes the model with `criterion = None` and a note: write the
   Cox loss there.
 - Sparse text features and group (round) training are not supported with the

@@ -312,7 +312,8 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
             const auto doubles = std::static_pointer_cast<arrow::DoubleArray>(chunk);
             for (int64_t i = 0; i < doubles->length(); ++i) {
                 if (doubles->IsNull(i) || std::isnan(doubles->Value(i))) {
-                    error = "stratified split requires labels that are numbers, not empty or NaN";
+                    error = "stratified split requires labels that are numbers, not empty or NaN: the column '" +
+                            stratify_column + "' has an empty or NaN cell";
                     return false;
                 }
                 group_values.push_back(doubles->Value(i));

@@ -40,7 +40,10 @@ For a network that learns its own features, see
    rows and scores the Validation and Test rows too; without one, it fits on
    every row. With the Split's **Stratified** on, each part keeps the
    table's share of events by the Cox Model's **Event column** (the Split's
-   own Event column when it names one).
+   own Event column when it names one). Rows with no event value are a
+   group of their own in that split, so a **Row Filter** (*event IS NOT
+   EMPTY*) or a **Missing Value** step after the Data Input can drop or fill
+   them; the Cox Model refuses Train rows with no event.
 2. In **Properties**, set **Time column** (`duration`) and **Event column**
    (`event`).
 3. Optional: set **Feature columns** (`x1,x2,x3`). Empty uses every number
