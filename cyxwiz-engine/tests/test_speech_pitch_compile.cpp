@@ -10,6 +10,7 @@
 #include "../src/core/code_export.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
+#include "../src/core/node_metadata_registry.h"
 #include "../src/core/sequence_length_readers.h"
 
 #include <algorithm>
@@ -220,6 +221,11 @@ void CheckPitchRefusals() {
         b.a.g.Link(b.p.pitch, b.p.loss, 0, 1);
         Refuses(b.a.g, "Pitch loss", "'Pitch loss'" + frames);
     }
+    const auto* metadata = cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(::gui::NodeType::Pitch);
+    const auto scale = std::find_if(metadata->parameters.begin(), metadata->parameters.end(),
+                                    [](const auto& p) { return p.name == "normalization"; });
+    Check(scale != metadata->parameters.end() && scale->enum_labels.size() == scale->enum_values.size(),
+          "Normalization's choices are words, not saved names");
 }
 
 void CheckAverageRefusals() {

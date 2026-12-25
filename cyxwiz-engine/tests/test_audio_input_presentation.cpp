@@ -10,7 +10,6 @@
 #include "../src/core/audio_input_presentation.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
-#include "../src/core/node_metadata_registry.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/sample_split.h"
@@ -272,11 +271,6 @@ void TestPitchWords() {
     Check(whole.find("from 80 to 400 Hz") != std::string::npos && whole.find("the whole set") != std::string::npos,
           "and those that were set: " + whole);
     Check(computes({{"normalization", "loud"}}).empty(), "a setting that is wrong gets no words of what it does");
-    const auto* metadata = cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(gui::NodeType::Pitch);
-    const auto scale = std::find_if(metadata->parameters.begin(), metadata->parameters.end(),
-                                    [](const auto& p) { return p.name == "normalization"; });
-    Check(scale != metadata->parameters.end() && scale->enum_labels.size() == scale->enum_values.size(),
-          "Normalization's choices are words, not saved names");
 }
 
 void TestWhatItDoes() {
