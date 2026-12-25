@@ -158,6 +158,8 @@ check("no policy" in refusal(lambda: rl.evaluate([], one, baselines=["random_act
 check("no baseline" in refusal(lambda: rl.evaluate(policy, one, baselines=["nothing"])), "an unknown baseline")
 check("has no name" in refusal(lambda: rl.evaluate(policy, [{}])), "a condition without a name")
 check("not setings" in refusal(lambda: rl.evaluate(policy, [{"name": "x", "setings": {}}])), "a misspelt part of a condition")
+check("Two conditions" in refusal(lambda: rl.evaluate(policy, one + one)), "a condition's name used twice")
+check("Two players" in refusal(lambda: rl.evaluate({"Random actions": policy}, one, baselines="random_actions")), "a player's name used twice")
 
 # ---- Pause, resume and stop; one run at a time
 long = rl.load_graph(short, {"PPO": {"total_timesteps": 50_000_000}}).train()

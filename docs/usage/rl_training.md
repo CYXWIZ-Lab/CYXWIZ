@@ -547,17 +547,21 @@ its best actions, and shows how it did on each.
 3. Under **Conditions**, add what to test. **Suggested by the task** offers
    conditions from the environment's plugin; **Add** makes your own from a
    name, the settings that differ from the policy's own, and its use. Choose a
-   name to edit it.
+   name to edit or remove it.
 4. Set **Episodes each** and **First seed**, then choose **Evaluate**.
 
 **Use** says whether training met the condition. The Engine refuses to call one
-**Held out** when its settings are the training's, or when the environment's
-plugin says training covered it: a Cart Pole policy trained for 500 steps has
-already met every shorter episode. When a plugin cannot tell, the tab says so
-and you decide. A first seed that a policy was trained with is refused too.
+**Held out** when one of the policies was trained with its settings, or when the
+environment's plugin says the training of one covered it: a Cart Pole policy
+trained for 500 steps has already met every shorter episode. When a plugin
+cannot tell, the tab says so and you decide. A first seed that a policy was
+trained with is refused too.
 
 Start 1 of a condition is the same start for every policy, so a difference
-comes from the policies and not from luck.
+comes from the policies and not from luck. The exception is two policies trained
+with different settings: where a condition does not set them, each plays its
+own, and their starts can differ. The tab names those settings; set them in the
+condition to compare like with like.
 
 Compare evaluations with the same number of episodes. The episodes of a
 condition are played together, and up to 8 at a time the network's results are
@@ -567,14 +571,15 @@ walking robot, that is enough for one start to end in another way: with
 many copies as the evaluation did, so it shows the episode in the table.
 
 - **While it runs**, finished conditions appear in the table. **Stop** keeps
-  them. Starting a training run stops an evaluation.
+  them. Starting a reinforcement learning run stops an evaluation.
 - **Results** gives the mean return of the seen and the held-out conditions,
   how many episodes ended early or reached the goal, and a row for each
   condition with a bar of how its episodes ended. Read the return and the bar
   together: a policy that hardly moves also falls less.
 - **Choose a condition** to see every start. **Watch** plays that exact start
   in the Policy Playback panel, again and again, with the second policy as a
-  ghost. The one that ends first waits for the other, then both start again.
+  ghost. The one that ends first waits at a start for the other, then both
+  start again.
 - **Export report...** writes the policies (with their files' SHA-256), the
   settings, the seeds and every episode: JSON for the whole record, CSV with a
   row for each episode.

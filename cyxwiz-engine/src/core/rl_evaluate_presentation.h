@@ -31,6 +31,9 @@ struct Draft {
 const char* UseText(rl::EvaluationUse use);  // "Held out", "Seen in training", "Not said"
 // "Grounds Slopes, Difficulty 0.5"; "The policy's own settings" when none differ
 std::string SettingsText(const plugin::PluginEnvironmentInfo& info, const std::map<std::string, std::string>& settings);
+// What the policies were trained with differently and a condition leaves alone,
+// so that each plays its own there; empty when nothing
+std::string OwnSettingsNote(const plugin::PluginEnvironmentInfo& info, const rl::EvaluationSpec& spec);
 // A name no other condition has: "Slopes", "Slopes 2"
 std::string UniqueName(const std::vector<Draft>& drafts, const std::string& name);
 // "8 conditions × 10 episodes × 2 policies"; baselines are counted as players
@@ -85,7 +88,7 @@ struct Opened {
     std::string difference;  // "go1_flat less go1_rough_look, start by start: mean -76.4, spread 210.8"
     std::vector<std::vector<StartCell>> starts;  // [start][player]
 };
-Opened OpenCondition(const rl::EvaluationSpec& spec, const std::vector<std::string>& goals,
+Opened OpenCondition(const plugin::PluginEnvironmentInfo& info, const rl::EvaluationSpec& spec, const std::vector<std::string>& goals,
                      const std::vector<std::vector<rl::EvaluatedCondition>>& results, size_t condition);
 
 }  // namespace cyxwiz::rl_evaluate

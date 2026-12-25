@@ -329,6 +329,11 @@ void CheckFailuresAndStop() {
     Check(stopped.state == State::Stopped && stopped.message.empty() && stopped.results.size() == 2 &&
               stopped.results[0].size() == 1 && stopped.results[1].empty() && g_script.alive == 0,
           "a stop keeps the parts that ended and nothing of the one under way");
+    Use({});
+    auto broken = Spec();
+    broken.players.clear();
+    const auto before = RunPolicyEvaluation(broken, stop.get_token());
+    Check(before.state == State::Stopped && before.results.empty() && g_script.counts.empty(), "stopped before it starts, it asks nothing");
 }
 
 }  // namespace

@@ -258,6 +258,13 @@ void PolicyPlayback::Run() {
             if (key != p.config.environment_key) ghost_note = "The ghost plays another environment.";
             else if (!ghost_settings) ghost_note = ghost_error;
             else if (!(ghost_batch = registry.Create(key, *ghost_settings, copies_, ghost_error))) ghost_note = ghost_error;
+            // Its plugin or its Python terms may have changed since it was trained
+            if (ghost_batch && (static_cast<size_t>(ghost_batch->Info().observation_size) != ghost_->config.observation_size ||
+                                ghost_batch->Info().action_size != ghost_->config.environment.action_size)) {
+                ghost_note = "The ghost observes " + std::to_string(ghost_->config.observation_size) +
+                             " values; this environment now gives " + std::to_string(ghost_batch->Info().observation_size) + ".";
+                ghost_batch.reset();
+            }
             if (ghost_batch) {
                 std::string ghost_show_error;
                 ghost_in_view = shown && ghost_batch->ShowCopyAsGhost(start_, ghost_name_, ghost_show_error);

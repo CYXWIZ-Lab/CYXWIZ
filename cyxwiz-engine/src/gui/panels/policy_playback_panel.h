@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -97,6 +98,9 @@ private:
     // The ghost played beside the policy (Show as a ghost), kept for later plays
     std::shared_ptr<rl::TrainedPolicy> ghost_policy_;
     std::string ghost_file_;
+    // The user's own ghost, set aside while a watched start shows the evaluation's
+    std::optional<std::pair<std::shared_ptr<rl::TrainedPolicy>, std::string>> own_ghost_;
+    void TakeBackOwnGhost();
     // From Preferences > Simulation, read when the tab is first drawn
     bool stress_defaults_read_ = false;
     int stress_kind_ = 0;

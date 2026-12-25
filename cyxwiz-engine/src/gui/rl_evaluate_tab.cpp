@@ -2,6 +2,7 @@
 
 #include "../core/async_task_manager.h"
 #include "../core/file_dialogs.h"
+#include "../core/path_text.h"
 #include "../core/project_manager.h"
 #include "../core/rl_graph_compile.h"
 #include "../core/rl_playback_presentation.h"
@@ -40,7 +41,7 @@ using cyxwiz::rl::EvaluationUse;
 struct RLEvaluateTab::Job {
     rl::EvaluationRecord record;  // `results`, `complete` and the hashes under the mutex while it runs
     std::vector<Choice> choices;  // by player; a baseline's is empty
-    std::string environment;      // its name
+    cyxwiz::plugin::PluginEnvironmentInfo info;  // the environment's
     std::shared_ptr<cyxwiz::AsyncTask> task;  // set before it is submitted
     std::mutex mutex;
     size_t done = 0;
@@ -232,15 +233,20 @@ void RLEvaluateTab::Check() {
     const auto spec = Spec();
     checked_.problem = rl::EvaluationProblem(spec);
     if (!checked_.problem.empty()) return;
+    checked_.own_settings = ev::OwnSettingsNote(info_, spec);
     for (const auto& condition : spec.conditions) {
         if (condition.use != EvaluationUse::HeldOut) continue;
-        auto played = spec.environment_settings;
-        for (const auto& [key, value] : condition.settings) played[key] = value;
-        const auto told = registry.CompareWithTraining(spec.environment_key, spec.environment_settings, played);
-        if (told.known) continue;
-        checked_.note = (told.problem.empty() ? info_.name + " does not say what a training covered." : told.problem) +
-                        " Only a held-out condition equal to the training is refused, so check the others yourself.";
-        break;
+        for (const auto& player : spec.players) {
+            if (!player.policy) continue;
+            const auto& trained = player.policy->config.environment_settings;
+            auto played = trained;
+            for (const auto& [key, value] : condition.settings) played[key] = value;
+            const auto told = registry.CompareWithTraining(spec.environment_key, trained, played);
+            if (told.known) continue;
+            checked_.note = (told.problem.empty() ? info_.name + " does not say what a training covered." : told.problem) +
+                            " Only a held-out condition equal to the training is refused, so check the others yourself.";
+            return;
+        }
     }
 }
 
@@ -249,13 +255,14 @@ void RLEvaluateTab::Load(Choice& into) {
     if (!path) return;  // cancelled
     load_error_.clear();
     std::string error;
-    std::shared_ptr<rl::TrainedPolicy> loaded = rl::LoadTrainedPolicy(*path, error);
+    const auto file = cyxwiz::PathFromText(*path);
+    std::shared_ptr<rl::TrainedPolicy> loaded = rl::LoadTrainedPolicy(file, error);
     if (!loaded) {
         load_error_ = error;
     } else if (&into == &compare_ && loaded->config.environment_key != environment_key_) {
         load_error_ = "It plays " + loaded->config.environment.id + ", not " + info_.id + ".";
     } else {
-        into = {std::move(loaded), std::filesystem::path(*path)};
+        into = {std::move(loaded), file};
         checked_ = {};
     }
 }
@@ -266,7 +273,7 @@ void RLEvaluateTab::Start() {
     job->record.spec = Spec();
     job->record.goals = suggested_.described ? suggested_.evaluation.goals : std::vector<std::string>{};
     job->record.complete = false;
-    job->environment = info_.name;
+    job->info = info_;
     job->choices.push_back(First());
     if (compare_.policy) job->choices.push_back(compare_);
     job->choices.resize(job->record.spec.players.size());
@@ -293,8 +300,6 @@ void RLEvaluateTab::Start() {
                 std::lock_guard lock(mine->mutex);
                 mine->record.sources[p].sha256 = digest;
             }
-            // This worker thread's own device comes back when it ends
-            const rl::PolicyDeviceScope device(*mine->choices[0].policy);
             outcome = rl::RunPolicyEvaluation(
                 mine->record.spec, stop.get_token(), [&](size_t player, size_t, const rl::EvaluatedCondition& result) {
                     size_t done = 0;
@@ -349,7 +354,7 @@ void RLEvaluateTab::Draw(bool training) {
     }
     {
         ui::FontScope medium(ui::Font::Medium);
-        ui::TextWrapAnywhere(job ? job_->environment : info_.name.empty() ? environment_key_ : info_.name, t.text_bright);
+        ui::TextWrapAnywhere(job ? job_->info.name : info_.name.empty() ? environment_key_ : info_.name, t.text_bright);
     }
     ui::TextWrapAnywhere("Plays trained policies on conditions you choose, each on the same starts.", t.text_dim);
     ImGui::Spacing();
@@ -432,7 +437,7 @@ void RLEvaluateTab::DrawPolicies() {
         ui::Tooltip("Evaluates the first policy alone");
     } else {
         if (ui::SecondaryButton("Load...")) Load(compare_);
-        ui::Tooltip("A second saved policy of the same environment. Both meet the same starts");
+        ui::Tooltip("A second saved policy of the same environment, played on the same conditions and seeds");
     }
     ImGui::PopID();
     if (!load_error_.empty()) ui::TextWrapAnywhere(load_error_, t.error);
@@ -480,8 +485,11 @@ void RLEvaluateTab::DrawConditions() {
                 return d.name == condition.name && d.settings == condition.settings;
             });
             if (there) return;
-            drafts_.push_back({ev::UniqueName(drafts_, condition.name), condition.settings,
-                               rl::SuggestedUse(environment_key_, First().policy->config.environment_settings, condition.settings)});
+            // Held out only when no policy here can have met it
+            auto use = rl::SuggestedUse(environment_key_, First().policy->config.environment_settings, condition.settings);
+            if (use == EvaluationUse::HeldOut && compare_.policy)
+                use = rl::SuggestedUse(environment_key_, compare_.policy->config.environment_settings, condition.settings);
+            drafts_.push_back({ev::UniqueName(drafts_, condition.name), condition.settings, use});
             checked_ = {};
         };
         if (ImGui::MenuItem("Add all")) {
@@ -530,6 +538,7 @@ void RLEvaluateTab::DrawConditions() {
     }
     if (!checked_.problem.empty()) ui::TextWrapAnywhere(ICON_FA_XMARK " " + checked_.problem, t.error);
     else if (!checked_.note.empty()) ui::TextWrapAnywhere(checked_.note, t.warning);
+    if (!checked_.own_settings.empty()) ui::TextWrapAnywhere(checked_.own_settings, t.text_dim);
 
     Label("Episodes each");
     if (ui::NumberField("##evaluate_episodes", &episodes_, 1, rl::kMaxEvaluationEpisodes, 1, 60.0f,
@@ -594,6 +603,11 @@ void RLEvaluateTab::DrawEditor() {
     if (ui::SecondaryButton("Change a setting " ICON_FA_CHEVRON_DOWN, draft.settings.size() < info_.settings.size(),
                             "Every setting is in the list."))
         ImGui::OpenPopup("##condition_settings");
+    if (draft.settings.size() < info_.settings.size()) ui::Tooltip("Adds a setting that differs from the policy's own");
+    const char* remove_label = "Remove condition";
+    ui::NextInRow(remove_label);
+    const bool remove = ui::DangerButton(remove_label);
+    ui::Tooltip("Takes this condition out of the list");
     if (ImGui::BeginPopup("##condition_settings")) {
         const auto policy = First().policy;
         std::string section;
@@ -619,13 +633,14 @@ void RLEvaluateTab::DrawEditor() {
     }
     Check();
     if (!checked_.problem.empty()) ui::TextWrapAnywhere(checked_.problem, t.error);
-    // Each change is in the condition already: the second button takes the condition out
-    const auto result = ui::EndDialog("Done", "Remove");
-    if (result == ui::DialogResult::Secondary) {
+    // Each change is in the condition already, so there is nothing to cancel; Escape closes as Done does
+    if (remove) ImGui::CloseCurrentPopup();
+    const bool closed = ui::EndDialog("Done", nullptr) != ui::DialogResult::None;
+    if (remove) {
         drafts_.erase(drafts_.begin() + static_cast<std::ptrdiff_t>(*editing_));
         checked_ = {};
     }
-    if (result != ui::DialogResult::None) editing_.reset();
+    if (remove || closed) editing_.reset();
 }
 
 void RLEvaluateTab::DrawTable(bool can_open) {
@@ -732,7 +747,7 @@ void RLEvaluateTab::DrawResults() {
 void RLEvaluateTab::DrawOpened() {
     const ui::Tokens& t = ui::CurrentTokens();
     const auto& spec = job_->record.spec;
-    const auto open = ev::OpenCondition(spec, job_->record.goals, parts_, *opened_);
+    const auto open = ev::OpenCondition(job_->info, spec, job_->record.goals, parts_, *opened_);
     bool back = false;
     std::optional<int> watch;
     ui::BeginCard("##evaluate_opened");
@@ -799,8 +814,8 @@ void RLEvaluateTab::Export() {
     const auto path = cyxwiz::FileDialogs::SaveFile("Export report", {{"JSON", "json"}, {"CSV", "csv"}},
                                                     root.empty() ? nullptr : root.c_str(), "evaluation.json");
     if (!path) return;  // cancelled
-    const std::filesystem::path file(*path);
-    std::string extension = file.extension().string();
+    const auto file = cyxwiz::PathFromText(*path);
+    std::string extension = cyxwiz::PathText(file.extension());
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     std::ofstream out(file, std::ios::binary);

@@ -125,15 +125,27 @@ void CheckGoal() {
     Check(r.caution.find("a earns more but reaches the goal less often (1 of 4 against 2)") != std::string::npos,
           "return against the goal: " + r.caution);
 
-    const auto open = OpenCondition(spec, {"parked"}, {{a}, {b}}, 0);
+    const auto open = OpenCondition({}, spec, {"parked"}, {{a}, {b}}, 0);
     Check(open.starts.size() == 4 && open.starts[0].size() == 2, "a row a start, a cell a player");
     Same(open.subtitle, "4 starts, the same for both");
+    // Two trained with different settings each play their own where the condition leaves them
+    plugin::PluginEnvironmentInfo info;
+    info.settings = {{"wind", "Wind", "0", ""}, {"slope", "Slope", "0", ""}};
+    auto own = spec;
+    for (auto& player : own.players) player.policy = std::make_shared<rl::TrainedPolicy>();
+    own.players[1].policy->config.environment_settings = {{"wind", "2"}, {"slope", "0.0"}};
+    Same(OpenCondition(info, own, {"parked"}, {{a}, {b}}, 0).subtitle, "4 starts; each policy with its own Wind");
+    Same(OwnSettingsNote(info, own),
+         "The policies were trained with different settings. Where a condition does not set them, each plays its own: Wind.");
+    own.conditions[0].settings["wind"] = "1";
+    Same(OwnSettingsNote(info, own), "");
+    Same(OpenCondition(info, own, {"parked"}, {{a}, {b}}, 0).subtitle, "4 starts, the same for both");
     Same(open.starts[0][0].ended, "Parked at 10");
     Check(open.starts[0][0].tone == Tone::Good && open.starts[1][0].tone == Tone::Caution, "the goal is green, a collision is not");
     Same(open.starts[2][0].ended, "Step limit");
     Same(open.difference, "b less a, start by start: mean -4.0, spread 0.0");
-    Check(!OpenCondition(spec, {}, {{a}}, 0).starts[0][1].done, "a player that has not played it");
-    Check(OpenCondition(spec, {}, {}, 9).starts.empty(), "a condition that is not there");
+    Check(!OpenCondition({}, spec, {}, {{a}}, 0).starts[0][1].done, "a player that has not played it");
+    Check(OpenCondition({}, spec, {}, {}, 9).starts.empty(), "a condition that is not there");
 }
 
 void CheckReport() {

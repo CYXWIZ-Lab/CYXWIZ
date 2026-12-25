@@ -46,8 +46,7 @@ struct EvaluationCondition {
 
 struct EvaluationSpec {
     std::string environment_key;
-    // What the baselines play, and what Held out is held against: the first
-    // policy's training settings
+    // What the baselines play: the first policy's training settings
     std::map<std::string, std::string> environment_settings;
     std::vector<EvaluationPlayer> players;
     std::vector<EvaluationCondition> conditions;
@@ -88,8 +87,14 @@ struct EvaluationOutcome {
 // setting the environment does not have, a first seed a policy was trained
 // with, or a condition that is called held out with the training's settings or
 // with ones the environment's plugin says training covered.
-// The last two are asked only of conditions that say what training saw.
+// The last two are asked only of conditions that say what training saw, and of
+// every policy: held out is out of the training of each.
 std::string EvaluationProblem(const EvaluationSpec& spec);
+
+// The settings (keys) the policies were trained with differently and `condition`
+// leaves alone. Each policy then plays its own, so their starts can differ.
+std::vector<std::string> OwnSettings(const plugin::PluginEnvironmentInfo& info, const EvaluationSpec& spec,
+                                     const EvaluationCondition& condition);
 
 // How to mark a condition that `trained` is asked to play: held out only when the
 // environment's plugin says training could not have met it.

@@ -39,6 +39,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -540,6 +541,13 @@ std::string Evaluate(const std::vector<PlayerArgs>& players, const std::vector<C
                                    : *held_out ? rl::EvaluationUse::HeldOut
                                                : rl::EvaluationUse::SeenInTraining});
     }
+    // The record tells results apart by these names
+    std::set<std::string> names;
+    for (const auto& player : spec.players)
+        if (!names.insert(player.name).second) throw std::invalid_argument("Two players are called " + player.name + ".");
+    names.clear();
+    for (const auto& condition : spec.conditions)
+        if (!names.insert(condition.name).second) throw std::invalid_argument("Two conditions are called " + condition.name + ".");
     if (const std::string problem = rl::EvaluationProblem(spec); !problem.empty()) throw std::invalid_argument(problem);
     PluginEnvironmentRegistry::Evaluation told;
     std::string ignored;  // without it, no ending is called the goal

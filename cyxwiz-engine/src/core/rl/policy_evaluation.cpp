@@ -41,6 +41,15 @@ bool SameEnvironment(const plugin::PluginEnvironmentInfo& info, const Settings& 
                       [](const auto& x, const auto& y) { return x.first == y.first && SameValue(x.second, y.second); });
 }
 
+// What each policy of `spec` was trained with, by its name; without one, the baselines' settings
+std::vector<std::pair<std::string, const Settings*>> TrainedOn(const EvaluationSpec& spec) {
+    std::vector<std::pair<std::string, const Settings*>> trained;
+    for (const auto& player : spec.players)
+        if (player.policy) trained.emplace_back(player.name, &player.policy->config.environment_settings);
+    if (trained.empty()) trained.emplace_back("the policy", &spec.environment_settings);
+    return trained;
+}
+
 // What a baseline does. A copy's random actions come from (seed, copy) alone,
 // as its start does, so they too are the same however many copies there are.
 class Baseline {
@@ -184,20 +193,40 @@ std::string EvaluationProblem(const EvaluationSpec& spec) {
                 return condition.name + ": seed " + std::to_string(condition.seed) + " is the one " + player.name +
                        " was trained with, so it has met these starts. Use another first seed.";
         if (condition.use != EvaluationUse::HeldOut) continue;
-        const Settings played = Laid(spec.environment_settings, condition.settings);
-        if (SameEnvironment(env.info, spec.environment_settings, played))
-            return condition.name + " cannot be held out: its settings are the training's.";
-        // What a range of settings covers is the environment's knowledge; without it, only the above is refused
-        const auto told = plugin::PluginEnvironmentRegistry::Instance().CompareWithTraining(spec.environment_key,
-                                                                                            spec.environment_settings, played);
-        if (!told.known || !told.coverage.covered) continue;
-        const auto first = std::find_if(spec.players.begin(), spec.players.end(), [](const auto& p) { return p.policy != nullptr; });
-        const std::string who = first != spec.players.end() ? first->name : "the policy";
-        return condition.name + " cannot be held out: " + who +
-               (told.coverage.trained_on.empty() ? " met it in training" : " trained on " + told.coverage.trained_on) +
-               ". Mark it Seen in training, or choose a condition outside that.";
+        for (const auto& [who, trained] : TrainedOn(spec)) {
+            const std::string refused = condition.name + " cannot be held out: " + who;
+            const Settings played = Laid(*trained, condition.settings);
+            if (SameEnvironment(env.info, *trained, played)) return refused + " was trained with the same settings.";
+            // What a range of settings covers is the environment's knowledge; without it, only the above is refused
+            const auto told =
+                plugin::PluginEnvironmentRegistry::Instance().CompareWithTraining(spec.environment_key, *trained, played);
+            if (!told.known || !told.coverage.covered) continue;
+            return refused +
+                   (told.coverage.trained_on.empty() ? " met it in training" : " trained on " + told.coverage.trained_on) +
+                   ". Mark it Seen in training, or choose a condition outside that.";
+        }
     }
     return {};
+}
+
+std::vector<std::string> OwnSettings(const plugin::PluginEnvironmentInfo& info, const EvaluationSpec& spec,
+                                     const EvaluationCondition& condition) {
+    Settings defaults;
+    for (const auto& s : info.settings) defaults[s.key] = s.default_value;
+    const auto trained = TrainedOn(spec);
+    const Settings first = Laid(defaults, *trained.front().second);
+    std::vector<std::string> own;
+    for (const auto& [name, settings] : trained) {
+        const Settings other = Laid(defaults, *settings);
+        const auto differs = [&](const std::string& key) {
+            const auto a = first.find(key), b = other.find(key);
+            return (a == first.end()) != (b == other.end()) || (a != first.end() && !SameValue(a->second, b->second));
+        };
+        for (const auto& [key, value] : Laid(first, other))
+            if (!condition.settings.count(key) && differs(key) && std::find(own.begin(), own.end(), key) == own.end())
+                own.push_back(key);
+    }
+    return own;
 }
 
 EvaluationUse SuggestedUse(const std::string& environment_key, const Settings& trained, const Settings& condition_settings) {
@@ -216,6 +245,10 @@ EvaluationOutcome RunPolicyEvaluation(
         outcome.message = std::move(why);
     };
     try {
+        if (stop.stop_requested()) {  // before the environment's plugin is asked anything
+            outcome.state = State::Stopped;
+            return outcome;
+        }
         if (std::string problem = EvaluationProblem(spec); !problem.empty()) {
             fail(std::move(problem));
             return outcome;
@@ -223,14 +256,16 @@ EvaluationOutcome RunPolicyEvaluation(
         outcome.results.resize(spec.players.size());
         for (size_t p = 0; p < spec.players.size(); ++p) {
             const EvaluationPlayer& player = spec.players[p];
+            std::optional<PolicyDeviceScope> device;  // this thread's own comes back after each player
             std::optional<ScopedActiveExecutionDeviceContext> in_use;
             std::optional<PolicyRunScopes> provider_scopes;
             if (player.policy) {
                 // Act on the device the policy's networks live on, observed and policed as a training run is
                 const auto& policy = *player.policy;
-                const auto activation = Device(policy.device_type, policy.device_id).ActivateExact(false);
-                if (!activation.success) {
-                    fail(player.name + ": the policy's device did not start: " + activation.message);
+                try {
+                    device.emplace(policy);
+                } catch (const std::exception& e) {
+                    fail(player.name + ": " + e.what());
                     return outcome;
                 }
                 in_use.emplace();

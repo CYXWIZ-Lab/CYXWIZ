@@ -1,5 +1,7 @@
 #include "rl_evaluate_presentation.h"
 
+#include "rl/engine_terms.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -24,6 +26,17 @@ std::string Fixed(double value, int digits) {
 }
 
 std::string Counted(size_t n, const char* one) { return std::to_string(n) + " " + one + (n == 1 ? "" : "s"); }
+
+// "Ground, Look ahead": settings by their names in the environment's list
+std::string Labels(const plugin::PluginEnvironmentInfo& info, const std::set<std::string>& keys) {
+    std::string text;
+    const auto add = [&text](const std::string& label) { text += (text.empty() ? "" : ", ") + label; };
+    std::set<std::string> left = keys;
+    for (const auto& s : info.settings)
+        if (left.erase(s.key)) add(s.label);
+    for (const auto& key : left) add(key == rl::kEngineTermsSetting ? "Python terms" : key);
+    return text;
+}
 
 const EvaluatedCondition* Part(const All& results, size_t player, size_t condition) {
     return player < results.size() && condition < results[player].size() ? &results[player][condition] : nullptr;
@@ -262,14 +275,26 @@ Results BuildResults(const rl::EvaluationSpec& spec, const std::vector<std::stri
     return out;
 }
 
-Opened OpenCondition(const rl::EvaluationSpec& spec, const std::vector<std::string>& goals, const All& results, size_t condition) {
+std::string OwnSettingsNote(const plugin::PluginEnvironmentInfo& info, const rl::EvaluationSpec& spec) {
+    std::set<std::string> keys;
+    for (const auto& condition : spec.conditions)
+        for (auto& key : rl::OwnSettings(info, spec, condition)) keys.insert(std::move(key));
+    if (keys.empty()) return {};
+    return "The policies were trained with different settings. Where a condition does not set them, each plays its own: " +
+           Labels(info, keys) + ".";
+}
+
+Opened OpenCondition(const plugin::PluginEnvironmentInfo& info, const rl::EvaluationSpec& spec,
+                     const std::vector<std::string>& goals, const All& results, size_t condition) {
     Opened out;
     if (condition >= spec.conditions.size()) return out;
     out.title = spec.conditions[condition].name;
     out.use = spec.conditions[condition].use;
     const size_t players = spec.players.size();
     out.subtitle = Counted(static_cast<size_t>(spec.episodes), "start");
-    if (players > 1) out.subtitle += players == 2 ? ", the same for both" : ", the same for all";
+    const auto own = rl::OwnSettings(info, spec, spec.conditions[condition]);
+    if (!own.empty()) out.subtitle += "; each policy with its own " + Labels(info, {own.begin(), own.end()});
+    else if (players > 1) out.subtitle += players == 2 ? ", the same for both" : ", the same for all";
     out.starts.assign(static_cast<size_t>(spec.episodes), std::vector<StartCell>(players));
     for (size_t p = 0; p < players; ++p) {
         const auto* part = Part(results, p, condition);

@@ -98,8 +98,9 @@ def evaluate(policies, conditions, episodes=10, seed=2000000, baselines=()):
     policies: a policy or a .cyxmodel's path, a list of them, or {name: policy
     or path}, all of one environment. conditions: dicts with name, settings
     (those that differ from each policy's own) and, optional, held_out: True or
-    False, which says whether training met it. One called held out that
-    training covered is an error, and so is a seed a policy was trained with.
+    False, which says whether training met it. One called held out that the
+    training of any of the policies covered is an error; so is, where held_out
+    is given, a seed a policy was trained with. Every name is used once.
     episodes is for each condition; seed gives the first one's starts.
     baselines: "no_action" and "random_actions".
 

@@ -61,6 +61,7 @@ private:
         uint64_t environments = ~0ull;  // the registry's change count
         std::string problem;            // why it cannot run
         std::string note;               // what the plugin cannot tell
+        std::string own_settings;       // what each policy plays of its own
     };
 
     Choice First() const;
