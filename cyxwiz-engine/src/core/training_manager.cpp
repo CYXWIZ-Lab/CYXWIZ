@@ -680,10 +680,11 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
     result.resolved_checkpoint_path = resolved.string();
     result.metadata = std::move(built.metadata);
     spdlog::info(
-        "TrainingManager: Loaded checkpoint '{}' for evaluation (epoch={}, val_loss={:.4f})",
+        "TrainingManager: Loaded checkpoint '{}' for evaluation (epoch={}{})",
         result.resolved_checkpoint_path,
         result.metadata.epoch,
-        result.metadata.val_loss);
+        // 0: the run had no validation loss.
+        result.metadata.val_loss != 0.0f ? fmt::format(", val_loss={:.4f}", result.metadata.val_loss) : std::string());
     return result;
 }
 namespace {
