@@ -6333,6 +6333,31 @@ target_link_libraries(test_sound_presentation PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_sound_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_sound_presentation)
 
+# ===== Test: the noise removal model behind Clean a Recording: lengths, pieces, refusals (TOFIX251 251.21d) =====
+add_executable(test_clean_model
+    tests/test_clean_model.cpp
+)
+target_link_libraries(test_clean_model PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_model PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(test_clean_model)
+
+# ===== Test: the jobs of the window Clean a Recording: clean, noise left in, compare, cancel, save (TOFIX251 251.21d) =====
+add_executable(test_clean_session
+    tests/test_clean_session.cpp
+)
+target_link_libraries(test_clean_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_clean_session)
+
+# ===== Test: what the window Clean a Recording says (TOFIX251 251.21d) =====
+add_executable(test_clean_presentation
+    tests/test_clean_presentation.cpp
+)
+target_link_libraries(test_clean_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_clean_presentation)
+add_test(NAME clean_presentation COMMAND test_clean_presentation)
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -10126,6 +10151,11 @@ target_link_libraries(test_length_regulator_graph_training PRIVATE cyxwiz-traini
 if(MSVC)
     target_link_options(test_length_regulator_graph_training PRIVATE /STACK:4194304)
 endif()
+# ===== Test: a sound of any length through a model in pieces that fade into each other (TOFIX251 251.21d) =====
+add_executable(test_sound_pieces tests/test_sound_pieces.cpp)
+target_link_libraries(test_sound_pieces PRIVATE cyxwiz-training-core)
+add_test(NAME sound_pieces COMMAND test_sound_pieces)
+
 add_test(NAME length_regulator_graph_training COMMAND test_length_regulator_graph_training)
 
 # ===== Test: Monotonic Alignment in the training step: the made target read after the forward, the aligner's lengths, Q3 on a synthetic corpus, A7 (TOFIX251 251.16a) =====
@@ -10474,6 +10504,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_run_test_trained_labels
     test_sequence_ignore_index
     test_one_batch_type
+    test_clean_model
+    test_clean_session
     test_token_lengths
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor

@@ -17,7 +17,8 @@
 //     for bit on the CPU, the gains of every epoch with it.
 //   - Whole recordings of several lengths train too.
 //   - A checkpoint holds all that cleaning one recording needs, of another
-//     length than the clips it learnt from.
+//     length than the clips it learnt from; and the window Clean a Recording,
+//     given the run's checkpoint, saves that very sound as a WAV file.
 //   - The graph saved and read back compiles to the same run.
 //   - What the Properties panel says of its nodes: the settings in their groups,
 //     the notes under them and the "What it does" rows.
@@ -30,6 +31,9 @@
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/audio_input_presentation.h"
 #include "../src/core/audio_normalize.h"
+#include "../src/core/async_task_manager.h"
+#include "../src/core/clean_presentation.h"
+#include "../src/core/clean_session.h"
 #include "../src/core/compiled_node_presentation.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/graph_document.h"
@@ -47,6 +51,7 @@
 #include "../src/gui/loaders/data_loader.h"
 
 #include <cyxwiz/audio_dsp.h>
+#include <cyxwiz/audio_processing.h>
 
 #include <arrayfire.h>
 
@@ -63,6 +68,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -504,6 +510,38 @@ void TestCleansOne(const fs::path& run_folder) {
     Check(cleaned.size() == static_cast<size_t>(kLong) && after - before > 3.0,
           "a longer recording comes out as long as it went in and " + std::to_string(after - before) + " dB closer to its "
           "clean voice");
+
+    // The same through the window's own path: files in, a file out.
+    const fs::path files = run_folder / "window";
+    constexpr int kFloatWav = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
+    cyxwiz::test::WriteAudio(files / "noisy.wav", kFloatWav, noisy::kRate, Host(wave));
+    cyxwiz::test::WriteAudio(files / "clean.wav", kFloatWav, noisy::kRate, clean);
+    cyxwiz::CleanSession session;
+    const auto over = [&session] {
+        while (session.Now().job != cyxwiz::CleanSession::Job::None)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return session.Now();
+    };
+    const std::string loading = session.Load(*last);
+    const auto loaded = over();
+    Check(loading.empty() && loaded.facts && loaded.facts->sample_rate == noisy::kRate && loaded.facts->any_length,
+          "the window loads the run's checkpoint " + loading + loaded.load_error);
+    const std::string cleaning = session.Clean(files / "noisy.wav", {0.0f, files / "clean.wav"});
+    const auto done = over();
+    Check(cleaning.empty() && done.result, "and cleans the recording " + cleaning + done.run_error);
+    if (!done.result) return;
+    Check(Apart(*done.result->after, cleaned) < 1e-5,
+          "its sound is the one above (" + std::to_string(Apart(*done.result->after, cleaned)) + " apart)");
+    const auto& with = done.result->comparison;
+    Check(with && with->before_db && with->after_db && std::fabs(*with->before_db - before) < 1e-2 &&
+              std::fabs(*with->after_db - after) < 1e-2,
+          "with the same gain against the clean recording");
+    const fs::path saved = files / cyxwiz::clean::SuggestedName(files / "noisy.wav");
+    const auto written =
+        cyxwiz::AudioProcessing::WriteAudioFile(saved, *done.result->after, done.result->recording->sample_rate);
+    const auto read = cyxwiz::AudioProcessing::ReadAudio(saved);
+    Check(written.valid && read.sample_rate == noisy::kRate && Apart(read.samples, cleaned) < 1e-4,
+          "saved as " + saved.filename().string() + " it is that sound");
 }
 
 // Whole recordings: each clip with its own samples and frames through the GRU,
@@ -686,6 +724,7 @@ int main() {
     }
     const std::string device = cyxwiz::test::TrainingDeviceProblem();
     Check(device.empty(), "every run stayed on the test device " + device);
+    cyxwiz::AsyncTaskManager::Instance().Shutdown();
     cyxwiz::SetProjectCacheRoot({});
     std::error_code ignored;
     fs::remove_all(work, ignored);
