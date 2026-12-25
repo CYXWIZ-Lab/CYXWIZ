@@ -18,6 +18,7 @@
 
 #include "audio_file_test_util.h"
 #include "clean_checkpoint_test_util.h"
+#include "model_session_test_util.h"
 #include "oracle/training_oracle_test.h"
 
 #include "../src/core/async_task_manager.h"
@@ -38,14 +39,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -57,6 +55,7 @@ using cyxwiz::AudioProcessing;
 using cyxwiz::CleanModel;
 using cyxwiz::CleanSession;
 using cyxwiz::CleanWish;
+using cyxwiz::test::Stages;
 using noisy::kRate;
 using Job = CleanSession::Job;
 
@@ -94,60 +93,10 @@ double SiSdr(const std::vector<float>& e, const std::vector<float>& s, size_t sa
     return 10.0 * std::log10(kept / rest);
 }
 
-// Waits for the session's job to be over.
 CleanSession::Status Over(const CleanSession& session) {
-    const auto start = std::chrono::steady_clock::now();
-    while (session.Now().job != Job::None) {
-        if (std::chrono::steady_clock::now() - start > std::chrono::seconds(300)) {
-            Check(false, "the job ended within 5 minutes");
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    Check(cyxwiz::test::JobOver(session), "the job ended within 5 minutes");
     return session.Now();
 }
-
-// The stages a session told, one entry for each change; holds the worker at one
-// of them until it is let go.
-class Stages {
-public:
-    cyxwiz::ModelProgress Watch() {
-        return [this](const std::string& stage, int, int) {
-            std::unique_lock<std::mutex> lock(mutex_);
-            if (told_.empty() || told_.back() != stage) told_.push_back(stage);
-            if (held_.empty() || !Has(stage, held_)) return;
-            held_.clear();
-            reached_ = true;
-            changed_.notify_all();
-            changed_.wait(lock, [this] { return open_; });
-        };
-    }
-    std::vector<std::string> Take() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return std::exchange(told_, {});
-    }
-    void Arm(const std::string& stage) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        held_ = stage;
-        reached_ = open_ = false;
-    }
-    bool Reached() {
-        std::unique_lock<std::mutex> lock(mutex_);
-        return changed_.wait_for(lock, std::chrono::seconds(60), [this] { return reached_; });
-    }
-    void Open() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        open_ = true;
-        changed_.notify_all();
-    }
-
-private:
-    std::mutex mutex_;
-    std::condition_variable changed_;
-    std::vector<std::string> told_;
-    std::string held_;
-    bool reached_ = false, open_ = false;
-};
 
 struct Files {
     fs::path checkpoint, noisy, clean;

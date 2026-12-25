@@ -225,7 +225,8 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
                  kept ? "checked before (cache/audio)" : "each decoded once", seconds);
     for (const auto& row : manifest->rows)
         if (!row.Usable()) spdlog::debug("Audio: '{}' is left out: {}", row.path, row.WhyLeftOut());
-    if (usable == 0)
+    // Of files given one by one, the caller asks each row.
+    if (usable == 0 && entry.files.empty())
         throw std::runtime_error("none of the " + std::to_string(manifest->rows.size()) +
                                  " recordings can be used, the first because: " + manifest->rows.front().WhyLeftOut());
     entry.num_samples = usable;

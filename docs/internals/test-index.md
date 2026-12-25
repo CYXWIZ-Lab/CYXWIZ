@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 543 | 402 |
+| Engine tests | 545 | 404 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -584,6 +584,7 @@ its own program and exits with a non-zero code when a check fails.
 | --- | --- | --- |
 | `test_appearance_options` | Checks `core/appearance_options.h` *(no description in the source yet)* | yes |
 | `test_clean_presentation` | What the window Clean a Recording says, in the words of the approved board. | yes |
+| `test_compare_presentation` | What the window Compare Voices says, in the words of the approved board. | yes |
 | `test_cross_validation_presentation` | Results &gt; Cross-validation and Learning curve wording. | yes |
 | `test_linear_algebra_presentation` | Tools &gt; Linear Algebra. | yes |
 | `test_menu_presentation` | Menu bar presentation model. | yes |
@@ -625,6 +626,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_async_task_cancellation` | Checks `core/async_task_manager.h` *(no description in the source yet)* | no |
 | `test_child_process` | RunHidden (core/child_process): the Python checks and venv creation start their programs with it, without a shell or a console window. | yes |
 | `test_clean_session` | The jobs of the window Clean a Recording. | yes |
+| `test_compare_session` | The jobs of the window Compare Voices, and what the voice model does for it. | yes |
 | `test_crash_heartbeat_atomic` | The crash heartbeat is replaced atomically, so a reader polling LoadLastRun while heartbeats are written never sees an empty or partial document. | no |
 | `test_engine_config_observability` | Checks `core/engine_config.h` *(no description in the source yet)* | no |
 | `test_error_codes` | Checks `core/error_codes.h` *(no description in the source yet)* | no |

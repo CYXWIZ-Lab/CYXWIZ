@@ -268,6 +268,8 @@ set(ENGINE_SOURCES
     src/core/sound_spectrum.cpp
     src/core/clean_presentation.cpp
     src/core/clean_session.cpp
+    src/core/compare_presentation.cpp
+    src/core/compare_session.cpp
     src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp
@@ -6362,6 +6364,23 @@ target_link_libraries(test_clean_presentation PRIVATE cyxwiz-image-cv ${OpenCV_L
 configure_training_executor_harness(test_clean_presentation)
 add_test(NAME clean_presentation COMMAND test_clean_presentation)
 
+# ===== Test: the jobs of the window Compare Voices: compare, compare again, refusals, cancel (TOFIX251 251.21e) =====
+add_executable(test_compare_session
+    tests/test_compare_session.cpp
+)
+target_link_libraries(test_compare_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_compare_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_compare_session)
+
+# ===== Test: what the window Compare Voices says (TOFIX251 251.21e) =====
+add_executable(test_compare_presentation
+    tests/test_compare_presentation.cpp
+)
+target_link_libraries(test_compare_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_compare_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_compare_presentation)
+add_test(NAME compare_presentation COMMAND test_compare_presentation)
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -10573,6 +10592,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_one_batch_type
     test_clean_model
     test_clean_session
+    test_compare_session
     test_token_lengths
     test_sparse_feature_dataset_batcher
     test_sparse_training_executor
