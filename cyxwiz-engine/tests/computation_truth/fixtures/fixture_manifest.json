@@ -1,6 +1,11 @@
 {
  "about": "Every oracle fixture and the script that writes it, with both hashes (scripts/checks/check_oracle_fixtures.py, TOFIX228 1.4). Baseline 2026-11-22: the hashes were recorded from the committed files.",
  "fixtures": {
+  "apply_mask_pytorch.json": {
+   "fixture_sha256": "c92dedd3ad3b612ae1dd15223fa1dfef67ea6fdec3d1ebe21936138fb11f1789",
+   "generator": "reference/generate_apply_mask_fixtures.py",
+   "generator_sha256": "a62826fd84865d61aed6bb0dea4a61135c2914a9f275d2d58d9b98f9f23ba322"
+  },
   "attention_padding_pytorch.json": {
    "fixture_sha256": "6921598eb4b53e4397ee1d7100aa0573191b219c1404f92615ea7eb7340fe581",
    "generator": "reference/generate_attention_padding_fixtures.py",

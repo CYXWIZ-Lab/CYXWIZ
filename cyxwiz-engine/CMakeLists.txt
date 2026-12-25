@@ -9007,6 +9007,20 @@ target_compile_definitions(test_oracle_audio_activity PRIVATE
     CYXWIZ_AUDIO_ACTIVITY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_activity_reference.json")
 set_target_properties(test_oracle_audio_activity PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: a mask on a sound's spectrum, back to sound (TOFIX251 251.21d) =====
+# cyxwiz/audio_layers.h (ApplyMaskModule) and, by own lengths, cyxwiz/audio_dsp.h
+# (Stft, StftAdjoint, InverseStft, InverseStftAdjoint, ValidateInverseStft),
+# fixtures/apply_mask_pytorch.json (reference/generate_apply_mask_fixtures.py, run
+# from the oracle venv).
+add_executable(test_oracle_apply_mask
+    tests/oracle/test_oracle_apply_mask.cpp
+)
+target_include_directories(test_oracle_apply_mask PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_apply_mask PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_apply_mask PRIVATE
+    CYXWIZ_APPLY_MASK_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/apply_mask_pytorch.json")
+set_target_properties(test_oracle_apply_mask PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Oracle: the pitch of speech (TOFIX251 251.20b) =====
 # audio::MeasurePitch (cyxwiz/audio_dsp.h) against the paper's sums in float64,
 # fixtures/audio_pitch_reference.json (reference/generate_audio_pitch_fixtures.py),
@@ -10286,6 +10300,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_audio_kaldi
     test_oracle_audio_measures
     test_oracle_audio_activity
+    test_oracle_apply_mask
     test_oracle_audio_pitch
     test_oracle_audio_pitch_digits
     test_computation_truth_batchnorm1d

@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 525 | 380 |
+| Engine tests | 526 | 381 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -89,6 +89,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_vec_normalize` | The Engine's VecNormalize (core/rl/vec_normalize) against Stable-Baselines3's. | yes |
 | `test_computation_truth_word_embeddings` | Word vectors. | yes |
 | `test_engine_node_parity` | Engine vs Server Node training parity. | yes |
+| `test_oracle_apply_mask` | Apply Mask (cyxwiz/audio_layers.h) and what it is made of (cyxwiz/audio_dsp.h: Stft, StftAdjoint, InverseStft and InverseStftAdjoint by own lengths, ValidateInverseStft) against PyTorch. | yes |
 | `test_oracle_audio_activity` | Voice activity and silence trimming (cyxwiz/audio_dsp.h: VoiceActivity, TrimSilence) against the rule written out frame by frame in float64. | yes |
 | `test_oracle_audio_dsp` | The audio DSP core (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
 | `test_oracle_audio_kaldi` | Kaldi's filterbank features and pre-emphasis (cyxwiz/audio_dsp.h: KaldiFbank, KaldiFrameCount, Preemphasis) against torchaudio 2.10's compliance.kaldi.fbank and functional.preemphasis. | yes |

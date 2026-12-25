@@ -462,6 +462,21 @@ checksum of their bytes.
 The tolerances of these tests are about ten times the error of the same steps in
 numpy's float32; marks, noise pieces and trimmed clips must be equal.
 
+`test_oracle_apply_mask` (ctest `oracle_oracle_apply_mask_<device>`) checks
+`ApplyMaskModule` and the own-length `Stft`, `StftAdjoint`, `InverseStft` and
+`InverseStftAdjoint` it is made of against `torch.stft`, `torch.istft` and autograd
+in float64 (`fixtures/apply_mask_pytorch.json`,
+`reference/generate_apply_mask_fixtures.py`): six STFT settings, both kinds of mask,
+the output and the gradients of the mask and of the sound. The clips go in as one
+padded batch with NaN behind each, and each must give what torch gives for it
+alone. Then: a mask of ones gives the sound back, clips of 1,100,000 samples cross
+the edge of a block, each gradient is the adjoint of its transform also for n_fft
+257 and 262, and `ValidateInverseStft` refuses the settings `InverseStft` refuses
+for some clip length, no others, in the same words.
+
+The fixture records how far torch's own float32 result is from its float64 one, and
+a case may be ten times that off.
+
 `test_oracle_audio_pitch` (ctest `oracle_oracle_audio_pitch_<device>`) checks
 `MeasurePitch` against YIN's sums and the path over the frames, written as
 straight loops in float64 (`fixtures/audio_pitch_reference.json`,
@@ -516,7 +531,8 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_synthesis_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_room_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_kaldi_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_apply_mask_fixtures.py
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json apply_mask_pytorch.json
 ```
 
 `generate_audio_measures_fixtures.py` needs librosa: a venv of its own with

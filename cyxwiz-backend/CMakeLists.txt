@@ -200,6 +200,7 @@ set(BACKEND_SOURCES
     src/algorithms/sequential/attention_modules.cpp
     src/algorithms/sequential/length_alignment_modules.cpp
     src/algorithms/sequential/volume_modules.cpp
+    src/algorithms/sequential/audio_modules.cpp
     src/algorithms/image/image_augmentation.cpp
     src/algorithms/image/image_quality.cpp
     src/algorithms/sequential/transformer_modules.cpp
@@ -364,6 +365,7 @@ set(BACKEND_HEADERS
     include/cyxwiz/linear_algebra.h
     include/cyxwiz/signal_processing.h
     include/cyxwiz/audio_dsp.h
+    include/cyxwiz/audio_layers.h
     include/cyxwiz/calculus.h
     include/cyxwiz/calibration.h
     include/cyxwiz/learning_rate_range.h
