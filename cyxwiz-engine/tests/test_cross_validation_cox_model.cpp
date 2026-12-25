@@ -383,8 +383,8 @@ int main() {
     std::cout << "A column with one value in a fold's training rows\n";
     CheckOracleRun(cox.at("left_out"), cox, roots, "cox_rows");
     {
-        // The same fold fitted alone: the column has coefficient 0 and the
-        // others are the fit without it.
+        // lifelines' own cross-validation on folds it draws itself: a figure
+        // to read beside the folds above, not compared.
         const auto& sanity = cox.at("lifelines_k_fold");
         std::cout << "  (lifelines' own k_fold_cross_validation on its own folds, not compared: " << Num(sanity.at("mean"), 4)
                   << " +- " << Num(sanity.at("sd"), 4) << ")\n";
@@ -535,6 +535,66 @@ int main() {
         registry.RegisterArrowTable(table, name);
     };
     const nlohmann::json all_train = {{"seed", "42"}, {"train_ratio", "1"}, {"val_ratio", "0"}, {"test_ratio", "0"}};
+    std::cout << "Missing Value (mean of x2) -> Cox Model -> Data Split\n";
+    {
+        // x2 is missing on every 7th row: each fold's fill is the mean of its
+        // own training rows (the fold's marks reach the step), not the table's.
+        const auto base = OracleTable(rows, cox);
+        const auto x2 = Doubles(base, "x2");
+        const auto ids = Texts(base, "id");
+        arrow::DoubleBuilder gaps;
+        std::map<std::string, double> original;  // id -> x2, NaN when missing
+        for (size_t i = 0; i < x2.size(); ++i) {
+            const bool missing = i % 7 == 3;
+            (void)(missing ? gaps.AppendNull() : gaps.Append(x2[i]));
+            original[ids[i]] = missing ? NAN : x2[i];
+        }
+        std::shared_ptr<arrow::Array> gap_array;
+        (void)gaps.Finish(&gap_array);
+        source_with("cox_gaps", *base->SetColumn(base->schema()->GetFieldIndex("x2"), arrow::field("x2", arrow::float64()),
+                                                 std::make_shared<arrow::ChunkedArray>(gap_array)));
+        const auto document = Parse(StepsGraph(
+            "cox_gaps", {{gui::NodeType::FillMissingValues, "Missing Value", {{"strategy", "mean"}, {"columns", "x2"}}},
+                         CoxStep("x1,x2,x3", 0.1)},
+            all_train));
+        std::vector<cyxwiz::CrossValidationFoldData> folds;
+        cyxwiz::CrossValidationCallbacks callbacks;
+        callbacks.on_fold_data = [&folds](const cyxwiz::CrossValidationFoldData& data) { folds.push_back(data); };
+        cyxwiz::CrossValidationSettings settings;
+        settings.seed = 9;
+        const auto r = cyxwiz::RunFittedModelCrossValidation(cyxwiz::CrossValidationGraph{document.nodes, document.links, roots},
+                                                             settings, callbacks);
+        Check(r.ok && folds.size() == 5, "five folds with a Missing Value step before the Cox Model" +
+                                             (r.error.empty() ? "" : ": " + r.error));
+        double pool_sum = 0.0;
+        int pool_count = 0;
+        for (const auto& [id, value] : original)
+            if (!std::isnan(value)) pool_sum += value, ++pool_count;
+        const double pool_mean = pool_count ? pool_sum / pool_count : NAN;
+        bool every_fill_its_own = !folds.empty(), any_differs = false;
+        std::string fills;
+        for (const auto& data : folds) {
+            double sum = 0.0;
+            int count = 0;
+            for (const auto& id : Texts(data.train, "id"))
+                if (!std::isnan(original[id])) sum += original[id], ++count;
+            const double fold_mean = count ? sum / count : NAN;
+            const auto held_ids = Texts(data.held_out, "id");
+            const auto held_x2 = Doubles(data.held_out, "x2");
+            int filled = 0;
+            for (size_t i = 0; i < held_ids.size() && i < held_x2.size(); ++i) {
+                if (!std::isnan(original[held_ids[i]])) continue;
+                ++filled;
+                every_fill_its_own = every_fill_its_own && std::abs(held_x2[i] - fold_mean) < 1e-9;
+            }
+            every_fill_its_own = every_fill_its_own && filled > 0;
+            any_differs = any_differs || std::abs(fold_mean - pool_mean) > 1e-6;
+            fills += " " + Num(fold_mean, 5);
+        }
+        Check(every_fill_its_own && any_differs,
+              "each fold's held-out gaps are filled with the mean of that fold's training rows:" + fills + " (all rows " +
+                  Num(pool_mean, 5) + ")");
+    }
     std::cout << "Columns the steps make (Rename Columns before the Cox Model)\n";
     {
         // The source names the time 'days', the event 'status' and the

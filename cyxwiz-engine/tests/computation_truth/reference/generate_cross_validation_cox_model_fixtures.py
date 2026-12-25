@@ -9,9 +9,10 @@ x1 x2 x3 (4 decimals), duration, event, group, variant. Read from that file, not
 cross-validation truths stand on the same table. One more column here, flag: 1 on a fixed quarter of
 the rows of fold 2 of repeat 1 (rng 2723), 0 on every other row, so that fold's training rows hold one
 value of it and the Engine leaves it out of that fold's fit.
-Given folds: repeat 1 is that fixture's fold of each row (event-stratified, rng 272); repeat 3 is dealt
-here the same way with rng 274 (the seed + repeat - 1 rule the Engine's own repeats follow). The C++
-test runs each as given folds (one repeat each).
+Given folds: repeat 1 is that fixture's fold of each row (event-stratified, rng 272); repeat 3 is a
+second set dealt here the same way with rng 274. The C++ test hands each to the Engine as given folds
+(one repeat each), so the fits and scores are compared on the same folds; the Engine's own draw of a
+repeat's folds is not compared here.
 Fit, per fold set, penalizer p in {0.0, 0.1} and fold k: lifelines CoxPHFitter(penalizer=p,
 l1_ratio=0) (Efron ties, fit_options precision 1e-12, r_precision 1e-14, max_steps 500) on the rows
 not in fold k, features x1 x2 x3 rounded to float32 first (the Cox Model node reads features as
