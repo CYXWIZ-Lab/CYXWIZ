@@ -55,7 +55,7 @@ struct LinkFlow {
     bool split_part = false;    // Data Split to the Data Loader: the part the run reads now
     // "56,000 rows", the batch shape "64 x 784", "64 labels", "32 x 46" ...;
     // empty: not known
-    std::string tag;
+    std::string tag{};
 };
 
 struct FlowGraph {
