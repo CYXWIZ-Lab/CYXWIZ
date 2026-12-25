@@ -462,6 +462,7 @@ inline bool IsArrayFireTrainingLoss(gui::NodeType type) {
         case gui::NodeType::TripletLoss:
         case gui::NodeType::ContrastiveLoss:
         case gui::NodeType::CosineEmbeddingLoss:
+        case gui::NodeType::AngularMarginLoss:
         case gui::NodeType::SoftDiceLoss:
         case gui::NodeType::TverskyLoss:
         case gui::NodeType::JaccardLoss:

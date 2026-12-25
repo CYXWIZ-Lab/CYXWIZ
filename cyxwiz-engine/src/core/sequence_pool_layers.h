@@ -23,7 +23,9 @@
 // element-wise merge (Add, Multiply, Average) or a Concatenate / Split on the
 // feature axis keeps it. A global pool fed a sequence pools each feature over
 // the steps (SequencePoolModule, batch-first), reading each row's length when
-// the run has lengths. The Conv1D section's closing pool runs on [L, C, N]
+// the run has lengths; so does an Attentive Pool (AttentivePoolModule). That
+// one and a Squeeze-Excitation on steps are batch-first always: a run of
+// layers holding one is no Conv1D section. The section's closing pool runs on [L, C, N]
 // (SequencePoolModule, time-first, sequence_conv_section.h), reading each
 // row's steps after the section's windows; a feature map's on [H, W, C, N].
 
@@ -126,6 +128,10 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
         case gui::NodeType::Conv1D:
         case gui::NodeType::MaxPool1D:
         case gui::NodeType::AvgPool1D:
+        // Each step times its row's one value per channel, worked out from the
+        // row's real steps; the padded steps become 0. (On a feature map no
+        // sequence reaches it.)
+        case gui::NodeType::SqueezeExcitation:
             return {false, true, true};
         default:
             // The element-wise activations and Dropout keep each step;
@@ -309,6 +315,13 @@ inline bool ClosesSequenceConvSection(const TrainingConfiguration& config, size_
 inline bool BuildsSequencePoolModule(const TrainingConfiguration& config, size_t index) {
     if (index >= config.layers.size() || !spatial::IsGlobalPoolLayer(config.layers[index].type)) return false;
     return PoolsSequenceSteps(config, index) || ClosesSequenceConvSection(config, index);
+}
+
+// Layer `index` ends a sequence with one row of values from its steps and can
+// read each row's length: a global pool on steps, or an Attentive Pool.
+inline bool EndsStepsByPooling(const TrainingConfiguration& config, size_t index) {
+    return index < config.layers.size() && (config.layers[index].type == gui::NodeType::AttentivePool ||
+                                            BuildsSequencePoolModule(config, index));
 }
 
 }  // namespace cyxwiz

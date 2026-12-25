@@ -857,6 +857,12 @@ Node types for ML model building.
 - `KaldiFilterbank`: audio features: log mel energies as Kaldi computes them
 - `Chroma`: audio features: how much of each note of the octave a frame holds
 - `VoiceActivity`: the recordings without their silence, before a clip is cut from them
+
+**Telling classes apart by an embedding**
+
+- `AttentivePool`: each channel's mean and spread over time, weighed by a learned attention
+- `CosineDense`: how well the direction of its input fits each class, times a scale
+- `AngularMarginLoss`: cross entropy where the right class has to win by an angle
 - `Unknown`: Special sentinel value.
 
 ## PinType

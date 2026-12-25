@@ -118,6 +118,7 @@ MLNode CreateGraphNode(NodeType type,
 
         case NodeType::GlobalMaxPool:
         case NodeType::GlobalAvgPool:
+        case NodeType::AttentivePool:
         case NodeType::AdaptiveAvgPool: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
@@ -262,7 +263,8 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::LinearAttention:
         case NodeType::LengthRegulator:
         case NodeType::MonotonicAlignment:
-        case NodeType::DurationAverage: {
+        case NodeType::DurationAverage:
+        case NodeType::CosineDense: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -628,6 +630,7 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::ContrastiveLoss:
         case NodeType::CosineEmbeddingLoss:
         case NodeType::TripletLoss:
+        case NodeType::AngularMarginLoss:
         case NodeType::PairMetrics:
         case NodeType::RetrievalMetrics:
         case NodeType::EmbeddingOutput:

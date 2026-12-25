@@ -1,6 +1,7 @@
 #include "model_summary_presentation.h"
 
 #include "spatial_layer_shapes.h"
+#include "speaker_layers.h"
 #include "transformer_configuration_policy.h"
 
 #include <algorithm>
@@ -66,6 +67,8 @@ bool IsZeroCostLayer(gui::NodeType type) {
         case gui::NodeType::MonotonicAlignment:
         case gui::NodeType::DurationAverage:
         case gui::NodeType::SqueezeExcitation:
+        case gui::NodeType::AttentivePool:
+        case gui::NodeType::CosineDense:
         case gui::NodeType::PluginCustom:
             return false;
         default:
@@ -121,6 +124,7 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
     try {
         switch (layer.type) {
             case gui::NodeType::Dense:
+            case gui::NodeType::CosineDense:
             case gui::NodeType::TimeDistributed:
                 cost.kind = LayerCostKind::Dense;
                 break;
@@ -210,6 +214,13 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 if (channels == 0) return NotCounted("its input has no channels yet");
                 cost.kind = LayerCostKind::SqueezeExcitation;
                 cost.hidden = static_cast<long long>(spatial::ResolveSqueezeExcitation(channels, layer.parameters).squeeze);
+                break;
+            }
+            case gui::NodeType::AttentivePool: {
+                const AttentivePoolSettings settings = ResolveAttentivePool(layer.parameters);
+                cost.kind = LayerCostKind::AttentivePool;
+                cost.hidden = static_cast<long long>(settings.attention_size);
+                cost.context = settings.context;
                 break;
             }
             default:

@@ -10,6 +10,7 @@
 #include "sequence_pool_layers.h"
 #include "sha256_digest.h"
 #include "spatial_layer_shapes.h"
+#include "speaker_layers.h"
 #include "spatial_sequential_head.h"
 #include "training_parameter_contract.h"
 #include "transformer_configuration_policy.h"
@@ -301,6 +302,17 @@ LayerState StateOf(const TrainingConfiguration& config, const CompiledLayer& lay
             }
             break;
         }
+        case T::AttentivePool: {
+            const AttentivePoolSettings settings = ResolveAttentivePool(layer.parameters);
+            weight("attention_weight", Shape({settings.attention_size, Times(width, size_t{settings.context ? 3u : 1u})}));
+            weight("attention_bias", Shape({settings.attention_size}));
+            weight("score_weight", Shape({width, settings.attention_size}));
+            weight("score_bias", Shape({width}));
+            break;
+        }
+        case T::CosineDense:
+            weight("weight", Shape({Known(layer.units > 0 ? static_cast<size_t>(layer.units) : 0), width}));
+            break;
         default:
             state.known = layer.type != T::PluginCustom && !frozen::LayerNodeHoldsWeights(layer.type);
             break;
@@ -459,6 +471,7 @@ private:
             if (on_paths_ && layer.input_shape.size() == 2 &&
                 (layer.type == T::Conv1D || BuildsSequenceBatchNorm(config_, i)))
                 channels = Known(layer.input_shape[1]);
+            if (spatial::SqueezesSequenceSteps(layer.type, layer.input_shape)) channels = Known(layer.input_shape[1]);
 
             Width width = InputWidth(layer);
             if (const auto rows = i == 0 ? ChainRowsAsSteps(config_) : std::vector<size_t>{}; !rows.empty()) {

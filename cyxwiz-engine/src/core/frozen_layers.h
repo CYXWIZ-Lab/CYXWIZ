@@ -31,6 +31,8 @@ inline bool LayerNodeHoldsWeights(gui::NodeType type) {
         case gui::NodeType::GroupNorm:
         case gui::NodeType::InstanceNorm:
         case gui::NodeType::SqueezeExcitation:
+        case gui::NodeType::AttentivePool:
+        case gui::NodeType::CosineDense:
         case gui::NodeType::LSTM:
         case gui::NodeType::GRU:
         case gui::NodeType::RNN:

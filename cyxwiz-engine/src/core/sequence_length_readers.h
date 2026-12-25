@@ -7,7 +7,8 @@
 // non-causal Multi-Head Attention, Transformer Encoder and non-causal Linear
 // Attention (2.5g: padded keys get no attention; a causal attention needs no
 // key mask, Q26), and a Global Avg / Max Pool that pools the steps (251.10a:
-// each row over its own steps, sequence_pool_layers.h), and Conv1D and Max /
+// each row over its own steps, sequence_pool_layers.h) or an Attentive Pool or a
+// Squeeze-Excitation on the steps (251.21e), and Conv1D and Max /
 // Avg Pool 1D with the global pool closing their section (251.10b: each reads
 // its rows' own steps after the windows before it), a Batch Norm inside
 // that section (251.10d: each channel over the rows' real steps), and in a
@@ -69,20 +70,23 @@ inline bool BoolParameter(const std::map<std::string, std::string>& parameters, 
 // SequenceLengthReader module per such layer, in layer order): the recurrent
 // and attention layers, Conv1D and the 1-D pools, a Batch Norm on their steps
 // (SequenceBatchNormModule), a Flatten on sequence paths
-// (SequenceStepsFlattenModule), and the global pools built as
-// SequencePoolModule.
+// (SequenceStepsFlattenModule), a Squeeze-Excitation on steps
+// (SequenceSqueezeExcitationModule), the Attentive Pool, and the global pools
+// built as SequencePoolModule.
 inline bool TakesSequenceLengths(const TrainingConfiguration& config, size_t index) {
     const gui::NodeType type = config.layers[index].type;
     return type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN ||
            type == gui::NodeType::MultiHeadAttention || type == gui::NodeType::TransformerEncoder ||
            type == gui::NodeType::LinearAttention || spatial::IsSequenceWindowLayer(type) ||
            BuildsSequenceBatchNorm(config, index) || BuildsSequenceStepsFlatten(config, index) ||
-           BuildsSequencePoolModule(config, index);
+           spatial::SqueezesSequenceSteps(type, config.layers[index].input_shape) ||
+           EndsStepsByPooling(config, index);
 }
 
 // Layer `index` reads the lengths when the padded steps reach it: a
-// non-causal attention, a recurrent layer, Conv1D and the 1-D pools, a global
-// pool over the steps or closing the Conv1D section.
+// non-causal attention, a recurrent layer, Conv1D and the 1-D pools, a
+// Squeeze-Excitation on steps, a global pool over the steps or closing the
+// Conv1D section, an Attentive Pool.
 inline bool ReadsSequenceLengths(const TrainingConfiguration& config, size_t index) {
     const auto& layer = config.layers[index];
     if (layer.type == gui::NodeType::MultiHeadAttention || layer.type == gui::NodeType::LinearAttention)
@@ -279,7 +283,7 @@ inline std::vector<SequenceLengthsClash> SequenceLengthsClashes(const TrainingCo
     return clashes;
 }
 
-// A Global Avg / Max Pool over a sequence's steps, or the first Conv1D or 1-D
+// A Global Avg / Max Pool or an Attentive Pool over a sequence's steps, or the first Conv1D or 1-D
 // pool on another layer's steps, in a run whose batches carry each row's
 // length, that the lengths do not reach: the layer where they stopped (the
 // nearest one before it that they reached and could not pass), or the layer
@@ -291,7 +295,8 @@ inline std::optional<size_t> SequenceLengthsStop(const TrainingConfiguration& co
     if (spatial::IsSequenceWindowLayer(config.layers[index].type)) {
         const SequencePath path = ResolveSequencePaths(config).inputs[index];
         if (!path.steps || !path.origin || path.conv_steps) return std::nullopt;
-    } else if (!PoolsSequenceSteps(config, index)) {
+    } else if (!PoolsSequenceSteps(config, index) &&
+               config.layers[index].type != gui::NodeType::AttentivePool) {
         return std::nullopt;
     }
     std::vector<bool> padded;

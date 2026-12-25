@@ -143,6 +143,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::LengthRegulator:
         case NodeType::MonotonicAlignment:
         case NodeType::DurationAverage:
+        case NodeType::CosineDense:
             return "Core Layers";
 
         // Convolutional
@@ -159,6 +160,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::AvgPool1D:
         case NodeType::GlobalMaxPool:
         case NodeType::GlobalAvgPool:
+        case NodeType::AttentivePool:
         case NodeType::AdaptiveAvgPool:
             return "Pooling";
 
@@ -264,6 +266,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::NLLLoss:
         case NodeType::PreferencePairLoss:
         case NodeType::CoxLoss:
+        case NodeType::AngularMarginLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -353,6 +356,24 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "For image classification, use after Flatten layer",
             "Last Dense should match number of classes for classification"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::CosineDense] = {
+        "Cosine Dense",
+        "Says how well the direction of its input fits each class, from -1 to 1, times a scale. How large the "
+        "input is (how loud or long a voice is) does not count.",
+        "output c = scale x cos(x, w_c), no bias. A Softmax over it gives each class's share, as after a Dense.",
+        {
+            {"classes", "One for each Train class (counted from the data when the graph compiles), or typed"},
+            {"num_classes", "The number of classes, when typed"},
+            {"scale", "How sharp the choice between classes is (30 is usual); an Angular Margin Loss reads it from here"}
+        },
+        {
+            "Last in a model that tells people apart: Dense(192) -> Cosine Dense -> Angular Margin Loss",
+            "Comparing two recordings uses the layer before it, not its classes",
+            "Its width has to be the number of Train classes"
         },
         "Core Layers"
     };
@@ -558,6 +579,25 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Pooling"
     };
 
+    docs_[NodeType::AttentivePool] = {
+        "Attentive Pool",
+        "The mean and the spread of each channel over time, where the model learns which moments count: a clear "
+        "vowel more than a breath. Ends a sequence with one row of numbers, the pooling of speaker models such "
+        "as ECAPA-TDNN.",
+        "[steps, C] -> [2C]. Per channel: weights = Softmax over the clip's own steps of Dense(C)(Tanh("
+        "Dense(attention size)(step))); the weighted mean, then sqrt(weighted variance + 1e-5). The padding is "
+        "never read when the batch carries each row's length.",
+        {
+            {"attention_size", "Width of the layer that weighs the moments (128 is usual)"},
+            {"context", "Weigh each moment against the clip's own mean and spread too"}
+        },
+        {
+            "After the last Conv1D block, before the Dense that gives the embedding",
+            "Global Avg Pool with Mean + std is the same with every moment weighing the same"
+        },
+        "Pooling"
+    };
+
     docs_[NodeType::AdaptiveAvgPool] = {
         "Adaptive Average Pooling",
         "Average-pools a feature map to a fixed output_size x output_size, whatever its input size.",
@@ -628,9 +668,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::SqueezeExcitation] = {
         "Squeeze-Excitation",
-        "Scales each channel of a feature map by a learned value between 0 and 1, worked out from the "
-        "channels' means: the model learns which channels matter for each image.",
-        "mean over the map -> Dense(hidden width) -> activation -> Dense(C) -> gate -> multiply.",
+        "Scales each channel of a feature map, or of a sound's steps, by a learned value between 0 and 1, worked "
+        "out from the channels' means: the model learns which channels matter for each image or recording.",
+        "mean over the map (a sequence: over each row's own steps) -> Dense(hidden width) -> activation -> Dense(C) -> gate -> multiply.",
         {
             {"width_mode", "Hidden width from the channels / Reduction, or a typed number"},
             {"reduction", "The gate's hidden width is C / reduction, at least 1"},
@@ -640,7 +680,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"use_bias", "A bias on both Dense steps"}
         },
         {
-            "After a convolution block, before the next one (SENet, MobileNetV3, EfficientNet)",
+            "After a convolution block, before the next one (SENet, MobileNetV3, EfficientNet; Conv1D blocks for sound)",
             "Adds few parameters: about 2 x C x C / reduction"
         },
         "Normalization"
@@ -1616,6 +1656,25 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Loss Functions"
     };
 
+    docs_[NodeType::AngularMarginLoss] = {
+        "Angular Margin Loss",
+        "Cross entropy where the right class has to win by an angle, not just win. It pulls one class's rows "
+        "together and pushes classes apart, so the layer before the Cosine Dense also tells apart people, faces or "
+        "products the model never saw.",
+        "Cross entropy with scale x cos(angle + margin) for the right class and scale x cos(angle) for the others "
+        "(ArcFace, AAM-Softmax). The scale is the Cosine Dense's.",
+        {
+            {"margin", "The angle to win by, in radians (0.2 = 11 degrees, usual for voices)"},
+            {"grow_epochs", "The epoch the margin has grown to its value by, from 0 in the first"}
+        },
+        {
+            "Takes a Cosine Dense only",
+            "Validation always reads the whole margin; a resumed run goes on at its own epoch",
+            "Judge the run by a Pair Metrics node's equal error rate, with the Data Split's parts made of whole classes"
+        },
+        "Loss Functions"
+    };
+
     docs_[NodeType::SoftDiceLoss] = {
         "Soft Dice Loss",
         "Dice overlap loss for segmentation-style probability masks. "
@@ -2004,6 +2063,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"train_ratio", "Fraction for training when a role is derived (e.g., 0.8)"},
             {"val_ratio", "Fraction for validation when derived from Train (e.g., 0.1)"},
             {"test_ratio", "Fraction for test when derived from Train (e.g., 0.1)"},
+            {"parts_of", "Rows, or whole classes: a class in one part only, so Validation and Test are about classes "
+                         "the model never saw. A Pair Metrics or Retrieval Metrics node then judges the run"},
             {"stratified", "Preserve class distribution when labels allow (not for text sequences); with a regression loss, each quantile bin of the target"},
             {"shuffle", "Shuffle the rows before splitting them (seeded); off cuts them in file order. "
                         "Time series are always cut in time order"},

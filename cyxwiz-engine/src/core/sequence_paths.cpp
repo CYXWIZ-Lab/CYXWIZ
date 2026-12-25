@@ -92,7 +92,8 @@ SequencePath PathAfterLayer(const TrainingConfiguration& config, size_t index, c
         out = in;
         out.steps = rule.starts || in.steps;
         out.conv_steps = in.conv_steps &&
-                         (spatial::IsShapePreservingLayer(layer.type) || layer.type == gui::NodeType::PReLU);
+                         (spatial::IsShapePreservingLayer(layer.type) || layer.type == gui::NodeType::PReLU ||
+                          layer.type == gui::NodeType::SqueezeExcitation);
         return out;
     }
     // [T, 1] -> [T]: one value a step, on the same axis (a durations head).

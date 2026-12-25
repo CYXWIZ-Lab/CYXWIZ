@@ -58,6 +58,7 @@ const char* NodeTypeName(gui::NodeType type) {
         case gui::NodeType::ContrastiveLoss: return "Contrastive Loss";
         case gui::NodeType::CosineEmbeddingLoss: return "Cosine Embedding Loss";
         case gui::NodeType::TripletLoss: return "Triplet Loss";
+        case gui::NodeType::AngularMarginLoss: return "Angular Margin Loss";
         case gui::NodeType::ClassificationMetricsNode:
             return "Classification Metrics";
         case gui::NodeType::RegressionMetricsNode:
@@ -120,6 +121,7 @@ std::vector<size_t> ExpectedTargetShape(
         case gui::NodeType::CrossEntropyLoss:
         case gui::NodeType::FocalLoss:
         case gui::NodeType::NLLLoss:
+        case gui::NodeType::AngularMarginLoss:
         case gui::NodeType::PreferencePairLoss:
             return {1};
         // A time and an event per row.

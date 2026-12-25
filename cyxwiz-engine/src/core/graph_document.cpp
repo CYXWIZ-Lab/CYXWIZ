@@ -26,7 +26,7 @@ bool TryReadSerializedNodeType(const nlohmann::json& node_json,
     }
 
     const int type_value = node_json["type"].get<int>();
-    if (type_value < 0 || type_value >= static_cast<int>(NodeType::Unknown)) {
+    if (type_value < 0 || type_value >= static_cast<int>(NodeType::Unknown) || IsReservedNodeTypeNumber(type_value)) {
         spdlog::error("Serialized node '{}' has unsupported node type id {}",
                       node_json.value("name", "<unnamed>"),
                       type_value);

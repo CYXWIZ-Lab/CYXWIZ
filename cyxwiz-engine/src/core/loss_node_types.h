@@ -32,6 +32,7 @@ inline bool IsBuiltInLossNodeType(gui::NodeType type) {
         case gui::NodeType::CosineEmbeddingLoss:
         case gui::NodeType::PreferencePairLoss:
         case gui::NodeType::CoxLoss:
+        case gui::NodeType::AngularMarginLoss:
             return true;
         default:
             return false;

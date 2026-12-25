@@ -1262,6 +1262,10 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::GlobalAvgPool, PipelineTrainingSupportRole::ModelLayer,
          "compiled as the ArrayFire global average pool that ends a spatial or Conv1D section with [N,C] rows, "
          "or pools a sequence's steps reading each row's length (mean, or mean + std: [N,2C])"},
+        {gui::NodeType::AttentivePool, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a trainable ArrayFire attentive pool over a sequence's steps reading each row's length: [N,2C]"},
+        {gui::NodeType::CosineDense, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a trainable ArrayFire layer: scale x cosine between each row and each class"},
         {gui::NodeType::AvgPool2D, PipelineTrainingSupportRole::ModelLayer,
          "compiled as an ArrayFire pooling layer"},
         {gui::NodeType::ConvTranspose2D, PipelineTrainingSupportRole::ModelLayer,
@@ -1275,7 +1279,8 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::InstanceNorm, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable instance-normalisation layer"},
         {gui::NodeType::SqueezeExcitation, PipelineTrainingSupportRole::ModelLayer,
-         "compiled as a trainable Squeeze-Excitation layer"},
+         "compiled as a trainable Squeeze-Excitation layer on a feature map, or on a sequence's steps reading each "
+         "row's length"},
         {gui::NodeType::LayerNorm, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable CPU-backed transformer normalization layer"},
         {gui::NodeType::CrossAttention, PipelineTrainingSupportRole::ModelLayer,
@@ -1445,6 +1450,8 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled into training loss configuration over the stacked pair embeddings"},
         {gui::NodeType::CosineEmbeddingLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration over the stacked pair embeddings"},
+        {gui::NodeType::AngularMarginLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over a Cosine Dense's output, with its scale"},
 
         {gui::NodeType::SGD, PipelineTrainingSupportRole::Optimizer,
          "compiled into training optimizer configuration"},

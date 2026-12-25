@@ -118,6 +118,8 @@ PredictionForm PredictionFormOfNode(gui::NodeType type) {
         case gui::NodeType::TransformerDecoder:
         case gui::NodeType::PositionalEncoding:
         case gui::NodeType::SqueezeExcitation:
+        case gui::NodeType::AttentivePool:
+        case gui::NodeType::CosineDense:
         case gui::NodeType::Upsample:
         case gui::NodeType::PixelShuffle:
             return PredictionForm::Scores;
@@ -171,6 +173,7 @@ std::string LossDisplayName(gui::NodeType loss_type) {
         case gui::NodeType::TripletLoss: return "Triplet Loss";
         case gui::NodeType::ContrastiveLoss: return "Contrastive Loss";
         case gui::NodeType::CosineEmbeddingLoss: return "Cosine Embedding Loss";
+        case gui::NodeType::AngularMarginLoss: return "Angular Margin Loss";
         default: return "The loss";
     }
 }
