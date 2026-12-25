@@ -278,7 +278,7 @@ bool VoiceModel::Hear(const std::vector<std::filesystem::path>& recordings, cons
             heard_[keys[begin + r]] = std::move(voice);
         }
     }
-    return true;
+    return !stopped();  // also when it was stopped during the last batch
 }
 
 std::vector<float> VoiceModel::VoiceOf(const std::vector<std::vector<float>>& embeddings) const {
