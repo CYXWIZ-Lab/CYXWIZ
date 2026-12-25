@@ -5,7 +5,7 @@ type: reference
 area: general
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: main-window
 last_reviewed: 2026-12-03
 related:
