@@ -555,6 +555,7 @@ private:
     bool GivesGradient(size_t unit, size_t slot) const {
         switch (contract_.units[unit].type) {
             case T::MonotonicAlignment:
+            case T::DurationAverage:
             case T::TensorCompare:
             case T::TensorLogicalMask: return false;
             case T::LengthRegulator: return slot == 0;  // not its durations
@@ -584,9 +585,9 @@ private:
                 if (pin == pins.end()) break;
                 return {unit->second, static_cast<size_t>(pin - pins.begin()), {}};
             }
-            if (node_id == config_.field_node_id)
-                for (const auto& field : config_.fields)
-                    if (field.pin_id == pin_id) return {std::nullopt, 0, field.name};
+            // The Data Loader's parts, and a Pitch node's two of its own.
+            for (const auto& field : config_.fields)
+                if (plan.NodeOf(field) == node_id && field.pin_id == pin_id) return {std::nullopt, 0, field.name};
             if (node_id == plan.data_node_id)
                 return {std::nullopt, 0, pin_id == plan.label_pin_id ? kLabelsPart : kInputPart};
             const auto edge = std::find_if(plan.edges.begin(), plan.edges.end(),
@@ -635,11 +636,13 @@ private:
                 FlowFor(CutValueKind::Lengths, unit_of_layer_.at(*made_by[i]), 0, config_.layers[*made_by[i]].frames_part)
                     .readers.push_back({unit, 0, false});
             }
-            // The two layers that take the tokens' and the frames' lengths by
+            // The layers that take the tokens' or the frames' lengths by
             // slot, as RouteSequenceLengths gives them.
             if (layer.type == T::MonotonicAlignment) {
                 for (const char* part : {kSpeechTextField, kSpeechAudioField})
                     if (config_.FieldNamed(part)) ReadLengths(unit, part);
+            } else if (layer.type == T::DurationAverage) {
+                if (text) ReadLengths(unit, kSpeechTextField);
             } else if (MakesSequenceLengths(config_, i)) {
                 const auto& reaching = fields[i];
                 const bool reads_text = text && std::find(reaching.begin(), reaching.end(), *text) != reaching.end();
