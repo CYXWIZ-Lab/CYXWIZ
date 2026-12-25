@@ -1767,6 +1767,9 @@ void TrainingManager::TrainingThreadFunc(
         spdlog::info(
             "TrainingManager: Training completed! Final MAE: {:.4f}, RMSE: {:.4f}",
             final_metrics.train_mae, final_metrics.train_rmse);
+    } else if (success && TrainMeasuredOnly(final_metrics.measure)) {
+        spdlog::info("TrainingManager: Training completed! Final {}: {}", MeasureMidName(*final_metrics.measure),
+                     MeasureWords(*final_metrics.measure, final_metrics.train_measure));
     } else if (success) {
         spdlog::info("TrainingManager: Training completed! Final acc: {:.2f}%",
                      final_metrics.train_accuracy * 100);
