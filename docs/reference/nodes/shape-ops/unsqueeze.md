@@ -79,3 +79,9 @@ unsqueeze(0) adds batch dim, unsqueeze(-1) adds at end.
 
 - Add batch dim: unsqueeze(0)
 - Add channel dim: unsqueeze(1)
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech

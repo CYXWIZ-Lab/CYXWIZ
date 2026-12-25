@@ -425,6 +425,8 @@ GetPipelineFailClosedRuntimeCapabilities() {
          gui::NodeType::Spectrogram, std::nullopt, false},
         {"MelSpectrogram", "MelSpectrogram is computed for training batches (Train, Run Test, Local Debug); a pipeline run does not compute audio features",
          gui::NodeType::MelSpectrogram, std::nullopt, false},
+        {"MelToAudio", "MelToAudio runs in Speak only: it turns the Mel a trained speech model makes into sound; a pipeline run has no model",
+         gui::NodeType::MelToAudio, std::nullopt, false},
         {"MFCC", "MFCC is computed for training batches (Train, Run Test, Local Debug); a pipeline run does not compute audio features",
          gui::NodeType::MFCC, std::nullopt, false},
         {"ReLU", "ReLU is a training model activation node; PipelineExecutor tensor activation execution is not implemented",
@@ -1529,6 +1531,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled into train, validation, and held-out test partition policy"},
         {gui::NodeType::Output, PipelineTrainingSupportRole::TrainingControl,
          "compiled as a terminal training-graph marker without adding a module"},
+        {gui::NodeType::MelToAudio, PipelineTrainingSupportRole::TrainingControl,
+         "compiled as the model's sound output for Speak and left out of the trained graph: a run is the same with "
+         "and without it"},
         {gui::NodeType::StepLR, PipelineTrainingSupportRole::TrainingControl,
          "compiled into the training scheduler, stepped after each completed epoch"},
         {gui::NodeType::CosineAnnealing, PipelineTrainingSupportRole::TrainingControl,

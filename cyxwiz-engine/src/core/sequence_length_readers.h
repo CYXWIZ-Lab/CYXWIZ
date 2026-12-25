@@ -9,9 +9,10 @@
 // key mask, Q26), and a Global Avg / Max Pool that pools the steps (251.10a:
 // each row over its own steps, sequence_pool_layers.h), and Conv1D and Max /
 // Avg Pool 1D with the global pool closing their section (251.10b: each reads
-// its rows' own steps after the windows before it), and a Batch Norm inside
-// that section (251.10d: each channel over the rows' real steps); the walk stops at the
-// first layer that ends or changes the time axis otherwise (a recurrent layer
+// its rows' own steps after the windows before it), a Batch Norm inside
+// that section (251.10d: each channel over the rows' real steps), and in a
+// graph with branches a Batch Norm or a Flatten on a Conv1D's steps (251.20a);
+// the walk stops at the first layer that ends or changes the time axis otherwise (a recurrent layer
 // without return_sequences, Flatten, reshapes, 2-D convolutions and pools,
 // reductions, Dense). Position-wise layers (Embedding, Positional Encoding,
 // Layer Norm, Dropout, Time Distributed, activations, Softmax, the word + POS
@@ -65,15 +66,17 @@ inline bool BoolParameter(const std::map<std::string, std::string>& parameters, 
 
 // Layer `index` is built as a module that can take the lengths (one
 // SequenceLengthReader module per such layer, in layer order): the recurrent
-// and attention layers, Conv1D and the 1-D pools, a Batch Norm inside their
-// section (SequenceBatchNormModule), and the global pools built as
+// and attention layers, Conv1D and the 1-D pools, a Batch Norm on their steps
+// (SequenceBatchNormModule), a Flatten on sequence paths
+// (SequenceStepsFlattenModule), and the global pools built as
 // SequencePoolModule.
 inline bool TakesSequenceLengths(const TrainingConfiguration& config, size_t index) {
     const gui::NodeType type = config.layers[index].type;
     return type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN ||
            type == gui::NodeType::MultiHeadAttention || type == gui::NodeType::TransformerEncoder ||
            type == gui::NodeType::LinearAttention || spatial::IsSequenceWindowLayer(type) ||
-           BuildsSequenceBatchNorm(config, index) || BuildsSequencePoolModule(config, index);
+           BuildsSequenceBatchNorm(config, index) || BuildsSequenceStepsFlatten(config, index) ||
+           BuildsSequencePoolModule(config, index);
 }
 
 // Layer `index` reads the lengths when the padded steps reach it: a
@@ -267,14 +270,21 @@ inline std::vector<SequenceLengthsClash> SequenceLengthsClashes(const TrainingCo
     return clashes;
 }
 
-// A Global Avg / Max Pool over a sequence's steps, in a run whose batches
-// carry each row's length, that the lengths do not reach: the layer where they
-// stopped (the nearest one before it that they reached and could not pass),
-// or the pool itself when none did. Empty when the pool reads them, or the run
-// has none, or the pool does not pool steps. The compiler warns with it. A
-// source with named parts: the lengths of any padded input part.
-inline std::optional<size_t> SequencePoolLengthsStop(const TrainingConfiguration& config, size_t index) {
-    if (!RunHasSequenceLengths(config) || !PoolsSequenceSteps(config, index)) return std::nullopt;
+// A Global Avg / Max Pool over a sequence's steps, or the first Conv1D or 1-D
+// pool on another layer's steps, in a run whose batches carry each row's
+// length, that the lengths do not reach: the layer where they stopped (the
+// nearest one before it that they reached and could not pass), or the layer
+// itself when none did. Empty when the layer reads them, or the run has none,
+// or the layer reads no such steps. The compiler warns with it. A source with
+// named parts: the lengths of any padded input part.
+inline std::optional<size_t> SequenceLengthsStop(const TrainingConfiguration& config, size_t index) {
+    if (!RunHasSequenceLengths(config)) return std::nullopt;
+    if (spatial::IsSequenceWindowLayer(config.layers[index].type)) {
+        const SequencePath path = ResolveSequencePaths(config).inputs[index];
+        if (!path.steps || !path.origin || path.conv_steps) return std::nullopt;
+    } else if (!PoolsSequenceSteps(config, index)) {
+        return std::nullopt;
+    }
     std::vector<bool> padded;
     if (config.HasFields()) {
         const auto reaching = DomainsReachingLayers(config);

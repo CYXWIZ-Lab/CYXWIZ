@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
 
+# Standalone Windows CMake configurations also need the GLFW activation fix.
+# The toolchain runs the manifest install inside project().
+if(CMAKE_HOST_WIN32 AND NOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports" IN_LIST VCPKG_OVERLAY_PORTS
+        AND NOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports/glfw3" IN_LIST VCPKG_OVERLAY_PORTS)
+    list(APPEND VCPKG_OVERLAY_PORTS "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports/glfw3")
+endif()
+
 project(CyxWiz
     VERSION 0.1.0
     DESCRIPTION "CyxWiz visual machine-learning and data workflow platform"

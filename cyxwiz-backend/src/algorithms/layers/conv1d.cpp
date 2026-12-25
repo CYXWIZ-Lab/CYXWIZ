@@ -1,8 +1,9 @@
-// Conv1D on [L, C, N], on the ArrayFire device only. A sparse gather built
-// once per input length takes each output position's dilated window (zero
-// padding reads nothing), and each sample's convolution (each group's, with
-// groups) is one batched matmul straight into the [L_out, F, N] layout; backward scatters the window
-// gradients back with the transposed gather. No unwrap and no reorder:
+// Conv1D on [L, C, N], on the ArrayFire device only (batch first: the input and
+// output turned around that kernel). A sparse gather built once per input length
+// takes each output position's dilated window (zero padding reads nothing), and
+// each sample's convolution (each group's, with groups) is one batched matmul
+// straight into the [L_out, F, N] layout; backward scatters the window gradients
+// back with the transposed gather. The kernel has no unwrap and no reorder:
 // ArrayFire 3.10's CUDA backend fails to compile its unwrap and strided-copy
 // kernels for these shapes. The CPU is ArrayFire's CPU backend.
 #include "cyxwiz/layers/convolution.h"
@@ -10,6 +11,7 @@
 #include "layer_arrayfire_utils.h"
 #include "layer_utils.h"
 #include "sequence_steps_mask.h"
+#include "sequence_time_axis.h"
 
 #include <limits>
 #include <stdexcept>
@@ -206,7 +208,8 @@ Conv1DLayer::Conv1DLayer(int in_channels,
                          int padding,
                          int dilation,
                          bool use_bias,
-                         int groups)
+                         int groups,
+                         SequenceTimeAxis axis)
     : in_channels_(in_channels),
       out_channels_(out_channels),
       kernel_size_(kernel_size),
@@ -215,6 +218,7 @@ Conv1DLayer::Conv1DLayer(int in_channels,
       dilation_(dilation),
       use_bias_(use_bias),
       groups_(groups),
+      axis_(axis),
       gather_(std::make_shared<DeviceGather>()) {
     if (in_channels_ <= 0 || out_channels_ <= 0 || kernel_size_ <= 0 ||
         stride_ <= 0 || padding_ < 0 || dilation_ <= 0) {
@@ -336,6 +340,11 @@ SequenceWindow Conv1DLayer::Window() const {
 
 Tensor Conv1DLayer::Forward(const Tensor& input) {
     has_forward_ = false;
+    if (axis_ == SequenceTimeAxis::TimeFirst) return ForwardTimeFirst(input);
+    return TimeFirstToBatchFirst(ForwardTimeFirst(BatchFirstToTimeFirst(input, "Conv1D")));
+}
+
+Tensor Conv1DLayer::ForwardTimeFirst(const Tensor& input) {
     forward_lengths_.reset();
     output_lengths_.reset();
     const Conv1DGeometry geometry = ValidateConv1DForwardInput(
@@ -399,10 +408,12 @@ Tensor Conv1DLayer::Forward(const Tensor& input) {
 }
 
 Tensor Conv1DLayer::Backward(const Tensor& grad_output) {
-    if (!has_forward_) {
-        throw std::logic_error(
-            "Conv1DLayer::Backward requires a successful Forward call");
-    }
+    if (!has_forward_) throw std::logic_error("Conv1DLayer::Backward requires a successful Forward call");
+    if (axis_ == SequenceTimeAxis::TimeFirst) return BackwardTimeFirst(grad_output);
+    return TimeFirstToBatchFirst(BackwardTimeFirst(BatchFirstToTimeFirst(grad_output, "Conv1D")));
+}
+
+Tensor Conv1DLayer::BackwardTimeFirst(const Tensor& grad_output) {
     const Conv1DGeometry geometry = ValidateConv1DBackwardInput(
         cached_input_,
         grad_output,

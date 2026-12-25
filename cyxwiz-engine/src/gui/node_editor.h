@@ -303,6 +303,8 @@ enum class NodeExecutionState {
 };
 
 class NodeEditor {
+    // tests/test_saved_graph_unsaved.cpp: the unsaved check without a frame loop.
+    friend struct SavedGraphTestAccess;
 public:
     // The window's id. Its title ("CyxWiz Studio · mnist_mlp •") follows the
     // graph; everything that finds, docks or focuses the window uses this.
@@ -363,6 +365,7 @@ public:
 
     // Access to graph data for compilation
     const std::vector<MLNode>& GetNodes() const { return nodes_; }
+    const std::vector<SubgraphData>& GetSubgraphs() const { return subgraphs_; }
     // Configure a node as a double-click does (Properties "Open Dialog...").
     void OpenNodeConfiguration(int node_id) { ConfigureNode(node_id); }
     // A Plot node on images (TOFIX137), for Properties: whether it shows
@@ -644,11 +647,28 @@ public:
     int GetNextLinkId() const { return next_link_id_; }
 
     // Load graph from file (for Asset Browser integration)
-    // Supports both regular graph format and pattern template format
+    // Supports both regular graph format and pattern template format.
+    // False also while the question about unsaved changes is open
+    // (ConfirmReplaceUnsaved): the answer loads it then.
     bool LoadGraph(const std::string& filepath);
 
-    // Load graph from JSON string (for import from .cyxmodel)
+    // Load graph from JSON string (for import from .cyxmodel); false also
+    // while the question about unsaved changes is open, as LoadGraph.
     bool LoadGraphFromString(const std::string& json_string);
+
+    // Replacing the canvas's graph (opening another graph, a model file's
+    // graph, an example) while it has unsaved changes asks first: "Save
+    // changes to e7_linear?" with Save, Don't save and Keep working. True:
+    // go on now (nothing unsaved; a busy graph, whose replacement is then
+    // refused with its own reason; or the retry of an answered question).
+    // False: the question is open, and `retry` runs once after Save (when
+    // the graph saved) or Don't save, never after Keep working. The caller
+    // reports nothing then: it is neither done nor failed. `opening` names
+    // what replaces the graph ("survival.cyxgraph"). A newer request
+    // replaces an open question's. The answer's retry does not ask again.
+    bool ConfirmReplaceUnsaved(const std::string& opening, std::function<void()> retry);
+    // The question's buttons (DrawReplaceQuestion).
+    void AnswerReplaceQuestion(cyxwiz::studio_toolbar::ReplaceAnswer answer);
 
     // The graph on the canvas no longer belongs to a file: Save asks for a
     // name (a starter or template opened from the Engine's own files must not
@@ -984,12 +1004,20 @@ private:
     // does not see the node that names it.
     void KeepNamedStateFiles() const;
     nlohmann::json GraphDocumentJson();
-    // Fingerprint of a saved-graph document (same text settings for save and check).
-    static size_t FingerprintOf(const nlohmann::json& document);
-    // Fingerprint of the current graph, or nullopt when it cannot be captured (logged once per message).
+    // The text of a saved-graph document as the unsaved check compares it
+    // (same text settings for save and check), without what a data load
+    // notes about this session; the fingerprint is its hash.
+    static std::string ComparableText(nlohmann::json document);
+    // The current graph's comparable text and fingerprint, or nullopt when it
+    // cannot be captured (logged once per message).
+    std::optional<std::string> GraphComparableText();
     std::optional<size_t> GraphFingerprint();
     std::string fingerprint_error_;
     size_t saved_fingerprint_ = 0;
+    // The last save's or load's comparable text: when the mark appears, the
+    // log names what differs from it (GraphDocumentChanges), so a change
+    // nobody typed can be traced to what made it.
+    std::string saved_text_;
     int fingerprint_baseline_frames_ = 2;  // take the baseline once a load settles
     double fingerprint_checked_at_ = -1.0;
     // The unsaved check runs only when something may have changed the graph.
@@ -1031,6 +1059,15 @@ private:
     void CarryDockFromOldName();
     bool dock_carried_ = false;
     void DrawStudioDialogs();
+    // "Save changes to e7_linear?" while a replacement waits (ConfirmReplaceUnsaved).
+    void DrawReplaceQuestion();
+    struct ReplaceQuestionState {
+        std::string opening;
+        std::function<void()> retry;
+        std::string error;  // why the last Save did not save
+    };
+    std::optional<ReplaceQuestionState> replace_question_;
+    bool replace_answered_ = false;  // an answered question's retry runs: it does not ask again
     // Actions > Save selection as pattern... (TOFIX178 4e): the dialog, and the
     // notice on the canvas after a save.
     void OpenSavePatternDialog();
@@ -1146,6 +1183,8 @@ private:
     // Shape validation (non-blocking warnings)
     std::vector<ValidationWarning> ValidateShapes();
     bool Is4DOutputNode(NodeType type) const;
+    // Of those, the ones that give a sequence, [batch, steps, channels].
+    static bool GivesSteps(NodeType type);
     bool Expects2DInput(NodeType type) const;
 
     // Graph validation helpers

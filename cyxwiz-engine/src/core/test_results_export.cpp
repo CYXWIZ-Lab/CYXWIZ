@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -66,9 +67,8 @@ std::string RiskText(double risk) { return Shortest(static_cast<float>(risk)); }
 // The same for JSON, whose numbers are doubles: the double nearest that text.
 double RiskNumber(double risk) {
     const std::string text = RiskText(risk);
-    double value = risk;
-    std::from_chars(text.data(), text.data() + text.size(), value);
-    return value;
+    // strtod, not from_chars: Apple's libc++ only has floating from_chars from macOS 26.
+    return std::strtod(text.c_str(), nullptr);
 }
 
 }  // namespace

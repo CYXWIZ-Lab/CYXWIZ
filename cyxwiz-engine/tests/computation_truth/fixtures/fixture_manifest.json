@@ -86,6 +86,11 @@
    "generator": "reference/generate_conv1d_graph_fixtures.py",
    "generator_sha256": "b7a0faa6cd4c0a162c3315d642da115d40797ebb0098c300a673773ff4e9ef68"
   },
+  "conv1d_paths_pytorch.json": {
+   "fixture_sha256": "abf60948e59a9a5327d7f6b6028ac365705f9794f6f7d73faaa7af4b1dcd1154",
+   "generator": "reference/generate_conv1d_paths_fixtures.py",
+   "generator_sha256": "26c3887794412bbca7bc490ffcf57341b7315f41fc0d7e31563c4d5da8e897c4"
+  },
   "conv3d_pytorch.json": {
    "fixture_sha256": "7a5973a16bc476b1fdadd16721b61d633cf029427f68cefef8bcea63785c47ef",
    "generator": "reference/generate_conv3d_fixtures.py",
@@ -101,6 +106,12 @@
    "generator": "reference/generate_cross_validation_fixtures.py",
    "generator_sha256": "62001d0b468da4f48d4f43997809d7bdad6880c848a110a53a69e4bef40384e0",
    "live_skip": "needs the Palmer penguins CSV (not committed): py -3.12 generate_cross_validation_fixtures.py path/to/penguins.csv"
+  },
+  "cross_validation_time_to_event.json": {
+   "fixture_sha256": "bf89b5ebaaf37cc72e4c6965ad8af7ff3c06cfc48e30df3f3b1069dcfb8640e1",
+   "generator": "reference/generate_cross_validation_time_to_event_fixtures.py",
+   "generator_sha256": "8fc2ae0ae8aa5a8411ac8e6cf41a0c07e9b110d62ec772c98b4c63c380c06d5f",
+   "note": "also writes cross_validation_time_to_event_init.pth (the fixed starting weights, 'risk.weight' / 'risk.bias'). Held-out C-index: against the spread of 8 seeds (mean +- max(3 sd, 0.01); each stratum max(3 sd, 0.015)). The best epoch and the best validation C-index are not checked against the seeds: the best epoch is the first on a flat top of the validation curve and moves with the starting weights (epochs 2 .. 50 over the seeds in one fold), and the best validation C-index is a maximum over the epochs. They are checked against the run from the fixed starting weights ('exact'), which the Engine also starts from: the validation C-index after every epoch, the best epoch (or one tying the best) and the held-out C-index."
   },
   "data_parity_audio.json": {
    "fixture_sha256": "de8953f6b29b0fd8c8890aa55766c7c154a97b6f9528c5e2e525a06336949a3f",
@@ -329,9 +340,9 @@
    "generator_sha256": "ce36c0ad5cc5b45a4860e21f36e6741eb925720cc4e5bb6f105167038e907159"
   },
   "regularization_node_pytorch.json": {
-   "fixture_sha256": "52b3990fb9d2fa41eb2e35a5f217af79c3b777d64973afdd92a11772530cf1dc",
+   "fixture_sha256": "94b02a867d6e273953ba6868604cb8b02e05986e90f9cac8d832a832f65f9cb8",
    "generator": "reference/generate_regularization_node_fixtures.py",
-   "generator_sha256": "b86ad756f3c8e8e7879aa4e84053f9d835c4990ef4d3afd183b125dedebfeaa3"
+   "generator_sha256": "e81e3921c16154c5cb8e8e97f218d766a9ca867929cbdb7e591b86fa7f73eab6"
   },
   "resnet18_imagenet.cyxgraph": {
    "fixture_sha256": "13ae686185378c6fbe235e2d44888ba67af0b4651a165d8a57493607e0358f85",
@@ -427,6 +438,16 @@
    "generator": "reference/generate_spatial_layer_fixtures.py",
    "generator_sha256": "e9896ab784b1c7c8f02acf7c8f6af8d3f0f1fe05b93894295ac4cbb9494f296f"
   },
+  "speak_mel_pytorch.json": {
+   "fixture_sha256": "0427f396f10b57661d9174ff5554ef03b139c115cc89a0d702305aa58ac84a76",
+   "generator": "reference/generate_speak_mel_fixtures.py",
+   "generator_sha256": "3d670a736c0663102e24b20c1944707ff7566748a9f5928797d30cd201f1a001"
+  },
+  "speech_conv_pytorch.json": {
+   "fixture_sha256": "b6363e9b8b75d05e15b97870aac257d9216d0220992c78239fe43450f16623e2",
+   "generator": "reference/generate_speech_conv_fixtures.py",
+   "generator_sha256": "80c532f5af148e2045183b2a144317c670641c94a0e1b58c43f63870d78e57b6"
+  },
   "speech_durations_numpy.json": {
    "fixture_sha256": "13b65813ef8c318eb5f7bbbcbcb6b200a00082944f82a0eb975aca6a217c8f67",
    "generator": "reference/generate_speech_durations_fixtures.py",
@@ -473,10 +494,15 @@
    "generator": "reference/generate_time_to_event_fixtures.py",
    "generator_sha256": "bed1372c44f70ea83d9aa74a0944c96659069a5a854b030af7756859059fc83b"
   },
+  "tiny_tts_pytorch.json": {
+   "fixture_sha256": "c85258259d8ac51ba86ba03e33450113e47d0ed5364027db85b31bdfb2f296e9",
+   "generator": "reference/generate_tiny_tts_fixtures.py",
+   "generator_sha256": "4fc36a05bb3f4653ec9e25380716e48c3d133a39a808f286c8846205fdc86e79"
+  },
   "train_trajectory_pytorch.json": {
-   "fixture_sha256": "baf382b3ed75d51b90f94bc0dc4af820f71dc88ac24690a81a6f87960222143c",
+   "fixture_sha256": "0c849275aaeffa4380fc340e0f4776f3952b2d1d4028e8c9bd516c7fc93fa958",
    "generator": "reference/generate_train_trajectory_fixtures.py",
-   "generator_sha256": "3073bc971f12055c6a32967a7411089e4e311485ed272ce700ed3485e20df579",
+   "generator_sha256": "8ae2f82c6661227b378397c296f890ec5cee16f8e3d17cadbef3c3782ee92dbf",
    "note": "made from the committed exports in train_trajectory/ (test_oracle_train --write-exports); the test checks a fresh export equals them and the fixture's export_sha256"
   },
   "training_core_pytorch.json": {

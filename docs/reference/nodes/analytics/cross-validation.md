@@ -17,7 +17,7 @@ related:
 
 Train once per fold; score each fold once.
 
-Holds the settings of Train > Cross-validate: the graph is trained once per fold with fresh weights and scored on the fold it did not see. Data passes through unchanged, so Train trains as usual; the fold table is the second output after a run.
+Holds the settings of Train > Cross-validate: the graph is trained once per fold with fresh weights and scored on the fold it did not see. The data steps before the Data Split run again in each fold and learn from its training rows only, so the fold never shapes them. A time-to-event graph (Cox Loss) is scored by each fold's C-index, with the best epoch picked on a validation part of its training rows. Repeats draw new folds and train them all again. Data passes through unchanged, so Train trains as usual; the fold table is the second output after a run.
 
 | | |
 | --- | --- |
@@ -36,15 +36,19 @@ Holds the settings of Train > Cross-validate: the graph is trained once per fold
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Data** | Dataset | Yes | 1 | The same data, for the rest of the graph |
-| **Results** | Dataset | No | 1 | The last run: one row per fold (rows, scores) |
+| **Results** | Dataset | No | 1 | The last run: one row per training (repeat, fold, rows, scores; time to event: events, best epoch, C-index) |
 
 ## Settings
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | folds | `folds` | Integer | `5` |   | The run | Folds, 2 to 20. |
-| stratified | `stratified` | On / off | `true` |   | The run | Keep each fold's class shares. |
-| seed | `seed` | Integer | `42` |   | The run | Seed for the folds. |
+| repeats | `repeats` | Integer | `1` |   | The run | Repeats, 1 to 10: each draws new folds (the next seed) and trains every fold again, so the mean leans less on one draw of the folds. Folds x repeats trainings in all. |
+| stratified | `stratified` | On / off | `true` |   | The run | Keep each fold's class shares; for a time-to-event graph, its share of events (stratified by the event column). |
+| validation_part | `validation_part` | Choice | `auto` | `auto`, `on`, `off` | The run | Carve a validation part from each fold's training rows (the Data Split's validation share of its training and validation rows) that picks the best epoch and drives early stopping; the fold is scored with that epoch's weights. A time-to-event graph's part keeps the event share even with stratified off. auto: on for a time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs). |
+| By strata | `by_strata` | On / off | `true` |   | The run | Time to event: score each C-index inside the groups of a strata column (Strata column, else the Cox Loss's), then average them. Off: one C-index over all the rows. |
+| Strata column | `strata_column` | Column of the incoming data | (empty) |   | The run | Time to event, with By strata on: the column whose groups each C-index is scored inside, then averaged, with one score per group in the table. Empty: the Cox Loss's strata column. |
+| seed | `seed` | Integer | `42` |   | The run | Seed for the folds (repeat n uses seed + n - 1). |
 | results_table | `results_table` | Text | `cross_validation_results` |   | The run | Name the last run's table is published under. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).

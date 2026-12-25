@@ -159,6 +159,16 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
     return read.error;
 }
 
+std::string ReadMelToAudioNode(const ::gui::MLNode& node, CompiledMelToAudio& compiled) {
+    NodeReader read{node.parameters};
+    read.Whole("griffin_lim_steps", 0, compiled.griffin_lim_steps);
+    read.Real("momentum", compiled.momentum);
+    if (compiled.momentum < 0.0f || compiled.momentum >= 1.0f)
+        read.Refuse("momentum", *read.Find("momentum"), "0 or more and below 1");
+    read.Whole("refine_steps", 0, compiled.refine_steps);
+    return read.error;
+}
+
 int64_t AudioClipSamples(int sample_rate, float seconds) {
     return std::max<int64_t>(1, static_cast<int64_t>(static_cast<float>(sample_rate) * seconds));
 }

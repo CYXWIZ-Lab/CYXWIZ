@@ -63,6 +63,9 @@ struct Header {
     std::string implementation;  // "Implemented", "Planned", "Deprecated", "External"
     ChipKind implementation_kind = ChipKind::Ok;
     std::string badge;
+    // Mel to Audio: "Ready for Speak" or "Needs a fix" from the last compile; empty for every other node.
+    std::string state;
+    bool state_ok = false;
     // The one primary action: "Open Dialog...", "Open Plot window", "Open Dashboard"; empty when none.
     std::string primary_label;
     std::string primary_tip;

@@ -532,6 +532,7 @@ void Properties::RenderHeader(MLNode& node) {
         }
         cyxwiz::ui::Tooltip("Implementation status of this node type");
     }
+    if (!h.state.empty()) ImGui::TextColored(h.state_ok ? t.success : t.error, "%s", h.state.c_str());
     if (!h.badge.empty()) {
         beside(cyxwiz::ui::ChipWidth(h.badge.c_str()), t.space_sm);
         cyxwiz::ui::Chip(h.badge.c_str(), t.text_dim);
@@ -1161,9 +1162,9 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         }
     } else if (param.type == "column") {
         // A column of the data reaching the node (TOFIX178 S0-e); empty keeps
-        // the Data Input's label.
+        // the Data Input's label, or means what the parameter says.
         const auto columns = node_editor_ ? node_editor_->InputColumns(node.id) : std::vector<std::string>{};
-        constexpr const char* kSourceLabel = "(the Data Input's label)";
+        const char* kSourceLabel = cyxwiz::ColumnParameterEmptyChoice(node.type, param.name);
         ImGui::SetNextItemWidth(editor_width);
         if (!columns.empty()) {
             if (ImGui::BeginCombo("##value", value.empty() ? kSourceLabel : value.c_str())) {

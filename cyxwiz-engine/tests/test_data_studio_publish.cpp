@@ -78,6 +78,11 @@ int main() {
     Same(rows[0].last, "15,349 rows \xC2\xB7 14:28:41", "written");
     Same(rows[0].writes, "D:/Project Berean/datasets/staging/tier1_paragraphs.parquet", "the written path, forward slashes");
     Check(rows[0].written && rows[0].tone == Tone::Ok, "written ok");
+    nodes[3].stale = true;
+    const auto stale = OutputRows(nodes, project, exports);
+    Check(stale[0].last == "Rerun" && !stale[0].written && stale[0].tone == Tone::Warn,
+          "an older file is not reported as a current export");
+    nodes[3].stale = false;
 
     nodes[3].error = "ExportParquet: Export failed";
     rows = OutputRows(nodes, project, exports);

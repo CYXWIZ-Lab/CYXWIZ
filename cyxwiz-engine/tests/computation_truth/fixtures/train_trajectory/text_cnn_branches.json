@@ -1,0 +1,37 @@
+{
+  "batch_size": 8,
+  "classes": 3,
+  "held_rows": true,
+  "image_rows": false,
+  "input_shape": [
+    8
+  ],
+  "model": "text_cnn_branches",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Tokens"
+    },
+    {
+      "module": "layer1",
+      "node": "Conv 3"
+    },
+    {
+      "module": "layer2",
+      "node": "Conv 4"
+    },
+    {
+      "module": "layer3",
+      "node": "Conv 5"
+    },
+    {
+      "module": "layer4",
+      "node": "Head"
+    }
+  ],
+  "rows": 40,
+  "summary": "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, three branches (Conv1D 4 of kernel 3 same, 4 valid and 5 valid, ReLU, Global Max Pool over each row's own steps), Concatenate, Dense 3; cross-entropy; SGD momentum",
+  "task": "classification",
+  "token_ids": 20,
+  "token_padding": true
+}

@@ -167,8 +167,8 @@ int main() {
         // WordEmbeddings (TOFIX152) + Max-Abs Scaler, Quantile Transform and
         // Power Transform (TOFIX129 D2) + Hardswish and Hardsigmoid (TOFIX178 1.7) + ReLU6 (TOFIX178 1.9)
         // + Cyx Transformer Decoder (TOFIX124) + Preference Loss (DPO) + Length Regulator (TOFIX251 251.16)
-        // + Cox Loss (TOFIX269 269.1) + Monotonic Alignment (TOFIX251 251.16a).
-        Check(covered.size() == 89,
+        // + Cox Loss (TOFIX269 269.1) + Monotonic Alignment (TOFIX251 251.16a) + Mel to Audio (TOFIX251 251.18).
+        Check(covered.size() == 90,
               "the baseline should record each specialized truth-covered node");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::CoxLoss),
               "Cox Loss should be in specialized truth coverage");
@@ -2236,6 +2236,23 @@ int main() {
         gui::properties_truth::NodeTruthContext context;
         context.nodes = &nodes;
         context.links = &links;
+        {
+            auto sound = MakeNode(9, gui::NodeType::MelToAudio, "Sound");
+            AddInput(sound, 91, "Mel");
+            const auto loose = gui::properties_truth::ResolveNodeTruth(sound, context);
+            const auto* none = FindProperty(loose, "pin.mel");
+            Check(none && HasStatus(*none, gui::properties_truth::TruthStatus::Missing) &&
+                      none->message == "Mel to Audio 'Sound' has nothing on its Mel pin: wire the layer trained against "
+                                       "the Mel, or delete the node.",
+                  "Mel to Audio: nothing on its Mel pin is said");
+            const std::vector<gui::NodeLink> to_sound = {make_link(1, 5, 52, 9, 91)};
+            gui::properties_truth::NodeTruthContext wired = context;
+            wired.links = &to_sound;
+            const auto heard = gui::properties_truth::ResolveNodeTruth(sound, wired);
+            const auto* row = FindProperty(heard, "pin.mel");
+            Check(row && row->effective_value == "Means" && HasStatus(*row, gui::properties_truth::TruthStatus::OK),
+                  "Mel to Audio: the Mel row names its source");
+        }
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::MonotonicAlignment),
               "Monotonic Alignment has truth rows of its own");
         const auto report = gui::properties_truth::ResolveNodeTruth(aligner, context);

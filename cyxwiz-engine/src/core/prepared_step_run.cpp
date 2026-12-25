@@ -15,6 +15,9 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <atomic>
+#include <limits>
 #include <set>
 
 namespace cyxwiz {
@@ -34,7 +37,7 @@ bool WritePipeline(const std::vector<gui::MLNode>& nodes, const std::vector<gui:
     if (!slice) wires.reserve(links.size());
     const bool supplied = slice && policy && policy->Supplies() && slice->count(policy->training_input);
     for (const auto& node : nodes) {
-        if (IsVisualizationNode(node.type)) continue;
+        if (IsOutsideTheModel(node.type)) continue;
         if (slice) {
             const bool extra = supplied && (node.id == policy->validation_input || node.id == policy->test_input);
             if (!slice->count(node.id) && !extra) continue;
@@ -69,6 +72,33 @@ bool WritePipeline(const std::vector<gui::MLNode>& nodes, const std::vector<gui:
     return true;
 }
 
+// The graph under node ids of its own, all above its highest id, so a run
+// with another split registers its tables (named by node id) under names no
+// canvas result has. Each call takes the next block of ids.
+struct OwnIds {
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
+    int offset = 0;
+};
+
+OwnIds WithOwnIds(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    static std::atomic<int> runs{0};
+    int highest = 0;
+    for (const auto& n : nodes) highest = std::max(highest, n.id);
+    const int block = highest + 1;
+    const int turn = 1 + runs.fetch_add(1) % 1000;
+    OwnIds own;
+    own.offset = block <= std::numeric_limits<int>::max() / 1002 ? block * turn : block;
+    own.nodes = nodes;
+    own.links = links;
+    for (auto& n : own.nodes) n.id += own.offset;
+    for (auto& link : own.links) {
+        link.from_node += own.offset;
+        link.to_node += own.offset;
+    }
+    return own;
+}
+
 }  // namespace
 
 bool PipelineJsonFromGraph(const std::vector<gui::MLNode>& nodes,
@@ -86,7 +116,8 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
                              const MaterializationCacheConfig& cache_config,
                              const std::function<bool()>& cancelled,
                              const std::function<void(float, const std::string&)>& progress,
-                             PipelineExecutor* keep_owner) {
+                             PipelineExecutor* keep_owner,
+                             const StepRunOverride* run_override) {
     PreparedStepResult out;
     const NodeIndex index(nodes);
     const gui::MLNode* target = index.Find(node);
@@ -114,7 +145,8 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
         return out;
     }
 
-    if (ProbePreparedData(cache_config, key)) {
+    // A run with another split neither reads nor writes the cache.
+    if (!run_override && ProbePreparedData(cache_config, key)) {
         if (progress) progress(0.1f, "Loading the prepared data from disk");
         std::string error;
         if (const auto loaded =
@@ -132,13 +164,30 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
     // their own, with the graph's split (the Split is not in the run): the
     // steps learn from its Train rows, and the supplied Validation / Test
     // inputs run too, so the steps transform their rows (TOFIX178 S0-g4).
-    const auto policy = TrainingSplitPolicyOf(nodes, links);
+    // A run with another split: its split, its own node ids, its files
+    // under its scratch folder (StepRunOverride).
+    std::optional<TrainingSplitPolicy> policy = TrainingSplitPolicyOf(nodes, links);
+    OwnIds own;
+    int run_node = node;
+    std::set<int> run_slice = slice;
+    if (run_override) {
+        own = WithOwnIds(nodes, links);
+        policy = run_override->policy;
+        for (int* id : {&policy->training_input, &policy->validation_input, &policy->test_input})
+            if (*id >= 0) *id += own.offset;
+        run_node = node + own.offset;
+        run_slice = Upstream(own.links, run_node);
+    }
+    const std::vector<gui::MLNode>& run_nodes = run_override ? own.nodes : nodes;
+    const std::vector<gui::NodeLink>& run_links = run_override ? own.links : links;
     nlohmann::json pipeline_json;
-    if (!WritePipeline(nodes, links, index, policy, pipeline_json, out.error, &slice)) return out;
+    if (!WritePipeline(run_nodes, run_links, NodeIndex(run_nodes), policy, pipeline_json, out.error, &run_slice))
+        return out;
 
     PipelineExecutor executor;
-    executor.SetArtifactRoot(roots.artifacts);
-    executor.SetExportRoot(roots.exports);
+    executor.SetArtifactRoot(run_override ? (run_override->scratch / "artifacts").string() : roots.artifacts);
+    executor.SetExportRoot(run_override ? (run_override->scratch / "exports").string() : roots.exports);
+    executor.KeepWritesUnderRoots(run_override != nullptr);
     executor.SetIngestionCacheRoot(roots.ingestion_cache);
     executor.SetProjectRoot(roots.project);
     executor.SetProgressCallback([&executor, &cancelled, &progress](float value, const std::string& message) {
@@ -152,7 +201,7 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
         executor.ReleaseAll();
         return out;
     }
-    const auto result = executor.NodeResults().find(node);
+    const auto result = executor.NodeResults().find(run_node);
     if (!ran || result == executor.NodeResults().end() || result->second.empty()) {
         out.error = executor.GetLastError().empty() ? "'" + target->name + "' gave no result" : executor.GetLastError();
         executor.ReleaseAll();
@@ -160,6 +209,11 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
     }
     out.ok = true;
     out.dataset = result->second;
+    if (run_override) {
+        if (keep_owner) keep_owner->AdoptOwnership(executor);
+        else executor.ReleaseAll({out.dataset});
+        return out;
+    }
     KeepTrainingInputTable(run_start, out.dataset);
 
     if (key.cacheable) {

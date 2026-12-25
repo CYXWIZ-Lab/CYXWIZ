@@ -1,7 +1,8 @@
-## Inside a Conv1D section
+## On a Conv1D's steps
 
-Between a model's first Conv1D and the Flatten or global pool that ends its
-section, Batch Norm runs on `[L, C]` samples as `torch.nn.BatchNorm1d(C)` on
+In a model with Conv1D or 1-D pool layers, Batch Norm on a sequence's steps (a
+Conv1D's, or those of a layer after or beside it, such as an LSTM that returns
+its sequences) runs on `[L, C]` samples as `torch.nn.BatchNorm1d(C)` on
 `[N, C, L]`: one mean and variance per channel, over the batch and every
 step. Put it after each Conv1D, as raw-waveform networks such as M5 do (see
 `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`).
@@ -32,6 +33,7 @@ momentum 0.1, the running mean 0 and variance 1, the step `x = 2` gives
 last batch of one short clip does not end the run. Keep the batch size at 2
 or more for statistics worth learning from.
 
-Before the first Conv1D, a Batch Norm reads each sample as one row of
+As the first layer of a chain, before a Conv1D that ends in a Flatten or a
+global pool, a Batch Norm reads each sample as one row of
 values: on audio it needs a Flatten before it (on the raw waveform it is
 refused with `CW-C-0205`).

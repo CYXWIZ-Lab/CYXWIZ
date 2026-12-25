@@ -42,6 +42,18 @@ struct CYXWIZ_API AudioFileFacts {
 };
 
 /**
+ * What an audio file's header says, without decoding it
+ */
+struct CYXWIZ_API AudioFileHeader {
+    int sample_rate = 0;              // Hz
+    int channels = 0;
+    int64_t frames = -1;              // -1: the header does not say
+    std::string sample_format;        // "16-bit", "32-bit float"; empty for a compressed format (MP3, Vorbis, Opus)
+    bool valid = false;
+    std::string error_message;        // why the file cannot be opened, without its name
+};
+
+/**
  * How a WAV file holds its samples
  */
 enum class WavFormat {
@@ -134,6 +146,13 @@ public:
      * says none).
      */
     static AudioFileFacts CheckAudio(const std::filesystem::path& filepath);
+
+    /**
+     * Read an audio file's header: its rate, channels, length and sample
+     * format. Quick whatever the file's length; the length is the header's
+     * claim (CheckAudio counts what the file holds).
+     */
+    static AudioFileHeader ReadAudioHeader(const std::filesystem::path& filepath);
 
     /**
      * Load a whole audio file: ReadAudio, then Resample

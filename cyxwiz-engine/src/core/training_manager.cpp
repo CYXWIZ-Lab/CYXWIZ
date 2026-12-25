@@ -439,7 +439,6 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
                                          const std::string& checkpoint_path,
                                          const std::function<bool()>& cancel_requested) {
     CheckpointModel result;
-    namespace fs = std::filesystem;
 
     // Build the model on the selected device, as training does; this runs
     // on a task worker, which otherwise starts on ArrayFire's default
@@ -469,33 +468,10 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
             "The active graph must compile before loading a checkpoint.";
         return result;
     }
-    if (checkpoint_path.empty()) {
-        result.error_message = "Checkpoint path is empty.";
-        return result;
-    }
-
-    std::error_code ec;
-    fs::path resolved = fs::absolute(fs::path(checkpoint_path), ec);
-    if (ec || !fs::is_directory(resolved, ec)) {
-        result.error_message = "Checkpoint directory was not found: " +
-                               checkpoint_path;
-        return result;
-    }
     // One reader (TOFIX242 2.6c): a checkpoint folder of either format, or a
     // training-run folder (its best).
-    resolved = ResolveCheckpointFolder(resolved);
-    if (resolved.empty()) {
-        result.error_message =
-            "Select a checkpoint folder (it holds manifest.json, or metadata.json from an older Engine), or a "
-            "training-run folder that has a best checkpoint.";
-        return result;
-    }
-    std::string open_error;
-    const auto checkpoint = OpenCheckpoint(resolved, open_error);
-    if (!checkpoint) {
-        result.error_message = open_error;
-        return result;
-    }
+    const auto checkpoint = OpenChosenCheckpoint(checkpoint_path, result.error_message);
+    if (!checkpoint) return result;
 
     // Generic for any causal-LM sequence graph: compiling a graph does not
     // produce the frozen token vocabulary. A checkpoint keeps the tokenizer
@@ -563,7 +539,7 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
         return result;
     }
     result.model = std::move(built.model);
-    result.resolved_checkpoint_path = resolved.string();
+    result.resolved_checkpoint_path = checkpoint->Path().string();
     result.metadata = record;
     result.format = checkpoint->Summary().format;
     result.label_policy = preparation.label_policy;

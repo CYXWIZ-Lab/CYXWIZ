@@ -6,6 +6,7 @@ void RunGraphCompileTaskTests();
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz::loaders {
@@ -195,6 +196,36 @@ int main() {
     Check(nll_skip_pad.sequence_batch.target_ignore_index == 0,
           "an NLL Loss ignore_index of 0 is the language-model targets' ignore index too (got " +
               std::to_string(nll_skip_pad.sequence_batch.target_ignore_index) + ")");
+
+    // A Conv1D after the decoder (TOFIX251 251.20a): its window reads the
+    // tokens after each one, so Compile warns; fewer steps than targets are
+    // refused.
+    Check(lm_default.is_valid, "the next-token graph itself compiles: " + lm_default.error_message);
+    for (const auto& [kernel, stride] : {std::pair{"3", "1"}, std::pair{"1", "1"}, std::pair{"3", "2"}}) {
+        auto conv_nodes = lm_nodes;
+        auto conv_links = lm_links;
+        conv_nodes[4].type = gui::NodeType::CrossEntropyLoss;
+        auto conv = Node(7, gui::NodeType::Conv1D, "Conv", {Pin(701, gui::PinType::Tensor, "Input", true)},
+                         {Pin(702, gui::PinType::Tensor, "Output", false)});
+        conv.parameters = {{"filters", "4"}, {"kernel_size", kernel}, {"stride", stride}, {"padding", "same"}};
+        conv_nodes.push_back(conv);
+        conv_links[1] = Link(2, 2, 202, 7, 701);
+        conv_links.push_back(Link(92, 7, 702, 3, 301));
+        const auto convolved = compiler.Compile(conv_nodes, conv_links, true);
+        const std::string name = std::string("a Conv1D of kernel ") + kernel + " and stride " + stride;
+        if (std::string(stride) == "2") {
+            Check(!convolved.is_valid && HasErrorText(convolved, "needs one prediction per token, but 'Conv' changes the "
+                                                                 "number of steps (7 to 4)"),
+                  name + " before next-token targets is refused: " + convolved.error_message);
+            continue;
+        }
+        Check(convolved.is_valid, name + " before next-token targets compiles: " + convolved.error_message);
+        const bool warned = std::any_of(convolved.issues.begin(), convolved.issues.end(), [](const auto& issue) {
+            return issue.level == cyxwiz::IssueLevel::Warning && issue.node_name == "Conv" &&
+                   issue.message.find("reads the tokens after each token too") != std::string::npos;
+        });
+        Check(warned == (std::string(kernel) == "3"), name + (warned ? " is warned" : " is not warned"));
+    }
 
     Check(config.model_seed == -1, "old graph without model seed must remain unset");
     auto seeded_nodes = nodes;

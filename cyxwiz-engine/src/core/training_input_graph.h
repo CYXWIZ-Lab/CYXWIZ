@@ -50,7 +50,7 @@ public:
                 error = "Pipeline link " + std::to_string(link.id) + " references a missing node";
                 return false;
             }
-            if (IsVisualizationNode(from->type) || IsVisualizationNode(to->type)) continue;
+            if (IsOutsideTheModel(from->type) || IsOutsideTheModel(to->type)) continue;
             const int output = PinIndex(from->outputs, link.from_pin);
             const int input = PinIndex(to->inputs, link.to_pin);
             if (output < 0 || input < 0) {
@@ -100,6 +100,26 @@ inline int FindTrainingFeeder(const std::vector<gui::MLNode>& nodes, const std::
 inline std::string DatasetName(const gui::MLNode& node) {
     const auto it = node.parameters.find("dataset_name");
     return it == node.parameters.end() ? std::string() : it->second;
+}
+
+// A time-to-event graph's event column (TOFIX269 269.1): the Data Split's
+// Event column when it names one, else the Data Input's, spaces trimmed.
+// The one rule for the compiler, the pipeline run's split policy and the
+// views (TOFIX272).
+inline std::string EventColumnOf(const gui::MLNode& data_input, const gui::MLNode* split) {
+    const auto trimmed = [](const gui::MLNode& node) {
+        const auto it = node.parameters.find("event_column");
+        if (it == node.parameters.end()) return std::string();
+        const std::string& value = it->second;
+        const auto first = value.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::string();
+        return value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
+    };
+    if (split) {
+        std::string event = trimmed(*split);
+        if (!event.empty()) return event;
+    }
+    return trimmed(data_input);
 }
 
 // `node` and every node before it.

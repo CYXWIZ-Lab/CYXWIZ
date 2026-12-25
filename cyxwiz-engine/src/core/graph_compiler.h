@@ -94,6 +94,10 @@ struct CompiledLayer {
     // output matches (the losses after it read it as their targets); its
     // lengths give the frame count. Empty for every other layer.
     std::string frames_part;
+    // A Length Regulator that only trains a Monotonic Alignment (251.16a, the
+    // aligner's prior): it repeats the Means the aligner reads, and another
+    // regulator has the Predicted durations. It is never spoken.
+    bool aligner_prior = false;
 };
 
 /**
@@ -500,6 +504,24 @@ struct PinMemoryTransferStatus {
     }
 };
 
+// A Mel to Audio node as compiled (TOFIX251 251.18): the output of the model
+// that Speak turns into sound, and the settings Speak starts from.
+struct CompiledMelToAudio {
+    int node_id = -1;
+    std::string name;
+    // What its Mel pin reads: the layer (past an Output node, which hands its
+    // input on) and its output pin.
+    enum class Reads { Nothing, Recording, Data, Model } reads = Reads::Nothing;
+    int from_node_id = -1;
+    int from_pin_id = -1;
+    std::string from_name;
+    size_t values = 0;    // per frame; 0: not known
+    std::string problem;  // why Speak cannot use it, in Compile's words; empty when it can
+    int griffin_lim_steps = 32;
+    float momentum = 0.99f;
+    int refine_steps = 50;
+};
+
 // One loss of the graph's objective (TOFIX251 251.15): the graph trains on
 // the sum of each loss times its weight, one forward, one backward through
 // the shared layers, one optimizer step. TrainingConfiguration::losses holds
@@ -589,7 +611,7 @@ struct TrainingConfiguration {
     std::vector<size_t> input_shape;    // e.g., [28, 28, 1] for MNIST; audio features: [frames, bins]
     // [L, C] when the input rows are channel-major sequences, torch's [N,C,L]
     // (time-series windows: [input_width, features]).
-    // A first-layer Conv1D reads it (sequence_conv_section.h).
+    // Conv1D, LSTM, GRU and RNN on the data read the rows as these steps.
     std::vector<size_t> sequence_input_shape;
     size_t input_size = 0;              // Flattened size
     size_t output_size = 0;             // Number of classes
@@ -733,6 +755,10 @@ struct TrainingConfiguration {
     // below are the first loss's (RunLosses reads a configuration made in
     // code, which names its one loss there).
     std::vector<CompiledLoss> losses;
+
+    // The graph's Mel to Audio nodes, in node id order: one (Compile refuses
+    // a second), or none. They are in no plan and no layer.
+    std::vector<CompiledMelToAudio> mel_to_audio;
 
     // Loss function
     int loss_node_id = -1;              // Selected loss node
@@ -951,8 +977,9 @@ inline bool UsesTimeToEventTargets(const TrainingConfiguration& config) {
 }
 
 // Targets read as values, never as classes: a continuous target, or a time and
-// an event. The label policy, class balancing and the split's strata (quantile
-// bins of the label) follow it.
+// an event. The label policy and class balancing follow it. A stratified split
+// keeps the quantile bins of a continuous label, and a time-to-event target's
+// event shares by its event column (TOFIX272 D7, training_batcher_setup.cpp).
 inline bool UsesValueTargets(const TrainingConfiguration& config) {
     return UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config);
 }
@@ -1328,6 +1355,13 @@ private:
     // made from that node too (it would learn to copy its target).
     void BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                              TrainingConfiguration& config) const;
+
+    // The Mel to Audio nodes (TOFIX251 251.18; mel_to_audio_compile.cpp) of a
+    // graph compiled without them into `config`: config.mel_to_audio, and
+    // what Speak could not use refused by name. Says which layer Speak hears
+    // when it can.
+    void CompileMelToAudio(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                           TrainingConfiguration& config) const;
 
     // A Labels pin may reach a loss's targets or a metric, through data and
     // preprocessing steps; one that reaches a node of the model is refused.

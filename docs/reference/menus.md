@@ -238,6 +238,7 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
   - **Word Embeddings**: Opens the Text tab on Embeddings: word vectors learned from the column, nearest words and the word map.
   - **Sentiment Analysis**: Opens the Text tab on Sentiment: VADER on every row, per group too.
   - **Language Model Generation**: Opens the Language Model Generation tool.
+- **Speak**: Opens the Speak window: a trained speech model says a typed text, to play or to save as a WAV file.
 - **Utilities**: Small helper tools.
   - **Calculator**: Opens the Calculator tool.
   - **Unit Converter**: Opens the Unit Converter tool.

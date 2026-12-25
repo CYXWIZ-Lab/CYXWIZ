@@ -89,11 +89,20 @@ std::string TrimAscii(const std::string& value) {
 // Split's setting) decides between a seeded draw, like scikit-learn's
 // train_test_split, and contiguous slices in file order with the rule's
 // largest-remainder counts; stratified, each class by itself (a continuous
-// target: each of its quantile bins, owner Q19). The Data
+// target: each of its quantile bins, owner Q19; a time-to-event target: each
+// value of its event column, owner D7). The Data
 // Loader's shuffle orders the batches and has no say in the split (it once
 // had: with it off, or without a Data Split, validation was the last rows of
 // the file, one class of a file sorted by class; TRN-11). A time series is cut
 // in time order by its own split's marks.
+// The column a stratified split keeps each part's shares of, when it is not
+// the label (owner D7, TOFIX272): a time-to-event target's event column, so
+// every part keeps the table's share of events. Empty: the label (a
+// continuous one by its quantile bins).
+std::string SplitStrataColumn(const TrainingConfiguration& config) {
+    return UsesTimeToEventTargets(config) ? config.target.event_column : std::string();
+}
+
 SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, const std::string& label_column,
                                          const char* log_context) {
     return SplitPartitionOptions{label_column,
@@ -104,7 +113,8 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
                                  static_cast<uint32_t>(std::max(0, config.split_seed)),
                                  config.stratified,
                                  log_context,
-                                 UsesValueTargets(config)};
+                                 UsesContinuousTargetMetrics(config),
+                                 SplitStrataColumn(config)};
 }
 
 // A class label goes through the policy; so does a binary loss's label, text
@@ -628,8 +638,11 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     std::shared_ptr<const ParquetRowSplit> row_split;
     if (partition_col.empty() && dataset && (marked || config.train_ratio < 1.0f)) {
         // A continuous target is stratified by its quantile bins (owner Q19),
-        // as in memory.
-        const std::string stratify = !marked && config.stratified ? class_label : std::string();
+        // a time-to-event target by its event column (owner D7), as in memory.
+        const std::string strata_column = SplitStrataColumn(config);
+        const bool quantile_bins = continuous_target && strata_column.empty();
+        const std::string stratify =
+            !marked && config.stratified ? (strata_column.empty() ? class_label : strata_column) : std::string();
         std::string split_error;
         const auto split = marked
             ? ParquetRowSplitFromPartition(*dataset, split_error)
@@ -637,14 +650,14 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
                                    std::array<double, 3>{config.train_ratio, config.val_ratio, config.test_ratio},
                                    config.dataset_roles.policy.shuffle,
                                    static_cast<uint32_t>(std::max(0, config.split_seed)), split_error,
-                                   continuous_target);
+                                   quantile_bins);
         if (!split) {
             throw std::runtime_error("the training, validation and test split could not be prepared: " + split_error);
         }
         spdlog::info("TrainingExecutor: Parquet row split{} train={} val={} test={} ({} in memory)",
                      marked ? " as the data steps marked the rows"
                             : stratify.empty()    ? ""
-                            : continuous_target   ? " stratified by quantile bins of '" + stratify + "'"
+                            : quantile_bins       ? " stratified by quantile bins of '" + stratify + "'"
                                                   : " stratified by '" + stratify + "'",
                      split->counts[0], split->counts[1], split->counts[2], FormatDataBytes(split->bucket.size()));
         row_split = split;

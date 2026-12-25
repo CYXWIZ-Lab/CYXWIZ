@@ -215,19 +215,23 @@ public:
     // with the weights.
     virtual std::vector<std::string> GetStateNames() const { return {}; }
 
-    // For memory estimates: the elements one training forward keeps for the
-    // backward pass beyond the module's output, per sample of
-    // sample_input_shape (no batch axis), such as attention weights or a
-    // recurrent layer's per-step gates. 0 when the output, and the input the
-    // previous module already holds, are all it keeps.
+    // For memory estimates: the elements the module keeps from one training
+    // step to the next beyond its output, per sample of sample_input_shape (no
+    // batch axis): what its forward caches for the backward pass, such as
+    // attention weights or a recurrent layer's per-step gates, and what its
+    // backward leaves. 0 when the output, and the input the previous module
+    // already holds, are all it keeps.
     virtual size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
         (void)sample_input_shape;
         return 0;
     }
     // For memory estimates: the elements the module's backward pass holds at
-    // once while it runs (a convolution's unfolded input columns and their
-    // gradient), per sample; freed when it returns, so only the largest over
-    // the model counts. 0 when it needs no more than its gradients.
+    // once while it runs beyond what it keeps and the gradients of its output
+    // and input (a convolution's unfolded input columns and their gradient),
+    // per sample; freed when it returns, so only the largest over the model
+    // counts. A forward pass that holds more counts here instead, less one
+    // output and one input: attention makes its new caches beside the last
+    // step's. 0 when neither needs more.
     virtual size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
         (void)sample_input_shape;
         return 0;
@@ -241,19 +245,17 @@ protected:
 
 /**
  * @brief SequentialModel adapter for Conv1DLayer ([L,C,N] -> [L_out,F,N],
- * torch Conv1d with dilation and groups).
+ * torch Conv1d with dilation and groups; BatchFirst: [N,L,C] -> [N,L_out,F]).
  *
- * Reads a padded batch's lengths (SequenceLengthReader, one-shot): the model
- * gives the lengths of its input's steps, and SetLengthWindows names the 1-D
- * windows (the convolutions and pools) between that input and this module,
- * so the module reads each row's own steps after them
- * (SequenceLengthsAfterWindows).
+ * Reads a padded batch's lengths, one-shot, through the windows before it
+ * (WindowedSequenceLengthReader).
  */
-class CYXWIZ_API Conv1DModule : public Module, public SequenceLengthReader {
+class CYXWIZ_API Conv1DModule : public Module, public WindowedSequenceLengthReader {
 public:
     Conv1DModule(int in_channels, int out_channels, int kernel_size,
                  int stride = 1, int padding = 0, int dilation = 1,
-                 bool use_bias = true, int groups = 1);
+                 bool use_bias = true, int groups = 1,
+                 SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -262,10 +264,8 @@ public:
     std::map<std::string, Tensor> GetGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
+    size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
-    // The windows between the model's input and this module, in order.
-    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
@@ -280,8 +280,6 @@ private:
     int dilation_;
     bool use_bias_;
     int groups_;
-    std::shared_ptr<const SequenceLengths> lengths_;
-    std::vector<SequenceWindow> windows_;
 };
 
 /**
@@ -516,40 +514,34 @@ private:
 
 /**
  * @brief Parameter-free SequentialModel adapters for MaxPool1DLayer and
- * AvgPool1DLayer ([L,C,N] -> [L_out,C,N], torch MaxPool1d / AvgPool1d).
- * They read a padded batch's lengths as Conv1DModule does: the lengths of
- * the model's input steps, through the windows SetLengthWindows names.
+ * AvgPool1DLayer ([L,C,N] -> [L_out,C,N], torch MaxPool1d / AvgPool1d;
+ * BatchFirst: [N,L,C] -> [N,L_out,C]). They read a padded batch's lengths as
+ * Conv1DModule does.
  */
-class CYXWIZ_API MaxPool1DModule : public Module, public SequenceLengthReader {
+class CYXWIZ_API MaxPool1DModule : public Module, public WindowedSequenceLengthReader {
 public:
-    MaxPool1DModule(int pool_size, int stride = -1, int padding = 0);
+    MaxPool1DModule(int pool_size, int stride = -1, int padding = 0,
+                    SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
     std::string GetName() const override;
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
-    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
 
 private:
     std::unique_ptr<MaxPool1DLayer> layer_;
-    std::shared_ptr<const SequenceLengths> lengths_;
-    std::vector<SequenceWindow> windows_;
 };
 
-class CYXWIZ_API AvgPool1DModule : public Module, public SequenceLengthReader {
+class CYXWIZ_API AvgPool1DModule : public Module, public WindowedSequenceLengthReader {
 public:
-    AvgPool1DModule(int pool_size, int stride = -1, int padding = 0);
+    AvgPool1DModule(int pool_size, int stride = -1, int padding = 0,
+                    SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
     std::string GetName() const override;
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
-    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
 
 private:
     std::unique_ptr<AvgPool1DLayer> layer_;
-    std::shared_ptr<const SequenceLengths> lengths_;
-    std::vector<SequenceWindow> windows_;
 };
 
 /**
@@ -594,7 +586,7 @@ private:
  * attention layer's steps) or time-first [T,F,N] (a 1-D convolution's
  * [L,C,N]).
  */
-class CYXWIZ_API SequencePoolModule : public Module, public SequenceLengthReader {
+class CYXWIZ_API SequencePoolModule : public Module, public WindowedSequenceLengthReader {
 public:
     explicit SequencePoolModule(SequencePoolStatistic statistic,
                                 SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst,
@@ -602,17 +594,10 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
-    // The 1-D windows (convolutions, pools) between the model's input and
-    // this module, in order: it pools each row's steps after them (time
-    // first, closing a Conv1D section).
-    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
     std::string GetName() const override { return layer_->GetName(); }
 
 private:
     std::unique_ptr<SequencePoolLayer> layer_;
-    std::shared_ptr<const SequenceLengths> lengths_;
-    std::vector<SequenceWindow> windows_;
 };
 
 /**
@@ -914,8 +899,11 @@ private:
  * `[batch, seq_len, hidden]` with zeros everywhere except the last
  * timestep — which is the correct dL/d(full_output) because only the
  * last timestep affected the downstream loss.
+ *
+ * Given a padded batch's lengths, its layer gives each row PyTorch's packed
+ * result, and return_sequences=false reads each row's last real step.
  */
-class CYXWIZ_API LSTMModule : public Module, public SequenceLengthReader {
+class CYXWIZ_API LSTMModule : public Module, public WindowedSequenceLengthReader {
 public:
     // dropout: on every stacked level's output but the last, while training
     // (PyTorch's nn.LSTM dropout); 0 <= dropout < 1.
@@ -927,10 +915,6 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
-    // A padded batch's lengths for the next Forward (TOFIX242 2.5f): its
-    // layer gives each row PyTorch's packed result, and return_sequences=false
-    // reads each row's last real step. Null: every step is real.
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -938,6 +922,10 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    // The weight gradients its backward pass holds while it sums them over the
+    // steps, one level at a time: elements whatever the batch.
+    size_t GradientSumElements() const;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
@@ -956,9 +944,7 @@ private:
     // Backward can re-expand the last-step gradient when
     // return_sequences_ is false.
     std::vector<size_t> last_full_output_shape_;
-    // The batch's lengths for the next Forward, and the ones it used (its
-    // Backward reads them): one-shot, so no other forward inherits them.
-    std::shared_ptr<const SequenceLengths> lengths_;
+    // The lengths the last Forward used, for its Backward.
     std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
@@ -973,8 +959,11 @@ private:
  * intervening Flatten. Backward re-expands the [batch, hidden] gradient
  * back to the full [batch, seq_len, hidden] shape with zeros at every
  * non-terminal step before delegating to GRULayer::Backward.
+ *
+ * Given a padded batch's lengths, its layer gives each row PyTorch's packed
+ * result, and return_sequences=false reads each row's last real step.
  */
-class CYXWIZ_API GRUModule : public Module, public SequenceLengthReader {
+class CYXWIZ_API GRUModule : public Module, public WindowedSequenceLengthReader {
 public:
     // dropout: as LSTMModule's (PyTorch's nn.GRU dropout).
     GRUModule(size_t input_size, size_t hidden_size,
@@ -985,10 +974,6 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
-    // A padded batch's lengths for the next Forward (TOFIX242 2.5f): its
-    // layer gives each row PyTorch's packed result, and return_sequences=false
-    // reads each row's last real step. Null: every step is real.
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -996,6 +981,10 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    // The weight gradients its backward pass holds while it sums them over the
+    // steps, one level at a time: elements whatever the batch.
+    size_t GradientSumElements() const;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
@@ -1008,9 +997,7 @@ private:
     bool bidirectional_;
     bool return_sequences_;
     std::vector<size_t> last_full_output_shape_;
-    // The batch's lengths for the next Forward, and the ones it used (its
-    // Backward reads them): one-shot, so no other forward inherits them.
-    std::shared_ptr<const SequenceLengths> lengths_;
+    // The lengths the last Forward used, for its Backward.
     std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
@@ -1020,8 +1007,11 @@ private:
  * Mirrors LSTMModule: Keras-style `return_sequences=false` reduction to
  * the last timestep with symmetric gradient re-expansion in Backward.
  * Batch-first only; bidirectional runs inside the layer, on the device.
+ *
+ * Given a padded batch's lengths, its layer gives each row PyTorch's packed
+ * result, and return_sequences=false reads each row's last real step.
  */
-class CYXWIZ_API RNNModule : public Module, public SequenceLengthReader {
+class CYXWIZ_API RNNModule : public Module, public WindowedSequenceLengthReader {
 public:
     // dropout: as LSTMModule's (PyTorch's nn.RNN dropout).
     RNNModule(size_t input_size, size_t hidden_size,
@@ -1033,10 +1023,6 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
-    // A padded batch's lengths for the next Forward (TOFIX242 2.5f): its
-    // layer gives each row PyTorch's packed result, and return_sequences=false
-    // reads each row's last real step. Null: every step is real.
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -1044,6 +1030,10 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    // The weight gradients its backward pass holds while it sums them over the
+    // steps, one level at a time: elements whatever the batch.
+    size_t GradientSumElements() const;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
@@ -1057,9 +1047,7 @@ private:
     std::string nonlinearity_;
     bool bidirectional_;
     std::vector<size_t> last_full_output_shape_;
-    // The batch's lengths for the next Forward, and the ones it used (its
-    // Backward reads them): one-shot, so no other forward inherits them.
-    std::shared_ptr<const SequenceLengths> lengths_;
+    // The lengths the last Forward used, for its Backward.
     std::shared_ptr<const SequenceLengths> forward_lengths_;
 };
 
@@ -1068,11 +1056,12 @@ private:
  *
  * Consumes and returns `[batch, seq_len, d_model]` tensors. Use a
  * Flatten or pooling module after this wrapper before a Dense
- * classification head.
+ * classification head. Given a padded batch's lengths, its self-attention
+ * gives padded keys no attention (PyTorch's src_key_padding_mask).
  */
 // Attention/transformer module dimensions must fit a positive int. Invalid
 // widths, head counts and dropout throw; construction never repairs architecture.
-class CYXWIZ_API TransformerEncoderModule : public Module, public SequenceLengthReader {
+class CYXWIZ_API TransformerEncoderModule : public Module, public WindowedSequenceLengthReader {
 public:
     TransformerEncoderModule(size_t d_model, size_t num_heads,
                              size_t dim_feedforward = 2048,
@@ -1084,10 +1073,6 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
-    // A padded batch's lengths for the next Forward (TOFIX242 2.5g): its
-    // self-attention gives padded keys no attention (PyTorch's
-    // src_key_padding_mask). Null: every key is real.
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -1095,12 +1080,12 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
 
 private:
-    std::shared_ptr<const SequenceLengths> lengths_;  // for the next Forward only
     std::unique_ptr<TransformerEncoderLayer> layer_;
     size_t d_model_;
     size_t num_heads_;
@@ -1139,6 +1124,11 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    // The gradients of each pass of a looped block (repeat > 1), held beside
+    // their last sum until the backward pass has added them: elements whatever
+    // the batch; 0 for one pass.
+    size_t PassGradientElements() const;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
@@ -1177,7 +1167,12 @@ struct CYXWIZ_API MultiHeadAttentionOptions {
     float logit_softcap = 0.0f;
 };
 
-class CYXWIZ_API MultiHeadAttentionModule : public Module, public SequenceLengthReader {
+// Given a padded batch's lengths, padded keys get no attention (PyTorch's
+// key_padding_mask). A causal attention's real queries see no later pad
+// anyway, so they are unchanged; its padded queries attend to the real keys
+// only (is_causal with key_padding_mask); with a sliding window it ignores the
+// lengths (a padded query past the window would see no key).
+class CYXWIZ_API MultiHeadAttentionModule : public Module, public WindowedSequenceLengthReader {
 public:
     MultiHeadAttentionModule(size_t embed_dim, size_t num_heads,
                              float dropout = 0.0f,
@@ -1187,13 +1182,6 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
-    // A padded batch's lengths for the next Forward: padded keys get no
-    // attention (PyTorch's key_padding_mask). A causal attention's real
-    // queries see no later pad anyway, so they are unchanged; its padded
-    // queries attend to the real keys only (is_causal with key_padding_mask);
-    // with a sliding window it ignores them (a padded query past the window
-    // would see no key). Null: every key is real.
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     void SetTraining(bool training) override;
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
@@ -1201,6 +1189,7 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
@@ -1212,7 +1201,6 @@ public:
     void ResetIncrementalState() override;
 
 private:
-    std::shared_ptr<const SequenceLengths> lengths_;  // for the next Forward only
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
     size_t embed_dim_;
     size_t num_heads_;
@@ -1245,6 +1233,7 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
 
 private:
     std::unique_ptr<MultiHeadAttentionLayer> layer_;
@@ -1304,18 +1293,35 @@ public:
     void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override;
     std::shared_ptr<const SequenceLengths> MadeSequenceLengths() const override { return made_lengths_; }
 
+    // The most frames one row may be spoken as, unless told otherwise.
+    static constexpr size_t kMaxSpeakFrames = size_t{1} << 20;
+
     // The frames per token Speak reads from a duration head's prediction
     // `predicted` [batch, tokens] (or [batch, tokens, 1]): on a real token
     // max(1, round(scale x (e^p - 1))) for Log1p, max(1, round(scale x p))
     // for Frames, rounding halves away from zero; 0 on a padded token
     // (`token_lengths`; null: every token is real). Int32 [batch, tokens],
-    // computed on the device.
+    // computed on the device. Checked before anything as long as the frames
+    // is made (two values read back): a prediction that is not a finite
+    // number on a real token throws std::domain_error, a row of more than
+    // `max_frames` frames std::length_error.
     static Tensor SpeakDurations(const Tensor& predicted, const SequenceLengths* token_lengths,
-                                 PredictedForm predicted_form, float duration_scale);
+                                 PredictedForm predicted_form, float duration_scale,
+                                 size_t max_frames = kMaxSpeakFrames);
+
+    // Speak's settings, from the next forward on: the duration scale (range as
+    // in the constructor) and the most frames a row may get.
+    void SetDurationScale(float duration_scale);
+    float DurationScale() const { return duration_scale_; }
+    void SetMaxSpeakFrames(size_t max_frames) { max_speak_frames_ = max_frames; }
+    // The last forward's frames per token (int32 [batch, tokens]), as given or
+    // as SpeakDurations made them. Empty before a forward.
+    const Tensor& LastDurations() const { return durations_; }
 
 private:
     PredictedForm predicted_form_;
     float duration_scale_;
+    size_t max_speak_frames_ = kMaxSpeakFrames;
     std::shared_ptr<const SequenceLengths> token_lengths_;  // for the next forward only
     std::shared_ptr<const SequenceLengths> frame_lengths_;  // for the next forward only
     std::shared_ptr<const SequenceLengths> made_lengths_;
@@ -1407,8 +1413,12 @@ private:
  * (the key/value summary is built once); causal attention (j <= i) uses the
  * masked T x T form, O(T^2 d), the same result. Parameters W_q, b_q, ..., W_o,
  * b_o with weights [out, in] as torch.nn.Linear.
+ *
+ * Given a padded batch's lengths, padded keys are left out of the sums (their
+ * phi(K) rows count 0). A causal one's real queries see no later pad anyway;
+ * its padded queries read the real keys only.
  */
-class CYXWIZ_API LinearAttentionModule : public Module, public SequenceLengthReader {
+class CYXWIZ_API LinearAttentionModule : public Module, public WindowedSequenceLengthReader {
 public:
     enum class FeatureMap { EluPlusOne, Relu };
 
@@ -1417,22 +1427,18 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
-    // A padded batch's lengths for the next Forward: padded keys are left out
-    // of the sums (their phi(K) rows count 0). A causal one's real queries
-    // see no later pad anyway; its padded queries read the real keys only.
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
 
 private:
-    std::shared_ptr<const SequenceLengths> lengths_;  // for the next Forward only
     Tensor key_mask_;  // [B * H, T, head_dim]: 1 at a real key, 0 at a pad (empty: none)
     Tensor Project(const Tensor& rows, const std::string& name) const;
     Tensor SplitHeads(const Tensor& rows) const;
@@ -2049,14 +2055,14 @@ private:
 /**
  * @brief Batch Norm inside a Conv1D section: SequenceBatchNormLayer on
  * `[L,C,N]` (torch.nn.BatchNorm1d on [N,C,L]), each channel's batch
- * statistics over the rows' real steps only. Reads a padded batch's lengths
- * as Conv1DModule does (SequenceLengthReader, one-shot): the lengths of the
- * model's input steps, through the windows SetLengthWindows names.
+ * statistics over the rows' real steps only (BatchFirst: on `[N,L,C]`). Reads
+ * a padded batch's lengths as Conv1DModule does.
  * Parameters, gradients and running statistics use BatchNormModule's keys.
  */
-class CYXWIZ_API SequenceBatchNormModule : public Module, public SequenceLengthReader {
+class CYXWIZ_API SequenceBatchNormModule : public Module, public WindowedSequenceLengthReader {
 public:
-    SequenceBatchNormModule(int num_features, float eps = 1e-5f, float momentum = 0.1f);
+    SequenceBatchNormModule(int num_features, float eps = 1e-5f, float momentum = 0.1f,
+                            SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -2067,9 +2073,6 @@ public:
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
     std::vector<std::string> GetStateNames() const override { return {"running_mean", "running_var"}; }
-    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
-    // The windows between the model's input and this module, in order.
-    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
 
     // As BatchNormModule's: a frozen module that keeps its running statistics
     // runs as in evaluation while the model trains.
@@ -2090,8 +2093,6 @@ private:
     int num_features_;
     float eps_;
     float momentum_;
-    std::shared_ptr<const SequenceLengths> lengths_;
-    std::vector<SequenceWindow> windows_;
 };
 
 /**
@@ -2191,7 +2192,8 @@ public:
 
     /**
      * @brief Get the parameters of the layers that are not frozen (what the
-     *        optimizer steps; state such as running statistics is included)
+     *        optimizer steps). Running statistics (Module::GetStateNames) are
+     *        not among them.
      * @return Map of "layer_idx.param_name" -> tensor
      */
     std::map<std::string, Tensor> GetTrainableParameters();

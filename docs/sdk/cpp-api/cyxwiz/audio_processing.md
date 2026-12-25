@@ -48,6 +48,19 @@ What an audio file holds, found by decoding all of it
 - `bool valid = false`
 - `std::string error_message`: why the file cannot be used, without its name
 
+## AudioFileHeader
+
+`struct cyxwiz::AudioFileHeader`
+
+What an audio file's header says, without decoding it
+
+- `int sample_rate = 0`: Hz.
+- `int channels = 0`
+- `int64_t frames = -1`: -1: the header does not say
+- `std::string sample_format`: "16-bit", "32-bit float"; empty for a compressed format (MP3, Vorbis, Opus)
+- `bool valid = false`
+- `std::string error_message`: why the file cannot be opened, without its name
+
 ## WavFormat
 
 `enum class cyxwiz::WavFormat`
@@ -124,6 +137,8 @@ MFCC configuration
   Returns: AudioData, at sample rate and original_sample_rate the file's; invalid, with the reason, when the file cannot be opened or decoded, or holds nothing at first_frame
 
 - `static AudioFileFacts CheckAudio(const std::filesystem::path& filepath)`: Decode a whole file, a block at a time (none of it is kept), and say what it holds. Invalid, with the reason: a file that cannot be opened or decoded to its end, is empty, holds samples that are not finite, or holds another number of frames than its header says (an MP3's header says none).
+
+- `static AudioFileHeader ReadAudioHeader(const std::filesystem::path& filepath)`: Read an audio file's header: its rate, channels, length and sample format. Quick whatever the file's length; the length is the header's claim (CheckAudio counts what the file holds).
 
 - `static AudioData LoadAudio(const std::filesystem::path& filepath, int target_sr = 16000)`: Load a whole audio file: ReadAudio, then Resample
 

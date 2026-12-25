@@ -329,6 +329,25 @@ void CheckExecutor() {
     Check(header.find(kSplitPartitionColumn) == std::string::npos, "the export leaves out the partition: " + header);
     in.close();
 
+    // Missing Value records how many rows it learned from: the 16 Train rows.
+    {
+        const fs::path fill_root = dir / "fill_artifacts";
+        auto j = nlohmann::json::parse(pipeline(true));
+        j["nodes"][1] = {{"id", 2}, {"type", "FillMissing"}, {"name", "Fill"},
+                         {"parameters", {{"strategy", "mean"}, {"columns", "a"}, {"label_col", "y"}}}};
+        PipelineExecutor fill;
+        fill.SetArtifactRoot(fill_root.string());
+        Check(fill.ExecutePipeline(j.dump()), "a fill with the training split: " + fill.GetLastError());
+        int64_t fit_rows = -1;
+        for (const auto& entry : fs::recursive_directory_iterator(fill_root, ec)) {
+            if (entry.path().string().find(".cyxstate.json") == std::string::npos) continue;
+            std::ifstream state_in(entry.path());
+            const auto state = nlohmann::json::parse(state_in, nullptr, false);
+            if (!state.is_discarded()) fit_rows = state.value("fit_rows", int64_t{-1});
+        }
+        Check(fit_rows == 16, "the fill's state records its 16 Train rows, not " + std::to_string(fit_rows));
+    }
+
     // The file changes and the same executor runs again (TOFIX223 0.8): the
     // steps read the new rows, not the partitioned copy of the old ones.
     {
@@ -539,6 +558,32 @@ void CheckSuppliedInputs() {
     const auto a = Column(out, "a");
     Expect({a[0], a[10], a[11], a[12]}, {(1 - 5.5) / sd, (100 - 5.5) / sd, (200 - 5.5) / sd, (1000 - 5.5) / sd},
            "the scaler learned from the training rows and transformed the supplied rows");
+
+    // Neither supplied input has a wire to the scaler. Both are dependencies
+    // because their rows join the training input before the transform.
+    const auto changed_val = write("new_val.csv", "note,a,kind\nx,300,odd\n");
+    const auto updated = pipeline(changed_val);
+    const bool val_stale = !run.CurrentNodeResult(updated, 2);
+    Check(run.ExecutePipeline(updated), "recompute the scaler after replacing Validation");
+    const auto after_val = registry.GetArrowDataset(run.NodeResults().at(2))->GetArrowTable();
+    Check(after_val->num_rows() == 12 && val_stale, "changed Validation must invalidate the old 13-row table");
+    Expect({Column(after_val, "a")[10]}, {(300 - 5.5) / sd}, "new Validation uses training statistics");
+
+    auto changed_test = nlohmann::json::parse(updated);
+    changed_test["nodes"][2]["parameters"]["file_path"] = write("new_test.csv", "a,y\n400,odd\n500,even\n");
+    const auto test_only = nlohmann::json{{"nodes", nlohmann::json::array({changed_test["nodes"][2]})},
+                                           {"links", nlohmann::json::array()}};
+    Check(run.ExecutePipeline(test_only.dump()), "refresh the supplied Test source separately");
+    Check(run.GetNodeRunFacts().at(2).stale, "a partial Test refresh marks the scaler result stale");
+    Check(!run.CurrentNodeResult(changed_test.dump(), 2), "a newer supplied Test result invalidates the scaler");
+    Check(run.ExecutePipeline(changed_test.dump()), "rerun using the refreshed Test source");
+    const auto after_test = registry.GetArrowDataset(run.NodeResults().at(2))->GetArrowTable();
+    Check(after_test->num_rows() == 13, "one validation and two test rows");
+    const auto values = Column(after_test, "a");
+    Expect({values[11], values[12]}, {(400 - 5.5) / sd, (500 - 5.5) / sd}, "new Test uses training statistics");
+    const auto stamp = run.GetNodeRunFacts().at(2).completion_id;
+    Check(run.ExecutePipeline(changed_test.dump()) && run.GetNodeRunFacts().at(2).completion_id == stamp,
+          "a repeat with unchanged supplied sources keeps the scaler");
 
     PipelineExecutor refused;
     const std::string bad_val = write("bad_val.csv", "b,kind\n1,odd\n");

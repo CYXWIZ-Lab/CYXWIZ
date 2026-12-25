@@ -400,13 +400,17 @@ void NodeEditor::Render() {
     if (!pending_example_path_.empty()) {
         const std::string path = std::move(pending_example_path_);
         pending_example_path_.clear();
-        if (LoadGraph(path)) {
+        const auto open_example = [this, path]() {
+            if (!LoadGraph(path)) return;
             // A copy to work on: Save asks for a name instead of
             // overwriting the example next to the Engine, and its data paths
             // keep working wherever it is saved.
             DetachFromExample();
             spdlog::info("Opened the example graph {}", path);
-        }
+        };
+        // Picked on the empty canvas, so nothing unsaved is replaced; the
+        // rule every opening follows all the same.
+        if (ConfirmReplaceUnsaved(std::filesystem::path(path).filename().string(), open_example)) open_example();
     }
 
     // Handle full context reset (after ClearGraph)
@@ -1212,9 +1216,28 @@ void NodeEditor::RenderEmptyCanvas(float footer_height) {
     ::gui::EndCanvasOverlay();
 }
 
+// Opening another graph over unsaved changes (ConfirmReplaceUnsaved): Save,
+// Don't save or Keep working. A save that failed or was cancelled asks
+// again, saying so.
+void NodeEditor::DrawReplaceQuestion() {
+    namespace st = cyxwiz::studio_toolbar;
+    if (!replace_question_) return;
+    const st::ReplaceQuestion question =
+        st::ReplaceQuestionFor(current_file_path_.empty() ? std::string() : GetGraphStem(), replace_question_->opening);
+    const std::string title = question.title + "###replace_unsaved_graph";
+    if (!ImGui::IsPopupOpen(title.c_str())) ImGui::OpenPopup(title.c_str());
+    const ui::DialogResult result =
+        ui::ChoiceDialog(title.c_str(), question.message.c_str(), question.save_label.c_str(),
+                         question.discard_label.c_str(), question.keep_label.c_str(), replace_question_->error);
+    if (result == ui::DialogResult::Primary) AnswerReplaceQuestion(st::ReplaceAnswer::Save);
+    else if (result == ui::DialogResult::Danger) AnswerReplaceQuestion(st::ReplaceAnswer::DontSave);
+    else if (result == ui::DialogResult::Secondary) AnswerReplaceQuestion(st::ReplaceAnswer::KeepWorking);
+}
+
 // The Studio's notices and questions (TOFIX129 A3-8), on the shared dialog
 // helpers: one look, Escape cancels, the action on the right.
 void NodeEditor::DrawStudioDialogs() {
+    DrawReplaceQuestion();
     if (graph_busy_dialog_pending_) {
         ImGui::OpenPopup("Graph busy##GraphReplacement");
         graph_busy_dialog_pending_ = false;
@@ -1243,7 +1266,7 @@ void NodeEditor::DrawStudioDialogs() {
     ui::MessageDialog("Nothing to save yet##SaveRefusal", cyxwiz::studio_toolbar::SaveRefusal(0).c_str());
     DrawSavePatternDialog();
 
-    // A 4-D output wired into a layer that takes (batch, features): offer a
+    // A convolution or pool output wired into a layer that takes (batch, features): offer a
     // Flatten between them. Cancel leaves the graph as it was.
     const MLNode* from = FindNodeById(pending_flatten_from_node_);
     const MLNode* to = FindNodeById(pending_flatten_to_node_);
@@ -1253,10 +1276,14 @@ void NodeEditor::DrawStudioDialogs() {
     }
     const std::string to_name = to ? to->name : std::string("This layer");
     const std::string title = to_name + " needs a flat input###insert_flatten";
+    const bool steps = from && GivesSteps(from->type);
     const std::string message =
         (from ? from->name : std::string("The node before it")) +
-        " gives a 4-D output (batch, height, width, channels); " + to_name +
-        " takes a flat input (batch, features).\n\nInsert a Flatten between them? Ctrl+Z removes it.";
+        (steps ? " gives a sequence (batch, steps, channels); " : " gives a feature map (batch, height, width, channels); ") +
+        to_name + " takes a flat input (batch, features).\n\nInsert a Flatten between them? Ctrl+Z removes it." +
+        (steps ? "\nFor rows of different lengths use a Global Avg / Max Pool instead; for a Dense on every step, "
+                 "Time Distributed."
+               : "");
     if (ui::ConfirmDialog(title.c_str(), message.c_str(), "Insert Flatten") == ui::DialogResult::Primary) InsertFlatten();
 }
 
@@ -4756,6 +4783,7 @@ NodeEditor::DataStepContext NodeEditor::GetDataStepContext(int node_id) const {
 }
 
 bool NodeEditor::NodeRunOutOfDate(int node_id) const {
+    if (const auto it = node_run_facts_.find(node_id); it != node_run_facts_.end() && it->second.stale) return true;
     const auto it = run_settings_hash_.find(node_id);
     return it != run_settings_hash_.end() && it->second != cyxwiz::NodeRunSettingsHash(nodes_, links_, node_id);
 }
@@ -4886,7 +4914,7 @@ void NodeEditor::SyncPipelineExecutionVisualization() {
     // failed) is still pending at the end: its earlier facts go, so it
     // reads "not run" instead of an old "pass".
     if (pipeline_executor_) {
-        for (auto& [id, facts] : pipeline_executor_->GetNodeRunFacts()) node_run_facts_[id] = std::move(facts);
+        pipeline_executor_->SyncNodeRunFacts(node_run_facts_);
         pipeline_facts_final_ = !pipeline_execution_active_;
         if (pipeline_facts_final_) {
             for (const auto& [node_id, event] : snapshot.node_states)

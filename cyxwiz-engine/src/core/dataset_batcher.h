@@ -79,6 +79,17 @@ struct BatchField {
     bool HasLengths() const { return !lengths.Shape().empty(); }
 };
 
+// The steps a batch of padded rows is given: `longest_row` rounded up to a
+// multiple of `multiple`, at most `longest`, the most any batch can need (a set
+// whose `longest` is not past `above` has few lengths and is not rounded). A
+// device's buffer cache then holds a few sizes. With one per length the cache
+// fills the device's memory with buffers no later batch can use, and freeing
+// them stalls it for seconds.
+inline size_t PaddedBatchSteps(size_t longest_row, size_t longest, size_t multiple, size_t above) {
+    if (longest <= above || multiple <= 1) return std::min(longest, longest_row);
+    return std::min(longest, (longest_row + multiple - 1) / multiple * multiple);
+}
+
 /**
  * A batch of data ready for training: rows (tabular, image, audio, sparse)
  * or token sequences (token tagging, causal LM). One type for every kind

@@ -1782,6 +1782,27 @@ void CheckMonotonicAlignmentContract(cyxwiz::NodeMetadataRegistry& metadata) {
     Check(aligner->parameters.empty(), "Monotonic Alignment has no settings");
 }
 
+// Mel to Audio (TOFIX251 251.18): one required input, no output, three typed
+// settings with Speak's defaults.
+void CheckMelToAudioContract(cyxwiz::NodeMetadataRegistry& metadata) {
+    const auto* sound = metadata.GetMetadata(gui::NodeType::MelToAudio);
+    Check(sound && sound->status == cyxwiz::NodeImplementationStatus::Implemented && sound->badge.empty() &&
+              cyxwiz::CanAddNodeToGraph(*sound),
+          "Mel to Audio is implemented and can be added");
+    if (!sound) return;
+    Check(sound->category == metadata.GetMetadata(gui::NodeType::MelSpectrogram)->category,
+          "Mel to Audio is of the Mel Spectrogram's family");
+    CheckSupportAxis(sound, "Compile", "supported", true, TypeId(gui::NodeType::MelToAudio));
+    Check(sound->inputs.size() == 1 && sound->inputs[0].name == "Mel" && sound->inputs[0].required &&
+              sound->outputs.empty(),
+          "Mel to Audio: one required input, Mel, and no output");
+    const auto& p = sound->parameters;
+    Check(p.size() == 3 && p[0].name == "griffin_lim_steps" && p[0].type == "int" && p[0].default_value == "32" &&
+              p[1].name == "momentum" && p[1].type == "float" && p[1].default_value == "0.99" &&
+              p[2].name == "refine_steps" && p[2].type == "int" && p[2].default_value == "50",
+          "Mel to Audio settings: 32 Griffin-Lim steps, momentum 0.99, 50 refinement steps");
+}
+
 void CheckAttentionFamilyContract(
     cyxwiz::NodeMetadataRegistry& metadata) {
     // Cross Attention trains (TOFIX140 Group C): Query over Key / Value.
@@ -3727,6 +3748,7 @@ int main() {
     CheckAttentionFamilyContract(metadata);
     CheckLengthRegulatorContract(metadata);
     CheckMonotonicAlignmentContract(metadata);
+    CheckMelToAudioContract(metadata);
     CheckImplementedRecurrentConfigurationContract(metadata);
     CheckDataValidatorReferenceContract(metadata);
     CheckDataValidatorOutputMigrationGuard();

@@ -155,13 +155,21 @@ std::string SpeechLowercaseChange(const CharacterVocabulary& vocabulary, bool lo
 
 SpeechTokenIds EncodeSpeechText(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                 const CharacterVocabulary& vocabulary, SpeechUnknownCharacters* unknown) {
+    std::vector<std::string> texts;
+    texts.reserve(rows.size());
+    for (const size_t row : rows) texts.push_back(manifest.rows.at(row).text);
+    return EncodeSpeechText(texts, vocabulary, unknown);
+}
+
+SpeechTokenIds EncodeSpeechText(const std::vector<std::string>& texts, const CharacterVocabulary& vocabulary,
+                                SpeechUnknownCharacters* unknown) {
     const Tokenizer tokenizer = CharacterTokenizer(vocabulary);
     const int unknown_id = tokenizer.GetVocabulary().UnkIndex();
     SpeechTokenIds out;
-    out.offsets.reserve(rows.size() + 1);
+    out.offsets.reserve(texts.size() + 1);
     out.offsets.push_back(0);
-    for (const size_t row : rows) {
-        const TokenizedText tokens = tokenizer.Tokenize(NormalizeSpeechText(manifest.rows.at(row).text, false));
+    for (const std::string& text : texts) {
+        const TokenizedText tokens = tokenizer.Tokenize(NormalizeSpeechText(text, false));
         for (size_t i = 0; i < tokens.token_ids.size(); ++i) {
             out.ids.push_back(static_cast<int32_t>(tokens.token_ids[i]));
             if (unknown && tokens.token_ids[i] == unknown_id) ++(*unknown)[tokens.tokens[i]];

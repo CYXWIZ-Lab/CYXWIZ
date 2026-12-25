@@ -4,7 +4,8 @@
 // without depending on them (TOFIX118 P2: the compiler is part of the
 // GUI-free training core). The Engine installs hooks backed by its loader
 // registry (gui/loaders/data_loader.cpp); hosts without loaders keep the
-// defaults: no dataset is registered, categories carry no loader facts.
+// defaults: no dataset is registered, and categories carry no loader facts but
+// those of a paired speech set (audio, its targets with it).
 
 #include "audio_clip_mode.h"
 #include "dataset_partitions.h"

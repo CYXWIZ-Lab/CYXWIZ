@@ -17,6 +17,8 @@ related:
 
 Average tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)
 
+Branches on a sequence's steps need the same steps of every row: Conv1D and pool layers with one stride, and padding that keeps as many steps in each branch, or Compile refuses the merge and names both. A residual around a Conv1D: padding 'same', stride 1 and as many filters as its input has channels.
+
 | | |
 | --- | --- |
 | Category | [Merge Ops](../categories/merge-ops.md) |

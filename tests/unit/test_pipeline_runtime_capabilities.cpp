@@ -84,6 +84,14 @@ TEST_CASE("Linear Attention is a supported trainable model layer",
     REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(gui::NodeType::LinearAttention));
 }
 
+TEST_CASE("Mel to Audio may stand in a training graph and is no layer of it",
+          "[pipeline_runtime_capabilities][audio]") {
+    const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::MelToAudio);
+    REQUIRE(support.compile_supported);
+    REQUIRE(cyxwiz::IsPipelineSupportedTrainingRoleNode(gui::NodeType::MelToAudio));
+    REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(gui::NodeType::MelToAudio));
+}
+
 TEST_CASE("Cross Attention is a supported trainable model layer",
           "[pipeline_runtime_capabilities][attention]") {
     const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::CrossAttention);

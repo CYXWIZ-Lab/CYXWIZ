@@ -10,11 +10,18 @@
 // the aligner graph (251.16a). Training core only: a test that links
 // nothing else can use it.
 
+#include "../src/core/audio_manifest.h"
 #include "../src/core/graph_compiler.h"
+#include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/gui/node_import_guardrails.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -242,6 +249,123 @@ inline Aligner AlignerGraph(size_t bins = 12, const Params& speech_params = {}) 
     return a;
 }
 
+// A loaded paired set of 8 rows (the longest text 11 characters), whole clips,
+// no speakers and no durations column, told to the compiler under any name.
+inline void InstallPairedSpeechSet(const std::string& fingerprint) {
+    auto manifest = std::make_shared<cyxwiz::AudioManifest>();
+    manifest->paired = true;
+    manifest->fingerprint = fingerprint;
+    for (const char* text :
+         {"the cat sat", "a dog ran", "we sing", "hello there", "red sky", "blue sea", "old tree", "my hat"}) {
+        const size_t i = manifest->rows.size();
+        cyxwiz::AudioManifestRow row;
+        row.path = "clip" + std::to_string(i) + ".wav";
+        row.sample_rate = 8000;
+        row.channels = 1;
+        row.frames = 1500 + 30 * static_cast<int64_t>(i);
+        row.rms = 0.1;
+        row.text = text;
+        row.line = i + 2;
+        manifest->rows.push_back(row);
+    }
+    cyxwiz::GraphCompilerDatasetHooks hooks;
+    hooks.is_dataset_registered = [](const std::string&) { return true; };
+    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
+        return category == "paired_speech";
+    };
+    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
+        return std::nullopt;
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
+    cyxwiz::GraphDatasetCatalog catalog;
+    catalog.is_kind = [](const std::string&, cyxwiz::GraphDatasetKind kind) {
+        return kind == cyxwiz::GraphDatasetKind::Audio;
+    };
+    std::shared_ptr<const cyxwiz::AudioManifest> shared = manifest;
+    catalog.audio_clips = [shared](const std::string&) -> std::optional<cyxwiz::GraphAudioClips> {
+        return cyxwiz::GraphAudioClips{8000, 1710, cyxwiz::AudioClipMode::Whole, 1500, shared};
+    };
+    cyxwiz::SetGraphDatasetCatalog(catalog);
+}
+
+inline int NodeNamed(const Graph& g, const std::string& name) {
+    for (const auto& node : g.nodes)
+        if (node.name == name) return node.id;
+    return -1;
+}
+
+// `added` between `node` and everything that read it.
+inline void InsertAfter(Graph& g, int node, int added) {
+    for (auto& link : g.links)
+        if (link.from_node == node) {
+            link.from_node = added;
+            link.from_pin = g.Node(added).outputs.at(0).id;
+        }
+    g.Link(node, added);
+}
+
+// The speaker's vector added to every character's.
+inline void AddSpeaker(Graph& g, int characters) {
+    const int speaker = g.Add(T::Embedding, "Speaker embedding", {{"num_embeddings", "3"}, {"embedding_dim", "8"}});
+    const int row = g.Add(T::Unsqueeze, "Speaker row", {{"dim", "0"}});
+    const int sum = g.Add(T::Add, "With speaker");
+    InsertAfter(g, characters, sum);
+    g.Field("speaker", speaker);
+    g.Link(speaker, row);
+    g.Link(row, sum, 0, 1);
+}
+
+// The feed-forward part of a speech encoder (TOFIX251 251.20a), between `node`
+// and everything that read it: Conv1D `kernel` -> ReLU -> Conv1D `kernel`, both
+// 'same', plus the node's own output, -> Layer Norm. Its nodes begin with
+// `name`; returns the Layer Norm.
+inline int AddConvBlock(Graph& g, int node, const std::string& name, int kernel, size_t width) {
+    const Params conv = {{"filters", std::to_string(width)}, {"kernel_size", std::to_string(kernel)}, {"padding", "same"}};
+    const int sum = g.Add(T::Add, name + " sum");
+    InsertAfter(g, node, sum);
+    const int first = g.Add(T::Conv1D, name + " conv 1", conv);
+    const int act = g.Add(T::ReLU, name + " act");
+    const int second = g.Add(T::Conv1D, name + " conv 2", conv);
+    const int norm = g.Add(T::LayerNorm, name + " norm");
+    g.Link(node, first);
+    g.Link(first, act);
+    g.Link(act, second);
+    g.Link(second, sum, 0, 1);
+    InsertAfter(g, sum, norm);
+    return norm;
+}
+
+// The aligner graph as a voice model is built, at a small size: the speaker's
+// vector on every character; a Transformer Encoder and a Conv1D block (kernel
+// 3) on the characters and again (kernel 5) on the frames; a duration head of
+// Conv1D 3 -> ReLU -> Layer Norm -> Time Distributed 1. The duration loss
+// weighs 0.1.
+inline Aligner VoiceGraph(size_t bins = 12) {
+    Aligner a = AlignerGraph(bins);
+    Graph& g = a.g;
+    const Params encoder = {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0"},
+                            {"ffn_dropout", "0"}};
+    AddSpeaker(g, a.embedding);
+    const int text = g.Add(T::TransformerEncoder, "Text encoder", encoder);
+    InsertAfter(g, NodeNamed(g, "With speaker"), text);
+    const int characters = AddConvBlock(g, text, "Text", 3, 8);
+    const int frames = g.Add(T::TransformerEncoder, "Frame encoder", encoder);
+    InsertAfter(g, a.decoder, frames);
+    AddConvBlock(g, frames, "Frame", 5, 8);
+
+    const int conv = g.Add(T::Conv1D, "Duration conv", {{"filters", "6"}, {"kernel_size", "3"}, {"padding", "same"}});
+    const int act = g.Add(T::ReLU, "Duration act");
+    const int norm = g.Add(T::LayerNorm, "Duration norm");
+    std::erase_if(g.links, [&](const ::gui::NodeLink& link) { return link.to_node == a.duration_head; });
+    g.Link(characters, conv);
+    g.Link(conv, act);
+    g.Link(act, norm);
+    g.Link(norm, a.duration_head);
+    g.Node(a.duration_loss).parameters["loss_weight"] = "0.1";
+    return a;
+}
+
 inline cyxwiz::TrainingConfiguration Compile(const Graph& g) {
     return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, false);
 }
@@ -251,6 +375,37 @@ inline std::string ErrorsOf(const cyxwiz::TrainingConfiguration& config) {
     for (const auto& issue : config.issues)
         if (issue.level == cyxwiz::IssueLevel::Error) text += "[" + issue.node_name + "] " + issue.message + "; ";
     return text;
+}
+
+// The graph as the editor saves it (a run's graph.cyxgraph): each node's id,
+// type, name and parameters, each link by its pins' indices.
+inline std::string SavedGraphJson(const Graph& g) {
+    nlohmann::json document = ::gui::detail::CreateSerializedGraphDocument("1.0");
+    document["nodes"] = nlohmann::json::array();
+    document["links"] = nlohmann::json::array();
+    for (const auto& node : g.nodes)
+        document["nodes"].push_back({{"id", node.id},
+                                     {"type", static_cast<int>(node.type)},
+                                     {"name", node.name},
+                                     {"parameters", node.parameters}});
+    const auto index_of = [&g](int node, int pin, bool input) {
+        for (const auto& n : g.nodes) {
+            if (n.id != node) continue;
+            const auto& pins = input ? n.inputs : n.outputs;
+            for (size_t i = 0; i < pins.size(); ++i)
+                if (pins[i].id == pin) return static_cast<int>(i);
+        }
+        return -1;
+    };
+    for (const auto& link : g.links)
+        document["links"].push_back({{"id", link.id},
+                                     {"from_node", link.from_node},
+                                     {"from_pin", link.from_pin},
+                                     {"from_pin_index", index_of(link.from_node, link.from_pin, false)},
+                                     {"to_node", link.to_node},
+                                     {"to_pin", link.to_pin},
+                                     {"to_pin_index", index_of(link.to_node, link.to_pin, true)}});
+    return document.dump(2);
 }
 
 }  // namespace cyxwiz::test::paired_graph

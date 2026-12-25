@@ -108,6 +108,18 @@ int main() {
     with_plots[4].parameters["plot_spec"] = "{\"kind\":\"scatter\"}";
     Check(ModelGraphFingerprint(with_plots, plot_links) == model, "editing a plot keeps it");
 
+    // A Mel to Audio node only runs in Speak: adding it, its settings and its
+    // place leave the model as it was.
+    auto with_sound = nodes;
+    with_sound.push_back(Node(7, NodeType::MelToAudio, "Speech", {{"griffin_lim_steps", "32"}}));
+    auto sound_links = links;
+    sound_links.push_back(Link(15, 3, 301, 7, 700));
+    Check(ModelGraphFingerprint(with_sound, sound_links) == model, "adding a Mel to Audio node keeps it");
+    with_sound.back().parameters["griffin_lim_steps"] = "64";
+    with_sound.back().initial_pos_x = 400.0f;
+    with_sound.back().has_initial_position = true;
+    Check(ModelGraphFingerprint(with_sound, sound_links) == model, "editing a Mel to Audio node keeps it");
+
     // Moving a model node: the same (positions are not part of it).
     auto moved = nodes;
     moved[1].initial_pos_x = 900.0f;
@@ -143,9 +155,9 @@ int main() {
     std::vector<NodeLink> reversed_links(links.rbegin(), links.rend());
     Check(ModelGraphFingerprint(reversed, reversed_links) == model, "node and link order do not change it");
 
-    Check(IsVisualizationNode(NodeType::Plot) && IsVisualizationNode(NodeType::Dashboard) &&
-              !IsVisualizationNode(NodeType::Dense),
-          "Plot and Dashboard are the visualization nodes");
+    Check(IsOutsideTheModel(NodeType::Plot) && IsOutsideTheModel(NodeType::Dashboard) &&
+              IsOutsideTheModel(NodeType::MelToAudio) && !IsOutsideTheModel(NodeType::Dense),
+          "Plot, Dashboard and Mel to Audio are the nodes a trained model does not depend on");
     {
         // A step's run settings: its own and upstream settings, links and the
         // Data Split; not a node downstream or beside it.

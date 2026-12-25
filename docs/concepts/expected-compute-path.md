@@ -133,9 +133,10 @@ What counts as a part that should run on the provider:
   learner's joint Adam step over more than 32 tensors) is refused, with the
   provider's own reason: use Strict or Compatibility for such a run.
 - A model graph's Adam is planned before the model is built, so its tensor
-  count is not known then: a graph with more than 32 weight tensors is not
-  refused, its Adam steps tensor by tensor on ArrayFire, and the record says
-  the Adam step did not run on the provider and why.
+  count and size are not known then: a graph with more than 32 weight tensors,
+  or with 64 MiB of trained weights or more, is not refused: its Adam steps
+  tensor by tensor on ArrayFire, and the record says the Adam step did not run
+  on the provider and why.
 - A model's Dense layers on CUDA (chains of them fused on the NVIDIA
   provider) are an experimental path: a chain the provider does not run
   (above the size the fused kernels are faster for on the GPU, which Verify

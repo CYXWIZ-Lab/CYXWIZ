@@ -2,6 +2,8 @@
 
 #include <arrayfire.h>
 
+#include "../arrayfire_eval.h"
+
 namespace cyxwiz {
 namespace {
 
@@ -37,7 +39,7 @@ GroupNormForward GroupNormForwardArrayFire(const Tensor& input, size_t groups, f
     if (gamma != nullptr) {
         y = y * PerChannel(*gamma, e) + PerChannel(*beta, e);
     }
-    y.eval();
+    EvalArrays(y, normalized);  // unevaluated, `normalized` would hold the input
     GroupNormForward out;
     out.output = Tensor::FromSemanticArray(y, input.Shape());
     out.normalized = Tensor::FromSemanticArray(normalized, input.Shape());

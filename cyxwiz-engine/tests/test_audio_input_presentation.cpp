@@ -6,7 +6,9 @@
 // per pin with what it is wired to and which layers read its lengths).
 // Pure strings, no device.
 
+#include "paired_speech_graph_test_util.h"
 #include "../src/core/audio_input_presentation.h"
+#include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/paired_speech_text.h"
@@ -1280,6 +1282,57 @@ void TestPairedHovers() {
 
 }  // namespace
 
+// A Mel to Audio node's rows (approved mockup M2), after a compile.
+void TestMelToAudio() {
+    std::cout << "a Mel to Audio node\n";
+    namespace paired = cyxwiz::test::paired_graph;
+    const auto rows = [](const std::string& from, const std::map<std::string, std::string>& mel_params, bool compile,
+                         bool loaded) {
+        auto speech = paired::SpeechFramesGraph(16, 24);
+        paired::Graph& g = speech.g;
+        for (const auto& [key, value] : mel_params) g.Node(speech.mel).parameters[key] = value;
+        const int sound = g.Add(gui::NodeType::MelToAudio, "Speech");
+        for (const int id : {speech.frames_head, speech.regulator, speech.mel, g.loader})
+            if (g.Node(id).name == from) g.Link(id, sound);
+        cyxwiz::TrainingConfiguration config = cyxwiz::GraphCompiler{}.Compile(
+            g.nodes, g.links, true, cyxwiz::GraphCompiler::Purpose::ModelImport);
+        if (loaded) {  // what the recordings give
+            config.audio_preprocessing.spec.sample_rate = 8000;
+            config.audio_preprocessing.clip_samples = 1950;
+        }
+        std::map<std::string, std::string> values;
+        for (const auto& row : view::WhatItDoes(g.Node(sound), compile ? &config : nullptr, &g.nodes))
+            values[row.label] = row.value;
+        return values;
+    };
+    const auto is = [](const std::map<std::string, std::string>& values, const std::string& label,
+                       const std::string& expected) {
+        const auto found = values.find(label);
+        const std::string value = found == values.end() ? "(no row)" : found->second;
+        Check(value == expected, label + ": " + value);
+    };
+    const std::string dot = " \xC2\xB7 ", mel = "24 bins" + dot + "n_fft 256" + dot + "hop 128" + dot;
+    const auto good = rows("Frames head", {}, true, true);
+    is(good, "Reads", "'Frames head', 24 values a frame");
+    is(good, "Mel settings", mel + "8000 Hz" + dot + "dB, from the node 'Mel'");
+    is(good, "Undoes first", "dB, back to power. A Normalize node too, when the graph has one");
+    is(good, "Gives", "One sound per text, 8000 Hz: 128 samples a frame");
+    is(good, "Runs in", "Speak only");
+    is(good, "In training", "Does nothing: no loss reads it, so results and speed stay the same");
+    is(rows("Regulator", {}, true, true), "Reads", "'Regulator', 16 values a frame");
+    is(rows("Mel", {}, true, true), "Reads", "'Mel', the recording's own");
+    is(rows("Loader", {}, true, true), "Reads", "'Loader', not made by the model");
+    is(rows("", {}, true, true), "Reads", "Nothing yet");
+    const auto unloaded = rows("Frames head", {}, true, false);
+    is(unloaded, "Mel settings", mel + "dB, from the node 'Mel'");
+    is(unloaded, "Gives", "One sound per text: 128 samples a frame");
+    const auto linear = rows("Frames head", {{"scale", "linear"}}, true, true);
+    is(linear, "Undoes first", "Nothing: the Mel is linear. A Normalize node too, when the graph has one");
+    const auto before = rows("Frames head", {}, false, false);
+    is(before, "Reads", "Known when the graph compiles");
+    is(before, "Mel settings", "Known when the graph compiles");
+}
+
 int main() {
     TestFormats();
     TestClipViews();
@@ -1288,6 +1341,7 @@ int main() {
     TestNormalize();
     TestWhatItDoes();
     try {
+        TestMelToAudio();
         TestPairedSettings();
         TestPairedColumns();
         TestLjSpeechHint();

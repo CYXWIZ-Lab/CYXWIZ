@@ -453,10 +453,11 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
     if (!known) {
         lengths = "Known when the graph compiles.";
     } else if (steps && LayersReadingSequenceLengths(*compiled)[index]) {
+        const bool after_windows = !ResolveSequencePaths(*compiled).inputs[index].windows.empty();
         lengths = "Read: each row is pooled over its own steps (" + OwnSteps(*compiled, index) +
-                  "), and the padding is never read; its gradient is 0.";
+                  (after_windows ? ", after the convolutions and pools before it" : "") + "), and the padding is never read; its gradient is 0.";
     } else if (steps && RunHasSequenceLengths(*compiled)) {
-        const auto stop = SequencePoolLengthsStop(*compiled, index);
+        const auto stop = SequenceLengthsStop(*compiled, index);
         lengths = "Not read: every step is pooled, the padding included" +
                   (stop && *stop != index ? ": they stop at '" + compiled->layers[*stop].name + "'." : std::string("."));
     } else if (steps) {
@@ -491,8 +492,7 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
     return rows;
 }
 
-// Conv1D, Max Pool 1D, Avg Pool 1D: what they compute in the Conv1D
-// section, and whether they read each row's length.
+// Conv1D, Max Pool 1D, Avg Pool 1D: what they compute, and whether they read each row's length.
 std::vector<Row> SequenceWindowRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
     std::vector<Row> rows;
     const bool conv = node.type == ::gui::NodeType::Conv1D;
@@ -535,7 +535,7 @@ std::vector<Row> SequenceWindowRows(const ::gui::MLNode& node, const TrainingCon
     return rows;
 }
 
-// A Batch Norm inside the Conv1D section (TOFIX251 251.10d): each channel
+// A Batch Norm on a Conv1D's steps (TOFIX251 251.10d): each channel
 // over the batch's real steps. No rows anywhere else: what it does there
 // (BatchNorm1d / 2d) is on the node's page, and these rows speak of steps.
 std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
@@ -569,6 +569,65 @@ std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const Training
 
 }  // namespace
 
+namespace {
+
+// A Mel to Audio node (approved mockup M2): what it reads, the Mel node's
+// settings, and that only Speak runs it.
+std::vector<Row> MelToAudioRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
+                                const std::vector<::gui::MLNode>* nodes) {
+    std::vector<Row> rows;
+    const std::string later = "Known when the graph compiles";
+    const CompiledMelToAudio* read = nullptr;
+    if (compiled)
+        for (const auto& found : compiled->mel_to_audio)
+            if (found.node_id == node.id) read = &found;
+    using Reads = CompiledMelToAudio::Reads;
+    std::string reads = later;
+    if (read) {
+        reads = read->reads == Reads::Nothing ? "Nothing yet" : "'" + read->from_name + "'";
+        if (read->reads == Reads::Recording) reads += ", the recording's own";
+        if (read->reads == Reads::Data) reads += ", not made by the model";
+        if (read->reads == Reads::Model && read->values > 0)
+            reads += ", " + std::to_string(read->values) + (read->values == 1 ? " value a frame" : " values a frame");
+    }
+    rows.push_back({"Reads", reads});
+
+    const bool mel = compiled && compiled->audio_preprocessing.has_feature_node &&
+                     compiled->audio_preprocessing.feature_type == AudioFeatureType::MelSpectrogram;
+    std::string settings = compiled ? "No Mel Spectrogram in the graph" : later, undoes = later,
+                gives = "One sound per text";
+    if (mel) {
+        const audio::AudioFeatureSpec& spec = compiled->audio_preprocessing.spec;
+        const bool decibel = spec.scale == audio::FeatureScale::Decibel;
+        const std::string scale = decibel ? "dB" : spec.scale == audio::FeatureScale::Log ? "natural log" : "linear";
+        // The rate is the recordings': known once they are loaded.
+        const std::string rate = compiled->audio_preprocessing.clip_samples > 0 && spec.sample_rate > 0
+                                     ? std::to_string(spec.sample_rate) + " Hz"
+                                     : std::string();
+        settings = std::to_string(spec.n_mels) + " bins \xC2\xB7 n_fft " + std::to_string(spec.n_fft) +
+                   " \xC2\xB7 hop " + std::to_string(spec.HopLength()) + (rate.empty() ? "" : " \xC2\xB7 " + rate) +
+                   " \xC2\xB7 " + scale;
+        if (nodes)
+            for (const auto& other : *nodes)
+                if (other.id == compiled->audio_preprocessing.feature_node_id)
+                    settings += ", from the node '" + other.name + "'";
+        const std::string power = spec.power == 1.0f ? "magnitude" : "power";
+        undoes = (spec.scale == audio::FeatureScale::Linear
+                      ? std::string("Nothing: the Mel is linear")
+                      : std::string(decibel ? "dB" : "Natural log") + ", back to " + power) +
+                 ". A Normalize node too, when the graph has one";
+        gives += (rate.empty() ? "" : ", " + rate) + ": " + std::to_string(spec.HopLength()) + " samples a frame";
+    }
+    rows.push_back({"Mel settings", settings});
+    rows.push_back({"Undoes first", undoes});
+    rows.push_back({"Gives", gives});
+    rows.push_back({"Runs in", "Speak only"});
+    rows.push_back({"In training", "Does nothing: no loss reads it, so results and speed stay the same"});
+    return rows;
+}
+
+}  // namespace
+
 std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
                             const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
     std::vector<Row> rows;
@@ -579,6 +638,7 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
     }
     if (node.type == ::gui::NodeType::GlobalAvgPool || node.type == ::gui::NodeType::GlobalMaxPool)
         return GlobalPoolRows(node, compiled);
+    if (node.type == ::gui::NodeType::MelToAudio) return MelToAudioRows(node, compiled, nodes);
     if (node.type == ::gui::NodeType::BatchNorm) return SequenceBatchNormRows(node, compiled);
     if (node.type == ::gui::NodeType::Conv1D || node.type == ::gui::NodeType::MaxPool1D ||
         node.type == ::gui::NodeType::AvgPool1D)

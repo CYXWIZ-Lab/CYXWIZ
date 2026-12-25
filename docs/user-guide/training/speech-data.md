@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-23
 related:
   - audio.md
   - ../../main-window/data-input-dialog.md
@@ -42,6 +42,28 @@ anywhere below the folder when exactly one file has it.
 
 `examples/datasets/spoken_digits/utterances.csv` is a paired speech file:
 400 spoken digits with the columns `file`, `label`, `text` and `speaker`.
+
+## Try the whole path on an example
+
+`examples/cyxgraph/speech/tiny_tts.cyxgraph` is a small text to speech model,
+from the table to the sound. Its data is made up and comes with the Engine:
+360 recordings in which each character is one tone, hiss or silence, by three
+speakers. It is not speech, but you can check by ear what the model says.
+
+1. Open the graph with **File > Open**, or from the Asset Browser.
+2. Double-click **Tiny speech**, the Data Input, to see the
+   settings [Load the file](#load-the-file) explains: **Paired speech**, a
+   **Speaker** column and **Durations** set to **From a column**.
+3. Select **Train** (F5). It runs 40 epochs of 18 batches. The Training
+   Dashboard shows both losses: the Mel's and the durations'.
+4. Select **Run Test**. The Mel loss on the 36 held-out recordings is about
+   0.32, against 0.8 or more after the first epoch.
+5. Open **Tools > Speak**, type `fen so mil`, pick a **Speaker**, select
+   **Generate**, then **Play**. The model never saw this text.
+
+The example's `README.md` lists each character's sound and what to expect. To
+build such a graph on your own recordings, start at
+[Make the Mel frames from the text](#make-the-mel-frames-from-the-text).
 
 ## Load the file
 
@@ -385,6 +407,27 @@ averages over ("over real tokens only", "over every row"). The accuracy is
 the first loss's (the loss node added first). A resume keeps both losses'
 sums and their histories.
 
+### Add convolutions to a voice model
+
+Speech carries a character over several frames, so voice models put a **Conv1D**
+block beside each Transformer Encoder, on the characters and on the frames:
+
+```text
+Encoder -> Conv1D (kernel 3 or 5, same) -> ReLU -> Conv1D (same) -> Add (with the encoder's output) -> Layer Norm
+```
+
+- Keep padding `same` and stride 1: the Length Regulator, the Monotonic
+  Alignment and the losses need every character and every frame, and Compile
+  refuses a layer that changes them.
+- The last Conv1D has as many filters as the encoder's `d_model`, so that the
+  **Add** gets two inputs of one shape.
+- Each Conv1D reads each text's or recording's own steps, so the padding never
+  changes a result. Run Test and [Speak](#hear-the-model-speak) run the same
+  layers.
+- **Code** exports it to PyTorch: each Conv1D reads the characters' lengths, or
+  the frames' lengths the Length Regulator makes. See
+  [Export the graph's code](#export-the-graphs-code).
+
 ### Make the Mel frames from the text
 
 A **Length Regulator** turns one vector per character into Mel frames, as
@@ -410,8 +453,8 @@ Alignment node in Align mode (see
 Compile finds the frames from the loss after the regulator: as many as the
 batch's longest recording. Each row's own frames are the sum of its
 durations, and the layers after it read them (each row's real frames only),
-so the padded frames change neither the loss nor the gradients. Speak (a
-later version) reads **Predicted durations** instead: frames per character =
+so the padded frames change neither the loss nor the gradients.
+[Speak](#hear-the-model-speak) reads **Predicted durations** instead: frames per character =
 max(1, round((e^p - 1) x **Duration Scale**)), 0 after the text; a scale
 above 1 speaks slower.
 
@@ -513,6 +556,88 @@ Alignment: the most likely path of characters over frames; no gradient flows
 through it; trained by the prior loss 'Prior loss'*, or what is missing, in
 Compile's words. **Code** exports it to PyTorch only: see
 [Export the graph's code](#export-the-graphs-code).
+
+### Name the Mel to hear
+
+A **Mel to Audio** node names the model's output that is its Mel, and holds
+the settings the Speak window starts from (see
+[Hear the model speak](#hear-the-model-speak)). Compile checks the node.
+
+Wire its one input, **Mel**, from the layer whose loss reads the audio pin
+(the Time Distributed with one unit per Mel band), beside that loss. The
+bins, N FFT, hop length and sample rate come from the Mel Spectrogram node.
+
+- With one output trained against the recordings, the node is optional.
+- With two, such as one before and one after a post-net, wire it from the
+  one to hear.
+- After an activation or another layer, wire it from that last layer: the
+  values the loss compares are the Mel.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Griffin-Lim steps** | 32 | How often the phase is corrected; more is closer and slower |
+| **Momentum** | 0.99 | How far each step carries on from the one before, 0 to below 1 |
+| **Mel refinement** | 50 | Steps that fit the frequencies to the Mel bands; 0 = off |
+
+The node takes no part in training. Results and speed are the same with and
+without it, and adding it or changing its settings neither stops a run from
+being resumed nor marks the trained model out of date.
+
+Compile refuses, each by name on the node:
+
+| What | What to do |
+| --- | --- |
+| Nothing on **Mel** | Wire the layer the message names, or delete the node |
+| Another width than the Mel's bins, or an output no loss trains against the recordings | Wire the layer the message names |
+| The recording's own Mel, or another pin of the data | Speak has only a text: wire the layer that makes the Mel |
+| The prior that only trains a Monotonic Alignment | Wire the decoder's last layer |
+| A second Mel to Audio node | Delete one |
+| No Mel Spectrogram on the audio pin, or one with **Deltas** | Add one, or set its **Deltas** to none |
+| A graph that is not paired speech | Delete the node, or load recordings with their text |
+
+## Hear the model speak
+
+**Tools > Speak** opens the **Speak** window: a trained model says a text
+you type. It needs a graph whose Length Regulator reads **Predicted
+durations**, trained on a paired speech set through a Mel Spectrogram. It
+reads the checkpoint folder alone, not the recordings or the graph on the
+canvas.
+
+1. Open the window. It loads the last model trained or loaded in this session,
+   when that run kept a best checkpoint. For another model, choose **Change
+   model...** (**Choose a model...** when none is loaded) and pick a run's
+   folder, or one of its checkpoint folders. A model that cannot speak is
+   refused with the reason.
+2. Type the **Text to speak**. The line under the field counts its characters
+   and names the ones the model never saw: they are spoken as unknown, not
+   skipped. The text is trimmed, and its case lowered, as in training.
+3. Pick the **Speaker**, when the model reads one. With more than six
+   speakers it is a list with a search field.
+4. Press **Generate**. It runs in the background with its stage on screen;
+   **Cancel** stops it, and the sound before it stays.
+5. **Play** the result, look at its waveform and at the Mel the model made, or
+   press **Save WAV...** for a 16-bit WAV file. Nothing is saved otherwise.
+
+| Setting | What it does |
+| --- | --- |
+| **Speed** | Divides the predicted durations: 2 is twice as fast, 0.5 half as fast. From 0.25 to 4 |
+| **Iterations** | Griffin-Lim steps; more sound cleaner and take longer |
+| **Griffin-Lim momentum** (**Details**) | How much of each step carries into the next, 0 to below 1 |
+| **Mel refinement steps** (**Details**) | Steps that fit a full spectrum to the Mel first; 0 keeps the first estimate |
+
+The settings start from the checkpoint's Mel to Audio node, or from that
+node's defaults, and a change is for the window only. The same text, speaker
+and settings give the same sound on the same device. Griffin-Lim needs no
+extra model; its sound is clear but buzzy.
+
+**Details** lists the model's Mel settings, characters, speakers and limits.
+One text gives at most 60 seconds of sound, or less when the model has a
+position table.
+
+Speak takes turns with training, Run Test, Explain, Feature Importance and
+Language Model Generation. While one of them runs, **Generate** is off and
+says why, and a model you chose loads when it ends. Closing the window stops
+the job and frees the model's memory.
 
 ## Export the graph's code
 

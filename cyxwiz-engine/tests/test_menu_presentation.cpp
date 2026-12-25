@@ -264,6 +264,7 @@ int main() {
         "tools.differentiation", "tools.integration", "tools.decomposition", "tools.acf_pacf",
         "tools.stationarity", "tools.seasonality", "tools.forecasting", "tools.tokenization",
         "tools.word_frequency", "tools.tfidf", "tools.embeddings", "tools.sentiment", "tools.language_model",
+        "tools.speak",
         "tools.calculator", "tools.unit_converter", "tools.random_generator", "tools.hash_generator",
         "tools.json_viewer", "tools.regex_tester",
         "data.import", "data.create_custom", "data.statistics", "data.augment",

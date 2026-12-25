@@ -65,6 +65,13 @@
       "validation_level": "automated_contract"
     },
     {
+      "id": "audio_text_to_speech",
+      "path": "examples/cyxgraph/speech/tiny_tts.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a small text to speech model with three speakers from text and exact durations.",
+      "validation_level": "automated_contract"
+    },
+    {
       "id": "audio_mel_spectrogram_features",
       "path": "examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph",
       "workflow_lane": "audio",

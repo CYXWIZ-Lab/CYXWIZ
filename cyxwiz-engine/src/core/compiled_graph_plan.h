@@ -38,6 +38,12 @@ struct CompiledGraphEdge {
     int from_pin_id = -1;
     int to_node_id = -1;
     int to_pin_id = -1;
+    // Rows as steps (TOFIX251 251.20a): the edge gives its layer the data's
+    // rows [N, C*L], channel after channel, as the steps [N, L, C] this [L, C]
+    // names (torch's x.view(N, C, L).transpose(1, 2)). Compile sets it where a
+    // layer that reads steps reads the data itself. Empty: the pin's tensor as
+    // it is. One [L, C] for the whole plan.
+    std::vector<size_t> rows_as_steps{};
 };
 
 // What Compile bound a named part of the batch to (TOFIX251 251.13): a

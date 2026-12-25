@@ -258,6 +258,11 @@ set(ENGINE_SOURCES
     src/core/query_result_cache.cpp
     src/core/asset_preview.cpp
     src/core/asset_preview_task.cpp
+    src/core/audio_player.cpp  # the one place miniaudio is compiled
+    src/core/clip_preview.cpp
+    src/core/sound_presentation.cpp
+    src/core/speak_presentation.cpp
+    src/core/speak_session.cpp
     src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp
@@ -379,6 +384,7 @@ set(ENGINE_SOURCES
     src/core/trial_runner.cpp
     src/core/active_model_use.cpp
     src/core/cross_validation_runner.cpp
+    src/core/cross_validation_folds.cpp
     src/core/cross_validation_presentation.cpp
     src/core/test_executor.cpp
     src/core/test_metrics.cpp
@@ -794,6 +800,8 @@ set(ENGINE_SOURCES
     src/gui/panels/model_panel.cpp
     src/gui/panels/model_panel_boundary.cpp
     src/gui/model_images.cpp
+    src/gui/clip_view.cpp
+    src/gui/sound_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
     src/gui/panels/studio_debugger_runtime.cpp
@@ -824,6 +832,7 @@ set(ENGINE_SOURCES
     src/gui/panels/utilities_panel.cpp
     src/gui/panels/optimization_plots.cpp
     src/gui/panels/language_model_generation_panel.cpp
+    src/gui/panels/speak_panel.cpp
     src/gui/panels/language_model_load_dialog.cpp
     src/gui/panels/resume_run_dialog.cpp
     src/core/data_analyzer.cpp
@@ -1113,6 +1122,7 @@ set(ENGINE_HEADERS
     src/gui/panels/utilities_panel.h
     src/gui/panels/optimization_plots.h
     src/gui/panels/language_model_generation_panel.h
+    src/gui/panels/speak_panel.h
     src/gui/panels/language_model_load_dialog.h
     src/gui/panels/resume_run_dialog.h
     src/gui/tutorial/tutorial_system.h
@@ -1279,6 +1289,7 @@ target_include_directories(cyxwiz-engine-objects BEFORE PUBLIC
 )
 # Vendored: its header's warnings are not ours (TOFIX187).
 target_include_directories(cyxwiz-engine-objects SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/external/ImGuiColorTextEdit)
+target_include_directories(cyxwiz-engine-objects SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/miniaudio)
 
 include(CyxWizInstallerTargets)
 
@@ -2053,31 +2064,20 @@ set_target_properties(test_debug_executor PROPERTIES
 )
 add_test(NAME debug_executor COMMAND test_debug_executor)
 
-# ===== Test: training-step memory estimate for every layer kind (TOFIX178 6.0d) =====
-# Compiles example graphs without their data and checks the estimate against
-# ArrayFire's measured allocation over one training step.
+# ===== Test: the training-step memory estimate against the built models and measured steps =====
 add_executable(test_model_memory_estimate
     tests/test_model_memory_estimate.cpp
+    src/gui/node_type_import_registry.cpp
 )
-target_link_libraries(test_model_memory_estimate PRIVATE cyxwiz-engine-lib)
-target_compile_definitions(test_model_memory_estimate PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
-target_include_directories(test_model_memory_estimate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(test_model_memory_estimate PRIVATE
-    cyxwiz-training-core
-    Arrow::arrow_shared
-    Parquet::parquet_shared
-    imgui::imgui
-    nlohmann_json::nlohmann_json
-    spdlog::spdlog
-    fmt::fmt
-    OpenSSL::Crypto
-    cyxwiz-backend
-)
-if(WIN32)
-    target_compile_definitions(test_model_memory_estimate PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+target_link_libraries(test_model_memory_estimate PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile.
+if(MSVC)
+    target_link_options(test_model_memory_estimate PRIVATE /STACK:4194304)
 endif()
 set_target_properties(test_model_memory_estimate PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME model_memory_estimate COMMAND test_model_memory_estimate)
+# ArrayFire's CPU queue off: the measured peaks repeat.
+set_tests_properties(model_memory_estimate PROPERTIES ENVIRONMENT "AF_SYNCHRONOUS_CALLS=1")
 
 # ===== Test: Siamese Backend Smoke =====
 add_executable(test_siamese_backend_smoke
@@ -3772,6 +3772,8 @@ target_link_libraries(test_example_graphs_compile PRIVATE
     cyxwiz-training-core
     Arrow::arrow_shared
     Parquet::parquet_shared
+    duckdb
+    ${OpenCV_LIBS}
     imgui::imgui
     nlohmann_json::nlohmann_json
     spdlog::spdlog
@@ -5236,6 +5238,19 @@ endif()
 set_target_properties(test_studio_toolbar_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME studio_toolbar_presentation COMMAND test_studio_toolbar_presentation)
 
+# The canvas graph's unsaved mark: a run's data load is not an edit.
+add_executable(test_saved_graph_unsaved
+    tests/test_saved_graph_unsaved.cpp
+)
+target_link_libraries(test_saved_graph_unsaved PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_saved_graph_unsaved PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_saved_graph_unsaved PRIVATE cyxwiz-training-core nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_compile_definitions(test_saved_graph_unsaved PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_saved_graph_unsaved PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME saved_graph_unsaved COMMAND test_saved_graph_unsaved)
+
 # The node canvas during a training run: the wires' motion, tags, readout and cycle.
 add_executable(test_training_flow_presentation
     tests/test_training_flow_presentation.cpp
@@ -5493,6 +5508,13 @@ if(WIN32)
 endif()
 set_target_properties(test_separate_windows PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME separate_windows_contract COMMAND test_separate_windows)
+
+if(WIN32)
+    add_executable(test_glfw_activation tests/test_glfw_activation.cpp)
+    target_link_libraries(test_glfw_activation PRIVATE glfw user32)
+    set_target_properties(test_glfw_activation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME glfw_activation_contract COMMAND test_glfw_activation)
+endif()
 
 add_executable(test_data_preview_controls
     tests/test_data_preview_controls.cpp
@@ -5933,13 +5955,32 @@ target_link_libraries(test_cross_validation_presentation PRIVATE cyxwiz-training
 set_target_properties(test_cross_validation_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cross_validation_presentation COMMAND test_cross_validation_presentation)
 
+# Cross-validation refits the data steps before the Data Split in each fold (TOFIX272 272.1)
+add_executable(test_cross_validation_refit
+    tests/test_cross_validation_refit.cpp)
+target_link_libraries(test_cross_validation_refit PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_refit)
+
+# The cross-validation fold plan and the pipeline run's fold marks (TOFIX272 272.1)
+add_executable(test_cross_validation_folds
+    tests/test_cross_validation_folds.cpp)
+target_link_libraries(test_cross_validation_folds PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_folds)
+
+# Cross-validation of a time-to-event graph: C-index per fold (TOFIX272 272.2)
+add_executable(test_cross_validation_time_to_event
+    tests/test_cross_validation_time_to_event.cpp)
+target_link_libraries(test_cross_validation_time_to_event PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_cross_validation_time_to_event)
+
 # Cross-validation and learning curves that train the graph, against PyTorch (TOFIX129 D4)
 add_executable(test_computation_truth_cross_validation
     tests/computation_truth/test_computation_truth_cross_validation.cpp)
 target_link_libraries(test_computation_truth_cross_validation PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_computation_truth_cross_validation)
 target_compile_definitions(test_computation_truth_cross_validation PRIVATE
-    CYXWIZ_CROSS_VALIDATION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_pytorch.json")
+    CYXWIZ_CROSS_VALIDATION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_pytorch.json"
+    CYXWIZ_CROSS_VALIDATION_TTE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cross_validation_time_to_event.json")
 
 # ===== Test: TrainingExecutor Arrow/Parquet Parity =====
 add_executable(test_causal_lm_testing
@@ -6224,6 +6265,48 @@ target_link_libraries(test_speech_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speech_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speech_training)
 
+# ===== Test: a trained speech model speaks from its checkpoint folder alone (TOFIX251 251.18) =====
+add_executable(test_speak_model
+    tests/test_speak_model.cpp
+)
+target_link_libraries(test_speak_model PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speak_model PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speak_model)
+target_compile_definitions(test_speak_model PRIVATE
+    CYXWIZ_SPEAK_MEL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/speak_mel_pytorch.json")
+
+# ===== Test: a voice model with Conv1D on its characters and frames, 10 steps and speaking, against PyTorch (TOFIX251 251.20a) =====
+add_executable(test_speech_conv_training
+    tests/test_speech_conv_training.cpp
+)
+target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_conv_training)
+
+# ===== Test: the text to speech example: its corpus, 20 steps against PyTorch, trained and speaking (TOFIX251 251.20) =====
+add_executable(test_tiny_tts_example
+    tests/test_tiny_tts_example.cpp
+)
+target_link_libraries(test_tiny_tts_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_tiny_tts_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_tiny_tts_example)
+
+# ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
+add_executable(test_speak_session
+    tests/test_speak_session.cpp
+)
+target_link_libraries(test_speak_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speak_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speak_session)
+
+# ===== Test: what the Speak window and a recording's preview say and draw (TOFIX251 251.19) =====
+add_executable(test_sound_presentation
+    tests/test_sound_presentation.cpp
+)
+target_link_libraries(test_sound_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_presentation)
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -6239,6 +6322,11 @@ add_executable(test_audio_clip_policy
 target_link_libraries(test_audio_clip_policy PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_clip_policy PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_clip_policy)
+
+# ===== Test: a sequence's path along a branched graph's edges, its length rule in closed form (TOFIX251 251.20a) =====
+add_executable(test_sequence_paths tests/test_sequence_paths.cpp)
+configure_training_executor_harness(test_sequence_paths)
+add_test(NAME sequence_paths COMMAND test_sequence_paths)
 
 # ===== Test: Conv1D sections in branched graphs against their layers run by hand, audio and rows (TOFIX251 251.10d audit) =====
 add_executable(test_conv1d_branches
@@ -7231,6 +7319,16 @@ set_target_properties(test_asset_preview PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME asset_preview COMMAND test_asset_preview)
+
+# ===== Test: the sound player, on a device that plays nothing (TOFIX251 251.19) =====
+add_executable(test_audio_player tests/test_audio_player.cpp)
+target_link_libraries(test_audio_player PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_audio_player PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_audio_player PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME audio_player COMMAND test_audio_player)
 
 # ===== Test: a loaded dataset's first rows for the Table Viewer (TOFIX140) =====
 add_executable(test_dataset_table_slice
@@ -9772,6 +9870,34 @@ if(MSVC)
 endif()
 add_test(NAME length_regulator_compile COMMAND test_length_regulator_compile)
 
+# ===== Test: the model cut contract against the examples, hand-checked graphs and the built models =====
+add_executable(test_model_cut_contract
+    tests/test_model_cut_contract.cpp
+    src/gui/node_type_import_registry.cpp
+)
+target_link_libraries(test_model_cut_contract PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_model_cut_contract PRIVATE /STACK:4194304)
+endif()
+set_target_properties(test_model_cut_contract PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME model_cut_contract COMMAND test_model_cut_contract)
+
+# ===== Test: the step stores each layer before the next: the same values, less memory =====
+add_executable(test_lean_optimizer_step tests/test_lean_optimizer_step.cpp)
+target_link_libraries(test_lean_optimizer_step PRIVATE cyxwiz-training-core)
+set_target_properties(test_lean_optimizer_step PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME lean_optimizer_step COMMAND test_lean_optimizer_step)
+
+# Time and memory of training steps of a large Dense stack, on the test device (not in ctest).
+add_executable(bench_large_dense_step tests/bench_large_dense_step.cpp)
+target_link_libraries(bench_large_dense_step PRIVATE cyxwiz-training-core)
+if(WIN32)
+    target_compile_definitions(bench_large_dense_step PRIVATE NOMINMAX)
+    target_link_libraries(bench_large_dense_step PRIVATE psapi)
+endif()
+set_target_properties(bench_large_dense_step PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Test: Monotonic Alignment at Compile: Align mode, the made target, the copy rule's exception, each refusal by its words (TOFIX251 251.16a) =====
 add_executable(test_monotonic_alignment_compile tests/test_monotonic_alignment_compile.cpp)
 target_link_libraries(test_monotonic_alignment_compile PRIVATE cyxwiz-training-core)
@@ -10041,6 +10167,9 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_classic_ml
     test_computation_truth_clustering
     test_computation_truth_cross_validation
+    test_cross_validation_refit
+    test_cross_validation_folds
+    test_cross_validation_time_to_event
     test_computation_truth_data_transform
     test_computation_truth_dimensionality_reduction
     test_computation_truth_gradient_clipping
@@ -10101,6 +10230,11 @@ set(CYXWIZ_ORACLE_TESTS
     test_paired_speech_source
     test_speech_batcher
     test_speech_training
+    test_speak_model
+    test_speak_session
+    test_speech_conv_training
+    test_tiny_tts_example
+    test_sound_presentation
     test_audio_training
     test_audio_clip_policy
     test_audio_normalize

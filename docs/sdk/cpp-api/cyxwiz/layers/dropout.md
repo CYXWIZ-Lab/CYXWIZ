@@ -38,3 +38,5 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `void SetParameters(const std::map<std::string, Tensor>&) override`
 
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+
+- `float GetProbability() const`

@@ -300,6 +300,7 @@ public:
     void SetOpenEmbeddingsCallback(std::function<void()> cb) { open_embeddings_callback_ = cb; }
     void SetOpenSentimentCallback(std::function<void()> cb) { open_sentiment_callback_ = cb; }
     void SetOpenLanguageModelGenerationCallback(std::function<void()> cb) { open_language_model_generation_callback_ = cb; }
+    void SetOpenSpeakCallback(std::function<void()> cb) { open_speak_callback_ = std::move(cb); }
 
     // Tools > Utilities: opens the one window on a tab (TOFIX129 D12).
     void SetOpenUtilitiesCallback(std::function<void(const std::string&)> cb) { open_utilities_callback_ = std::move(cb); }
@@ -787,6 +788,7 @@ private:
     std::function<void()> open_embeddings_callback_;
     std::function<void()> open_sentiment_callback_;
     std::function<void()> open_language_model_generation_callback_;
+    std::function<void()> open_speak_callback_;
 
     // Tools > Utilities (TOFIX129 D12)
     std::function<void(const std::string&)> open_utilities_callback_;

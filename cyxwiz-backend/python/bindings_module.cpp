@@ -484,7 +484,8 @@ void BindModuleBase(py::module_& m) {
             "per sample of this shape (no batch axis); 0 by default")
         .def("backward_working_elements_per_sample", &Module::BackwardWorkingElementsPerSample,
             py::arg("sample_input_shape"),
-            "For memory estimates: elements backward holds at once while it runs, per sample; 0 by default")
+            "For memory estimates: elements backward (or forward, when it needs more) holds at once while it runs, "
+            "per sample; 0 by default")
         .def("get_name", &Module::GetName, "Get module name")
         .def("set_training", &Module::SetTraining, py::arg("training"), "Set training mode")
         .def("is_training", &Module::IsTraining, "Check if in training mode")
