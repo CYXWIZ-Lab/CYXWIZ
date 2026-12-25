@@ -232,8 +232,9 @@ private:
         bool editor_graph = true;
         // A graph that trains nothing (a cross-validation of the Cox Model
         // before its Data Split, TOFIX272 272.3): after Train's data loads,
-        // this runs instead of the compile gate and the dispatch.
-        std::function<void()> without_training{};
+        // this runs instead of the compile gate and the dispatch, with the
+        // canvas graph as it is then (a load names its dataset anew).
+        std::function<void(const std::vector<MLNode>&, const std::vector<NodeLink>&)> without_training{};
     };
     std::optional<MarkedLaunch> marked_launch_;
     // Train's launch ends here and does not come back: the picked resume

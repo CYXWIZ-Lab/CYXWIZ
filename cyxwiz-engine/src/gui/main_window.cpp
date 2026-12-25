@@ -3964,11 +3964,16 @@ void MainWindow::StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, co
                                   MakeFoldsDispatch(launch), stop_view};
     // A graph that trains nothing and whose Data Split's rows come through a
     // Cox Model: after the data loads, its folds run the data steps alone,
-    // with no compile gate (TOFIX272 272.3).
+    // with no compile gate (TOFIX272 272.3). They read the graph as it is
+    // after the loads: loading a Data Input can rename its dataset.
     if (cyxwiz::FittedModelStepOf(graph.nodes, graph.links))
-        marked_launch_->without_training = [this, launch]() {
-            StartFoldsTask(launch, [launch](const cyxwiz::CrossValidationCallbacks& callbacks) {
-                return cyxwiz::RunFittedModelCrossValidation(launch.graph, launch.settings, callbacks);
+        marked_launch_->without_training = [this, launch](const std::vector<MLNode>& nodes,
+                                                          const std::vector<NodeLink>& links) {
+            FoldsLaunch loaded = launch;
+            loaded.graph.nodes = nodes;
+            loaded.graph.links = links;
+            StartFoldsTask(loaded, [loaded](const cyxwiz::CrossValidationCallbacks& callbacks) {
+                return cyxwiz::RunFittedModelCrossValidation(loaded.graph, loaded.settings, callbacks);
             });
         };
     view->Started();
@@ -4363,7 +4368,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
     if (marked && marked->without_training) {
         marked_launch_.reset();
         spdlog::info("{} started (the graph's data steps, fold by fold; nothing trains)", marked->what);
-        marked->without_training();
+        marked->without_training(nodes, links);
         return;
     }
 
