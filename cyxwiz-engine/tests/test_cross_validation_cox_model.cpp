@@ -527,6 +527,47 @@ int main() {
               "with a Cross-Validation node in the graph: the same folds and scores" + (n.error.empty() ? "" : ": " + n.error));
     }
 
+    // ---- Data steps before the Cox Model ----
+    // The source table again, with one of its columns replaced or renamed.
+    const auto source_with = [&](const std::string& name, const std::shared_ptr<arrow::Table>& table) {
+        g_files[name] = work / (name + ".parquet");
+        Check(WriteParquet(table, g_files[name]), "'" + name + "' written");
+        registry.RegisterArrowTable(table, name);
+    };
+    const nlohmann::json all_train = {{"seed", "42"}, {"train_ratio", "1"}, {"val_ratio", "0"}, {"test_ratio", "0"}};
+    std::cout << "Columns the steps make (Rename Columns before the Cox Model)\n";
+    {
+        // The source names the time 'days', the event 'status' and the
+        // strata 'kind'; a Rename Columns step gives the Cox Model and the
+        // C-index their names. Only the fold's table has them: the folds are
+        // drawn without the event's shares (said in the log), and the time,
+        // event and strata are read from each fold's table.
+        const auto base = OracleTable(rows, cox);
+        std::vector<std::string> source_names = base->schema()->field_names();
+        for (auto& name : source_names)
+            name = name == "duration" ? "days" : name == "event" ? "status" : name == "variant" ? "kind" : name;
+        source_with("cox_renamed", *base->RenameColumns(source_names));
+        auto graph = StepsGraph("cox_renamed",
+                                {{gui::NodeType::RenameColumns, "Rename", {{"mapping", "days:duration,status:event,kind:variant"}}},
+                                 CoxStep("x1,x2,x3", 0.1)},
+                                all_train);
+        graph["nodes"][0]["parameters"]["label_column"] = "days";
+        graph["nodes"][0]["parameters"]["event_column"] = "status";
+        const auto document = Parse(graph);
+        cyxwiz::CrossValidationSettings settings;
+        settings.strata_column = "variant";
+        const auto r = cyxwiz::RunFittedModelCrossValidation(cyxwiz::CrossValidationGraph{document.nodes, document.links, roots},
+                                                             settings);
+        int64_t events = 0;
+        bool strata = r.ok && r.runs.size() == 5;
+        for (const auto& run : r.runs) {
+            events += run.val.events;
+            strata = strata && run.val.c_index && run.val.strata.size() == 2;
+        }
+        Check(strata && r.events == events && r.strata_column == "variant",
+              "the time, event and strata columns a step makes are read from each fold's table (" + std::to_string(events) +
+                  " events held out)" + (r.error.empty() ? "" : ": " + r.error));
+    }
     std::cout << "A Cox Model graph's stratified Data Split\n";
     {
         // Stratified: by the Cox Model's event column (owner D7), as a Cox
