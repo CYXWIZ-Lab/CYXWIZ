@@ -506,6 +506,8 @@ int main(int argc, char** argv) {
         // test_tiny_tts_pitch_example train them and make them speak.
         root / "speech" / "tiny_tts.cyxgraph",
         root / "speech" / "tiny_tts_pitch.cyxgraph",
+        // One real voice; a script downloads its recordings (LJSpeech).
+        root / "speech" / "real_voice.cyxgraph",
         // Taking noise out of recordings; test_noise_removal_example trains it
         // and cleans with it.
         root / "noise_removal" / "noise_removal.cyxgraph",

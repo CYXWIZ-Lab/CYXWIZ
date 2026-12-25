@@ -68,7 +68,8 @@ the pitch tells the model nothing the text does not.
 
 The examples' `README.md` lists each character's sound and what to expect. To
 build such a graph on your own recordings, start at
-[Make the Mel frames from the text](#make-the-mel-frames-from-the-text).
+[Make the Mel frames from the text](#make-the-mel-frames-from-the-text), or from
+the graph of [Train a voice from real recordings](train-a-voice.md).
 
 ## Load the file
 
@@ -199,6 +200,9 @@ commas.
    **Pipe**, the header and quotes are turned off, **Audio** is *column 1*
    and **Text** is *column 3*. Nothing changes until you select it.
 4. Select **Apply**. Each id finds `wavs/<id>.wav` by its bare name.
+
+[Train a voice from real recordings](train-a-voice.md) has a script that
+fetches LJSpeech, and a graph to train on it.
 
 ## Text, speakers and parts
 
@@ -823,6 +827,7 @@ again with them, also when Train loads it without opening the dialog.
 
 ## Related
 
+- [Train a voice from real recordings](train-a-voice.md)
 - [Train on audio](audio.md)
 - [Several inputs in a branched graph](../graph-editor/branched-graphs.md#several-inputs)
 - [Data Input dialog](../../main-window/data-input-dialog.md)

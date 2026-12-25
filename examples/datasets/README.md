@@ -70,6 +70,12 @@ measure a model: point the graph's Data Input at the full dataset for that.
 
 ## Downloaded, not shipped
 
+- `ljspeech/` (`make_ljspeech_voice.py`): 5,024 recordings of LJSpeech 1.1
+  (keithito.com/LJ-Speech-Dataset, public domain), one woman reading, with
+  their text, 5.9 hours, 22.05 kHz WAV. The download is 2.7 GB, what is kept
+  1 GB. For the real voice example (`cyxgraph/speech/real_voice.cyxgraph`, see
+  its `REAL_VOICE.md`). The folder is git-ignored and not in release packages:
+  run the script once.
 - `librispeech_voices/` (`make_librispeech_voices.py`): Mini LibriSpeech
   (openslr.org/31, CC BY 4.0), 2,608 clips of 54 people reading aloud, 16 kHz
   FLAC, one folder per person, 440 MB. For the speaker verification example

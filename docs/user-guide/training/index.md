@@ -92,6 +92,8 @@ Search and special kinds of training:
 - [Load recordings with their text](speech-data.md): a table of recordings
   and the text spoken in each (paired speech), checked row by row, and
   trained and tested through its Data Loader's named pins.
+- [Train a voice from real recordings](train-a-voice.md): a text to speech
+  model of one person's voice, from recordings and their text alone.
 - [Train on audio](audio.md): recordings in class folders or with a labels
   CSV.
 - [Remove noise from recordings](remove-noise.md): a model that cleans

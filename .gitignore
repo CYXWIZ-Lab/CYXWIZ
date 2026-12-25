@@ -169,6 +169,8 @@ install-solana*.ps1
 /examples/datasets/speech_sentiment/
 # Downloaded by examples/datasets/make_librispeech_voices.py (Mini LibriSpeech); never committed.
 /examples/datasets/librispeech_voices/
+# Downloaded by examples/datasets/make_ljspeech_voice.py (LJSpeech); never committed.
+/examples/datasets/ljspeech/
 /scripts/token-metadata/
 /plugins/simulation/mujoco/mujoco-*.zip
 /engine_todo.md

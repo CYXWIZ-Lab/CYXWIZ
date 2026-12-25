@@ -7,6 +7,7 @@ A small model that turns a text into sound, in one of three voices. It trains
 from text and exact durations, then **Tools > Speak** says what you type.
 `tiny_tts_pitch.cyxgraph` is the same model with the recordings' pitch:
 [see below](#the-same-with-the-recordings-pitch).
+[`real_voice.cyxgraph`](REAL_VOICE.md) is the full-size model of a real voice.
 
 ```
 Data Input -> Data Split -> Data Loader
