@@ -774,8 +774,12 @@ void RLEvaluateTab::DrawOpened() {
     ui::TextWrapAnywhere(open.subtitle, t.text_dim);
     if (!open.difference.empty()) {
         ui::TextWrapAnywhere(open.difference, t.text_dim);
-        ui::Tooltip("The two policies compared on each start, so how hard a start is does not count");
+        ui::Tooltip("The two players compared on each start, so how hard a start is does not count");
     }
+    // A baseline is no policy, so it plays no ghost
+    const char* watch_tip = job_->choices.size() > 1 && job_->choices[1].policy
+                                ? "Plays this exact start again and again, with the policy it is compared with as a ghost"
+                                : "Plays this exact start again and again";
     const int columns = 1 + 2 * static_cast<int>(spec.players.size());
     if (BeginWideTable("##evaluate_starts", columns, open.starts.size(), 110.0f + 190.0f * static_cast<float>(spec.players.size()))) {
         // Only the rows in sight are drawn, so the widths come from the widest text of all of them
@@ -795,7 +799,7 @@ void RLEvaluateTab::DrawOpened() {
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 if (ui::InlineLink(watch_label(static_cast<size_t>(i) + 1).c_str())) watch = i;
-                ui::Tooltip("Plays this exact start again and again, with the policy it is compared with as a ghost");
+                ui::Tooltip(watch_tip);
                 for (const auto& cell : open.starts[static_cast<size_t>(i)]) {
                     ImGui::TableNextColumn();
                     if (cell.done) RightText(cell.total_return, t.text);
