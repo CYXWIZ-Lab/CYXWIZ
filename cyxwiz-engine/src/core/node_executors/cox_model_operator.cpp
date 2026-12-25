@@ -195,8 +195,12 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
         if (!SaveClassicModelArtifact(model_path_, GetName(), data, parameters, &error))
             return arrow::Status::IOError(GetName() + ": failed to save the model: " + error);
     }
-    spdlog::info("CoxModel: fit {} rows ({} events) x {} features, {} ties, penalizer {} in {}: {}", fit.rows, fit.events,
-                 features.size(), CoxTiesName(options_.ties), options_.penalizer, CoxIterations(fit.iterations), parts);
+    // The features named, and how many of them the fit left out.
+    const std::string feature_count = std::to_string(features.size()) + (features.size() == 1 ? " feature" : " features") +
+                                      (fit.left_out.empty() ? std::string()
+                                                            : " (" + std::to_string(fit.left_out.size()) + " left out)");
+    spdlog::info("CoxModel: fit {} rows ({} events) x {}, {} ties, penalizer {} in {}: {}", fit.rows, fit.events,
+                 feature_count, CoxTiesName(options_.ties), options_.penalizer, CoxIterations(fit.iterations), parts);
     return AppendNumericPredictions(input, prediction_col_, risk, GetName());
 }
 
