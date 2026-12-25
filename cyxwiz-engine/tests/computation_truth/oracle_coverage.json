@@ -1531,6 +1531,22 @@
     }
    ]
   },
+  "AngularMarginLoss": {
+   "checks": "F.cross_entropy of scale * cos with the true class at cos(theta + m), or cos(theta) - m sin(m) past pi - m, with autograd, float64: each row's loss, mean and sum with their gradients; a class won, a class lost to a near one, both sides of where the straight line starts, cosines of 1 and -1, ignored rows; margins 0.2, 0.3, 0.5 and 0; ids Int64 and Int32, [N] and [N, steps]; engine vs engine: margin 0 has CrossEntropyLoss's bits (mean and sum), a margin set later is one given at the start, a cosine rounded past 1 is finite; behind the attentive pool and Cosine Dense; scale, margin, ids and scores that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "margin/margin_0.2",
+      "margin/margin_0.5",
+      "margin/margin_0",
+      "margin/sequence",
+      "chain"
+     ]
+    }
+   ]
+  },
   "MaxPool2DLayer": {
    "checks": "through MaxPool2DModule (which wraps it): forward, input gradient (4 cases); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [
@@ -2249,6 +2265,51 @@
    ],
    "gap": "checked only inside graph cases; no training trajectory"
   },
+  "SequenceSqueezeExcitationModule": {
+   "checks": "x * gate(linear(act(linear(mean of the row's own steps)))) in torch with autograd, float64, each row alone: output and input gradient (0 behind a row's steps, whatever the padded steps and their gradient hold), every weight's gradient; ReLU with Sigmoid, and Hardswish with Hardsigmoid without bias; a row of one step and one of none; batch first and time first; engine vs engine: without lengths the image module on a map of width 1, lengths all T give the bits of no lengths (OpenCL within 1e-6), lengths serve one forward, slopes measured on 6 rows of 40 steps; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "squeeze/sigmoid",
+      "squeeze/hard_no_bias"
+     ]
+    }
+   ]
+  },
+  "CosineDenseLayer": {
+   "checks": "scale * F.linear(F.normalize(x, eps=1e-6), F.normalize(w, eps=1e-6)) with autograd, float64: output, input and weight gradients, row by row and class by class, for rows, a sequence, one class, a zero row, a row shorter than the floor and a zero class weight; one feature: the scale with a sign and no gradient; behind the attentive pool and in front of the margin loss; its weight made as Dense's; a scale of 0 or infinity and wrong shapes refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "cosine_dense/rows",
+      "cosine_dense/sequence",
+      "cosine_dense/one_class",
+      "cosine_dense/short_vectors",
+      "chain"
+     ]
+    }
+   ]
+  },
+  "CosineDenseModule": {
+   "checks": "scale * F.linear(F.normalize(x, eps=1e-6), F.normalize(w, eps=1e-6)) with autograd, float64: output, input and weight gradients, row by row and class by class, for rows, a sequence, one class, a zero row, a row shorter than the floor and a zero class weight; one feature: the scale with a sign and no gradient; behind the attentive pool and in front of the margin loss; its weight made as Dense's; a scale of 0 or infinity and wrong shapes refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "cosine_dense/rows",
+      "cosine_dense/sequence",
+      "cosine_dense/one_class",
+      "cosine_dense/short_vectors",
+      "chain"
+     ]
+    }
+   ]
+  },
   "StepLR": {
    "checks": "graph scheduler node -> TrainingExecutor: per-epoch learning rate vs torch.optim.lr_scheduler (6 epochs, 1e-9); resume from a checkpoint continues torch's schedule",
    "evidence": [
@@ -2870,6 +2931,25 @@
     }
    ]
   },
+  "AttentivePoolLayer": {
+   "checks": "attentive statistics pooling (ECAPA-TDNN, equations 1 to 4) in torch with autograd, float64, each row alone: output, input gradient (0 behind a row's steps) and the gradients of W, b and V, that of k exactly 0; rows of a padded batch with NaN behind them, one of one step, one of none (0, no gradient), one whose steps are all the same; with and without the context, no lengths, one channel, one step, scores in the hundreds; batch first and time first; engine vs engine: lengths all T give the bits of no lengths (OpenCL within 1e-6), lengths serve one forward, slopes measured on 6 rows of 40 steps and 16 channels, weights made as Dense's, multiply-adds by torch's FLOP counter; behind it Cosine Dense and the margin loss, and frozen in a model; settings, shapes and lengths that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "attentive_pool/context_padded",
+      "attentive_pool/plain_padded",
+      "attentive_pool/context_unpadded",
+      "attentive_pool/one_channel",
+      "attentive_pool/one_step",
+      "attentive_pool/steep_scores",
+      "chain",
+      "cost"
+     ]
+    }
+   ]
+  },
   "SequencePoolModule": {
    "checks": "the SequencePoolLayer checks through the module (one-shot lengths, SetSequenceLengths); closing the Conv1D section (time-first, the lengths after the section's windows): the section cases against each row alone through torch (mean + std, max; a row with no step left pools to 0, std sqrt(1e-5)); without lengths the max is af::max's bit for bit and the mean's difference from af::mean is measured; in graphs that branch, 20 training steps against torch running each row alone: output, every gradient, the losses, every parameter",
    "evidence": [
@@ -2922,6 +3002,25 @@
       "models/conv1d_residual",
       "models/conv1d_attention",
       "models/window_branches"
+     ]
+    }
+   ]
+  },
+  "AttentivePoolModule": {
+   "checks": "attentive statistics pooling (ECAPA-TDNN, equations 1 to 4) in torch with autograd, float64, each row alone: output, input gradient (0 behind a row's steps) and the gradients of W, b and V, that of k exactly 0; rows of a padded batch with NaN behind them, one of one step, one of none (0, no gradient), one whose steps are all the same; with and without the context, no lengths, one channel, one step, scores in the hundreds; batch first and time first; engine vs engine: lengths all T give the bits of no lengths (OpenCL within 1e-6), lengths serve one forward, slopes measured on 6 rows of 40 steps and 16 channels, weights made as Dense's, multiply-adds by torch's FLOP counter; behind it Cosine Dense and the margin loss, and frozen in a model; settings, shapes and lengths that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "attentive_pool/context_padded",
+      "attentive_pool/plain_padded",
+      "attentive_pool/context_unpadded",
+      "attentive_pool/one_channel",
+      "attentive_pool/one_step",
+      "attentive_pool/steep_scores",
+      "chain",
+      "cost"
      ]
     }
    ]

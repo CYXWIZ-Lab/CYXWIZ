@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 100,
+  "covered": 106,
   "gap": 30,
   "partial": 73
  },
@@ -194,6 +194,27 @@
    "gap": "no multi-step training trajectory vs PyTorch; small shapes, float32 only"
   },
   {
+   "component": "AngularMarginLoss",
+   "kind": "loss",
+   "header": "cyxwiz-backend/include/cyxwiz/losses/classification.h",
+   "status": "covered",
+   "checks": "F.cross_entropy of scale * cos with the true class at cos(theta + m), or cos(theta) - m sin(m) past pi - m, with autograd, float64: each row's loss, mean and sum with their gradients; a class won, a class lost to a near one, both sides of where the straight line starts, cosines of 1 and -1, ignored rows; margins 0.2, 0.3, 0.5 and 0; ids Int64 and Int32, [N] and [N, steps]; engine vs engine: margin 0 has CrossEntropyLoss's bits (mean and sum), a margin set later is one given at the start, a cosine rounded past 1 is finite; behind the attentive pool and Cosine Dense; scale, margin, ids and scores that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "margin/margin_0.2",
+      "margin/margin_0.5",
+      "margin/margin_0",
+      "margin/sequence",
+      "chain"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "ApplyMaskModule",
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/audio_layers.h",
@@ -277,6 +298,54 @@
     }
    ],
    "gap": "the copy budget (uploads / copies per batch) is not measured: no upload counter exists"
+  },
+  {
+   "component": "AttentivePoolLayer",
+   "kind": "layer",
+   "header": "cyxwiz-backend/include/cyxwiz/layers/pooling.h",
+   "status": "covered",
+   "checks": "attentive statistics pooling (ECAPA-TDNN, equations 1 to 4) in torch with autograd, float64, each row alone: output, input gradient (0 behind a row's steps) and the gradients of W, b and V, that of k exactly 0; rows of a padded batch with NaN behind them, one of one step, one of none (0, no gradient), one whose steps are all the same; with and without the context, no lengths, one channel, one step, scores in the hundreds; batch first and time first; engine vs engine: lengths all T give the bits of no lengths (OpenCL within 1e-6), lengths serve one forward, slopes measured on 6 rows of 40 steps and 16 channels, weights made as Dense's, multiply-adds by torch's FLOP counter; behind it Cosine Dense and the margin loss, and frozen in a model; settings, shapes and lengths that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "attentive_pool/context_padded",
+      "attentive_pool/plain_padded",
+      "attentive_pool/context_unpadded",
+      "attentive_pool/one_channel",
+      "attentive_pool/one_step",
+      "attentive_pool/steep_scores",
+      "chain",
+      "cost"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "AttentivePoolModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "covered",
+   "checks": "attentive statistics pooling (ECAPA-TDNN, equations 1 to 4) in torch with autograd, float64, each row alone: output, input gradient (0 behind a row's steps) and the gradients of W, b and V, that of k exactly 0; rows of a padded batch with NaN behind them, one of one step, one of none (0, no gradient), one whose steps are all the same; with and without the context, no lengths, one channel, one step, scores in the hundreds; batch first and time first; engine vs engine: lengths all T give the bits of no lengths (OpenCL within 1e-6), lengths serve one forward, slopes measured on 6 rows of 40 steps and 16 channels, weights made as Dense's, multiply-adds by torch's FLOP counter; behind it Cosine Dense and the margin loss, and frozen in a model; settings, shapes and lengths that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "attentive_pool/context_padded",
+      "attentive_pool/plain_padded",
+      "attentive_pool/context_unpadded",
+      "attentive_pool/one_channel",
+      "attentive_pool/one_step",
+      "attentive_pool/steep_scores",
+      "chain",
+      "cost"
+     ]
+    }
+   ],
+   "gap": ""
   },
   {
    "component": "AudioDatasetBatcher",
@@ -814,6 +883,48 @@
      "fixture": "scheduler_node_pytorch.json",
      "cases": [
       "cases/cosine"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "CosineDenseLayer",
+   "kind": "layer",
+   "header": "cyxwiz-backend/include/cyxwiz/layers/linear.h",
+   "status": "covered",
+   "checks": "scale * F.linear(F.normalize(x, eps=1e-6), F.normalize(w, eps=1e-6)) with autograd, float64: output, input and weight gradients, row by row and class by class, for rows, a sequence, one class, a zero row, a row shorter than the floor and a zero class weight; one feature: the scale with a sign and no gradient; behind the attentive pool and in front of the margin loss; its weight made as Dense's; a scale of 0 or infinity and wrong shapes refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "cosine_dense/rows",
+      "cosine_dense/sequence",
+      "cosine_dense/one_class",
+      "cosine_dense/short_vectors",
+      "chain"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "CosineDenseModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "covered",
+   "checks": "scale * F.linear(F.normalize(x, eps=1e-6), F.normalize(w, eps=1e-6)) with autograd, float64: output, input and weight gradients, row by row and class by class, for rows, a sequence, one class, a zero row, a row shorter than the floor and a zero class weight; one feature: the scale with a sign and no gradient; behind the attentive pool and in front of the margin loss; its weight made as Dense's; a scale of 0 or infinity and wrong shapes refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "cosine_dense/rows",
+      "cosine_dense/sequence",
+      "cosine_dense/one_class",
+      "cosine_dense/short_vectors",
+      "chain"
      ]
     }
    ],
@@ -3144,6 +3255,24 @@
       "models/conv1d_residual",
       "models/conv1d_attention",
       "models/window_branches"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "SequenceSqueezeExcitationModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "covered",
+   "checks": "x * gate(linear(act(linear(mean of the row's own steps)))) in torch with autograd, float64, each row alone: output and input gradient (0 behind a row's steps, whatever the padded steps and their gradient hold), every weight's gradient; ReLU with Sigmoid, and Hardswish with Hardsigmoid without bias; a row of one step and one of none; batch first and time first; engine vs engine: without lengths the image module on a map of width 1, lengths all T give the bits of no lengths (OpenCL within 1e-6), lengths serve one forward, slopes measured on 6 rows of 40 steps; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "squeeze/sigmoid",
+      "squeeze/hard_no_bias"
      ]
     }
    ],

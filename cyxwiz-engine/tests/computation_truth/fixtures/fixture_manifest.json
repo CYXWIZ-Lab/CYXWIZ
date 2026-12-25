@@ -488,6 +488,11 @@
    "generator": "reference/generate_speak_mel_fixtures.py",
    "generator_sha256": "3d670a736c0663102e24b20c1944707ff7566748a9f5928797d30cd201f1a001"
   },
+  "speaker_layers_pytorch.json": {
+   "fixture_sha256": "feee5d8f9addcff123af9c2b0ad0dd570949bddd129686342d4ec7d5ec06df3a",
+   "generator": "reference/generate_speaker_layer_fixtures.py",
+   "generator_sha256": "68676167a1f9a2e8c0faeb54b3b77a19b6d132095d8e133d55b8517de275947f"
+  },
   "speech_conv_pytorch.json": {
    "fixture_sha256": "b6363e9b8b75d05e15b97870aac257d9216d0220992c78239fe43450f16623e2",
    "generator": "reference/generate_speech_conv_fixtures.py",

@@ -117,7 +117,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/layers/embedding.h`](cyxwiz/layers/embedding.md) | Declares `EmbeddingLayer`. |
 | [`cyxwiz/layers/flatten.h`](cyxwiz/layers/flatten.md) | Declares `FlattenLayer`. |
 | [`cyxwiz/layers/layer_base.h`](cyxwiz/layers/layer_base.md) | Declares `Layer`. |
-| [`cyxwiz/layers/linear.h`](cyxwiz/layers/linear.md) | Declares `LinearLayer`, `OrthogonalWeights`. |
+| [`cyxwiz/layers/linear.h`](cyxwiz/layers/linear.md) | Declares `LinearLayer`, `CosineDenseLayer`, `OrthogonalWeights`. |
 | [`cyxwiz/layers/linear_sparse_csr.h`](cyxwiz/layers/linear_sparse_csr.md) | Declares `LinearSparseCsrBatchView`. |
 | [`cyxwiz/layers/normalization.h`](cyxwiz/layers/normalization.md) | Declares `BatchNorm2DLayer`, `LayerNormLayer`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer`, `SequenceBatchNormLayer`. |
 | [`cyxwiz/layers/pooling.h`](cyxwiz/layers/pooling.md) | Declares `MaxPool2DLayer`, `AvgPool2DLayer`, `MaxPool1DLayer`, `AvgPool1DLayer`, `GlobalAvgPool2DLayer`, `GlobalMaxPool2DLayer`, `AdaptiveAvgPool2DLayer`, `SequencePoolLayer` and more. |
@@ -125,7 +125,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/layers/transformer.h`](cyxwiz/layers/transformer.md) | Declares `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` and more. |
 | [`cyxwiz/layers/upsampling.h`](cyxwiz/layers/upsampling.md) | Declares `Upsample2DLayer`, `PixelShuffleLayer`, `UpsampleMode`. |
 | [`cyxwiz/losses/audio.h`](cyxwiz/losses/audio.md) | Losses that compare a sound with the sound it should be. Predictions and targets are float32 clips, [batch, samples] or [batch, samples, 1] each; the gradient has the predictions' shape. Each clip gives one loss from its own samples, so a clip's loss is the one it gives alone, whatever its batch... |
-| [`cyxwiz/losses/classification.h`](cyxwiz/losses/classification.md) | Declares `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `SequenceTargetLogProb`, `SequenceTargetLogProbSums`, `ScaledTokenLogProbGradient`. |
+| [`cyxwiz/losses/classification.h`](cyxwiz/losses/classification.md) | Declares `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `AngularMarginLoss`, `SequenceTargetLogProb`, `SequenceTargetLogProbSums`, `ScaledTokenLogProbGradient`. |
 | [`cyxwiz/losses/loss_base.h`](cyxwiz/losses/loss_base.md) | Declares `Loss`, `LossType`, `Reduction`, `CreateLoss`. |
 | [`cyxwiz/losses/metric_learning.h`](cyxwiz/losses/metric_learning.md) | Declares `CosineEmbeddingLoss`, `TripletLossGradients`, `TripletLoss`, `ContrastiveLoss`, `DistanceType`. |
 | [`cyxwiz/losses/probability.h`](cyxwiz/losses/probability.md) | Declares `BCELoss`, `BCEWithLogitsLoss`, `KLDivLoss`, `SoftDiceLoss`, `TverskyLoss`, `JaccardLoss`. |
