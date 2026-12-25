@@ -218,7 +218,7 @@ void TestPlace() {
     }
     {
         // A second branch that reads the recordings past it.
-        Graph g = WaveformGraph(kDataset, {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "64"}, {"stride", "32"}}},
+        Graph g = WaveformGraph(kDataset, {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "64"}, {"stride", "32"}, {"padding", "valid"}}},
                                            {T::GlobalAvgPool, {}},
                                            {T::Dense, kScores}},
                                 {{T::VoiceActivity, {}}});
@@ -226,7 +226,7 @@ void TestPlace() {
         g.Link(Named(g, "Loader"), other);
         refused(g, "Past it", "reads the recordings before 'Step 1'");
     }
-    const auto raw = Compile(WaveformGraph(kDataset, {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "64"}, {"stride", "32"}}},
+    const auto raw = Compile(WaveformGraph(kDataset, {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "64"}, {"stride", "32"}, {"padding", "valid"}}},
                                                       {T::GlobalAvgPool, {}},
                                                       {T::Dense, kScores}},
                                            {{T::VoiceActivity, {}}, {T::AudioAugmentation, {{"freq_mask_probability", "0"},
@@ -389,7 +389,7 @@ void TestShortest(const Entry& head) {
     entry.clip_mode = cyxwiz::AudioClipMode::Whole;
     cyxwiz::DataRegistry::Instance().RegisterAudioDataset(kDataset, entry);
     const auto prepare = [&](const Params& settings, const std::string& kernel) {
-        const auto config = Compile(MelGraph(settings, {{T::Conv1D, {{"filters", "4"}, {"kernel_size", kernel}}},
+        const auto config = Compile(MelGraph(settings, {{T::Conv1D, {{"filters", "4"}, {"kernel_size", kernel}, {"padding", "valid"}}},
                                                         {T::GlobalAvgPool, {}},
                                                         {T::Dense, kScores}}));
         if (!config.is_valid) return "compile: " + ErrorsOf(config);

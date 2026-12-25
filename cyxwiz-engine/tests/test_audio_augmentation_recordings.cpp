@@ -131,8 +131,9 @@ Graph Augmented(const Params& settings = {}) {
     return g;
 }
 
-// The raw waveform after the same node.
-Graph AugmentedWaveform(const Params& settings = {}) {
+// The raw waveform after the same node, which has no bins or frames to mask.
+Graph AugmentedWaveform(Params settings = {}) {
+    settings.insert({{"freq_mask_probability", "0"}, {"time_mask_probability", "0"}});
     return WaveformGraph(kDataset, kHead, {{T::AudioAugmentation, settings}});
 }
 
