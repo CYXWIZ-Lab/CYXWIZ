@@ -1001,7 +1001,7 @@ void TestAugmentation(const fs::path& root, Entry entry) {
     masks.time_masks = 2;
     masks.time_mask_frames = 50;  // wider than every clip: a clip's own frames bound it
     const std::vector<float> masked = read(cyxwiz::MaskAudioFeatures(af::constant(1.0f, kBins, kMaskFrames, 3), own_frames,
-                                                                     rows, kRound, masks, 1, "test"));
+                                                                     rows, kRound, masks, 1, 0, "test"));
     bool exact = true, inside = true;
     size_t zeros = 0;
     for (size_t c = 0; c < 3; ++c) {

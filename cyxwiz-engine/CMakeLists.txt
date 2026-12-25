@@ -6385,7 +6385,7 @@ configure_training_executor_harness(test_audio_voice_activity)
 add_executable(test_audio_augmentation_recordings
     tests/test_audio_augmentation_recordings.cpp
 )
-target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
 target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_augmentation_recordings)
 

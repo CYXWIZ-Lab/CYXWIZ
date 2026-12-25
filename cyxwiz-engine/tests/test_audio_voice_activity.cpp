@@ -17,6 +17,7 @@
 #include "paired_speech_graph_test_util.h"
 #include "role_transform_test_util.h"
 
+#include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/audio_features.h"
 #include "../src/core/audio_input_presentation.h"
