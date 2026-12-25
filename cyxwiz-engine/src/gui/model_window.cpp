@@ -237,13 +237,30 @@ std::optional<clip::Recording> ChooseRecording(const char* title) {
 }
 
 void WavSaver::Button(const char* title, const std::string& suggested,
-                      const std::shared_ptr<const std::vector<float>>& samples, int sample_rate) {
+                      const std::shared_ptr<const std::vector<float>>& samples, int sample_rate,
+                      const std::function<std::string(const std::filesystem::path&)>& question) {
     const char* save = "Save WAV...";
+    const char* replace = "Replace the recording?###replace_wav";
     ui::SameLineRight(ui::ButtonWidth(save, ui::ButtonSize::Regular));
-    if (!ui::SecondaryButton(save, !saving_, "Saving", ui::ButtonSize::Regular)) return;
-    // The system's dialog asks before a file that exists is chosen.
-    if (const auto chosen = FileDialogs::SaveFile(title, {{"WAV audio", "wav"}}, nullptr, suggested.c_str()))
-        Save(PathFromText(*chosen), samples, sample_rate);
+    if (ui::SecondaryButton(save, !saving_, "Saving", ui::ButtonSize::Regular)) {
+        // The system's dialog asks before a file that exists is chosen.
+        if (const auto chosen = FileDialogs::SaveFile(title, {{"WAV audio", "wav"}}, nullptr, suggested.c_str())) {
+            const std::filesystem::path file = PathFromText(*chosen);
+            question_ = question ? question(file) : std::string();
+            if (question_.empty()) {
+                Save(file, samples, sample_rate);
+            } else {
+                asked_ = file;
+                asked_samples_ = samples;
+                asked_rate_ = sample_rate;
+                ImGui::OpenPopup(replace);
+            }
+        }
+    }
+    const auto answer = ui::ConfirmDialog(replace, question_.c_str(), "Replace", true);
+    if (answer == ui::DialogResult::None) return;
+    if (answer == ui::DialogResult::Primary) Save(asked_, std::move(asked_samples_), asked_rate_);
+    asked_samples_.reset();
 }
 
 void WavSaver::Save(const std::filesystem::path& file, std::shared_ptr<const std::vector<float>> samples,

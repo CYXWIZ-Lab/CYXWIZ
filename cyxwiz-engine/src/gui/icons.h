@@ -295,6 +295,7 @@
 #define ICON_FA_VOLUME_LOW          "\xef\x80\xa7"  // U+F027 volume-low
 #define ICON_FA_VOLUME_OFF          "\xef\x80\xa6"  // U+F026 volume-off
 #define ICON_FA_VOLUME_XMARK        "\xef\x9a\xa9"  // U+F6A9 volume-xmark
+#define ICON_FA_BROOM               "\xef\x94\x9a"  // U+F51A broom
 
 // Blockchain/Crypto
 #define ICON_FA_COINS               "\xef\x94\x9e"  // U+F51E coins

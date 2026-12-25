@@ -837,6 +837,7 @@ set(ENGINE_SOURCES
     src/gui/panels/optimization_plots.cpp
     src/gui/panels/language_model_generation_panel.cpp
     src/gui/panels/speak_panel.cpp
+    src/gui/panels/clean_panel.cpp
     src/gui/panels/language_model_load_dialog.cpp
     src/gui/panels/resume_run_dialog.cpp
     src/core/data_analyzer.cpp
@@ -1127,6 +1128,7 @@ set(ENGINE_HEADERS
     src/gui/panels/optimization_plots.h
     src/gui/panels/language_model_generation_panel.h
     src/gui/panels/speak_panel.h
+    src/gui/panels/clean_panel.h
     src/gui/panels/language_model_load_dialog.h
     src/gui/panels/resume_run_dialog.h
     src/gui/tutorial/tutorial_system.h

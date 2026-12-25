@@ -105,6 +105,7 @@
 #include "data_studio/text_view.h"
 #include "panels/language_model_generation_panel.h"
 #include "panels/speak_panel.h"
+#include "panels/clean_panel.h"
 // Utilities panels (Phase 12)
 #include "panels/utilities_panel.h"
 #include "panels/cloud_browser.h"
@@ -648,6 +649,7 @@ MainWindow::MainWindow()
     language_model_generation_panel_ =
         std::make_unique<cyxwiz::LanguageModelGenerationPanel>();
     speak_panel_ = std::make_unique<cyxwiz::SpeakPanel>(*audio_player_);
+    clean_panel_ = std::make_unique<cyxwiz::CleanPanel>(*audio_player_);
 
     // Tools > Utilities: one window with six tabs (TOFIX129 D12).
     utilities_panel_ = std::make_unique<cyxwiz::UtilitiesPanel>();
@@ -2237,6 +2239,11 @@ MainWindow::MainWindow()
         }
     });
 
+    toolbar_->SetOpenCleanCallback([this]() {
+        if (!clean_panel_) return;
+        clean_panel_->Open();
+        ::gui::BringToFront(clean_panel_->GetName());
+    });
     toolbar_->SetOpenSpeakCallback([this]() {
         if (!speak_panel_) return;
         speak_panel_->Open();
@@ -2666,8 +2673,9 @@ MainWindow::~MainWindow() {
         training_mgr.WaitForTrainingStop();
     }
 
-    // It stops its job and waits for it.
+    // Each stops its job and waits for it.
     speak_panel_.reset();
+    clean_panel_.reset();
 
     // Persist placement evidence gathered this session (covers compile-time
     // probe results even when no training ran).
@@ -3183,6 +3191,7 @@ void MainWindow::Render() {
     // Text: Language Model Generation
     TimedRender("language model generation", language_model_generation_panel_);
     TimedRender("speak", speak_panel_);
+    TimedRender("clean_recording", clean_panel_);
 
     // Tools > Utilities (TOFIX129 D12)
     TimedRender("utilities", utilities_panel_);
@@ -3744,6 +3753,7 @@ void MainWindow::SetDefaultPanelVisibility(bool force) {
     // Text: Language Model Generation
     if (language_model_generation_panel_) language_model_generation_panel_->SetVisible(false);
     if (speak_panel_) speak_panel_->SetVisible(false);
+    if (clean_panel_) clean_panel_->SetVisible(false);
 
     // Tools > Utilities (TOFIX129 D12)
     if (utilities_panel_) utilities_panel_->SetVisible(false);

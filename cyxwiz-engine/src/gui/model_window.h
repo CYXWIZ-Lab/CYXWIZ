@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -98,9 +99,12 @@ std::optional<clip::Recording> ChooseRecording(const char* title);
 class WavSaver {
 public:
     // The button, at the right end of the row. Pressed, it asks for the file;
-    // `suggested` is its name in the dialog.
+    // `suggested` is its name in the dialog. `question`: what to ask before
+    // the file chosen is replaced, "" for nothing (the system's dialog has
+    // asked about a file that exists).
     void Button(const char* title, const std::string& suggested,
-                const std::shared_ptr<const std::vector<float>>& samples, int sample_rate);
+                const std::shared_ptr<const std::vector<float>>& samples, int sample_rate,
+                const std::function<std::string(const std::filesystem::path&)>& question = {});
     // What the last one did, under it.
     void RenderResult() const;
     // Another sound: what is said of the last one's file goes.
@@ -111,6 +115,11 @@ private:
 
     bool saving_ = false, wrong_ = false;
     std::string saved_;
+    // The file asked about, the question, and the sound it was asked for.
+    std::filesystem::path asked_;
+    std::string question_;
+    std::shared_ptr<const std::vector<float>> asked_samples_;
+    int asked_rate_ = 0;
     std::shared_ptr<int> alive_ = std::make_shared<int>();
 };
 
