@@ -1,8 +1,10 @@
 #include "debug_sample_source.h"
 
+#include "arrow_dataset.h"
 #include "audio_dataset_batcher.h"
 #include "data_registry.h"
 #include "debug_executor.h"
+#include "speech_batcher.h"
 #include "graph_training_prep.h"
 #include "image_batchers.h"
 #include "sparse_feature_dataset.h"
@@ -29,7 +31,8 @@ const char* PartName(const std::optional<BatcherPhase>& part) {
 // Items `index` .. `index + count - 1` from `source` (as validation sees
 // them), named with the part of the first of `parts` that holds the first.
 DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts, const DebugSampleRequest& request,
-                 const std::string& item, const std::string& dataset) {
+                 const std::string& item, const std::string& dataset,
+                 std::optional<DebugTableSplit> split = std::nullopt) {
     DebugSample sample;
     const size_t index = request.index;
     size_t count = request.count;
@@ -49,15 +52,23 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
     }
     // No values (a default data tensor counts one element, so its count
     // alone took it for a sample).
-    if (!TensorHasValues(batch->data)) {
+    if (!batch->HasFields() && !TensorHasValues(batch->data)) {
         sample.unavailable = "this data's batches carry sparse (CSR) features, which Local Debug does not feed yet";
         return sample;
     }
     std::optional<BatcherPhase> part;
     for (const IBatcher* batcher : parts)
         if (batcher && !part) part = batcher->SourceSamplePart(index);
-    sample.features = std::move(batch->data);
-    sample.labels = std::move(batch->labels);
+    if (split) {
+        split->selected_part = PartName(part);
+        sample.table_split = std::move(split);
+    }
+    if (batch->HasFields()) {
+        sample.named_sample = std::make_shared<const Batch>(std::move(*batch));
+    } else {
+        sample.features = std::move(batch->data);
+        sample.labels = std::move(batch->labels);
+    }
     for (size_t i = 0; i < taken; ++i) {
         sample.item_indices.push_back(index + i * stride);
         sample.item_names.push_back(source.SourceSampleName(index + i * stride));
@@ -78,6 +89,7 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
     DebugSample sample;
     auto& registry = DataRegistry::Instance();
     std::string dataset = config.dataset_name;
+    int prepared_node = -1;
     if (config.training_data_needs_pipeline_run && request.nodes && request.links) {
         const int feeder = TrainingInputFeeder(*request.nodes, *request.links);
         if (feeder >= 0) {
@@ -92,6 +104,8 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
                 return sample;
             }
             dataset = prepared.dataset;
+            // PrepareStepResult may pass the source through unchanged.
+            if (prepared.ran || prepared.from_disk) prepared_node = feeder;
         }
     }
     // In memory, on disk (Parquet) or sparse features, as Train picks them.
@@ -133,10 +147,24 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
         }
         set = std::move(built.batchers);
     }
-    if (set.arrow_val)
+    if (set.arrow_val) {
+        std::optional<DebugTableSplit> split;
+        if (config.has_data_split && set.arrow_train && set.arrow_test) {
+            split = DebugTableSplit{config.data_split_node_id, config.data_source_node_id, request.index,
+                                    set.arrow_train->PartitionRowCount(), set.arrow_val->PartitionRowCount(),
+                                    set.arrow_test->PartitionRowCount(), {}};
+        }
         sample = Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()}, request,
-                      "row", dataset);
-    else if (set.parquet_val)
+                      "row", dataset, std::move(split));
+        if (sample.ok() && prepared_node >= 0) {
+            const auto output = table->GetArrowTable();
+            if (output) {
+                sample.prepared_table = DebugPreparedTable{
+                    prepared_node, config.data_source_node_id, request.index,
+                    static_cast<size_t>(output->num_rows()), static_cast<size_t>(output->num_columns())};
+            }
+        }
+    } else if (set.parquet_val)
         sample = Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
                       request, "row", dataset);
     else if (set.sparse_val)
@@ -152,15 +180,20 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
 
 DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequest& request) {
     DebugSample sample;
-    // The compiled graph reads named pins (a paired speech set's parts,
-    // TOFIX251 251.13). Where only the dataset is seen (below), a paired set
-    // keeps its own refusal.
-    if (config.HasFields()) {
-        sample.unavailable = kLocalDebugOneInput;
-        return sample;
-    }
     try {
         auto& registry = DataRegistry::Instance();
+        if (config.HasFields()) {
+            const auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
+            if (!entry || !entry->paired || RunLosses(config).at(0).target_part.empty()) {
+                sample.unavailable = kMissingDebugFields;
+                return sample;
+            }
+            auto source = MakeSpeechTrainingBatcher(*entry, config, 1, AudioTrainingSplit(config));
+            ApplyAudioInputShape(source->FeatureShape(), config);
+            source->PrepareData(request.stop);
+            config.fitted_steps = source->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty(), request.stop);
+            return Take(*source, {source.get()}, request, "recording", config.dataset_name);
+        }
         if (const auto found = registry.CopyImageDatasetEntry(config.dataset_name)) {
             const auto& entry = *found;
             // The batcher training and Run Test make (MakeImageBatcher), one image per batch.

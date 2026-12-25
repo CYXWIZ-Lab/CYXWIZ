@@ -1,0 +1,6 @@
+{
+  "name": "Digits sequence classifier",
+  "description": "Classify one handwritten digit from four learned feature vectors using an LSTM, a Transformer Encoder and multi-head self-attention.",
+  "version": "0.1.0",
+  "open_graph": "cyxgraph/digits_sequence.cyxgraph"
+}

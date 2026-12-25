@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -56,6 +57,12 @@ private:
     mutable bool reverse_index_made_ = false;
 };
 
+// Where the time axis is in a layer's input.
+enum class SequenceTimeAxis {
+    BatchFirst,  // [N,T,F]: audio frames, token vectors, a recurrent or attention layer's steps
+    TimeFirst,   // [T,F,N]: a 1-D convolution's [L,C,N]
+};
+
 // A 1-D window that a convolution or a pool slides along the steps: its
 // kernel, stride, zero padding on each side and dilation.
 struct SequenceWindow {
@@ -91,6 +98,31 @@ class CYXWIZ_API SequenceLengthReader {
 public:
     virtual ~SequenceLengthReader() = default;
     virtual void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) = 0;
+};
+
+// The SequenceLengthReader the built-in modules derive from: it keeps the
+// lengths for the module's next Forward only and reads them through the 1-D
+// windows before the module. The lengths given are those of the model's input
+// (or of the sequence a SequenceLengthsMaker starts); SetLengthWindows names
+// the convolutions and pools between that sequence and the module, which then
+// reads each row's own steps after them (SequenceLengthsAfterWindows).
+// Without windows, the default, it reads the lengths as they are given. A row
+// that keeps no step: a recurrent module gives it 0 and a zero gradient, and an
+// attention module lets none of its steps be read (its output is finite).
+class CYXWIZ_API WindowedSequenceLengthReader : public SequenceLengthReader {
+public:
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
+    // The windows before this module, in order.
+    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
+
+protected:
+    // This Forward's lengths after the windows (null: every step is real).
+    // They are spent, also when a window leaves no step and this throws.
+    std::shared_ptr<const SequenceLengths> TakeSequenceLengths();
+
+private:
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::vector<SequenceWindow> windows_;
 };
 
 // A module whose inputs carry the lengths of different sequences (the

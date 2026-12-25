@@ -19,6 +19,8 @@ namespace cyxwiz {
 
 class TrainingPlotPanel;
 struct TrainingRecipe;
+struct StudioRestart;
+struct ReplayDifference;
 
 enum class ActiveModelOrigin {
     None,
@@ -112,7 +114,11 @@ public:
     static TrainingManager& Instance();
 
     // Check if training is currently active
-    bool IsTrainingActive() const { return is_training_.load(); }
+    bool IsTrainingActive() const { return is_training_.load() || replaying_.load(); }
+    bool CanReplay(const std::string& run) const;
+    std::string VerifyReplay(const std::string& run, const std::filesystem::path& from,
+                             const std::filesystem::path& target, const std::function<bool()>& cancelled,
+                             const StudioRestart* restart = nullptr, ReplayDifference* difference = nullptr);
 
     // Get the current training task ID (0 if none)
     uint64_t GetCurrentTaskId() const { return current_task_id_.load(); }
@@ -202,6 +208,8 @@ public:
     // resume checkpoint it starts from. Set before each start: a start takes
     // and clears it; nullopt (a cross-validation, a search) writes none.
     struct RunCheckpointPlan {
+        std::string studio_graph;
+        std::shared_ptr<StudioLiveDebug> live;
         RunIdentity identity;
         int keep = 0;
         std::filesystem::path resume_from;
@@ -231,9 +239,6 @@ public:
 
     ActiveModelSnapshot GetActiveModelSnapshot() const;
     ActiveModelInfo GetActiveModelInfo() const;
-    // The active model's preprocessing (the Normalize values it trained
-    // with), without copying its whole configuration; nullopt with no model.
-    std::optional<GraphPreprocessingConfig> GetActiveModelPreprocessing() const;
 
     // The last learning rate range test (a run with
     // config.learning_rate_range): its points and why it stopped. A range
@@ -283,11 +288,15 @@ private:
     TrainingManager(const TrainingManager&) = delete;
     TrainingManager& operator=(const TrainingManager&) = delete;
 
+    void RequestTrainingStop(bool keep_checkpoint);
+    struct ProgressTask;
+
     // The training thread: makes the run from the recipe (its batchers built
     // here, TOFIX242 2.3d), then trains it. A make that fails ends the run as
     // a failed training does (terminal status, Tasks panel, Dashboard, end
     // callback).
     void TrainingThreadFunc(
+        std::shared_ptr<ProgressTask> result,
         TrainingRecipe recipe,
         TrainingConfiguration config,
         std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots,
@@ -320,6 +329,9 @@ private:
         std::function<void(bool)> node_editor_callback
     );
 
+    struct ReplayRecipe;
+    std::shared_ptr<const ReplayRecipe> replay_recipe_;
+    std::atomic<bool> replaying_{false};
     std::atomic<bool> is_training_{false};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> stop_with_checkpoint_requested_{false};

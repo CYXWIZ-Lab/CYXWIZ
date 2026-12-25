@@ -11,7 +11,8 @@
 //
 // The batchers' rules: no Normalize leaves the rows as they are; a std it
 // cannot divide by (0 or below) divides by 1, the mean still subtracted
-// (NormalizeDivisor, normalize_divisor.h); one value per channel only with
+// (NormalizeDivisor, normalize_divisor.h); one pair per feature column when
+// the model measured Each column (a table's), one value per channel only with
 // channel values and an image-shaped input ([H, W, C], the channel last),
 // else one pair for every value.
 
@@ -30,9 +31,13 @@ namespace cyxwiz {
 std::string ModelInputNormalizationRefusal(const GraphPreprocessingConfig& trained);
 
 // `raw` rows [N, features] (row-major, the model's feature order) scaled by
-// the model's Normalize, on the device. Throws std::invalid_argument with the
-// refusal when ModelInputNormalizationRefusal is not empty.
+// the model's Normalize, on the device. `feature_names`: the columns the
+// rows were read from, in order, when the caller read them from a table
+// (empty: rows the caller built in the model's own order). Throws
+// std::invalid_argument with the refusal when ModelInputNormalizationRefusal
+// is not empty, or when the model keeps a pair per column for another number
+// of features or for other columns (ColumnNamesChange, normalize_divisor.h).
 Tensor NormalizeModelInput(const Tensor& raw, const GraphPreprocessingConfig& trained,
-                           const std::vector<size_t>& input_shape);
+                           const std::vector<size_t>& input_shape, const std::vector<std::string>& feature_names = {});
 
 }  // namespace cyxwiz

@@ -3,6 +3,7 @@
 #include "checkpoint_payload_io.h"
 #include "graph_run_identity.h"
 #include "loss_node_types.h"
+#include "path_text.h"
 #include "executable_model.h"
 #include "sha256_digest.h"
 #include "tensor_file.h"
@@ -568,6 +569,11 @@ json RoleTransformToJson(const RoleTransform& t) {
                           {"std", t.norm_std},
                           {"channel_mean", t.channel_mean},
                           {"channel_std", t.channel_std}};
+        // Only when set: one pair or one per channel write what they always wrote.
+        if (t.per_column) {
+            j["normalize"]["per_column"] = true;
+            j["normalize"]["columns"] = t.norm_columns;
+        }
     } else {
         j["normalize"] = nullptr;
     }
@@ -595,6 +601,8 @@ RoleTransform RoleTransformFromJson(const json& j, std::shared_ptr<const LabelPo
         t.norm_std = n.at("std").get<float>();
         t.channel_mean = n.at("channel_mean").get<std::vector<float>>();
         t.channel_std = n.at("channel_std").get<std::vector<float>>();
+        t.per_column = n.value("per_column", false);
+        if (t.per_column && n.contains("columns")) t.norm_columns = n.at("columns").get<std::vector<std::string>>();
     }
     return t;
 }
@@ -1196,6 +1204,27 @@ std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::strin
     }
 }
 
+bool CheckpointView::MatchesReplayEnvironment(const CheckpointView& target, std::string& reason) const {
+    const auto a = LoadCheckpointManifestV2(Path(), reason);
+    const auto b = LoadCheckpointManifestV2(target.Path(), reason);
+    if (!a || !b) return false;
+    if (a->engine_version != GetVersionString() || b->engine_version != a->engine_version ||
+        a->backend_version != BackendVersion() || b->backend_version != a->backend_version ||
+        Summary().runtime_schema_version != kTrainingRuntimeSchemaVersion ||
+        target.Summary().runtime_schema_version != kTrainingRuntimeSchemaVersion) {
+        reason = "The engine, backend or runtime version differs.";
+        return false;
+    }
+    if (PlanToJson(Runtime().plan) != PlanToJson(target.Runtime().plan) ||
+        PreparationManifestJson(Preparation()) != PreparationManifestJson(target.Preparation()) ||
+        Identity().partition_fingerprint.empty() || Identity().partition_fingerprint == "unrecorded" ||
+        Identity().partition_fingerprint != target.Identity().partition_fingerprint) {
+        reason = "The run plan, preparation or partition is missing or changed.";
+        return false;
+    }
+    return true;
+}
+
 std::string DataFilesManifestJson(const std::map<std::string, std::string>& files,
                                   const std::map<std::string, std::string>& sha256) {
     json out = json::object();
@@ -1440,6 +1469,26 @@ fs::path ResolveCheckpointFolder(const fs::path& path) {
     const fs::path trimmed = folder.filename().empty() ? folder.parent_path() : folder;
     if (IsCheckpointFolder(trimmed)) return trimmed;
     return FindRunCheckpoint(trimmed, RunCheckpoint::Best).value_or(fs::path{});
+}
+
+std::optional<CheckpointView> OpenChosenCheckpoint(const fs::path& path, std::string& error) {
+    if (path.empty()) {
+        error = "Checkpoint path is empty.";
+        return std::nullopt;
+    }
+    std::error_code ec;
+    const fs::path chosen = fs::absolute(path, ec);
+    if (ec || !fs::is_directory(chosen, ec)) {
+        error = "Checkpoint directory was not found: " + PathText(path);
+        return std::nullopt;
+    }
+    const fs::path folder = ResolveCheckpointFolder(chosen);
+    if (folder.empty()) {
+        error = "Select a checkpoint folder (it holds manifest.json, or metadata.json from an older Engine), or a "
+                "training-run folder that has a best checkpoint.";
+        return std::nullopt;
+    }
+    return OpenCheckpoint(folder, error);
 }
 
 std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std::string& error) {

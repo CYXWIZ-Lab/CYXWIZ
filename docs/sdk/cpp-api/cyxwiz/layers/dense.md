@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -29,4 +29,5 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `std::map<std::string, Tensor> GetParameters() override`: Legacy Layer serialization includes grad_\* entries in this map. New optimizer-facing code should use GetGradients() for an exact parameter-name -> gradient-name mapping.
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::map<std::string, Tensor> GetGradients() const`
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `std::string GetName() const override`: Layer name for debugging/serialization.

@@ -351,8 +351,9 @@ BoundaryModel NeuralBoundaryModel(std::shared_ptr<IExecutableModel> model, const
     m.has_probabilities = true;
     m.how_to_test = "run Test on this model (Run Test above the plot, or Train > Test > Run Test).";
     const size_t d = m.features.size();
-    m.predict = [model = std::move(model), trained, d](const BoundaryMatrix& rows, std::vector<int>& labels,
-                                                       BoundaryMatrix& probabilities, std::string& error) {
+    m.predict = [model = std::move(model), trained, d, names = m.features](
+                    const BoundaryMatrix& rows, std::vector<int>& labels, BoundaryMatrix& probabilities,
+                    std::string& error) {
         // One forward pass for the rows given: the boundary hands them over a
         // chunk at a time (PredictRows, decision_boundary.cpp).
         labels.clear();
@@ -365,7 +366,7 @@ BoundaryModel NeuralBoundaryModel(std::shared_ptr<IExecutableModel> model, const
             std::vector<float> flat(n * d);
             for (size_t r = 0; r < n; ++r)
                 for (size_t f = 0; f < d; ++f) flat[r * d + f] = static_cast<float>(rows[r][f]);
-            const Tensor outputs = ModelOutputsForRows(*model, trained, Tensor({n, d}, flat.data()));
+            const Tensor outputs = ModelOutputsForRows(*model, trained, Tensor({n, d}, flat.data()), names);
             RowPredictions p = ClassesFromOutputs(trained, outputs);
             for (size_t r = 0; r < n; ++r) {
                 labels.push_back(p.classes[r]);

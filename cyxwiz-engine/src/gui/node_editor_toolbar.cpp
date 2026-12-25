@@ -8,6 +8,7 @@
 // doing are in the canvas footer (RenderCanvasFooter).
 #include "node_editor.h"
 
+#include "dock_style.h"
 #include "icons.h"
 #include "separate_windows.h"
 #include "training_flow_canvas.h"
@@ -16,6 +17,7 @@
 #include "ui_widgets.h"
 #include "../core/async_task_manager.h"
 #include "../core/graph_executor.h"
+#include "../core/graph_run_identity.h"
 #include "../core/live_graph_compile.h"
 #include "../core/rl/rl_training_run.h"
 #include "../core/rl_graph_compile.h"
@@ -83,21 +85,28 @@ void Section(const char* name) {
 
 }  // namespace
 
-size_t NodeEditor::FingerprintOf(const nlohmann::json& document) {
+std::string NodeEditor::ComparableText(nlohmann::json document) {
+    // What a data load notes in the graph about this session (a run loads
+    // the Data Inputs it needs first) is not a change (WithoutSessionState).
     // Invalid UTF-8 (for example a text field cut inside a character) is
     // replaced instead of throwing.
-    return std::hash<std::string>{}(
-        document.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    return cyxwiz::WithoutSessionState(std::move(document)).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 std::optional<size_t> NodeEditor::GraphFingerprint() {
+    const auto text = GraphComparableText();
+    if (!text) return std::nullopt;
+    return std::hash<std::string>{}(*text);
+}
+
+std::optional<std::string> NodeEditor::GraphComparableText() {
     // Runs from the toolbar after edits (at most twice a second), so it must never throw: capturing
     // an expanded subgraph throws on a missing node, pin or boundary target, and
     // an uncaught exception here could close the Engine without a log line (TOFIX146).
     try {
-        const size_t fingerprint = FingerprintOf(GraphDocumentJson());
+        std::string text = ComparableText(GraphDocumentJson());
         fingerprint_error_.clear();
-        return fingerprint;
+        return text;
     } catch (const std::exception& e) {
         if (fingerprint_error_ != e.what()) {
             fingerprint_error_ = e.what();
@@ -113,9 +122,10 @@ void NodeEditor::UpdateUnsavedState() {
     if (fingerprint_baseline_frames_ > 0) {
         if (--fingerprint_baseline_frames_ == 0) {
             KeepNamedStateFiles();
-            const auto fingerprint = GraphFingerprint();
-            saved_fingerprint_ = fingerprint.value_or(0);
-            unsaved_ = !fingerprint.has_value();
+            const auto text = GraphComparableText();
+            saved_text_ = text.value_or(std::string());
+            saved_fingerprint_ = text ? std::hash<std::string>{}(*text) : 0;
+            unsaved_ = !text.has_value();
         }
         return;
     }
@@ -124,7 +134,12 @@ void NodeEditor::UpdateUnsavedState() {
     // mouse button or key let go (every edit on the canvas, in Properties or
     // in a dialog ends with one), or a new graph revision or generation (an
     // edit a run or a load made). An idle Engine writes nothing.
-    if (UserInputEnded()) unsaved_check_due_ = true;
+    // The toolbar runs before the canvas and its dialogs. A drop or click
+    // can commit later in this same frame, so check on the next quiet frame.
+    if (UserInputEnded()) {
+        unsaved_check_due_ = true;
+        return;
+    }
     const uint64_t revision = live_compile_ ? live_compile_->GraphRevision() : 0;
     if (revision != unsaved_seen_revision_ || graph_generation_ != unsaved_seen_generation_) {
         unsaved_seen_revision_ = revision;
@@ -142,8 +157,14 @@ void NodeEditor::UpdateUnsavedState() {
     // An edit may have typed or picked a State file.
     KeepNamedStateFiles();
     // A graph that cannot be captured counts as unsaved; Save reports why.
-    const auto fingerprint = GraphFingerprint();
-    unsaved_ = !fingerprint.has_value() || *fingerprint != saved_fingerprint_;
+    const auto text = GraphComparableText();
+    const bool was_unsaved = unsaved_;
+    unsaved_ = !text.has_value() || std::hash<std::string>{}(*text) != saved_fingerprint_;
+    // Name what changed when the mark appears: an edit, or a run or a panel
+    // that wrote into the graph (which should not).
+    if (unsaved_ && !was_unsaved && text && !saved_text_.empty())
+        spdlog::info("The graph now differs from its last save or load: {}",
+                     cyxwiz::GraphDocumentChanges(saved_text_, *text));
 }
 
 bool NodeEditor::UserInputEnded() {
@@ -343,8 +364,9 @@ void NodeEditor::ShowToolbar() {
     auto& training_mgr = cyxwiz::TrainingManager::Instance();
     const bool training_active = training_mgr.IsTrainingActive();
     const bool training_paused = training_active && training_mgr.IsPaused();
-    const auto pipeline_task = pipeline_task_id_ == 0 ? nullptr : cyxwiz::AsyncTaskManager::Instance().GetTask(pipeline_task_id_);
-    const bool pipeline_running = execution_mode_ == ExecutionMode::DuckDBPipeline && pipeline_execution_active_ && pipeline_task;
+    // Keep progress and Cancel tied to the same run across toolbar actions.
+    const auto pipeline_task = pipeline_execution_active_ ? pipeline_task_ : nullptr;
+    const bool pipeline_running = execution_mode_ == ExecutionMode::DuckDBPipeline && pipeline_task;
     const bool sim_graph = HasSimulationNodes();
     const bool rl_active = IsRLTrainingActive();  // the Engine's PPO on an RL graph
     const bool rl_paused = rl_active && rl_run_ && rl_run_->Paused();
@@ -471,7 +493,12 @@ void NodeEditor::ShowToolbar() {
         if (debug_callback_) w.debug = ui::StepButtonWidth(debug_full.c_str(), debug_chip.label.c_str()) + arrow_w;
     }
     w.gap = kGroupGap;
-    const float avail = ImGui::GetContentRegionAvail().x - 2.0f * ImGui::GetStyle().WindowPadding.x;
+    // Keep one toolbar and one metrics snapshot. Only its host changes.
+    // Floating and detached graphs keep their controls inside their own window.
+    const float bar_height = ImGui::GetFrameHeight() + 12.0f;
+    const bool across = DockStyle::BeginStudioToolbarHost(bar_height, t.bg_bar);
+    const ImVec2 padding(8.0f, 6.0f);
+    const float avail = ImGui::GetContentRegionAvail().x - 2.0f * padding.x;
     const int level = st::FoldLevel(w, avail);
     if (level != toolbar_fold_level_) {
         toolbar_fold_level_ = level;
@@ -484,8 +511,8 @@ void NodeEditor::ShowToolbar() {
     // ---- The bar: one row on the toolbar surface.
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_bar);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
-    ImGui::BeginChild("##studio_nav", ImVec2(0, ImGui::GetFrameHeight() + 12.0f), ImGuiChildFlags_AlwaysUseWindowPadding,
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
+    ImGui::BeginChild("##studio_nav", ImVec2(0, bar_height), ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
@@ -640,7 +667,7 @@ void NodeEditor::ShowToolbar() {
         ImGui::TextColored(t.text_dim, "%.0f%%", info.progress * 100.0f);
         if (ImGui::IsItemHovered() && !info.status_message.empty()) ImGui::SetTooltip("%s", info.status_message.c_str());
         ImGui::SameLine();
-        if (ui::DangerButton(ICON_FA_STOP " Cancel")) cyxwiz::AsyncTaskManager::Instance().Cancel(pipeline_task_id_);
+        if (ui::DangerButton(ICON_FA_STOP " Cancel")) cyxwiz::AsyncTaskManager::Instance().Cancel(pipeline_task->GetId());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cancel the pipeline");
     }
 
@@ -840,6 +867,7 @@ void NodeEditor::ShowToolbar() {
         if (train.enabled && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", train.tooltip.c_str());
     }
     ImGui::EndChild();
+    if (across) DockStyle::EndStudioToolbarHost();
 
     // What Generate or Save as .py wrote, until the next one or Hide.
     if (!code_result_.empty()) {
@@ -856,12 +884,38 @@ void NodeEditor::ShowToolbar() {
     DrawClearConfirm();
 }
 
-void NodeEditor::RenderCanvasFooter() {
+NodeEditor::CanvasFooter NodeEditor::MeasureCanvasFooter(ImVec2 room) const {
+    CanvasFooter result;
+    if (room.x < 200.0f || room.y < 78.0f) return result;
+    const auto mode = st::FooterFor(ModeOf(execution_mode_), kFrameworks[static_cast<int>(selected_framework_)],
+                                    GetGraphReplacementBlockReason());
+    result.counts = st::CountsText(nodes_.size(), links_.size());
+    const int selected = ImNodes::NumSelectedNodes();
+    if (selected > 0) result.selection = " \xC2\xB7 " + st::SelectionText(selected);
+    if (auto totals = FrozenTotalsText(); !totals.empty()) result.frozen = " \xC2\xB7 " + totals;
+    result.status = mode.text;
+    result.locked = mode.locked;
+
+    const float width = room.x - 24.0f;
+    const std::string summary = result.counts + result.selection + result.frozen;
+    const float left = ImGui::CalcTextSize(summary.c_str()).x;
+    result.stacked = left + 24.0f + ImGui::CalcTextSize(result.status.c_str()).x > width;
+    result.height = 26.0f;
+    if (result.stacked) {
+        if (left > width) {
+            result.counts = summary;
+            result.selection.clear();
+            result.frozen.clear();
+        }
+        result.height = ImGui::CalcTextSize(summary.c_str(), nullptr, false, width).y +
+                        ImGui::CalcTextSize(result.status.c_str(), nullptr, false, width).y + 8.0f;
+    }
+    return result;
+}
+
+void NodeEditor::RenderCanvasFooter(const CanvasFooter& footer) {
+    if (footer.height <= 0.0f) return;
     const ui::Tokens& t = ui::CurrentTokens();
-    if (canvas_size_.x < 200.0f || canvas_size_.y < 3.0f * kCanvasFooterHeight) return;
-    const int num_selected = ImNodes::NumSelectedNodes();
-    const st::Footer footer = st::FooterFor(ModeOf(execution_mode_), kFrameworks[static_cast<int>(selected_framework_)],
-                                            GetGraphReplacementBlockReason());
 
     // An overlay of the canvas, like the minimap: a child of the canvas window,
     // drawn with it. A window of its own was drawn over any window floating
@@ -876,36 +930,26 @@ void NodeEditor::RenderCanvasFooter() {
                                    ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoInputs |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
     if (::gui::BeginCanvasOverlay("##CanvasFooter", canvas_origin_.x,
-                                  canvas_origin_.y + canvas_size_.y - kCanvasFooterHeight, canvas_size_.x,
-                                  kCanvasFooterHeight, flags, true)) {
-        ImGui::SetCursorPosY((kCanvasFooterHeight - ImGui::GetTextLineHeight()) * 0.5f);
-        ImGui::TextColored(t.text_dim, "%s", st::CountsText(nodes_.size(), links_.size()).c_str());
-        if (num_selected > 0) {
-            ImGui::SameLine(0.0f, 0.0f);
-            ImGui::TextColored(t.text_dim, " \xC2\xB7 ");
-            ImGui::SameLine(0.0f, 0.0f);
-            ImGui::TextColored(t.accent_text, "%s", st::SelectionText(num_selected).c_str());
+                                  canvas_origin_.y + canvas_size_.y - footer.height, canvas_size_.x,
+                                  footer.height, flags, true)) {
+        const float width = canvas_size_.x - 24.0f;
+        const float y = footer.stacked ? 3.0f : (footer.height - ImGui::GetTextLineHeight()) * 0.5f;
+        const ImVec2 start = ImGui::GetWindowPos();
+        auto* draw = ImGui::GetWindowDrawList();
+        const auto text = [&](float x, float top, const ImVec4& color, const std::string& value, float wrap) {
+            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(start.x + 12.0f + x, start.y + top),
+                          ui::ToU32(color), value.c_str(), nullptr, wrap);
+        };
+        text(0, y, t.text_dim, footer.counts, width);
+        float x = ImGui::CalcTextSize(footer.counts.c_str()).x;
+        if (!footer.selection.empty()) {
+            text(x, y, t.accent_text, footer.selection, 0);
+            x += ImGui::CalcTextSize(footer.selection.c_str()).x;
         }
-        // What a run will change, once any layer is frozen.
-        if (const std::string totals = FrozenTotalsText(); !totals.empty()) {
-            ImGui::SameLine(0.0f, 0.0f);
-            ImGui::TextColored(t.text_dim, " Â· %s", totals.c_str());
-        }
-        // The right side, cut with "..." when it would run into the counts.
-        ImGui::SameLine(0.0f, 24.0f);
-        const float left = ImGui::GetCursorPosX();
-        const float room = ImGui::GetWindowWidth() - 12.0f - left;
-        const float text_w = ImGui::CalcTextSize(footer.text.c_str()).x;
-        const ImVec4 colour = footer.locked ? t.warning : t.text_dim;
-        if (room > 0.0f) {
-            ImGui::SetCursorPosX(left + std::max(0.0f, room - text_w));
-            const ImVec2 min = ImGui::GetCursorScreenPos();
-            const ImVec2 max(min.x + std::min(room, text_w), min.y + ImGui::GetTextLineHeight());
-            ImGui::PushStyleColor(ImGuiCol_Text, colour);
-            ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), min, max, max.x, max.x, footer.text.c_str(), nullptr,
-                                      nullptr);
-            ImGui::PopStyleColor();
-        }
+        if (!footer.frozen.empty()) text(x, y, t.text_dim, footer.frozen, 0);
+        const float top = footer.stacked ? y + ImGui::CalcTextSize(footer.counts.c_str(), nullptr, false, width).y + 2 : y;
+        text(footer.stacked ? 0.0f : width - ImGui::CalcTextSize(footer.status.c_str()).x, top,
+             footer.locked ? t.warning : t.text_dim, footer.status, width);
     }
     ::gui::EndCanvasOverlay();
     ImGui::PopStyleColor();

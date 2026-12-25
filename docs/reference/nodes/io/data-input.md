@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -17,7 +17,7 @@ related:
 
 Configure and load a project dataset through the Data Input dialog.
 
-The dialog owns source discovery, parsing options, schema inspection, column roles, preview, and loading. The node emits one Dataset artifact. A table file is used as a table, text, token tagging, a time series, or paired speech (recordings with the text spoken in them, checked row by row). Paired speech gives its parts on the Data Loader after it (through a Data Split, or linked straight), on four pins in place of Data and Labels: text, speaker, audio and durations. They make a model with several inputs: wire each part into its own branch or to the loss's Targets (the audio through a Mel Spectrogram, Spectrogram or MFCC, with no Audio Augmentation). Compile refuses a paired speech Data Input that no Data Loader reaches, binds each pin to what it reaches and names what a run cannot read. Train fits the character vocabulary and speaker map on the Train rows and keeps them with the model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. Durations in Align mode come from a Monotonic Alignment node in the graph, which finds them while training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Properties has a Parts row naming the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches and removes their links, each link named.
+The dialog owns source discovery, parsing options, schema inspection, column roles, preview, and loading. The node emits one Dataset artifact. A table file is used as a table, text, token tagging, a time series, or paired speech (recordings with the text spoken in them, checked row by row). Paired speech gives its parts on the Data Loader after it (through a Data Split, or linked straight), on four pins in place of Data and Labels: text, speaker, audio and durations. They make a model with several inputs: wire each part into its own branch or to the loss's Targets (the audio through a Mel Spectrogram, Spectrogram or MFCC, with no Audio Augmentation). Compile refuses a paired speech Data Input that no Data Loader reaches, binds each pin to what it reaches and names what a run cannot read. Train fits the character vocabulary and speaker map on the Train rows and keeps them with the model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. Durations in Align mode come from a Monotonic Alignment node in the graph, which finds them while training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Durations From a column may count this Mel's frames, other frames, seconds or milliseconds. Properties has a Parts row naming the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches and removes their links, each link named.
 
 | | |
 | --- | --- |
@@ -86,6 +86,8 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio features: MFCC
 - `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
+- `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
 - `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
 - `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
 - `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
@@ -93,6 +95,9 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
 - `examples/cyxgraph/audio/test_10_mfcc_deltas.cyxgraph`: Audio: MFCC with deltas and delta-deltas (39 values a frame)
 - `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)
+- `examples/cyxgraph/audio/test_12_pcen_frame_values.cyxgraph`: Audio: Mel with pre-emphasis, PCEN and extra values per frame
+- `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph`: Audio: Voice Activity, the recordings without their silence
+- `examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph`: Audio: training clips in rooms and among recorded noises
 - `examples/cyxgraph/drone_sound_detector.cyxgraph`: Drone Sound Detector
 - `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
 - `examples/cyxgraph/timeseries/airline_passengers_dense_v3.cyxgraph`: Airline Passengers — Dense v3 (Log + Diff + Features + Multivariate Window)

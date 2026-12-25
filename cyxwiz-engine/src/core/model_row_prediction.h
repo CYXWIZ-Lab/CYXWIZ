@@ -22,10 +22,12 @@ struct RowPredictions {
 };
 
 // The model's outputs for `raw` rows [N, features] (the model's feature
-// order): Normalize, then Forward in evaluation mode. Blocking: call it on
-// the model's device. Throws std::invalid_argument when the rows cannot be
-// scaled as the model's were (ModelInputNormalizationRefusal).
-Tensor ModelOutputsForRows(IExecutableModel& model, const TrainingConfiguration& trained, const Tensor& raw);
+// order; `feature_names` the table columns they were read from, empty when
+// the caller built them): Normalize, then Forward in evaluation mode.
+// Blocking: call it on the model's device. Throws std::invalid_argument when
+// the rows cannot be scaled as the model's were (NormalizeModelInput).
+Tensor ModelOutputsForRows(IExecutableModel& model, const TrainingConfiguration& trained, const Tensor& raw,
+                           const std::vector<std::string>& feature_names = {});
 
 // Each row's class and class probabilities from the model's outputs
 // [N, outputs], as TestExecutor reads them.

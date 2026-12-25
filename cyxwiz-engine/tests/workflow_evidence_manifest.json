@@ -65,6 +65,20 @@
       "validation_level": "automated_contract"
     },
     {
+      "id": "audio_text_to_speech",
+      "path": "examples/cyxgraph/speech/tiny_tts.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a small text to speech model with three speakers from text and exact durations.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_text_to_speech_pitch",
+      "path": "examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a small text to speech model that also reads the recordings' pitch, averaged for each character, and speaks with the pitch it predicts.",
+      "validation_level": "automated_contract"
+    },
+    {
       "id": "audio_mel_spectrogram_features",
       "path": "examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph",
       "workflow_lane": "audio",
@@ -111,6 +125,27 @@
       "path": "examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph",
       "workflow_lane": "audio",
       "objective": "Train an M5-style Conv1D network on the raw waveform of whole clips, with Batch Norm in the section.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_pcen_frame_values",
+      "path": "examples/cyxgraph/audio/test_12_pcen_frame_values.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train on a pre-emphasised PCEN mel spectrogram with loudness, zero crossings and spectral centroid beside its bands.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_voice_activity",
+      "path": "examples/cyxgraph/audio/test_13_voice_activity.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train on recordings whose silence a Voice Activity node takes out before the features.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_noise_and_rooms",
+      "path": "examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train on clips put in recorded rooms and among recorded noises from two Data Inputs of their own.",
       "validation_level": "automated_contract"
     },
     {

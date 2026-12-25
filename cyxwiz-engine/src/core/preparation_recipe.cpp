@@ -2,10 +2,12 @@
 
 #include "graph_model.h"
 #include "sql_step_contract.h"
+#include "subgraph_order.h"
 
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <vector>
 
 namespace cyxwiz {
 namespace {
@@ -43,17 +45,22 @@ std::map<std::string, std::string> Parameters(const json& node) {
 
 // Inputs a step needs bound inside the recipe: two for table combiners, one
 // per named input for a SQL step.
-int RequiredInputs(const json& node) {
-    switch (static_cast<gui::NodeType>(node.at("type").get<int>())) {
+int RequiredInputs(gui::NodeType type, const std::map<std::string, std::string>& parameters) {
+    switch (type) {
     case gui::NodeType::JoinTables:
     case gui::NodeType::RowAppender:
     case gui::NodeType::ColumnAppender:
         return 2;
     case gui::NodeType::SQLQuery:
-        return static_cast<int>(SqlStepInputAliases(Parameters(node)).size());
+        return static_cast<int>(SqlStepInputAliases(parameters).size());
     default:
         return 1;
     }
+}
+
+int RequiredInputs(const json& node) {
+    const auto type = static_cast<gui::NodeType>(node.at("type").get<int>());
+    return RequiredInputs(type, type == gui::NodeType::SQLQuery ? Parameters(node) : std::map<std::string, std::string>{});
 }
 
 bool IsKnownContract(const std::string& version) {
@@ -61,6 +68,23 @@ bool IsKnownContract(const std::string& version) {
 }
 
 }  // namespace
+
+int PreparationRecipeOutput(const gui::MLNode& wrapper, const gui::SubgraphData& data,
+                            const SubgraphOrder& order) {
+    const auto role = wrapper.parameters.find(kRecipeRoleParameter);
+    const auto version = wrapper.parameters.find(kRecipeContractParameter);
+    if (wrapper.type != gui::NodeType::Subgraph || wrapper.id != data.subgraph_node_id ||
+        role == wrapper.parameters.end() || role->second != kPreparationRecipeRole ||
+        version == wrapper.parameters.end() || !IsKnownContract(version->second) ||
+        order.primary_sink < 0 || wrapper.outputs.size() != 1 || wrapper.inputs.empty() ||
+        wrapper.inputs.size() != data.input_pin_mappings.size() ||
+        wrapper.inputs.size() > (version->second == "1" ? 1 : kPreparationRecipeMaxInputs)) return -1;
+    for (const auto* step : order.steps) {
+        if (!IsPreparationRecipeStepType(step->type) ||
+            static_cast<int>(step->inputs.size()) != RequiredInputs(step->type, step->parameters)) return -1;
+    }
+    return order.primary_sink;
+}
 
 const char* RecipeStepGroup(gui::NodeType type) {
     switch (type) {
@@ -134,54 +158,61 @@ std::string PreparationRecipeRejection(const json& wrapper, const json& record) 
                    "sources, exports, splits, fitted transforms and models are pipeline "
                    "stages; keep them outside the recipe";
         }
-        steps[node.at("id").get<int>()] = &node;
+        const int id = node.at("id").get<int>();
+        if (!steps.emplace(id, &node).second) return "duplicate node id " + std::to_string(id);
     }
 
-    std::map<int, int> incoming;
-    std::map<int, std::set<int>> downstream;
+    std::map<int, std::set<int>> bound;
+    std::map<int, std::vector<int>> upstream;
+    std::map<int, size_t> remaining_outputs;
     for (const auto& link : record.at("links")) {
         const int from = link.at("from_node").get<int>();
         const int to = link.at("to_node").get<int>();
-        ++incoming[to];
-        downstream[from].insert(to);
+        if (!steps.count(from) || !steps.count(to)) return label + " links to a missing step";
+        if (!bound[to].insert(link.value("to_pin_index", 0)).second)
+            return "step " + NodeLabel(*steps.at(to)) + " has multiple connections to one input";
+        upstream[to].push_back(from);
+        ++remaining_outputs[from];
     }
     for (const auto& binding : inputs) {
-        ++incoming[binding.at("node_id").get<int>()];  // a recipe input feeds this step
+        const int id = binding.at("node_id").get<int>();
+        if (!steps.count(id)) return label + " has an input bound to a missing step";
+        if (!bound[id].insert(binding.at("pin_index").get<int>()).second)
+            return "step " + NodeLabel(*steps.at(id)) + " has multiple connections to one input";
     }
     const int exit = outputs.at(0).at("node_id").get<int>();
+    if (!steps.count(exit)) return label + " has an output bound to a missing step";
 
     for (const auto& [id, node] : steps) {
         const int needed = RequiredInputs(*node);
-        if (incoming[id] < needed) {
-            return "step " + NodeLabel(*node) + " has " + std::to_string(incoming[id]) +
+        const auto& pins = bound[id];
+        if (static_cast<int>(pins.size()) < needed) {
+            return "step " + NodeLabel(*node) + " has " + std::to_string(pins.size()) +
                    " connected input(s) but needs " + std::to_string(needed) +
                    "; every step input must come from another step or a recipe input";
         }
-    }
-
-    // Every step must contribute to the output: a dangling branch would run
-    // and be discarded, which hides mistakes.
-    std::set<int> reaches_exit{exit};
-    bool grew = true;
-    while (grew) {
-        grew = false;
-        for (const auto& [from, targets] : downstream) {
-            if (reaches_exit.count(from)) continue;
-            for (int to : targets) {
-                if (reaches_exit.count(to)) {
-                    reaches_exit.insert(from);
-                    grew = true;
-                    break;
-                }
-            }
-        }
-    }
-    for (const auto& [id, node] : steps) {
-        if (!reaches_exit.count(id)) {
+        if (!pins.empty() && (*pins.begin() < 0 || *pins.rbegin() >= needed))
+            return "step " + NodeLabel(*node) + " has an input pin out of range";
+        if (id != exit && remaining_outputs[id] == 0)
             return "step " + NodeLabel(*node) +
                    " does not lead to the recipe output; remove it or connect it";
-        }
     }
+
+    // The output must be the only sink. Walk back once, admitting each
+    // step when all its consumers have been visited. Anything left cycles.
+    std::vector<int> pending;
+    if (remaining_outputs[exit] == 0) pending.push_back(exit);
+    size_t visited = 0;
+    while (!pending.empty()) {
+        const int current = pending.back();
+        pending.pop_back();
+        ++visited;
+        const auto it = upstream.find(current);
+        if (it == upstream.end()) continue;
+        for (const int source : it->second)
+            if (--remaining_outputs[source] == 0) pending.push_back(source);
+    }
+    if (visited != steps.size()) return label + " contains a cycle; remove the loop before running";
     return {};
 }
 

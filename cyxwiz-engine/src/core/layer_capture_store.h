@@ -46,7 +46,7 @@ struct LayerCaptureInfo {
 std::vector<LayerCaptureInfo> ListLayerCaptureInfo(const std::string& run_id);
 
 // The runs that have saved captures, newest first.
-std::vector<std::string> ListRunsWithLayerCaptures();
+std::vector<std::string> ListRunsWithLayerCaptures(bool include_metrics = false);
 
 // A training run's epochs, saved beside its snapshots (TOFIX178 6.3d):
 // <store>/<run id>/layers/training.json, rewritten at each snapshot, so each
@@ -69,6 +69,8 @@ struct TrainingRunRecord {
     std::vector<std::string> class_names;  // empty when unknown
     std::vector<float> label_values;       // row-major, as the run's batches carry them
     std::vector<size_t> label_shape;
+    std::string studio_graph, checkpoint_id, checkpoint_folder;
+    std::vector<int> module_nodes;
     std::string output_rule;               // layer_view::OutputRuleKey; empty when unknown
 };
 bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error = nullptr);

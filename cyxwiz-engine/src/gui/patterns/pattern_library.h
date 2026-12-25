@@ -79,6 +79,9 @@ public:
     // Reads a pattern file without adding it to the library. False, with
     // the reason in `error`, when it cannot be read or is not a pattern.
     bool ReadPatternFile(const std::string& filepath, Pattern& out_pattern, std::string* error = nullptr) const;
+    // The same from a file's text; `file_name` is its id when it names none
+    bool ReadPatternText(const std::string& text, const std::string& file_name, Pattern& out_pattern,
+                         std::string* error = nullptr) const;
 
     // Writes the selected nodes as one of My patterns (<user folder>/<file
     // name from `name`>.cyxgraph, replacing one of the same name) and reads it
@@ -112,6 +115,12 @@ public:
     // Get builtin patterns directory
     const std::string& GetBuiltinPatternsDirectory() const { return builtin_patterns_dir_; }
 
+    // Read-only previews resolve the same template defaults as insertion.
+    std::string SubstituteParams(
+        const std::string& template_str,
+        const std::map<std::string, std::string>& params
+    ) const;
+
 private:
     PatternLibrary();
     ~PatternLibrary() = default;
@@ -120,12 +129,6 @@ private:
 
     // Parse pattern JSON
     bool ParsePatternJson(const std::string& json_content, Pattern& out_pattern) const;
-
-    // Substitute parameters in a template string
-    std::string SubstituteParams(
-        const std::string& template_str,
-        const std::map<std::string, std::string>& params
-    ) const;
 
     // Convert node type string to NodeType enum
     NodeType StringToNodeType(const std::string& type_str) const;

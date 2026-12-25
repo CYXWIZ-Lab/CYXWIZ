@@ -2,6 +2,8 @@
 // for every menu, checked on the model that drives the menus, the Command
 // Palette, the shortcut handler and Preferences > Shortcuts.
 #include "../src/core/menu_presentation.h"
+#include "../src/core/node_label_layout.h"
+#include "../src/gui/studio_geometry.h"
 
 #include <cstdlib>
 #include <functional>
@@ -86,6 +88,94 @@ bool EndsWith(const std::string& s, const std::string& suffix) {
 int main() {
     const MenuInputs in = SampleInputs();
     const MenuModel model = BuildMenuModel(in);
+    {
+        auto hidden = in;
+        hidden.sidebar_visible = false;
+        hidden.panels.push_back({"Nodes", "Workspace", true, ""});
+        const auto nav = BuildMenuModel(hidden);
+        const auto* browser = Find(nav, "view.panel", "Nodes");
+        Check(browser && browser->checked && browser->label == "Node Browser" &&
+                  browser->hint.find("node types") != std::string::npos, "browser keeps its saved key");
+        Check(Find(nav, "view.sidebar")->enabled && !Find(nav, "view.sidebar")->checked,
+              "hidden sidebar has a recovery action");
+        Check(!Find(nav, "view.sidebar_auto")->enabled && !Find(nav, "view.sidebar_auto")->disabled_reason.empty(),
+              "hidden sidebar explains auto-hide");
+        Check(Find(model, "view.sidebar_right")->checked && !Find(model, "view.sidebar_left")->checked,
+              "sidebar placement reflects current state");
+        Check(!SplitStudio(StudioLayout::Automatic, 1689) && SplitStudio(StudioLayout::Automatic, 1690),
+              "fresh docks split only at desktop widths");
+        Check(SplitStudio(StudioLayout::Split, 900) && !SplitStudio(StudioLayout::Tabbed, 1920),
+              "explicit layout wins over width");
+        float left = 338, right = 385, data = 369, bottom = 390;
+        gui::studio::FitSplit(1880, 928, left, right, data, bottom);
+        Check(left == 338 && right == 385 && data == 369 && bottom == 390, "wide split unchanged");
+        Check(gui::studio::BrowserWidth(338, 280, 1880, 760) == 338, "keep a wider user split");
+        Check(gui::studio::BrowserWidth(220, 280, 1224, 510) == 280, "large-text browser tabs fit");
+        using cyxwiz::nodes_panel::LabelLines;
+        const auto measure = [](std::string_view text) {
+            float width = 0;
+            for (unsigned char c : text) if ((c & 0xc0) != 0x80) width += 1;
+            return width;
+        };
+        using Lines = std::vector<std::string_view>;
+        Check(LabelLines("Deploy to Node Editor", 9, measure) == Lines{"Deploy to", "Node", "Editor"},
+              "long card keeps all three lines");
+        Check(LabelLines("InstanceNorm", 9, measure) == Lines{"Instance", "Norm"}, "camel case break");
+        Check(LabelLines("Squeeze-Excitation", 10, measure) == Lines{"Squeeze-", "Excitation"}, "hyphen break");
+        Check(LabelLines("Dense", 5, measure) == Lines{"Dense"}, "exact fit stays on one line");
+        Check(LabelLines("\xCE\xB1\xCE\xB2\xCE\xB3", 1, measure) == Lines{"\xCE\xB1", "\xCE\xB2", "\xCE\xB3"},
+              "UTF-8 extension name stays intact at narrow widths");
+        Check(LabelLines("abc", 0, measure) == Lines{"a", "b", "c"}, "always advances at zero available width");
+        Check(gui::studio::BrowserWidth(140, 280, 800, 350) <= 178, "keep canvas space on small displays");
+        gui::studio::FitSplit(1224, 600, left, right, data, bottom);
+        Check(1224 - left - right - data >= 500 && bottom <= 300, "saved desktop split fits a smaller window");
+        const gui::studio::Rect canvas{0, 0, 1000, 400}, map{810, 250, 990, 390};
+        float x = 900, y = 270;
+        gui::studio::AvoidMinimap(x, y, 160, 24, 150, canvas, {});
+        Check(x == 900 && y == 270, "hidden minimap reserves no space");
+        gui::studio::AvoidMinimap(x, y, 160, 24, 150, canvas, map);
+        Check(x == 900 && y + 24 <= 150, "training readout clears bottom minimap");
+        x = 990;
+        y = 249;
+        gui::studio::AvoidMinimap(x, y, 78, 18, map.top - 5, canvas, map);
+        Check(x + 39 <= canvas.right && y + 18 < map.top, "loss tag clears map and canvas edge");
+        y = 90;
+        gui::studio::AvoidMinimap(x, y, 160, 24, 10, canvas, {810, 10, 990, 150});
+        Check(x + 80 < 810 && y == 90, "readout fits beside a top-right minimap");
+        const auto above = gui::studio::SearchBox({0, 0, 500, 222}, {310, 72, 490, 212}, 32);
+        Check(above.right == 490 && above.top >= 0 && above.bottom < 72,
+              "large-text search leaves the minimap close button accessible");
+        const gui::studio::Rect short_canvas{315, 135, 710, 314};
+        const auto box = gui::studio::SearchBox(short_canvas, {520, 164, 700, 304}, 32);
+        Check(box.left >= 315 && box.right < 520 && box.right - box.left >= 140 && box.bottom <= 314,
+              "compact search fits beside the map above the 20 px footer");
+        for (float map_x : {325.0f, 520.0f}) {
+            for (float map_y : {145.0f, 164.0f}) {
+                const gui::studio::Rect corner{map_x, map_y, map_x + 180, map_y + 140};
+                const auto field = gui::studio::SearchBox(short_canvas, corner, 32);
+                Check(field.right - field.left >= 140 && field.left >= 315 && field.right <= 710 &&
+                      field.top >= 135 && field.bottom <= 314 &&
+                      (field.left >= corner.right || field.right <= corner.left ||
+                       field.top >= corner.bottom || field.bottom <= corner.top),
+                      "short canvas supports search at all four minimap positions");
+            }
+        }
+        const auto no_map = gui::studio::SearchBox(short_canvas, {}, 32);
+        Check(no_map.right == 700 && no_map.right - no_map.left == 250, "search expands with minimap off");
+        const auto short_box = gui::studio::SearchBox({0, 0, 330, 70}, {}, 32);
+        Check(short_box.top >= 0 && short_box.bottom <= 70, "short search clears the footer");
+        const std::vector<float> widths = {46, 52, 63, 47};
+        for (int w = 150; w <= 1000; ++w) {
+            const auto fit = FitNavigation(static_cast<float>(w), widths, 50, 320, 100, 114);
+            float used = fit.compact_chips ? 100.0f : 320.0f;
+            if (fit.search_label) used += 114;
+            if (fit.visible_menus < widths.size()) used += 50;
+            for (size_t i = 0; i < fit.visible_menus; ++i) used += widths[i];
+            Check(used <= w, "menus and actions fit together");
+            Check((fit.visible_menus == widths.size()) == (w >= 308), "overflow only when necessary");
+            Check(fit.search_label == (w >= 642), "expand command search when there is room");
+        }
+    }
 
     // Rule: 12 menus, File to Help, in this order.
     const std::vector<std::string> expected_menus = {"File", "Edit", "View", "Nodes", "Train", "Data",
@@ -144,6 +234,8 @@ int main() {
         "edit.join_lines", "edit.find", "edit.replace", "edit.find_in_files", "edit.replace_in_files",
         "edit.toggle_line_comment", "edit.toggle_block_comment", "file.preferences",
         "view.panel", "view.save_layout", "view.reset_layout", "view.theme", "view.theme_editor",
+        "view.studio_tabbed", "view.studio_split", "view.sidebar", "view.sidebar_left", "view.sidebar_right",
+        "view.sidebar_auto",
         "view.studio_minimap", "view.script_minimap", "tools.idle_log", "tools.verbose_python", "view.fullscreen",
         "tools.profiler", "tools.monitor_system", "tools.monitor_memory", "tools.monitor_loaded_data", "tools.monitor_frames",
         "nodes.add_dense", "nodes.add_conv", "nodes.add_pooling", "nodes.add_dropout", "nodes.add_batchnorm",
@@ -172,6 +264,7 @@ int main() {
         "tools.differentiation", "tools.integration", "tools.decomposition", "tools.acf_pacf",
         "tools.stationarity", "tools.seasonality", "tools.forecasting", "tools.tokenization",
         "tools.word_frequency", "tools.tfidf", "tools.embeddings", "tools.sentiment", "tools.language_model",
+        "tools.speak",
         "tools.calculator", "tools.unit_converter", "tools.random_generator", "tools.hash_generator",
         "tools.json_viewer", "tools.regex_tester",
         "data.import", "data.create_custom", "data.statistics", "data.augment",

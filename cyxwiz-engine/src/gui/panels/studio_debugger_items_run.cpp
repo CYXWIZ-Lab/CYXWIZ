@@ -13,6 +13,7 @@
 namespace cyxwiz {
 
 void StudioDebuggerPanel::DataLoadsEnded(const std::string& failed) {
+    ModelInputsLoaded(failed);
     for (ItemsRun* run : {top_images_run_.get(), embedding_run_.get()})
         if (run) ItemsLoadsEnded(*run, failed);
 }

@@ -224,10 +224,17 @@ DebugExecutor::~DebugExecutor() = default;
 
 void DebugExecutor::SetInputSample(Tensor features, Tensor labels, std::string description,
                                    std::shared_ptr<const LabelPolicy> label_policy) {
+    named_sample_.reset();
     input_features_ = std::move(features);
     input_labels_ = std::move(labels);
     input_description_ = std::move(description);
     label_policy_ = std::move(label_policy);
+}
+
+void DebugExecutor::SetNamedSample(std::shared_ptr<const Batch> batch, std::string description) {
+    named_sample_ = std::move(batch);
+    input_description_ = std::move(description);
+    label_policy_.reset();
 }
 
 void DebugExecutor::SetLayerCapture(LayerCaptureOptions options) {
@@ -242,10 +249,9 @@ DebugResult DebugExecutor::Run() {
     try {
         // ---- Stage: BuildModel --------------------------------------------
         result.reached = DebugStage::BuildModel;
-        // A graph on named pins has no one input to step (its sample and a
-        // synthetic one are both one tensor).
-        if (config_.HasFields()) {
-            result.failure_summary = kLocalDebugOneInput;
+        // Never substitute a synthetic single tensor for a named batch.
+        if (config_.HasFields() && (!named_sample_ || !named_sample_->HasFields())) {
+            result.failure_summary = kMissingDebugFields;
             result.issues.push_back({IssueLevel::Error, -1, "", result.failure_summary,
                                      errors::Training::ModelBuildFailed});
             return result;
@@ -295,7 +301,12 @@ DebugResult DebugExecutor::Run() {
 
         // ---- Synthetic batch ----------------------------------------------
         SyntheticBatch batch;
-        if (!input_description_.empty()) {
+        TrainingStepInput step;
+        Tensor target_storage;
+        if (config_.HasFields()) {
+            step = TrainingPassBatches::SampleStep(*named_sample_, config_, target_storage);
+            result.input_description = input_description_;
+        } else if (!input_description_.empty()) {
             // Batchers hand out batch-first rows; a spatial model takes them
             // through the same conversion training's Forward makes.
             batch.features = UsesSpatialSequentialInput(config_)
@@ -307,8 +318,16 @@ DebugResult DebugExecutor::Run() {
             batch = MakeSyntheticBatch(config_, /*seed=*/1337);
             result.input_description = "a synthetic sample (seed 1337)";
         }
-        spdlog::info("DebugExecutor: {} features[{}] labels[{}]", result.input_description,
-                     batch.features.NumElements(), batch.labels.NumElements());
+        Batch rows;
+        if (!config_.HasFields()) {
+            rows.data = std::move(batch.features);
+            rows.labels = std::move(batch.labels);
+            rows.size = rows.labels.Shape().empty() ? 1 : rows.labels.Shape().front();
+            step.batch = &rows;
+            step.targets = &rows.labels;
+            step.size = rows.size;
+            step.last = true;
+        }
 
         // ---- Stage: Forward (per-layer shape capture) ---------------------
         result.reached = DebugStage::Forward;
@@ -390,14 +409,16 @@ DebugResult DebugExecutor::Run() {
 
             result.layer_traces.push_back(std::move(trace));
             previous_provenance = provenance;
-            if (capture) capture->RecordForward(i, input, output);
         });
         struct ObserverReset {
             IExecutableModel& model;
             ~ObserverReset() { model.SetLayerForwardObserver(nullptr); }
         } observer_reset{*model_};  // the observer refers to this frame
         auto fstart = std::chrono::steady_clock::now();
-        Tensor current = model_->Forward(batch.features);
+        auto forward = [&] {
+            return config_.HasFields() ? ForwardStep(*model_, config_, step) : model_->Forward(rows.data);
+        };
+        Tensor current = capture ? capture->ObserveForward(*model_, forward) : forward();
         auto fend = std::chrono::steady_clock::now();
         result.forward_total_ms =
             std::chrono::duration<float, std::milli>(fend - fstart).count();
@@ -408,21 +429,15 @@ DebugResult DebugExecutor::Run() {
         // and the optimizer step a training run takes on one batch.
         result.reached = DebugStage::Loss;
         result.loss_prediction_shape = current.Shape();
-        result.loss_target_shape = batch.labels.Shape();
+        TrainingPassBatches::ResolveSampleTarget(*model_, config_, step, target_storage);
+        spdlog::info("DebugExecutor: {} items[{}] targets[{}]", result.input_description,
+                     step.size, step.targets->NumElements());
+        result.loss_target_shape = step.targets->Shape();
         result.loss_target_compatibility = CheckDebugPredictionTargetShapes(
             result.loss_prediction_shape,
             result.loss_target_shape,
             config_.loss_type);
-        Batch rows;
-        rows.data = batch.features;
-        rows.labels = batch.labels;
-        rows.size = batch.labels.Shape().empty() ? 1 : batch.labels.Shape().front();
-        TrainingStepInput step;
-        step.batch = &rows;
-        step.targets = &rows.labels;
-        step.size = rows.size;
-        step.last = true;
-        const Tensor loss_tensor = loss_->Forward(current, batch.labels);
+        const Tensor loss_tensor = StepLossForward(*loss_, current, step);
         MetricAccumulator loss_sum;
         const LossAggregationWeightValue loss_weight = StepLossWeight(*loss_, step);
         loss_sum.AddLoss(loss_tensor, loss_weight.device, loss_weight.host);

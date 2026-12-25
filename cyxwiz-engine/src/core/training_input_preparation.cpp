@@ -18,11 +18,7 @@ using namespace training_input;
 
 std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::MLNode>& nodes,
                                                          const std::vector<gui::NodeLink>& links) {
-    const gui::MLNode* split = nullptr;
-    for (const auto& node : nodes) {
-        if (node.type == gui::NodeType::TimeSeriesWindow || node.type == gui::NodeType::TimeSeriesSplit) return std::nullopt;
-        if (node.type == gui::NodeType::DataSplit && !split) split = &node;
-    }
+    const auto* split = FindTrainingSplit(nodes);
     if (!split) return std::nullopt;
 
     const auto param = [](const gui::MLNode& node, const char* key) -> std::string {
@@ -51,18 +47,30 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     policy.label_column = param(*split, "label_column");
     // A continuous loss stratifies by the target's quantile bins (the loss
     // types UsesContinuousTargetMetrics reads; a plugin loss's targets are
-    // known only at compile); so does a time-to-event loss, by its time's
-    // (UsesValueTargets).
-    for (const auto& node : nodes)
+    // known only at compile). A time-to-event loss stratifies by its event
+    // column (owner D7, TOFIX272; the Data Split's wins, as at compile), so
+    // each part keeps its share of events.
+    bool time_to_event = false;
+    for (const auto& node : nodes) {
         if (node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
-            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss ||
-            node.type == gui::NodeType::CoxLoss)
+            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss)
             policy.continuous_target = true;
-    std::vector<const gui::MLNode*> training_sources;
-    for (const int id : Upstream(links, TrainingInputFeeder(nodes, links)))
-        if (const gui::MLNode* node = FindNode(nodes, id); node && IsSource(*node)) training_sources.push_back(node);
-    if (policy.label_column.empty())
-        for (const gui::MLNode* node : training_sources) policy.label_column = param(*node, "label_column");
+        if (node.type == gui::NodeType::CoxLoss) time_to_event = true;
+    }
+    const auto ancestors = CollectAncestorNodeIds(TrainingInputFeeder(nodes, links), links);
+    const gui::MLNode* last_source = nullptr;
+    size_t source_count = 0;
+    for (const auto& node : nodes) {
+        if (!IsSource(node) || !ancestors.count(node.id)) continue;
+        ++source_count;
+        // Preserve the old sorted walk's choice when several sources feed the split.
+        if (!last_source || node.id > last_source->id) last_source = &node;
+    }
+    if (policy.label_column.empty() && last_source) policy.label_column = param(*last_source, "label_column");
+    if (time_to_event) {
+        policy.continuous_target = false;
+        policy.stratify_column = last_source ? EventColumnOf(*last_source, split) : EventColumnOf(*split, nullptr);
+    }
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2
     // (the compiler refuses steps there).
@@ -76,8 +84,8 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         (pin == 1 ? policy.validation_label_column : policy.test_label_column) = param(*source, "label_column");
     }
     if (policy.Supplies()) {
-        if (training_sources.size() != 1) return std::nullopt;
-        policy.training_input = training_sources.front()->id;
+        if (source_count != 1) return std::nullopt;
+        policy.training_input = last_source->id;
         // The compiler's shares: a supplied role takes no share of the training rows.
         if (policy.validation_input >= 0) policy.val = 0.0f;
         if (policy.test_input >= 0) policy.test = 0.0f;
@@ -86,22 +94,6 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     }
     if (!policy.stratified && !policy.shuffle) return std::nullopt;
     return policy;
-}
-
-int TrainingInputFeeder(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
-    const auto entry_of = [&](gui::NodeType type) -> int {
-        for (const auto& node : nodes) {
-            if (node.type != type) continue;
-            for (const auto& link : links) {
-                if (link.to_node != node.id || PinIndex(node.inputs, link.to_pin) != 0) continue;
-                const gui::MLNode* source = FindNode(nodes, link.from_node);
-                return source && PinIndex(source->outputs, link.from_pin) == 0 ? link.from_node : -1;
-            }
-        }
-        return -1;
-    };
-    const int feeder = entry_of(gui::NodeType::DataSplit);
-    return feeder >= 0 ? feeder : entry_of(gui::NodeType::DataLoader);
 }
 
 namespace {

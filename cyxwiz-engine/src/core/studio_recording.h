@@ -1,0 +1,44 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace gui { struct MLNode; struct NodeLink; }
+
+namespace cyxwiz {
+
+struct RecordedNode {
+    int id = -1;
+    int type = -1;
+    std::string name;
+    std::vector<std::array<int, 3>> pins; // direction, pin ID, type
+    float x = 0, y = 0;
+};
+using RecordedEdge = std::array<int, 5>; // source, pin, destination, pin, type
+
+struct StudioRecording {
+    std::string project;
+    uint64_t revision = 0;
+    std::vector<RecordedNode> nodes;
+    std::vector<RecordedEdge> edges;
+    const RecordedNode* Find(int id) const;
+    std::string Encode() const;
+    static StudioRecording Decode(const std::string& text);
+};
+
+struct StudioMatch {
+    std::string reason;
+    bool allowed = false;
+    bool route_checked = false;
+    std::vector<RecordedEdge> changed;
+};
+
+std::string StudioProjectKey(const std::filesystem::path& root);
+StudioRecording RecordStudioGraph(const std::filesystem::path& root, uint64_t revision,
+                                  const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+StudioMatch MatchStudioGraph(const StudioRecording& saved, const StudioRecording& current, int id);
+
+} // namespace cyxwiz

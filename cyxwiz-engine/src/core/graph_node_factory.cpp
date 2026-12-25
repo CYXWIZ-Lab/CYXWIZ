@@ -261,7 +261,8 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::CrossAttention:
         case NodeType::LinearAttention:
         case NodeType::LengthRegulator:
-        case NodeType::MonotonicAlignment: {
+        case NodeType::MonotonicAlignment:
+        case NodeType::DurationAverage: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -1014,6 +1015,11 @@ MLNode CreateGraphNode(NodeType type,
 
         case NodeType::Spectrogram:
         case NodeType::MelSpectrogram:
+        case NodeType::MelToAudio:
+        case NodeType::Pitch:
+        case NodeType::KaldiFilterbank:
+        case NodeType::Chroma:
+        case NodeType::VoiceActivity:
         case NodeType::MFCC: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
@@ -1638,7 +1644,8 @@ bool IsPairedSpeechDataLoader(const MLNode& node) {
 
 const MLNode* DataInputUpstreamOf(const MLNode& node, const std::vector<MLNode>& nodes,
                                   const std::vector<NodeLink>& links) {
-    return DataInputAmong(cyxwiz::CollectAncestorNodeIds(node.id, links), nodes);
+    // Not the recordings an Audio Augmentation's own pins read.
+    return DataInputAmong(cyxwiz::CollectAncestorNodeIds(node.id, cyxwiz::LinksOfRows(nodes, links)), nodes);
 }
 
 const MLNode* PairedSpeechSourceOf(const MLNode& node, const std::vector<MLNode>& nodes,

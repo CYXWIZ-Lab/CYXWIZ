@@ -377,23 +377,11 @@ bool RenderEnvironmentSetting(MLNode& node, const cyxwiz::plugin::PluginEnvironm
     return edited;
 }
 
-// An Environment node's settings as the graph makes them: its stored ones and,
-// for an environment that takes its task from the graph, the task its task
-// nodes describe (what the plugin's DescribeEnvironment is asked with)
+// The settings of an Environment node this panel shows (GraphEnvironmentSettings)
 std::map<std::string, std::string> GraphSettings(const MLNode& env_node, const std::string& task_setting,
                                                  NodeEditor* editor) {
-    std::map<std::string, std::string> settings = cyxwiz::rl_graph::StoredSettings(env_node.parameters);
-    if (editor && !task_setting.empty()) {
-        // As rl_graph::EnvironmentSettings makes them, from the task the view has read already (this
-        // runs every frame): the task goes in when the Engine sees nothing wrong with it
-        const TaskView& view = TaskViewOf(editor->GetNodes(), editor->GetLinks(), env_node, true);
-        if (view.read && view.engine_problem.empty()) {
-            settings[task_setting] = view.written;
-            if (!view.split.engine_terms.empty())
-                settings[cyxwiz::rl::kEngineTermsSetting] = view.split.engine_terms;
-        }
-    }
-    return settings;
+    return editor ? GraphEnvironmentSettings(editor->GetNodes(), editor->GetLinks(), env_node, task_setting, true)
+                  : cyxwiz::rl_graph::StoredSettings(env_node.parameters);
 }
 
 // Environment: the environment list, its facts, the copies and the plugin's
@@ -439,7 +427,8 @@ bool RenderEnvironment(MLNode& node, NodeEditor* editor) {
     }
     properties_rows::Status("copies");
     if (!env) {
-        properties_rows::Note("No loaded plugin offers this environment: load its plugin in Plugin Manager.");
+        properties_rows::Note("No loaded plugin offers this environment: load its plugin in Plugin Manager, or pick another "
+                              "environment.");
         return edited;
     }
     {
@@ -452,6 +441,13 @@ bool RenderEnvironment(MLNode& node, NodeEditor* editor) {
         // section below says what it lacks)
         if (ok || !task_from_graph) FactRows(cyxwiz::rl_graph::EnvironmentFacts(ok ? described.info : env->info));
         if (!ok && !reason.empty() && !task_from_graph) properties_rows::Note(reason.c_str());
+    }
+    if (editor) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(1);
+        if (cyxwiz::ui::LinkButton("Task rules")) editor->ShowRLTaskRules(node.id);
+        cyxwiz::ui::Tooltip("How an episode starts and ends, what the policy sees and does and what it is rewarded for. "
+                            "Opens the Task rules tab of the RL Training Dashboard.");
     }
     // The main settings first, then each section under its heading, in the plugin's order; a task
     // from the graph has its own sections after the main settings

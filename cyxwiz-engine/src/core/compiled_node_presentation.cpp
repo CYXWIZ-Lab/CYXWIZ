@@ -1,6 +1,7 @@
 #include "compiled_node_presentation.h"
 #include "frozen_layers.h"
 #include "loss_node_types.h"
+#include "paired_speech_text.h"
 #include "rl_graph_compile.h"
 #include "rl_graph_task.h"
 #include "normalize_statistics.h"
@@ -436,14 +437,17 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
                                                     (source ? source->name : std::string("the Data Input")) + "'" +
                                                     (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
         } else if (loss->target_made_by && config->HasFields()) {
-            // Its target made inside the model (TOFIX251 251.16a): a Monotonic
-            // Alignment's Durations, one per character, over the text's lengths.
+            // Its target made inside the model (TOFIX251 251.16a, 251.20b): a
+            // Monotonic Alignment's Durations or a Duration Average's pitch,
+            // one per character, over the text's lengths.
             const std::string reduction = Param(node->parameters, "reduction");
             card.details.emplace_back("Reduction", (reduction.empty() ? std::string("mean") : reduction) +
                                                        " over real " + PaddedPartStepsWord("text") +
                                                        " (the text lengths)");
             const gui::MLNode* maker = NodeById(nodes, loss->target_made_by.node_id);
-            card.details.emplace_back("Target", "Durations of '" + (maker ? maker->name : std::string("the aligner")) +
+            const bool pitch = loss->target_made_by.part == kSpeechPitchField;
+            card.details.emplace_back("Target", (pitch ? "Pitch per character of '" : "Durations of '") +
+                                                    (maker ? maker->name : std::string(pitch ? "the average" : "the aligner")) +
                                                     "', found while training" +
                                                     (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
         }
@@ -584,6 +588,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         const bool gives_frames = !on_path && config->audio_preprocessing.has_feature_node &&
                                   config->audio_preprocessing.feature_node_id == node_id;
         card.role = on_path        ? "On the training path; not a model layer"
+                    : node->type == gui::NodeType::MelToAudio ? "Speak only"
                     : gives_frames ? "Gives each recording's frames, which durations are counted in; the model does "
                                      "not read them"
                                    : "Not on the training path";

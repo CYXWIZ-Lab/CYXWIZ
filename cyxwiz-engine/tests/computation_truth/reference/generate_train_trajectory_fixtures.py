@@ -40,6 +40,11 @@ every gradient and the weighted loss), and the running loss is each loss's
 epoch mean (over its own real elements) times its weight, summed, as the
 Engine reports a run with several losses.
 
+A spec with "held_rows" (1-D layers on sequence paths: maxima, ReLUs and an
+alignment that rounding could tip) takes the first rows, by their seed, on
+which the export's own run stays within three quarters of a tolerance when its
+start is moved by rounding (rounding_nudge.py); those models run on one thread.
+
 Output: fixtures/train_trajectory_pytorch.json (torch layouts; the Engine
 test converts them with its own weight matcher).
 
@@ -49,7 +54,10 @@ test converts them with its own weight matcher).
 from __future__ import annotations
 
 import argparse
+import contextlib
+import copy
 import hashlib
+import io
 import json
 import math
 import re
@@ -57,6 +65,10 @@ from pathlib import Path
 from typing import Any
 
 import torch
+
+from generate_speech_conv_fixtures import Voice
+from rounding_nudge import first_seed_that_holds, nudged_apart
+from rounding_nudge import record as nudge_record
 
 SCHEMA_VERSION = 1
 SEED = 2281
@@ -323,7 +335,62 @@ class RecordingLoader:
         self.record()
 
 
+def fresh_export(setup: str, name: str, first: list[torch.Tensor],
+                 start: dict[str, torch.Tensor]) -> dict[str, Any]:
+    """The export's setup run again, quietly, its model holding `start`."""
+    namespace: dict[str, Any] = {"__name__": "__main__"}
+    with contextlib.redirect_stdout(io.StringIO()), torch.no_grad():
+        exec(compile(setup, f"{name}.py (setup)", "exec"), namespace)
+        namespace["model"].eval()(*first)  # materialises the lazy layers
+        namespace["model"].train().load_state_dict(start)
+    return namespace
+
+
+def recorded(records: list[dict[str, Any]]) -> dict[int, dict[str, torch.Tensor]]:
+    return {r["step"]: {n: torch.tensor(p["values"], dtype=torch.float32) for n, p in r["parameters"].items()}
+            for r in records}
+
+
+@contextlib.contextmanager
+def same_threads():
+    """first_seed_that_holds leaves one thread; the other models' runs keep theirs."""
+    threads = torch.get_num_threads()
+    try:
+        yield
+    finally:
+        torch.set_num_threads(threads)
+
+
+def hold_rows(name: str, spec: dict[str, Any], setup: str, loop: str, model: torch.nn.Module,
+              steps: int) -> tuple[torch.Tensor, torch.Tensor, float]:
+    """The first rows the export trains alike on from a nudged start, and how
+    far apart the nudges take it."""
+    size, start = spec["batch_size"], {n: v.clone() for n, v in model.state_dict().items()}
+    weights = {n: p.detach().clone() for n, p in model.named_parameters()}
+
+    def attempt(seed: int):
+        x, y = make_rows(spec, torch.Generator().manual_seed(seed))
+        torch_x = x.long() if spec.get("token_ids") else x
+
+        def train(moved: dict[str, torch.Tensor]) -> dict[int, dict[str, torch.Tensor]]:
+            namespace = fresh_export(setup, name, [torch_x[:size]], {**start, **moved})
+            loader = RecordingLoader(torch_x, y, size, namespace, steps)
+            namespace.update({"train_loader": loader, "num_epochs": 1})
+            exec(compile(loop, f"{name}.py (example loop)", "exec"), namespace)
+            return recorded(loader.records)
+
+        return (x, y), nudged_apart(train, weights, train(weights), TOLERANCE)
+
+    _, (x, y), apart = first_seed_that_holds(SEED + 1, attempt)
+    return x, y, apart
+
+
 def run_model(name: str, steps: int) -> dict[str, Any]:
+    with same_threads():
+        return run_one_model(name, steps)
+
+
+def run_one_model(name: str, steps: int) -> dict[str, Any]:
     code = (MODELS_DIR / f"{name}.py").read_text(encoding="utf-8").replace("\r\n", "\n")
     spec = json.loads((MODELS_DIR / f"{name}.json").read_text(encoding="utf-8"))
     if spec["rows"] < spec.get("steps", steps) * spec["batch_size"]:
@@ -336,7 +403,7 @@ def run_model(name: str, steps: int) -> dict[str, Any]:
     exec(compile(setup, f"{name}.py (setup)", "exec"), namespace)
     model = namespace["model"]
     if spec.get("speech_parts"):
-        return run_speech_parts(name, spec, code, loop, namespace)
+        return run_speech_parts(name, spec, code, setup, loop, namespace)
     if spec.get("class_target"):
         return run_two_heads(name, spec, code, loop, namespace, steps)
     if spec.get("parts"):
@@ -354,6 +421,10 @@ def run_model(name: str, steps: int) -> dict[str, Any]:
     model.train()
     init_name = f"{name}_init.pth"
     torch.save({k: v.detach().clone() for k, v in model.state_dict().items()}, MODELS_DIR / init_name)
+    apart = None
+    if spec.get("held_rows"):
+        x, y, apart = hold_rows(name, spec, setup, loop, model, steps)
+        torch_x = x.long() if spec.get("token_ids") else x
 
     loader = RecordingLoader(torch_x, y, spec["batch_size"], namespace, steps,
                              token_weighted=spec["task"] == "token_classification")
@@ -371,13 +442,14 @@ def run_model(name: str, steps: int) -> dict[str, Any]:
         "summary": spec["summary"],
         "export_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
         "task": spec["task"],
-        **({"token_padding": True} if spec.get("token_padding") else {}),
+        **{flag: True for flag in ("token_padding", "window_rows") if spec.get(flag)},
         "classes": spec["classes"],
         "rows": steps * spec["batch_size"],
         "batch_size": spec["batch_size"],
         "init_weights": init_name,
         "x": plain(x[: steps * spec["batch_size"]].reshape(steps * spec["batch_size"], -1)),
         "y": y[: steps * spec["batch_size"]].tolist(),
+        **({"nudged": nudge_record(apart)} if apart is not None else {}),
         "steps": loader.records,
         "noise_mask": noise_mask,
     }
@@ -643,8 +715,11 @@ def run_two_heads(name: str, spec: dict[str, Any], code: str, loop: str, namespa
 # ---------------------------------------------------------------- speech parts --
 # The models on a paired speech set's parts whose layers make lengths or
 # targets (the spec's "speech_parts"): a Length Regulator (the frames' lengths
-# it makes, read by the layers after it) and a Monotonic Alignment (the
-# durations it makes, the target of a duration loss). The loader hands out
+# it makes, read by the layers after it), a Monotonic Alignment (the
+# durations it makes, the target of a duration loss), a voice model with
+# both and Conv1D blocks on the characters and the frames, and a Duration
+# Average on the recordings' pitch (each character's mean over its voiced
+# frames, the target of a pitch loss). The loader hands out
 # each batch as the export's loop unpacks it, by name: the text (pad 0), the
 # durations (with the text's lengths) and the audio's features padded to the
 # batch's longest recording, with each recording's frames. Every loss is
@@ -683,8 +758,19 @@ def make_speech_parts(spec: dict[str, Any]) -> dict[str, torch.Tensor]:
         token_of_frame = torch.repeat_interleave(ids[b, : text_lengths[b]], durations[b, : text_lengths[b]])
         noise = torch.randn(int(frames[b]), audio["bins"], generator=generator) * audio["noise"]
         features[b, : frames[b]] = templates[token_of_frame] + noise
-    return {"text": ids, "text_lengths": text_lengths, "durations": durations, "audio": features,
+    data = {"text": ids, "text_lengths": text_lengths, "durations": durations, "audio": features,
             "audio_lengths": frames}
+    if "speakers" in parts:
+        data["speaker"] = torch.randint(0, parts["speakers"], (rows,), generator=generator)
+    if "pitch" in parts:
+        # A value per frame, voiced or not, as the Engine's Pitch gives them: 0
+        # where unvoiced and past the recording.
+        real_frames = torch.arange(features.shape[1])[None, :] < frames[:, None]
+        voiced = (torch.rand(rows, features.shape[1], generator=generator) < parts["pitch"]["voiced"]) & real_frames
+        values = torch.randn(rows, features.shape[1], generator=generator) * parts["pitch"]["scale"]
+        data["pitch"] = torch.where(voiced, values, 0.0)[..., None]
+        data["voiced"] = voiced.float()[..., None]
+    return data
 
 
 def speech_batch(data: dict[str, torch.Tensor], lo: int, size: int) -> dict[str, torch.Tensor]:
@@ -693,9 +779,12 @@ def speech_batch(data: dict[str, torch.Tensor], lo: int, size: int) -> dict[str,
     to its own longest row)."""
     hi = lo + size
     audio_lengths = data["audio_lengths"][lo:hi]
+    longest = int(audio_lengths.max())
     return {"text": data["text"][lo:hi], "durations": data["durations"][lo:hi],
             "durations_lengths": data["text_lengths"][lo:hi],
-            "audio": data["audio"][lo:hi, : int(audio_lengths.max())].contiguous(), "audio_lengths": audio_lengths}
+            "audio": data["audio"][lo:hi, :longest].contiguous(), "audio_lengths": audio_lengths,
+            **{part: data[part][lo:hi, :longest].contiguous() for part in ("pitch", "voiced") if part in data},
+            **({"speaker": data["speaker"][lo:hi]} if "speaker" in data else {})}
 
 
 def loop_names(loop: str) -> tuple[list[str], list[str], list[str]]:
@@ -817,16 +906,119 @@ class AlignerReference(torch.nn.Module):
                 self.head(embedded), durations)
 
 
+class PitchReference(AlignerReference):
+    """The aligner model with the recordings' pitch: each character's mean
+    over its voiced frames (0 without one), a value at a time; it through a
+    Conv1d on each row's own characters and added to the embeddings the
+    decoder repeats; a Linear pitch head on the embeddings."""
+
+    def __init__(self, tokens: int, width: int, bins: int):
+        super().__init__(tokens, width, bins)
+        self.pitch_head = torch.nn.Linear(width, 1)
+        self.pitch_conv = torch.nn.Conv1d(1, width, 3, padding=1)
+
+    def forward(self, text: torch.Tensor, audio: torch.Tensor, pitch: torch.Tensor, voiced: torch.Tensor,
+                audio_lengths: torch.Tensor):
+        embedded = self.text(text)
+        means = self.means(embedded)
+        text_lengths = (text != 0).sum(1).clamp(min=1)
+        durations, _ = aligner_reference(means, audio, text_lengths, audio_lengths)
+        average = torch.zeros(*text.shape, 1)
+        for b in range(text.shape[0]):
+            first = 0
+            for t, count in enumerate(durations[b].tolist()):
+                heard = [float(pitch[b, f, 0]) for f in range(first, first + count) if voiced[b, f, 0]]
+                average[b, t, 0] = math.fsum(heard) / len(heard) if heard else 0.0
+                first += count
+        shaped = []
+        for b in range(text.shape[0]):
+            own = int(text_lengths[b])
+            row = self.pitch_conv(average[b, :own, 0][None, :])
+            shaped.append(torch.nn.functional.pad(row, (0, text.shape[1] - own)).transpose(0, 1))
+        frames = audio.shape[1]
+        return (self.frames(regulate(embedded + torch.stack(shaped), durations, frames)),
+                regulate(means, durations, frames), self.head(embedded), self.pitch_head(embedded), durations, average)
+
+
+class VoiceReference(Voice):
+    """The voice model of generate_speech_conv_fixtures.py, one recording at a
+    time cut to its own characters and frames, its text table the graph's; the
+    durations by mas_with_margin. The outputs are put back into the batch, 0
+    past each recording."""
+
+    def __init__(self, tokens: int):
+        super().__init__()
+        self["Text embedding"] = torch.nn.Embedding(tokens, self["Text embedding"].embedding_dim)
+
+    def forward(self, text, speaker, audio, audio_lengths):
+        rows, steps, frames, bins = *text.shape, *audio.shape[1:]
+        mel, prior = audio.new_zeros(rows, frames, bins), audio.new_zeros(rows, frames, bins)
+        predicted, made = audio.new_zeros(rows, steps, 1), torch.zeros(rows, steps, dtype=torch.long)
+        for b in range(rows):
+            own, length = int((text[b] != 0).sum()), int(audio_lengths[b])
+            x, log_durations = self.characters(text[b, :own], speaker[b])
+            means = self["Means head"](x)
+            durations, _ = aligner_reference(means, audio[b : b + 1, :length], torch.tensor([own]),
+                                             torch.tensor([length]))
+            mel[b, :length] = self.mel(x, durations[0])
+            prior[b, :length] = torch.repeat_interleave(means[0], durations[0], dim=0)
+            predicted[b, :own, 0], made[b, :own] = log_durations, durations[0]
+        return mel, prior, predicted, made
+
+
+def voice_reference(spec: dict[str, Any], model: torch.nn.Module, batch: dict[str, torch.Tensor],
+                    arguments: list[str]) -> dict[str, Any]:
+    """The export against VoiceReference on the first batch from the same
+    weights, both in float64: the durations exactly, every output on the
+    recordings' own characters and frames (the export's values past them are
+    read by nothing) and every parameter's gradient. Raises past
+    SPEECH_PARTS_TOLERANCE."""
+    node_of = {m["module"]: m["node"] for m in spec["modules"]}
+    exported = copy.deepcopy(model).double().train()
+    weights = {}
+    for name, value in exported.state_dict().items():
+        module, rest = name.split(".", 1)
+        weights[node_of[module] + "." + rest] = value
+    reference = VoiceReference(weights["Text embedding.weight"].shape[0]).double().train()
+    reference.load_state_dict(weights)
+    given = {a: batch[a].double() if batch[a].is_floating_point() else batch[a] for a in arguments}
+    *outputs, made = exported(*(given[a] for a in arguments))
+    *expected, expected_made = reference(**given)
+    if not torch.equal(made, expected_made):
+        raise ValueError(f"{spec['model']}: the export's aligned durations differ from the float64 search")
+    frames = torch.arange(given["audio"].shape[1])[None, :] < batch["audio_lengths"][:, None]
+    real = [frames[..., None], frames[..., None], (batch["text"] != 0)[..., None]]
+    generator = torch.Generator().manual_seed(SEED + 2)
+    upstream = [torch.randn(e.shape, generator=generator, dtype=torch.float64) * r for e, r in zip(expected, real)]
+    torch.autograd.backward(outputs, upstream)
+    torch.autograd.backward(expected, upstream)
+    gradients = {n: p.grad for n, p in reference.named_parameters()}
+    output_diff = max(float(((o - e) * r).detach().abs().max()) for o, e, r in zip(outputs, expected, real))
+    gradient_diff = 0.0
+    for name, p in exported.named_parameters():
+        module, rest = name.split(".", 1)
+        gradient_diff = max(gradient_diff, float((p.grad - gradients[node_of[module] + "." + rest]).abs().max()))
+    if not max(output_diff, gradient_diff) <= SPEECH_PARTS_TOLERANCE:
+        raise ValueError(f"{spec['model']}: the export differs from torch's own model: outputs {output_diff}, "
+                         f"gradients {gradient_diff}")
+    return {"tolerance": SPEECH_PARTS_TOLERANCE, "outputs": [plain(e) for e in expected],
+            "upstream": [plain(u) for u in upstream], "output_max_abs": output_diff, "gradient_max_abs": gradient_diff}
+
+
 SPEECH_PARTS_MODULES = {"Text embedding": "text", "Text encoder": "encoder", "Duration head": "head",
-                        "Frame encoder": "frame_encoder", "Frames head": "frames", "Means head": "means"}
+                        "Frame encoder": "frame_encoder", "Frames head": "frames", "Means head": "means",
+                        "Pitch head": "pitch_head", "Pitch conv": "pitch_conv"}
 
 
 def speech_parts_reference(spec: dict[str, Any], model: torch.nn.Module, batch: dict[str, torch.Tensor],
                            arguments: list[str]) -> dict[str, Any]:
     """The export against the model written here from torch's own modules,
     on the first batch from the same weights: every output (the aligner's
-    durations exactly) and every parameter's gradient for fixed upstream
-    gradients. Raises past SPEECH_PARTS_TOLERANCE."""
+    durations exactly, a pitch average as an output without a gradient) and
+    every parameter's gradient for fixed upstream gradients. Raises past
+    SPEECH_PARTS_TOLERANCE."""
+    if "speakers" in spec["speech_parts"]:
+        return voice_reference(spec, model, batch, arguments)
     to_reference = {m["module"]: SPEECH_PARTS_MODULES[m["node"]] for m in spec["modules"]
                     if m["node"] in SPEECH_PARTS_MODULES}
     renamed = {}
@@ -835,7 +1027,8 @@ def speech_parts_reference(spec: dict[str, Any], model: torch.nn.Module, batch: 
         renamed[to_reference[module] + "." + rest] = value
     width, bins = renamed["text.weight"].shape[1], spec["speech_parts"]["audio"]["bins"]
     if spec["speech_parts"].get("aligner"):
-        reference = AlignerReference(renamed["text.weight"].shape[0], width, bins)
+        reference_type = PitchReference if "pitch" in spec["speech_parts"] else AlignerReference
+        reference = reference_type(renamed["text.weight"].shape[0], width, bins)
     else:
         reference = RegulatorReference(renamed["text.weight"].shape[0], width, 2,
                                        renamed["encoder.linear1.weight"].shape[0], bins)
@@ -844,16 +1037,22 @@ def speech_parts_reference(spec: dict[str, Any], model: torch.nn.Module, batch: 
     reference.train()
     outputs = model(*(batch[a] for a in arguments))
     expected = reference(*(batch[a] for a in arguments))
-    made = [o for o in outputs if not o.is_floating_point()]
-    outputs = [o for o in outputs if o.is_floating_point()]
-    expected_made = [e for e in expected if not e.is_floating_point()]
-    expected = [e for e in expected if e.is_floating_point()]
-    if spec["speech_parts"].get("aligner"):
-        # The reference returns the frames, the prior, the duration head: the
-        # export returns its predictions in the losses' order (the frames
-        # loss, the prior loss, the duration loss), the same.
-        if any(not torch.equal(m, e) for m, e in zip(made, expected_made)):
-            raise ValueError(f"{spec['model']}: the export's aligned durations differ from the float64 search")
+    made = [o for o in outputs if not o.requires_grad]
+    outputs = [o for o in outputs if o.requires_grad]
+    expected_made = [e for e in expected if not e.requires_grad]
+    expected = [e for e in expected if e.requires_grad]
+    if len(made) != len(expected_made) or len(outputs) != len(expected):
+        raise ValueError(f"{spec['model']}: the export returns {len(outputs)} predictions and {len(made)} made "
+                         f"targets, torch's own model {len(expected)} and {len(expected_made)}")
+    # The reference returns the frames, the prior, the duration head (then the
+    # pitch head): the export returns its predictions in the losses' order (the
+    # frames loss, the prior loss, the duration loss, the pitch loss), the same;
+    # then what the model made, the aligner's durations (then the average).
+    for m, e in zip(made, expected_made):
+        if m.shape != e.shape or not (torch.equal(m, e) if not e.is_floating_point() else
+                                      float((m - e).abs().max()) <= SPEECH_PARTS_TOLERANCE):
+            raise ValueError(f"{spec['model']}: a target the export makes differs from torch's own model's (the "
+                             "float64 search's durations, or each character's mean pitch)")
     generator = torch.Generator().manual_seed(SEED + 2)
     upstream = [torch.randn(e.shape, generator=generator) for e in expected]
     model.zero_grad()
@@ -942,7 +1141,53 @@ class AlignerWatch:
         return {"aligned_durations": plain(self.durations), "decision_margin": self.margin}
 
 
-def run_speech_parts(name: str, spec: dict[str, Any], code: str, loop: str,
+def watch_loop(namespace: dict[str, Any]) -> tuple[list[tuple[float, float]], AlignerWatch | None]:
+    """Each masked loss the loop computes, with its real rows' count, and what
+    the aligner makes."""
+    calls: list[tuple[float, float]] = []
+    masked_loss = namespace["masked_loss"]
+
+    def recording_masked_loss(criterion, output, target, lengths, reduction="mean"):
+        value = masked_loss(criterion, output, target, lengths, reduction)
+        calls.append((float(value.detach()), float(lengths.sum())))
+        return value
+
+    namespace["masked_loss"] = recording_masked_loss
+    aligner_type = namespace.get("MonotonicAlignment")
+    modules = [m for m in namespace["model"].modules() if aligner_type is not None and isinstance(m, aligner_type)]
+    return calls, AlignerWatch(modules[0]) if modules else None
+
+
+def hold_speech_rows(name: str, spec: dict[str, Any], setup: str, loop: str, model: torch.nn.Module,
+                     names: list[str], arguments: list[str]) -> tuple[int, float]:
+    """hold_rows for a speech-parts model: the data_seed of the first rows, no
+    decision of whose alignments is within the score bound of a tie."""
+    size, bound = spec["batch_size"], spec["speech_parts"]["score_bound"]
+    start = {n: v.clone() for n, v in model.state_dict().items()}
+
+    def attempt(seed: int):
+        data = make_speech_parts({**spec, "speech_parts": {**spec["speech_parts"], "data_seed": seed}})
+        first = speech_batch(data, 0, size)
+
+        def run(moved: dict[str, torch.Tensor]) -> list[dict[str, Any]]:
+            namespace = fresh_export(setup, name, [first[a] for a in arguments], moved)
+            calls, watch = watch_loop(namespace)
+            loader = SpeechPartsLoader(data, names, size, spec["steps"], namespace,
+                                       [l["weight"] for l in spec["losses"]], calls, watch)
+            namespace.update({"train_loader": loader, "num_epochs": 1})
+            exec(compile(loop, f"{name}.py (example loop)", "exec"), namespace)
+            return loader.records
+
+        records = run(start)
+        if min(r["decision_margin"] for r in records) <= bound:
+            return None, math.inf
+        return None, nudged_apart(lambda moved: recorded(run(moved)), start, recorded(records), spec["tolerance"])
+
+    seed, _, apart = first_seed_that_holds(spec["speech_parts"]["data_seed"], attempt, tries=200)
+    return seed, apart
+
+
+def run_speech_parts(name: str, spec: dict[str, Any], code: str, setup: str, loop: str,
                      namespace: dict[str, Any]) -> dict[str, Any]:
     """A model whose layers make lengths or targets: the export against
     torch's own model, the first step (the loop's own lines up to the
@@ -959,21 +1204,13 @@ def run_speech_parts(name: str, spec: dict[str, Any], code: str, loop: str,
     model.train()
     init_name = f"{name}_init.pth"
     torch.save({k: v.detach().clone() for k, v in model.state_dict().items()}, MODELS_DIR / init_name)
+    apart = None
+    if spec["speech_parts"].get("held_rows"):
+        spec["speech_parts"]["data_seed"], apart = hold_speech_rows(name, spec, setup, loop, model, names, arguments)
+        data = make_speech_parts(spec)
+        first = speech_batch(data, 0, size)
     reference = speech_parts_reference(spec, model, first, arguments)
-
-    # Each masked loss the loop computes, with its real rows' count.
-    calls: list[tuple[float, float]] = []
-    masked_loss = namespace["masked_loss"]
-
-    def recording_masked_loss(criterion, output, target, lengths, reduction="mean"):
-        value = masked_loss(criterion, output, target, lengths, reduction)
-        calls.append((float(value.detach()), float(lengths.sum())))
-        return value
-
-    namespace["masked_loss"] = recording_masked_loss
-    aligner_type = namespace.get("MonotonicAlignment")
-    modules = [m for m in model.modules() if aligner_type is not None and isinstance(m, aligner_type)]
-    watch = AlignerWatch(modules[0]) if modules else None
+    calls, watch = watch_loop(namespace)
 
     # The first step: the loop's own lines from the starting weights, up to
     # the backward (before clipping and the optimizer).
@@ -1011,6 +1248,9 @@ def run_speech_parts(name: str, spec: dict[str, Any], code: str, loop: str,
     parts = {"text": plain(data["text"][:rows]), "audio": plain(data["audio"][:rows])}
     if "durations" in names:
         parts["durations"] = plain(data["durations"][:rows])
+    for part in ("speaker", "pitch", "voiced"):
+        if part in names:
+            parts[part] = plain(data[part][:rows])
     return {
         "name": name,
         "summary": spec["summary"],
@@ -1024,6 +1264,7 @@ def run_speech_parts(name: str, spec: dict[str, Any], code: str, loop: str,
         "losses": spec["losses"],
         "tolerance": spec["tolerance"],
         **({"score_bound": spec["speech_parts"]["score_bound"]} if watch is not None else {}),
+        **({"nudged": nudge_record(apart)} if apart is not None else {}),
         "reference": reference,
         "step_one": step_one,
         "steps": loader.records,

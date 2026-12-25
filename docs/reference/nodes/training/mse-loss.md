@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -88,4 +88,6 @@ Heavily penalizes large errors (outliers).
 
 Committed graphs in the Engine repository that use this node:
 
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
+- `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
 - `examples/cyxgraph/timeseries/airline_passengers_dense_v3.cyxgraph`: Airline Passengers — Dense v3 (Log + Diff + Features + Multivariate Window)

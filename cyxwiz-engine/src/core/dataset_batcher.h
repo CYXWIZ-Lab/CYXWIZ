@@ -1,8 +1,10 @@
 #pragma once
+#include "loader_sample.h"
 
 #include "data_registry.h"
 #include "arrow_dataset.h"
 #include "fitted_step.h"
+#include "normalize_divisor.h"
 #include "role_transform.h"
 #include "token_lengths.h"
 #include <cyxwiz/layers/linear_sparse_csr.h>
@@ -77,6 +79,17 @@ struct BatchField {
     bool HasLengths() const { return !lengths.Shape().empty(); }
 };
 
+// The steps a batch of padded rows is given: `longest_row` rounded up to a
+// multiple of `multiple`, at most `longest`, the most any batch can need (a set
+// whose `longest` is not past `above` has few lengths and is not rounded). A
+// device's buffer cache then holds a few sizes. With one per length the cache
+// fills the device's memory with buffers no later batch can use, and freeing
+// them stalls it for seconds.
+inline size_t PaddedBatchSteps(size_t longest_row, size_t longest, size_t multiple, size_t above) {
+    if (longest <= above || multiple <= 1) return std::min(longest, longest_row);
+    return std::min(longest, (longest_row + multiple - 1) / multiple * multiple);
+}
+
 /**
  * A batch of data ready for training: rows (tabular, image, audio, sparse)
  * or token sequences (token tagging, causal LM). One type for every kind
@@ -113,6 +126,7 @@ struct Batch {
     // so a wrapper that queues batches (PrefetchBatcher) passes it on as it was
     // when the batch was made.
     bool last = false;
+    LoaderSample loader;
     // A source with several named parts (paired speech) puts each here, with
     // its own lengths, and leaves data, labels and lengths empty. Empty for
     // every other batch, whose one input stays `data`.
@@ -364,6 +378,10 @@ public:
     virtual std::optional<TrainChannelMoments> MeasureTrainChannels() const { return std::nullopt; }
     // What its items are called, plural: "rows", "images", "clips".
     virtual std::string SourceItemWord() const { return "rows"; }
+    // The feature columns its rows carry, in batch order (a table's; Normalize
+    // Each column names its values by them); empty when the items are not
+    // rows of named columns.
+    virtual std::vector<std::string> FeatureColumnNames() const { return {}; }
 };
 
 // `count` items spread evenly over `total` items from `index` (Top images,
@@ -454,7 +472,7 @@ public:
 
     // The feature columns read, in order: the trained model's inputs by name
     // (their count is the input width).
-    std::vector<std::string> FeatureColumnNames() const;
+    std::vector<std::string> FeatureColumnNames() const override;
 
     // IBatcher interface
     Batch GetNextBatch() override;
@@ -499,6 +517,8 @@ public:
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     // The feature columns a batch holds (the model's input width).
     size_t FeatureCount() const { return num_features_; }
+    // Original split membership, before class balancing repeats or drops rows.
+    size_t PartitionRowCount() const { return base_indices_.size(); }
 
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;
@@ -555,10 +575,8 @@ private:
     std::vector<std::string> excluded_columns_;  // kept out by their roles (ExcludeColumns)
     size_t num_features_ = 0;
 
-    // Preprocessing
-    bool normalize_ = false;
-    float norm_mean_ = 0.0f;
-    float norm_std_ = 1.0f;
+    // Preprocessing: Normalize, one pair or one per feature column.
+    TableNormalize normalize_;
     // The role transform's target form (unset: no transform yet) and its
     // one-hot width and target transform (offsets / scales per column).
     std::optional<TargetForm> target_form_;
@@ -587,9 +605,9 @@ private:
     void SelectFeatureColumns();
     void RebuildBalancedIndices();
     void GatherFeatures(const std::shared_ptr<arrow::Table>& table, const int64_t* rows, size_t count,
-                        float* out) const;
+                        float* out, LoaderSample& sample) const;
     void NormalizeInPlace(std::vector<float>& values) const;
-    bool PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table);
+    bool PrepareResidentFeatures(const std::shared_ptr<arrow::Table>& table, LoaderSample& sample);
     void DropResidentFeatures();
 };
 

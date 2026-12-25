@@ -560,6 +560,9 @@ void CheckCompiler() {
               each.preprocessing.norm_channel_mean.empty(),
           "from the training rows, each channel: the channels after Grayscale, nothing typed; errors:\n" +
               Errors(each));
+    // Each column (TOFIX270 gap 20) is a table's: refused on images, in words.
+    CheckRefused({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "training"}, {"per", "column"}}}},
+                 "Normalize", cyxwiz::NormalizeEachColumnNeedsTableWords("images", true), "Each column on images");
     // Data it cannot measure (sparse features): Compile says so with the run
     // start's words, before any run.
     {

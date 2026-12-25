@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -33,6 +33,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`plugin/interfaces/i_node_provider.h`](plugin/interfaces/i_node_provider.md) | Declares `PluginNodeEvalContext`, `PluginNodeEvalResult`, `PluginNodeTypeInfo`, `PinInfo`, `DynamicPinResult`, `NodeTypeCallback`, `INodeProvider`, `PluginNodeValue`. |
 | [`plugin/interfaces/i_simulation_provider.h`](plugin/interfaces/i_simulation_provider.md) | Graph simulation runs with a plugin's nodes (plugin API 1.4). The Engine finds this through IPlugin::QueryInterface("ISimulationProvider") when the plugin starts (UIModify permission). A plugin node runs in a graph simulation only when its plugin names it here: INodeProvider::EvaluateNode stays... |
 | [`plugin/interfaces/i_environment_provider.h`](plugin/interfaces/i_environment_provider.md) | Environments for reinforcement learning (plugin API 1.4; reward terms, endings and measured quantities by name since 1.7). The Engine finds this through IPlugin::QueryInterface("IEnvironmentProvider") when the plugin starts (Training permission). The Engine is the learner: it asks for many... |
+| [`plugin/interfaces/i_environment_rules_provider.h`](plugin/interfaces/i_environment_rules_provider.md) | The rules of an environment, in words (optional). An environment's description (i_environment_provider.h) says how many numbers a policy sees and gives; this says what they are: how an episode starts, each observation and action with its unit, what is rewarded and what ends an episode. The... |
 | [`plugin/interfaces/i_task_provider.h`](plugin/interfaces/i_task_provider.md) | Tasks built in the graph (plugin API 1.7). A task is what an environment asks of a robot: what the policy observes, what it is rewarded for, when an episode ends, how an episode starts and what an action does. A plugin that builds its tasks from such terms tells the Engine which kinds of term it... |
 | [`plugin/interfaces/i_panel_provider.h`](plugin/interfaces/i_panel_provider.md) | Declares `PluginPanelInfo`, `IPanelProvider`. |
 | [`plugin/interfaces/i_preferences_provider.h`](plugin/interfaces/i_preferences_provider.md) | Settings a plugin adds to the Engine's Preferences dialog (plugin API 1.4). The Engine finds them through IPlugin::QueryInterface("IPreferencesProvider") when the plugin starts (UIModify permission) and draws each section at the end of the Preferences tab it names, every frame that tab is open,... |
@@ -49,8 +50,8 @@ Only public declarations are listed. Plugin interface headers are included as `#
 |---|---|
 | [`cyxwiz/activation.h`](cyxwiz/activation.md) | Declares `Activation`, `ReLUActivation`, `LeakyReLUActivation`, `ELUActivation`, `GELUActivation`, `SwishActivation`, `SigmoidActivation`, `TanhActivation` and more. |
 | [`cyxwiz/api_export.h`](cyxwiz/api_export.md) | This header includes the CMake-generated export header and provides the CYXWIZ_API macro for backward compatibility |
-| [`cyxwiz/audio_dsp.h`](cyxwiz/audio_dsp.md) | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, band-limited resampling, and the training augmentations (gain, noise at an SNR, masks). torchaudio is... |
-| [`cyxwiz/audio_processing.h`](cyxwiz/audio_processing.md) | Declares `AudioData`, `AudioFileFacts`, `SpectrogramConfig`, `MelConfig`, `MFCCConfig`, `AudioFeatures`, `AudioProcessing`. |
+| [`cyxwiz/audio_dsp.h`](cyxwiz/audio_dsp.md) | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN, chroma, energy and spectral values per frame, band-limited... |
+| [`cyxwiz/audio_processing.h`](cyxwiz/audio_processing.md) | Declares `AudioData`, `AudioFileFacts`, `AudioFileHeader`, `AudioWriteResult`, `SpectrogramConfig`, `MelConfig`, `MFCCConfig`, `AudioFeatures` and more. |
 | [`cyxwiz/backend_fallback_reason.h`](cyxwiz/backend_fallback_reason.md) | Declares `BackendFallbackReason`, `BackendFallbackReasonName`. |
 | [`cyxwiz/calculus.h`](cyxwiz/calculus.md) | Integrals, derivatives and curvature of a typed formula. The formula is a cyxwiz::Expression; its points are evaluated on the selected ArrayFire device, many at a time (float64 where the device has it). |
 | [`cyxwiz/calibration.h`](cyxwiz/calibration.md) | Calibration of a classifier's probabilities: how often the model is right when it says p (reliability bins, expected calibration error), and fixes that keep every prediction's order: one temperature for several classes (softmax of log p / T), Platt's sigmoid or isotonic regression... |

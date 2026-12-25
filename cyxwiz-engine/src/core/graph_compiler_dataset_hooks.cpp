@@ -2,6 +2,7 @@
 
 #include "graph_compiler.h"
 #include "arrow_dataset.h"
+#include "graph_node_factory.h"
 #include "parquet_backed_dataset.h"
 #include "sparse_feature_dataset.h"
 
@@ -11,6 +12,13 @@ namespace {
 GraphCompilerDatasetHooks& Hooks() {
     static GraphCompilerDatasetHooks hooks;
     return hooks;
+}
+
+// Recordings with their text: audio, and what the losses read comes with it.
+// True of the category itself, so a host without loaders knows it too (a
+// speech model is read back from its checkpoint alone).
+bool IsPairedSpeechCategory(const std::string& file_category) {
+    return file_category == ::gui::kPairedSpeechBatchParts;
 }
 }  // namespace
 
@@ -25,13 +33,14 @@ bool GraphDatasetIsRegistered(const std::string& dataset_name) {
 
 bool GraphCategoryLabelsFromStructure(const std::string& file_category) {
     const auto& hooks = Hooks();
-    if (!hooks.labels_from_structure) return false;
+    if (!hooks.labels_from_structure) return IsPairedSpeechCategory(file_category);
     return hooks.labels_from_structure(file_category).value_or(false);
 }
 
 std::optional<PreprocessingDomain> GraphCategoryPreprocessingDomain(const std::string& file_category) {
     const auto& hooks = Hooks();
-    if (!hooks.preprocessing_domain) return std::nullopt;
+    if (!hooks.preprocessing_domain)
+        return IsPairedSpeechCategory(file_category) ? std::optional(PreprocessingDomain::Audio) : std::nullopt;
     return hooks.preprocessing_domain(file_category);
 }
 
@@ -54,6 +63,12 @@ std::shared_ptr<ArrowDataset> GraphArrowDataset(const std::string& name) {
 std::shared_ptr<ParquetBackedDataset> GraphParquetDataset(const std::string& name) {
     const auto& catalog = Catalog();
     return (!name.empty() && catalog.parquet_dataset) ? catalog.parquet_dataset(name) : nullptr;
+}
+
+std::shared_ptr<const void> GraphTableIdentity(const std::string& name) {
+    if (const auto dataset = GraphArrowDataset(name))
+        if (auto table = dataset->GetArrowTable()) return table;
+    return GraphParquetDataset(name);
 }
 
 std::shared_ptr<const SparseFeatureDataset> GraphSparseDataset(const std::string& name) {

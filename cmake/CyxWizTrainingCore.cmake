@@ -118,6 +118,9 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/rl/dqn_trainer.cpp
     ${_cyxwiz_engine_src}/core/rl/rl_reference.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_check_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_rules_presentation.cpp
+    ${_cyxwiz_engine_src}/core/rl_python_presentation.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_task.cpp
     ${_cyxwiz_engine_src}/core/rl_task_presentation.cpp
     ${_cyxwiz_engine_src}/core/rl_graph_compile.cpp
@@ -155,6 +158,9 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/model_memory_estimate.cpp
     ${_cyxwiz_engine_src}/core/layer_capture.cpp
     ${_cyxwiz_engine_src}/core/layer_capture_store.cpp
+    ${_cyxwiz_engine_src}/core/studio_recording.cpp
+    ${_cyxwiz_engine_src}/core/studio_live_debug.cpp
+    ${_cyxwiz_engine_src}/core/backward_history.cpp
     ${_cyxwiz_engine_src}/core/guarded_extension_module.cpp
     ${_cyxwiz_engine_src}/core/stacked_metric_loss.cpp
     ${_cyxwiz_engine_src}/core/cox_loss.cpp
@@ -165,6 +171,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/metric_learning_mining.cpp
     ${_cyxwiz_engine_src}/core/spatial_batch_layout.cpp
     ${_cyxwiz_engine_src}/core/executable_model.cpp
+    ${_cyxwiz_engine_src}/core/model_cut_contract.cpp
     ${_cyxwiz_engine_src}/core/model_state_layout.cpp
     ${_cyxwiz_engine_src}/core/round_update_codec.cpp
     ${_cyxwiz_engine_src}/core/round_training_session.cpp
@@ -194,8 +201,14 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/audio_clip_policy.cpp
     ${_cyxwiz_engine_src}/core/paired_speech_text.cpp
     ${_cyxwiz_engine_src}/core/audio_shortest_clip.cpp
+    ${_cyxwiz_engine_src}/core/sequence_paths.cpp
     ${_cyxwiz_engine_src}/core/audio_features.cpp
+    ${_cyxwiz_engine_src}/core/audio_normalize.cpp
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp
+    ${_cyxwiz_engine_src}/core/mel_to_audio_compile.cpp
+    ${_cyxwiz_engine_src}/core/model_graph_compile.cpp
+    ${_cyxwiz_engine_src}/core/speak_plan.cpp
+    ${_cyxwiz_engine_src}/core/speak_model.cpp
     ${_cyxwiz_engine_src}/core/fitted_step.cpp
     ${_cyxwiz_engine_src}/core/graph_node_factory.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_link.cpp
@@ -212,6 +225,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/loss_prediction_form.cpp
     ${_cyxwiz_engine_src}/core/code_export.cpp
     ${_cyxwiz_engine_src}/core/graph_topology_utils.cpp
+    ${_cyxwiz_engine_src}/core/held_training_input.cpp
     ${_cyxwiz_engine_src}/core/new_node_graph_defaults.cpp
     ${_cyxwiz_engine_src}/core/node_metadata_registry.cpp
     ${_cyxwiz_engine_src}/core/extension_node_metadata.cpp

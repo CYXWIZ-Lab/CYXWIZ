@@ -172,7 +172,8 @@ struct DialogOptions {
     bool resizable = true;
     bool* open = nullptr;                      // title-bar close box when set
 };
-enum class DialogResult { None, Primary, Secondary };
+// Danger: the destructive answer of a ChoiceDialog ("Don't save").
+enum class DialogResult { None, Primary, Secondary, Danger };
 
 // Call ImGui::OpenPopup(title) once, then every frame:
 //   if (BeginDialog(title, options)) { ...body... ; result = EndDialog("Save"); }
@@ -188,6 +189,14 @@ DialogResult EndDialog(const char* primary_label, const char* secondary_label = 
 // (Primary, or Danger when `danger`) and Cancel. Call OpenPopup(title) once.
 DialogResult ConfirmDialog(const char* title, const char* message, const char* confirm_label,
                            bool danger = false, const std::vector<std::string>& bullets = {});
+// One-call question with three answers, in the Close dialog's order: the
+// action (Primary) and the destructive answer (Danger) on the left, the way
+// back (Secondary, also Escape) on the right; for example Save, Don't save
+// and Keep working. `error`, when not empty, says above the buttons why the
+// last answer did not work. Any answer closes the dialog; to ask again, call
+// OpenPopup(title) again. Call OpenPopup(title) once to show it.
+DialogResult ChoiceDialog(const char* title, const char* message, const char* primary_label,
+                          const char* danger_label, const char* secondary_label, const std::string& error = {});
 // An image that is neither grey nor RGB is a sheet of tiles: the colour
 // picture, then each further channel in grey with its name.
 struct SheetTile {

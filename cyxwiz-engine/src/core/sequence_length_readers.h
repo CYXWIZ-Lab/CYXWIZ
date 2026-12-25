@@ -9,9 +9,10 @@
 // key mask, Q26), and a Global Avg / Max Pool that pools the steps (251.10a:
 // each row over its own steps, sequence_pool_layers.h), and Conv1D and Max /
 // Avg Pool 1D with the global pool closing their section (251.10b: each reads
-// its rows' own steps after the windows before it), and a Batch Norm inside
-// that section (251.10d: each channel over the rows' real steps); the walk stops at the
-// first layer that ends or changes the time axis otherwise (a recurrent layer
+// its rows' own steps after the windows before it), a Batch Norm inside
+// that section (251.10d: each channel over the rows' real steps), and in a
+// graph with branches a Batch Norm or a Flatten on a Conv1D's steps (251.20a);
+// the walk stops at the first layer that ends or changes the time axis otherwise (a recurrent layer
 // without return_sequences, Flatten, reshapes, 2-D convolutions and pools,
 // reductions, Dense). Position-wise layers (Embedding, Positional Encoding,
 // Layer Norm, Dropout, Time Distributed, activations, Softmax, the word + POS
@@ -50,6 +51,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -65,15 +67,17 @@ inline bool BoolParameter(const std::map<std::string, std::string>& parameters, 
 
 // Layer `index` is built as a module that can take the lengths (one
 // SequenceLengthReader module per such layer, in layer order): the recurrent
-// and attention layers, Conv1D and the 1-D pools, a Batch Norm inside their
-// section (SequenceBatchNormModule), and the global pools built as
+// and attention layers, Conv1D and the 1-D pools, a Batch Norm on their steps
+// (SequenceBatchNormModule), a Flatten on sequence paths
+// (SequenceStepsFlattenModule), and the global pools built as
 // SequencePoolModule.
 inline bool TakesSequenceLengths(const TrainingConfiguration& config, size_t index) {
     const gui::NodeType type = config.layers[index].type;
     return type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN ||
            type == gui::NodeType::MultiHeadAttention || type == gui::NodeType::TransformerEncoder ||
            type == gui::NodeType::LinearAttention || spatial::IsSequenceWindowLayer(type) ||
-           BuildsSequenceBatchNorm(config, index) || BuildsSequencePoolModule(config, index);
+           BuildsSequenceBatchNorm(config, index) || BuildsSequenceStepsFlatten(config, index) ||
+           BuildsSequencePoolModule(config, index);
 }
 
 // Layer `index` reads the lengths when the padded steps reach it: a
@@ -130,7 +134,15 @@ inline std::vector<std::vector<size_t>> FieldsReachingLayers(const TrainingConfi
     std::vector<std::vector<size_t>> reaching(config.layers.size());
     for (size_t f = 0; f < config.fields.size(); ++f) {
         if (!IsPaddedInputField(config.fields[f])) continue;
-        const auto padded = PaddedRowsReaching(config, config.fields[f].pin_id);
+        auto padded = PaddedRowsReaching(config, config.fields[f].pin_id);
+        // A Duration Average (TOFIX251 251.20b) gives one value per character
+        // again: the text's rows go on from its output pin.
+        if (config.fields[f].name == kSpeechTextField)
+            for (const CompiledGraphNode& node : config.graph_plan.nodes) {
+                if (node.type != gui::NodeType::DurationAverage || node.output_pin_ids.empty()) continue;
+                const auto after = PaddedRowsReaching(config, node.output_pin_ids.front());
+                for (size_t i = 0; i < padded.size(); ++i) padded[i] = padded[i] || after[i];
+            }
         for (size_t i = 0; i < padded.size(); ++i)
             if (padded[i]) reaching[i].push_back(f);
     }
@@ -267,14 +279,21 @@ inline std::vector<SequenceLengthsClash> SequenceLengthsClashes(const TrainingCo
     return clashes;
 }
 
-// A Global Avg / Max Pool over a sequence's steps, in a run whose batches
-// carry each row's length, that the lengths do not reach: the layer where they
-// stopped (the nearest one before it that they reached and could not pass),
-// or the pool itself when none did. Empty when the pool reads them, or the run
-// has none, or the pool does not pool steps. The compiler warns with it. A
-// source with named parts: the lengths of any padded input part.
-inline std::optional<size_t> SequencePoolLengthsStop(const TrainingConfiguration& config, size_t index) {
-    if (!RunHasSequenceLengths(config) || !PoolsSequenceSteps(config, index)) return std::nullopt;
+// A Global Avg / Max Pool over a sequence's steps, or the first Conv1D or 1-D
+// pool on another layer's steps, in a run whose batches carry each row's
+// length, that the lengths do not reach: the layer where they stopped (the
+// nearest one before it that they reached and could not pass), or the layer
+// itself when none did. Empty when the layer reads them, or the run has none,
+// or the layer reads no such steps. The compiler warns with it. A source with
+// named parts: the lengths of any padded input part.
+inline std::optional<size_t> SequenceLengthsStop(const TrainingConfiguration& config, size_t index) {
+    if (!RunHasSequenceLengths(config)) return std::nullopt;
+    if (spatial::IsSequenceWindowLayer(config.layers[index].type)) {
+        const SequencePath path = ResolveSequencePaths(config).inputs[index];
+        if (!path.steps || !path.origin || path.conv_steps) return std::nullopt;
+    } else if (!PoolsSequenceSteps(config, index)) {
+        return std::nullopt;
+    }
     std::vector<bool> padded;
     if (config.HasFields()) {
         const auto reaching = DomainsReachingLayers(config);
@@ -409,36 +428,47 @@ void AddMadeSequenceLengthsRoutes(const TrainingConfiguration& config, size_t mo
     }
 }
 
-// The routes of the Monotonic Alignment layers (TOFIX251 251.16a, design
-// tofix251_s16 section 12), added to `routed`: the k-th
-// MonotonicAlignmentModule is the k-th such layer; it reads the text's
-// lengths on slot 0 (its tokens: the Means are one per character) and the
-// audio part's on slot 1 (its Frames: Compile's A3 holds that they come from
-// the audio pin). Nothing for a graph without one. Its Durations make no
-// lengths of their own: the layers after it read the text's.
-template <class ModuleAt>
-void AddAlignerSequenceLengthsRoutes(const TrainingConfiguration& config, size_t module_count, ModuleAt module_at,
-                                     std::vector<SequenceLengthsRoute>& routed) {
-    const size_t aligner_layers =
-        static_cast<size_t>(std::count_if(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
-            return layer.type == gui::NodeType::MonotonicAlignment;
-        }));
-    if (aligner_layers == 0) return;
-    std::vector<size_t> aligner_modules;
+// The routes of the layers of `type`, each built as one `SlotReader`, that
+// read whole parts' lengths by slot: `parts` pairs a part's name with its
+// slot. Nothing for a graph without such a layer.
+template <class SlotReader, class ModuleAt>
+void AddPartLengthsRoutes(const TrainingConfiguration& config, gui::NodeType type, const char* layer_name,
+                          const std::vector<std::pair<const char*, size_t>>& parts, size_t module_count,
+                          ModuleAt module_at, std::vector<SequenceLengthsRoute>& routed) {
+    const size_t layers =
+        static_cast<size_t>(std::count_if(config.layers.begin(), config.layers.end(),
+                                          [type](const CompiledLayer& layer) { return layer.type == type; }));
+    if (layers == 0) return;
+    std::vector<size_t> modules;
     for (size_t m = 0; m < module_count; ++m)
-        if (dynamic_cast<MonotonicAlignmentModule*>(module_at(m))) aligner_modules.push_back(m);
-    if (aligner_modules.size() != aligner_layers) {
-        spdlog::warn("ModelBuilder: {} Monotonic Alignment layers but the model has {} aligner modules; they read "
-                     "every character and every frame as real",
-                     aligner_layers, aligner_modules.size());
+        if (dynamic_cast<SlotReader*>(module_at(m))) modules.push_back(m);
+    if (modules.size() != layers) {
+        spdlog::warn("ModelBuilder: {} {} layers but the model has {} modules of them; they read every step as real",
+                     layers, layer_name, modules.size());
         return;
     }
-    const auto tokens = FieldIndex(config, kSpeechTextField);
-    const auto frames = FieldIndex(config, kSpeechAudioField);
-    for (const size_t m : aligner_modules) {
-        if (tokens) routed.push_back({m, *tokens, MonotonicAlignmentModule::kTokenLengthsSlot});
-        if (frames) routed.push_back({m, *frames, MonotonicAlignmentModule::kFrameLengthsSlot});
-    }
+    for (const size_t m : modules)
+        for (const auto& [part, slot] : parts)
+            if (const auto field = FieldIndex(config, part)) routed.push_back({m, *field, slot});
+}
+
+// A Monotonic Alignment (TOFIX251 251.16a, design tofix251_s16 section 12)
+// reads the text's lengths (its Means are one per character) and the audio
+// part's (its Frames: Compile's A3 holds that they come from the audio pin).
+// Its Durations make no lengths of their own: the layers after it read the
+// text's. A Duration Average (251.20b) reads the text's in Speak, where only
+// its Predicted is given.
+template <class ModuleAt>
+void AddSlotSequenceLengthsRoutes(const TrainingConfiguration& config, size_t module_count, ModuleAt module_at,
+                                  std::vector<SequenceLengthsRoute>& routed) {
+    AddPartLengthsRoutes<MonotonicAlignmentModule>(
+        config, gui::NodeType::MonotonicAlignment, "Monotonic Alignment",
+        {{kSpeechTextField, MonotonicAlignmentModule::kTokenLengthsSlot},
+         {kSpeechAudioField, MonotonicAlignmentModule::kFrameLengthsSlot}},
+        module_count, module_at, routed);
+    AddPartLengthsRoutes<DurationAverageModule>(config, gui::NodeType::DurationAverage, "Duration Average",
+                                                {{kSpeechTextField, DurationAverageModule::kTokenLengthsSlot}},
+                                                module_count, module_at, routed);
 }
 
 // Routes the run's lengths to the modules of the layers that read them, each
@@ -450,8 +480,8 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
                                       [&model](size_t m) { return model.LayerModule(m); }, "ModelBuilder");
     AddMadeSequenceLengthsRoutes(config, model.LayerCount(), [&model](size_t m) { return model.LayerModule(m); },
                                  routed);
-    AddAlignerSequenceLengthsRoutes(config, model.LayerCount(), [&model](size_t m) { return model.LayerModule(m); },
-                                    routed);
+    AddSlotSequenceLengthsRoutes(config, model.LayerCount(), [&model](size_t m) { return model.LayerModule(m); },
+                                 routed);
     model.SetTokenPadId(routed.empty() ? std::nullopt : SequenceLengthsPadId(config));
     model.RouteSequenceLengths(std::move(routed));
 }
@@ -466,9 +496,10 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
 // from its pad id, every other part's are given beside it. A padded part as
 // the target of a loss that reads each row's length (TOFIX251 251.14) is
 // named in padded_targets, for every loss of the run (251.15). The layers
-// that read a part's lengths on a slot (TOFIX251 251.16 / 251.16a: a Length
-// Regulator its text's, a Monotonic Alignment its text's and its audio's, as
-// AddMadeSequenceLengthsRoutes / AddAlignerSequenceLengthsRoutes route them)
+// that read a part's lengths on a slot (TOFIX251 251.16 / 251.16a / 251.20b: a
+// Length Regulator and a Duration Average their text's, a Monotonic Alignment
+// its text's and its audio's, as
+// AddMadeSequenceLengthsRoutes / AddSlotSequenceLengthsRoutes route them)
 // are that part's slot_reader_nodes, and each Length Regulator's made lengths
 // with the readers only they reach are in made_lengths (design tofix251_s16
 // section 28).
@@ -498,7 +529,8 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
                 if (input[i] == f) named.packed_layer_nodes.push_back(config.layers[i].node_id);
             for (size_t i = 0; i < config.layers.size(); ++i) {
                 const bool aligner = config.layers[i].type == gui::NodeType::MonotonicAlignment;
-                const bool text_slot = aligner || MakesSequenceLengths(config, i);
+                const bool text_slot = aligner || MakesSequenceLengths(config, i) ||
+                                       config.layers[i].type == gui::NodeType::DurationAverage;
                 if ((text_slot && field.name == kSpeechTextField) || (aligner && field.name == kSpeechAudioField))
                     named.slot_reader_nodes.push_back(config.layers[i].node_id);
             }

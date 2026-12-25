@@ -34,6 +34,11 @@ namespace sqlstep = cyxwiz::sqlstep;
 
 constexpr int kPreviewRows = 5;
 
+const cyxwiz::PipelineNodeRunFacts* CurrentFacts(const NodeEditor* editor, int id) {
+    const auto* facts = FactsFor(editor, id);
+    return facts && !facts->stale ? facts : nullptr;
+}
+
 std::string Param(const MLNode& node, const char* key) {
     const auto it = node.parameters.find(key);
     return it == node.parameters.end() ? std::string() : it->second;
@@ -167,14 +172,15 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
     }
     view.was_running = running;
 
-    const auto* facts = FactsFor(node_editor_, node.id);
+    const auto* previous = FactsFor(node_editor_, node.id);
+    const auto* facts = previous && !previous->stale ? previous : nullptr;
     const sqlstep::SqlOutline outline = sqlstep::OutlineSqlQuery(query);
 
     // Checks after this step and their state.
     int checks_passed = 0;
     int checks_failed = 0;
     for (const auto& check : view.context.checks) {
-        const auto* check_facts = FactsFor(node_editor_, check.id);
+        const auto* check_facts = CurrentFacts(node_editor_, check.id);
         if (check_facts && !check_facts->error.empty()) ++checks_failed;
         else if (check_facts && !check_facts->outcome.empty()) ++checks_passed;
     }
@@ -186,6 +192,9 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
         if (running) {
             state_text = "Running...";
             state_colour = t.running;
+        } else if (previous && previous->stale) {
+            state_text = "Input changed";
+            state_colour = t.caution;
         } else if (facts && !facts->error.empty()) {
             state_text = "Last run failed";
             state_colour = t.caution;
@@ -226,10 +235,15 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
 
     // ---- Last run figures.
     if (BeginCard("##sql_last_run")) {
-        int64_t rows_in = -1;
+        int64_t rows_in = view.context.inputs.empty() ? -1 : 0;
         for (const auto& input : view.context.inputs) {
-            const auto* input_facts = FactsFor(node_editor_, input.id);
-            if (input_facts && input_facts->rows >= 0) rows_in = std::max<int64_t>(rows_in, 0) + input_facts->rows;
+            const auto* input_facts = CurrentFacts(node_editor_, input.id);
+            // A partial sum would look like the full input count on a join.
+            if (!input_facts || input_facts->rows < 0) {
+                rows_in = -1;
+                break;
+            }
+            rows_in += input_facts->rows;
         }
         const bool ran = facts && facts->rows >= 0;
         if (ImGui::BeginTable("##figures", 3, ImGuiTableFlags_SizingStretchSame)) {
@@ -242,9 +256,8 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
             ImGui::TableNextColumn();
             char seconds[32] = "-";
             if (ran) std::snprintf(seconds, sizeof(seconds), "%.1f s", facts->seconds);
-            const std::string when = ran && facts->finished_at.size() >= 5
-                                         ? "last run at " + facts->finished_at.substr(0, 5)
-                                         : std::string("not run in this session");
+            const auto when = sqlstep::LastRunLabel(previous ? std::string_view(previous->finished_at) : std::string_view{},
+                                                    previous && previous->stale);
             Figure(seconds, when, t.text_bright);
             ImGui::TableNextColumn();
             const int checks = static_cast<int>(view.context.checks.size());
@@ -308,14 +321,14 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
         DimText("Input name in the query: " + (joined.empty() ? std::string("input") : joined), false);
         std::string columns_key;
         for (const auto& input : view.context.inputs) {
-            const auto* input_facts = FactsFor(node_editor_, input.id);
-            if (input_facts) columns_key += input_facts->output_dataset + "@" + input_facts->finished_at + ";";
+            const auto* input_facts = CurrentFacts(node_editor_, input.id);
+            if (input_facts) columns_key += input_facts->output_dataset + "@" + input_facts->ResultStamp() + ";";
         }
         if (columns_key != view.input_columns_key) {
             view.input_columns_key = columns_key;
             view.input_columns.clear();
             for (const auto& input : view.context.inputs) {
-                const auto* input_facts = FactsFor(node_editor_, input.id);
+                const auto* input_facts = CurrentFacts(node_editor_, input.id);
                 if (const auto table = input_facts ? RegisteredTable(input_facts->output_dataset) : nullptr) {
                     for (const auto& field : table->schema()->fields()) view.input_columns.push_back(field->name());
                 }
@@ -464,7 +477,7 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
         }
         for (const auto& input : view.context.inputs) {
             ImGui::PushID(input.id);
-            const auto* input_facts = FactsFor(node_editor_, input.id);
+            const auto* input_facts = CurrentFacts(node_editor_, input.id);
             const std::string alias = input.pin < static_cast<int>(names.size()) ? names[static_cast<size_t>(input.pin)]
                                                                                  : std::string("input");
             ImGui::PushStyleColor(ImGuiCol_Text, t.accent_text);
@@ -499,7 +512,7 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
             if (ui::LinkButton("Open in Table Viewer", static_cast<bool>(open_table_))) {
                 open_table_(facts->output_dataset, node.name);
             }
-            const std::string key = facts->output_dataset + "@" + facts->finished_at;
+            const std::string key = facts->output_dataset + "@" + facts->ResultStamp();
             if (key != view.preview_key) {
                 view.preview_key = key;
                 const auto rows = cyxwiz::DataRegistry::Instance().ReadTablePreview(facts->output_dataset, kPreviewRows);
@@ -524,7 +537,7 @@ void Properties::RenderSqlStep(MLNode& node, const cyxwiz::NodeMetadata* metadat
     }
     for (const auto& check : view.context.checks) {
         ImGui::PushID(check.id);
-        const auto* check_facts = FactsFor(node_editor_, check.id);
+        const auto* check_facts = CurrentFacts(node_editor_, check.id);
         ui::Status status = ui::Status::NotVerifiedYet;
         if (check_facts && !check_facts->error.empty()) status = ui::Status::Failed;
         else if (check_facts && !check_facts->outcome.empty()) status = ui::Status::Verified;
@@ -577,7 +590,9 @@ void Properties::RenderSqlStepDetails(MLNode& node, const cyxwiz::NodeMetadata* 
     std::string joined;
     for (const auto& name : names) joined += (joined.empty() ? "" : ", ") + name;
     rows.emplace_back("Input names", joined);
-    if (facts) {
+    if (facts && facts->stale) {
+        rows.emplace_back("Result", "Input changed. Run the step again.");
+    } else if (facts) {
         rows.emplace_back("Output dataset", facts->output_dataset);
         if (!facts->outcome.empty()) rows.emplace_back("Outcome", facts->outcome);
     }

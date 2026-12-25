@@ -4,6 +4,7 @@
 #include "sample_split.h"
 #include "data_registry.h"
 #include "graph_compiler.h"
+#include "audio_augmentation.h"
 #include "audio_features.h"
 #include "audio_manifest.h"
 #include "prepared_audio_set.h"
@@ -13,6 +14,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 #include <functional>
 
@@ -30,11 +32,21 @@ af::array GatherPreparedRows(const af::array& values, const std::vector<int64_t>
 // batch of the rows at `positions`. A position outside the set is an error.
 af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& positions, int64_t frames, int64_t bins);
 
+// With a Voice Activity node (TOFIX251 251.21b) a recording's length is known
+// only once its silence is out: Compile's refusal of a shortest recording that
+// the Conv1D section leaves no step (RefuseShortestClip), asked of `entry`'s
+// prepared set. For SetPreparedCheck; none when the graph has no such node or
+// the clips are cut to a length.
+std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config,
+                                                                             const DataRegistry::AudioDatasetEntry& entry);
+
+class AugmentationRecordings;
+
 // The prepared audio set of an entry's manifest as the graph's feature node
 // reads it: made or opened before the first batch, kept on the device for the
 // run when it fits the budget, each batch's rows gathered from it (clipped,
-// with a Train pass's Random window and the Audio Augmentation's gain and
-// noise drawn from the round given) and scaled by the Normalize node. It reads
+// with a Train pass's Random window and the Audio Augmentation's steps on the
+// waveforms drawn from the round given) and scaled by the Normalize node. It reads
 // the rows it is given; which rows, in what order, is the batcher's
 // (AudioEpochOrder).
 class PreparedAudioReader {
@@ -55,6 +67,9 @@ public:
     // exception and leaves no file. The first batch, the per-bin fit and
     // GetSourceSamples make it when nothing did before.
     void PrepareData(const std::function<bool()>& stopped = {});
+    // Asked of the set once it is prepared, before a batch is read from it:
+    // why the run cannot read it (PrepareData throws that), or empty.
+    void SetPreparedCheck(std::function<std::string(const PreparedAudioSet&)> check) { prepared_check_ = std::move(check); }
     // The set it reads (null until prepared), and the recordings it decoded
     // (0 when the set came from the cache).
     const PreparedAudioSet* PreparedSet() const { return set_.get(); }
@@ -65,7 +80,7 @@ public:
     const AudioFeatureShape& FeatureShape() const { return feature_shape_; }
     // The clips' features (bins, frames, clips) and each clip's own frames,
     // from the prepared set; `train`: a training pass's Train clips (a
-    // Random window is drawn, the Audio Augmentation's gain and noise applied,
+    // Random window is drawn, the Audio Augmentation's steps on waveforms applied,
     // from the epoch's draw `round`: AudioEpochOrder::AugmentationRound).
     af::array ClipFeatures(const size_t* indices, size_t n, bool train, uint64_t round,
                            std::vector<int32_t>& own_frames);
@@ -91,7 +106,14 @@ public:
     int SampleRate() const { return sample_rate_; }
     void RecordAugmentationDevice();
 
+    // The recordings the Audio Augmentation's own pins read; prepared with the
+    // set. A training pass that draws from a pin and has none is refused.
+    void SetAugmentationRecordings(std::shared_ptr<AugmentationRecordings> noise,
+                                   std::shared_ptr<AugmentationRecordings> rooms);
+
 private:
+    friend class AugmentationRecordings;
+
     const char* name_;
     // Rows `positions` of the set, each from its value `skip` on (a waveform
     // window's first sample), `own[c]` x Bins() values of it, as (Bins(),
@@ -99,6 +121,9 @@ private:
     // device copy, or read from the file and uploaded once as `part`.
     af::array GatherRows(const std::vector<size_t>& positions, const std::vector<int64_t>& skip,
                          const std::vector<int32_t>& own, int64_t frames, const char* part);
+    // Column c: `samples` samples of the waveform set's row which[c] from
+    // starts[c] on, round its end; 0 for -1.
+    af::array GatherPieces(const std::vector<int64_t>& which, const std::vector<int64_t>& starts, int64_t samples);
     void KeepSetOnDevice();
     AudioBinStatistics FitBinStatistics(const std::vector<size_t>& train, const std::function<bool()>& stopped);
     void UploadBinStatistics();
@@ -112,13 +137,15 @@ private:
     int sample_rate_ = 0;                     // Hz
     AudioClipMode clip_mode_ = AudioClipMode::Head;
     int64_t clip_samples_ = 0;                // the length cap, or in Whole mode the longest recording
-    int64_t minimum_samples_ = 1;             // MinimumClipSamples of the feature node
+    int64_t minimum_samples_ = 1;             // AudioFeatureLeastSamples of the feature node
     AudioPreprocessingConfig preprocessing_;  // the graph's feature and augmentation nodes
 
     AudioFeatureShape feature_shape_;
 
     PreparedAudioKind set_kind_ = PreparedAudioKind::Features;
     std::shared_ptr<const PreparedAudioSet> set_;
+    std::function<std::string(const PreparedAudioSet&)> prepared_check_;
+    size_t longest_row_ = 0;  // the set's longest row (Length)
     size_t decoded_ = 0;
     struct Resident;                       // the set's values on the device
     std::unique_ptr<Resident> resident_;
@@ -133,6 +160,33 @@ private:
     std::shared_ptr<const af::array> bin_mean_, bin_std_;
     int bin_device_ = -1;
     bool augmentation_recorded_ = false;  // RecordAugmentationDevice said where it ran
+
+    // Set for the recordings of an Audio Augmentation's pin ("noise", "room"):
+    // they share the device with the run's own set.
+    const char* recordings_of_ = nullptr;
+    std::shared_ptr<AugmentationRecordings> noise_, rooms_;
+};
+
+// The recordings one pin of an Audio Augmentation reads (TOFIX251 251.21a), as
+// a waveform set of their own at the run's sample rate, whatever their Data
+// Input's rate, clip length and labels say.
+class AugmentationRecordings : public AudioAugmentationSource {
+public:
+    // `what`: "noise" or "room". Throws as PreparedAudioReader does (files
+    // that changed since they were loaded), and for a recording that cannot be
+    // a room (RoomRecordingsRefusal).
+    AugmentationRecordings(const DataRegistry::AudioDatasetEntry& entry, int sample_rate, const char* what,
+                           const char* name);
+    void PrepareData(const std::function<bool()>& stopped = {}) { reader_.PrepareData(stopped); }
+    const PreparedAudioSet* PreparedSet() const { return reader_.PreparedSet(); }
+
+    size_t Count() const override;
+    int64_t Samples(size_t recording) const override;
+    af::array Pieces(const std::vector<int64_t>& which, const std::vector<int64_t>& starts, int64_t samples) override;
+    af::array Whole(const std::vector<int64_t>& which) override;
+
+private:
+    PreparedAudioReader reader_;
 };
 
 // The three parts of an audio set (SplitSamples, the rule every training

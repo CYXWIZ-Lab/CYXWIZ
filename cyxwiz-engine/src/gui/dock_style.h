@@ -143,6 +143,11 @@ public:
     // bottom_inset: height kept free at the bottom of the work area (status bar).
     bool RenderSidebarToggles(float bottom_inset);
 
+    // Call inside the expanded Studio window. True opens a main-viewport
+    // host and needs EndStudioToolbarHost. False keeps the toolbar inline.
+    static bool BeginStudioToolbarHost(float height, const ImVec4& background);
+    static void EndStudioToolbarHost();
+
     // Custom dock node rendering hooks
     // Call these to customize dock node appearance
     void BeginDockNodeOverride();

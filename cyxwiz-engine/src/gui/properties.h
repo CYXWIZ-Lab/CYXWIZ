@@ -18,6 +18,8 @@
 
 namespace cyxwiz {
 class LiveGraphCompile;
+struct ActiveModelInfo;
+struct NormalizeRunView;
 }  // namespace cyxwiz
 
 namespace gui {
@@ -156,6 +158,7 @@ private:
     // at most once a second.
     std::vector<properties_truth::DatasetTruthFact> dataset_facts_;
     uint64_t facts_serial_ = 0;
+    uint64_t voice_activity_serial_ = 0;  // cyxwiz::KnownVoiceActivitySerial() when last looked
     std::chrono::steady_clock::time_point facts_time_{};
     std::vector<properties_truth::BackendPlacementTruthFact> backend_placement_facts_;
 
@@ -201,6 +204,18 @@ private:
     // order, Expand / Collapse and the role switch, in place of the generic
     // sections.
     std::set<int> subgraph_details_open_;
+    // Normalize from the training rows: the last run's values, built once per
+    // active model, node and kind of data (a table's thousands of columns are
+    // not rebuilt each frame), and the nodes whose every row is open. The
+    // model is only watched: Properties never keeps a replaced model alive.
+    struct NormalizeRunCache {
+        std::weak_ptr<const cyxwiz::ActiveModelInfo> model;
+        int node = -1;
+        bool images = false;
+        std::shared_ptr<const cyxwiz::NormalizeRunView> view;
+    };
+    NormalizeRunCache normalize_run_;
+    std::set<int> normalize_rows_open_;
     void RenderSubgraph(MLNode& node, const cyxwiz::NodeMetadata* metadata);
 };
 

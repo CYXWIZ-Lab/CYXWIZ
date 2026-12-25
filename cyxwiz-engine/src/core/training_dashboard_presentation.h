@@ -9,6 +9,7 @@
 #include "training_run_comparison_record.h"
 
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -169,8 +170,8 @@ struct HeaderFacts {
     double preparation_progress = 0.0;
     std::string terminal_status;  // "completed", "early_stopped", "cancelled", "stopped", "failed"
     std::string terminal_reason;  // "completed_all_epochs", "validation_loss_plateau_patience_3", ...
-    // A run refused for missing values: its columns (the Dashboard offers the fix).
-    std::vector<MissingColumn> missing_columns;
+    // Borrowed for BuildHeader. The panel owns the columns under data_mutex_.
+    std::span<const MissingColumn> missing_columns;
     std::optional<Route> route;
     // The data.
     std::string dataset;
@@ -245,6 +246,8 @@ struct Header {
     std::vector<DetailRow> run_rows;
 };
 Header BuildHeader(const RunFacts& run, const HeaderFacts& facts);
+// Only these states consume the last trace's route, warnings and run details.
+bool ShowsRunTrace(const RunFacts& run, const HeaderFacts& facts);
 // The engine tasks as rows: up to three ("Engine task": "name · 55% · status"),
 // then "Engine tasks": "and N more".
 std::vector<DetailRow> TaskRows(const std::vector<EngineTask>& tasks);

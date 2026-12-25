@@ -3,6 +3,7 @@
 
 #include "../../core/async_task_manager.h"
 #include "../../core/audio_manifest.h"
+#include "../../core/data_input_parameters.h"
 #include "../../core/data_registry.h"
 #include "../../core/dataset_audit.h"
 #include "../../core/graph_compiler.h"  // PreprocessingDomain
@@ -19,6 +20,7 @@ namespace {
 std::string LoadedText(const cyxwiz::DataRegistry::AudioDatasetEntry& entry) {
     const size_t left_out = entry.manifest ? entry.manifest->rows.size() - entry.num_samples : 0;
     std::string text = entry.paired ? std::to_string(entry.num_samples) + " recordings with text"
+                       : entry.Unlabeled() ? std::to_string(entry.num_samples) + " audio files, no labels"
                                     : std::to_string(entry.num_samples) + " audio files, " +
                                           std::to_string(entry.num_classes) + " classes";
     if (left_out > 0) text += "; " + std::to_string(left_out) + " more cannot be used and " + (left_out == 1 ? "is" : "are") + " left out";
@@ -38,9 +40,9 @@ bool AudioLoader::ValidateApplyContext(const ApplyContext& ctx,
         return false;
     }
     // Flat layout requires a labels CSV — cheap UI-thread precheck.
-    if (!ctx.audio_paired && !ctx.audio_labeled_subdirs && ctx.audio_labels_csv.empty()) {
-        err = "Flat folder layout requires a Labels CSV - "
-              "pick one or switch to 'Class subdirectories'";
+    if (!ctx.audio_paired && !ctx.audio_labeled_subdirs && !ctx.audio_unlabeled && ctx.audio_labels_csv.empty()) {
+        err = "A flat folder needs a labels CSV: choose one, or set Labels from to Class folders. "
+              "Noise or room recordings need none: set it to No labels";
         return false;
     }
     return true;
@@ -59,7 +61,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
     cyxwiz::DataRegistry::AudioDatasetEntry entry;
     entry.folder_path     = cyxwiz::PathFromText(ctx.source_path);
     entry.labeled_subdirs = ctx.audio_labeled_subdirs;
-    if (!ctx.audio_labeled_subdirs) {
+    if (!ctx.audio_labeled_subdirs && !ctx.audio_unlabeled) {
         entry.csv_path     = cyxwiz::PathFromText(ctx.audio_labels_csv);
         entry.filename_col = ctx.audio_filename_col;
         entry.label_col    = ctx.audio_label_col;
@@ -82,6 +84,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
         entry.speaker_col     = ctx.audio_speaker_col;
         entry.durations_col   = ctx.audio_durations_col;
         entry.durations_mode  = ctx.audio_durations_mode;
+        entry.durations_count = ctx.audio_durations_count;
         entry.lowercase       = ctx.audio_lowercase;
         entry.delimiter       = ctx.delimiter;
         entry.has_header      = ctx.has_header;
@@ -124,6 +127,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                 state->cols         = 1;
                 state->bytes        = 0;  // prepared into cache/audio when training starts
                 state->num_classes  = final_entry.num_classes;
+                state->unlabeled    = final_entry.Unlabeled();
                 state->message      = "Loaded " + cyxwiz::PathText((entry.paired ? entry.csv_path : entry.folder_path).filename()) +
                     " (" + LoadedText(final_entry) + ")";
                 auto audit = cyxwiz::DatasetAudit::AuditAudio(name, final_entry);
@@ -162,7 +166,7 @@ bool AudioLoader::RestoreFromRegistry(const std::string& name,
 
     out.found   = true;
     out.rows    = static_cast<int64_t>(entry->num_samples);
-    out.classes = static_cast<int64_t>(entry->num_classes);
+    out.classes = entry->Unlabeled() ? -1 : static_cast<int64_t>(entry->num_classes);
     out.cols    = 1;
     out.bytes   = 0;  // prepared into cache/audio when training starts
     out.backend = 4;
@@ -176,9 +180,8 @@ CompletedLoadDescription AudioLoader::DescribeCompletedLoad(
     CompletedLoadDescription d;
     d.memory_is_estimate = false;
     // No classes: paired speech (recordings with their text).
-    d.node_description_suffix = state.num_classes == 0
-        ? std::to_string(state.rows) + " recordings with text"
-        : std::to_string(state.rows) + " audio files, " + std::to_string(state.num_classes) + " classes";
+    d.node_description_suffix =
+        cyxwiz::AudioLoadSummary(state.rows, static_cast<int64_t>(state.num_classes), state.unlabeled);
 
     d.default_status_message = "Loaded audio from " +
         cyxwiz::PathText(cyxwiz::PathFromText(state.source_path).filename());
@@ -192,7 +195,7 @@ cyxwiz::PreprocessingDomain AudioLoader::Domain(
 
 std::vector<ParamSchema> AudioLoader::NodeParams() const {
     return {
-        {"audio_layout",        "0",     "0=ClassSubdirs, 1=FlatWithCSV"},
+        {"audio_layout",        "0",     "0=ClassSubdirs, 1=FlatWithCSV, 2=NoLabels"},
         {"audio_labels_csv",    "",      "Labels CSV path (FlatWithCSV)"},
         {"audio_filename_col",  "",      "Filename column (auto-detect if empty)"},
         {"audio_label_col",     "",      "Label column (auto-detect if empty)"},
@@ -206,6 +209,10 @@ std::vector<ParamSchema> AudioLoader::NodeParams() const {
         {"audio_durations",     "align",
          "Paired speech: align (a Monotonic Alignment node finds them while training) or column"},
         {"audio_durations_col", "",      "Paired speech: the durations column (mode column)"},
+        {"audio_durations_unit", "mel_frames",
+         "Paired speech: what its numbers count: mel_frames, frames, seconds or milliseconds"},
+        {"audio_durations_hop", "",      "Paired speech: samples per frame (unit frames)"},
+        {"audio_durations_rate", "",     "Paired speech: the frames' sample rate in Hz (unit frames)"},
         {"audio_lowercase",     "true",  "Paired speech: read the texts in lower case"},
     };
 }

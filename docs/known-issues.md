@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-24
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -129,20 +129,20 @@ limits of a feature are described on the feature's page.
   same fault. The reproducer is in the source repository:
   `scripts/arrayfire_probes/opencl_failed_eval_state`.
 
-### Intel GPUs: maximum, minimum and Clip turn NaN into a number
+### GPUs: maximum, minimum and Clip turn NaN into a number
 
-- **Affects:** OpenCL and oneAPI on Intel GPUs, ArrayFire 3.10.0. Seen on
-  Intel Iris Xe. The CPU route is not affected; other GPUs are not checked
-  yet.
+- **Affects:** CUDA, OpenCL and oneAPI, ArrayFire 3.10.0. Seen on an NVIDIA
+  GTX 1050 Ti (CUDA and OpenCL), Intel Iris Xe and Intel UHD 630. The CPU
+  route is not affected.
 - **What happens:** ArrayFire's `af::max` and `af::min` of NaN and a number
   give the number there, where PyTorch, IEEE 754 and the CPU route give NaN.
-  On the same GPU `sin(-0)` gives `+0` instead of `-0`.
+  On Intel GPUs `sin(-0)` also gives `+0` instead of `-0`.
 - **Effect in CyxWiz:** a NaN that reaches a **Clip** step comes out as the
   bound, and one that reaches ReLU (also ReLU6 and Leaky ReLU) comes
   out as 0, so a run that would show NaN on the CPU can show numbers on
   these GPUs. Rows without NaN are not affected. The sign of a zero from
   `sin` makes no difference to any result CyxWiz shows.
-- **What to do:** when a run on an Intel GPU looks wrong, check the data
+- **What to do:** when a run on a GPU looks wrong, check the data
   for missing values first (Data Studio > Profile), or run it once on the
   CPU route, which shows the NaN.
 - **Status:** not worked around yet. The reproducer is in the source

@@ -1,6 +1,8 @@
 #include "dataset_profiler.h"
 
 #include "data_budget.h"
+#include "graph_compiler_dataset_hooks.h"
+#include "normalize_from_training.h"
 
 #include <algorithm>
 #include <atomic>
@@ -94,7 +96,17 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
     p.table = table;
     const auto start = std::chrono::steady_clock::now();
     const std::string from = " FROM " + Q::QuoteIdentifier(table);
-    const auto stop = [&] { return options.should_stop && options.should_stop(); };
+    const auto stop = [&] { return options.stop.stop_requested() || (options.should_stop && options.should_stop()); };
+    const auto checked_run = [&](const QueryRequest& request) {
+        if (!stop()) {
+            auto result = run(request);
+            if (!stop()) return result;
+        }
+        QueryResult cancelled;
+        cancelled.cancelled = true;
+        cancelled.error = "Cancelled.";
+        return cancelled;
+    };
     const auto progress = [&](float f, const std::string& what) {
         if (options.progress) options.progress(f, what);
     };
@@ -105,12 +117,16 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
         r.inputs = {table};
         r.label = "Profile";
         r.cache = true;  // the same data profiled again (Data Studio, a dashboard, next session) reads the saved answers
-        QueryResult res = run(r);
+        QueryResult res = checked_run(r);
         if (!res.ok && p.error.empty()) p.error = res.cancelled ? "Cancelled." : res.error;
         return res;
     };
 
     // 1. Columns and their types.
+    if (stop()) {
+        p.error = "Cancelled.";
+        return p;
+    }
     progress(0.02f, "Reading the columns");
     QueryResult schema = query("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position",
                                {QueryParam::Of(table)});
@@ -337,7 +353,7 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
         if (p.columns[i].numeric && p.columns[i].max > p.columns[i].min) corr_cols.push_back(p.columns[i].facts.name);
     if (corr_cols.size() >= 2 && !stop()) {
         progress(0.96f, "Correlations");
-        p.correlation = Correlate(table, corr_cols, run);
+        p.correlation = Correlate(table, corr_cols, checked_run);
         if (!p.correlation.ok()) {
             if (p.error.empty()) p.error = p.correlation.error;
             return p;
@@ -350,6 +366,10 @@ DatasetProfile ProfileTable(const std::string& table, const QueryRunner& run, co
         if (p.correlations.size() > 10) p.correlations.resize(10);
     }
     p.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (stop()) {
+        p.error = "Cancelled.";
+        return p;
+    }
     progress(1.0f, "Profiled");
     return p;
 }
@@ -394,24 +414,51 @@ ColumnCorrelations Correlate(const std::string& table, const std::vector<std::st
 
 DatasetProfile ProfileArrow(const std::shared_ptr<arrow::Table>& table, const ProfileOptions& options) {
     namespace fs = std::filesystem;
+    DatasetProfile p;
+    p.table = "result";
+    if (options.stop.stop_requested() || (options.should_stop && options.should_stop())) {
+        p.error = "Cancelled.";
+        return p;
+    }
     static std::atomic<uint64_t> next{0};
     const fs::path dir = fs::temp_directory_path() /
                          ("cyxwiz_profile_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
                           "_" + std::to_string(++next));
-    DatasetProfile p;
     {
         SessionQueryEngine engine(dir.string());
+        QueryToken token;
+        std::stop_callback interrupt(options.stop, [&] { engine.Interrupt(token); });
         std::string error;
-        if (!engine.AttachArrow("result", 1, table, &error)) {
-            p.table = "result";
+        if (!engine.AttachArrow("result", 1, table, &error, options.stop)) {
             p.error = error;
         } else {
-            p = ProfileTable("result", [&engine](const QueryRequest& r) { return engine.Run(r); }, options);
+            p = ProfileTable("result", [&](const QueryRequest& r) { return engine.Run(r, &token); }, options);
         }
     }
     std::error_code ec;
     fs::remove_all(dir, ec);
     return p;
+}
+
+void KeepProfileForColumnCheck(const std::string& dataset, const std::weak_ptr<const void>& table,
+                               const DatasetProfile& profile) {
+    const auto held = table.lock();
+    if (!profile.ok() || !held || GraphTableIdentity(dataset) != held) return;
+    std::vector<ProfiledColumnFacts> columns;
+    columns.reserve(profile.columns.size());
+    for (const auto& c : profile.columns) {
+        ProfiledColumnFacts facts;
+        facts.name = c.facts.name;
+        facts.numeric = c.numeric && c.missing_text == 0;
+        facts.integer = c.facts.type == ColumnFacts::Type::Integer;
+        facts.low = c.min;
+        facts.high = c.max;
+        facts.mean = c.mean;
+        facts.std = c.std;
+        facts.count = c.facts.non_null;
+        columns.push_back(std::move(facts));
+    }
+    KeepProfiledColumns(dataset, table, std::move(columns), profile.rows);
 }
 
 }  // namespace cyxwiz

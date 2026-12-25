@@ -30,6 +30,7 @@
 #include "../core/rl_graph_compile.h"
 #include "../core/dashboard/dashboard_model.h"
 #include "../core/plot/plot_model.h"
+#include "../core/prepared_audio_set.h"
 #include "plot/plot_image_source.h"
 #include "plot/plot_window.h"
 #include "../core/transformer_configuration_policy.h"
@@ -41,6 +42,7 @@
 #include "node_editor.h"
 #include "node_config_dialog.h"
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -134,8 +136,9 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
         fact.has_labels = !audio->paired && (audio->labeled_subdirs || !audio->label_col.empty());
         fact.has_label_column_metadata = !audio->label_col.empty();
         fact.label_column = audio->label_col;
-        fact.has_class_count = true;
+        fact.has_class_count = !audio->Unlabeled();
         fact.class_count = audio->num_classes;
+        if (audio->Unlabeled()) fact.message = "The recordings have no labels.";
         return fact;
     }
 
@@ -195,6 +198,7 @@ bool Properties::ConfigureNode(MLNode* node) {
     }
     selected_node_ = node;
     show_window_ = true;
+    if (node_editor_) node_editor_->Navigation().FocusInspector(StudioPage::Properties);
 
     auto& factory = NodeConfigDialogFactory::Instance();
     if (!factory.HasDialog(node->type)) {
@@ -262,6 +266,11 @@ void Properties::RefreshDatasetFacts() {
     }
     if (!same) {
         dataset_facts_ = std::move(facts);
+        ++facts_serial_;
+    }
+    // A run prepared recordings: a Voice Activity says what it kept of them.
+    if (const uint64_t known = cyxwiz::KnownVoiceActivitySerial(); known != voice_activity_serial_) {
+        voice_activity_serial_ = known;
         ++facts_serial_;
     }
 }
@@ -368,10 +377,14 @@ void Properties::Render() {
             // widget IDs, and a text box still active when the selection
             // changes writes its buffer into the newly selected node.
             ImGui::PushID(node.id);
+            const bool settings = !node_editor_ || node_editor_->Navigation().DrawInspector(*node_editor_, node);
             // SQL steps and subgraphs have their own views; an SQL step keeps
             // the generic sections under its Details (TOFIX146).
             const cyxwiz::NodeMetadata* metadata = view_metadata_ ? &*view_metadata_ : nullptr;
-            if (node.type == NodeType::SQLQuery) {
+            if (!settings) {
+                if (node_editor_->Navigation().InspectorPage() == StudioPage::Debugger)
+                    RenderCompiledCard(node);
+            } else if (node.type == NodeType::SQLQuery) {
                 RenderSqlStep(node, metadata);
             } else if (node.type == NodeType::Subgraph) {
                 RenderSubgraph(node, metadata);
@@ -409,7 +422,7 @@ void Properties::RenderEmpty() {
     cyxwiz::ui::EmptyState(ICON_FA_SLIDERS, "Select a node to edit its properties",
                            "Double-click a node to open its dialog.");
     if (!node_editor_) return;
-    // The graph in one line (A7-4).
+    // Keep the graph name and counts together when they fit (A7-4).
     const auto e = cyxwiz::properties_view::BuildEmpty(
         node_editor_->GetCurrentFilePath(), node_editor_->GetNodes().size(), node_editor_->GetLinks().size(),
         live_compile_ ? live_compile_->State() : cyxwiz::LiveCompileState::NotCompiled,
@@ -417,21 +430,39 @@ void Properties::RenderEmpty() {
         node_editor_->GetExecutionMode() == gui::ExecutionMode::DuckDBPipeline);
     if (e.nodes == 0) return;
     ImGui::Dummy(ImVec2(0.0f, t.space_xl));
-    std::string line = e.graph_name + " \xC2\xB7 " + std::to_string(e.nodes) + (e.nodes == 1 ? " node, " : " nodes, ") +
-                       std::to_string(e.links) + (e.links == 1 ? " link" : " links");
-    float width = ImGui::CalcTextSize(line.c_str()).x;
-    ImGui::SetCursorPosX(std::max(0.0f, (ImGui::GetWindowContentRegionMax().x - width) * 0.5f));
-    ImGui::TextColored(t.text_dim, "%s", line.c_str());
+    const float left = ImGui::GetCursorPosX();
+    const float room = ImGui::GetContentRegionAvail().x;
+    const auto center = [&](float width) { ImGui::SetCursorPosX(left + std::max(0.0f, (room - width) * 0.5f)); };
+    const auto summary = [&](const std::string& text) {
+        center(ImGui::CalcTextSize(text.c_str()).x);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.text_dim, "%s", text.c_str());
+        ImGui::PopTextWrapPos();
+    };
+    const auto counts = std::to_string(e.nodes) + (e.nodes == 1 ? " node, " : " nodes, ") +
+                        std::to_string(e.links) + (e.links == 1 ? " link" : " links");
+    const auto line = e.graph_name + " \xC2\xB7 " + counts;
+    if (ImGui::CalcTextSize(line.c_str()).x <= room) {
+        summary(line);
+    } else {
+        summary(e.graph_name);
+        summary(counts);
+    }
     if (e.status.empty()) return;
     const ImVec4 colour = e.kind == cyxwiz::CompiledStatusKind::Ok ? t.success
                           : e.kind == cyxwiz::CompiledStatusKind::Failed ? t.caution
                           : e.kind == cyxwiz::CompiledStatusKind::Pending ? t.running : t.pending;
-    width = cyxwiz::ui::ChipWidth(e.status.c_str()) + (e.first_error.empty() ? 0.0f : t.space_sm + ImGui::CalcTextSize(e.first_error.c_str()).x);
-    ImGui::SetCursorPosX(std::max(0.0f, (ImGui::GetWindowContentRegionMax().x - width) * 0.5f));
+    const float chip = cyxwiz::ui::ChipWidth(e.status.c_str());
+    const float width = chip + (e.first_error.empty() ? 0.0f : t.space_sm + ImGui::CalcTextSize(e.first_error.c_str()).x);
+    center(width <= room ? width : chip);
     cyxwiz::ui::Chip(e.status.c_str(), colour);
     if (!e.first_error.empty()) {
-        ImGui::SameLine(0.0f, t.space_sm);
-        ImGui::TextColored(t.text_dim, "%s", e.first_error.c_str());
+        if (width <= room) {
+            ImGui::SameLine(0.0f, t.space_sm);
+            ImGui::TextColored(t.text_dim, "%s", e.first_error.c_str());
+        } else {
+            summary(e.first_error);
+        }
     }
 }
 
@@ -456,14 +487,28 @@ void Properties::RenderHeader(MLNode& node) {
     }
     {
         cyxwiz::ui::FontScope medium(cyxwiz::ui::Font::Medium);
+        // Keep a single rename field and its normal keyboard and commit behaviour.
+        // At rest, draw the full name over the same multi-line click target.
+        const ImVec2 padding = ImGui::GetStyle().FramePadding;
+        const float room = std::max(1.0f, ImGui::GetContentRegionAvail().x - 2 * padding.x);
+        const float height = ImGui::CalcTextSize(name_buffer_, nullptr, false, room).y;
+        const float extra = std::max(0.0f, height - ImGui::GetTextLineHeight());
+        const bool wrap = extra > 0 && ImGui::GetActiveID() != ImGui::GetID("##node_name");
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding.x, padding.y + extra * 0.5f));
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, t.bg_input);
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, t.bg_input);
-        ImGui::PushStyleColor(ImGuiCol_Text, t.text_bright);
+        ImGui::PushStyleColor(ImGuiCol_Text, wrap ? ImVec4(0, 0, 0, 0) : t.text_bright);
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputText("##node_name", name_buffer_, sizeof(name_buffer_), ImGuiInputTextFlags_EnterReturnsTrue);
         const bool commit = ImGui::IsItemDeactivatedAfterEdit();
         ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar();
+        if (wrap) {
+            const ImVec2 at = ImGui::GetItemRectMin();
+            ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                ImVec2(at.x + padding.x, at.y + padding.y), ImGui::GetColorU32(t.text_bright), name_buffer_, nullptr, room);
+        }
         cyxwiz::ui::Tooltip("Click to rename; Enter or clicking away saves it");
         if (commit && node.name != name_buffer_) {
             node.name = name_buffer_;
@@ -494,6 +539,7 @@ void Properties::RenderHeader(MLNode& node) {
         }
         cyxwiz::ui::Tooltip("Implementation status of this node type");
     }
+    if (!h.state.empty()) ImGui::TextColored(h.state_ok ? t.success : t.error, "%s", h.state.c_str());
     if (!h.badge.empty()) {
         beside(cyxwiz::ui::ChipWidth(h.badge.c_str()), t.space_sm);
         cyxwiz::ui::Chip(h.badge.c_str(), t.text_dim);
@@ -825,8 +871,18 @@ void Properties::RenderMetadataRows(MLNode& node, const View& view) {
         }
         if (!ImGui::TreeNodeEx(group.name.c_str(), group.advanced ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) continue;
         {
+            // The rows, each note above the row it stands before, in line with the fields.
             properties_rows::Rows rows("##group");
-            if (rows.ok) for (const auto& row : group.rows) RenderMetadataRow(node, row);
+            for (size_t row = 0, note = 0; rows.ok && row <= group.rows.size(); ++row) {
+                for (; note < group.notes.size() && (group.notes[note].before_row <= row || row == group.rows.size()); ++note) {
+                    using Tone = cyxwiz::properties_view::GroupNote::Tone;
+                    const auto& t = cyxwiz::ui::CurrentTokens();
+                    const Tone tone = group.notes[note].tone;
+                    properties_rows::Note(group.notes[note].text.c_str(),
+                                          tone == Tone::Warning ? t.warning : tone == Tone::Muted ? t.text_dim : t.text);
+                }
+                if (row < group.rows.size()) RenderMetadataRow(node, group.rows[row]);
+            }
         }
         ImGui::TreePop();
     }
@@ -1123,9 +1179,9 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         }
     } else if (param.type == "column") {
         // A column of the data reaching the node (TOFIX178 S0-e); empty keeps
-        // the Data Input's label.
+        // the Data Input's label, or means what the parameter says.
         const auto columns = node_editor_ ? node_editor_->InputColumns(node.id) : std::vector<std::string>{};
-        constexpr const char* kSourceLabel = "(the Data Input's label)";
+        const char* kSourceLabel = cyxwiz::ColumnParameterEmptyChoice(node.type, param.name);
         ImGui::SetNextItemWidth(editor_width);
         if (!columns.empty()) {
             if (ImGui::BeginCombo("##value", value.empty() ? kSourceLabel : value.c_str())) {
@@ -1264,18 +1320,76 @@ void Properties::RenderNormalizeRun(const MLNode& node) {
     properties_rows::Note(cyxwiz::kNormalizeFromTrainingNote);
     const cyxwiz::TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
     const bool images = config && config->preprocessing_domain == cyxwiz::PreprocessingDomain::Image;
-    const auto last = cyxwiz::TrainingManager::Instance().GetActiveModelPreprocessing();
-    const auto view = cyxwiz::BuildNormalizeRunView(last ? &*last : nullptr, node.id, images);
+    // The active model's information is replaced, never changed, when a model
+    // becomes active or its decision is edited: which one it is says when to
+    // build. Compared by owner, so a replaced (expired) model never passes for
+    // no model, nor for a new one at the same address.
+    auto model = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot().info;
+    const bool same_model =
+        !normalize_run_.model.owner_before(model) && !model.owner_before(normalize_run_.model) &&
+        normalize_run_.model.lock() == model;
+    if (!normalize_run_.view || !same_model || normalize_run_.node != node.id || normalize_run_.images != images) {
+        const cyxwiz::GraphPreprocessingConfig* last =
+            model && model->evaluation_config ? &model->evaluation_config->preprocessing : nullptr;
+        normalize_run_.view =
+            std::make_shared<const cyxwiz::NormalizeRunView>(cyxwiz::BuildNormalizeRunView(last, node.id, images));
+        normalize_run_.model = std::move(model);
+        normalize_run_.node = node.id;
+        normalize_run_.images = images;
+    }
+    const cyxwiz::NormalizeRunView& view = *normalize_run_.view;
     if (!view.measured) {
         properties_rows::Note(view.card.c_str());
         return;
     }
     properties_rows::Section("USED BY THE LAST RUN");
-    for (const auto& row : view.rows) {
-        properties_rows::Label(row[0].c_str());
-        properties_rows::Value("mean " + row[1] + " \xC2\xB7 std " + row[2], t.text);
+    const auto row_text = [](const std::array<std::string, 3>& row) {
+        return "mean " + row[1] + " \xC2\xB7 std " + row[2];
+    };
+    const size_t listed = std::min(view.rows.size(), cyxwiz::kNormalizeRunRowsShown);
+    for (size_t r = 0; r < listed; ++r) {
+        properties_rows::Label(view.rows[r][0].c_str());
+        properties_rows::Value(row_text(view.rows[r]), t.text);
+    }
+    if (!view.more.empty()) {
+        // The rest in a scrolled list that draws only the rows in sight.
+        const bool open = normalize_rows_open_.count(node.id) > 0;
+        properties_rows::Label("");
+        ImGui::TextColored(t.text_dim, "%s", view.more.c_str());
+        ImGui::SameLine(0.0f, t.space_sm);
+        if (cyxwiz::ui::LinkButton(open ? "Show fewer##normalize_rows" : "Show all##normalize_rows")) {
+            if (open) {
+                normalize_rows_open_.erase(node.id);
+            } else {
+                normalize_rows_open_.insert(node.id);
+            }
+        }
+        if (open) {
+            properties_rows::Label("All");
+            const float line = ImGui::GetTextLineHeightWithSpacing();
+            const size_t lines = std::min<size_t>(view.rows.size(), 14);
+            const ImVec2 size(0.0f, line * static_cast<float>(lines) + line * 0.5f);
+            if (ImGui::BeginChild("##normalize_all_rows", size)) {
+                ImGuiListClipper clipper;
+                clipper.Begin(static_cast<int>(view.rows.size()), line);
+                while (clipper.Step()) {
+                    for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
+                        const auto& row = view.rows[static_cast<size_t>(r)];
+                        ImGui::TextColored(t.text_dim, "%s", row[0].c_str());
+                        ImGui::SameLine(0.0f, t.space_sm);
+                        ImGui::TextColored(t.text, "mean %s \xC2\xB7 std %s", row[1].c_str(), row[2].c_str());
+                    }
+                }
+            }
+            ImGui::EndChild();
+        }
     }
     properties_rows::Note(view.footer.c_str());
+    // One value on columns of very different spreads: a note, not an error.
+    if (!view.note.empty()) {
+        properties_rows::Label("Note");
+        properties_rows::Value(view.note, t.warning);
+    }
 }
 
 void Properties::RenderLooseTruths(MLNode& node) {

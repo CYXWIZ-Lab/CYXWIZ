@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -84,6 +84,8 @@ Input [batch, sequence, features] becomes [batch, sequence, units]. This node is
 
 Committed graphs in the Engine repository that use this node:
 
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
+- `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
 - `examples/cyxgraph/NER/ner_bilstm_sequence_tagger.cyxgraph`: text_ner_sequence_tagger
 - `examples/cyxgraph/task50_gpt_generation_controls/causal_lm_decoder_generation_experiment.cyxgraph`: causal_language_generation
 - `examples/cyxgraph/task51_bert_encoder_contracts/bert_token_classifier_contract.cyxgraph`: Task 51 BERT Token Classifier Contract

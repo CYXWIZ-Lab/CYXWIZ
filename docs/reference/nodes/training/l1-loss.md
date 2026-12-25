@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -83,3 +83,10 @@ Linear penalty regardless of error magnitude.
 
 - Use when outliers are common.
 - Gradients don't diminish for large errors.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
+- `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch

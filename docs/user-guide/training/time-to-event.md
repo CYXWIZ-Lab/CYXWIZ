@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-24
 related:
   - classic-cox-model.md
   - ../data-studio/time-to-event.md
@@ -83,7 +83,10 @@ lifelines' `concordance_index(time, -risk, event)` does.
 
 The best epoch, the best checkpoint and early stopping follow the highest
 validation C-index, not the lowest loss. Runs with any other loss keep
-choosing by loss.
+choosing by loss. With best checkpoint saving enabled, the best epoch
+shown on the dashboard changes only when the checkpoint is saved. If a
+write fails, the current epoch's validation C-index still appears. The
+previous saved best remains available for restore.
 
 ## The Cox Loss
 
@@ -139,8 +142,12 @@ text vectorizer's columns included) with the features as its other columns.
   in the loss. Give such times as durations from a start. The C-index reads
   the times from the table in 64-bit.
 - The strata column scores the C-index only; the loss has no strata.
-- Cross-validation does not report a C-index yet: it refuses a time-to-event
-  graph. Use a Data Split and the validation C-index.
+- Cross-validation scores each fold by its C-index (see
+  [Cross-validation and learning curves](../evaluation/cross-validation-and-learning-curves.md));
+  the learning curve does not report a C-index yet and refuses a
+  time-to-event graph.
+- The Data Split's **Stratified** gives Train, Validation and Test the
+  table's share of events (it stratifies by the event column).
 - Code export writes the model with `criterion = None` and a note: write the
   Cox loss there.
 - Sparse text features and group (round) training are not supported with the

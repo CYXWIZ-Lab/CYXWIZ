@@ -1,4 +1,5 @@
 #include "node_editor.h"
+#include "graph_edit_state.h"
 #include "ui_tokens.h"
 #include "../core/graph_node_factory.h"
 #include "properties.h"
@@ -60,34 +61,27 @@ MLNode NodeEditor::CreateNode(NodeType type, const std::string& name) {
 }
 
 #ifndef CYXWIZ_NODE_FACTORY_ONLY
-// Helper: if this node owns a dataset (a Data Input with a non-empty
-// dataset_name parameter: its dialog loaded it), drop it from every registry
-// so the next graph rebuild doesn't see a stale entry under the same name.
-// Used by DeleteNode and ClearGraph.
-static void UnregisterNodeDatasetIfOwned(const MLNode& node) {
-    if (node.type != NodeType::DataInput) {
-        return;
-    }
-    auto it = node.parameters.find("dataset_name");
-    if (it == node.parameters.end() || it->second.empty()) {
-        return;
-    }
+static void UnregisterInputDataset(const std::string& name) {
     auto& reg = cyxwiz::DataRegistry::Instance();
-    // Try every registry the node could have populated. Each is a no-op
-    // for names that don't exist in that map, so it's safe to call them
-    // all without knowing which type the node actually loaded.
-    reg.UnregisterTabularDataset(it->second);
-    reg.UnregisterImageDataset(it->second);
-    reg.UnregisterAudioDataset(it->second);
-    reg.UnregisterTextDataset(it->second);
+    reg.UnregisterTabularDataset(name);
+    reg.UnregisterImageDataset(name);
+    reg.UnregisterAudioDataset(name);
+    reg.UnregisterTextDataset(name);
 }
 
-void NodeEditor::SyncDataAfterSwap(const std::vector<MLNode>& before) {
+static void UnregisterNodeDatasetIfOwned(const MLNode& node) {
+    if (node.type != NodeType::DataInput) return;
+    const auto it = node.parameters.find("dataset_name");
+    if (it != node.parameters.end() && !it->second.empty()) UnregisterInputDataset(it->second);
+}
+
+void NodeEditor::SyncDataAfterSwap(const std::vector<MLNode>& before, const std::vector<SubgraphData>& collapsed) {
     // Every node now on the canvas or inside a collapsed subgraph.
-    std::vector<const MLNode*> after;
-    for (const auto& node : nodes_) after.push_back(&node);
-    for (const auto& data : subgraphs_)
-        if (!data.expanded) for (const auto& node : data.internal_nodes) after.push_back(&node);
+    std::vector<MLNode*> after;
+    after.reserve(nodes_.size());
+    for (auto& node : nodes_) after.push_back(&node);
+    for (auto& data : subgraphs_)
+        if (!data.expanded) for (auto& node : data.internal_nodes) after.push_back(&node);
     const auto dataset_of = [](const MLNode& node) -> std::string {
         if (node.type != NodeType::DataInput) return "";
         const auto it = node.parameters.find("dataset_name");
@@ -102,16 +96,20 @@ void NodeEditor::SyncDataAfterSwap(const std::vector<MLNode>& before) {
     // Gone: a node no longer in the graph, or a Data Input whose undo went
     // back to another file. Its data and its run results go.
     std::set<int> released;
-    for (const auto& node : before) {
+    const auto release_old = [&](const MLNode& node) {
         const auto it = now.find(node.id);
         const std::string was = dataset_of(node);
         if (it == now.end() || it->second != was) released.insert(node.id);
         if (!was.empty() && !named.count(was)) UnregisterNodeDatasetIfOwned(node);
-    }
+    };
+    for (const auto& node : before) release_old(node);
+    for (const auto& data : collapsed)
+        if (!data.expanded) for (const auto& node : data.internal_nodes) release_old(node);
     ReleaseRunData(released);
     // Back: a Data Input whose data is not held reads Not loaded (its Apply
     // reloads it), not the "loaded" its snapshot remembered.
-    for (auto& node : nodes_) {
+    for (auto* restored : after) {
+        auto& node = *restored;
         const std::string name = dataset_of(node);
         if (name.empty() || cyxwiz::loaders::GetByRegisteredDataset(name)) continue;
         if (node.parameters["data_loaded"] != "false") {
@@ -128,6 +126,9 @@ void NodeEditor::ReleaseRunData(const std::set<int>& node_ids) {
     for (const int id : node_ids) {
         node_run_facts_.erase(id);
         run_settings_hash_.erase(id);
+        node_execution_states_.erase(id);
+        node_execution_errors_.erase(id);
+        if (currently_executing_node_id_ == id) currently_executing_node_id_ = -1;
     }
     pending_run_release_.insert(node_ids.begin(), node_ids.end());
     ApplyPendingRunRelease();
@@ -170,63 +171,27 @@ void NodeEditor::ApplyPendingRunRelease() {
     pending_run_release_all_ = false;
 }
 
-void NodeEditor::DeleteNode(int node_id) {
-    if (IsSubgraphMember(node_id)) {
-        spdlog::warn("Cannot delete a subgraph member individually yet; delete its Subgraph container instead.");
-        return;
-    }
-    if (auto* data = GetSubgraphData(node_id)) {
-        const auto members = data->internal_nodes;
-        const bool expanded = data->expanded;
-        std::erase_if(subgraphs_, [node_id](const SubgraphData& entry) { return entry.subgraph_node_id == node_id; });
-        std::set<int> collapsed;
-        for (const auto& member : members) {
-            if (expanded) {
-                DeleteNode(member.id);
-            } else {
-                UnregisterNodeDatasetIfOwned(member);
-                collapsed.insert(member.id);
-            }
-        }
-        ReleaseRunData(collapsed);
-    }
-    ClearValidationState();  // Graph changed — stale compile results
+void NodeEditor::DeleteNodes(const std::set<int>& selected, bool save_undo) {
+    const auto plan = detail::PlanGraphRemoval(selected, nodes_, subgraphs_);
+    if (plan.skipped_members)
+        spdlog::warn("Cannot delete a subgraph member individually. Delete its Subgraph container instead.");
+    if (plan.ids.empty()) return;
+    if (save_undo) SaveUndoState();
 
-    // Delete node
-    auto node_it = std::find_if(nodes_.begin(), nodes_.end(),
-        [node_id](const MLNode& node) {
-            return node.id == node_id;
-        });
-
-    if (node_it != nodes_.end()) {
-        spdlog::info("Deleting node: {} (ID: {})", node_it->name, node_id);
-
-        // Properties and configuration dialogs hold raw pointers into nodes_.
-        // Erasing a vector element can invalidate pointers to this node and to
-        // any elements shifted after it, so release every such reference first.
-        if (properties_panel_) {
-            properties_panel_->ClearNodeReferences();
-        }
-
-        // If this is a data input node, drop its registered dataset before
-        // we erase the node — otherwise the registry entry leaks until app
-        // exit (the next graph won't have a node referencing it).
-        UnregisterNodeDatasetIfOwned(*node_it);
-
-        // Delete all links connected to this node
-        links_.erase(
-            std::remove_if(links_.begin(), links_.end(),
-                [node_id](const NodeLink& link) {
-                    return link.from_node == node_id || link.to_node == node_id;
-                }),
-            links_.end());
-
-        nodes_.erase(node_it);
-        RebuildPinLookup();  // Rebuild pin lookup after deleting node
-        // What the runs registered for it goes too (its copy of the data, its
-        // results), not only the dataset its dialog loaded.
-        ReleaseRunData({node_id});
-    }
+    // Vector compaction also moves surviving nodes. Release dialog pointers first.
+    if (properties_panel_) properties_panel_->ClearNodeReferences();
+    ClearValidationState();
+    detail::EraseGraphNodes(plan.ids, nodes_, links_, subgraphs_, groups_, cached_node_positions_, pending_positions_);
+    for (int id : plan.ids) placed_this_frame_.erase(id);
+    std::erase_if(selected_node_ids_, [&](int id) { return plan.ids.contains(id); });
+    if (plan.ids.contains(selected_node_id_)) selected_node_id_ = -1;
+    if (plan.ids.contains(frame_selected_subgraph_id_)) frame_selected_subgraph_id_ = -1;
+    if (plan.ids.contains(pending_focus_node_id_)) pending_focus_node_id_ = -1;
+    if (plan.ids.contains(deferred_focus_.node_id)) deferred_focus_ = {};
+    RebuildPinLookup();
+    for (const auto& name : plan.datasets) UnregisterInputDataset(name);
+    ReleaseRunData(plan.ids);
+    spdlog::info("Deleted {} nodes", plan.ids.size());
 }
 
 void NodeEditor::ClearGraph() {
@@ -237,6 +202,9 @@ void NodeEditor::ClearGraph() {
 
 void NodeEditor::ResetGraphContents() {
     ++graph_generation_;
+    // A replacement can reuse both the ID and type. The Info panel keeps
+    // independent browser pins when the canvas selection is removed.
+    PublishNodeSelection(nullptr, studio_cards::PanelAction::None);
     simulation_session_.ClearHistory();  // node ids of the next graph are not this one's Scopes
     ClearValidationState();  // Graph changed — stale compile results
 
@@ -259,8 +227,14 @@ void NodeEditor::ResetGraphContents() {
     // And everything the runs registered: the next graph's node ids start at
     // 1 again, so an old run's copy would read as the new node's.
     ReleaseAllRunData();  // their run facts too: the next graph's ids start at 1
-    node_run_facts_.clear();
-    run_settings_hash_.clear();
+    // A completed task can remain in the task manager after its graph is
+    // gone. Its tracker and canvas badges belong only to that graph.
+    pipeline_task_.reset();
+    pipeline_execution_tracker_.reset();
+    pipeline_execution_active_ = false;
+    pipeline_facts_final_ = true;
+    recipe_step_ids_.clear();
+    ClearExecutionStates();
     cyxwiz::ForgetLatestFittedStates();  // the fitted values those runs saved, too
     subgraphs_.clear();
     nodes_.clear();
@@ -282,19 +256,19 @@ void NodeEditor::ResetGraphContents() {
     pending_context_reset_ = true;
     pending_context_keep_view_ = false;
 
-    // Clear any pending positions
+    // Positions, frames and editing handles belong to this graph too.
     pending_positions_.clear();
-
-    // CyxWiz Studio: Clear groups and annotations
-    groups_.clear();
-    next_group_id_ = 1;
+    pending_positions_frames_ = 0;
+    cached_node_positions_.clear();
+    GraphSnapshot empty{};
+    SwapFramesAndGroups(empty);
     annotations_.clear();
     next_annotation_id_ = 1;
     // Note state names notes of the graph that is gone (ids restart at 1).
     selected_annotation_id_ = -1;
     dragging_annotation_id_ = -1;
     editing_annotation_ = false;
-    note_press_snapshot_.reset();
+    press_snapshot_.reset();
     note_menu_id_ = -1;
 
     // Clear pin lookup
@@ -367,6 +341,8 @@ std::string NodeEditor::InsertPattern(const std::vector<MLNode>& nodes, const st
 
 std::map<int, int> NodeEditor::AddWithFreshIds(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
                                                const std::map<int, ImVec2>& positions) {
+    // Paste and Duplicate can reallocate nodes_ while a dialog points into it.
+    if (!nodes.empty() && properties_panel_) properties_panel_->ClearNodeReferences();
     std::map<int, int> node_ids;
     std::map<int, int> pin_ids;
     for (const auto& source : nodes) {
@@ -527,7 +503,7 @@ void NodeEditor::ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const 
     for (const auto& node : next) kept.insert(node.id);
     for (auto& group : groups_) std::erase_if(group.node_ids, [&](int id) { return !kept.count(id); });
 
-    const std::vector<MLNode> before = nodes_;
+    const auto before = std::move(nodes_);
     nodes_ = std::move(next);
     links_ = std::move(next_links);
     RebuildPinLookup();

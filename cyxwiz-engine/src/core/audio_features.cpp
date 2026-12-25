@@ -46,10 +46,11 @@ struct NodeReader {
         if (ReadNumber(*text, value) && value >= least) out = value;
         else Refuse(name, *text, "a whole number, " + std::to_string(least) + " or more");
     }
-    void Real(const char* name, float& out) {
+    template <typename Number>
+    void Real(const char* name, Number& out) {
         const std::string* text = Find(name);
         if (!text) return;
-        float value = 0.0f;
+        Number value{};
         if (ReadNumber(*text, value) && std::isfinite(value)) out = value;
         else Refuse(name, *text, "a number");
     }
@@ -73,30 +74,128 @@ struct NodeReader {
         }
         Refuse(name, *text, wanted);
     }
+    // What the node holds of `name`, for a value Real or Whole took and the
+    // node's own rule refuses.
+    std::string Text(const char* name) const {
+        const std::string* held = Find(name);
+        return held ? *held : std::string();
+    }
 };
 
-}  // namespace
-
-std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config) {
-    config.has_feature_node = true;
-    config.feature_node_id = node.id;
-    config.feature_type = node.type == gui::NodeType::Spectrogram ? AudioFeatureType::Spectrogram
-                          : node.type == gui::NodeType::MFCC      ? AudioFeatureType::MFCC
-                                                                  : AudioFeatureType::MelSpectrogram;
-    audio::AudioFeatureSpec spec;
-    spec.scale = audio::FeatureScale::Decibel;
-    NodeReader read{node.parameters};
+void ReadStftFrames(NodeReader& read, audio::AudioFeatureSpec& spec) {
     read.Whole("n_fft", 2, spec.n_fft);
     read.Whole("win_length", 0, spec.win_length);
     read.Whole("hop_length", 0, spec.hop_length);
     read.Choice("window", kAudioWindowWords, spec.window);
     read.Flag("center", spec.center);
+}
+
+std::string ReadKaldiNode(NodeReader read, AudioFeatureOptions& options) {
+    audio::KaldiFbankSpec& kaldi = options.kaldi;
+    read.Real("frame_length_ms", kaldi.frame_length_ms);
+    read.Real("frame_shift_ms", kaldi.frame_shift_ms);
+    read.Choice("window", kAudioKaldiWindowWords, kaldi.window);
+    read.Real("preemphasis", kaldi.preemphasis);
+    read.Flag("remove_dc_offset", kaldi.remove_dc_offset);
+    read.Flag("snip_edges", kaldi.snip_edges);
+    read.Flag("round_to_power_of_two", kaldi.round_to_power_of_two);
+    read.Whole("n_mels", 4, kaldi.n_mels);
+    read.Real("fmin", kaldi.f_min);
+    read.Real("fmax", kaldi.f_max);
+    constexpr std::array<const char*, 2> spectra{"magnitude", "power"};
+    int spectrum = kaldi.use_power ? 1 : 0;
+    read.Choice("spectrum", spectra, spectrum);
+    kaldi.use_power = spectrum == 1;
+    read.Flag("log", kaldi.use_log);
+    constexpr std::array<const char*, 2> scales{"as_recorded", "sixteen_bit"};
+    int scale = 0;
+    read.Choice("sample_scale", scales, scale);
+    options.kaldi_sixteen_bit = scale == 1;
+    return read.error;
+}
+
+std::string ReadChromaNode(NodeReader read, audio::AudioFeatureSpec& spec, AudioFeatureOptions& options) {
+    spec.n_fft = 2048;
+    spec.hop_length = 512;
+    ReadStftFrames(read, spec);
+    read.Whole("n_chroma", 1, options.chroma_classes);
+    if (options.chroma_classes > kMaxChromaClasses)
+        read.Refuse("n_chroma", read.Text("n_chroma"), "at most " + std::to_string(kMaxChromaClasses));
+    read.Real("tuning", options.chroma_tuning);
+    return read.error;
+}
+
+}  // namespace
+
+bool IsAudioFeatureNode(::gui::NodeType type) {
+    switch (type) {
+        case gui::NodeType::Spectrogram:
+        case gui::NodeType::MelSpectrogram:
+        case gui::NodeType::MFCC:
+        case gui::NodeType::KaldiFilterbank:
+        case gui::NodeType::Chroma: return true;
+        default: return false;
+    }
+}
+
+std::array<bool, 5> AudioFrameValueFlags(const AudioFrameValues& values) {
+    return {values.rms, values.zero_crossings, values.centroid, values.bandwidth, values.rolloff};
+}
+
+std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config) {
+    config.has_feature_node = true;
+    config.feature_node_id = node.id;
+    config.feature_type = node.type == gui::NodeType::Spectrogram       ? AudioFeatureType::Spectrogram
+                          : node.type == gui::NodeType::MFCC            ? AudioFeatureType::MFCC
+                          : node.type == gui::NodeType::KaldiFilterbank ? AudioFeatureType::KaldiFilterbank
+                          : node.type == gui::NodeType::Chroma          ? AudioFeatureType::Chroma
+                                                                        : AudioFeatureType::MelSpectrogram;
+    config.spec = {};
+    config.options = {};
+    config.deltas = AudioDeltas::None;
+    config.delta_win_length = 5;
+    NodeReader read{node.parameters};
+    if (config.feature_type == AudioFeatureType::KaldiFilterbank) return ReadKaldiNode(std::move(read), config.options);
+    if (config.feature_type == AudioFeatureType::Chroma)
+        return ReadChromaNode(std::move(read), config.spec, config.options);
+    const bool mfcc = config.feature_type == AudioFeatureType::MFCC;
+    audio::AudioFeatureSpec spec;
+    spec.scale = audio::FeatureScale::Decibel;
+    ReadStftFrames(read, spec);
     read.Choice("pad_mode", kAudioPadWords, spec.pad_mode);
     constexpr std::array<const char*, 2> powers{"1", "2"};
     int power = spec.power == 1.0f ? 0 : 1;
     read.Choice("power", powers, power);
     spec.power = static_cast<float>(power + 1);
-    read.Choice("scale", kAudioScaleWords, spec.scale);
+    AudioFeatureOptions& options = config.options;
+    read.Real("preemphasis", options.preemphasis);
+    if (options.preemphasis < 0.0f || options.preemphasis > 1.0f)
+        read.Refuse("preemphasis", read.Text("preemphasis"), "from 0 (off) to 1");
+    // PCEN stands where ln and dB stand, but it is no scale of one value: it
+    // reads the frames before.
+    if (const std::string* scale = read.Find("scale"); scale && *scale == kAudioPcenWord) {
+        if (mfcc) read.Refuse("scale", *scale, "db or log for MFCC, whose cosine transform is of a logarithm");
+        spec.scale = audio::FeatureScale::Linear;
+        audio::PcenSpec pcen;
+        read.Real("pcen_gain", pcen.gain);
+        read.Real("pcen_bias", pcen.bias);
+        read.Real("pcen_power", pcen.power);
+        read.Real("pcen_time_constant", pcen.time_constant);
+        read.Real("pcen_epsilon", pcen.epsilon);
+        options.pcen = pcen;
+    } else {
+        constexpr std::array<const char*, 4> scales{kAudioScaleWords[0], kAudioScaleWords[1], kAudioScaleWords[2],
+                                                    kAudioPcenWord};
+        if (mfcc) read.Choice("scale", kAudioScaleWords, spec.scale);
+        else read.Choice("scale", scales, spec.scale);  // the last is taken above
+    }
+    AudioFrameValues& values = options.frame_values;
+    const std::array<bool*, 5> flags{&values.rms, &values.zero_crossings, &values.centroid, &values.bandwidth,
+                                     &values.rolloff};
+    for (size_t i = 0; i < flags.size(); ++i) read.Flag(kAudioFrameValueWords[i], *flags[i]);
+    read.Real("rolloff_share", values.rolloff_share);
+    if (!(values.rolloff_share > 0.0f && values.rolloff_share < 1.0f))
+        read.Refuse("rolloff_share", read.Text("rolloff_share"), "above 0 and below 1");
     read.Real("floor", spec.floor);
     read.Real("top_db", spec.top_db);
     if (config.feature_type != AudioFeatureType::Spectrogram) {
@@ -106,13 +205,11 @@ std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingCo
         read.Choice("mel_scale", kAudioMelScaleWords, spec.mel_scale);
         read.Choice("mel_norm", kAudioMelNormWords, spec.mel_norm);
     }
-    if (config.feature_type == AudioFeatureType::MFCC) {
+    if (mfcc) {
         read.Whole("n_mfcc", 1, spec.n_mfcc);
         if (spec.scale == audio::FeatureScale::Linear) read.Refuse("scale", "linear", "db or log for MFCC");
     }
     config.spec = spec;
-    config.deltas = AudioDeltas::None;
-    config.delta_win_length = 5;
     read.Choice("deltas", kAudioDeltaWords, config.deltas);
     if (const std::string* window = read.Find("delta_win_length")) {
         int value = 0;
@@ -130,10 +227,7 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
     config.has_augmentation = true;
     AudioAugmentationSpec spec;
     NodeReader read{node.parameters};
-    const auto text = [&read](const char* name) {  // the node's own text (a value out of range is the node's)
-        const std::string* held = read.Find(name);
-        return held ? *held : std::string();
-    };
+    const auto text = [&read](const char* name) { return read.Text(name); };
     const auto probability = [&](const char* name, float& out) {
         read.Real(name, out);
         if (out < 0.0f || out > 1.0f) read.Refuse(name, text(name), "a probability from 0 to 1");
@@ -147,6 +241,18 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
     range("gain_min_db", "gain_max_db", spec.gain_min_db, spec.gain_max_db);
     probability("noise_probability", spec.noise_probability);
     range("snr_min_db", "snr_max_db", spec.snr_min_db, spec.snr_max_db);
+    probability("recorded_noise_probability", spec.recorded_noise_probability);
+    range("recorded_snr_min_db", "recorded_snr_max_db", spec.recorded_snr_min_db, spec.recorded_snr_max_db);
+    read.Choice("rooms", kAudioRoomsWords, spec.rooms);
+    probability("room_probability", spec.room_probability);
+    range("echo_min_s", "echo_max_s", spec.echo_min_s, spec.echo_max_s);
+    if (!(spec.echo_min_s > 0.0f)) read.Refuse("echo_min_s", text("echo_min_s"), "above 0");
+    if (spec.echo_max_s > kMaxMadeEchoSeconds)
+        read.Refuse("echo_max_s", text("echo_max_s"), "at most " + std::to_string(static_cast<int>(kMaxMadeEchoSeconds)));
+    range("direct_min_db", "direct_max_db", spec.direct_min_db, spec.direct_max_db);
+    if (spec.direct_min_db < audio::kMinDirectToEchoDb)
+        read.Refuse("direct_min_db", text("direct_min_db"),
+                    "at least " + std::to_string(static_cast<int>(audio::kMinDirectToEchoDb)));
     probability("freq_mask_probability", spec.freq_mask_probability);
     read.Whole("freq_masks", 0, spec.freq_masks);
     read.Whole("freq_mask_bins", 1, spec.freq_mask_bins);
@@ -156,6 +262,58 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
     for (const auto& [name, count] : {std::pair<const char*, int>{"freq_masks", spec.freq_masks}, {"time_masks", spec.time_masks}})
         if (count > kMaxAudioMasks) read.Refuse(name, text(name), "at most " + std::to_string(kMaxAudioMasks));
     config.augmentation = spec;
+    return read.error;
+}
+
+std::string ReadVoiceActivityNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config) {
+    AudioVoiceActivity activity;
+    audio::VoiceActivitySpec& spec = activity.spec;
+    NodeReader read{node.parameters};
+    read.Choice("remove", kAudioTrimWords, activity.trim);
+    read.Real("threshold", spec.threshold);
+    if (!(spec.threshold > 0.0f)) read.Refuse("threshold", read.Text("threshold"), "above 0");
+    const auto within = [&read](const char* name, float& out, float low, float high, const char* wanted) {
+        read.Real(name, out);
+        if (!(out >= low && out <= high)) read.Refuse(name, read.Text(name), wanted);
+    };
+    within("hold_ms", spec.hold_ms, 0.0f, 60000.0f, "from 0 to 60000");
+    within("shortest_ms", spec.shortest_ms, 0.0f, 60000.0f, "from 0 to 60000");
+    within("range_db", spec.range_db, 1.0f, 120.0f, "from 1 to 120");
+    config.voice_activity = activity;
+    return read.error;
+}
+
+audio::AudioFeatureSpec AudioActivityFrames(int sample_rate) {
+    audio::AudioFeatureSpec frames;
+    frames.sample_rate = sample_rate;
+    frames.win_length = std::max(2, sample_rate / 40);
+    frames.hop_length = std::max(1, sample_rate / 100);
+    frames.n_fft = 2;
+    while (frames.n_fft < frames.win_length) frames.n_fft *= 2;
+    return frames;
+}
+
+std::string ReadMelToAudioNode(const ::gui::MLNode& node, CompiledMelToAudio& compiled) {
+    NodeReader read{node.parameters};
+    read.Whole("griffin_lim_steps", 0, compiled.griffin_lim_steps);
+    read.Real("momentum", compiled.momentum);
+    if (compiled.momentum < 0.0f || compiled.momentum >= 1.0f)
+        read.Refuse("momentum", *read.Find("momentum"), "0 or more and below 1");
+    read.Whole("refine_steps", 0, compiled.refine_steps);
+    return read.error;
+}
+
+std::string ReadPitchNode(const ::gui::MLNode& node, AudioPitchConfig& pitch) {
+    NodeReader read{node.parameters};
+    read.Real("fmin", pitch.spec.f_min);
+    read.Real("fmax", pitch.spec.f_max);
+    read.Real("voicing_threshold", pitch.spec.threshold);
+    if (!(pitch.spec.threshold > 0.0f && pitch.spec.threshold < 1.0f))
+        read.Refuse("voicing_threshold", *read.Find("voicing_threshold"), "above 0 and below 1");
+    constexpr std::array<const char*, 2> scales{"per_speaker", "whole_set"};
+    int scale = pitch.per_speaker ? 0 : 1;
+    read.Choice("normalization", scales, scale);
+    pitch.per_speaker = scale == 0;
     return read.error;
 }
 
@@ -169,11 +327,42 @@ audio::AudioFeatureSpec AudioFeatureSpecOf(const AudioPreprocessingConfig& confi
     return spec;
 }
 
+audio::KaldiFbankSpec AudioKaldiSpecOf(const AudioFeatureOptions& options, int sample_rate) {
+    audio::KaldiFbankSpec kaldi = options.kaldi;
+    kaldi.sample_rate = sample_rate;
+    return kaldi;
+}
+
+int64_t AudioFeatureFrames(const AudioPreprocessingConfig& config, int sample_rate, int64_t samples) {
+    return config.feature_type == AudioFeatureType::KaldiFilterbank
+               ? audio::KaldiFrameCount(AudioKaldiSpecOf(config.options, sample_rate), samples)
+               : audio::FrameCount(AudioFeatureSpecOf(config, sample_rate), samples);
+}
+
+int64_t AudioFeatureLeastSamples(const AudioPreprocessingConfig& config, int sample_rate) {
+    if (config.feature_type != AudioFeatureType::KaldiFilterbank)
+        return MinimumClipSamples(AudioFeatureSpecOf(config, sample_rate));
+    const audio::KaldiFbankSpec kaldi = AudioKaldiSpecOf(config.options, sample_rate);
+    return std::max(1, kaldi.snip_edges ? kaldi.FrameLength() : kaldi.FrameShift() - kaldi.FrameShift() / 2);
+}
+
+int AudioFeatureHop(const AudioPreprocessingConfig& config, int sample_rate) {
+    return config.feature_type == AudioFeatureType::KaldiFilterbank
+               ? AudioKaldiSpecOf(config.options, sample_rate).FrameShift()
+               : AudioFeatureSpecOf(config, sample_rate).HopLength();
+}
+
 size_t AudioFeatureBaseBins(const AudioPreprocessingConfig& config) {
-    const audio::AudioFeatureSpec& spec = config.spec;
-    return static_cast<size_t>(config.feature_type == AudioFeatureType::MFCC            ? spec.n_mfcc
-                               : config.feature_type == AudioFeatureType::MelSpectrogram ? spec.n_mels
-                                                                                         : spec.Bins());
+    switch (config.feature_type) {
+        case AudioFeatureType::Pitch: return 1;
+        case AudioFeatureType::MFCC: return static_cast<size_t>(config.spec.n_mfcc);
+        case AudioFeatureType::MelSpectrogram: return static_cast<size_t>(config.spec.n_mels);
+        case AudioFeatureType::KaldiFilterbank: return static_cast<size_t>(config.options.kaldi.n_mels);
+        case AudioFeatureType::Chroma: return static_cast<size_t>(config.options.chroma_classes);
+        case AudioFeatureType::Spectrogram:
+        case AudioFeatureType::None: break;
+    }
+    return static_cast<size_t>(config.spec.Bins());
 }
 
 size_t AudioFeatureBlocks(const AudioPreprocessingConfig& config) {
@@ -181,7 +370,32 @@ size_t AudioFeatureBlocks(const AudioPreprocessingConfig& config) {
 }
 
 size_t AudioFeatureBins(const AudioPreprocessingConfig& config) {
-    return AudioFeatureBaseBins(config) * AudioFeatureBlocks(config);
+    return AudioFeatureBaseBins(config) * AudioFeatureBlocks(config) +
+           static_cast<size_t>(config.options.frame_values.Count());
+}
+
+std::string MelIsNoSound(AudioDeltas deltas, const AudioFeatureOptions& options) {
+    if (deltas != AudioDeltas::None) return "adds deltas, which are no sound. Set its Deltas to none";
+    if (options.frame_values.Count() > 0)
+        return "adds extra values per frame, which are no sound. Turn them off in its Extra values per frame";
+    if (options.pcen)
+        return "evens out the loudness by PCEN, which cannot be undone. Set its Scale to dB or natural log";
+    if (options.preemphasis != 0.0f)
+        return "lifts the high frequencies before its frames, and the sound made from it would keep them. Set its "
+               "Pre-emphasis to 0";
+    return {};
+}
+
+AudioPreprocessingConfig PitchFeatureOf(const AudioPreprocessingConfig& config) {
+    if (!config.pitch) throw std::invalid_argument("the graph asks for no pitch");
+    if (config.feature_type == AudioFeatureType::KaldiFilterbank)
+        throw std::invalid_argument("the pitch cannot be measured on a Kaldi Filterbank's frames");
+    AudioPreprocessingConfig pitch = config;
+    pitch.feature_type = AudioFeatureType::Pitch;
+    pitch.deltas = AudioDeltas::None;
+    pitch.options = {};
+    pitch.has_augmentation = false;
+    return pitch;
 }
 
 AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, int sample_rate, int64_t samples) {
@@ -202,17 +416,28 @@ AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, in
         return shape;
     }
     const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(config, sample_rate);
-    shape.error = audio::ValidateSpec(spec);
+    const bool kaldi = config.feature_type == AudioFeatureType::KaldiFilterbank;
+    shape.error = kaldi ? audio::ValidateKaldiFbank(AudioKaldiSpecOf(config.options, sample_rate))
+                        : audio::ValidateSpec(spec);
+    if (shape.error.empty() && config.options.pcen) shape.error = audio::ValidatePcen(*config.options.pcen);
     if (shape.error.empty() && config.feature_type == AudioFeatureType::MFCC && spec.n_mfcc > spec.n_mels)
         shape.error = "n_mfcc (" + std::to_string(spec.n_mfcc) + ") must not be more than n_mels (" +
                       std::to_string(spec.n_mels) + ")";
+    if (shape.error.empty() && config.feature_type == AudioFeatureType::Pitch)
+        shape.error = config.pitch ? audio::ValidatePitch(config.pitch->spec, sample_rate) : "the pitch has no settings";
     if (!shape.error.empty()) return shape;
-    const int64_t frames = audio::FrameCount(spec, samples);
+    const int64_t frames = AudioFeatureFrames(config, sample_rate, samples);
     if (frames < 1) {
         const bool whole = config.clip_mode == AudioClipMode::Whole;
-        shape.error = std::string(whole ? "the longest clip is " : "a clip is ") + std::to_string(samples) +
-                      " samples long at " + std::to_string(sample_rate) + " Hz, and n_fft " +
-                      std::to_string(spec.n_fft) + " needs " +
+        const std::string clip = std::string(whole ? "the longest clip is " : "a clip is ") + std::to_string(samples) +
+                                 " samples long at " + std::to_string(sample_rate) + " Hz, and ";
+        if (kaldi) {
+            shape.error = clip + "a frame here needs " + std::to_string(AudioFeatureLeastSamples(config, sample_rate)) +
+                          (whole ? ": use a shorter Frame length here"
+                                 : ": set a longer Length on the Data Input, or a shorter Frame length here");
+            return shape;
+        }
+        shape.error = clip + "n_fft " + std::to_string(spec.n_fft) + " needs " +
                       (spec.center ? "more than " + std::to_string(spec.n_fft / 2) +
                                          " (half of it is mirrored past each end of the clip)"
                                    : "as many (the frames are not centred)") +
@@ -284,18 +509,33 @@ af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_
     if (lengths.size() != static_cast<size_t>(clips))
         throw std::invalid_argument("audio features: one length is needed for each clip");
     const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(config, sample_rate);
-    const int64_t minimum = MinimumClipSamples(spec);
+    const AudioFeatureOptions& options = config.options;
+    const int64_t minimum = AudioFeatureLeastSamples(config, sample_rate);
     if (samples < minimum)
         throw std::invalid_argument("audio features: a batch of " + std::to_string(samples) + " samples is shorter than the " +
-                                    std::to_string(minimum) + " n_fft " + std::to_string(spec.n_fft) + " needs");
+                                    std::to_string(minimum) + " a frame needs");
     own_frames.assign(lengths.size(), 0);
     af::array out;
     std::vector<int32_t> own(lengths.size());
     for (size_t c = 0; c < lengths.size(); ++c) {
         own[c] = static_cast<int32_t>(std::clamp<int64_t>(lengths[c], minimum, samples));
-        own_frames[c] = static_cast<int32_t>(audio::FrameCount(spec, own[c]));
+        own_frames[c] = static_cast<int32_t>(AudioFeatureFrames(config, sample_rate, own[c]));
     }
-    const auto frames = static_cast<dim_t>(audio::FrameCount(spec, samples));
+    const auto frames = static_cast<dim_t>(AudioFeatureFrames(config, sample_rate, samples));
+    if (config.feature_type == AudioFeatureType::KaldiFilterbank) {
+        // Framed in blocks of its own, 0 after each clip's own frames.
+        af::array clips_in = af::moddims(waveforms.GetRowMajorFlatArray(), samples, clips);
+        if (options.kaldi_sixteen_bit) clips_in = clips_in * 32768.0f;
+        out = audio::KaldiFbank(clips_in, af::array(clips, own.data()), AudioKaldiSpecOf(options, sample_rate));
+        out.eval();
+        return out;
+    }
+    if (config.feature_type == AudioFeatureType::Pitch) {
+        if (!config.pitch) throw std::invalid_argument("audio features: the pitch has no settings");
+        // Measured in blocks of its own, 0 after each clip's own frames.
+        return audio::MeasurePitch(af::moddims(waveforms.GetRowMajorFlatArray(), samples, clips),
+                                   af::array(clips, own.data()), spec, config.pitch->spec);
+    }
     const dim_t pad = spec.center && spec.pad_mode != audio::PadMode::Constant ? spec.n_fft / 2 : 0;
     // The power spectrum first: frames after a clip's own are zeroed before
     // the scale, so its top dB is over its own frames.
@@ -304,6 +544,9 @@ af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_
     audio::AudioFeatureSpec mfcc_scale = spec;  // torchaudio's MFCC: dB of power, whatever the power
     mfcc_scale.power = 2.0f;
     const bool mfcc = config.feature_type == AudioFeatureType::MFCC;
+    const bool mel = mfcc || config.feature_type == AudioFeatureType::MelSpectrogram;
+    const bool chroma = config.feature_type == AudioFeatureType::Chroma;
+    const AudioFrameValues& extra = options.frame_values;
     // One clip per column is the row-major order of [clips, samples].
     const af::array waves = af::moddims(waveforms.GetRowMajorFlatArray(), samples, clips);
     const dim_t framed = std::max<dim_t>(1, static_cast<dim_t>(audio::FrameCount(spec, samples + pad)) * spec.n_fft);
@@ -313,19 +556,31 @@ af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_
         const std::vector<int32_t> part_own(own.begin() + first, own.begin() + last + 1);
         const std::vector<int32_t> part_frames(own_frames.begin() + first, own_frames.begin() + last + 1);
         af::array part = at_once >= clips ? waves : waves(af::span, af::seq(static_cast<double>(first), static_cast<double>(last)));
+        if (options.preemphasis != 0.0f)  // before the ends are mirrored, over the samples recorded
+            part = audio::Preemphasis(part, af::array(last - first + 1, lengths.data() + first), options.preemphasis);
         if (pad > 0) part = PadClipEnds(part, part_own, pad, spec.pad_mode);
-        af::array linear = config.feature_type == AudioFeatureType::Spectrogram ? audio::Spectrogram(part, power)
-                                                                                : audio::MelSpectrogram(part, power);
-        linear = linear(af::span, af::seq(0, static_cast<double>(frames - 1)), af::span);
-        const af::array mask = AudioFrameMask(part_frames, linear.dims(0), frames);
-        linear *= mask;
-        af::array scaled = mfcc ? audio::MfccFromMel(audio::ScaleFeatures(linear, spec.scale == audio::FeatureScale::Decibel
-                                                                                          ? mfcc_scale
-                                                                                          : spec),
-                                                     spec.n_mfcc)
-                                : audio::ScaleFeatures(linear, spec);
-        if (mfcc) scaled *= mask(af::seq(0, static_cast<double>(spec.n_mfcc - 1)), af::span, af::span);
-        else scaled *= mask;
+        // The frames that start before the clip's padding ends; those after
+        // each clip's own become 0.
+        const auto own_only = [&](const af::array& rows) -> af::array {
+            const af::array cut = rows(af::span, af::seq(0, static_cast<double>(frames - 1)), af::span);
+            return cut * AudioFrameMask(part_frames, cut.dims(0), frames);
+        };
+        af::array spectrum;  // kept for the values measured on it
+        if (extra.Spectral()) {
+            spectrum = audio::Spectrogram(part, power);
+            spectrum.eval();
+        }
+        const af::array linear = own_only(
+            !mel ? (spectrum.isempty() ? audio::Spectrogram(part, power) : spectrum)
+                 : spectrum.isempty() ? audio::MelSpectrogram(part, power) : audio::MelScaleSpectrogram(spectrum, power));
+        af::array scaled =
+            mfcc ? audio::MfccFromMel(
+                       audio::ScaleFeatures(linear, spec.scale == audio::FeatureScale::Decibel ? mfcc_scale : spec),
+                       spec.n_mfcc)
+            : chroma       ? audio::ChromaSpectrogram(linear, spec, options.chroma_classes, options.chroma_tuning)
+            : options.pcen ? audio::Pcen(linear, spec, *options.pcen)
+                           : audio::ScaleFeatures(linear, spec);
+        scaled *= AudioFrameMask(part_frames, scaled.dims(0), frames);
         if (config.deltas != AudioDeltas::None) {
             // Over each clip's own frames, appended after the feature's values.
             const af::array part_lengths(static_cast<dim_t>(part_frames.size()), part_frames.data());
@@ -334,6 +589,16 @@ af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_
             scaled = config.deltas == AudioDeltas::DeltaDelta
                          ? af::join(0, scaled, delta, audio::ComputeDeltas(delta, part_lengths, config.delta_win_length))
                          : af::join(0, scaled, delta);
+        }
+        // Each a row after the feature's values and their deltas.
+        const auto add_row = [&](const af::array& row) { scaled = af::join(0, scaled, own_only(row)); };
+        if (extra.rms) add_row(audio::RmsEnergy(part, spec));
+        if (extra.zero_crossings) add_row(audio::ZeroCrossingRate(part, spec));
+        if (extra.Spectral()) {
+            const af::array magnitude = spec.power == 2.0f ? af::sqrt(spectrum) : spectrum;
+            if (extra.centroid) add_row(audio::SpectralCentroid(magnitude, spec));
+            if (extra.bandwidth) add_row(audio::SpectralBandwidth(magnitude, spec));
+            if (extra.rolloff) add_row(audio::SpectralRolloff(magnitude, spec, extra.rolloff_share));
         }
         scaled.eval();
         out = first == 0 ? scaled : af::join(2, out, scaled);
@@ -347,6 +612,9 @@ const char* AudioFeatureName(AudioFeatureType type) {
         case AudioFeatureType::Spectrogram: return "Spectrogram";
         case AudioFeatureType::MelSpectrogram: return "MelSpectrogram";
         case AudioFeatureType::MFCC: return "MFCC";
+        case AudioFeatureType::Pitch: return "Pitch";
+        case AudioFeatureType::KaldiFilterbank: return "KaldiFilterbank";
+        case AudioFeatureType::Chroma: return "Chroma";
         case AudioFeatureType::None: break;
     }
     return "None";

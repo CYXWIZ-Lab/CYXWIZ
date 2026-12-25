@@ -12,6 +12,7 @@
 // show their settings and open in their dialog.
 
 #include "../../core/data_studio_presentation.h"
+#include "../../core/prepare_drafts.h"
 #include "../guided_editor.h"
 #include "../sql_editor_pane.h"
 #include "../table_grid.h"
@@ -27,9 +28,12 @@
 
 namespace gui {
 class NodeEditor;
+struct SavedGraphTestAccess;
 }
 
 namespace cyxwiz {
+
+class SqlPreviewWorker;
 
 class PrepareView {
 public:
@@ -37,7 +41,7 @@ public:
     ~PrepareView();
 
     // The graph as Data Studio last read it (twice a second).
-    void SetGraph(::gui::NodeEditor* editor, const std::vector<studio::GraphNode>& nodes, const std::vector<int>& prepare_nodes);
+    void SetGraph(::gui::NodeEditor* editor, const studio::GraphSnapshot& snapshot, const std::vector<int>& prepare_nodes);
     void Render();
     // Shows this step (a rail double-click, the node strip).
     void Select(int step_id);
@@ -54,6 +58,7 @@ public:
     std::function<void(const std::vector<int>&)> show_on_canvas;
 
 private:
+    friend struct ::gui::SavedGraphTestAccess;
     struct PartCounts;  // the background count of rows per part
 
     void RenderSteps(float height);
@@ -62,7 +67,9 @@ private:
     void RenderOtherStep(const studio::GraphNode& node);
     void RenderResult(const studio::GraphNode& node);
     void LoadStep(int step_id);
-    void SaveDraft();
+    void RefreshInputs();
+    bool SaveDraft();
+    bool Dirty() const { return pane_.Text() != saved_.query || guided_.Edited(); }
     void RunStep(int step_id);
     void OpenInDialog(int step_id);
     // Adds a node after a step (on the canvas): an SQL step (guided or not) or another step node.
@@ -71,14 +78,13 @@ private:
     void RenderEmpty();                   // no steps yet: what to do, Add a step after a Data Input
     void PickWhenAdded(bool compare);     // picks the next step the canvas adds
     void StartPartCounts(const studio::GraphNode& node);
-    // The step's inputs by the names its query uses, with their tables when in memory.
-    std::vector<::gui::GuidedEditor::Input> StepInputs(int step_id) const;
     void OnGuidedChanged();  // the operations' SQL into the editor (read-only)
     const studio::GraphNode* NodeById(int id) const;
-    int RecipeOf(int step_id) const;  // the recipe holding a step (-1: none)
+    void RefreshSteps();
 
     ::gui::NodeEditor* editor_ = nullptr;
-    std::vector<studio::GraphNode> nodes_;
+    uint64_t graph_generation_ = 0;
+    studio::GraphSnapshot snapshot_;
     std::vector<int> recipes_;       // Preparation Recipe nodes
     std::vector<int> loose_;         // Prepare's nodes outside any recipe
     int recipe_ = -1;                // the recipe shown (-1: the loose steps)
@@ -90,7 +96,9 @@ private:
 
     ::gui::SqlEditorPane pane_{"data_studio_prepare"};
     int loaded_ = -1;                // the step in the editor
-    std::string saved_query_;        // its query when loaded or saved
+    studio::StepSource saved_;
+    studio::PrepareDrafts drafts_;
+    bool inputs_due_ = false;
     ::gui::GuidedEditor guided_;     // Active(): a guided step, its SQL written from its operations
     int mode_ = 1;                   // 0 Guided, 1 SQL
     bool confirm_start_guided_ = false;
@@ -103,8 +111,9 @@ private:
     TransformStepView transform_;    // a scale, power or log step (TOFIX129 D2)
     ImageRecipeView image_recipe_;   // an image graph's steps (TOFIX178 1.6)
     TableGrid grid_;
-    std::string grid_key_;           // dataset + finish time shown
+    std::string grid_key_;           // node, dataset and completion shown
     std::shared_ptr<PartCounts> parts_;
+    std::unique_ptr<SqlPreviewWorker> count_worker_;
 };
 
 }  // namespace cyxwiz

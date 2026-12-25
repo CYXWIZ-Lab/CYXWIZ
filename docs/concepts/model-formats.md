@@ -144,6 +144,13 @@ and Keras compile the model and leave `fit` commented out.
 | TensorFlow | A `tf.keras.Model` subclass | No: one straight chain. A branched graph is refused, naming the node where it branches | Adam and sparse categorical cross-entropy, with `loss_weights` when the loss's **Weight** is not 1; a graph with several losses is refused |
 | Keras | A `keras.Sequential` list | No: one straight chain. A branched graph is refused, naming the node where it branches | Adam and sparse categorical cross-entropy, with `loss_weights` when the loss's **Weight** is not 1; a graph with several losses is refused |
 
+PyTorch alone writes **Conv1D**, **Max Pool 1D** and **Avg Pool 1D**, in a
+chain or a branched graph, and an **LSTM**, **GRU** or **RNN** on a **Time
+Series Window**'s rows (the code turns each row into its steps first); the other
+frameworks refuse both by name. With padded rows the code reads each row's own
+steps, as the Engine does. A graph of 1-D layers needs a loss: its compiled plan
+says whose steps each layer reads.
+
 Every framework refuses a graph that holds **Cross Attention**,
 **Squeeze-Excitation**, **Linear Attention**, **Conv3D**, an image
 transform or augmentation node, the **Quality Analyzer**, or an extension

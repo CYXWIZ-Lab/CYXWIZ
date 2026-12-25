@@ -1,8 +1,22 @@
 #include "training_progress_estimate.h"
 #include <chrono>
+#include <condition_variable>
 #include "training_manager.h"
 #include "resume_run_presentation.h"
 #include "training_recipe.h"
+#include "studio_live_debug.h"
+#include "debug_run_paths.h"
+#include "studio_replay_scope.h"
+#include "studio_restart.h"
+#include "arrow_dataset.h"
+#include "materialization_cache.h"
+#include "sha256_digest.h"
+#include "execution_device_context.h"
+#include "checkpoint_payload_io.h"
+#include <nlohmann/json.hpp>
+#include <cstring>
+#include <fstream>
+#include "../plugin/registries/plugin_training_hook_manager.h"
 #include "normalize_from_training.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
@@ -13,11 +27,13 @@
 #include "crash_run_recorder.h"
 #include "training_report_window.h"
 #include "training_trace_collector.h"
+#include "training_activity.h"
 #include "training_run_comparison.h"
 #include "../gui/panels/training_plot_panel.h"
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <utility>
 #include <optional>
 #include <chrono>
 #include <filesystem>
@@ -86,6 +102,84 @@ std::string BuildTrainingTaskTerminalMessage(
 }
 
 } // namespace
+
+// The task worker may start after another run has replaced cached_metrics_.
+// Keep the terminal outcome per run. GUI readers use the latest callback
+// counters even between the worker's sampled progress and trace reports.
+struct TrainingManager::ProgressTask final : AsyncTask {
+    explicit ProgressTask(const std::string& name) : AsyncTask(name) {}
+
+    std::condition_variable ready;
+    bool done = false;
+    std::string status;
+    std::string message;
+    std::optional<double> remaining;
+    const std::chrono::steady_clock::time_point launched = std::chrono::steady_clock::now();
+
+    static TrainingTaskProgress ReadLocked(const TrainingMetrics& run) {
+        return {run.current_epoch, run.total_epochs, run.current_batch,
+                run.total_batches, run.train_loss, run.waiting_for_gpu};
+    }
+
+    static float Fraction(const TrainingTaskProgress& p) {
+        return static_cast<float>(TrainingFractionComplete(
+            p.current_epoch, p.current_batch, p.total_batches, p.total_epochs));
+    }
+
+    TaskInfo GetInfo() const override {
+        auto info = AsyncTask::GetInfo();
+        if (info.state != TaskState::Running && info.state != TaskState::Pending) return info;
+        auto& mgr = TrainingManager::Instance();
+        TrainingTaskProgress current;
+        std::optional<double> eta;
+        {
+            std::lock_guard<std::mutex> lock(mgr.metrics_mutex_);
+            if (done || mgr.GetCurrentTaskId() != GetId()) return info;
+            current = ReadLocked(mgr.cached_metrics_);
+            eta = remaining;
+        }
+        // The tracker may be queued behind another worker while the
+        // independent training thread is already executing batches.
+        info.state = TaskState::Running;
+        info.start_time = launched;
+        info.progress = std::max(info.progress, Fraction(current));
+        info.status_message = current.Message(eta);
+        return info;
+    }
+
+    void Execute() override {
+        auto& mgr = TrainingManager::Instance();
+        TrainingEtaEstimator eta;
+        std::string last_report;
+        float last_progress = -1.0f;
+        std::unique_lock<std::mutex> lock(mgr.metrics_mutex_);
+        while (!done) {
+            const auto current = ReadLocked(mgr.cached_metrics_);
+            lock.unlock();
+            const double now = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - launched).count();
+            eta.Observe(now, current.current_epoch, current.current_batch,
+                        current.total_batches, current.total_epochs);
+            const auto estimate = eta.RemainingSeconds();
+            const float progress = Fraction(current);
+            auto report = current.Message(estimate);
+            // Pauses, GPU waits and long batches need no duplicate trace writes.
+            if (progress != last_progress || report != last_report) {
+                ReportProgress(progress, report);
+                last_progress = progress;
+                last_report = std::move(report);
+            }
+            lock.lock();
+            remaining = estimate;
+            ready.wait_for(lock, std::chrono::milliseconds(100), [&] { return done; });
+        }
+        lock.unlock();
+        if (status == "early_stopped") MarkCompleted(message, "early_stopped");
+        else if (status == "cancelled") MarkCancelled(message);
+        else if (status == "failed") MarkFailed(message);
+        else MarkCompleted(message, "completed");
+    }
+};
 
 TrainingManager& TrainingManager::Instance() {
     static TrainingManager instance;
@@ -158,6 +252,14 @@ std::string TrainingManager::WaitingForGpu() const {
     return cached_metrics_.waiting_for_gpu;
 }
 
+struct TrainingManager::ReplayRecipe {
+    std::string run;
+    TrainingRecipe recipe;
+    TrainingConfiguration config;
+    RunIdentity identity;
+    ProcessDeviceSelection device;
+};
+
 bool TrainingManager::StartTrainingCommon(
     const TrainingRecipe& recipe,
     TrainingConfiguration config,
@@ -168,9 +270,14 @@ bool TrainingManager::StartTrainingCommon(
 {
     // Caller has already verified !is_training_.load() and acquired
     // mutex_.
+    TrainingActivity activity;
+    if (!activity) {
+        spdlog::warn("TrainingManager: an RL run, replay or memory estimate is active");
+        return false;
+    }
     const std::string& task_name = recipe.task_name;
     const std::string& start_msg = recipe.start_message;
-    is_training_.store(true);
+    replay_recipe_.reset();
     stop_requested_.store(false);
     {
         std::lock_guard<std::mutex> lock(metrics_mutex_);
@@ -215,84 +322,35 @@ bool TrainingManager::StartTrainingCommon(
     const auto now = std::chrono::system_clock::now().time_since_epoch();
     const auto run_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-    if (!TrainingTraceCollector::Instance().IsRunning()) {
-        TrainingTraceCollector::Instance().StartRun(
-            "train-" + std::to_string(run_ms));
+    auto& trace = TrainingTraceCollector::Instance();
+    if (!trace.IsRunning()) {
+        trace_started_ns_ = trace.StartRun("train-" + std::to_string(run_ms));
     } else {
-        TrainingTraceCollector::Instance().RecordRuntimeEvent(
-            "TrainingSetup",
-            "Training manager attached to existing preparation trace");
+        trace_started_ns_ = trace.RunStartedNs();
+        trace.RecordRuntimeEvent("TrainingSetup", "Training manager attached to existing preparation trace");
     }
-    trace_started_ns_ = TrainingTraceCollector::Instance().RunStartedNs();
-    TrainingTraceCollector::Instance().RecordTaskProgress(
-        0,
-        task_name,
-        "TrainingSetup",
-        0.0f,
-        start_msg,
-        "running");
+    TrainingTraceEvent setup;
+    setup.task_name = task_name;
+    setup.task_stage = setup.stage = "TrainingSetup";
+    setup.metric_scope = "task";
+    setup.status = "running";
+    setup.message = start_msg;
+    trace.RecordTaskEvent(std::move(setup), trace_started_ns_);
 
     // Tasks-panel progress tracker. Poll loop reads TrainingManager
     // state — the actual training work lives in TrainingThreadFunc.
     spdlog::info("TrainingManager: submitting task '{}'", task_name);
-    current_task_id_.store(AsyncTaskManager::Instance().RunAsync(
-        task_name,
-        [](LambdaTask& task) {
-            auto& mgr = TrainingManager::Instance();
-            bool stop_forwarded = false;
-            TrainingEtaEstimator eta;
-            const auto clock_start = std::chrono::steady_clock::now();
-            while (mgr.IsTrainingActive()) {
-                if (task.ShouldStop() && !stop_forwarded) {
-                    // Task-panel cancellation is a request to stop the
-                    // training run. Keep observing until the training thread
-                    // publishes its authoritative terminal metrics.
-                    mgr.StopTraining();
-                    stop_forwarded = true;
-                }
-                if (!mgr.IsTrainingActive()) {
-                    break;
-                }
-                const auto metrics = mgr.GetLiveMetrics();
-                // Progress counts the batches of the epoch in progress; the
-                // epoch counter alone reads 1/1 = 100% for a whole 1-epoch run.
-                const double now_seconds = std::chrono::duration<double>(
-                    std::chrono::steady_clock::now() - clock_start).count();
-                eta.Observe(now_seconds, metrics.current_epoch, metrics.current_batch,
-                            metrics.total_batches, metrics.total_epochs);
-                const float progress = static_cast<float>(TrainingFractionComplete(
-                    metrics.current_epoch, metrics.current_batch,
-                    metrics.total_batches, metrics.total_epochs));
-                std::string message = "Epoch " + std::to_string(metrics.current_epoch) + "/" +
-                    std::to_string(metrics.total_epochs);
-                if (metrics.total_batches > 0) {
-                    message += " - batch " + std::to_string(metrics.current_batch) + "/" +
-                        std::to_string(metrics.total_batches);
-                }
-                message += " - Loss: " + std::to_string(metrics.train_loss).substr(0, 6);
-                if (const auto remaining = eta.RemainingSeconds()) {
-                    message += " - ETA " + FormatTrainingDuration(*remaining);
-                }
-                task.ReportProgress(progress, message);
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-            const auto final_metrics =
-                TrainingManager::Instance().GetCurrentMetrics();
-            const std::string message =
-                BuildTrainingTaskTerminalMessage(final_metrics);
-            if (final_metrics.terminal_status == "early_stopped") {
-                task.MarkCompleted(message, "early_stopped");
-            } else if (final_metrics.terminal_status == "cancelled") {
-                task.MarkCancelled(message);
-            } else if (final_metrics.terminal_status == "failed") {
-                task.MarkFailed(message);
-            } else {
-                task.MarkCompleted(message, "completed");
-            }
-        },
-        nullptr,
-        nullptr
-    ));
+    auto tracker = std::make_shared<ProgressTask>(task_name);
+    // Pending tasks are skipped on cancellation, but the training thread runs
+    // independently. Forward cancellation even if no worker has polled yet.
+    tracker->SetCancellationCallback([this, id = tracker->GetId()] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_task_id_.load() != id || stop_requested_.exchange(true)) return;
+        if (current_executor_) current_executor_->Stop();
+    });
+    current_task_id_.store(tracker->GetId());
+    is_training_.store(true);
+    AsyncTaskManager::Instance().Submit(tracker);
     spdlog::info("TrainingManager: task '{}' submitted with id {}",
                  task_name, current_task_id_.load());
 
@@ -311,11 +369,13 @@ bool TrainingManager::StartTrainingCommon(
 
     spdlog::info("TrainingManager: creating training thread for '{}'", task_name);
     training_thread_ = std::make_unique<std::thread>(
-        &TrainingManager::TrainingThreadFunc, this,
-        recipe, std::move(config), std::move(layer_snapshots), std::move(run_checkpoints), epochs, batch_size,
-        plot_panel,
-        node_editor_callback
-    );
+        [this, activity = std::move(activity), tracker, recipe, config = std::move(config),
+         snapshots = std::move(layer_snapshots), checkpoints = std::move(run_checkpoints),
+         epochs, batch_size, plot_panel, callback = std::move(node_editor_callback)]() mutable {
+            TrainingThreadFunc(std::move(tracker), std::move(recipe), std::move(config),
+                               std::move(snapshots), std::move(checkpoints), epochs, batch_size,
+                               plot_panel, std::move(callback));
+        });
 
     spdlog::info("TrainingManager: Started {} ({} epochs, batch_size={})",
                  task_name, epochs, batch_size);
@@ -340,7 +400,7 @@ bool TrainingManager::StartTrainingRecipe(
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    if (is_training_.load()) return false;
+    if (IsTrainingActive()) return false;
 
     // The recipe is made on the training thread (TOFIX242 2.3d): building the
     // batchers of a large Parquet, audio or resolved set no longer blocks the
@@ -369,12 +429,6 @@ ActiveModelInfo TrainingManager::GetActiveModelInfo() const {
     return *GetActiveModelSnapshot().info;
 }
 
-std::optional<GraphPreprocessingConfig> TrainingManager::GetActiveModelPreprocessing() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!active_model_info_->evaluation_config) return std::nullopt;
-    return active_model_info_->evaluation_config->preprocessing;
-}
-
 bool TrainingManager::HasTrainedModel() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return last_trained_model_ != nullptr;
@@ -385,7 +439,6 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
                                          const std::string& checkpoint_path,
                                          const std::function<bool()>& cancel_requested) {
     CheckpointModel result;
-    namespace fs = std::filesystem;
 
     // Build the model on the selected device, as training does; this runs
     // on a task worker, which otherwise starts on ArrayFire's default
@@ -415,33 +468,10 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
             "The active graph must compile before loading a checkpoint.";
         return result;
     }
-    if (checkpoint_path.empty()) {
-        result.error_message = "Checkpoint path is empty.";
-        return result;
-    }
-
-    std::error_code ec;
-    fs::path resolved = fs::absolute(fs::path(checkpoint_path), ec);
-    if (ec || !fs::is_directory(resolved, ec)) {
-        result.error_message = "Checkpoint directory was not found: " +
-                               checkpoint_path;
-        return result;
-    }
     // One reader (TOFIX242 2.6c): a checkpoint folder of either format, or a
     // training-run folder (its best).
-    resolved = ResolveCheckpointFolder(resolved);
-    if (resolved.empty()) {
-        result.error_message =
-            "Select a checkpoint folder (it holds manifest.json, or metadata.json from an older Engine), or a "
-            "training-run folder that has a best checkpoint.";
-        return result;
-    }
-    std::string open_error;
-    const auto checkpoint = OpenCheckpoint(resolved, open_error);
-    if (!checkpoint) {
-        result.error_message = open_error;
-        return result;
-    }
+    const auto checkpoint = OpenChosenCheckpoint(checkpoint_path, result.error_message);
+    if (!checkpoint) return result;
 
     // Generic for any causal-LM sequence graph: compiling a graph does not
     // produce the frozen token vocabulary. A checkpoint keeps the tokenizer
@@ -509,7 +539,7 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
         return result;
     }
     result.model = std::move(built.model);
-    result.resolved_checkpoint_path = resolved.string();
+    result.resolved_checkpoint_path = checkpoint->Path().string();
     result.metadata = record;
     result.format = checkpoint->Summary().format;
     result.label_policy = preparation.label_policy;
@@ -554,7 +584,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
                 "Checkpoint loading was cancelled; the active model was not replaced.";
             return result;
         }
-        if (is_training_.load()) {
+        if (IsTrainingActive()) {
             result.error_message =
                 "Training started while the checkpoint was loading; the "
                 "active model was not replaced.";
@@ -647,43 +677,308 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
         result.metadata.val_loss);
     return result;
 }
-void TrainingManager::StopTraining() {
-    if (!is_training_.load()) {
-        return;
-    }
+namespace {
+// Record positive evidence separately from the stamp fields used by ordinary
+// Resume. Never follow a path read from a checkpoint to find the original data.
+std::string IdentifyTable(RunIdentity& identity, const TrainingRecipe& recipe) {
+    if (!recipe.replay_table || identity.dataset_manifest_json.empty())
+        return "Replay needs one loaded local Arrow table.";
+    auto files = nlohmann::json::parse(identity.dataset_manifest_json);
+    if (!files.is_object() || files.size() != 1) return "Replay needs one local data source.";
+    auto& entry = files.begin().value();
+    const auto path = entry.at("path").get<std::string>();
+    if (!std::filesystem::path(path).is_absolute() || !std::filesystem::is_regular_file(path))
+        return "The local input file is missing.";
+    std::string sha, error;
+    if (!Sha256File(path,sha,error)) return "Input hash unavailable. " + error;
+    if (DataFilesManifestJson({{files.begin().key(),path}}) != identity.dataset_manifest_json)
+        return "The local input changed while checking it.";
+    entry["replay_sha256"] = sha;
+    entry["replay_table"] = ComputeTableContentFingerprint(recipe.replay_table->GetArrowTable());
+    entry["replay_schema"] = ComputeSchemaFingerprint(recipe.replay_table->GetSchema());
+    const auto manifest = files.dump(2);
+    Sha256Hasher hash;
+    if (!hash.Update(manifest,error) || !hash.Finish(sha,error)) return error;
+    identity.dataset_manifest_json = manifest;
+    identity.dataset_fingerprint = sha;
+    return {};
+}
 
-    spdlog::info("TrainingManager: Stopping training...");
-    stop_requested_.store(true);
-
-    // Stop the executor - this is critical!
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (current_executor_) {
-            current_executor_->Stop();
+// Look only at corresponding float tensors at the *same* optimizer step.
+// Shape, metadata, scheduler and integer changes have no comparable float cell.
+void FirstReplayDifference(const std::filesystem::path& target, const CheckpointManifestV2& expected,
+                           const std::filesystem::path& computed, const CheckpointManifestV2& actual,
+                           CheckpointPayloadKind kind, const std::function<bool()>& stop, ReplayDifference& out) {
+    if (kind != CheckpointPayloadKind::ModelParameters && kind != CheckpointPayloadKind::OptimizerState) return;
+    CheckpointPreview left,right;
+    std::string error;
+    if (!ReadCheckpointPreview(target,expected,left,error) || !ReadCheckpointPreview(computed,actual,right,error) ||
+        left.step != right.step) return;
+    const auto open = [kind](const auto& folder, const auto& manifest) {
+        for (const auto& part : manifest.payloads)
+            if (part.kind == kind && IsSafeCheckpointPayloadPath(part.relative_path))
+                return std::ifstream(folder/part.relative_path,std::ios::binary);
+        return std::ifstream{};
+    };
+    auto a = open(target,expected), b = open(computed,actual);
+    const bool model = kind == CheckpointPayloadKind::ModelParameters;
+    const auto& other = model ? right.model : right.state;
+    for (const auto& [name,slice] : model ? left.model : left.state) {
+        const auto found = other.find(name);
+        if (slice.values.empty() || found == other.end() || found->second.values.empty() ||
+            found->second.shape != slice.shape) continue;
+        a.seekg(slice.data_offset);
+        b.seekg(found->second.data_offset);
+        float x[1024], y[1024];
+        for (size_t start = 0; start < slice.elements; start += 1024) {
+            if (stop()) return;
+            const size_t count = std::min<size_t>(1024,slice.elements-start);
+            if (!a.read(reinterpret_cast<char*>(x),count*sizeof(float)) ||
+                !b.read(reinterpret_cast<char*>(y),count*sizeof(float))) return;
+            for (size_t i = 0; i < count; ++i) {
+                if (!std::memcmp(x+i,y+i,sizeof(float))) continue;
+                const auto slash = name.find('/');
+                out.parameter = model ? name : name.substr(slash+1);
+                out.role = model ? "Parameter" : name.substr(0,slash);
+                out.shape = slice.shape;
+                out.offset = start+i;
+                out.expected = x[i];
+                out.actual = y[i];
+                out.step = left.step;
+                return;
+            }
         }
-    }
-
-    // Cancel the async task
-    uint64_t task_id = current_task_id_.load();
-    if (task_id != 0) {
-        AsyncTaskManager::Instance().Cancel(task_id);
     }
 }
 
-void TrainingManager::StopTrainingWithCheckpoint() {
-    if (!is_training_.load()) return;
-    if (!run_keeps_checkpoints_.load()) {
-        StopTraining();
-        return;
+std::string RestartRefusal(const std::string& run, const CheckpointView& start,
+                           const CheckpointView& end, const StudioRestart& inputs) {
+    if (!inputs.error.empty()) return inputs.error;
+    const auto& config = inputs.config;
+    if (!inputs.recipe || !inputs.recipe.replay_table || config.embedding_output || config.generation_preview.enabled ||
+        config.learning_rate_range.enabled || config.HasFields() || config.sequence_batch.enabled)
+        return "Only single-table runs without external training outputs can be reconstructed.";
+    const auto& a = start.Runtime();
+    const auto& b = end.Runtime();
+    if (!std::in_range<int>(a.model_seed) || !std::in_range<int>(a.dataloader_seed))
+        return "Recorded seeds exceed the training configuration range.";
+    if (run.empty() || start.Summary().run_id != run || end.Summary().run_id != run ||
+        start.Summary().kind != CheckpointKind::Resume || !start.Summary().can_resume ||
+        !start.Summary().not_exact.empty() || !end.Summary().not_exact.empty() ||
+        a.in_epoch || b.in_epoch || a.optimizer_step_count >= b.optimizer_step_count ||
+        a.completed_epoch >= b.completed_epoch || !a.data_order_exact || !b.data_order_exact ||
+        a.model_seed < 0 || a.dataloader_seed < 0 || a.model_seed != b.model_seed ||
+        a.dataloader_seed != b.dataloader_seed || config.epochs != a.plan.epochs || config.batch_size != a.plan.batch_size)
+        return "Resume cursor, batch schedule, seeds or exact data order unavailable.";
+    auto local = inputs.identity;
+    const auto& old = start.Identity();
+    if (old.graph_fingerprint.empty() || local.graph_fingerprint != old.graph_fingerprint ||
+        old.graph_fingerprint != end.Identity().graph_fingerprint || old.graph_json.empty() ||
+        old.graph_json != end.Identity().graph_json || local.graph_json != old.graph_json)
+        return "The open graph or saved graph changed.";
+    if (old.dataset_manifest_json.find("\"replay_sha256\"") == std::string::npos)
+        return "Legacy recording. The data file has no saved byte digest.";
+    std::string error;
+    if (!start.MatchesReplayEnvironment(end,error)) return error.empty() ? "Runtime mismatch." : error;
+    if (a.best) {
+        const std::filesystem::path name = a.best->folder;
+        if (name != name.filename() || name.string().rfind("best-",0) != 0) return "Invalid Best reference.";
+        std::string digest;
+        if (!Sha256File(start.Path().parent_path()/name/"manifest.json",digest,error) ||
+            digest != a.best->manifest_sha256) return "The linked Best manifest is missing or changed.";
+        const auto best = OpenCheckpoint(start.Path().parent_path()/name,error);
+        if (!best || best->Summary().kind != CheckpointKind::Best || best->Summary().run_id != run)
+            return "Missing or invalid linked Best. " + error;
     }
-    spdlog::info("TrainingManager: Stopping training, keeping a resume checkpoint...");
-    stop_with_checkpoint_requested_.store(true);
-    stop_requested_.store(true);
+    Device::ActivateProcessDeviceOnThisThread();
+    const auto device = ArrayFireBackendNameForContext(static_cast<int>(af::getActiveBackend())) +
+                        ":" + std::to_string(af::getDevice());
+    if (a.plan.execution_device != device) return "Select the recorded device " + a.plan.execution_device + ".";
+    if (auto why = IdentifyTable(local,inputs.recipe); !why.empty()) return why;
+    if (local.dataset_fingerprint != old.dataset_fingerprint ||
+        local.dataset_manifest_json != old.dataset_manifest_json ||
+        old.dataset_manifest_json != end.Identity().dataset_manifest_json ||
+        old.dataset_fingerprint != end.Identity().dataset_fingerprint)
+        return "The local file, prepared rows or schema changed.";
+    return {};
+}
+} // namespace
+
+std::string CheckStudioRestart(const std::string& run, const std::filesystem::path& from,
+                               const std::filesystem::path& target, const StudioRestart& inputs) {
+    std::string error;
+    const auto start = OpenCheckpoint(from,error);
+    if (!start) return error;
+    const auto end = OpenCheckpoint(target,error);
+    if (!end) return error;
+    return RestartRefusal(run,*start,*end,inputs);
+}
+
+bool TrainingManager::CanReplay(const std::string& run) const {
+    std::lock_guard lock(mutex_);
+    return !IsTrainingActive() && replay_recipe_ && replay_recipe_->run == run;
+}
+
+std::string TrainingManager::VerifyReplay(const std::string& run, const std::filesystem::path& from,
+                                          const std::filesystem::path& target, const std::function<bool()>& cancelled,
+                                          const StudioRestart* restart, ReplayDifference* difference) {
+    if (difference) *difference = {};
+    TrainingActivity verification_activity(TrainingActivity::Kind::Replay);
+    if (!verification_activity) return "Replay requires an idle training runtime.";
+    namespace fs = std::filesystem;
+    std::shared_ptr<const ReplayRecipe> source;
+    {
+        std::lock_guard lock(mutex_);
+        if (IsTrainingActive() || (!restart && (!replay_recipe_ || replay_recipe_->run != run)))
+            return "Replay requires the latest finished local training recipe.";
+        if (!restart) source = replay_recipe_;
+        stop_requested_ = false;
+        replaying_ = true;
+    }
+    struct Done {
+        std::atomic<bool>& active;
+        ~Done() { active = false; }
+    } done{replaying_};
+    const auto stop = [&] { return stop_requested_.load() || cancelled(); };
+    if (plugin::PluginTrainingHookManager::Instance().GetHookCount())
+        return "Replay unavailable while training plug-ins are attached.";
+    Device::ActivateProcessDeviceOnThisThread();
+    const auto device = CurrentThreadModelDevice();
+    if (!device || (source && (device->type != source->device.type || device->device_id != source->device.device_id)))
+        return "Select the original training device before replay.";
+    std::string error;
+    const auto start = OpenCheckpoint(from, error);
+    if (!start) return error;
+    const auto end = OpenCheckpoint(target, error);
+    if (!end) return error;
+    if (restart) {
+        const auto why = RestartRefusal(run,*start,*end,*restart);
+        if (!why.empty()) return "Read only. " + why;
+        auto identity = start->Identity();
+        identity.partition_fingerprint.clear(); // require the rebuilt batcher to produce its own
+        source = std::make_shared<ReplayRecipe>(ReplayRecipe{run,restart->recipe,restart->config,identity,*device});
+    }
+    const auto& a = start->Runtime();
+    const auto& b = end->Runtime();
+    if (start->Summary().run_id != run || end->Summary().run_id != run ||
+        start->Summary().kind != CheckpointKind::Resume || !start->Summary().can_resume ||
+        a.in_epoch || b.in_epoch || a.optimizer_step_count >= b.optimizer_step_count ||
+        a.completed_epoch >= b.completed_epoch || !a.data_order_exact || !b.data_order_exact ||
+        a.model_seed < 0 || a.model_seed != b.model_seed || a.dataloader_seed != b.dataloader_seed ||
+        a.plan.execution_device != b.plan.execution_device || a.plan.epochs != b.plan.epochs ||
+        source->identity.graph_fingerprint.empty() || start->Identity().graph_fingerprint != source->identity.graph_fingerprint)
+        return "No compatible earlier Resume checkpoint with exact data order and seeds.";
+    const auto plan = CheckResumePlan(start->Identity(), a.plan, end->Identity(), b.plan);
+    if (!plan.refusal.empty()) return plan.refusal;
+    if (!plan.not_exact.empty()) return plan.not_exact;
+    if (stop()) return "Replay cancelled.";
+    // SetResumeFrom uses the source's parent as its writable timeline. Copy only
+    // verified inventory files into a newly owned directory, never the source run.
+    const auto root = GetDebugRunRoot();
+    if (!root.is_absolute()) return "No private debug folder is available.";
+    const fs::path dir = root / ("verify-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!fs::create_directory(dir)) return "Could not allocate a separate replay folder.";
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); }
+    } cleanup{dir};
+    StudioReplayScope verification(dir);
+    const auto stage = [&](const fs::path& path) {
+        const auto manifest = LoadCheckpointManifestV2(path, error);
+        if (!manifest || manifest->run_id != run || path.filename().empty()) return false;
+        const auto copy = dir / path.filename();
+        fs::create_directory(copy);
+        for (const auto& part : manifest->payloads) {
+            if (!IsSafeCheckpointPayloadPath(part.relative_path) || stop()) return false;
+            fs::create_directories((copy / part.relative_path).parent_path());
+            fs::copy_file(path / part.relative_path, copy / part.relative_path);
+        }
+        fs::copy_file(path / "manifest.json", copy / "manifest.json");
+        return OpenCheckpoint(copy, error).has_value();
+    };
+    if (!stage(from)) return stop() ? "Replay cancelled." : "Could not verify the staged source. " + error;
+    if (a.best) {
+        const fs::path name = a.best->folder;
+        if (name != name.filename() || name.string().rfind("best-", 0) != 0 ||
+            !stage(from.parent_path()/name)) return "The earlier Resume point needs its verified Best checkpoint.";
+    }
+    auto config = source->config;
+    if (restart) {
+        // RestartRefusal checked both recorded seeds before narrowing.
+        config.model_seed = static_cast<int>(a.model_seed);
+        config.dataloader_seed = static_cast<int>(a.dataloader_seed);
+    }
+    config.initialize_from_checkpoint.clear();
+    config.initialize_from_weights_file.clear();
+    config.checkpoint_dir = dir.string();
+    auto worker = source->recipe.make(config, a.plan.batch_size, error);
+    if (!worker) return "Cannot reconstruct the batchers. " + error;
+    worker->SetGpuWaitHooks({{}, stop});
+    worker->EnableResumeCheckpoints(source->identity, 2);
+    worker->SetResumeFrom(dir/from.filename());
+    fs::path computed;
+    worker->SetResumeCheckpointCallback([&](const fs::path& path, int epoch, int batch) {
+        if (epoch == b.completed_epoch && !batch) { computed = path; worker->Stop(); }
+    });
+    worker->Train(a.plan.epochs, a.plan.batch_size, [&](int, int, int, float, float) {
+        if (stop()) worker->Stop();
+    });
+    if (stop()) return "Replay cancelled.";
+    if (computed.empty()) return "Replay did not reach the target. " + worker->GetMetrics().terminal_reason;
+    const auto replay = OpenCheckpoint(computed, error);
+    if (!replay) return error;
+    if (restart && !replay->MatchesReplayEnvironment(*end,error))
+        return "Replay diverged. " + error;
+    const auto actual = LoadCheckpointManifestV2(computed, error);
+    const auto expected = LoadCheckpointManifestV2(target, error);
+    if (!expected || !actual) return error;
+    const auto digest = [](const auto& manifest, CheckpointPayloadKind kind) {
+        for (const auto& part : manifest.payloads) if (part.kind == kind) return part.sha256;
+        return std::string{};
+    };
+    const auto& r = replay->Runtime();
+    if (r.completed_epoch != b.completed_epoch || r.optimizer_step_count != b.optimizer_step_count ||
+        r.scheduler_step_count != b.scheduler_step_count || r.in_epoch || !r.data_order_exact ||
+        r.model_seed != b.model_seed || r.dataloader_seed != b.dataloader_seed ||
+        r.plan.execution_device != b.plan.execution_device) return "Replay diverged in the runtime cursor, device or data order.";
+    for (const auto kind : {CheckpointPayloadKind::ModelParameters, CheckpointPayloadKind::OptimizerState,
+                            CheckpointPayloadKind::SchedulerState}) {
+        if (digest(*actual, kind) != digest(*expected, kind)) {
+            if (difference) FirstReplayDifference(target,*expected,computed,*actual,kind,stop,*difference);
+            if (stop()) return "Replay cancelled.";
+            return "Replay diverged in " + ToString(kind) + " at step " + std::to_string(b.optimizer_step_count);
+        }
+    }
+    return "Replay matched model, optimizer, scheduler and cursor at step " + std::to_string(b.optimizer_step_count);
+}
+
+void TrainingManager::StopTraining() {
+    if (replaying_) { stop_requested_ = true; return; }
+    RequestTrainingStop(false);
+}
+
+void TrainingManager::StopTrainingWithCheckpoint() {
+    RequestTrainingStop(true);
+}
+
+void TrainingManager::RequestTrainingStop(bool keep_checkpoint) {
+    if (!is_training_.load()) return;
+    const auto id = current_task_id_.load();
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (current_executor_) current_executor_->StopWithCheckpoint();
+        if (!is_training_.load() || current_task_id_.load() != id) return;
+        const bool keep = keep_checkpoint && run_keeps_checkpoints_.load();
+        spdlog::info("TrainingManager: Stopping training (keep checkpoint: {})", keep);
+        stop_with_checkpoint_requested_.store(keep);
+        stop_requested_.store(true);
+        if (current_executor_) {
+            if (keep) current_executor_->StopWithCheckpoint();
+            else current_executor_->Stop();
+        }
     }
-    if (const uint64_t task_id = current_task_id_.load(); task_id != 0) AsyncTaskManager::Instance().Cancel(task_id);
+    // Cancel calls the tracker's interrupt synchronously. Use the original
+    // id outside mutex_ even if another run starts in the meantime.
+    if (id != 0) AsyncTaskManager::Instance().Cancel(id);
 }
 
 void TrainingManager::WaitForTrainingStop() {
@@ -726,6 +1021,7 @@ bool TrainingManager::IsPaused() const {
 }
 
 void TrainingManager::TrainingThreadFunc(
+    std::shared_ptr<ProgressTask> result,
     TrainingRecipe recipe,
     TrainingConfiguration config,
     std::optional<TrainingExecutor::LayerSnapshotSchedule> layer_snapshots,
@@ -756,6 +1052,16 @@ void TrainingManager::TrainingThreadFunc(
         // The run's identity and resume checkpoints (TOFIX242 2.6h): written
         // in its folder at epoch ends; a resume continues its checkpoint.
         if (made && run_checkpoints) {
+            if (run_checkpoints->live && run_checkpoints->keep > 0 && run_checkpoints->resume_from.empty() &&
+                recipe.replay_table && !stop_requested_.load()) {
+                try {
+                    const auto why = IdentifyTable(run_checkpoints->identity,recipe);
+                    if (!why.empty()) spdlog::info("Studio Debugger: restart replay unavailable. {}",why);
+                } catch (const std::exception& e) {
+                    spdlog::warn("Studio Debugger: restart input verification unavailable. {}",e.what());
+                }
+            }
+            made->SetStudioDebug(std::move(run_checkpoints->studio_graph), run_checkpoints->live);
             if (run_checkpoints->keep > 0) made->EnableResumeCheckpoints(run_checkpoints->identity, run_checkpoints->keep);
             else made->SetRunIdentity(run_checkpoints->identity);
             if (!run_checkpoints->resume_from.empty()) made->SetResumeFrom(run_checkpoints->resume_from);
@@ -1266,6 +1572,13 @@ void TrainingManager::TrainingThreadFunc(
         cached_metrics_ = final_metrics;
     }
 
+    // Make errors and stops before Train have no executor to close the trace.
+    // The collector checks identity and active state under the same lock.
+    TrainingTraceCollector::Instance().RecordTerminalEvent(
+        final_metrics.terminal_status, final_metrics.terminal_reason,
+        final_metrics.current_epoch, final_metrics.train_loss, final_metrics.train_accuracy,
+        trace_started_ns_);
+
     // A range test leaves the Dashboard's runs and the trained model alone;
     // one whose run could not be made still records its outcome (the failure).
     const bool range_test = (exec ? exec->GetConfig() : config).learning_rate_range.enabled;
@@ -1306,7 +1619,7 @@ void TrainingManager::TrainingThreadFunc(
             std::strftime(hhmm, sizeof(hhmm), "%H:%M", &local);
             record.finished_at = hhmm;
             // Another run (an RL run) may have started its own trace since.
-            const auto trace = TrainingTraceCollector::Instance().Snapshot();
+            const auto trace = TrainingTraceCollector::LatestDeviceTrace();
             if (trace_started_ns_ != 0 && TrainingTraceCollector::Instance().RunStartedNs() == trace_started_ns_) {
                 record.device_backend = trace.effective_backend;
                 record.device_name = trace.effective_device_name;
@@ -1377,6 +1690,13 @@ void TrainingManager::TrainingThreadFunc(
                 completed_config.dataset_roles.train.label_column.empty()
                     ? completed_config.target.primary_column
                     : completed_config.dataset_roles.train.label_column;
+            if (success && info->model_device && run_checkpoints && run_checkpoints->live &&
+                run_checkpoints->resume_from.empty() && !config.embedding_output && !config.generation_preview.enabled &&
+                !config.learning_rate_range.enabled && !config.HasFields()) {
+                const auto id = run_checkpoints->live->Read().run;
+                if (!id.empty()) replay_recipe_ = std::make_shared<ReplayRecipe>(
+                    ReplayRecipe{id, recipe, config, run_checkpoints->identity, *info->model_device});
+            }
             last_trained_model_ = current_executor_->ReleaseModel();
             last_optimizer_ = current_executor_->ReleaseOptimizer();
             last_metrics_ = std::move(metrics);
@@ -1398,10 +1718,17 @@ void TrainingManager::TrainingThreadFunc(
         spdlog::info("TrainingManager: Training stopped");
     }
 
-    current_task_id_.store(0);
-    // The next start may join us while holding mutex_. No callbacks, manager
-    // access or cleanup requiring that mutex may follow this publication.
-    is_training_.store(false);
+    result->status = final_metrics.terminal_status;
+    result->message = BuildTrainingTaskTerminalMessage(final_metrics);
+    {
+        std::lock_guard<std::mutex> lock(metrics_mutex_);
+        result->done = true;
+        current_task_id_.store(0);
+        // The next start may join us while holding mutex_. No callbacks, manager
+        // access or cleanup requiring that mutex may follow this publication.
+        is_training_.store(false);
+    }
+    result->ready.notify_one();
 }
 
 std::string TrainingManager::SetActiveModelDecision(const ModelDecision& decision) {

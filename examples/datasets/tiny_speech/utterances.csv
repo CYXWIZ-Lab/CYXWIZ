@@ -1,0 +1,361 @@
+file,text,speaker,durations
+wavs/u000.wav,mu naf,low,5 6 4 5 8 5
+wavs/u001.wav,su is,mid,5 5 3 5 5
+wavs/u002.wav,in lo,high,4 3 2 3 5
+wavs/u003.wav,nen nef lun,low,5 8 5 4 5 8 5 4 5 6 5
+wavs/u004.wav,se fus,mid,5 6 3 4 5 5
+wavs/u005.wav,me us,high,3 5 2 4 4
+wavs/u006.wav,ma so,low,5 8 4 6 8
+wavs/u007.wav,ma in fu,mid,4 6 3 5 4 3 4 5
+wavs/u008.wav,o u,high,5 2 4
+wavs/u009.wav,i i mem,low,6 4 6 4 5 8 5
+wavs/u010.wav,a u nil,mid,6 3 5 3 4 5 4
+wavs/u011.wav,mi ul u,high,3 4 2 4 3 2 4
+wavs/u012.wav,on lo mam,low,8 5 4 5 8 4 5 8 5
+wavs/u013.wav,no la,mid,4 6 3 4 6
+wavs/u014.wav,mo e,high,3 5 2 5
+wavs/u015.wav,sin si sum,low,6 6 5 4 6 6 4 6 6 5
+wavs/u016.wav,es u,mid,6 5 3 5
+wavs/u017.wav,na fil le,high,3 5 2 3 4 3 2 3 5
+wavs/u018.wav,sas lu,low,6 8 6 4 5 6
+wavs/u019.wav,nel li suf,mid,4 6 4 3 4 5 3 5 5 4
+wavs/u020.wav,se lis,high,4 5 2 3 4 4
+wavs/u021.wav,e fo,low,8 4 5 8
+wavs/u022.wav,ful nuf mo,mid,4 5 4 3 4 5 4 3 4 6
+wavs/u023.wav,sen fel,high,4 5 3 2 3 5 3
+wavs/u024.wav,lum,low,5 6 5
+wavs/u025.wav,u si,mid,5 3 5 5
+wavs/u026.wav,fem,high,3 5 3
+wavs/u027.wav,in no ne,low,6 5 4 5 8 4 5 8
+wavs/u028.wav,fa fi,mid,4 6 3 4 5
+wavs/u029.wav,na fo,high,3 5 2 3 5
+wavs/u030.wav,fon ses mus,low,5 8 5 4 6 8 6 4 5 6 6
+wavs/u031.wav,u a,mid,5 3 6
+wavs/u032.wav,ni i so,high,3 4 2 4 2 4 5
+wavs/u033.wav,mem i,low,5 8 5 4 6
+wavs/u034.wav,no mus,mid,4 6 3 4 5 5
+wavs/u035.wav,mul o a,high,3 4 3 2 5 2 5
+wavs/u036.wav,no fol,low,5 8 4 5 8 5
+wavs/u037.wav,fan le mi,mid,4 6 4 3 4 6 3 4 5
+wavs/u038.wav,al su,high,5 3 2 4 4
+wavs/u039.wav,mo su,low,5 8 4 6 6
+wavs/u040.wav,mun so mes,mid,4 5 4 3 5 6 3 4 6 5
+wavs/u041.wav,lu san in,high,3 4 2 4 5 3 2 4 3
+wavs/u042.wav,nom,low,5 8 5
+wavs/u043.wav,sif mul,mid,5 5 4 3 4 5 4
+wavs/u044.wav,so u sen,high,4 5 2 4 2 4 5 3
+wavs/u045.wav,lom mu,low,5 8 5 4 5 6
+wavs/u046.wav,lis nu,mid,4 5 5 3 4 5
+wavs/u047.wav,si mi,high,4 4 2 3 4
+wavs/u048.wav,mol,low,5 8 5
+wavs/u049.wav,san,mid,5 6 4
+wavs/u050.wav,li nof laf,high,3 4 2 3 5 3 2 3 5 3
+wavs/u051.wav,lul,low,5 6 5
+wavs/u052.wav,mi fo fe,mid,4 5 3 4 6 3 4 6
+wavs/u053.wav,lel,high,3 5 3
+wavs/u054.wav,fi la i,low,5 6 4 5 8 4 6
+wavs/u055.wav,se lu,mid,5 6 3 4 5
+wavs/u056.wav,nen um,high,3 5 3 2 4 3
+wavs/u057.wav,ef e,low,8 5 4 8
+wavs/u058.wav,e is lon,mid,6 3 5 5 3 4 6 4
+wavs/u059.wav,fa na i,high,3 5 2 3 5 2 4
+wavs/u060.wav,i se,low,6 4 6 8
+wavs/u061.wav,lon fo fo,mid,4 6 4 3 4 6 3 4 6
+wavs/u062.wav,mol mul,high,3 5 3 2 3 4 3
+wavs/u063.wav,a son,low,8 4 6 8 5
+wavs/u064.wav,fas mo,mid,4 6 5 3 4 6
+wavs/u065.wav,lo fi,high,3 5 2 3 4
+wavs/u066.wav,sol mo,low,6 8 5 4 5 8
+wavs/u067.wav,faf fo,mid,4 6 4 3 4 6
+wavs/u068.wav,il fe,high,4 3 2 3 5
+wavs/u069.wav,e lim,low,8 4 5 6 5
+wavs/u070.wav,il so,mid,5 4 3 5 6
+wavs/u071.wav,e le,high,5 2 3 5
+wavs/u072.wav,ses,low,6 8 6
+wavs/u073.wav,sel,mid,5 6 4
+wavs/u074.wav,fin,high,3 4 3
+wavs/u075.wav,lis se,low,5 6 6 4 6 8
+wavs/u076.wav,sos lol fem,mid,5 6 5 3 4 6 4 3 4 6 4
+wavs/u077.wav,la e,high,3 5 2 5
+wavs/u078.wav,me sif,low,5 8 4 6 6 5
+wavs/u079.wav,su nin lim,mid,5 5 3 4 5 4 3 4 5 4
+wavs/u080.wav,af no fun,high,5 3 2 3 5 2 3 4 3
+wavs/u081.wav,lon,low,5 8 5
+wavs/u082.wav,mi ne,mid,4 5 3 4 6
+wavs/u083.wav,na nof,high,3 5 2 3 5 3
+wavs/u084.wav,os su,low,8 6 4 6 6
+wavs/u085.wav,sa su si,mid,5 6 3 5 5 3 5 5
+wavs/u086.wav,e sen,high,5 2 4 5 3
+wavs/u087.wav,ef fa mum,low,8 5 4 5 8 4 5 6 5
+wavs/u088.wav,fa ni,mid,4 6 3 4 5
+wavs/u089.wav,al so sin,high,5 3 2 4 5 2 4 4 3
+wavs/u090.wav,ni u if,low,5 6 4 6 4 6 5
+wavs/u091.wav,sa um a,mid,5 6 3 5 4 3 6
+wavs/u092.wav,a nis na,high,5 2 3 4 4 2 3 5
+wavs/u093.wav,na sa,low,5 8 4 6 8
+wavs/u094.wav,lo fa si,mid,4 6 3 4 6 3 5 5
+wavs/u095.wav,ne sal,high,3 5 2 4 5 3
+wavs/u096.wav,fal o,low,5 8 5 4 8
+wavs/u097.wav,e es li,mid,6 3 6 5 3 4 5
+wavs/u098.wav,lu fu,high,3 4 2 3 4
+wavs/u099.wav,faf,low,5 8 5
+wavs/u100.wav,mal mu sa,mid,4 6 4 3 4 5 3 5 6
+wavs/u101.wav,nin,high,3 4 3
+wavs/u102.wav,nas a e,low,5 8 6 4 8 4 8
+wavs/u103.wav,me na,mid,4 6 3 4 6
+wavs/u104.wav,fem la,high,3 5 3 2 3 5
+wavs/u105.wav,is fi sa,low,6 6 4 5 6 4 6 8
+wavs/u106.wav,fe sa,mid,4 6 3 5 6
+wavs/u107.wav,na nas,high,3 5 2 3 5 4
+wavs/u108.wav,mis mi mof,low,5 6 6 4 5 6 4 5 8 5
+wavs/u109.wav,nif,mid,4 5 4
+wavs/u110.wav,fa ne le,high,3 5 2 3 5 2 3 5
+wavs/u111.wav,nal maf e,low,5 8 5 4 5 8 5 4 8
+wavs/u112.wav,fas mu nif,mid,4 6 5 3 4 5 3 4 5 4
+wavs/u113.wav,fi fom,high,3 4 2 3 5 3
+wavs/u114.wav,ne fi,low,5 8 4 5 6
+wavs/u115.wav,fim ul fu,mid,4 5 4 3 5 4 3 4 5
+wavs/u116.wav,mos,high,3 5 4
+wavs/u117.wav,len ma mu,low,5 8 5 4 5 8 4 5 6
+wavs/u118.wav,si son us,mid,5 5 3 5 6 4 3 5 5
+wavs/u119.wav,si u e,high,4 4 2 4 2 5
+wavs/u120.wav,fu le,low,5 6 4 5 8
+wavs/u121.wav,li fo,mid,4 5 3 4 6
+wavs/u122.wav,sul mol,high,4 4 3 2 3 5 3
+wavs/u123.wav,na ne,low,5 8 4 5 8
+wavs/u124.wav,maf um mem,mid,4 6 4 3 5 4 3 4 6 4
+wavs/u125.wav,mon me fom,high,3 5 3 2 3 5 2 3 5 3
+wavs/u126.wav,lan,low,5 8 5
+wavs/u127.wav,sin lon mel,mid,5 5 4 3 4 6 4 3 4 6 4
+wavs/u128.wav,non i,high,3 5 3 2 4
+wavs/u129.wav,u fa ma,low,6 4 5 8 4 5 8
+wavs/u130.wav,uf ol,mid,5 4 3 6 4
+wavs/u131.wav,se los si,high,4 5 2 3 5 4 2 4 4
+wavs/u132.wav,li am,low,5 6 4 8 5
+wavs/u133.wav,su no fu,mid,5 5 3 4 6 3 4 5
+wavs/u134.wav,fos,high,3 5 4
+wavs/u135.wav,fi mu,low,5 6 4 5 6
+wavs/u136.wav,fas me,mid,4 6 5 3 4 6
+wavs/u137.wav,mal li,high,3 5 3 2 3 4
+wavs/u138.wav,e li,low,8 4 5 6
+wavs/u139.wav,nu us,mid,4 5 3 5 5
+wavs/u140.wav,mam u,high,3 5 3 2 4
+wavs/u141.wav,mos sos,low,5 8 6 4 6 8 6
+wavs/u142.wav,lo of,mid,4 6 3 6 4
+wavs/u143.wav,lus,high,3 4 4
+wavs/u144.wav,mi sol e,low,5 6 4 6 8 5 4 8
+wavs/u145.wav,les,mid,4 6 5
+wavs/u146.wav,is lu,high,4 4 2 3 4
+wavs/u147.wav,fem of mil,low,5 8 5 4 8 5 4 5 6 5
+wavs/u148.wav,ol mi un,mid,6 4 3 4 5 3 5 4
+wavs/u149.wav,o fa,high,5 2 3 5
+wavs/u150.wav,su faf,low,6 6 4 5 8 5
+wavs/u151.wav,nen mo nal,mid,4 6 4 3 4 6 3 4 6 4
+wavs/u152.wav,muf fu al,high,3 4 3 2 3 4 2 5 3
+wavs/u153.wav,fa i,low,5 8 4 6
+wavs/u154.wav,nan a es,mid,4 6 4 3 6 3 6 5
+wavs/u155.wav,su sul no,high,4 4 2 4 4 3 2 3 5
+wavs/u156.wav,lul me mo,low,5 6 5 4 5 8 4 5 8
+wavs/u157.wav,fu us son,mid,4 5 3 5 5 3 5 6 4
+wavs/u158.wav,i lef,high,4 2 3 5 3
+wavs/u159.wav,om no su,low,8 5 4 5 8 4 6 6
+wavs/u160.wav,fos lal se,mid,4 6 5 3 4 6 4 3 5 6
+wavs/u161.wav,mem le so,high,3 5 3 2 3 5 2 4 5
+wavs/u162.wav,mo mul lu,low,5 8 4 5 6 5 4 5 6
+wavs/u163.wav,am as le,mid,6 4 3 6 5 3 4 6
+wavs/u164.wav,fom mo lu,high,3 5 3 2 3 5 2 3 4
+wavs/u165.wav,lo mel o,low,5 8 4 5 8 5 4 8
+wavs/u166.wav,sa so ne,mid,5 6 3 5 6 3 4 6
+wavs/u167.wav,om mo,high,5 3 2 3 5
+wavs/u168.wav,nus nu,low,5 6 6 4 5 6
+wavs/u169.wav,se o,mid,5 6 3 6
+wavs/u170.wav,nel fof u,high,3 5 3 2 3 5 3 2 4
+wavs/u171.wav,sal nun mi,low,6 8 5 4 5 6 5 4 5 6
+wavs/u172.wav,nu no,mid,4 5 3 4 6
+wavs/u173.wav,nus me,high,3 4 4 2 3 5
+wavs/u174.wav,in a il,low,6 5 4 8 4 6 5
+wavs/u175.wav,u u,mid,5 3 5
+wavs/u176.wav,ni fu i,high,3 4 2 3 4 2 4
+wavs/u177.wav,nis,low,5 6 6
+wavs/u178.wav,su si i,mid,5 5 3 5 5 3 5
+wavs/u179.wav,so su,high,4 5 2 4 4
+wavs/u180.wav,fu sif,low,5 6 4 6 6 5
+wavs/u181.wav,lu lif,mid,4 5 3 4 5 4
+wavs/u182.wav,i nen mo,high,4 2 3 5 3 2 3 5
+wavs/u183.wav,fu e uf,low,5 6 4 8 4 6 5
+wavs/u184.wav,u mi fi,mid,5 3 4 5 3 4 5
+wavs/u185.wav,nan,high,3 5 3
+wavs/u186.wav,un u em,low,6 5 4 6 4 8 5
+wavs/u187.wav,ol om mu,mid,6 4 3 6 4 3 4 5
+wavs/u188.wav,a nu mo,high,5 2 3 4 2 3 5
+wavs/u189.wav,i faf mu,low,6 4 5 8 5 4 5 6
+wavs/u190.wav,le na,mid,4 6 3 4 6
+wavs/u191.wav,mil lin mi,high,3 4 3 2 3 4 3 2 3 4
+wavs/u192.wav,sam lu,low,6 8 5 4 5 6
+wavs/u193.wav,si no,mid,5 5 3 4 6
+wavs/u194.wav,nif o sa,high,3 4 3 2 5 2 4 5
+wavs/u195.wav,no fe fu,low,5 8 4 5 8 4 5 6
+wavs/u196.wav,mul sa,mid,4 5 4 3 5 6
+wavs/u197.wav,fon,high,3 5 3
+wavs/u198.wav,am mo,low,8 5 4 5 8
+wavs/u199.wav,nu lo a,mid,4 5 3 4 6 3 6
+wavs/u200.wav,mis me so,high,3 4 4 2 3 5 2 4 5
+wavs/u201.wav,ul sef,low,6 5 4 6 8 5
+wavs/u202.wav,ma es sil,mid,4 6 3 6 5 3 5 5 4
+wavs/u203.wav,mo mul,high,3 5 2 3 4 3
+wavs/u204.wav,mal an os,low,5 8 5 4 8 5 4 8 6
+wavs/u205.wav,mef i o,mid,4 6 4 3 5 3 6
+wavs/u206.wav,i ma mo,high,4 2 3 5 2 3 5
+wavs/u207.wav,me su,low,5 8 4 6 6
+wavs/u208.wav,sif i,mid,5 5 4 3 5
+wavs/u209.wav,fa a,high,3 5 2 5
+wavs/u210.wav,no nen,low,5 8 4 5 8 5
+wavs/u211.wav,mil e a,mid,4 5 4 3 6 3 6
+wavs/u212.wav,fe no fuf,high,3 5 2 3 5 2 3 4 3
+wavs/u213.wav,sa a,low,6 8 4 8
+wavs/u214.wav,ni fes,mid,4 5 3 4 6 5
+wavs/u215.wav,ma a es,high,3 5 2 5 2 5 4
+wavs/u216.wav,nef man,low,5 8 5 4 5 8 5
+wavs/u217.wav,su me,mid,5 5 3 4 6
+wavs/u218.wav,i fu nos,high,4 2 3 4 2 3 5 4
+wavs/u219.wav,o e,low,8 4 8
+wavs/u220.wav,ne o u,mid,4 6 3 6 3 5
+wavs/u221.wav,na sal,high,3 5 2 4 5 3
+wavs/u222.wav,sun,low,6 6 5
+wavs/u223.wav,na me fil,mid,4 6 3 4 6 3 4 5 4
+wavs/u224.wav,fi sam,high,3 4 2 4 5 3
+wavs/u225.wav,no sa,low,5 8 4 6 8
+wavs/u226.wav,lif sem la,mid,4 5 4 3 5 6 4 3 4 6
+wavs/u227.wav,i ne om,high,4 2 3 5 2 5 3
+wavs/u228.wav,as fel,low,8 6 4 5 8 5
+wavs/u229.wav,nel i,mid,4 6 4 3 5
+wavs/u230.wav,mo a mun,high,3 5 2 5 2 3 4 3
+wavs/u231.wav,lal,low,5 8 5
+wavs/u232.wav,fof,mid,4 6 4
+wavs/u233.wav,lus lel fu,high,3 4 4 2 3 5 3 2 3 4
+wavs/u234.wav,mol fif,low,5 8 5 4 5 6 5
+wavs/u235.wav,me mos fi,mid,4 6 3 4 6 5 3 4 5
+wavs/u236.wav,am im,high,5 3 2 4 3
+wavs/u237.wav,lel in fu,low,5 8 5 4 6 5 4 5 6
+wavs/u238.wav,la sos a,mid,4 6 3 5 6 5 3 6
+wavs/u239.wav,nul sa,high,3 4 3 2 4 5
+wavs/u240.wav,mem,low,5 8 5
+wavs/u241.wav,en na,mid,6 4 3 4 6
+wavs/u242.wav,u non,high,4 2 3 5 3
+wavs/u243.wav,no lan,low,5 8 4 5 8 5
+wavs/u244.wav,is lu le,mid,5 5 3 4 5 3 4 6
+wavs/u245.wav,min,high,3 4 3
+wavs/u246.wav,an san,low,8 5 4 6 8 5
+wavs/u247.wav,ma a fas,mid,4 6 3 6 3 4 6 5
+wavs/u248.wav,saf,high,4 5 3
+wavs/u249.wav,u fal un,low,6 4 5 8 5 4 6 5
+wavs/u250.wav,nu lis,mid,4 5 3 4 5 5
+wavs/u251.wav,lu ol fen,high,3 4 2 5 3 2 3 5 3
+wavs/u252.wav,le min sa,low,5 8 4 5 6 5 4 6 8
+wavs/u253.wav,si men,mid,5 5 3 4 6 4
+wavs/u254.wav,le mi,high,3 5 2 3 4
+wavs/u255.wav,mu mif,low,5 6 4 5 6 5
+wavs/u256.wav,u nes,mid,5 3 4 6 5
+wavs/u257.wav,len,high,3 5 3
+wavs/u258.wav,ma nas,low,5 8 4 5 8 6
+wavs/u259.wav,us los in,mid,5 5 3 4 6 5 3 5 4
+wavs/u260.wav,fam ma fif,high,3 5 3 2 3 5 2 3 4 3
+wavs/u261.wav,fof al i,low,5 8 5 4 8 5 4 6
+wavs/u262.wav,nun mu e,mid,4 5 4 3 4 5 3 6
+wavs/u263.wav,mal a,high,3 5 3 2 5
+wavs/u264.wav,o los a,low,8 4 5 8 6 4 8
+wavs/u265.wav,non ma,mid,4 6 4 3 4 6
+wavs/u266.wav,sa mil faf,high,4 5 2 3 4 3 2 3 5 3
+wavs/u267.wav,min nu,low,5 6 5 4 5 6
+wavs/u268.wav,nus,mid,4 5 5
+wavs/u269.wav,si i mu,high,4 4 2 4 2 3 4
+wavs/u270.wav,me ne,low,5 8 4 5 8
+wavs/u271.wav,so sel,mid,5 6 3 5 6 4
+wavs/u272.wav,e im mis,high,5 2 4 3 2 3 4 4
+wavs/u273.wav,nif o fin,low,5 6 5 4 8 4 5 6 5
+wavs/u274.wav,los me,mid,4 6 5 3 4 6
+wavs/u275.wav,las nu,high,3 5 4 2 3 4
+wavs/u276.wav,mef,low,5 8 5
+wavs/u277.wav,fo so fi,mid,4 6 3 5 6 3 4 5
+wavs/u278.wav,mo li,high,3 5 2 3 4
+wavs/u279.wav,fo o mo,low,5 8 4 8 4 5 8
+wavs/u280.wav,si lef ne,mid,5 5 3 4 6 4 3 4 6
+wavs/u281.wav,len o u,high,3 5 3 2 5 2 4
+wavs/u282.wav,ni mom ne,low,5 6 4 5 8 5 4 5 8
+wavs/u283.wav,lo fil,mid,4 6 3 4 5 4
+wavs/u284.wav,en sum,high,5 3 2 4 4 3
+wavs/u285.wav,los se mi,low,5 8 6 4 6 8 4 5 6
+wavs/u286.wav,le le no,mid,4 6 3 4 6 3 4 6
+wavs/u287.wav,nu fo,high,3 4 2 3 5
+wavs/u288.wav,fif,low,5 6 5
+wavs/u289.wav,mim nof,mid,4 5 4 3 4 6 4
+wavs/u290.wav,e u,high,5 2 4
+wavs/u291.wav,se mi i,low,6 8 4 5 6 4 6
+wavs/u292.wav,fo nu ni,mid,4 6 3 4 5 3 4 5
+wavs/u293.wav,mo i,high,3 5 2 4
+wavs/u294.wav,so nem mil,low,6 8 4 5 8 5 4 5 6 5
+wavs/u295.wav,su nu,mid,5 5 3 4 5
+wavs/u296.wav,no o,high,3 5 2 5
+wavs/u297.wav,fe mi,low,5 8 4 5 6
+wavs/u298.wav,nel am,mid,4 6 4 3 6 4
+wavs/u299.wav,fe a,high,3 5 2 5
+wavs/u300.wav,mo e lul,low,5 8 4 8 4 5 6 5
+wavs/u301.wav,ni nan,mid,4 5 3 4 6 4
+wavs/u302.wav,fes nu,high,3 5 4 2 3 4
+wavs/u303.wav,fa sum,low,5 8 4 6 6 5
+wavs/u304.wav,sa maf,mid,5 6 3 4 6 4
+wavs/u305.wav,a nam se,high,5 2 3 5 3 2 4 5
+wavs/u306.wav,em lu,low,8 5 4 5 6
+wavs/u307.wav,sen,mid,5 6 4
+wavs/u308.wav,fu nef sel,high,3 4 2 3 5 3 2 4 5 3
+wavs/u309.wav,i fe,low,6 4 5 8
+wavs/u310.wav,si me lu,mid,5 5 3 4 6 3 4 5
+wavs/u311.wav,o nan,high,5 2 3 5 3
+wavs/u312.wav,les la,low,5 8 6 4 5 8
+wavs/u313.wav,me se fu,mid,4 6 3 5 6 3 4 5
+wavs/u314.wav,se le,high,4 5 2 3 5
+wavs/u315.wav,num si mi,low,5 6 5 4 6 6 4 5 6
+wavs/u316.wav,lu su,mid,4 5 3 5 5
+wavs/u317.wav,lo nu,high,3 5 2 3 4
+wavs/u318.wav,fo lum e,low,5 8 4 5 6 5 4 8
+wavs/u319.wav,i mo mel,mid,5 3 4 6 3 4 6 4
+wavs/u320.wav,mo lol sun,high,3 5 2 3 5 3 2 4 4 3
+wavs/u321.wav,sun o ne,low,6 6 5 4 8 4 5 8
+wavs/u322.wav,so nin,mid,5 6 3 4 5 4
+wavs/u323.wav,a fos,high,5 2 3 5 4
+wavs/u324.wav,muf lim,low,5 6 5 4 5 6 5
+wavs/u325.wav,me mum,mid,4 6 3 4 5 4
+wavs/u326.wav,e mi,high,5 2 3 4
+wavs/u327.wav,me nes ma,low,5 8 4 5 8 6 4 5 8
+wavs/u328.wav,sim san li,mid,5 5 4 3 5 6 4 3 4 5
+wavs/u329.wav,ul um li,high,4 3 2 4 3 2 3 4
+wavs/u330.wav,nes,low,5 8 6
+wavs/u331.wav,la u i,mid,4 6 3 5 3 5
+wavs/u332.wav,mos no,high,3 5 4 2 3 5
+wavs/u333.wav,e o na,low,8 4 8 4 5 8
+wavs/u334.wav,fu em,mid,4 5 3 6 4
+wavs/u335.wav,os nu,high,5 4 2 3 4
+wavs/u336.wav,len us nuf,low,5 8 5 4 6 6 4 5 6 5
+wavs/u337.wav,os i,mid,6 5 3 5
+wavs/u338.wav,a fe,high,5 2 3 5
+wavs/u339.wav,lu ne lil,low,5 6 4 5 8 4 5 6 5
+wavs/u340.wav,nom sif,mid,4 6 4 3 5 5 4
+wavs/u341.wav,nof mu mas,high,3 5 3 2 3 4 2 3 5 4
+wavs/u342.wav,il fo,low,6 5 4 5 8
+wavs/u343.wav,u am,mid,5 3 6 4
+wavs/u344.wav,na mel su,high,3 5 2 3 5 3 2 4 4
+wavs/u345.wav,fi se la,low,5 6 4 6 8 4 5 8
+wavs/u346.wav,fo mo nel,mid,4 6 3 4 6 3 4 6 4
+wavs/u347.wav,lem fu,high,3 5 3 2 3 4
+wavs/u348.wav,lun,low,5 6 5
+wavs/u349.wav,nu in,mid,4 5 3 5 4
+wavs/u350.wav,fim om lu,high,3 4 3 2 5 3 2 3 4
+wavs/u351.wav,en so,low,8 5 4 6 8
+wavs/u352.wav,mus a li,mid,4 5 5 3 6 3 4 5
+wavs/u353.wav,fen,high,3 5 3
+wavs/u354.wav,sin sam nal,low,6 6 5 4 6 8 5 4 5 8 5
+wavs/u355.wav,i mo,mid,5 3 4 6
+wavs/u356.wav,u muf mis,high,4 2 3 4 3 2 3 4 4
+wavs/u357.wav,e e,low,8 4 8
+wavs/u358.wav,fem nun maf,mid,4 6 4 3 4 5 4 3 4 6 4
+wavs/u359.wav,fil o,high,3 4 3 2 5

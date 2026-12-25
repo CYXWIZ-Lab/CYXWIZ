@@ -6,8 +6,9 @@
 
 namespace cyxwiz {
 
-Tensor ModelOutputsForRows(IExecutableModel& model, const TrainingConfiguration& trained, const Tensor& raw) {
-    const Tensor scaled = NormalizeModelInput(raw, trained.preprocessing, trained.input_shape);
+Tensor ModelOutputsForRows(IExecutableModel& model, const TrainingConfiguration& trained, const Tensor& raw,
+                           const std::vector<std::string>& feature_names) {
+    const Tensor scaled = NormalizeModelInput(raw, trained.preprocessing, trained.input_shape, feature_names);
     model.SetTraining(false);
     return model.Forward(scaled);
 }

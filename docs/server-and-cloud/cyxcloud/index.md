@@ -1,6 +1,6 @@
 ---
 title: CyxCloud
-description: The CyxWiz storage network for datasets: what it is, who joins it, and the pages that run, use and secure it.
+description: "The CyxWiz storage network for datasets: what it is, who joins it, and the pages that run, use and secure it."
 type: landing
 area: server-and-cloud
 audience: operator

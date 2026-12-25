@@ -16,7 +16,7 @@ class NodeEditor;  // Forward declaration
 /**
  * The Nodes panel (TOFIX129, approved mockup NP-1..NP-8): a search with a
  * clear button, a filter in plain words, a grid or list switch; Studio Tools
- * in one row; Favourites and Recent as chips; the node groups fold, with
+ * wrap to fit, Favourites and Recent appear as chips. The node groups fold, with
  * their counts, and the panel remembers which are open; Plugins, Advanced
  * operations, Can't run yet and Examples fold at the end. A card or a row is
  * added by double-click or drag; a click shows it in the Info panel. What it
@@ -82,9 +82,10 @@ private:
     void RenderExtensionNodes(const std::vector<cyxwiz::ExtensionPaletteEntry>& entries);
     void RenderNodeItem(const cyxwiz::NodeMetadata* metadata, float width,
                         const cyxwiz::ExtensionPaletteEntry* extension = nullptr);
-    void DrawCard(const cyxwiz::NodeMetadata* metadata, ImVec2 min, float width, bool can_add, bool has_star,
+    struct ItemLabel;
+    void DrawCard(const ItemLabel& label, const cyxwiz::NodeMetadata* metadata, ImVec2 min, float width, bool can_add, bool has_star,
                   bool star_hovered, const cyxwiz::ExtensionPaletteEntry* extension);
-    void DrawRow(const cyxwiz::NodeMetadata* metadata, ImVec2 min, float width, bool can_add, bool has_star,
+    void DrawRow(const ItemLabel& label, const cyxwiz::NodeMetadata* metadata, ImVec2 min, float width, bool can_add, bool has_star,
                  bool star_hovered, const cyxwiz::ExtensionPaletteEntry* extension);
     void DrawIcon(const cyxwiz::NodeMetadata* metadata, ImVec2 min, float size,
                   const cyxwiz::ExtensionPaletteEntry* extension);
@@ -139,7 +140,6 @@ private:
 
     // Layout
     static constexpr float PANEL_MIN_WIDTH = 280.0f;
-    static constexpr float NODE_CARD_HEIGHT = 90.0f;  // icon, then a name on up to two lines
     static constexpr float NODE_ICON_SIZE = 40.0f;
     static constexpr float ROW_ICON_SIZE = 20.0f;
     static constexpr float GRID_SPACING = 8.0f;

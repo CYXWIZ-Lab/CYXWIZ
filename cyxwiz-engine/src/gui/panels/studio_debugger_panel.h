@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../panel.h"
+#include "../../core/studio_live_debug.h"
 #include "../../core/debug_session.h"
 #include "../../core/debug_executor.h"
 #include "../../core/crash_run_recorder.h"
@@ -34,6 +35,10 @@
 namespace cyxwiz {
 
 class LiveGraphCompile;
+namespace studio_hover { struct Evidence; }
+struct StudioRestart;
+struct StudioOptimizerView;
+struct StudioDifferenceView;
 class DebugModelSession;
 struct ItemsRun;
 namespace occlusion {
@@ -56,7 +61,8 @@ enum class StudioDebuggerSection {
     Model,
     Training,
     Runtime,
-    Diagnostics
+    Diagnostics,
+    Replay
 };
 
 class StudioDebuggerPanel : public Panel {
@@ -110,13 +116,20 @@ public:
     static std::string DataItemsNotStarted(const DataItemsStart& start, const std::string& what);
     void SetDataItemsCallback(DataItemsCallback callback) { data_items_callback_ = std::move(callback); }
     // The Data Input loads a view waited for have ended (`failed` names what
-    // could not be loaded, empty when all loaded): Top images starts then.
+    // could not be loaded, empty when all loaded).
     void DataLoadsEnded(const std::string& failed);
     void SetRunWaitCallback(RunWaitCallback callback) { run_wait_callback_ = std::move(callback); }
     // The line under the run controls: a wait, or why a waiting run did not
     // start.
     void SetRunStatusMessage(std::string message) { run_status_message_ = std::move(message); }
     void SetRunCompletedCallback(RunCompletedCallback callback) { run_completed_callback_ = std::move(callback); }
+    std::function<StudioRecording()> current_graph;
+    std::function<std::shared_ptr<StudioRestart>(const std::string&, bool)> restart_recipe;
+    // Start or join the open graph's missing file loads. Returns pending input names.
+    std::function<std::string()> load_replay_data;
+    bool MarkerMatchesCanvas() const;
+    void RefreshMarkerAfterInputLoad();
+    std::shared_ptr<StudioLiveDebug> PrepareLiveDebug(const StudioRecording& graph);
     void SetFocusNodeCallback(FocusNodeCallback callback) { focus_node_callback_ = std::move(callback); }
     void SetGraphDomainCallback(GraphDomainCallback callback) { graph_domain_callback_ = std::move(callback); }
     // The way back to the canvas and on to training (TOFIX178 UI-1): the
@@ -165,9 +178,15 @@ public:
     void SetSession(StudioDebuggerSnapshot session);
     void ShowRuntimeProfile();
     void ShowNodeExplanation(int node_id);
+    // Navigation only. Never queue a debug run or reuse findings from a different graph.
+    void InspectCanvasNode(int node_id, const std::string& name, uint64_t graph_hash);
+    void FollowCanvasNode(int node_id, const std::string& name, uint64_t graph_hash);
+    bool FollowingCanvas() const { return !canvas_node_title_.empty(); }
+    void RenderCanvasFindings(int node_id, uint64_t graph_hash) const;
     void Clear();
 
     bool HasSession() const { return has_session_; }
+    void ReadCanvasEvidence(int id, int pin, bool input, studio_hover::Evidence& out) const;
     std::string GetSelectedTraceIdForAssistant() const;
     std::string BuildAssistantDebuggerContextJson() const;
     std::string BuildAssistantTrainingContextJson() const;
@@ -190,7 +209,54 @@ private:
     void RenderToolbar();
     void RenderCaptureControl();
     void RenderTraceSettings();
-    void RenderSectionRail();
+    void RenderSectionBar();
+    void RenderDebuggerOutline();
+    void RenderReplay(bool inspector);
+    bool ViewingCaptureHistory() const;
+    void RenderTrainingHistory(bool gradients);
+    void RenderSavedPath();
+    void RenderRecordedPreview(size_t index);
+    void InspectTensor(size_t layer, size_t tensor, int offset = -1);
+    int local_training_view_ = 0;
+    size_t selected_weight_ = 0;
+    void PickLayer(size_t index);
+    void MatchTraceLayer();
+    void SeekReplayEpoch(int epoch);
+    void ResetReplay();
+    void RenderSnapshotComparison();
+    struct ReplayPreviews;
+    struct ReplayCursor {
+        std::shared_ptr<ReplayPreviews> previews;
+        bool playing = false;
+        bool detail = false;
+        bool values_tab = false;
+        bool reference = false;
+        ReplayStatistics stats;
+        bool missing = false;
+        int epoch = 0;
+        int scope = 0;
+        int speed = 1;
+        double due = 0.0;
+        int tensor = 0;
+        int offset = 0;
+        std::string preference = "output", selected_key;
+        std::map<std::pair<std::string,std::vector<size_t>>,int> offsets;
+        int page_start = -1;
+        std::shared_ptr<const LayerCapture> compared;
+        std::vector<float> comparison;
+        uint64_t cache_id = 0;
+        size_t item = 0;
+        size_t layer = 0;
+        int cached_tensor = -1;
+        std::vector<float> values;
+        std::vector<float> input;
+        std::string error;
+    } replay_;
+    bool show_outline_ = true;
+    bool show_inspector_ = true;
+    enum class CompactPane { Workspace, Outline, Inspector };
+    CompactPane compact_pane_ = CompactPane::Workspace;
+    bool inspector_beside_workspace_ = false;
     void RenderStepChecklist(const std::vector<StudioDebuggerStep>& steps);
     void RenderRunningBoard();
     void RenderSessionStatusStrip();
@@ -211,6 +277,9 @@ private:
     void RenderRunComparison();
     // Overview > Compare for a shown training run: its snapshot table.
     void RenderSnapshotTable();
+    void RenderNumericalDifferences();
+    std::shared_ptr<StudioDifferenceView> differences_;
+    int snapshot_view_ = 0;
     // Shows a training run's snapshots in place of the debug run's capture.
     void ShowTrainingRun(const std::string& run_id);
     // The shown run's sample facts: the training run's when one is shown.
@@ -244,6 +313,7 @@ private:
     // Model > Layers > Where it looks (studio_debugger_where_it_looks.cpp):
     // the shown capture's model rebuilt in eval mode off the UI thread, its
     // prediction for the picked item, and occlusion.
+    void ModelInputsLoaded(const std::string& failed);
     void UpdateLayerModelSession();
     void RenderWhereItLooks(uint32_t sample_texture, int sample_width, int sample_height);
     // The shown capture's rebuilt model; null while it is built or when it cannot be.
@@ -287,7 +357,7 @@ private:
     void RenderLayerTimingBreakdown(const TrainingTraceSummary& trace);
     void RenderTraceTimeline();
     void RenderTraceFilters();
-    void RenderStudioEvents();
+    std::vector<const TrainingTraceEvent*> VisibleEvents() const;
     void RenderSelectedTraceDetails();
     void RenderTextPayloadInspector(const DebugTraceRecord& trace);
     void RenderTraceDiagnosis(const DebugTraceRecord& trace);
@@ -312,6 +382,49 @@ private:
     bool load_in_progress_ = false;
     bool history_refresh_in_progress_ = false;
     bool history_loaded_ = false;
+    bool all_projects_ = false;
+    std::string history_scope_;
+    mutable std::shared_ptr<StudioRecording> recording_;
+    mutable std::string recording_id_;
+    int recorded_node_ = -1;
+    float recording_scale_ = 1.f;
+    bool center_recording_ = true;
+    const StudioRecording& Recording() const;
+    bool CanFocusRecorded(int id) const;
+    void RenderRecordedGraph(bool replay);
+    LiveMarker marker_;
+    struct WatchSet {
+        std::map<std::string, WatchRule> pins;
+        std::string selected, result, match;
+        int offset = 0, match_offset = 0;
+        bool breach = false;
+        uint64_t capture = 0;
+    };
+    std::map<std::string, WatchSet> watch_sets_;
+    std::weak_ptr<const LayerCapture> watch_compare_;
+    std::string watch_page_key_;
+    std::vector<float> watch_page_, watch_before_;
+    void RenderWatches();
+    void RenderLoader();
+    void RenderEventPicker();
+    void RenderEventList();
+    int backend_view_ = 0;
+    void RenderEvidenceInspector();
+    void RenderDiagnostics();
+    std::string EventKey(const TrainingTraceEvent& event) const;
+    std::string runtime_source_, loader_key_, diagnostic_key_;
+    std::string diagnostic_title_, diagnostic_body_, diagnostic_source_;
+    char event_filter_[100]{}, diagnostic_filter_[100]{};
+    int event_batch_ = 0, diagnostic_kind_ = 0;
+    bool timed_only_ = false;
+    int diagnostic_node_ = -1;
+    int live_index_ = 0, live_sequence_ = 0;
+    std::map<std::pair<int, bool>, int> live_offsets_;
+    std::shared_ptr<StudioLiveDebug> live_;
+    void RenderBreakpoints();
+    void RenderLiveStatus();
+    std::shared_ptr<StudioOptimizerView> optimizer_;
+    void RenderOptimizer();
     // Live view of the running run, copied from the worker each frame.
     StudioDebuggerRunMode running_mode_ = StudioDebuggerRunMode::FullWorkflow;
     std::vector<StudioDebuggerStep> running_steps_;
@@ -331,7 +444,7 @@ private:
     std::map<StudioDebuggerSection, DebuggerTone> view_section_tone_;
     int selected_graph_node_ = -1;
     // Selected sub-view per section (Summary / Runs / Compare, ...).
-    int section_view_[6] = {0, 0, 0, 0, 0, 0};
+    int section_view_[static_cast<int>(StudioDebuggerSection::Replay) + 1] = {};
 
     // Model > Layers. The cache holds what the shown view read from the
     // device and its textures (studio_debugger_layers.cpp).
@@ -343,9 +456,8 @@ private:
     std::string layer_capture_run_id_;   // the run the capture belongs to
     std::string layer_capture_label_;    // "local_debug", "epoch_0005"
     std::vector<std::string> layer_capture_labels_;
-    // Stepping snapshots (6.3d) keeps the picked layer: its node, matched in
-    // the next capture read.
-    std::string layer_keep_node_;
+    struct CallKey { size_t module; int node; size_t invocation; };
+    std::optional<CallKey> layer_keep_node_;
     // Reads another snapshot of the shown run, keeping the layer, tab and channel.
     void ShowLayerSnapshot(const std::string& label);
     // Compare with (6.3d): another snapshot of the same run, read in the
@@ -414,7 +526,6 @@ private:
     int trace_persist_every_n_events_ = 1000;
     int trace_max_recent_events_ = 200;
     StudioDebuggerSection active_section_ = StudioDebuggerSection::Overview;
-    bool section_selection_pending_ = false;
     StudioDebuggerLens active_lens_ = StudioDebuggerLens::Overview;
     StudioDebuggerRunMode run_mode_ = StudioDebuggerRunMode::FullWorkflow;
     int selected_sample_index_ = 0;
@@ -439,6 +550,11 @@ private:
     bool run_in_progress_ = false;
     std::string run_status_message_;
     std::chrono::steady_clock::time_point next_training_trace_refresh_{};
+    uint64_t training_trace_revision_ = 0;
+    bool trace_was_active_ = false;
+    void SelectGraphNode(int node_id);
+    std::string canvas_node_title_;
+    bool inspector_pending_ = false;
 };
 
 } // namespace cyxwiz

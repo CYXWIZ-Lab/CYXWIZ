@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -29,7 +29,7 @@ Engine training supports unidirectional and split-path bidirectional GRU, with d
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Input** | Tensor | Yes | 1 | Sequence tensor [batch, sequence, features]; features is derived as input_size. |
+| **Input** | Tensor | Yes | 1 | Sequence tensor [batch, sequence, features]; features is derived as input_size. A Time Series Window's rows arrive as input_width steps with one feature per column, in one chain or in a graph that branches. When the batch carries each row's length (padded tokens, Whole clip audio) it reads the row's own steps, after a Conv1D or 1-D pool the steps those leave of it; a row with no step left gives 0. |
 
 ## Outputs
 
@@ -45,8 +45,8 @@ Engine training supports unidirectional and split-path bidirectional GRU, with d
 | Recurrent | Input Size | `input_size` | Integer | `0` | `Derived from the previous layer output.` | The run | Auto-derived input feature count. Required. Advanced. |
 | Recurrent | Hidden Size | `hidden_size` | Integer | `256` | `1-1048576` | The run | Hidden-state width. Required. |
 | Recurrent | Layers | `num_layers` | Integer | `1` | `1-1048576` | The run | Number of stacked recurrent layers. Required. |
-| Recurrent | Bidirectional | `bidirectional` | On / off | `false` |   | The run | Run explicit forward and reverse GRU branches. On padded tokens the reverse branch reads each row backwards from its last real token, as PyTorch's packed sequences. Required. |
-| Output | Return Sequences | `return_sequences` | On / off | `false` |   | The run | Return every timestep instead of the final step. Off: the last step; bidirectional, the forward direction at the last step joined with the reverse direction at the first step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the last step is each row's last real token, and with it on the steps past a row's length are 0. Required. |
+| Recurrent | Bidirectional | `bidirectional` | On / off | `false` |   | The run | Run explicit forward and reverse GRU branches. With padded rows (tokens, Whole clip audio, a Conv1D's steps of either) the reverse branch reads each row backwards from its last real step, as PyTorch's packed sequences. Required. |
+| Output | Return Sequences | `return_sequences` | On / off | `false` |   | The run | Return every timestep instead of the final step. Off: the last step; bidirectional, the forward direction at the last step joined with the reverse direction at the first step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). With padded rows the last step is each row's last real one, and with it on the steps past a row's length are 0. Required. |
 | Regularization | Dropout | `dropout` | Number | `0.0` | `0.0-0.999` | The run | Share of each stacked layer's outputs dropped while training, between the layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops nothing; with Layers 1 it has nothing to drop (a warning) Required. |
 | Fine-tuning | Frozen | `frozen` | On / off | `false` |   | The run | Keeps this layer's weights as they are while the rest of the model trains: no gradient step, no weight decay, no optimizer memory. Use it on layers that start from a weights file (fine-tuning), then turn it off to train them too. |
 

@@ -1,4 +1,5 @@
 #include "debug_run_store.h"
+#include "studio_recording.h"
 #include "debug_run_paths.h"
 #include "debug_session.h"
 #include "training_trace_collector.h"
@@ -304,6 +305,7 @@ DebugRunStoreSummary SummaryFromJson(const nlohmann::json& j,
                                      const std::filesystem::path& path) {
     DebugRunStoreSummary summary;
     summary.run_id = j.value("run_id", "");
+    summary.studio_graph = j.value("studio_graph", "");
     summary.timestamp = j.value("timestamp", "");
     summary.graph_hash = j.value("graph_hash", static_cast<uint64_t>(0));
     summary.success = j.value("success", false);
@@ -639,6 +641,7 @@ bool DebugRunStore::Save(const DebugRunStoreRecord& record) {
             {"run_id", record.summary.run_id},
             {"timestamp", record.summary.timestamp},
             {"graph_hash", record.summary.graph_hash},
+            {"studio_graph", record.summary.studio_graph},
             {"success", record.summary.success},
             {"issue_count", record.issues.size()},
             {"trace_count", record.traces.size()},
@@ -682,7 +685,7 @@ std::optional<DebugRunStoreRecord> DebugRunStore::Load(const std::string& run_id
     }
 }
 
-std::vector<DebugRunStoreSummary> DebugRunStore::ListRecent(size_t max_runs) {
+std::vector<DebugRunStoreSummary> DebugRunStore::ListRecent(size_t max_runs, const std::string& project) {
     std::vector<DebugRunStoreSummary> out;
     const auto root = GetDebugRunStoreRoot();
     if (!std::filesystem::exists(root)) {
@@ -701,7 +704,9 @@ std::vector<DebugRunStoreSummary> DebugRunStore::ListRecent(size_t max_runs) {
             std::ifstream file(path);
             nlohmann::json j;
             file >> j;
-            out.push_back(SummaryFromJson(j, path));
+            auto row = SummaryFromJson(j, path);
+            if (project.empty() || StudioRecording::Decode(row.studio_graph).project == project)
+                out.push_back(std::move(row));
         } catch (...) {
         }
     }

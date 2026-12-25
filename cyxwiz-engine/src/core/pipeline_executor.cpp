@@ -2,6 +2,7 @@
 #include "user_folders.h"
 #include "column_list.h"
 #include "fitted_state_link.h"
+#include "cross_validation_folds.h"
 #include "fitted_state_path.h"
 #include "dataset_lineage.h"
 #include "sha256_digest.h"
@@ -52,6 +53,7 @@
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <cctype>
@@ -2997,19 +2999,29 @@ void PipelineExecutor::ReleaseNodes(const std::set<int>& node_ids, const std::se
     std::set<std::string> release;
     {
         std::lock_guard<std::mutex> lock(owned_mutex_);
-        // Names another kept node still uses (a pass-through result is the
-        // input's table) stay, and so do the outputs the user named.
-        std::set<std::string> kept;
-        for (const auto& [id, names] : owned_names_)
-            if (!node_ids.count(id) || kept_nodes_.count(id)) kept.insert(names.begin(), names.end());
-        for (const int id : node_ids) {
-            const auto it = owned_names_.find(id);
-            if (it == owned_names_.end()) continue;
-            if (!kept_nodes_.count(id))
-                for (const auto& name : it->second)
-                    if (!kept.count(name) && !keep.count(name)) release.insert(name);
+        // Move only the retiring outputs into the candidate set. A pass-through
+        // result can also belong to a live node or a user-named output.
+        for (int id : node_ids) {
+            auto it = owned_names_.find(id);
+            if (it == owned_names_.end() || kept_nodes_.count(id)) continue;
+            release.merge(it->second);
             owned_names_.erase(it);
-            kept_nodes_.erase(id);
+        }
+        for (const auto& [id, names] : owned_names_) {
+            if (release.empty()) break;
+            for (const auto& name : names) release.erase(name);
+        }
+        for (int id : node_ids) {
+            if (kept_nodes_.erase(id)) owned_names_.erase(id);
+        }
+        if (!keep.empty()) std::erase_if(release, [&](const auto& name) { return keep.contains(name); });
+    }
+    {
+        std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+        for (int id : node_ids) {
+            node_run_facts_.erase(id);
+            fact_inputs_.erase(id);
+            node_started_seconds_.erase(id);
         }
     }
     for (const int id : node_ids) {
@@ -3019,7 +3031,7 @@ void PipelineExecutor::ReleaseNodes(const std::set<int>& node_ids, const std::se
     }
     for (auto it = last_node_pin_results_.begin(); it != last_node_pin_results_.end();)
         it = node_ids.count(it->first.first) ? last_node_pin_results_.erase(it) : std::next(it);
-    {
+    if (!release.empty()) {
         // The in-memory copy of a released input goes with it.
         static const std::string kAdmitted = "_in_memory";
         std::lock_guard<std::mutex> lock(step_files_mutex_);
@@ -3050,6 +3062,18 @@ void PipelineExecutor::ReleaseAll(const std::set<std::string>& keep) {
     }
     for (const auto& [id, cache] : run_cache_) ids.insert(id);
     ReleaseNodes(ids, keep);
+    // Ownership may have been handed to a different executor. Forget the
+    // local snapshot even for uncached outputs that no longer have an owner here.
+    last_node_results_.clear();
+    last_node_pin_results_.clear();
+    last_model_artifacts_.clear();
+    // Failed nodes and exports can have facts without an owned dataset.
+    {
+        std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+        node_run_facts_.clear();
+        fact_inputs_.clear();
+        node_started_seconds_.clear();
+    }
     std::vector<std::string> admitted;
     {
         std::lock_guard<std::mutex> lock(step_files_mutex_);
@@ -3104,8 +3128,8 @@ void PipelineExecutor::AdoptOwnership(PipelineExecutor& from) {
     }
     {
         std::lock_guard<std::mutex> lock(owned_mutex_);
-        for (auto& [id, names] : owned) owned_names_[id].insert(names.begin(), names.end());
-        kept_nodes_.insert(kept.begin(), kept.end());
+        for (auto& [id, names] : owned) owned_names_[id].merge(names);
+        kept_nodes_.merge(kept);
     }
     std::lock_guard<std::mutex> lock(step_files_mutex_);
     for (auto& name : admitted)
@@ -3257,7 +3281,7 @@ void PipelineExecutor::SetOperatorFiguresCallback(std::function<void(const Opera
 }
 
 void PipelineExecutor::SetProgressCallback(std::function<void(float, const std::string&)> callback) {
-    progress_callback_ = callback;
+    progress_callback_ = std::move(callback);
 }
 
 void PipelineExecutor::SetNodeExecutionCallback(
@@ -3268,6 +3292,42 @@ void PipelineExecutor::SetNodeExecutionCallback(
 std::map<int, PipelineNodeRunFacts> PipelineExecutor::GetNodeRunFacts() const {
     std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
     return node_run_facts_;
+}
+
+void PipelineExecutor::SyncNodeRunFacts(std::map<int, PipelineNodeRunFacts>& destination) const {
+    std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+    for (const auto& [id, facts] : node_run_facts_) {
+        const auto [it, inserted] = destination.try_emplace(id, facts);
+        if (inserted) continue;
+        if (it->second.completion_id != facts.completion_id) it->second = facts;
+        else it->second.stale = facts.stale;
+    }
+}
+
+void PipelineExecutor::InvalidateDownstreamFacts(const std::vector<Node>& nodes) {
+    // The submitted graph can stop at Run step. Walk the previous edges once
+    // so omitted descendants never show a previous pass or table as current.
+    std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+    if (fact_inputs_.empty()) return;
+    std::queue<int> pending;
+    for (const auto& node : nodes)
+        if (node.needs_execution) pending.push(node.id);
+    if (pending.empty()) return;
+
+    std::unordered_map<int, std::vector<int>> consumers;
+    for (const auto& [id, inputs] : fact_inputs_)
+        for (int input : inputs) consumers[input].push_back(id);
+    while (!pending.empty()) {
+        const auto it = consumers.find(pending.front());
+        pending.pop();
+        if (it == consumers.end()) continue;
+        for (int id : it->second) {
+            const auto result = node_run_facts_.find(id);
+            if (result == node_run_facts_.end() || result->second.stale) continue;
+            result->second.stale = true;
+            pending.push(id);
+        }
+    }
 }
 
 void PipelineExecutor::RecordNodeRunFacts(const Node& node,
@@ -3320,6 +3380,16 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
     std::ostringstream clock;
     clock << std::put_time(&local, "%H:%M:%S");
     facts.finished_at = clock.str();
+    facts.finished_unix_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    // Several completions can share a second, including across executors.
+    // Record only a fresh result. A reused cache entry retains its identity.
+    static std::atomic<uint64_t> next_completion{1};
+    facts.completion_id = next_completion.fetch_add(1, std::memory_order_relaxed);
+    auto& inputs = fact_inputs_[node.id];
+    inputs = node.inputs;
+    for (int id : node.supplied_inputs)
+        if (id >= 0) inputs.push_back(id);
     node_run_facts_[node.id] = std::move(facts);
 }
 
@@ -3500,6 +3570,18 @@ bool PipelineExecutor::ParsePipeline(const std::string& pipeline_json,
                     input.start_pin_index,
                     input.end_pin_index});
             }
+            // PartitionedSource appends supplied rows only outside a fold.
+            // Keep these edges separate from the ordered SQL/operator pins.
+            if (split_policy_ && split_policy_->Supplies() && !split_policy_->fold &&
+                std::find(end_it->inputs.begin(), end_it->inputs.end(), split_policy_->training_input) != end_it->inputs.end()) {
+                end_it->supplied_inputs = {split_policy_->validation_input, split_policy_->test_input};
+                for (int id : end_it->supplied_inputs) {
+                    if (id >= 0 && !by_id.count(id)) {
+                        Error() = "Missing supplied split input " + std::to_string(id);
+                        return false;
+                    }
+                }
+            }
         }
 
         return true;
@@ -3553,11 +3635,26 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
     };
 
     for (auto& node : nodes) {
+        // A run that keeps its files under its roots: the step's own output
+        // path is not used, so the default (under the roots) is. The model
+        // and vectors writers below take their default the same way.
+        if (keep_writes_under_roots_) {
+            if (node.type == "DataOutput" || node.type == "ExportCSV" || node.type == "ExportJSON" ||
+                node.type == "ExportParquet") {
+                node.parameters.erase("file_path");
+                node.parameters.erase("path");
+            }
+            if (node.type == "DataConvert") {
+                const std::filesystem::path configured(ParameterOrDefault(node.parameters, "output_path", ""));
+                node.parameters["output_path"] =
+                    (DefaultExportDirectory(export_root_) / configured.filename()).string();
+            }
+        }
         if (node.type == "LinearRegressionNode" ||
             node.type == "PolynomialRegressionNode") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "regression" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -3578,7 +3675,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             node.type == "GradientBoostingClassifier") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "tree_model" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -3591,7 +3688,8 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
         // default at one place per node in the artifacts, where an Embedding
         // layer can load them run after run.
         if (node.type == "WordEmbeddings") {
-            if (TrimString(ParameterOrDefault(node.parameters, "vectors_path", "")).empty()) {
+            if (keep_writes_under_roots_ ||
+                TrimString(ParameterOrDefault(node.parameters, "vectors_path", "")).empty()) {
                 const auto path = artifact_root / WordEmbeddingsOperator::DefaultVectorsFile(node.id, node.name);
                 node.parameters["vectors_path"] = path.string();
             }
@@ -3607,7 +3705,7 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             node.type == "CoxModel") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
-            if (configured_path.empty()) {
+            if (configured_path.empty() || keep_writes_under_roots_) {
                 const auto path = artifact_root / "classic_model" /
                     run_id.str() /
                     (std::to_string(node.id) + "_" +
@@ -5155,7 +5253,14 @@ bool PipelineExecutor::ExecuteFillMissing(const Node& node, ExecutionContext& ct
                 state.input_schema_fingerprint);
         } else {
             state.operator_name = "FillMissing";
-            state.fit_rows = DatasetRows(input_dataset_name);
+            // The rows the values are fitted from: the Train rows when the
+            // run marked them (the fit below reads only those).
+            if (input_table->schema()->GetFieldIndex(kSplitPartitionColumn) >= 0) {
+                const std::vector<int8_t> parts = PartitionValues(input_table);
+                state.fit_rows = static_cast<int64_t>(std::count(parts.begin(), parts.end(), int8_t{0}));
+            } else {
+                state.fit_rows = DatasetRows(input_dataset_name);
+            }
             state.input_schema_fingerprint =
                 FingerprintPreprocessingSchema(input_table->schema());
             state.configuration["strategy"] = strategy;
@@ -5598,16 +5703,21 @@ struct TaskErrorScope {
 
 std::string& PipelineExecutor::Error() { return task_error ? *task_error : last_error_; }
 
-void PipelineExecutor::StartSql(SqlTransform& transform) {
-    std::lock_guard<std::mutex> lock(active_sql_mutex_);
-    active_sql_.insert(&transform);
-    if (cancel_requested_) transform.Interrupt();
-}
+// Keep the cancellation registry valid even if input setup or Run throws.
+struct PipelineExecutor::ActiveSql {
+    PipelineExecutor& owner;
+    SqlTransform transform;
 
-void PipelineExecutor::EndSql(SqlTransform& transform) {
-    std::lock_guard<std::mutex> lock(active_sql_mutex_);
-    active_sql_.erase(&transform);
-}
+    explicit ActiveSql(PipelineExecutor& executor) : owner(executor) {
+        std::lock_guard<std::mutex> lock(owner.active_sql_mutex_);
+        if (owner.cancel_requested_) transform.Interrupt();
+        owner.active_sql_.insert(&transform);
+    }
+    ~ActiveSql() {
+        std::lock_guard<std::mutex> lock(owner.active_sql_mutex_);
+        owner.active_sql_.erase(&transform);
+    }
+};
 
 void PipelineExecutor::ReportError(const std::string& error) {
     Error() = error;
@@ -5759,15 +5869,23 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         return name;
     }
     const auto& policy = *split_policy_;
+    // A cross-validation fold carves its own validation part from the
+    // training rows; a separate Validation input has no place in it.
+    if (policy.fold && policy.validation_input >= 0) {
+        ReportError("Cross-validation carves each fold's validation part from the training rows, and this Data Split "
+                    "takes a separate Validation input: remove that input to cross-validate the graph");
+        return {};
+    }
     // The tables this source's copy is made from: its own, then the supplied
-    // Validation / Test tables when it is the training input.
+    // Validation / Test tables when it is the training input (a fold leaves
+    // a supplied Test input out: its marks 2 are the fold's held-out rows).
     struct SuppliedInput {
         int8_t part;
         std::string role, label;
         std::shared_ptr<arrow::Table> table;
     };
     std::vector<SuppliedInput> supplied_inputs;
-    if (input_node == policy.training_input) {
+    if (input_node == policy.training_input && !policy.fold) {
         for (const auto& [supplied_node, part, role, supplied_label] :
              {std::tuple{policy.validation_input, int8_t{1}, std::string("Validation"), policy.validation_label_column},
               std::tuple{policy.test_input, int8_t{2}, std::string("Test"), policy.test_label_column}}) {
@@ -5796,16 +5914,25 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         if (same_tables) return it->second.name;
         spdlog::info("[Pipeline] '{}' changed since its split was marked: marking it again", name);
     }
-    const bool stratify =
-        policy.stratified && dataset->GetArrowTable()->schema()->GetFieldIndex(policy.label_column) >= 0;
+    // Stratified by the label, or by the event column of a time-to-event
+    // target (owner D7).
+    const std::string& strata_column = policy.stratify_column.empty() ? policy.label_column : policy.stratify_column;
+    const bool stratify = policy.stratified && dataset->GetArrowTable()->schema()->GetFieldIndex(strata_column) >= 0;
     if (policy.stratified && !stratify)
-        spdlog::warn("[Pipeline] the label '{}' is not in '{}': its partition is not stratified", policy.label_column,
-                     name);
-    auto partitioned = AddSplitPartitionColumn(
-        dataset->GetArrowTable(),
-        SplitPartitionOptions{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle, policy.seed,
-                              stratify, "[Pipeline] Train rows of '" + name + "'", policy.continuous_target});
+        spdlog::warn("[Pipeline] the column '{}' is not in '{}': its partition is not stratified", strata_column, name);
+    const SplitPartitionOptions split{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle,
+                                      policy.seed, stratify, "[Pipeline] Train rows of '" + name + "'",
+                                      policy.continuous_target, policy.stratify_column};
+    // A cross-validation fold marks by the fold plan; the split's test rows
+    // are left out of the table.
+    auto partitioned = policy.fold ? MarkFoldRows(dataset->GetArrowTable(), split, *policy.fold, split.log_context)
+                                   : AddSplitPartitionColumn(dataset->GetArrowTable(), split);
     if (!partitioned.ok()) {
+        // A fold's rows must be its own: the step fails with the reason.
+        if (policy.fold) {
+            ReportError(partitioned.status().message());
+            return {};
+        }
         spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): its steps learn from every row", name,
                      partitioned.status().ToString());
         return name;
@@ -5954,13 +6081,11 @@ std::shared_ptr<arrow::Table> PipelineExecutor::FetchStepSql(const std::vector<S
     uint64_t input_bytes = 0;
     bool any_on_disk = false;
     if (!PrepareStepSqlInputs(inputs, sql, files, input_bytes, any_on_disk)) return nullptr;
-    SqlTransform transform;
-    transform.AllowAnyTypes();
-    StartSql(transform);
-    const auto result = transform.Run(sql, files);
-    EndSql(transform);
+    ActiveSql active(*this);
+    active.transform.AllowAnyTypes();
+    const auto result = active.transform.Run(sql, files);
     if (!result.ok) {
-        ReportError(error_prefix + result.error);
+        if (!result.cancelled) ReportError(error_prefix + result.error);
         return nullptr;
     }
     return result.table;
@@ -5978,15 +6103,13 @@ bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInp
     const std::string result_path = NewStepResultPath(output_name);
     std::error_code error;
 
-    SqlTransform transform;
-    if (!exact_types) transform.AllowAnyTypes();
-    if (to_file) transform.WriteResultTo(result_path);
-    StartSql(transform);
-    const auto result = transform.Run(sql, files);
-    EndSql(transform);
+    ActiveSql active(*this);
+    if (!exact_types) active.transform.AllowAnyTypes();
+    if (to_file) active.transform.WriteResultTo(result_path);
+    const auto result = active.transform.Run(sql, files);
     if (!result.ok) {
         if (to_file) std::filesystem::remove(result_path, error);
-        ReportError(error_prefix + result.error);
+        if (!result.cancelled) ReportError(error_prefix + result.error);
         return false;
     }
     if (!to_file) {
@@ -7580,6 +7703,16 @@ void PipelineExecutor::RestoreRunCache(std::vector<Node>& nodes) {
             run_cache_.erase(it);
             continue;
         }
+        // Run step can replace an input without submitting this consumer.
+        // Its ID, dataset name and wiring can all remain identical. Refuse
+        // the older result and let MarkDirtyNodes propagate to descendants.
+        const auto newer = [&](int id) {
+            const auto input = run_cache_.find(id);
+            return input != run_cache_.end() && input->second.revision > cache.revision;
+        };
+        if (std::any_of(node.inputs.begin(), node.inputs.end(), newer) ||
+            std::any_of(node.supplied_inputs.begin(), node.supplied_inputs.end(),
+                        [&](int id) { return id >= 0 && newer(id); })) continue;
         node.last_execution_hash = cache.hash;
         node.cached_output_dataset = cache.output;
     }
@@ -7589,7 +7722,7 @@ void PipelineExecutor::MarkDirtyNodes(std::vector<Node>& nodes) {
     // Step 1: Mark nodes whose parameters changed
     for (auto& node : nodes) {
         uint64_t current_hash = ComputeNodeHash(node);
-        if (current_hash != node.last_execution_hash) {
+        if (node.cached_output_dataset.empty() || current_hash != node.last_execution_hash) {
             node.needs_execution = true;
             node.last_execution_hash = current_hash;
             // Name what changed since the kept run: a key, or the wiring or a file.
@@ -7617,8 +7750,22 @@ void PipelineExecutor::MarkDirtyNodes(std::vector<Node>& nodes) {
     // Traverse each dirty node once, regardless of the JSON storage order.
     // ParsePipeline builds the reverse edges alongside the input list.
     std::queue<Node*> pending;
-    for (auto& node : nodes)
-        if (node.needs_execution) pending.push(&node);
+    // A supplied source can be dirty in this very run, before a newer
+    // revision exists. Seed its consumers before traversing explicit links.
+    bool supplied_dirty = false;
+    for (auto& node : nodes) {
+        if (!node.needs_execution) continue;
+        pending.push(&node);
+        if (split_policy_ && (node.id == split_policy_->validation_input || node.id == split_policy_->test_input))
+            supplied_dirty = true;
+    }
+    if (supplied_dirty) {
+        for (auto& node : nodes) {
+            if (node.needs_execution || (node.supplied_inputs[0] < 0 && node.supplied_inputs[1] < 0)) continue;
+            node.needs_execution = true;
+            pending.push(&node);
+        }
+    }
     if (pending.empty() || pending.size() == nodes.size()) return;
 
     std::unordered_map<int, Node*> by_id;
@@ -7663,13 +7810,8 @@ std::vector<int> PipelineExecutor::FindReadyNodes(
                 break;
             }
         }
-        // A step reading the training input waits for the supplied
-        // Validation / Test inputs: their rows join its rows (TOFIX178 S0-g4).
-        if (all_inputs_ready && split_policy_ && split_policy_->Supplies() &&
-            std::find(node.inputs.begin(), node.inputs.end(), split_policy_->training_input) != node.inputs.end()) {
-            for (const int supplied : {split_policy_->validation_input, split_policy_->test_input})
-                if (supplied >= 0 && !completed.count(supplied)) all_inputs_ready = false;
-        }
+        for (int id : node.supplied_inputs)
+            if (id >= 0 && !completed.count(id)) all_inputs_ready = false;
 
         if (all_inputs_ready) {
             ready.push_back(node.id);
@@ -7694,6 +7836,11 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
         std::string error;  // why the node failed (its own, not a sibling's)
     };
 
+    InvalidateDownstreamFacts(nodes);
+    // Count aliases lazily, only if replacing a cached result. Erasing each
+    // entry used to scan the entire cache, even on a full graph rerun.
+    bool replaced_cache_entry = false;
+    std::unordered_map<std::string, size_t> output_users;
     int total_nodes_to_execute = 0;
     for (const auto& node : nodes) {
         if (node.needs_execution) {
@@ -7705,16 +7852,29 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
             // Its earlier output goes too (a pass-through output is another
             // node's table and stays).
             if (const auto cached = run_cache_.find(node.id); cached != run_cache_.end()) {
-                bool own_output = true;
-                for (const auto& [other_id, other] : run_cache_)
-                    if (other_id != node.id && other.output == cached->second.output) own_output = false;
-                if (own_output) DataRegistry::Instance().UnregisterTabularDataset(cached->second.output);
+                bool last_user;
+                if (!replaced_cache_entry) {
+                    // One edited step is common. Avoid building an index for
+                    // a single query and stop at the first shared output.
+                    replaced_cache_entry = true;
+                    last_user = std::none_of(run_cache_.begin(), run_cache_.end(), [&](const auto& entry) {
+                        return entry.first != node.id && entry.second.output == cached->second.output;
+                    });
+                } else {
+                    if (output_users.empty()) {
+                        output_users.reserve(run_cache_.size());
+                        for (const auto& entry : run_cache_) ++output_users[entry.second.output];
+                    }
+                    last_user = --output_users.at(cached->second.output) == 0;
+                }
+                if (last_user) DataRegistry::Instance().UnregisterTabularDataset(cached->second.output);
                 run_cache_.erase(cached);
             }
             {
                 // It reads "not run" until the run reaches it.
                 std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
                 node_run_facts_.erase(node.id);
+                fact_inputs_.erase(node.id);
             }
             NotifyNodeExecution(node, PipelineNodeExecutionEvent::Pending);
         } else {
@@ -7743,9 +7903,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
     if (total_nodes_to_execute == 0) {
         spdlog::info("[Pipeline] All nodes up-to-date, using cached results");
         UpdateProgress(1.0f, "All nodes up-to-date");
-        last_node_results_ = ctx.node_results;
-        last_node_pin_results_ = ctx.node_pin_results;
-        last_model_artifacts_ = ctx.model_artifacts;
+        last_node_results_ = std::move(ctx.node_results);
+        last_node_pin_results_ = std::move(ctx.node_pin_results);
+        last_model_artifacts_ = std::move(ctx.model_artifacts);
         return true;
     }
 
@@ -7759,6 +7919,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
     // here, on this thread. After a failure or Cancel nothing new starts, and
     // the nodes running finish and report their own outcome.
     constexpr size_t kMaxRunningNodes = 4;
+    const auto copy_entry = [](const auto& source, auto& target, const auto& key) {
+        if (const auto it = source.find(key); it != source.end()) target.insert_or_assign(key, it->second);
+    };
     std::map<int, std::future<NodeExecutionResult>> running;
     bool failed = false;
 
@@ -7769,11 +7932,20 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 if (running.count(node_id)) continue;
                 auto* node = FindNodeById(nodes, node_id);
                 if (!node) continue;
+                // Workers own their input snapshot. Only direct links can supply
+                // a table, extra output pin or fitted artifact to this step.
                 ExecutionContext task_ctx;
-                task_ctx.node_results = ctx.node_results;
-                task_ctx.node_pin_results = ctx.node_pin_results;
-                task_ctx.model_artifacts = ctx.model_artifacts;
-                task_ctx.node_outcomes = ctx.node_outcomes;  // the checks above it (lineage)
+                for (const auto& link : node->input_links) {
+                    copy_entry(ctx.node_results, task_ctx.node_results, link.node_id);
+                    copy_entry(ctx.model_artifacts, task_ctx.model_artifacts, link.node_id);
+                    if (link.source_pin_index && *link.source_pin_index > 0)
+                        copy_entry(ctx.node_pin_results, task_ctx.node_pin_results,
+                                   std::pair{link.node_id, *link.source_pin_index});
+                }
+                for (int id : node->supplied_inputs)
+                    if (id >= 0) copy_entry(ctx.node_results, task_ctx.node_results, id);
+                // Export lineage records checks from indirect ancestors too.
+                task_ctx.node_outcomes = ctx.node_outcomes;
                 running.emplace(node_id, std::async(std::launch::async,
                     [this, node, task_ctx = std::move(task_ctx)]() mutable {
                         NodeExecutionResult result;
@@ -7811,16 +7983,13 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
         auto* node = FindNodeById(nodes, node_id);
 
         if (result.success && node) {
-            for (const auto& [result_node_id, dataset_name] : result.ctx.node_results) {
-                ctx.node_results[result_node_id] = dataset_name;
-            }
-            for (const auto& [result_pin, dataset_name] : result.ctx.node_pin_results) {
-                ctx.node_pin_results[result_pin] = dataset_name;
-            }
-            for (const auto& [result_node_id, artifact_path] :
-                 result.ctx.model_artifacts) {
-                ctx.model_artifacts[result_node_id] = artifact_path;
-            }
+            // Publish this node's outputs only. Its input snapshot belongs
+            // to earlier completions and must not be copied back over them.
+            copy_entry(result.ctx.node_results, ctx.node_results, node_id);
+            copy_entry(result.ctx.model_artifacts, ctx.model_artifacts, node_id);
+            copy_entry(result.ctx.node_outcomes, ctx.node_outcomes, node_id);
+            for (const auto& [pin, name] : result.ctx.node_pin_results)
+                if (pin.first == node_id) ctx.node_pin_results[pin] = name;
             if (result.ctx.deployment_ready) {
                 ctx.deployment_ready = true;
                 ctx.deployment_dataset = result.ctx.deployment_dataset;
@@ -7832,14 +8001,8 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 ctx.deployment_dataset = result.ctx.deployment_dataset;
             }
 
-            for (const auto& [result_node_id, outcome] : result.ctx.node_outcomes) {
-                ctx.node_outcomes[result_node_id] = outcome;
-            }
-
             completed.insert(node_id);
             nodes_executed++;
-            NotifyNodeExecution(*node, PipelineNodeExecutionEvent::Completed,
-                                "Completed " + node->name);
             {
                 const auto dataset = result.ctx.node_results.find(node_id);
                 const auto outcome = result.ctx.node_outcomes.find(node_id);
@@ -7854,6 +8017,10 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                                    written == result.ctx.node_written.end() ? "" : written->second,
                                    fitted == result.ctx.fitted_states.end() ? "" : fitted->second, pins);
             }
+
+            // The editor reads facts when the event arrives. Publish them first.
+            NotifyNodeExecution(*node, PipelineNodeExecutionEvent::Completed,
+                                "Completed " + node->name);
 
             // What it registered, released when it leaves the graph.
             {
@@ -7876,6 +8043,7 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 if (!result.ctx.node_written.count(node_id) && !result.ctx.deployment_ready) {
                     NodeRunCache cache;
                     cache.hash = node->last_execution_hash;
+                    cache.revision = ++cache_revision_;
                     cache.output = result_it->second;
                     for (const auto& [key, value] : node->parameters)
                         if (!node->automatic_parameters.count(key)) cache.parameters.emplace(key, value);
@@ -7900,6 +8068,14 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
 
             spdlog::info("[Pipeline] Completed node: {} ({}/{})",
                        node->name, nodes_executed, total_nodes_to_execute);
+        } else if (node && cancel_requested_ && result.error.empty()) {
+            // An interrupted step has no result. The cancelled task clears
+            // its pending badge. Preserve any genuine error reported above.
+            {
+                std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
+                node_started_seconds_.erase(node_id);
+            }
+            NotifyNodeExecution(*node, PipelineNodeExecutionEvent::Pending);
         } else if (node) {
             // The run stops at the first failure; it is the run's error.
             const std::string error = result.error.empty()
@@ -7907,15 +8083,16 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 : result.error;
             if (!failed) last_error_ = error;
             failed = true;
-            NotifyNodeExecution(*node, PipelineNodeExecutionEvent::Error, error);
             RecordNodeRunFacts(*node, PipelineNodeExecutionEvent::Error, "", "", error);
+            NotifyNodeExecution(*node, PipelineNodeExecutionEvent::Error, error);
         } else {
             failed = true;
         }
     }
 
     if (cancel_requested_) {
-        ReportError("Pipeline execution cancelled by user");
+        last_error_ = "Pipeline execution cancelled by user";
+        spdlog::info("[Pipeline] {}", last_error_);
         return false;
     }
     if (failed) return false;
@@ -7925,9 +8102,9 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
         return false;
     }
 
-    last_node_results_ = ctx.node_results;
-    last_node_pin_results_ = ctx.node_pin_results;
-    last_model_artifacts_ = ctx.model_artifacts;
+    last_node_results_ = std::move(ctx.node_results);
+    last_node_pin_results_ = std::move(ctx.node_pin_results);
+    last_model_artifacts_ = std::move(ctx.model_artifacts);
 
     // Transfer deployment status from context to executor state
     if (ctx.deployment_ready) {

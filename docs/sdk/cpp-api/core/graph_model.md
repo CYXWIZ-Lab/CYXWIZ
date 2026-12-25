@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -841,6 +841,22 @@ Node types for ML model building.
 **Appended speech aligner**
 
 - `MonotonicAlignment`: each token's frames along the most likely monotonic path (Glow-TTS / VITS MAS)
+
+**Appended classic time-to-event model**
+
+- `CoxModel`: penalised Cox proportional hazards fit (Newton-Raphson): risk, coefficients, Model
+
+**Appended speech output**
+
+- `MelToAudio`: the model's Mel frames into sound (Griffin-Lim), in Speak only
+
+**Appended speech pitch**
+
+- `Pitch`: the recordings' pitch per Mel frame, normalized, and which frames are voiced
+- `DurationAverage`: a value per frame averaged over each character's frames (FastPitch)
+- `KaldiFilterbank`: audio features: log mel energies as Kaldi computes them
+- `Chroma`: audio features: how much of each note of the octave a frame holds
+- `VoiceActivity`: the recordings without their silence, before a clip is cut from them
 - `Unknown`: Special sentinel value.
 
 ## PinType

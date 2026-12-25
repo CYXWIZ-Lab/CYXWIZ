@@ -1,0 +1,45 @@
+{
+  "batch_size": 8,
+  "classes": 3,
+  "held_rows": true,
+  "image_rows": false,
+  "input_shape": [
+    8
+  ],
+  "model": "conv1d_residual",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Tokens"
+    },
+    {
+      "module": "layer1",
+      "node": "Half"
+    },
+    {
+      "module": "layer2",
+      "node": "Skip"
+    },
+    {
+      "module": "layer3",
+      "node": "Norm"
+    },
+    {
+      "module": "layer4",
+      "node": "Conv"
+    },
+    {
+      "module": "layer5",
+      "node": "Norm 2"
+    },
+    {
+      "module": "layer6",
+      "node": "Head"
+    }
+  ],
+  "rows": 40,
+  "summary": "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, Conv1D 6 (k2 s2) and Batch Norm beside Max Pool 1D 2 s2, Add, ReLU, Conv1D 6 (k3, same), Batch Norm, Global Avg Pool, each over the rows' own steps, Dense 3; cross-entropy; SGD momentum",
+  "task": "classification",
+  "token_ids": 20,
+  "token_padding": true
+}

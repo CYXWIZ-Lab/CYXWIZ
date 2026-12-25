@@ -5,6 +5,7 @@
 #include "cyxwiz/audio_dsp.h"
 
 #include "arrayfire_matmul.h"
+#include "audio_dsp_internal.h"
 #include "device_random.h"
 
 #include <arrayfire.h>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -19,11 +21,7 @@
 
 namespace cyxwiz::audio {
 
-namespace {
-
-constexpr double kPi = 3.14159265358979323846;
-constexpr int kMaxFft = 1 << 20;
-constexpr int kMaxMels = 1 << 16;
+namespace detail {
 
 void Refuse(const std::string& why) { throw std::invalid_argument("audio DSP: " + why); }
 
@@ -32,9 +30,8 @@ void RequireValid(const AudioFeatureSpec& spec) {
     if (!error.empty()) Refuse(error);
 }
 
-// Tables (windows, filterbanks, DCT matrices) made once per parameters and
-// device, then shared. The map is never destroyed: at process exit ArrayFire
-// may be gone before a static destructor would free its arrays.
+// The map is never destroyed: at process exit ArrayFire may be gone before a
+// static destructor would free its arrays.
 af::array Cached(const std::string& parameters, const std::function<af::array()>& make) {
     static std::mutex* const mutex = new std::mutex;
     static auto* const tables = new std::map<std::string, af::array>;
@@ -52,13 +49,61 @@ af::array Cached(const std::string& parameters, const std::function<af::array()>
     return tables->emplace(key, made).first->second;
 }
 
-// float32 (samples, clips); a vector is one clip.
+std::string MelParameters(const AudioFeatureSpec& spec) {
+    return std::to_string(spec.Bins()) + " " + std::to_string(spec.n_mels) + " " + std::to_string(spec.sample_rate) +
+           " " + std::to_string(spec.f_min) + " " + std::to_string(spec.FMax()) + " " +
+           std::to_string(static_cast<int>(spec.mel_scale)) + " " + std::to_string(static_cast<int>(spec.mel_norm));
+}
+
 af::array AsClips(const af::array& waveforms) {
     if (waveforms.isempty()) Refuse("the waveform batch is empty");
     if (!waveforms.isfloating() || waveforms.iscomplex()) Refuse("waveforms must be real floating-point samples");
     if (waveforms.numdims() > 2) Refuse("waveforms must be (samples, clips): one clip per column");
     return waveforms.type() == f32 ? waveforms : waveforms.as(f32);
 }
+
+af::array PerClip(const af::array& values, dim_t clips, const char* what, af::dtype type) {
+    if (values.elements() != clips || (!values.isvector() && !values.isscalar()))
+        Refuse(std::string(what) + " must hold one value per clip (" + std::to_string(clips) + "), not " +
+               std::to_string(values.elements()));
+    return af::moddims(values.as(type), 1, clips);
+}
+
+dim_t RunSamples(dim_t samples, dim_t clips) {
+    constexpr dim_t kRunValues = dim_t{1} << 20;
+    return std::max<dim_t>(1, std::min<dim_t>(samples, kRunValues / std::max<dim_t>(1, clips)));
+}
+
+af::array FrameClips(const af::array& signals, dim_t frames, dim_t n_fft, dim_t hop) {
+    const dim_t count = signals.dims(1), blocks = n_fft / hop;
+    if (n_fft % hop != 0 || blocks > 8)
+        return af::unwrap(af::moddims(signals, signals.dims(0), 1, count), n_fft, 1, hop, 1, 0, 0, true);
+    const dim_t used = frames + blocks - 1;
+    const af::array cut =
+        af::moddims(signals(af::seq(0, static_cast<double>(used * hop - 1)), af::span), hop, used, count);
+    const auto from = [&](dim_t block) {
+        return cut(af::span, af::seq(static_cast<double>(block), static_cast<double>(block + frames - 1)), af::span);
+    };
+    af::array framed = from(0);
+    for (dim_t k = 1; k < blocks; ++k) framed = af::join(0, framed, from(k));
+    return framed;
+}
+
+}  // namespace detail
+
+using detail::AsClips;
+using detail::Cached;
+using detail::FrameClips;
+using detail::PerClip;
+using detail::Refuse;
+using detail::RequireValid;
+using detail::RunSamples;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr int kMaxFft = 1 << 20;
+constexpr int kMaxMels = 1 << 16;
 
 // torch.linspace(start, end, steps) in float32, computed as its CPU kernel
 // does: the first half from start, the second half back from end.
@@ -143,28 +188,125 @@ af::array PadEnds(const af::array& clips, dim_t pad, PadMode mode) {
     return af::join(0, zeros, clips, zeros);
 }
 
-// (samples, clips) -> (n_fft, frames, clips), a frame every `hop` samples.
-// Where the hop divides n_fft, a frame is n_fft / hop whole blocks of the
-// signal, put one under another: plain copies, which ArrayFire's CPU backend
-// makes about 15 times faster than its unwrap (a GPU takes the same time).
-af::array FrameClips(const af::array& signals, dim_t frames, dim_t n_fft, dim_t hop) {
-    const dim_t count = signals.dims(1), blocks = n_fft / hop;
-    if (n_fft % hop != 0 || blocks > 8)
-        return af::unwrap(af::moddims(signals, signals.dims(0), 1, count), n_fft, 1, hop, 1, 0, 0, true);
-    const dim_t used = frames + blocks - 1;
-    const af::array cut =
-        af::moddims(signals(af::seq(0, static_cast<double>(used * hop - 1)), af::span), hop, used, count);
-    const auto from = [&](dim_t block) {
-        return cut(af::span, af::seq(static_cast<double>(block), static_cast<double>(block + frames - 1)), af::span);
-    };
-    af::array framed = from(0);
-    for (dim_t k = 1; k < blocks; ++k) framed = af::join(0, framed, from(k));
-    return framed;
-}
-
 bool EnumInRange(int value, int last) { return value >= 0 && value <= last; }
 
 }  // namespace
+
+namespace detail {
+
+void RequireIndexable(dim_t values, const char* what) {
+    if (values > std::numeric_limits<int>::max())
+        Refuse(std::string(what) + " of " + std::to_string(values) + " values is too large; at most " +
+               std::to_string(std::numeric_limits<int>::max()) + " are taken at once: use fewer clips");
+}
+
+af::array WithinRow(const af::array& row, int64_t low, int64_t high) {
+    const auto bound = [&](int64_t v) { return af::constant(static_cast<int>(v), row.dims(), s32); };
+    return af::min(af::max(row.as(s32), bound(low)), bound(high));
+}
+
+dim_t FramesOf(const AudioFeatureSpec& spec, dim_t samples) {
+    const auto frames = static_cast<dim_t>(FrameCount(spec, samples));
+    if (frames < 1) {
+        Refuse("a clip of " + std::to_string(samples) + " samples is too short for n_fft " + std::to_string(spec.n_fft) +
+               (spec.center && spec.pad_mode == PadMode::Reflect
+                    ? " with reflect padding (it needs more than n_fft / 2 samples)"
+                    : (spec.center ? "" : " without center (it needs n_fft samples)")));
+    }
+    return frames;
+}
+
+af::array PaddedClips(const af::array& clips, const AudioFeatureSpec& spec, dim_t& frames) {
+    frames = FramesOf(spec, clips.dims(0));
+    return spec.center ? PadEnds(clips, spec.n_fft / 2, spec.pad_mode) : clips;
+}
+
+af::array InFrameBlocks(const af::array& signals, dim_t frames, dim_t size, dim_t hop,
+                        const std::function<af::array(const af::array&)>& measure) {
+    const dim_t clips = signals.dims(1);
+    const dim_t at_once = std::max<dim_t>(1, kBlockValues / (size * clips));
+    af::array out;
+    for (dim_t first = 0; first < frames; first += at_once) {
+        const dim_t n = std::min(at_once, frames - first);
+        // Only the samples these frames hold: framing takes every frame that fits.
+        const dim_t from = first * hop, read = (n - 1) * hop + size;
+        const af::seq rows(static_cast<double>(from), static_cast<double>(from + read - 1));
+        const af::array part = read == signals.dims(0) ? signals : af::array(signals(rows, af::span));
+        const af::array block = measure(FrameClips(part, n, size, hop));
+        if (n == frames) return block;
+        block.eval();
+        if (out.isempty()) out = af::array(block.dims(0), frames, clips, block.type());
+        out(af::span, af::seq(static_cast<double>(first), static_cast<double>(first + n - 1)), af::span) = block;
+    }
+    return out;
+}
+
+af::array MirrorOwn(const af::array& clips, const af::array& own, dim_t before, dim_t rows, bool edge_twice) {
+    const dim_t samples = clips.dims(0), count = clips.dims(1);
+    RequireIndexable(clips.elements(), "a waveform batch");
+    // A clip forwards and backwards, and the rows asked for, are counted in s32.
+    if (2 * samples + std::max(rows, std::max<dim_t>(0, before)) > std::numeric_limits<int>::max())
+        Refuse("a clip of " + std::to_string(samples) + " samples is too long to be mirrored at its ends");
+    const af::array flat = af::flat(clips);
+    const af::array held = WithinRow(own, 1, samples);  // a clip of none: zeros, below
+    const int ahead = static_cast<int>(std::max<dim_t>(0, before));
+    const dim_t run = RunSamples(rows, count);
+    af::array out;
+    for (dim_t first = 0; first < rows; first += run) {
+        const dim_t n = std::min<dim_t>(run, rows - first);
+        const af::dim4 shape(n, count);
+        const auto across = [n](const af::array& row) { return af::tile(row, static_cast<unsigned>(n)); };
+        const af::array length = across(held);
+        // The clip forwards, then backwards, over and over. A position before
+        // the clip moves up by whole periods first, so no remainder is negative.
+        const af::array period = edge_twice ? 2 * length : af::max(2 * (length - 1), af::constant(1, shape, s32));
+        af::array at = af::range(shape, 0, s32) + static_cast<int>(first - before);
+        at = (at + period * ((period + (ahead - 1)) / period)) % period;
+        at = af::select(at < length, at, (edge_twice ? 2 * length - 1 : 2 * (length - 1)) - at);
+        const af::array column = af::range(shape, 1, s32) * static_cast<int>(samples);
+        const af::array taken = af::moddims(af::lookup(flat, af::flat(at + column)), shape);
+        const af::array block = af::select(across(own) > 0, taken, 0.0);
+        if (run >= rows) return block;
+        block.eval();
+        if (out.isempty()) out = af::array(rows, count, f32);
+        out(af::seq(static_cast<double>(first), static_cast<double>(first + n - 1)), af::span) = block;
+    }
+    return out;
+}
+
+af::array KeepOwn(const af::array& clips, const af::array& own) {
+    const dim_t samples = clips.dims(0), count = clips.dims(1);
+    const dim_t run = RunSamples(samples, count);
+    af::array out;
+    for (dim_t first = 0; first < samples; first += run) {
+        const dim_t n = std::min<dim_t>(run, samples - first);
+        const af::seq rows(static_cast<double>(first), static_cast<double>(first + n - 1));
+        const af::array kept =
+            af::range(af::dim4(n, count), 0, s32) + static_cast<int>(first) < af::tile(own, static_cast<unsigned>(n));
+        const af::array part = clips(rows, af::span);
+        const af::array block = af::select(kept, part, 0.0);
+        if (run >= samples) return block;
+        block.eval();
+        if (out.isempty()) out = af::array(samples, count, f32);
+        out(rows, af::span) = block;
+    }
+    return out;
+}
+
+af::array OwnFrames(const af::array& own, const AudioFeatureSpec& spec) {
+    const int pad = spec.center ? spec.n_fft / 2 : 0;
+    const int least = spec.center && spec.pad_mode == PadMode::Reflect ? pad + 1 : std::max(1, spec.n_fft - 2 * pad);
+    return af::select(own >= least, 1 + (own + (2 * pad - spec.n_fft)) / spec.HopLength(),
+                      af::constant(0, own.dims(), s32));
+}
+
+af::array OwnFrameMask(const af::array& own_frames, dim_t rows, dim_t frames) {
+    const dim_t clips = own_frames.elements();
+    return af::range(af::dim4(rows, frames, clips), 1, s32) <
+           af::tile(af::moddims(own_frames, 1, 1, clips), static_cast<unsigned>(rows), static_cast<unsigned>(frames));
+}
+
+}  // namespace detail
 
 int AudioFeatureSpec::WinLength() const { return win_length > 0 ? win_length : n_fft; }
 int AudioFeatureSpec::HopLength() const { return hop_length > 0 ? hop_length : WinLength() / 2; }
@@ -247,17 +389,9 @@ af::array FftWindow(const AudioFeatureSpec& spec) {
 af::array Stft(const af::array& waveforms, const AudioFeatureSpec& spec) {
     RequireValid(spec);
     const af::array clips = AsClips(waveforms);
-    const dim_t samples = clips.dims(0);
     const dim_t count = clips.dims(1);
-    const int64_t frames = FrameCount(spec, samples);
-    if (frames < 1) {
-        Refuse("a clip of " + std::to_string(samples) + " samples is too short for n_fft " + std::to_string(spec.n_fft) +
-               (spec.center && spec.pad_mode == PadMode::Reflect
-                    ? " with reflect padding (it needs more than n_fft / 2 samples)"
-                    : (spec.center ? "" : " without center (it needs n_fft samples)")));
-    }
-
-    const af::array padded = spec.center ? PadEnds(clips, spec.n_fft / 2, spec.pad_mode) : clips;
+    dim_t frames = 0;
+    const af::array padded = detail::PaddedClips(clips, spec, frames);
     const af::array framed = FrameClips(padded, frames, spec.n_fft, spec.HopLength());
     const af::array windowed =
         framed * af::tile(FftWindow(spec), 1, static_cast<unsigned>(framed.dims(1)), static_cast<unsigned>(count));
@@ -272,11 +406,7 @@ af::array MelFilterbank(const AudioFeatureSpec& spec) {
     RequireValid(spec);
     const int n_freqs = spec.Bins();
     const int n_mels = spec.n_mels;
-    const std::string key = "mel " + std::to_string(n_freqs) + " " + std::to_string(n_mels) + " " +
-                            std::to_string(spec.sample_rate) + " " + std::to_string(spec.f_min) + " " +
-                            std::to_string(spec.FMax()) + " " + std::to_string(static_cast<int>(spec.mel_scale)) +
-                            " " + std::to_string(static_cast<int>(spec.mel_norm));
-    return Cached(key, [&]() {
+    return Cached("mel " + detail::MelParameters(spec), [&]() {
         // torchaudio.functional.melscale_fbanks, step for step in float32.
         const af::array all_freqs = Linspace(0.0, static_cast<double>(spec.sample_rate / 2), n_freqs);
         const af::array m_pts = Linspace(HzToMel(spec.f_min, spec.mel_scale), HzToMel(spec.FMax(), spec.mel_scale),
@@ -412,22 +542,9 @@ af::array UniformArray(const af::array& keys, const af::array& indices) {
     return odd.as(f32) * static_cast<float>(1.0 / 16777216.0);
 }
 
-// One value per clip as a row (1, clips) of `type`.
-af::array PerClip(const af::array& values, dim_t clips, const char* what, af::dtype type = f32) {
-    if (values.elements() != clips || (!values.isvector() && !values.isscalar()))
-        Refuse(std::string(what) + " must hold one value per clip (" + std::to_string(clips) + "), not " +
-               std::to_string(values.elements()));
-    return af::moddims(values.as(type), 1, clips);
-}
-
-// The noise and the energies are made in runs of samples of about 2^20
-// values: their temporaries (the hash's u64 arrays: 8 bytes a value; a
-// reduction's evaluated input) stay that size whatever the batch.
-constexpr dim_t kRunValues = dim_t{1} << 20;
-
-dim_t RunSamples(dim_t samples, dim_t clips) {
-    return std::max<dim_t>(1, std::min<dim_t>(samples, kRunValues / std::max<dim_t>(1, clips)));
-}
+// The noise and the energies are made in runs of samples (RunSamples): their
+// temporaries (the hash's u64 arrays: 8 bytes a value; a reduction's evaluated
+// input) stay that size whatever the batch.
 
 // The energy of each clip's first lengths[c] samples (1, clips), summed run
 // by run.

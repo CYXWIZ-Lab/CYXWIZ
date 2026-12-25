@@ -5,7 +5,7 @@ type: how-to
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-27
 related:
@@ -78,8 +78,8 @@ The Engine checks the subgraph first. A recipe:
 - holds only row and column operations, text cleaning, group-by, joins,
   SQL steps and checks. Sources, exports, splits, fitted transforms,
   tokenizers and models stay outside it;
-- has every step input linked to another step or to a recipe input, and
-  every step leads to the recipe's output.
+- has exactly one connection to each step input, from another step or a
+  recipe input. Every step must lead to the output without forming a loop.
 
 If the subgraph does not qualify, a window titled **Pipeline** says *This
 subgraph cannot be a Preparation Recipe.* and why, for example *step ...

@@ -68,7 +68,193 @@ std::vector<ImWchar> NodeIconGlyphRanges(IconPack pack) {
     return std::vector<ImWchar>(ranges.begin(), ranges.end());
 }
 
-const char* NodeIconFor(IconPack pack, NodeType type) {
+namespace {
+// Keep an existing pack-specific drawing when available. Missing entries borrow
+// a related glyph within the same font, so private codepoints never cross packs.
+constexpr NodeType IconFamily(NodeType type) {
+    switch (type) {
+        case NodeType::Bidirectional: return NodeType::RNN;
+        case NodeType::SelfAttention: return NodeType::MultiHeadAttention;
+        case NodeType::TensorSum: return NodeType::Add;
+        case NodeType::TensorMean: return NodeType::Average;
+        case NodeType::TensorMax: return NodeType::ArgMax;
+        case NodeType::TensorMin: return NodeType::SortRows;
+        case NodeType::TensorProd:
+        case NodeType::TensorDot: return NodeType::Multiply;
+        case NodeType::TensorVar:
+        case NodeType::TensorStd:
+        case NodeType::DataProfiler:
+        case NodeType::DistributionFitter: return NodeType::DescribeStats;
+        case NodeType::TensorBroadcastTo: return NodeType::Split;
+        case NodeType::TensorExpand:
+        case NodeType::TensorReshape:
+        case NodeType::Resize: return NodeType::Reshape;
+        case NodeType::TensorPow:
+        case NodeType::TensorSqrt:
+        case NodeType::TensorAbs:
+        case NodeType::TensorSign:
+        case NodeType::TensorExp:
+        case NodeType::TensorLog:
+        case NodeType::LogTransform:
+        case NodeType::PolynomialFeaturesNode:
+        case NodeType::CalculatorNode:
+        case NodeType::UnitConverter:
+        case NodeType::NumericalDifferentiation:
+        case NodeType::NumericalIntegration: return NodeType::MathFormula;
+        case NodeType::TensorClip:
+        case NodeType::ImageFilter: return NodeType::ThresholdFilter;
+        case NodeType::TensorBatchMatMul:
+        case NodeType::MatrixCalculator:
+        case NodeType::LinearSolve: return NodeType::Conv2D;
+        case NodeType::TensorCompare: return NodeType::Identity;
+        case NodeType::TensorLogicalMask: return NodeType::OneHotEncode;
+        case NodeType::TensorIndexSelect: return NodeType::SelectColumns;
+        case NodeType::StepLR:
+        case NodeType::CosineAnnealing:
+        case NodeType::ReduceOnPlateau:
+        case NodeType::ExponentialLR:
+        case NodeType::WarmupScheduler:
+        case NodeType::TimeSeriesLag:
+        case NodeType::Differencing:
+        case NodeType::TimeSeriesDecomposition:
+        case NodeType::ACFNode:
+        case NodeType::PACFNode:
+        case NodeType::StationarityTest:
+        case NodeType::SeasonalityDetector:
+        case NodeType::ARIMAForecaster:
+        case NodeType::ExponentialSmoothing:
+        case NodeType::SeasonalNaive: return NodeType::SignalScope;
+        case NodeType::DatasetInput: return NodeType::DataInput;
+        case NodeType::Augmentation:
+        case NodeType::ColorJitter:
+        case NodeType::ImageGaussianBlur:
+        case NodeType::ImagePreprocessor:
+        case NodeType::AugmentationPreset:
+        case NodeType::ColorTransform:
+        case NodeType::MorphologyTransform:
+        case NodeType::AdvancedAugment:
+        case NodeType::ImageContrast:
+        case NodeType::ImageDenoise:
+        case NodeType::ImageSharpen:
+        case NodeType::ImageEdges:
+        case NodeType::ImageSmooth:
+        case NodeType::ImageWarp:
+        case NodeType::ImageGabor: return NodeType::DNNPreprocess;
+        case NodeType::CenterCrop:
+        case NodeType::RandomCrop:
+        case NodeType::RandomResizedCrop: return NodeType::TableCropper;
+        case NodeType::HorizontalFlip:
+        case NodeType::VerticalFlip:
+        case NodeType::RandomAffine:
+        case NodeType::RandomPerspective: return NodeType::Permute;
+        case NodeType::ImageRotate: return NodeType::TimeDistributed;
+        case NodeType::Grayscale:
+        case NodeType::MNISTDataset:
+        case NodeType::CIFAR10Dataset:
+        case NodeType::ImagePyramid:
+        case NodeType::RandomGrayscale:
+        case NodeType::Imshow: return NodeType::ImageFolderDataset;
+        case NodeType::TextCleanNode: return NodeType::FillMissingValues;
+        case NodeType::AudioInput:
+        case NodeType::AudioFolderDataset: return NodeType::AudioAugmentation;
+        case NodeType::GymEnvironment: return NodeType::RLEnvironment;
+        case NodeType::ReplayBufferNode:
+        case NodeType::HDF5Dataset: return NodeType::StreamingDataset;
+        case NodeType::PolicyNetwork: return NodeType::PolicyHead;
+        case NodeType::ValueNetwork: return NodeType::ValueHead;
+        case NodeType::RLTraining: return NodeType::PPO;
+        case NodeType::DeployToNodeEditorNode: return NodeType::DataOutput;
+        case NodeType::DataConvert: return NodeType::Unpivot;
+        case NodeType::VisualizeData:
+        case NodeType::LinePlot:
+        case NodeType::AreaPlot:
+        case NodeType::ErrorBarPlot:
+        case NodeType::StepPlot:
+        case NodeType::ContourPlot:
+        case NodeType::WireframePlot:
+        case NodeType::StreamPlot:
+        case NodeType::GradientDescentViz:
+        case NodeType::ConvexityAnalyzer: return NodeType::Plot;
+        case NodeType::BinningNode: return NodeType::GroupByAggregate;
+        case NodeType::HuggingFaceDataset:
+        case NodeType::KaggleDataset: return NodeType::RESTAPISource;
+        case NodeType::GeometricTransform: return NodeType::View;
+        case NodeType::FFTNode:
+        case NodeType::IFFTNode:
+        case NodeType::WaveletTransform:
+        case NodeType::SpectrogramPlot: return NodeType::SineWave;
+        case NodeType::Pitch:
+        case NodeType::VoiceActivity: return NodeType::SineWave;
+        case NodeType::KaldiFilterbank: return NodeType::MelSpectrogram;
+        case NodeType::Chroma: return NodeType::Spectrogram;
+        case NodeType::DurationAverage: return NodeType::Average;
+        case NodeType::FilterDesigner: return NodeType::FilterRows;
+        case NodeType::Convolution1D: return NodeType::Conv1D;
+        case NodeType::TFIDFVectorizer:
+        case NodeType::CountVectorizer:
+        case NodeType::TokenizerNode:
+        case NodeType::NERSequenceBuilder: return NodeType::TextTokenizer;
+        case NodeType::SentimentAnalyzer:
+        case NodeType::NamedEntityRecognizer:
+        case NodeType::SequenceTagOutput: return NodeType::LabelEncoder;
+        case NodeType::RegexTester: return NodeType::Lambda;
+        case NodeType::JSONPathExtractor: return NodeType::JSONFile;
+        case NodeType::TruncatedSVD:
+        case NodeType::LinearProjection: return NodeType::PCANode;
+        case NodeType::SVDNode:
+        case NodeType::QRDecomposition:
+        case NodeType::CholeskyDecomposition:
+        case NodeType::EigenDecomposition:
+        case NodeType::Heatmap: return NodeType::CorrelationMatrix;
+        case NodeType::GradCAMNode:
+        case NodeType::SaliencyMapNode: return NodeType::DNNDetect;
+        case NodeType::LPSolver:
+        case NodeType::QPSolver: return NodeType::SGD;
+        case NodeType::WordFrequencyNode:
+        case NodeType::RowCountCheck: return NodeType::ValueCounts;
+        case NodeType::ScatterPlot:
+        case NodeType::HexbinPlot:
+        case NodeType::Scatter3D: return NodeType::KMeansCluster;
+        case NodeType::BarChart:
+        case NodeType::Histogram:
+        case NodeType::BoxPlot:
+        case NodeType::ViolinPlot:
+        case NodeType::Whitening: return NodeType::Normalize;
+        case NodeType::PieChart:
+        case NodeType::PolarPlot: return NodeType::Softmax;
+        case NodeType::Plot3D:
+        case NodeType::SurfacePlot: return NodeType::RandomForestClassifier;
+        case NodeType::QuiverPlot:
+        case NodeType::TaskStart: return NodeType::RampSignal;
+        case NodeType::NetworkGraph: return NodeType::Subgraph;
+        case NodeType::TokenVocabulary:
+        case NodeType::POSVocabulary:
+        case NodeType::NERTagVocabulary: return NodeType::TextVocabulary;
+        case NodeType::PairDatasetBuilder:
+        case NodeType::TripletDatasetBuilder: return NodeType::Concatenate;
+        case NodeType::SharedEncoder: return NodeType::TransformerEncoder;
+        case NodeType::SiameseBranch: return NodeType::JoinTables;
+        case NodeType::ContrastiveLoss:
+        case NodeType::CosineEmbeddingLoss:
+        case NodeType::TripletLoss:
+        case NodeType::FocalLoss: return NodeType::CrossEntropyLoss;
+        case NodeType::PairMetrics:
+        case NodeType::RetrievalMetrics: return NodeType::ClassificationMetricsNode;
+        case NodeType::EmbeddingOutput:
+        case NodeType::PairScoreOutput:
+        case NodeType::TaskEnds: return NodeType::Output;
+        case NodeType::TreeModelPredictor: return NodeType::DecisionTreeClassifier;
+        case NodeType::RegressionModelPredictor: return NodeType::LinearRegressionNode;
+        case NodeType::ClassicModelPredictor: return NodeType::DNNClassify;
+        case NodeType::GaussianNoise: return NodeType::Dropout;
+        case NodeType::TaskObservations: return NodeType::DNNFaceDetect;
+        case NodeType::TaskRewards: return NodeType::Constant;
+        case NodeType::TaskActions: return NodeType::Parameter;
+        default: return type;
+    }
+}
+
+constexpr const char* DirectIcon(IconPack pack, NodeType type) {
     // Check if Tabler icon pack is selected
     if (pack == IconPack::Tabler) {
         switch (type) {
@@ -127,6 +313,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_TI_ARROW_AUTOFIT_WIDTH;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_TI_ROUTE;
+            case NodeType::MelToAudio:
+                return ICON_TI_VOLUME;
             case NodeType::Embedding:
                 return ICON_TI_TYPOGRAPHY;
 
@@ -507,8 +695,9 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::PluginCustom:
                 return ICON_TI_PLUG;
 
-            default:
+            case NodeType::Unknown:
                 return ICON_TI_CIRCLE_NODES;
+            default: return nullptr;
         }
     }
 
@@ -586,6 +775,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_RI_EXPAND_WIDTH;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_RI_ROUTE;
+            case NodeType::MelToAudio:
+                return ICON_RI_VOLUME_UP;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -869,8 +1060,9 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::PluginCustom:
                 return ICON_RI_PLUGIN;
 
-            default:
+            case NodeType::Unknown:
                 return ICON_RI_APPS;
+            default: return nullptr;
         }
     }
 
@@ -972,6 +1164,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_LU_STRETCH_HORIZONTAL;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_LU_ROUTE;
+            case NodeType::MelToAudio:
+                return ICON_LU_VOLUME_2;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1206,8 +1400,9 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::PluginCustom:
                 return ICON_LU_PLUG;
 
-            default:
+            case NodeType::Unknown:
                 return ICON_LU_NETWORK;
+            default: return nullptr;
         }
     }
 
@@ -1309,6 +1504,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_IO_ARROW_SEPARATE;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_IO_PATH_ARROW;
+            case NodeType::MelToAudio:
+                return ICON_IO_SOUND_HIGH;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1543,8 +1740,9 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::PluginCustom:
                 return ICON_IO_PLUG;
 
-            default:
+            case NodeType::Unknown:
                 return ICON_IO_NETWORK;
+            default: return nullptr;
         }
     }
 
@@ -1646,6 +1844,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_PH_ARROWS_HORIZONTAL;
             case NodeType::MonotonicAlignment:  // the best path of characters over frames
                 return ICON_PH_PATH;
+            case NodeType::MelToAudio:
+                return ICON_PH_SPEAKER_HIGH;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1880,8 +2080,9 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::PluginCustom:
                 return ICON_PH_PLUG;
 
-            default:
+            case NodeType::Unknown:
                 return ICON_PH_GRAPH;
+            default: return nullptr;
         }
     }
 
@@ -2143,6 +2344,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
         case NodeType::MelSpectrogram:
         case NodeType::MFCC:
             return ICON_FA_WAVE_SQUARE;
+        case NodeType::MelToAudio:
+            return ICON_FA_VOLUME_HIGH;
 
         // RL
         case NodeType::RLEnvironment:
@@ -2356,9 +2559,35 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
         case NodeType::PluginCustom:
             return ICON_FA_PLUG;
 
-        default:
+        case NodeType::Unknown:
             return ICON_FA_CIRCLE_NODES;
+        default: return nullptr;
     }
+}
+
+constexpr const char* MappedIcon(IconPack pack, NodeType type) {
+    if (const auto* glyph = DirectIcon(pack, type)) return glyph;
+    return DirectIcon(pack, IconFamily(type));
+}
+
+constexpr bool CoversCatalog(IconPack pack) {
+    for (int i = 0; i < static_cast<int>(NodeType::Unknown); ++i) {
+        const char* glyph = MappedIcon(pack, static_cast<NodeType>(i));
+        if (!glyph || !*glyph) return false;
+    }
+    return true;
+}
+static_assert(CoversCatalog(IconPack::FontAwesome));
+static_assert(CoversCatalog(IconPack::Tabler));
+static_assert(CoversCatalog(IconPack::Remix));
+static_assert(CoversCatalog(IconPack::Lucide));
+static_assert(CoversCatalog(IconPack::Iconoir));
+static_assert(CoversCatalog(IconPack::Phosphor));
+} // namespace
+
+const char* NodeIconFor(IconPack pack, NodeType type) {
+    const auto* glyph = MappedIcon(pack, type);
+    return glyph ? glyph : DirectIcon(pack, NodeType::Unknown);
 }
 
 } // namespace gui

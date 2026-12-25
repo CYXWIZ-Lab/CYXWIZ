@@ -50,6 +50,14 @@ Click an entry to show it in Explore; double-click it to show its node on
 the canvas. The rail marks the table training reads with a cap (see
 [What reaches training](explore.md#what-reaches-training)).
 
+On the canvas, select a step and open **Last run** in Properties. If the
+figures are dimmed after a settings change, run the step again. This also
+applies when you change the file path on a supplied validation or test
+input. Steps on the training path transform those rows too.
+
+If the editor reports a loop in the Row Count Checks, remove the link
+that leads back to a previous check and run the step again.
+
 ## The jobs
 
 | Job | What you do there | Page |

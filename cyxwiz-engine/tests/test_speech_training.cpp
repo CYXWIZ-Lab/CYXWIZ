@@ -34,6 +34,9 @@
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
 #include "audio_file_test_util.h"
+#include "../src/core/debug_executor.h"
+#include "../src/core/debug_sample_source.h"
+#include "../src/core/layer_capture.h"
 #include "oracle/training_oracle_test.h"
 #include "paired_speech_graph_test_util.h"
 
@@ -175,6 +178,13 @@ Run TrainSpeech(const Entry& entry, cyxwiz::TrainingConfiguration config, const 
     auto executor = recipe.make(config, config.batch_size, out.error);
     if (!executor) return out;
     if (resume_from.empty()) {
+        // The resumed branch has capture off. Its parameters and metrics
+        // must still agree with the uninterrupted, observed branch.
+        cyxwiz::TrainingExecutor::LayerSnapshotSchedule snapshots;
+        snapshots.save = false;
+        snapshots.every_epochs = 1;
+        snapshots.source_count = 2;
+        executor->EnableLayerSnapshots(std::move(snapshots));
         executor->SetRunFolder(folder);
         executor->EnableResumeCheckpoints({"speech-training"}, 1000, 2);
     } else {
@@ -182,6 +192,20 @@ Run TrainSpeech(const Entry& entry, cyxwiz::TrainingConfiguration config, const 
     }
     executor->Train(config.epochs, config.batch_size, [&](int, int, int, float, float) { ++out.batches; });
     out.metrics = executor->GetMetrics();
+    if (resume_from.empty()) {
+        const auto snapshots = executor->LayerSnapshots();
+        Check(snapshots.size() == static_cast<size_t>(config.epochs), "one named capture per epoch");
+        for (const auto& snapshot : snapshots) {
+            bool outputs = false, gradients = false;
+            if (snapshot.capture) {
+                for (const auto& layer : snapshot.capture->Layers()) {
+                    outputs |= layer.Find(cyxwiz::CapturedTensorRole::Output) != nullptr;
+                    gradients |= layer.Find(cyxwiz::CapturedTensorRole::Gradient) != nullptr;
+                }
+            }
+            Check(outputs && gradients, "named inputs retain outputs and parameter gradients");
+        }
+    }
     if (cyxwiz::IExecutableModel* model = executor->GetExecutableModel())
         for (const auto& [name, tensor] : model->GetParameters()) out.parameters[name] = Floats(tensor);
     out.trained = cyxwiz::TrainedRun{executor->GetConfig(), executor->GetLabelPolicy()};
@@ -252,6 +276,23 @@ bool KeepsTextSteps(const std::vector<cyxwiz::FittedStep>& steps) {
     return vocabulary && speakers && vocabulary->fitted_on == 8 && speakers->fitted_on == 8;
 }
 
+void CheckNamedDebug(cyxwiz::TrainingConfiguration local) {
+    cyxwiz::test::PinTrainingDevice();
+    cyxwiz::DebugSampleRequest request;
+    request.count = 2;
+    const auto sample = cyxwiz::MakeDebugSample(local, request);
+    Check(sample.ok() && sample.named_sample && sample.named_sample->HasFields(),
+          "Local Debug resolves a real named sample " + sample.unavailable);
+    if (sample.named_sample) {
+        cyxwiz::DebugExecutor debug(local);
+        debug.SetNamedSample(sample.named_sample, sample.description);
+        debug.SetLayerCapture({});
+        const auto result = debug.Run();
+        Check(result.success && result.loss_finite && result.layer_capture && !result.layer_capture->Layers().empty(),
+              "named Local Debug through backward and update " + result.failure_summary);
+    }
+}
+
 void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
     std::cout << "the acceptance graph trains, resumes and is tested\n";
     paired::Acceptance a = paired::AcceptanceGraph(
@@ -265,6 +306,7 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
           "it compiles on the registered set: " + paired::ErrorsOf(config));
     if (config.HasErrors()) return;
 
+    CheckNamedDebug(config);
     const Run straight = TrainSpeech(entry, config, work / "straight");
     const auto& s = straight.metrics;
     Check(straight.error.empty() && s.terminal_status == "completed" && straight.batches == 20,
@@ -401,6 +443,7 @@ void TestDurationsTrainResumeAndRunTest(const Entry& entry, const fs::path& work
         return std::isfinite(loss) && loss > 0.0f && std::fabs(loss - rmse * rmse) <= 1e-4f * loss;
     };
 
+    CheckNamedDebug(config);
     const Run straight = TrainSpeech(entry, config, work / "straight");
     const auto& s = straight.metrics;
     Check(straight.error.empty() && s.terminal_status == "completed" && straight.batches == 20,

@@ -20,7 +20,7 @@ scikit-learn and Pillow).
 | `airline_passengers.csv` | Time-series forecasting (`cyxgraph/timeseries/airline_passengers_dense.cyxgraph`) | 144 monthly airline passenger totals, 1949-1960 (`Month`, `Passengers`) | Box & Jenkins, *Time Series Analysis* (series G; R's `AirPassengers`); a long-standing public teaching series, no licence stated by its source | this is the whole series |
 | `digits_8x8.csv` | Multiclass image classification (`cyxgraph/mnist_mlp.cyxgraph`) | 1,797 handwritten digits, 8x8 grey levels 0..16 (`pixel_0` .. `pixel_63`, `class` 0-9) | UCI Optical Recognition of Handwritten Digits (E. Alpaydin, C. Kaynak, 1998; the scikit-learn copy); CC BY 4.0 | MNIST 28x28 (`mnist_784`, OpenML) |
 | `review_sentences.csv` | Text classification (`cyxgraph/review_sentiment_classifier.cyxgraph`) | 3,000 review sentences from Amazon, IMDb and Yelp (`sentence`, `sentiment` positive / negative, `source`) | UCI Sentiment Labelled Sentences (Kotzias et al., 2015); CC BY 4.0 | this is the whole dataset |
-| `spoken_digits/` | Audio classification (`cyxgraph/speech_command_classifier.cyxgraph`; whole clips: `cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`, `test_08_mel_conv1d_cnn.cyxgraph`, `test_09_mfcc_tdnn.cyxgraph`, `test_10_mfcc_deltas.cyxgraph`; the raw waveform: `test_11_raw_waveform_m5.cyxgraph`) | 400 clips of the digits 0-9 spoken by four speakers (ten takes each), 8 kHz WAV, one folder per digit | Free Spoken Digit Dataset (Z. Jackson et al., github.com/Jakobovski/free-spoken-digit-dataset); CC BY-SA 4.0 | FSDD (3,000 clips), or Speech Commands (CC BY 4.0) |
+| `spoken_digits/` | Audio classification (`cyxgraph/speech_command_classifier.cyxgraph`; whole clips: `cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`, `test_08_mel_conv1d_cnn.cyxgraph`, `test_09_mfcc_tdnn.cyxgraph`, `test_10_mfcc_deltas.cyxgraph`, `test_12_pcen_frame_values.cyxgraph`, `test_13_voice_activity.cyxgraph`, `test_14_noise_and_rooms.cyxgraph`; the raw waveform: `test_11_raw_waveform_m5.cyxgraph`) | 400 clips of the digits 0-9 spoken by four speakers (ten takes each), 8 kHz WAV, one folder per digit | Free Spoken Digit Dataset (Z. Jackson et al., github.com/Jakobovski/free-spoken-digit-dataset); CC BY-SA 4.0 | FSDD (3,000 clips), or Speech Commands (CC BY 4.0) |
 | `cats_dogs_sample/` | Binary image classification (`cyxgraph/cats_dogs_classifier.cyxgraph`) | 60 photos, 96x96, one folder per class (`cat/`, `dog/`) | Wikimedia Commons quality and featured pictures; each photo's author, licence (CC0, public domain, CC BY or CC BY-SA) and the change made (centre-cropped to a square, resized to 96x96) are in `cats_dogs_sample/ATTRIBUTION.csv` | Oxford-IIIT Pet (CC BY-SA 4.0) |
 
 These samples are for trying a graph end to end. They are far too small to
@@ -35,12 +35,30 @@ measure a model: point the graph's Data Input at the full dataset for that.
 - `patients_missing.csv` (`make_patients_missing.py`): 300 made-up rows with
   empty cells, NaN and rows without a label, for the missing-values example
   (`cyxgraph/missing_values_fix.cyxgraph`).
+- `word_order.csv` (`make_word_order.py`): 1,800 made-up sentences
+  (`sentence`, `opinion` positive / negative) whose class only the order of the
+  words tells, for the text CNN example
+  (`cyxgraph/branching/text_cnn_word_order.cyxgraph`).
 - `spoken_digits/utterances.csv`: the 400 spoken-digit clips as a labels CSV
   (`file`, `label`, `text`: the digit as a word, `speaker`), from the clips'
   file names; the same Free Spoken Digit Dataset recordings and licence
   (CC BY-SA 4.0). Load it as **Flat folder + labels CSV** with **Group
   column** `speaker` to keep each speaker in one part of the split (the user
   guide's *Train on audio*, "Keep each speaker in one part").
+
+- `tiny_speech/` (`make_tiny_speech.py`): 360 made-up recordings with their
+  text, speaker (three) and exact durations in `utterances.csv`, 8 kHz WAV,
+  2.7 MB. Each character is one tone, hiss or silence: no person was recorded,
+  so there is no licence to follow but the repository's. For the text to
+  speech examples (`cyxgraph/speech/tiny_tts.cyxgraph` and
+  `tiny_tts_pitch.cyxgraph`, see their `README.md`).
+- `noises_and_rooms/` (`make_noises_and_rooms.py`): seven made-up noises (hum,
+  machine, rain, traffic) and four room responses (echoes of 0.2 to 0.9 s),
+  16 kHz WAV, 0.4 MB. Nothing was recorded, so there is no licence to follow but
+  the repository's. For the Audio Augmentation example
+  (`cyxgraph/audio/test_14_noise_and_rooms.cyxgraph`). For real work use MUSAN's
+  noises (openslr.org/17, CC BY 4.0) and RIRS_NOISES' rooms (openslr.org/28,
+  Apache 2.0).
 
 ## Downloaded, not shipped
 

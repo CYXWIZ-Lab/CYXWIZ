@@ -1,0 +1,24 @@
+{
+  "batch_size": 8,
+  "classes": 0,
+  "image_rows": false,
+  "input_shape": [
+    15
+  ],
+  "model": "lstm_windows",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Recurrent"
+    },
+    {
+      "module": "layer1",
+      "node": "Head"
+    }
+  ],
+  "rows": 40,
+  "summary": "a Time Series Window's rows (5 steps of 3 columns, a column after another), LSTM 4 on the steps (last step), Dense 1; mean squared error; SGD momentum",
+  "task": "regression",
+  "token_ids": 0,
+  "window_rows": true
+}

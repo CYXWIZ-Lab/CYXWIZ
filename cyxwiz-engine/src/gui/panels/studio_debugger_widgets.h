@@ -9,8 +9,27 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cctype>
+#include <string_view>
 
 namespace cyxwiz {
+
+inline bool ContainsIgnoreCase(const std::string& text, std::string_view query) {
+    if (query.empty()) {
+        return true;
+    }
+    auto it = std::search(
+        text.begin(),
+        text.end(),
+        query.begin(),
+        query.end(),
+        [](char a, char b) {
+            return std::tolower(static_cast<unsigned char>(a)) ==
+                   std::tolower(static_cast<unsigned char>(b));
+        });
+    return it != text.end();
+}
+
 
 // Sub-view selector: a segmented control when it fits, a combo otherwise,
 // so no view depends on widening the panel.

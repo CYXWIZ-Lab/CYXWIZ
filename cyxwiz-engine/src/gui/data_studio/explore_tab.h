@@ -99,9 +99,8 @@ public:
         if (task_id_ == 0) return 0.0f;
         const auto task = AsyncTaskManager::Instance().GetTask(task_id_);
         if (!task) return 0.0f;
-        const TaskInfo info = task->GetInfo();
-        if (message) *message = info.status_message;
-        return info.progress;
+        if (message) *message = task->GetStatusMessage();
+        return task->GetProgress();
     }
     // The answer for `key`, or null.
     const T* Answer(const std::string& key) const { return key == key_ ? answer_.get() : nullptr; }

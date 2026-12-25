@@ -12,6 +12,7 @@
 #include "../../core/appearance_options.h"
 #include "../dock_style.h"
 #include "../icons.h"
+#include "../interface_icons.h"
 #include "../theme.h"
 #include "../ui_platform.h"
 #include "../ui_tokens.h"
@@ -29,6 +30,7 @@
 
 #include <GLFW/glfw3.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -65,6 +67,9 @@ const char* ToolbarPanel::IconForAction(const std::string& id) {
         {"edit.lines", ICON_FA_BARS}, {"edit.transform", ICON_FA_FONT},
         {"edit.toggle_line_comment", ICON_FA_COMMENT}, {"edit.toggle_block_comment", ICON_FA_COMMENT},
         {"view.command_palette", ICON_FA_MAGNIFYING_GLASS}, {"view.panels", ICON_FA_TABLE_COLUMNS},
+        {"view.studio_tabbed", ICON_FA_DIAGRAM_PROJECT}, {"view.studio_split", ICON_FA_TABLE_COLUMNS},
+        {"view.sidebar", ICON_FA_BARS}, {"view.save_layout", ICON_FA_FLOPPY_DISK},
+        {"view.reset_layout", ICON_FA_ROTATE_LEFT},
         {"view.layout", ICON_FA_GRIP_VERTICAL}, {"view.window", ICON_FA_WINDOW_RESTORE}, {"view.themes", ICON_FA_PALETTE},
         {"view.theme_editor", ICON_FA_BRUSH}, {"view.icon_packs", ICON_FA_GRIP}, {"view.minimaps", ICON_FA_EYE},
         {"view.fullscreen", ICON_FA_EXPAND},
@@ -85,6 +90,7 @@ const char* ToolbarPanel::IconForAction(const std::string& id) {
         {"tools.clustering", ICON_FA_CIRCLE_NODES}, {"tools.statistics", ICON_FA_CHART_BAR},
         {"tools.linear_algebra", ICON_FA_TABLE_CELLS}, {"tools.signal", ICON_FA_WAVE_SQUARE},
         {"tools.optimization", ICON_FA_ARROW_TREND_DOWN}, {"tools.time_series", ICON_FA_CHART_LINE},
+        {"tools.speak", ICON_FA_VOLUME_HIGH},
         {"tools.text", ICON_FA_FONT}, {"tools.utilities", ICON_FA_TOOLBOX}, {"tools.monitoring", ICON_FA_GAUGE_HIGH},
         {"tools.diagnostics", ICON_FA_STETHOSCOPE},
         {"script.run", ICON_FA_PLAY}, {"script.stop", ICON_FA_STOP}, {"script.python_console", ICON_FA_TERMINAL},
@@ -240,7 +246,11 @@ menu::MenuInputs ToolbarPanel::BuildMenuInputs() const {
     in.frame_overlay = frame_overlay_ptr_ && *frame_overlay_ptr_;
 
     // Panels: the sidebar registry, already in group order (main_window.cpp).
-    for (const auto& p : gui::GetDockStyle().GetPanels()) {
+    const auto& dock = gui::GetDockStyle();
+    in.sidebar_visible = dock.GetSidebarPosition() != gui::SidebarPosition::Hidden;
+    in.sidebar_left = dock.GetSidebarPosition() == gui::SidebarPosition::Left;
+    in.sidebar_auto_hide = dock.GetSidebarAutoHide();
+    for (const auto& p : dock.GetPanels()) {
         if (!p.visible_ptr) continue;  // actions such as the Command Palette
         in.panels.push_back({p.name, p.group.empty() ? "Other" : p.group, *p.visible_ptr, p.shortcut});
         if (p.name == "Simulation Monitor") in.simulation_monitor_visible = *p.visible_ptr;
@@ -294,8 +304,69 @@ menu::MenuInputs ToolbarPanel::BuildMenuInputs() const {
 // ---------------------------------------------------------------------------
 // Drawing
 
+ui::NavigationIcon ui::MenuIcon(const std::string& id, const std::string& argument) {
+    if (id == "view.panel") {
+        for (const auto& panel : ::gui::GetDockStyle().GetPanels()) {
+            if (panel.name == argument)
+                return {panel.icon.c_str(), InterfaceIconColor(appearance::PanelTone(panel.group))};
+        }
+    }
+    return {ToolbarPanel::IconForAction(id), InterfaceIconColor(appearance::ActionTone(id))};
+}
+
+// Reserve the native menu icon column. Draw the glyph over the selected
+// background on the parent list, even when BeginMenu enters a child popup.
+template <typename Submit>
+static bool WithMenuIcon(const menu::MenuItem& item, Submit submit) {
+    auto icon = ui::MenuIcon(item.id, item.argument);
+    if (!*icon.glyph) return submit();
+    auto* window = ImGui::GetCurrentWindow();
+    auto& columns = window->DC.MenuColumns;
+    const float width = ImGui::CalcTextSize(icon.glyph).x;
+    columns.DeclColumns(width, 0.0f, 0.0f, 0.0f);
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    at.x += columns.OffsetIcon;
+    at.y += window->DC.CurrLineTextBaseOffset;
+    if (!item.enabled) icon.color.w *= ImGui::GetStyle().DisabledAlpha;
+    const ImU32 ink = ImGui::GetColorU32(icon.color);
+    const bool result = submit();
+    if (columns.OffsetLabel >= width)
+        window->DrawList->AddText(at, ink, icon.glyph);
+    return result;
+}
+
 void ToolbarPanel::RenderMenuItems(const std::vector<menu::MenuItem>& items) {
     using Kind = menu::MenuItem::Kind;
+    const auto help = [this](const menu::MenuItem& item) {
+        // Opening a popup gives its first row an ID even on a mouse click.
+        // ForTooltip handles real keyboard navigation and the hover delay.
+        if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;
+        status_hint_ = item.enabled ? item.hint : item.disabled_reason;
+        if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip)) return;
+        const auto* viewport = ImGui::GetWindowViewport();
+        const float left = ImGui::GetWindowPos().x;
+        const float right = left + ImGui::GetWindowWidth();
+        const float room_left = left - viewport->WorkPos.x;
+        const float room_right = viewport->WorkPos.x + viewport->WorkSize.x - right;
+        const bool on_left = room_left > room_right;
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float room = std::max(room_left, room_right) - gap - 2.0f * ImGui::GetStyle().WindowPadding.x;
+        const float wrap = ImGui::GetFontSize() * 24.0f;
+        const bool beside = room >= ImGui::GetFontSize() * 12.0f;
+        if (beside) {
+            const bool above = ImGui::GetItemRectMin().y > viewport->GetWorkCenter().y;
+            const float y = above ? ImGui::GetItemRectMax().y : ImGui::GetItemRectMin().y;
+            ImGui::SetNextWindowPos(ImVec2(on_left ? left - gap : right + gap, y),
+                                    ImGuiCond_Always, ImVec2(on_left ? 1.0f : 0.0f, above ? 1.0f : 0.0f));
+        }
+        if (ImGui::BeginTooltip()) {
+            ImGui::PushTextWrapPos(beside ? std::min(room, wrap) : wrap);
+            ImGui::TextUnformatted(item.hint.c_str());
+            if (!item.enabled) ImGui::TextColored(ui::CurrentTokens().warning, "%s", item.disabled_reason.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    };
     for (const auto& item : items) {
         switch (item.kind) {
             case Kind::Separator:
@@ -305,12 +376,8 @@ void ToolbarPanel::RenderMenuItems(const std::vector<menu::MenuItem>& items) {
                 ImGui::TextDisabled("%s", item.label.c_str());
                 break;
             case Kind::Submenu: {
-                const std::string label = std::string(IconForAction(item.id)) + (IconForAction(item.id)[0] ? " " : "") + item.label;
-                const bool open = ImGui::BeginMenu(label.c_str(), item.enabled);
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                    status_hint_ = item.enabled ? item.hint : "Not available: " + item.disabled_reason;
-                    if (!item.enabled) ImGui::SetTooltip("%s", item.disabled_reason.c_str());
-                }
+                const bool open = WithMenuIcon(item, [&] { return ImGui::BeginMenu(item.label.c_str(), item.enabled); });
+                if (!open) help(item);
                 if (open) {
                     RenderMenuItems(item.children);
                     ImGui::EndMenu();
@@ -318,24 +385,16 @@ void ToolbarPanel::RenderMenuItems(const std::vector<menu::MenuItem>& items) {
                 break;
             }
             case Kind::Action: {
-                std::string label = std::string(IconForAction(item.id)) + (IconForAction(item.id)[0] ? " " : "") + item.label;
+                std::string label = item.label;
                 if (item.planned) label += "  (planned)";
                 ImGui::PushID(item.argument.empty() ? item.id.c_str() : (item.id + "#" + item.argument).c_str());
                 // The right column holds the chord, or a note such as "2 nodes".
                 const std::string& right = item.shortcut.empty() ? item.detail : item.shortcut;
-                const bool clicked = ImGui::MenuItem(label.c_str(), right.empty() ? nullptr : right.c_str(),
-                                                     item.checked, item.enabled);
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                    if (item.planned) {
-                        status_hint_ = "Planned, not available yet. " + item.hint;
-                        ImGui::SetTooltip("Planned: not available yet.");
-                    } else if (!item.enabled) {
-                        status_hint_ = "Not available: " + item.disabled_reason;
-                        ImGui::SetTooltip("%s", item.disabled_reason.c_str());
-                    } else {
-                        status_hint_ = item.hint;
-                    }
-                }
+                const bool clicked = WithMenuIcon(item, [&] {
+                    return ImGui::MenuItem(label.c_str(), right.empty() ? nullptr : right.c_str(),
+                                           item.checked, item.enabled);
+                });
+                help(item);
                 ImGui::PopID();
                 if (clicked) Dispatch(item.id, item.argument);
                 break;
@@ -349,17 +408,7 @@ void ToolbarPanel::RenderMenuBar() {
     const menu::MenuModel model = menu::BuildMenuModel(BuildMenuInputs());
 
     if (!ImGui::BeginMainMenuBar()) return;
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 6.0f));
-    for (const auto& m : model.menus) {
-        if (ImGui::BeginMenu(m.label.c_str())) {
-            RenderMenuItems(m.items);
-            ImGui::EndMenu();
-        }
-    }
-    ImGui::PopStyleVar();
-
-    // Right side (TOFIX129 A3b): the project chip, then the account in the
-    // top-right corner, flush with the window's right edge.
+    // Measure the actual font, project and account before placing any menus.
     const ui::Tokens& t = ui::CurrentTokens();
     auto& pm = ProjectManager::Instance();
     const std::string project = pm.HasActiveProject() ? pm.GetProjectName() : "";
@@ -372,16 +421,63 @@ void ToolbarPanel::RenderMenuBar() {
     const char* chevron = ICON_FA_CHEVRON_DOWN;
     const float chevron_w = ImGui::CalcTextSize(chevron).x;
     const std::string sign_in = std::string(ICON_FA_USER) + "  Sign in";
-    const float account_w =
+    const float account_full =
         is_logged_in_
             ? pad + avatar + gap + ImGui::CalcTextSize(chip.short_name.c_str()).x +
                   (chip.plan.empty() ? 0.0f : gap + ImGui::CalcTextSize(chip.plan.c_str()).x + 2.0f * badge_pad) + gap +
                   chevron_w + pad
             : 2.0f * pad + ImGui::CalcTextSize(sign_in.c_str()).x;
-    const std::string project_text = std::string(ICON_FA_FOLDER) + "  " + project;
-    const float project_w = project.empty() ? 0.0f : 2.0f * pad + ImGui::CalcTextSize(project_text.c_str()).x + gap + chevron_w;
-    const float right_edge = ImGui::GetWindowPos().x + ImGui::GetWindowWidth();
-    float x = std::max(right_edge - account_w - project_w, ImGui::GetCursorScreenPos().x + 12.0f);
+    const std::string project_label = std::string(ICON_FA_FOLDER) + "  " + project;
+    const float project_full = project.empty() ? 0.0f : 2.0f * pad + ImGui::CalcTextSize(project_label.c_str()).x + gap + chevron_w;
+    const float right_edge = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - 4.0f;
+    const float slot = std::max(avatar, ImGui::GetFontSize()) + 2.0f * pad;
+    const float compact = slot * (project.empty() ? 3.0f : 4.0f);
+    const char* layout_label = ICON_FA_TABLE_COLUMNS "  Layout";
+    const std::string search_label = std::string(ICON_FA_MAGNIFYING_GLASS "  Search commands     ") +
+                                     menu::ShortcutFor("view.command_palette", menu::Context::Any);
+    const float layout_full = ImGui::CalcTextSize(layout_label).x + 2.0f * pad;
+    const float search_extra = ImGui::CalcTextSize(search_label.c_str()).x + 2.0f * pad - slot;
+    const float available = right_edge - ImGui::GetCursorScreenPos().x - 12.0f;
+    constexpr float spacing = 8.0f;
+    std::vector<float> widths;
+    const menu::MenuItem* layout = nullptr;
+    for (const auto& m : model.menus) {
+        widths.push_back(ImGui::CalcTextSize(m.label.c_str()).x + 2.0f * spacing);
+        for (const auto& item : m.items) if (item.id == "view.layout") layout = &item;
+    }
+    const float more = ImGui::CalcTextSize(ICON_FA_BARS).x + 2.0f * spacing;
+    const float full = project_full + account_full + layout_full + slot;
+    const auto fit = menu::FitNavigation(available, widths, more, full, compact, search_extra);
+    const auto draw_menu = [this](const menu::Menu& m) {
+        if (ImGui::BeginMenu(m.label.c_str())) {
+            RenderMenuItems(m.items);
+            ImGui::EndMenu();
+        }
+    };
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(spacing, 6.0f));
+    if (fit.search_label) {
+        float room = available - full - search_extra;
+        for (float w : widths) room -= w;
+        if (room >= ImGui::CalcTextSize("CyxWiz").x + 3.0f * spacing) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(t.accent_text, "CyxWiz");
+        }
+    }
+    for (size_t i = 0; i < fit.visible_menus; ++i) draw_menu(model.menus[i]);
+    if (fit.visible_menus < model.menus.size()) {
+        if (ImGui::BeginMenu(ICON_FA_BARS "##more_menus")) {
+            for (size_t i = fit.visible_menus; i < model.menus.size(); ++i) draw_menu(model.menus[i]);
+            ImGui::EndMenu();
+        } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+            ImGui::SetTooltip("Open the remaining Engine menus.");
+        }
+    }
+    ImGui::PopStyleVar();
+    const float account_w = fit.compact_chips ? slot : account_full;
+    const float project_w = fit.compact_chips && !project.empty() ? slot : project_full;
+    const float search_w = fit.search_label ? slot + search_extra : slot;
+    const float layout_w = fit.compact_chips ? slot : layout_full;
+    float x = right_edge - account_w - project_w - search_w - layout_w;
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const auto text_y = [&](float text_h) { return bar_top + (bar_h - text_h) * 0.5f; };
     // A chip: the whole bar's height, the menu hover colour while hovered or open.
@@ -389,9 +485,12 @@ void ToolbarPanel::RenderMenuBar() {
         min = ImVec2(x, bar_top);
         max = ImVec2(x + width, bar_top + bar_h);
         ImGui::SetCursorScreenPos(min);
-        const bool clicked = ImGui::InvisibleButton(id, ImVec2(width, bar_h));
-        if (ImGui::IsItemHovered() || ImGui::IsPopupOpen(popup))
+        const bool clicked = ImGui::InvisibleButton(id, ImVec2(width, bar_h), ImGuiButtonFlags_EnableNav);
+        if (ImGui::IsItemHovered() || (ImGui::GetIO().NavVisible && ImGui::IsItemFocused()) ||
+            (popup && ImGui::IsPopupOpen(popup)))
             draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_HeaderHovered));
+        else if (!popup && fit.search_label)
+            draw->AddRectFilled(ImVec2(min.x, min.y + 2), ImVec2(max.x, max.y - 2), ImGui::GetColorU32(t.bg_input), 4.0f);
         x += width;
         return clicked;
     };
@@ -409,14 +508,47 @@ void ToolbarPanel::RenderMenuBar() {
                       chip.initials.c_str());
     };
 
+    const float baseline = text_y(ImGui::GetTextLineHeight());
+    // Keep measuring each full label for FitNavigation. Only the leading
+    // glyph changes color, including when the chip collapses to an icon.
+    const auto chip_label = [&](float left, const char* icon, appearance::IconTone tone,
+                                const char* full_label, const ImVec4& text_color) {
+        draw->AddText(ImVec2(left, baseline), ImGui::GetColorU32(ui::InterfaceIconColor(tone)), icon);
+        if (full_label)
+            draw->AddText(ImVec2(left + ImGui::CalcTextSize(icon).x, baseline),
+                          ImGui::GetColorU32(text_color), full_label + std::strlen(icon));
+    };
+    {
+        ImVec2 min, max;
+        if (chip_button("##command_search", nullptr, search_w, min, max)) Dispatch("view.command_palette", "");
+        chip_label(min.x + pad, ICON_FA_MAGNIFYING_GLASS, appearance::IconTone::Accent,
+                   fit.search_label ? search_label.c_str() : nullptr, t.text_dim);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            ImGui::SetTooltip("%s", search_label.c_str());
+    }
+    if (layout) {
+        ImVec2 min, max;
+        if (chip_button("##layout", "##layout_menu", layout_w, min, max)) ImGui::OpenPopup("##layout_menu");
+        chip_label(min.x + pad, ICON_FA_TABLE_COLUMNS, appearance::IconTone::Accent,
+                   fit.compact_chips ? nullptr : layout_label, t.text);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsPopupOpen("##layout_menu"))
+            ImGui::SetTooltip("%s", layout->hint.c_str());
+        ImGui::SetNextWindowPos(ImVec2(max.x, max.y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+        if (ImGui::BeginPopup("##layout_menu")) {
+            RenderMenuItems(layout->children);
+            ImGui::EndPopup();
+        }
+    }
     if (!project.empty()) {
         ImVec2 min, max;
         if (chip_button("##project_chip", "##project_menu", project_w, min, max)) ImGui::OpenPopup("##project_menu");
-        if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("##project_menu"))
-            ImGui::SetTooltip("%s", pm.GetProjectFilePath().c_str());
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsPopupOpen("##project_menu"))
+            ImGui::SetTooltip("Project actions for %s\n%s", project.c_str(), pm.GetProjectFilePath().c_str());
         const float ty = text_y(ImGui::GetTextLineHeight());
-        draw->AddText(ImVec2(min.x + pad, ty), ImGui::GetColorU32(t.text_dim), project_text.c_str());
-        draw->AddText(ImVec2(max.x - pad - chevron_w, ty), ImGui::GetColorU32(t.text_faint), chevron);
+        chip_label(min.x + pad, ICON_FA_FOLDER, appearance::IconTone::Gold,
+                   fit.compact_chips ? nullptr : project_label.c_str(), t.text_dim);
+        if (!fit.compact_chips)
+            draw->AddText(ImVec2(max.x - pad - chevron_w, ty), ImGui::GetColorU32(t.text_faint), chevron);
         ImGui::SetNextWindowPos(ImVec2(max.x, max.y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
         if (ImGui::BeginPopup("##project_menu")) {
             RenderMenuItems(model.project.items);
@@ -426,10 +558,13 @@ void ToolbarPanel::RenderMenuBar() {
     {
         ImVec2 min, max;
         if (chip_button("##account_chip", "##account_menu", account_w, min, max)) ImGui::OpenPopup("##account_menu");
-        if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("##account_menu"))
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsPopupOpen("##account_menu"))
             ImGui::SetTooltip("%s", is_logged_in_ ? chip.email.c_str() : "Sign in to CyxWiz");
         const float ty = text_y(ImGui::GetTextLineHeight());
-        if (is_logged_in_) {
+        if (fit.compact_chips) {
+            if (is_logged_in_) avatar_circle(ImVec2(min.x + slot * 0.5f, bar_top + bar_h * 0.5f), avatar);
+            else chip_label(min.x + pad, ICON_FA_USER, appearance::IconTone::Accent, nullptr, t.text);
+        } else if (is_logged_in_) {
             float cx = min.x + pad;
             avatar_circle(ImVec2(cx + avatar * 0.5f, bar_top + bar_h * 0.5f), avatar);
             cx += avatar + gap;
@@ -438,7 +573,7 @@ void ToolbarPanel::RenderMenuBar() {
             if (!chip.plan.empty()) cx += badge(ImVec2(cx, ty), chip.plan) + gap;
             draw->AddText(ImVec2(cx, ty), ImGui::GetColorU32(t.text_faint), chevron);
         } else {
-            draw->AddText(ImVec2(min.x + pad, ty), ImGui::GetColorU32(t.text), sign_in.c_str());
+            chip_label(min.x + pad, ICON_FA_USER, appearance::IconTone::Accent, sign_in.c_str(), t.text);
         }
         ImGui::SetNextWindowPos(ImVec2(max.x, max.y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
         if (ImGui::BeginPopup("##account_menu")) {
@@ -610,8 +745,28 @@ void ToolbarPanel::BuildActionHandlers() {
     // View
     h["view.command_palette"] = [this](const std::string&) { OpenCommandPalette(); };
     h["view.panel"] = [](const std::string& name) { ShowSidebarPanel(name, true); };
+    h["view.studio_tabbed"] = [this](const std::string&) {
+        if (studio_layout_callback_) studio_layout_callback_(menu::StudioLayout::Tabbed);
+    };
+    h["view.studio_split"] = [this](const std::string&) {
+        if (studio_layout_callback_) studio_layout_callback_(menu::StudioLayout::Split);
+    };
+    h["view.sidebar"] = [](const std::string&) {
+        auto& dock = gui::GetDockStyle();
+        if (dock.GetSidebarPosition() == gui::SidebarPosition::Hidden)
+            dock.SetSidebarPosition(gui::SidebarOnLeft() ? gui::SidebarPosition::Left : gui::SidebarPosition::Right);
+        else dock.SetSidebarPosition(gui::SidebarPosition::Hidden);
+    };
+    h["view.sidebar_left"] = [](const std::string&) { gui::SetSidebarOnLeft(true); };
+    h["view.sidebar_right"] = [](const std::string&) { gui::SetSidebarOnLeft(false); };
+    h["view.sidebar_auto"] = [](const std::string&) {
+        auto& dock = gui::GetDockStyle();
+        dock.SetSidebarAutoHide(!dock.GetSidebarAutoHide());
+    };
     call("view.save_layout", save_layout_callback_);
-    call("view.reset_layout", reset_layout_callback_);
+    h["view.reset_layout"] = [this](const std::string&) {
+        if (studio_layout_callback_) studio_layout_callback_(menu::StudioLayout::Automatic);
+    };
     h["view.window_out"] = [](const std::string& name) { ::gui::MoveWindowOut(name.c_str()); };
     h["view.window_back"] = [](const std::string& name) { ::gui::MoveWindowBack(name.c_str()); };
     h["view.theme"] = [this](const std::string& preset_id) {
@@ -750,6 +905,7 @@ void ToolbarPanel::BuildActionHandlers() {
     call("tools.embeddings", open_embeddings_callback_);
     call("tools.sentiment", open_sentiment_callback_);
     call("tools.language_model", open_language_model_generation_callback_);
+    call("tools.speak", open_speak_callback_);
     for (const auto& [id, tab] : {std::pair<const char*, const char*>{"tools.calculator", "calculator"},
                                   {"tools.unit_converter", "units"}, {"tools.random_generator", "random"},
                                   {"tools.hash_generator", "hash"}, {"tools.json_viewer", "json"},

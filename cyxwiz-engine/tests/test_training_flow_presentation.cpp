@@ -1,6 +1,7 @@
 // The node canvas during a run (core/training_flow_presentation): which wires
 // carry data forward and gradients back, the tags, the readout and the cycle.
 #include "../src/core/training_flow_presentation.h"
+#include "../src/core/studio_hover.h"
 
 #include "../src/core/graph_compiler.h"
 #include "../src/core/rl_graph_compile.h"
@@ -529,9 +530,58 @@ void TestLearningNodes() {
           "a named extension layer learns");
 }
 
+void TestCanvasHover() {
+    using namespace cyxwiz::studio_hover;
+    MLNode node{};
+    node.type = NodeType::MultiHeadAttention;
+    for (const char* name : {"Query", "Key", "Value", "Mask"})
+        node.inputs.push_back({100 + static_cast<int>(node.inputs.size()), PinType::Tensor, name, true});
+    const auto query = Describe(node, node.inputs.front(), nullptr, 1);
+    Check(query.usable && query.state == "Connected" && query.description.find("key") != std::string::npos,
+          "self attention routes only Query");
+    Check(Describe(node, node.inputs[1], nullptr, 0).state == "Unavailable" &&
+          !Describe(node, node.inputs[2], nullptr, 0).usable &&
+          Describe(node, node.inputs[3], nullptr, 1).contract == "Disconnect this pin",
+          "reserved and unavailable inputs never own tensor evidence");
+    Check(UniqueTensor(node, true), "sequential attention has one usable input");
+    node.parameters = {{"causal", "false"}, {"position_encoding", "rope"}, {"qk_norm", "true"}};
+    Check(AttentionSummary(node) == "RoPE · QK normalization", "only describe enabled attention settings");
+    node.type = NodeType::CrossAttention;
+    Check(Describe(node, node.inputs[1], nullptr, 1).usable && !UniqueTensor(node, true),
+          "cross attention never borrows the query capture");
+    node.type = NodeType::LSTM;
+    node.outputs = {{9, PinType::Tensor, "Output", false}, {10, PinType::Tensor, "Hidden", false}};
+    Check(UniqueTensor(node, false) && Describe(node, node.outputs[1], nullptr, 0).state == "Legacy",
+          "legacy Hidden cannot receive a sequence capture");
+    node.type = NodeType::PluginCustom;
+    auto& p = node.inputs[0];
+    p.name = "Samples";
+    p.is_required = false;
+    cyxwiz::NodeMetadata meta;
+    meta.inputs = {{"Other", PinType::Tensor, true, "different pin"},
+                   {"Samples", PinType::Tensor, false, "Example samples"}};
+    auto port = Describe(node, p, &meta, 0);
+    Check(port.description == "Example samples" && port.state == "Optional", "resolve dynamic ports by identity");
+    p.description = "Instance help";
+    p.is_variadic = true;
+    p.min_connections = 2;
+    p.max_connections = gui::PIN_UNLIMITED;
+    port = Describe(node, p, &meta, 1);
+    Check(port.description == p.description && port.state == "Incomplete" &&
+          port.contract.find("unlimited") != std::string::npos, "instance contract with a variadic minimum");
+    p.max_connections = 3;
+    Check(Describe(node, p, nullptr, 4).state == "Over limit", "excess connections");
+    meta.parameters = {{"secret", "password"}, {"file_name", "file"}, {"width", "int"}};
+    node.parameters = {{"secret", "1234"}, {"file_name", "file"}, {"width", "16"}};
+    Check(Setting(node, meta).second == "16", "do not put credentials or paths on hover");
+    node.parameters["width"] = "malformed value";
+    Check(Setting(node, meta).second.empty(), "omit unsupported parameter values");
+}
+
 }  // namespace
 
 int main() {
+    TestCanvasHover();
     TestModelPath();
     TestTags();
     TestFrozen();

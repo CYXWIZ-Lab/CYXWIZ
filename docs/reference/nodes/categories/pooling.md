@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -18,11 +18,11 @@ The **Pooling** group of the node palette has 7 nodes: all run.
 | Node | Status | What it does |
 | --- | --- | --- |
 | [Adaptive Average Pool](../pooling/adaptive-average-pool.md) | Runs | Average-pools any [H,W,C] feature map to output_size x output_size. |
-| [Avg Pool 1D](../pooling/avg-pool-1d.md) | Runs | Averages each window along a Conv1D's steps: [L, C] -> [L_out, C]. |
+| [Avg Pool 1D](../pooling/avg-pool-1d.md) | Runs | Averages each window along a sequence's steps: [L, C] -> [L_out, C]. |
 | [AvgPool2D](../pooling/avgpool2d.md) | Runs | Averages each pooling window. |
 | [Global Avg Pool](../pooling/global-avg-pool.md) | Runs | Averages each channel over H and W ([H,W,C] -> [C]), over L ([L,C] -> [C]), or each feature over a sequence's steps ([steps,F] -> [F], or [2F] with its std) |
 | [Global Max Pool](../pooling/global-max-pool.md) | Runs | Takes each channel's maximum over H and W ([H,W,C] -> [C]), over L ([L,C] -> [C]), or each feature's maximum over a sequence's steps ([steps,F] -> [F]) |
-| [Max Pool 1D](../pooling/max-pool-1d.md) | Runs | Keeps the largest value of each window along a Conv1D's steps: [L, C] -> [L_out, C]. |
+| [Max Pool 1D](../pooling/max-pool-1d.md) | Runs | Keeps the largest value of each window along a sequence's steps: [L, C] -> [L_out, C]. |
 | [MaxPool2D](../pooling/maxpool2d.md) | Runs | Keeps the largest value of each pooling window. |
 
 [All nodes](../index.md)
@@ -48,14 +48,16 @@ sequence length instead.
 ## Pooling along a sequence
 
 [Max Pool 1D](../pooling/max-pool-1d.md) and
-[Avg Pool 1D](../pooling/avg-pool-1d.md) run inside a Conv1D section on `[L, C]`
+[Avg Pool 1D](../pooling/avg-pool-1d.md) run on `[L, C]`
 samples, as `torch.nn.MaxPool1d` and `torch.nn.AvgPool1d`: `pool_size`,
 `stride` (the pool size when not set) and `padding`, giving
 `floor((L + 2 x padding - pool_size) / stride) + 1` steps. Max Pool 1D's
 gradient goes to the first step holding the window's maximum; a NaN in the
 window gives NaN, with the gradient at its last NaN, as torch. Avg Pool 1D divides by `pool_size`, the padding
-counted (torch's `count_include_pad=True`). They follow a Conv1D, before the
-Flatten or global pool that ends the section. With padded rows they read
+counted (torch's `count_include_pad=True`). They run on a Conv1D's steps or any
+other sequence, such as the data, an Embedding or a Transformer Encoder, and an
+LSTM, an attention or any other layer that reads steps can follow them. A Dense
+needs a Flatten or global pool first. With padded rows they read
 each row's own steps only, as [Conv1D](../ml-layers/conv1d.md#padded-rows)
 does.
 

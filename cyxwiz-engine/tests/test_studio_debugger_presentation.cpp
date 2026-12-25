@@ -4,6 +4,17 @@
 // (GTX 1050 Ti, sentiment Tabular graph, 7 nodes).
 
 #include "../src/core/studio_debugger_presentation.h"
+#include "../src/core/studio_recording.h"
+#include "../src/core/training_difference.h"
+#include "../src/core/backward_history.h"
+#include "../src/core/layer_capture_store.h"
+#include "../src/core/debug_run_paths.h"
+#include <chrono>
+#include "../src/core/studio_optimizer_presentation.h"
+#include "../src/gui/panels/studio_evaluation_notice.h"
+#include "../src/core/studio_live_debug.h"
+#include "../src/core/model_builder.h"
+#include <limits>
 
 #include <cmath>
 #include <cstdlib>
@@ -226,6 +237,13 @@ void TestTrainingTraceCompletion() {
           "empty debugger does not attach unrelated historical evidence");
     Check(UpdateStudioDebuggerTrainingTrace(empty, "", running, true),
           "empty debugger still displays current live training");
+    auto fresh = running;
+    fresh.recent_events.resize(3);
+    const auto* events = fresh.recent_events.data();
+    Check(UpdateStudioDebuggerTrainingTrace(empty, "", std::move(fresh), true) &&
+              empty.training_trace.recent_events.data() == events &&
+              empty.execution.training_run_id == running.run_id,
+          "the current session takes ownership of refreshed events without another history copy");
 }
 
 StudioDebuggerSnapshot OwnerMachineSnapshot() {
@@ -277,6 +295,19 @@ void TestStatusLine() {
     Check(line.counts.traces == 7 && line.counts.warnings == 1 && line.counts.errors == 0 &&
               line.counts.fixes == 1,
           "status counts");
+
+    StudioDebuggerSnapshot clean;
+    clean.outcome = StudioDebuggerOutcome::Passed;
+    DebugRecommendation summary;
+    summary.category = "Summary";
+    summary.title = "No immediate debugger recommendations";
+    clean.recommendations.push_back(summary);
+    Check(BuildStudioDebuggerStatusLine(clean, true, false, "", 0.0f).counts.fixes == 0 &&
+              clean.recommendations.size() == 1, "clean-run guidance is retained without a false fix");
+    clean.recommendations.push_back(snapshot.recommendations.front());
+    Check(CountStudioDebuggerFixes(clean) == 1, "node advice still counts alongside a summary");
+    clean.recommendations.front().severity = DebugRecommendationSeverity::Warning;
+    Check(CountStudioDebuggerFixes(clean) == 2, "global warnings still count");
     Check(line.backend == "CUDA · NVIDIA GeForce GTX 1050 Ti", "backend: " + line.backend);
     Check(line.provenance == "device resident", "provenance: " + line.provenance);
 
@@ -426,7 +457,316 @@ void TestRunSummaryRoundTrip() {
 
 } // namespace
 
+static void TestHistoricalGraph() {
+    StudioRecording graph{"project", 42,
+                          {{7, 1, "Conv", {{1, 16, 0}}}, {8, 2, "Pool", {{0, 17, 0}, {0, 19, 0}}}},
+                          {{7, 16, 8, 17, 0}}};
+    const auto saved = StudioRecording::Decode(graph.Encode());
+    graph.nodes.front().x = 42;
+    Check(MatchStudioGraph(saved, graph, 8).allowed, "layout alone preserves a link");
+    Check(!MatchStudioGraph(saved, graph, 9).allowed, "unknown node");
+    Check(!MatchStudioGraph(StudioRecording::Decode("invalid"), graph, 8).allowed, "legacy reference only");
+    auto edit = graph;
+    edit.project = "another";
+    Check(!MatchStudioGraph(saved, edit, 8).allowed, "same IDs in a different project");
+    edit = graph;
+    ++edit.revision;
+    Check(!MatchStudioGraph(saved, edit, 8).allowed, "parameter edit");
+    edit = graph;
+    edit.edges.front()[3] = 19;
+    auto result = MatchStudioGraph(saved, edit, 8);
+    Check(!result.allowed && result.changed.size() == 2 && result.route_checked, "same nodes rewired");
+    edit.edges.front()[3] = 999;
+    Check(!MatchStudioGraph(saved, edit, 8).route_checked, "invalid pin");
+    edit = graph;
+    edit.nodes.push_back(graph.nodes.front());
+    Check(!MatchStudioGraph(saved, edit, 8).allowed, "duplicate ID");
+
+    LiveMarker marker{graph, {{8, 1, false, {0}}}};
+    auto mixed = marker;
+    mixed.watches.push_back({8, 1, true, {1, 0.25f}});
+    mixed.watches.front().rule.enabled = false;
+    Check(!mixed.Observes(false) && mixed.Observes(true), "mute is local to one pass");
+    Check(mixed.watches.back().rule.Breach() && !marker.watches.front().rule.Breach(),
+          "a call pause and a numerical breach have distinct presentation");
+    StudioLiveDebug missing(marker);
+    missing.Bind("unmapped", {});
+    Check(!missing.Armed(), "unmapped marker cannot block");
+    auto multiple = marker;
+    multiple.watches.push_back({13, 3, false, {2}});
+    StudioLiveDebug extra(multiple);
+    extra.Bind("additional", {{3, 0, 13, "Additional"}});
+    Check(extra.Armed() && !extra.Read().coverage.empty(),
+          "a missing binding reports incomplete coverage without disabling the bound watch");
+    mixed.watches.front().rule.enabled = true;
+    StudioLiveDebug skipped(mixed);
+    skipped.Bind("skipped", {{1, 0, 8, "Pool"}});
+    skipped.BeginBatch(0, 1, false);
+    skipped.EndPass();
+    Check(skipped.Watching(true), "skipped forward call leaves the backward watch active");
+    skipped.EndPass(true);
+    const auto absent = skipped.Read();
+    Check(!skipped.Armed() && !absent.paused && absent.calls.empty() &&
+              absent.message.find("bypassed") != std::string::npos,
+          "no call in either direction reports a bypass without fabricating a tensor or blocking");
+    StudioLiveDebug stale(multiple);
+    stale.Bind("different", {{3, 0, 14, "Other"}});
+    Check(!stale.Armed(), "compiled index alone cannot bind a different node");
+    StudioLiveDebug live(marker);
+    live.Bind("run", {{1, 0, 8, "Pool"}});
+    Check(live.Armed(), "module zero can stop");
+    live.Release(true);
+    live.EndPass();
+    Check(!live.Armed(), "no pending step when forward bypasses the marker");
+    live.RequestSample();
+    Check(!live.TakeRequest(), "no capture outside pause");
+    live.Boundary(true, true);
+    live.RequestSample();
+    Check(live.TakeRequest() && !live.TakeRequest(), "one evaluation per request");
+    live.FinishSample("cancelled");
+    live.Finish();
+    Check(!live.Read().paused && !live.Read().can_capture, "stop releases the boundary");
+}
+
+static void TestEvaluationDetails() {
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(640, 900);
+    unsigned char* pixels = nullptr;
+    int width = 0, height = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    const std::string trace = "Prediction failed.\nCUDA_ERROR_INVALID_CONTEXT(201)\n"
+                              "ArrayFire Exception\n#0 compileModule\n#1 reorder\n#2 Forward";
+    auto draw = [&](bool expand) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(260, 780));
+        ImGui::Begin("Inspector");
+        if (expand) {
+            ImGui::PushID("Prediction");
+            ImGui::PushID(trace.c_str());
+            ImGui::GetStateStorage()->SetInt(ImGui::GetID("Details"), 1);
+            ImGui::PopID();
+            ImGui::PopID();
+        }
+        const float top = ImGui::GetCursorPosY();
+        RenderEvaluationNotice("Prediction", trace);
+        const float used = ImGui::GetCursorPosY() - top;
+        ImGui::End();
+        ImGui::EndFrame();
+        return used;
+    };
+    const float collapsed = draw(false);
+    const float expanded = draw(true);
+    Check(collapsed > 0 && expanded > collapsed + 50, "technical details open only on request in a narrow Inspector");
+    ImGui::DestroyContext();
+}
+
 int main() {
+    namespace diff = cyxwiz::training_difference;
+    diff::Request q;
+    q.absolute = 0.25;
+    q.relative = 0.125;
+    Check(!diff::Measure(2, 2.5, q).outside && diff::Measure(2, 2.501, q).outside, "strict tolerance boundary");
+    Check(diff::Measure(0, 0, q).relative == 0 && std::isinf(diff::Measure(0, 1, q).relative), "zero reference");
+    Check(diff::Measure(1, 1.4, q).outside && !diff::Measure(1.4, 1, q).outside, "swap changes reference");
+    Check(diff::Measure(NAN, NAN, q).outside && diff::Measure(INFINITY, INFINITY, q).outside, "nonfinite observations");
+    Check(diff::Coordinate({8, 8, 8}, 267) == "[4, 1, 3]", "row-major coordinate");
+    diff::Report report;
+    report.rows.resize(3);
+    report.rows[0].hits = {0, 32};
+    report.rows[1].gap = "Missing";
+    report.rows[2].hits = {337};
+    Check(report.Next({0, 31}, false).offset == 32 && report.Next({0, 32}, false).row == 2 &&
+          report.Next({2, 337}, true).offset == 32 && report.Next({0, 0}, true).row == -1 &&
+          report.Next({2, 337}, false).row == -1, "navigate across gaps without wrapping");
+    {
+        namespace fs = std::filesystem;
+        const auto path = fs::temp_directory_path() /
+            ("studio-compare-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        if (!fs::create_directory(path)) return EXIT_FAILURE;
+        ScopedDebugRunRootOverrideForTesting store(path);
+        q = {"reference", "candidate", path};
+        StudioRecording graph;
+        graph.project = StudioProjectKey(path);
+        graph.revision = 42;
+        graph.nodes = {{7, 1, "Shared"}};
+        auto save = [&](const std::string& id, float input, bool omit, bool gradients = true) {
+            TrainingRunRecord run;
+            run.run_id = id;
+            run.studio_graph = graph.Encode();
+            run.epochs = {{1}, {2}};
+            run.label_values = {1};
+            run.label_shape = {1};
+            Check(SaveTrainingRunRecord(run), "save numerical difference run");
+            for (int epoch : {1, 2}) {
+                std::vector<CapturedLayer> layers;
+                for (size_t call : {0, 1, 2}) {
+                    if (omit && call == 1 && epoch == 1) continue;
+                    auto& layer = layers.emplace_back();
+                    layer.node_id = 7;
+                    layer.node_name = "Shared";
+                    layer.invocation = call;
+                    auto x = Tensor::Ones({1, 2}), y = Tensor::Zeros({1, 2});
+                    x.MutableData<float>()[0] = input;
+                    if (id == q.b && epoch == 2 && call == 2) y.MutableData<float>()[1] = .25f;
+                    layer.tensors.push_back({CapturedTensorRole::Input, "input", x});
+                    layer.tensors.push_back({CapturedTensorRole::Output, "output", y});
+                    // Same module, different holding invocation. Order and call number
+                    // must not be used as the identity of a parameter gradient.
+                    if (gradients && call == (id == q.a ? 0u : 2u)) {
+                        layer.tensors.push_back({CapturedTensorRole::Gradient, "weight", y});
+                        if (!omit || epoch == 2)
+                            layer.tensors.push_back({CapturedTensorRole::Gradient, "bias", x});
+                    }
+                }
+                LayerCaptureOptions options;
+                options.gradients = gradients;
+                Check(SaveLayerCapture(LayerCapture(options, std::move(layers), 0, 0), id, EpochCaptureLabel(epoch)),
+                      "save repeated layer calls");
+            }
+        };
+        save(q.a, 1, false);
+        save(q.b, 1, true);
+        {
+            namespace bh = cyxwiz::backward_history;
+            auto pins = q;
+            pins.kind = diff::Kind::History;
+            Check(diff::Compare(pins).blocked, "older runs never invent backward order");
+            bh::Pass a;
+            a.run = q.a;
+            a.batch = a.epoch = 1;
+            a.rows = {9, 4};
+            a.weights = {1};
+            bh::Event e;
+            e.node = 7;
+            e.shape = {2, 80};
+            e.count = 160;
+            e.values.assign(128, .5f);
+            a.events.push_back(e);
+            e.input = true;
+            a.events.push_back(e);
+            bh::Save(a);
+            Check(diff::Compare(pins).observed_only, "B without history permits A inspection only");
+            auto b = a;
+            b.run = q.b;
+            std::swap(b.events[0], b.events[1]);
+            b.events[0].values[9] = .75f;
+            bh::Save(b);
+            auto paired = diff::Compare(pins);
+            Check(paired.reordered && !paired.blocked && paired.partial == 2 && paired.hits == 1 &&
+                  paired.first.row == 1 && paired.first.offset == 9 && paired.rows[1].other_order == 1,
+                  "order differs but identity and partial coverage survive");
+            b.events.pop_back();
+            bh::Save(b);
+            Check(diff::Compare(pins).gaps == 1, "unmatched pin is a gap");
+            std::swap(b.rows[0], b.rows[1]);
+            bh::Save(b);
+            Check(diff::Compare(pins).blocked, "ordered training batch identity is required");
+        }
+        auto result = diff::Compare(q);
+        Check(result.uncertain && !result.blocked && result.values == 10 && result.gaps == 1 &&
+              result.hits == 1 && result.first.row == 5 && result.first.offset == 1,
+              "missing repeated call stays a gap before first difference");
+        q.epoch = 2;
+        q.absolute = .25;
+        result = diff::Compare(q);
+        Check(result.values == 6 && !result.gaps && !result.hits, "epoch filter and exact threshold");
+        q.kind = diff::Kind::Gradients;
+        result = diff::Compare(q);
+        Check(result.values == 4 && result.gaps == 0 && !result.hits, "gradient threshold equality passes");
+        q.absolute = 0;
+        q.epoch = 0;
+        result = diff::Compare(q);
+        Check(result.modules.size() == 2 && result.gradient_tensors == 4 && result.paired_gradients == 3 &&
+              result.modules[0].paired == 1 && result.modules[1].paired == 2 && result.modules[1].target == 3 &&
+              result.rows[0].output == "bias" && result.rows[0].gap == "Missing in B" &&
+              result.values == 6 && result.gaps == 1 && result.hits == 1 &&
+              result.first.row == 3 && result.first.offset == 1 && result.rows[3].call == 0,
+              "gradient identities, scan order, coverage and first observation across repeated calls");
+        std::swap(q.a, q.b);
+        result = diff::Compare(q);
+        Check(result.gaps == 1 && result.rows.front().gap == "Missing in A", "gradient gap follows reference swap");
+        std::swap(q.a, q.b);
+        save(q.b, 1, false, false);
+        result = diff::Compare(q);
+        Check(result.values == 0 && result.gaps == 2 && result.modules.empty() &&
+              result.rows.front().gap.find("unavailable in B") != std::string::npos, "gradient capture off is unavailable");
+        q.kind = diff::Kind::Outputs;
+        Check(diff::Compare(q).values == 12, "disabled gradients leave outputs intact");
+        q.kind = diff::Kind::Gradients;
+        save(q.b, 2, false);
+        Check(diff::Compare(q).blocked, "gradient evaluation batch mismatch");
+        q.kind = diff::Kind::Outputs;
+        Check(diff::Compare(q).blocked, "mismatched first input blocks comparison");
+        ++graph.revision;
+        save(q.b, 1, false);
+        Check(diff::Compare(q).blocked, "edited graph blocks comparison");
+        q.kind = diff::Kind::Gradients;
+        Check(diff::Compare(q).blocked, "edited graph blocks gradient comparison");
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+    TestEvaluationDetails();
+    const auto notice = EvaluationSummary("Conv2DLayer::Forward failed\nCUDA_ERROR_INVALID_CONTEXT(201)\n#0 file.cpp");
+    Check(notice.find("CUDA") != std::string::npos && notice.find("file.cpp") == std::string::npos &&
+          notice.find("201") == std::string::npos, "CUDA errors keep traces and error codes in Details");
+    Check(!EvaluationSummary("Prediction failed.\nbackend exception").empty() &&
+          !EvaluationSummary("ArrayFire error 998").empty(), "technical failures get a concise summary");
+    Check(EvaluationSummary("the run did not keep the model's input").empty(),
+          "capture advice remains visible");
+    const auto dense = studio_optimizer::ParseParameter("layer4.weight");
+    const auto conv = studio_optimizer::ParseParameter("layer0.weights");
+    Check(dense && dense->ReplayKey() == "parameter/weight" &&
+          dense->Matches(4, 10, 10, "weight", {128,128}, {128,128}) &&
+          !dense->Matches(5, 10, 10, "weight", {128,128}, {128,128}) &&
+          !dense->Matches(4, 9, 10, "weight", {128,128}, {128,128}) &&
+          !dense->Matches(4, 10, 10, "bias", {128}, {128}) &&
+          !dense->Matches(4, 10, 10, "weight", {64,256}, {128,128}),
+          "optimizer follows only the exact module, owner, parameter and axes");
+    Check(conv && conv->ReplayKey() == "parameter/weight" &&
+          conv->Matches(0, 6, 6, "weights", {3,3,1,8}, {3,3,1,8}),
+          "convolution keeps the original tensor name while using the replay alias");
+    Check(!studio_optimizer::ParseParameter("layer4.") && !studio_optimizer::ParseParameter("layer4x.weight") &&
+          !studio_optimizer::ParseParameter("layer-1.bias"), "reject malformed checkpoint keys");
+    TestHistoricalGraph();
+    TrainingTraceSummary summary;
+    summary.run_id = "training";
+    summary.latest_epoch = 6;
+    TrainingTraceEvent batch;
+    batch.epoch = 6;
+    batch.batch = batch.total_batches = 45;
+    summary.recent_events = {batch, TrainingTraceEvent{}};
+    Check(DebuggerBatchLabel(summary) == "Last recorded batch 45/45", "keep batch separate from evaluation");
+    summary.latest_epoch = 7;
+    Check(DebuggerBatchLabel(summary) == "No batch recorded", "do not reuse another epoch");
+    summary.latest_batch = 7;
+    summary.latest_total_batches = 45;
+    Check(DebuggerBatchLabel(summary) == "Batch 7/45", "use current batch when present");
+    const auto narrow = PlanDebuggerPanes(650, 547, true, true);
+    Check(narrow.compact && narrow.outline == 0 && narrow.inspector == 0, "compact workspace");
+    const auto mock = PlanDebuggerPanes(931, 360, true, true);
+    Check(mock.compact && !mock.inspector && !mock.outline, "931px workspace gets full width");
+    Check(PlanDebuggerPanes(1060, 360, true, true).compact &&
+          PlanDebuggerPanes(1061, 360, true, true).inspector == 360, "inspector breakpoint");
+    Check(!PlanDebuggerPanes(1310, 360, true, true).outline &&
+          PlanDebuggerPanes(1311, 360, true, true).outline > 0, "outline breakpoint");
+    Check(DebuggerMapColumns(870, 8) == 4 && DebuggerMapColumns(500, 8) == 2 &&
+          DebuggerMapColumns(118, 8) == 1 && DebuggerMapColumns(1500, 1) == 1, "labelled channel tiles");
+    const auto stats = SummarizeReplayValues({-2.f, 0.f, 5.f, std::numeric_limits<float>::infinity()});
+    Check(stats.finite == 3 && stats.minimum == -2 && stats.maximum == 5 && stats.zeros == 1 &&
+          stats.mean == 1 && !SummarizeReplayValues({}).finite, "finite tensor statistics");
+    Check(std::string(ReplayOperationHint("Pool")).find("regions") != std::string::npos &&
+          std::string(ReplayOperationHint("Custom")).find("Offsets") != std::string::npos, "operation help");
+    const auto wide = PlanDebuggerPanes(1720, 547, true, true);
+    Check(wide.outline > 0 && wide.inspector == 547, "restore custom inspector width");
+    Check(PlanDebuggerPanes(1100, 620, false, false).inspector == 0, "manual hiding");
+    Check(ReplayStep(1, 1, 7) == 2 && ReplayStep(1, -1, 7) == 0, "ReLU to Pool and Conv");
+    Check(ReplayStep(0, -1, 7) == -1 && ReplayStep(6, 1, 7) == -1 && ReplayStep(0, 1, 0) == -1,
+          "do not cross capture boundaries");
+    Check(NearestReplayEpoch({1, 2, 3, 4, 5, 6}, 0.4f) == 3 &&
+          NearestReplayEpoch({1, 2, 6}, 0.6f) == 6 && NearestReplayEpoch({}, 0.f) == -1,
+          "seek sparse metric curves");
     TestModeAndStateKeysRoundTrip();
     TestSmokeCapabilityBeforeDispatch();
     TestStepPlans();

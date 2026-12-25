@@ -60,15 +60,16 @@ mv::Done DoneFrom(const std::vector<Step>& on_canvas, const std::vector<Step>& a
 
 }  // namespace
 
-void MainWindow::ShowMissingValuesReport(const std::vector<MissingValuesBlock>& blocks,
+void MainWindow::ShowMissingValuesReport(std::vector<MissingValuesBlock> blocks,
                                          const std::vector<MLNode>& nodes, const std::string& source_dataset) {
     missing_values_.clear();
-    for (const auto& block : blocks) {
+    missing_values_.reserve(blocks.size());
+    for (auto& block : blocks) {
         MissingValuesEntry e;
-        e.block = block;
         e.source_dataset = block.supplied ? block.dataset_name : source_dataset;
         if (const MLNode* n = FindNode(nodes, block.source_node_id)) e.input_name = n->name;
         if (e.input_name.empty()) e.input_name = block.dataset_name;
+        e.block = std::move(block);
         if (node_editor_) e.graph_generation = node_editor_->GraphGeneration();
         missing_values_.push_back(std::move(e));
     }

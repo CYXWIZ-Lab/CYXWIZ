@@ -5,7 +5,7 @@ type: reference
 area: python
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: python
 last_reviewed: 2026-11-25
 generated: true
@@ -112,6 +112,8 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `physical_fingerprint_known` (property) |  |
 | `provider` (property) |  |
 | `provider_known` (property) |  |
+| `shares_host_memory` (property) |  |
+| `shares_host_memory_known` (property) |  |
 | `supports_fp16` (property) |  |
 | `supports_fp16_known` (property) |  |
 | `supports_fp64` (property) |  |

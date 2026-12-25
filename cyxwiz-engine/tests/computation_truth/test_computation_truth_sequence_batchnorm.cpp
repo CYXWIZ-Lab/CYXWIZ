@@ -24,6 +24,10 @@
 // evaluation; the parameter and gradient keys are BatchNormModule's; a
 // mismatched input or lengths batch, and a Backward with no Forward, are
 // refused.
+//
+// Batch first ([N, L, C], SequenceTimeAxis::BatchFirst): every case and the
+// section on the turned data give the time-first bits (outputs, gradients,
+// running statistics), and the padding changes nothing.
 #include "../oracle/oracle_test.h"
 
 #include <nlohmann/json.hpp>
@@ -48,6 +52,7 @@
 namespace {
 
 using json = nlohmann::json;
+using cyxwiz::SequenceTimeAxis;
 using cyxwiz::SequenceWindow;
 using cyxwiz::Tensor;
 
@@ -83,6 +88,30 @@ Tensor ReadTensor(const json& j) {
     return Tensor(shape, values.data(), cyxwiz::DataType::Float32);
 }
 
+// [L, C, N] -> [N, L, C] on the host, so the checks do not rest on Tensor::Permute.
+Tensor TurnToBatchFirst(const Tensor& time_first) {
+    const size_t steps = time_first.Shape()[0], channels = time_first.Shape()[1], batch = time_first.Shape()[2];
+    const auto in = Host(time_first);
+    std::vector<float> out(in.size());
+    for (size_t t = 0; t < steps; ++t)
+        for (size_t ch = 0; ch < channels; ++ch)
+            for (size_t b = 0; b < batch; ++b)
+                out[(b * steps + t) * channels + ch] = in[(t * channels + ch) * batch + b];
+    return Tensor({batch, steps, channels}, out.data());
+}
+
+// [N, L, C] -> [L, C, N], on the host.
+Tensor TurnToTimeFirst(const Tensor& batch_first) {
+    const size_t batch = batch_first.Shape().at(0), steps = batch_first.Shape().at(1), channels = batch_first.Shape().at(2);
+    const auto in = Host(batch_first);
+    std::vector<float> out(in.size());
+    for (size_t t = 0; t < steps; ++t)
+        for (size_t ch = 0; ch < channels; ++ch)
+            for (size_t b = 0; b < batch; ++b)
+                out[(t * channels + ch) * batch + b] = in[(b * steps + t) * channels + ch];
+    return Tensor({steps, channels, batch}, out.data());
+}
+
 struct Tolerance {
     double atol = 2e-5;
     double rtol = 2e-4;
@@ -107,9 +136,10 @@ void CheckAgainstTorch(const Tensor& actual, const json& expected, const std::st
     Check(same, what + " is PyTorch's");
 }
 
-std::unique_ptr<cyxwiz::SequenceBatchNormModule> MakeBatchNorm(const json& c) {
+std::unique_ptr<cyxwiz::SequenceBatchNormModule> MakeBatchNorm(const json& c,
+                                                               SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst) {
     auto module = std::make_unique<cyxwiz::SequenceBatchNormModule>(
-        c.at("channels").get<int>(), c.at("epsilon").get<float>(), c.at("momentum").get<float>());
+        c.at("channels").get<int>(), c.at("epsilon").get<float>(), c.at("momentum").get<float>(), axis);
     module->SetParameters({{"gamma", ReadTensor(c.at("parameters").at("gamma"))},
                            {"beta", ReadTensor(c.at("parameters").at("beta"))}});
     return module;
@@ -120,6 +150,7 @@ void CheckCase(const json& c) {
     const std::string name = c.at("name").get<std::string>();
     const Tolerance tol = name.find("near_eps") != std::string::npos ? Tolerance{1e-4, 1e-3} : Tolerance{};
     auto module = MakeBatchNorm(c);
+    auto turned = MakeBatchNorm(c, SequenceTimeAxis::BatchFirst);
     size_t at = 0;
     for (const auto& batch : c.at("batches")) {
         const std::string label = name + " batch " + std::to_string(at++);
@@ -127,20 +158,36 @@ void CheckCase(const json& c) {
         module->SetTraining(batch.at("training").get<bool>());
         if (c.contains("lengths"))
             module->SetSequenceLengths(Lengths(c.at("lengths").get<std::vector<int32_t>>(), x.Shape()[0]));
-        CheckAgainstTorch(module->Forward(x), batch.at("output"), label + ": the output", tol);
-        CheckAgainstTorch(module->Backward(ReadTensor(batch.at("grad_output"))), batch.at("grad_input"),
-                          label + ": the input gradient", tol);
+        const Tensor upstream = ReadTensor(batch.at("grad_output"));
+        const Tensor y = module->Forward(x);
+        const Tensor dx = module->Backward(upstream);
+        CheckAgainstTorch(y, batch.at("output"), label + ": the output", tol);
+        CheckAgainstTorch(dx, batch.at("grad_input"), label + ": the input gradient", tol);
         const auto gradients = module->GetGradients();
         CheckAgainstTorch(gradients.at("gamma"), batch.at("grad_gamma"), label + ": dL/dgamma", tol);
         CheckAgainstTorch(gradients.at("beta"), batch.at("grad_beta"), label + ": dL/dbeta", tol);
         const auto state = module->GetParameters();
         CheckAgainstTorch(state.at("running_mean"), batch.at("running_mean"), label + ": the running mean", tol);
         CheckAgainstTorch(state.at("running_var"), batch.at("running_var"), label + ": the running variance", tol);
+
+        turned->SetTraining(batch.at("training").get<bool>());
+        if (c.contains("lengths"))
+            turned->SetSequenceLengths(Lengths(c.at("lengths").get<std::vector<int32_t>>(), x.Shape()[0]));
+        bool same = SameBits(Host(TurnToTimeFirst(turned->Forward(TurnToBatchFirst(x)))), Host(y)) &&
+                    SameBits(Host(TurnToTimeFirst(turned->Backward(TurnToBatchFirst(upstream)))), Host(dx));
+        const auto turned_gradients = turned->GetGradients();
+        for (const char* key : {"gamma", "beta"})
+            same = same && SameBits(Host(turned_gradients.at(key)), Host(gradients.at(key)));
+        const auto turned_state = turned->GetParameters();
+        for (const char* key : {"running_mean", "running_var"})
+            same = same && SameBits(Host(turned_state.at(key)), Host(state.at(key)));
+        Check(same, label + ", batch first: the time-first bits (output, gradients, running statistics)");
     }
 }
 
 // The section: Conv1D -> Batch Norm -> ReLU -> Max Pool 1D -> the closing pool.
 struct Section {
+    SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst;
     std::unique_ptr<cyxwiz::Conv1DModule> conv;
     std::unique_ptr<cyxwiz::SequenceBatchNormModule> bn;
     std::unique_ptr<cyxwiz::ReLUModule> relu;
@@ -149,18 +196,19 @@ struct Section {
     SequenceWindow conv_window, pool_window;
 };
 
-Section MakeSection(const json& c, int channels_in) {
+Section MakeSection(const json& c, int channels_in, SequenceTimeAxis axis = SequenceTimeAxis::TimeFirst) {
     const json& g = c.at("conv");
     const json& p = c.at("pool");
     Section s;
+    s.axis = axis;
     s.conv = std::make_unique<cyxwiz::Conv1DModule>(channels_in, g.at("filters").get<int>(), g.at("kernel_size").get<int>(),
-                                                    g.at("stride").get<int>(), g.at("padding").get<int>());
-    s.bn = std::make_unique<cyxwiz::SequenceBatchNormModule>(g.at("filters").get<int>());
+                                                    g.at("stride").get<int>(), g.at("padding").get<int>(), 1, true, 1,
+                                                    axis);
+    s.bn = std::make_unique<cyxwiz::SequenceBatchNormModule>(g.at("filters").get<int>(), 1e-5f, 0.1f, axis);
     s.relu = std::make_unique<cyxwiz::ReLUModule>();
     s.pool = std::make_unique<cyxwiz::MaxPool1DModule>(p.at("kernel_size").get<int>(), p.at("stride").get<int>(),
-                                                       p.at("padding").get<int>());
-    s.close = std::make_unique<cyxwiz::SequencePoolModule>(cyxwiz::SequencePoolStatistic::MeanStd,
-                                                           cyxwiz::SequenceTimeAxis::TimeFirst);
+                                                       p.at("padding").get<int>(), axis);
+    s.close = std::make_unique<cyxwiz::SequencePoolModule>(cyxwiz::SequencePoolStatistic::MeanStd, axis);
     s.conv_window = {g.at("kernel_size").get<size_t>(), g.at("stride").get<size_t>(), g.at("padding").get<size_t>(), 1};
     s.pool_window = {p.at("kernel_size").get<size_t>(), p.at("stride").get<size_t>(), p.at("padding").get<size_t>(), 1};
     const json& params = c.at("parameters");
@@ -174,8 +222,10 @@ struct Run {
     Tensor y_tensor, dx_tensor;
 };
 
+// x and the input gradient time first, whatever the section's axis.
 Run RunSection(Section& s, const Tensor& x, const Tensor& upstream, const std::vector<int32_t>& lengths) {
     const size_t steps = x.Shape()[0];
+    const bool batch_first = s.axis == SequenceTimeAxis::BatchFirst;
     s.conv->SetSequenceLengths(Lengths(lengths, steps));
     s.bn->SetLengthWindows({s.conv_window});
     s.bn->SetSequenceLengths(Lengths(lengths, steps));
@@ -183,11 +233,12 @@ Run RunSection(Section& s, const Tensor& x, const Tensor& upstream, const std::v
     s.pool->SetSequenceLengths(Lengths(lengths, steps));
     s.close->SetLengthWindows({s.conv_window, s.pool_window});
     s.close->SetSequenceLengths(Lengths(lengths, steps));
-    Tensor h = s.close->Forward(s.pool->Forward(s.relu->Forward(s.bn->Forward(s.conv->Forward(x)))));
+    Tensor h = s.close->Forward(s.pool->Forward(s.relu->Forward(s.bn->Forward(s.conv->Forward(batch_first ? TurnToBatchFirst(x) : x)))));
     Run run;
     run.y_tensor = h;
     run.y = Host(h);
-    run.dx_tensor = s.conv->Backward(s.bn->Backward(s.relu->Backward(s.pool->Backward(s.close->Backward(upstream)))));
+    const Tensor dx = s.conv->Backward(s.bn->Backward(s.relu->Backward(s.pool->Backward(s.close->Backward(upstream)))));
+    run.dx_tensor = batch_first ? TurnToTimeFirst(dx) : dx;
     run.dx = Host(run.dx_tensor);
     const auto conv_gradients = s.conv->GetGradients();
     const auto bn_gradients = s.bn->GetGradients();
@@ -199,6 +250,12 @@ Run RunSection(Section& s, const Tensor& x, const Tensor& upstream, const std::v
     run.running_mean = Host(state.at("running_mean"));
     run.running_var = Host(state.at("running_var"));
     return run;
+}
+
+bool SameRun(const Run& a, const Run& b) {
+    return SameBits(a.y, b.y) && SameBits(a.dx, b.dx) && SameBits(a.conv_w, b.conv_w) && SameBits(a.conv_b, b.conv_b) &&
+           SameBits(a.gamma, b.gamma) && SameBits(a.beta, b.beta) && SameBits(a.running_mean, b.running_mean) &&
+           SameBits(a.running_var, b.running_var);
 }
 
 std::vector<float> FillPadding(std::vector<float> values, const std::vector<int32_t>& lengths, size_t steps,
@@ -232,6 +289,10 @@ void CheckSectionCase(const json& c) {
     CheckAgainstTorch(state.at("running_mean"), c.at("running_mean"), name + ": the running mean");
     CheckAgainstTorch(state.at("running_var"), c.at("running_var"), name + ": the running variance");
 
+    Section turned_section = MakeSection(c, static_cast<int>(channels), SequenceTimeAxis::BatchFirst);
+    Check(SameRun(run, RunSection(turned_section, x, upstream, lengths)),
+          name + ", batch first: the time-first bits (output, gradients, running statistics)");
+
     // Whatever the padding holds: the same bits (a fresh section each time,
     // so the running statistics start alike), and a gradient of 0 there.
     const auto values = Host(x);
@@ -245,13 +306,11 @@ void CheckSectionCase(const json& c) {
                               -std::numeric_limits<float>::infinity(), 1e30f, -1e30f, 1000.0f}) {
         Section other_section = MakeSection(c, static_cast<int>(channels));
         const Run other = RunSection(other_section, filled(value), upstream, lengths);
-        const bool same = SameBits(zero.y, other.y) && SameBits(zero.dx, other.dx) &&
-                          SameBits(zero.conv_w, other.conv_w) && SameBits(zero.conv_b, other.conv_b) &&
-                          SameBits(zero.gamma, other.gamma) && SameBits(zero.beta, other.beta) &&
-                          SameBits(zero.running_mean, other.running_mean) &&
-                          SameBits(zero.running_var, other.running_var);
-        Check(same, name + ": padding holding " + std::to_string(value) +
-                        " gives the bits padding 0 gives (output, gradients, running statistics)");
+        Check(SameRun(zero, other), name + ": padding holding " + std::to_string(value) +
+                                        " gives the bits padding 0 gives (output, gradients, running statistics)");
+        Section turned = MakeSection(c, static_cast<int>(channels), SequenceTimeAxis::BatchFirst);
+        Check(SameRun(zero, RunSection(turned, filled(value), upstream, lengths)),
+              name + ", batch first: padding holding " + std::to_string(value) + " gives the bits padding 0 gives");
     }
     bool zero_at_pads = true;
     for (size_t t = 0; t < steps; ++t)

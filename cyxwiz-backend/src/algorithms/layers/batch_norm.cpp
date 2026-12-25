@@ -2,6 +2,7 @@
 #include "layer_arrayfire_utils.h"
 #include "layer_utils.h"
 #include "sequence_steps_mask.h"
+#include "sequence_time_axis.h"
 #include "../arrayfire_eval.h"
 #include "../arrayfire_host_values.h"
 
@@ -210,8 +211,8 @@ af::array SumPerChannel(const af::array& x) { return af::sum(af::sum(x, 0), 2); 
 
 }  // namespace
 
-SequenceBatchNormLayer::SequenceBatchNormLayer(int num_features, float eps, float momentum)
-    : num_features_(num_features), eps_(eps), momentum_(momentum) {
+SequenceBatchNormLayer::SequenceBatchNormLayer(int num_features, float eps, float momentum, SequenceTimeAxis axis)
+    : num_features_(num_features), eps_(eps), momentum_(momentum), axis_(axis) {
     if (num_features_ <= 0 || !std::isfinite(eps_) || eps_ <= 0.0f || !std::isfinite(momentum_) ||
         momentum_ < 0.0f || momentum_ > 1.0f) {
         throw std::invalid_argument("SequenceBatchNorm requires positive features and eps, and momentum in [0, 1]");
@@ -227,6 +228,11 @@ SequenceBatchNormLayer::SequenceBatchNormLayer(int num_features, float eps, floa
 
 Tensor SequenceBatchNormLayer::Forward(const Tensor& input) {
     has_forward_ = false;
+    if (axis_ == SequenceTimeAxis::TimeFirst) return ForwardTimeFirst(input);
+    return TimeFirstToBatchFirst(ForwardTimeFirst(BatchFirstToTimeFirst(input, "SequenceBatchNorm")));
+}
+
+Tensor SequenceBatchNormLayer::ForwardTimeFirst(const Tensor& input) {
     forward_lengths_.reset();
     const auto& shape = input.Shape();
     if (input.GetDataType() != DataType::Float32 || shape.size() != 3 || shape[0] == 0 || shape[2] == 0 ||
@@ -297,7 +303,6 @@ Tensor SequenceBatchNormLayer::Forward(const Tensor& input) {
         inverse32.eval();
         std_inv_ = Tensor::FromSemanticArray(inverse32, channel_shape);
         normalized_ = Tensor::FromSemanticArray(normalized32, shape);
-        cached_input_ = input;
         forward_lengths_ = lengths_;
         forward_training_ = training_;
         has_forward_ = true;
@@ -309,7 +314,12 @@ Tensor SequenceBatchNormLayer::Forward(const Tensor& input) {
 
 Tensor SequenceBatchNormLayer::Backward(const Tensor& grad_output) {
     if (!has_forward_) throw std::logic_error("SequenceBatchNormLayer::Backward requires a successful Forward call");
-    if (grad_output.GetDataType() != DataType::Float32 || grad_output.Shape() != cached_input_.Shape())
+    if (axis_ == SequenceTimeAxis::TimeFirst) return BackwardTimeFirst(grad_output);
+    return TimeFirstToBatchFirst(BackwardTimeFirst(BatchFirstToTimeFirst(grad_output, "SequenceBatchNorm")));
+}
+
+Tensor SequenceBatchNormLayer::BackwardTimeFirst(const Tensor& grad_output) {
+    if (grad_output.GetDataType() != DataType::Float32 || grad_output.Shape() != normalized_.Shape())
         throw std::invalid_argument("SequenceBatchNorm: the gradient must be Float32 shaped as the last Forward's input");
     const auto& shape = grad_output.Shape();
     const auto steps = static_cast<dim_t>(shape[0]);

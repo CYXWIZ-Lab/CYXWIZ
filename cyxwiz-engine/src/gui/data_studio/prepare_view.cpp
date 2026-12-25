@@ -5,7 +5,7 @@
 #include "../../core/guided_sql.h"
 #include "../../core/node_metadata_registry.h"
 #include "../../core/sql_step_presentation.h"
-#include "../../core/sql_transform.h"
+#include "../../core/sql_preview_worker.h"
 #include "../../data/arrow_data_table.h"
 #include "../icons.h"
 #include "../node_editor.h"
@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <atomic>
 #include <set>
-#include <thread>
 
 namespace cyxwiz {
 
@@ -37,10 +36,6 @@ ImVec4 ToneColour(studio::Tone tone) {
     }
 }
 
-std::string Param(const ::gui::MLNode& node, const char* key) {
-    const auto it = node.parameters.find(key);
-    return it == node.parameters.end() ? std::string() : it->second;
-}
 
 // A tinted pill naming what a step is ("SQL Query node"), no outline.
 void KindChip(const std::string& text) {
@@ -54,156 +49,22 @@ void KindChip(const std::string& text) {
     ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 8.0f, at.y + (size.y - ts.y) * 0.5f), ui::ToU32(t.info), text.c_str());
 }
 
-}  // namespace
-
-// Rows per part of the step's query, counted on its inputs off the UI thread
-// (the Workbench's Parts count, SqlTransform on the inputs in memory).
-struct PrepareView::PartCounts {
-    std::string key;
-    std::string query;  // the query counted
-    std::thread worker;
-    std::atomic<bool> done{false};
-    SqlTransform transform;
-    std::vector<std::pair<std::string, int64_t>> counts;  // in the query's order
-    std::map<std::string, int64_t> by_part;               // the same, by part name (guided cards)
-    std::string error;
-    ~PartCounts() {
-        if (worker.joinable()) {
-            transform.Interrupt();
-            worker.join();
-        }
-    }
-};
-
-PrepareView::PrepareView() {
-    grid_.options.data_bars = false;
-    grid_.options.rows_per_page = 200;
-    guided_.on_changed = [this] { OnGuidedChanged(); };
-}
-
-PrepareView::~PrepareView() = default;
-
-const studio::GraphNode* PrepareView::NodeById(int id) const {
-    for (const auto& n : nodes_)
-        if (n.id == id) return &n;
-    return nullptr;
-}
-
-int PrepareView::RecipeOf(int step_id) const {
-    if (!editor_) return -1;
-    for (int r : recipes_)
-        for (const auto& s : editor_->GetSubgraphSummary(r).steps)
-            if (s.id == step_id) return r;
-    return -1;
-}
-
-void PrepareView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::GraphNode>& nodes, const std::vector<int>& prepare_nodes) {
-    editor_ = editor;
-    nodes_ = nodes;
-    recipes_.clear();
-    loose_.clear();
-    std::set<int> in_recipes;
-    for (const auto& n : nodes_)
-        if (n.recipe && editor_) {
-            recipes_.push_back(n.id);
-            for (const auto& s : editor_->GetSubgraphSummary(n.id).steps) in_recipes.insert(s.id);
-        }
-    for (int id : prepare_nodes)
-        if (!in_recipes.count(id) && std::find(recipes_.begin(), recipes_.end(), id) == recipes_.end()) loose_.push_back(id);
-    if (recipe_ >= 0 && std::find(recipes_.begin(), recipes_.end(), recipe_) == recipes_.end()) recipe_ = -1;
-    if (recipe_ < 0 && !recipes_.empty() && loose_.empty()) recipe_ = recipes_.front();
-
-    std::vector<studio::GraphNode> steps;
-    const auto add = [&](int id) {
-        if (const auto* n = NodeById(id)) steps.push_back(*n);
-    };
-    if (recipe_ >= 0)
-        for (const auto& s : editor_->GetSubgraphSummary(recipe_).steps) add(s.id);
-    else
-        for (int id : loose_) add(id);
-    steps_ = studio::StepRows(steps);
-    if (loaded_ >= 0 && editor_) {
-        reads_.clear();
-        const auto context = editor_->GetDataStepContext(loaded_);
-        for (const auto& input : context.inputs) reads_ += (reads_.empty() ? "" : ", ") + input.name;
-        checks_after_ = context.checks.size();
-        // A run puts the inputs in memory: the operations see their columns.
-        guided_.SetInputs(StepInputs(loaded_));
-    }
-    // A step just added (Add a step, Data > Transform) is picked once it is on the canvas.
-    if (pick_after_ != -2 && editor_ && editor_->LastAddedStep() != pick_after_ && NodeById(editor_->LastAddedStep())) {
-        Select(editor_->LastAddedStep());
-        if (pick_compare_) transform_.CompareOn(selected_);
-        pick_after_ = -2;
-    }
-    // A step replaced (a method switch) stays picked as its new node.
-    if (selected_ >= 0 && !NodeById(selected_) && editor_ && editor_->ReplacedBy(selected_) >= 0) selected_ = editor_->ReplacedBy(selected_);
-    const bool still_there = std::any_of(steps_.begin(), steps_.end(), [&](const studio::StepRow& r) { return r.id == selected_; });
-    if (!still_there) {
-        selected_ = -1;
-        for (const auto& r : steps_)
-            if (r.sql) {
-                selected_ = r.id;
-                break;
-            }
-        if (selected_ < 0 && !steps_.empty()) selected_ = steps_.front().id;
-    }
-}
-
-void PrepareView::Select(int step_id) {
-    const int recipe = RecipeOf(step_id);
-    if (recipe >= 0) recipe_ = recipe;
-    selected_ = step_id;
-}
-
-void PrepareView::LoadStep(int step_id) {
-    loaded_ = step_id;
-    message_.clear();
-    const ::gui::MLNode* node = editor_ ? editor_->FindStep(step_id) : nullptr;
-    saved_query_ = node ? Param(*node, "query") : std::string();
-    pane_.Editor().SetReadOnly(false);
-    pane_.Editor().SetText(saved_query_);
-    std::string error;
-    if (!guided_.Load(node ? Param(*node, guided::kGuidedOpsParameter) : std::string(), &error)) {
-        message_ = "The guided operations could not be read (" + error + "); the step opens as SQL.";
-        message_error_ = true;
-    }
-    mode_ = guided_.Active() ? 0 : 1;
-    confirm_start_guided_ = confirm_edit_as_sql_ = false;
-    pane_.Editor().SetReadOnly(guided_.Active());
-    pane_.Refresh();
-    // What it reads, and completion: the columns of its inputs when they are in memory.
-    reads_.clear();
-    checks_after_ = 0;
-    std::vector<std::string> columns;
-    if (editor_) {
-        const auto context = editor_->GetDataStepContext(step_id);
-        for (const auto& input : context.inputs) reads_ += (reads_.empty() ? "" : ", ") + input.name;
-        checks_after_ = context.checks.size();
-        auto inputs = StepInputs(step_id);
-        for (const auto& input : inputs)
-            if (input.table)
-                for (const auto& field : input.table->schema()->fields()) columns.push_back(field->name());
-        // A guided step: its operations write the query for the inputs as they are.
-        if (guided_.SetInputs(std::move(inputs)) && guided_.Generated().sql != saved_query_ && message_.empty()) {
-            message_ = "The operations write a different query for the inputs as they are now; Save to step keeps it.";
-            message_error_ = false;
-        }
-    }
-    pane_.SetCompletionColumns(std::move(columns));
-}
-
-std::vector<::gui::GuidedEditor::Input> PrepareView::StepInputs(int step_id) const {
+// Reuse the context that supplied the input names and checks.
+std::vector<::gui::GuidedEditor::Input> StepInputs(const ::gui::NodeEditor& editor, int step_id,
+                                                 const ::gui::NodeEditor::DataStepContext& context) {
     std::vector<::gui::GuidedEditor::Input> inputs;
-    const ::gui::MLNode* step = editor_ ? editor_->FindStep(step_id) : nullptr;
+    const ::gui::MLNode* step = editor.FindStep(step_id);
     if (!step) return inputs;
     const auto names = sqlstep::InputNames(step->parameters);
-    const auto& facts = editor_->GetNodeRunFacts();
-    for (const auto& input : editor_->GetDataStepContext(step_id).inputs) {
+    const auto& facts = editor.GetNodeRunFacts();
+    inputs.reserve(context.inputs.size());
+    for (const auto& input : context.inputs) {
         ::gui::GuidedEditor::Input entry;
-        entry.alias = input.pin < static_cast<int>(names.size()) ? names[static_cast<size_t>(input.pin)] : std::string("input");
+        entry.alias = input.pin >= 0 && static_cast<size_t>(input.pin) < names.size()
+                          ? names[static_cast<size_t>(input.pin)]
+                          : "input";
         const auto it = facts.find(input.id);
-        if (it != facts.end() && !it->second.output_dataset.empty()) {
+        if (it != facts.end() && !it->second.stale && !it->second.output_dataset.empty()) {
             const auto source = SqlInputForDataset(entry.alias, it->second.output_dataset);
             if (source.table) {
                 entry.table = source.table;
@@ -221,6 +82,179 @@ std::vector<::gui::GuidedEditor::Input> PrepareView::StepInputs(int step_id) con
     return inputs;
 }
 
+std::string ResultKey(const studio::GraphNode& node) {
+    return std::to_string(node.id) + ":" + node.output_dataset + "@" + node.ResultStamp();
+}
+
+}  // namespace
+
+// Rows per part of the step's query, counted on its inputs off the UI thread
+// (the Workbench's Parts count, SqlTransform on the inputs in memory).
+struct PrepareView::PartCounts {
+    std::string key;
+    std::string query;  // the query counted
+    std::atomic<bool> done{false};
+    std::vector<std::pair<std::string, int64_t>> counts;  // in the query's order
+    std::map<std::string, int64_t> by_part;               // the same, by part name (guided cards)
+    std::string error;
+};
+
+PrepareView::PrepareView() {
+    grid_.options.data_bars = false;
+    grid_.options.rows_per_page = 200;
+    guided_.on_changed = [this] { OnGuidedChanged(); };
+}
+
+PrepareView::~PrepareView() = default;
+
+const studio::GraphNode* PrepareView::NodeById(int id) const {
+    return snapshot_.Find(id);
+}
+
+void PrepareView::SetGraph(::gui::NodeEditor* editor, const studio::GraphSnapshot& snapshot, const std::vector<int>& prepare_nodes) {
+    const auto generation = editor ? editor->GraphGeneration() : 0;
+    const bool replaced = editor_ != editor || graph_generation_ != generation;
+    drafts_.Refresh(snapshot, replaced);
+    if (replaced) {
+        // IDs can be reused by a different project. Never offer to save the
+        // previous query into the new graph or show its results here.
+        graph_generation_ = generation;
+        recipe_ = selected_ = loaded_ = -1;
+        pick_after_ = -2;
+        message_.clear();
+        grid_key_.clear();
+        grid_.SetTable(nullptr);
+        if (count_worker_) count_worker_->Cancel();
+        parts_.reset();
+        guided_.Load({});
+    }
+    editor_ = editor;
+    snapshot_ = snapshot;
+    recipes_.clear();
+    loose_.clear();
+    for (const auto& n : snapshot_.Nodes())
+        if (n.recipe && editor_) recipes_.push_back(n.id);
+    for (int id : prepare_nodes) {
+        const auto* node = NodeById(id);
+        if (node && !node->recipe && snapshot_.RecipeOf(id) < 0) loose_.push_back(id);
+    }
+    if (recipe_ >= 0 && std::find(recipes_.begin(), recipes_.end(), recipe_) == recipes_.end()) recipe_ = -1;
+    if (recipe_ < 0 && !recipes_.empty() && loose_.empty()) recipe_ = recipes_.front();
+    const auto* loaded = NodeById(loaded_);
+    if (loaded_ >= 0 && (!loaded || loaded->type != ::gui::NodeType::SQLQuery)) {
+        loaded_ = -1;
+        guided_.Load({});
+    }
+    // Rebuild the input context only if Prepare renders this SQL step.
+    // Other tabs should not lower the entire recipe graph twice a second.
+    inputs_due_ = true;
+    // A step just added (Add a step, Data > Transform) is picked once it is on the canvas.
+    if (pick_after_ != -2 && editor_ && editor_->LastAddedStep() != pick_after_ && NodeById(editor_->LastAddedStep())) {
+        selected_ = editor_->LastAddedStep();
+        recipe_ = snapshot_.RecipeOf(selected_);
+        if (pick_compare_) transform_.CompareOn(selected_);
+        pick_after_ = -2;
+    }
+    // A step replaced (a method switch) stays picked as its new node.
+    if (selected_ >= 0 && !NodeById(selected_) && editor_ && editor_->ReplacedBy(selected_) >= 0) selected_ = editor_->ReplacedBy(selected_);
+    RefreshSteps();
+}
+
+void PrepareView::RefreshSteps() {
+    const auto* recipe = recipe_ >= 0 ? NodeById(recipe_) : nullptr;
+    const auto& ids = recipe ? recipe->recipe_steps : loose_;
+    steps_.clear();
+    steps_.reserve(ids.size());
+    for (const int id : ids)
+        if (const auto* node = NodeById(id)) steps_.push_back(studio::StepRowOf(*node));
+    const bool still_there = std::any_of(steps_.begin(), steps_.end(), [&](const studio::StepRow& r) { return r.id == selected_; });
+    if (!still_there) {
+        selected_ = -1;
+        for (const auto& r : steps_)
+            if (r.sql) {
+                selected_ = r.id;
+                break;
+            }
+        if (selected_ < 0 && !steps_.empty()) selected_ = steps_.front().id;
+    }
+    // The step can disappear while Prepare is hidden or displaying an empty graph.
+    if (parts_) {
+        const auto* selected = NodeById(selected_);
+        if (!selected || !selected->ran || !selected->error.empty() || parts_->key != ResultKey(*selected)) {
+            if (count_worker_) count_worker_->Cancel();
+            parts_.reset();
+            grid_key_.clear();
+            grid_.SetTable(nullptr);
+        }
+    }
+}
+
+void PrepareView::Select(int step_id) {
+    selected_ = step_id;
+    recipe_ = snapshot_.RecipeOf(step_id);
+    RefreshSteps();
+}
+
+void PrepareView::LoadStep(int step_id) {
+    // Reloading the same step is an explicit Reset or a clean external edit.
+    // Stash only changes when switching to a different SQL step.
+    if (loaded_ >= 0 && loaded_ != step_id) {
+        pane_.Refresh();
+        if (Dirty()) {
+            drafts_.Put(loaded_, {std::move(saved_),
+                                  {pane_.Text(), guided_.Active() ? guided_.Json() : std::string()}, mode_});
+        }
+    }
+    loaded_ = step_id;
+    message_.clear();
+    if (step_id < 0) {
+        guided_.Load({});
+        return;
+    }
+    const auto* node = editor_ ? editor_->FindStep(step_id) : nullptr;
+    auto draft = drafts_.Take(step_id);
+    saved_ = draft ? std::move(draft->original) : node ? studio::StepSource::Read(*node) : studio::StepSource{};
+    pane_.Editor().SetReadOnly(false);
+    pane_.Editor().SetText(draft ? draft->edited.query : saved_.query);
+    std::string error;
+    if (!guided_.Load(saved_.operations, &error)) {
+        message_ = "The guided operations could not be read (" + error + "). The step opens as SQL.";
+        message_error_ = true;
+    }
+    if (draft && !guided_.RestoreDraft(draft->edited.operations, &error)) {
+        message_ = "Could not restore the guided operations (" + error + "). The SQL draft is available.";
+        message_error_ = true;
+    }
+    mode_ = draft ? draft->mode : guided_.Active() ? 0 : 1;
+    confirm_start_guided_ = confirm_edit_as_sql_ = false;
+    pane_.Editor().SetReadOnly(guided_.Active());
+    pane_.Refresh();
+    RefreshInputs();
+}
+
+void PrepareView::RefreshInputs() {
+    inputs_due_ = false;
+    reads_.clear();
+    checks_after_ = 0;
+    if (!editor_) return;
+    const auto context = editor_->GetDataStepContext(loaded_);
+    for (const auto& input : context.inputs) reads_ += (reads_.empty() ? "" : ", ") + input.name;
+    checks_after_ = context.checks.size();
+    bool columns_changed = false;
+    const bool regenerated = guided_.SetInputs(StepInputs(*editor_, loaded_, context), &columns_changed);
+    if (columns_changed) {
+        std::vector<std::string> columns;
+        for (const auto& input : guided_.Inputs())
+            if (input.table)
+                for (const auto& field : input.table->schema()->fields()) columns.push_back(field->name());
+        pane_.SetCompletionColumns(std::move(columns));
+    }
+    if (regenerated && guided_.Generated().sql != saved_.query && message_.empty()) {
+        message_ = "The operations write a different query for the inputs as they are now. Save to step keeps it.";
+        message_error_ = false;
+    }
+}
+
 void PrepareView::OnGuidedChanged() {
     pane_.Editor().SetReadOnly(false);
     pane_.Editor().SetText(guided_.Generated().sql);
@@ -228,16 +262,22 @@ void PrepareView::OnGuidedChanged() {
     pane_.Refresh();
 }
 
-void PrepareView::SaveDraft() {
-    if (!editor_ || loaded_ < 0) return;
+bool PrepareView::SaveDraft() {
+    if (!editor_ || loaded_ < 0 || editor_->GraphGeneration() != graph_generation_ ||
+        !saved_.Matches(editor_->FindStep(loaded_))) {
+        message_ = "The step changed outside Prepare. Copy your edits before resetting to the current step.";
+        message_error_ = true;
+        return false;
+    }
     if (guided_.Active() && !guided_.Generated().ok) {
         message_ = "Fix the operations marked in red first.";
         message_error_ = true;
-        return;
+        return false;
     }
     // Its "Add checks" become Check nodes after the step (TOFIX148 D4).
     const auto checks = guided_.TakeChecks();
-    const std::string text = pane_.Editor().GetText();
+    pane_.Refresh();
+    const auto& text = pane_.Text();
     std::map<std::string, std::string> values{{"query", text}};
     std::vector<std::string> erase;
     // A guided step keeps its operations next to the query they wrote; an
@@ -247,9 +287,9 @@ void PrepareView::SaveDraft() {
     if (!editor_->SetStepParameters(loaded_, values, erase)) {
         message_ = "The step is no longer in the graph.";
         message_error_ = true;
-        return;
+        return false;
     }
-    saved_query_ = text;
+    saved_ = {text, guided_.Active() ? guided_.Json() : std::string()};
     guided_.MarkSaved();
     message_ = guided_.Active() ? "Saved the operations and their query to the step (Ctrl+Z on the canvas undoes it)."
                                 : "Saved to the step (Ctrl+Z on the canvas undoes it).";
@@ -258,11 +298,15 @@ void PrepareView::SaveDraft() {
         editor_->RequestChecksAfter(loaded_, checks);
         message_ = "Saved; its " + std::to_string(checks.size()) + " check(s) became Check nodes after the step (Ctrl+Z on the canvas undoes it).";
     }
+    return true;
 }
 
 void PrepareView::RunStep(int step_id) {
     if (!editor_) return;
-    if (step_id == loaded_ && (pane_.Text() != saved_query_ || guided_.Edited())) SaveDraft();
+    if (step_id == loaded_) {
+        pane_.Refresh();
+        if (Dirty() && !SaveDraft()) return;
+    }
     if (!editor_->ExecuteDataPipelineThrough(step_id, true)) {
         message_ = "A pipeline run is in progress; run again when it ends.";
         message_error_ = true;
@@ -279,7 +323,7 @@ void PrepareView::OpenInDialog(int step_id) {
         return;
     }
     // Inside a collapsed recipe: the canvas expands it, shows the step, then opens it.
-    const int recipe = RecipeOf(step_id);
+    const int recipe = snapshot_.RecipeOf(step_id);
     if (recipe >= 0) editor_->RequestSubgraphAction(recipe, ::gui::NodeEditor::SubgraphRequest::OpenStep, step_id);
 }
 
@@ -304,7 +348,7 @@ void PrepareView::AddStepAfter(int step_id, ::gui::NodeType type, bool guided) {
     PickWhenAdded(false);
     // A step is added on the canvas: a collapsed recipe opens first.
     if (!editor_->GetNodeForConfiguration(step_id)) {
-        const int recipe = RecipeOf(step_id);
+        const int recipe = snapshot_.RecipeOf(step_id);
         if (recipe >= 0) editor_->RequestSubgraphAction(recipe, ::gui::NodeEditor::SubgraphRequest::Expand);
     }
     if (type != ::gui::NodeType::SQLQuery) {
@@ -364,11 +408,11 @@ void PrepareView::RenderAddStepMenu(int step_id) {
 void PrepareView::StartPartCounts(const studio::GraphNode& node) {
     const ::gui::MLNode* step = editor_ ? editor_->FindStep(node.id) : nullptr;
     if (!step) return;
-    const std::string query = Param(*step, "query");
+    const auto& query = studio::StepSource::Parameter(*step, "query");
     const auto outline = sqlstep::OutlineSqlQuery(query);
-    const std::string counts_sql = sqlstep::PartCountsQuery(query, outline);
+    std::string counts_sql = sqlstep::PartCountsQuery(query, outline);
     auto job = std::make_shared<PartCounts>();
-    job->key = node.output_dataset + "@" + node.finished_at;
+    job->key = ResultKey(node);
     job->query = query;
     parts_ = job;
     if (counts_sql.empty() || outline.parts.size() < 2) {
@@ -376,7 +420,8 @@ void PrepareView::StartPartCounts(const studio::GraphNode& node) {
         return;
     }
     std::vector<SqlTransformInput> inputs;
-    for (const auto& input : StepInputs(node.id)) {
+    // RenderSqlStep already resolved this selection's inputs for completion.
+    for (const auto& input : guided_.Inputs()) {
         if (!input.table) {
             job->error = "its input (" + input.alias + " in the query) is not in memory";
             job->done = true;
@@ -394,26 +439,33 @@ void PrepareView::StartPartCounts(const studio::GraphNode& node) {
     }
     std::vector<std::string> order;
     for (const auto& part : outline.parts) order.push_back(part.name);
-    PartCounts* raw = job.get();
-    job->worker = std::thread([raw, counts_sql, inputs, order] {
-        const SqlTransformResult r = raw->transform.Run(counts_sql, inputs);
-        if (!r.ok || !r.table) {
-            raw->error = r.cancelled ? std::string() : r.error;
-        } else {
-            auto& by_part = raw->by_part;
-            const auto parts = r.table->GetColumnByName("part");
-            const auto rows = r.table->GetColumnByName("row_count");
-            for (int64_t i = 0; parts && rows && i < r.table->num_rows(); ++i) {
-                auto p = parts->GetScalar(i);
-                auto n = rows->GetScalar(i);
-                if (!p.ok() || !n.ok() || !(*p)->is_valid || !(*n)->is_valid) continue;
-                const std::string name = std::static_pointer_cast<arrow::StringScalar>(*p)->ToString();
-                by_part[name] = std::stoll((*n)->ToString());
+    if (!count_worker_) count_worker_ = std::make_unique<SqlPreviewWorker>();
+    count_worker_->Submit([job, counts_sql = std::move(counts_sql), inputs = std::move(inputs),
+                          order = std::move(order)](SqlTransform& transform) noexcept {
+        try {
+            const SqlTransformResult r = transform.Run(counts_sql, inputs);
+            if (!r.ok || !r.table) {
+                job->error = r.cancelled ? std::string() : r.error;
+            } else {
+                auto& by_part = job->by_part;
+                const auto parts = r.table->GetColumnByName("part");
+                const auto rows = r.table->GetColumnByName("row_count");
+                for (int64_t i = 0; parts && rows && i < r.table->num_rows(); ++i) {
+                    auto p = parts->GetScalar(i);
+                    auto n = rows->GetScalar(i);
+                    if (!p.ok() || !n.ok() || !(*p)->is_valid || !(*n)->is_valid) continue;
+                    const std::string name = std::static_pointer_cast<arrow::StringScalar>(*p)->ToString();
+                    by_part[name] = std::stoll((*n)->ToString());
+                }
+                for (const auto& name : order)
+                    if (const auto it = by_part.find(name); it != by_part.end()) job->counts.emplace_back(name, it->second);
             }
-            for (const auto& name : order)
-                if (const auto it = by_part.find(name); it != by_part.end()) raw->counts.emplace_back(name, it->second);
+        } catch (const std::exception& e) {
+            job->error = e.what();
+        } catch (...) {
+            job->error = "Unknown error while counting query parts";
         }
-        raw->done = true;
+        job->done = true;
     });
 }
 
@@ -423,6 +475,7 @@ void PrepareView::Render() {
         ImGui::TextColored(t.text_dim, "No graph is open.");
         return;
     }
+    if (editor_->GraphGeneration() != graph_generation_) return;  // wait for the next panel refresh
     // An image graph prepares images: its image recipe, not table steps.
     if (ImageRecipeView::IsImageGraph(editor_)) {
         image_recipe_.show_on_canvas = show_on_canvas;
@@ -457,7 +510,7 @@ void PrepareView::RenderEmpty() {
     const ui::Tokens& t = ui::CurrentTokens();
     ImGui::TextColored(t.text_dim, "This graph has no preparation steps yet.");
     std::vector<const studio::GraphNode*> inputs;
-    for (const auto& n : nodes_)
+    for (const auto& n : snapshot_.Nodes())
         if (n.type == ::gui::NodeType::DataInput) inputs.push_back(&n);
     if (inputs.empty()) {
         ImGui::TextColored(t.text_faint, "Bring in data first: a Data Input node (Bring in).");
@@ -493,6 +546,7 @@ void PrepareView::RenderSteps(float height) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::Mix(t.bg_window, t.text, 0.03f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
     ImGui::BeginChild("##prepare_steps", ImVec2(list_width_, height), ImGuiChildFlags_AlwaysUseWindowPadding);
+    const bool current_dirty = loaded_ >= 0 && Dirty();
     // Which recipe (or the steps outside one), when there is a choice.
     if (recipes_.size() + (loose_.empty() ? 0 : 1) > 1) {
         for (size_t i = 0; i <= recipes_.size(); ++i) {
@@ -500,11 +554,19 @@ void PrepareView::RenderSteps(float height) {
             if (loose && loose_.empty()) continue;
             const int id = loose ? -1 : recipes_[i];
             const studio::GraphNode* r = loose ? nullptr : NodeById(id);
-            const std::string label = loose ? "Steps outside a recipe" : r ? r->name : "recipe";
+            std::string label = loose ? "Steps outside a recipe" : r ? r->name : "recipe";
+            const bool draft = (current_dirty && snapshot_.RecipeOf(loaded_) == id) ||
+                               drafts_.HasAny(r ? r->recipe_steps : loose_);
+            if (draft) label += "  *";
             ImGui::PushID(id);
             ui::PushListRowColours();
-            if (ImGui::Selectable(label.c_str(), recipe_ == id)) recipe_ = id;
+            if (ImGui::Selectable(label.c_str(), recipe_ == id) && recipe_ != id) {
+                recipe_ = id;
+                RefreshSteps();
+            }
             ui::PopListRowColours();
+            if (draft && ImGui::IsItemHovered())
+                ImGui::SetTooltip("Unsaved edits stay in Prepare until you close the graph. Use Save to step to keep them.");
             ImGui::PopID();
         }
         ImGui::Spacing();
@@ -530,7 +592,8 @@ void PrepareView::RenderSteps(float height) {
         dl->AddText(ImVec2(at.x + 4.0f, at.y + 2.0f), ui::ToU32(row.sql ? t.accent_text : t.text_faint), icon);
         const ImVec4 clip(at.x, at.y, at.x + w - 4.0f, at.y + line * 2.0f + 4.0f);
         dl->AddText(nullptr, 0.0f, ImVec2(at.x + 26.0f, at.y + 2.0f), ui::ToU32(t.text_bright), row.name.c_str(), nullptr, 0.0f, &clip);
-        const std::string meta = row.kind + " \xC2\xB7 " + row.meta;
+        const bool draft = (row.id == loaded_ && current_dirty) || drafts_.Has(row.id);
+        const std::string meta = (draft ? "Draft - " : "") + row.kind + " \xC2\xB7 " + row.meta;
         dl->AddText(nullptr, 0.0f, ImVec2(at.x + 26.0f, at.y + line + 3.0f),
                     ui::ToU32(row.tone == studio::Tone::Plain ? t.text_dim : ToneColour(row.tone)), meta.c_str(), nullptr, 0.0f, &clip);
         ImGui::PopID();
@@ -559,14 +622,19 @@ void PrepareView::RenderSqlStep(const studio::GraphNode& node, float height) {
     const ui::Tokens& t = ui::CurrentTokens();
     if (loaded_ != node.id) LoadStep(node.id);
     pane_.Refresh();
-    // The query changed elsewhere (the Workbench, Properties) and nothing is typed here: show it.
-    if (const ::gui::MLNode* step = editor_->FindStep(node.id)) {
-        const std::string now = Param(*step, "query");
-        if (now != saved_query_ && pane_.Text() == saved_query_ && !guided_.Edited()) LoadStep(node.id);
+    const auto* live = editor_->FindStep(node.id);
+    if (!live || live->type != ::gui::NodeType::SQLQuery) {
+        ImGui::TextColored(t.warning, "This SQL step is no longer available.");
+        return;
     }
-    const bool dirty = pane_.Text() != saved_query_ || guided_.Edited();
+    const bool changed = !saved_.Matches(live);
+    const bool conflict = changed && Dirty();
+    if (changed && !conflict) LoadStep(node.id);
+    if (inputs_due_) RefreshInputs();
+    const bool dirty = Dirty();
     const bool running = editor_->IsDataPipelineRunning();
-    const bool ready = !guided_.Active() || guided_.Generated().ok;
+    const bool ready = !conflict && (!guided_.Active() || guided_.Generated().ok);
+    const char* blocked = conflict ? "Reset to the latest step first" : "Fix the operations marked in red";
     guided_.busy = running;
 
     // Header: the step, what it is, what it reads.
@@ -583,7 +651,11 @@ void PrepareView::RenderSqlStep(const studio::GraphNode& node, float height) {
         ImGui::SameLine(0.0f, 10.0f);
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(t.warning, "not saved");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Switching steps keeps this draft. Save it to the step before closing the graph.");
     }
+    if (conflict)
+        ImGui::TextWrapped("This step changed outside Prepare. Copy your draft before using Reset to load the latest version.");
     // How the step is edited: from operations (Guided) or as its query (SQL).
     static const char* const kModes[] = {"Guided", "SQL"};
     ui::SegmentedControl("##prepare_mode", kModes, 2, &mode_);
@@ -619,13 +691,13 @@ void PrepareView::RenderSqlStep(const studio::GraphNode& node, float height) {
             RunStep(node.id);
     }
 
-    if (ui::PrimaryButton(ICON_FA_PLAY " Run step", !running && ready, running ? "The Data Pipeline is running" : "Fix the operations marked in red",
+    if (ui::PrimaryButton(ICON_FA_PLAY " Run step", !running && ready, running ? "The Data Pipeline is running" : blocked,
                           ui::ButtonSize::Small))
         RunStep(node.id);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Saves the step, then runs the Data Pipeline through it and its checks (Ctrl+Enter in the query).");
     ImGui::SameLine();
-    if (ui::SecondaryButton("Save to step", dirty && ready, !dirty ? "No changes to save" : "Fix the operations marked in red")) SaveDraft();
+    if (ui::SecondaryButton("Save to step", dirty && ready, !dirty ? "No changes to save" : blocked)) SaveDraft();
     if (dirty) {
         ImGui::SameLine();
         if (ui::LinkButton("Reset")) LoadStep(node.id);
@@ -643,6 +715,7 @@ void PrepareView::RenderSqlStep(const studio::GraphNode& node, float height) {
         ImGui::TextColored(message_error_ ? t.error : t.text_dim, "%s", message_.c_str());
         ImGui::PopTextWrapPos();
     }
+    if (dirty && node.ran) ImGui::TextColored(t.text_dim, "Previous run (before these edits)");
     RenderResult(node);
 }
 
@@ -689,7 +762,10 @@ void PrepareView::RenderGuided(float height) {
     // Rows after each operation: the last run's count per part, while the
     // operations still write that query.
     ::gui::GuidedEditor::CardFacts facts;
-    if (parts_ && parts_->done && parts_->error.empty() && parts_->query == pane_.Text()) facts.rows = &parts_->by_part;
+    const auto* loaded = NodeById(loaded_);
+    if (parts_ && loaded && loaded->ran && loaded->error.empty() && parts_->done && parts_->error.empty() &&
+        parts_->key == ResultKey(*loaded) && parts_->query == pane_.Text())
+        facts.rows = &parts_->by_part;
     if (!guided_.Inputs().empty() && guided_.Inputs().front().table) facts.input_rows = guided_.Inputs().front().rows;
     facts.checks_after = checks_after_;
 
@@ -711,6 +787,8 @@ void PrepareView::RenderGuided(float height) {
 }
 
 void PrepareView::RenderOtherStep(const studio::GraphNode& node) {
+    // Park SQL drafts before the non-SQL step can run or refresh the graph.
+    if (loaded_ >= 0) LoadStep(-1);
     const ui::Tokens& t = ui::CurrentTokens();
     const ::gui::MLNode* step = editor_->FindStep(node.id);
     ImGui::AlignTextToFramePadding();
@@ -731,15 +809,10 @@ void PrepareView::RenderOtherStep(const studio::GraphNode& node) {
     if (ui::SecondaryButton("Open dialog")) OpenInDialog(node.id);
     ImGui::SameLine();
     if (ui::LinkButton("Show on canvas") && show_on_canvas) show_on_canvas({node.id});
-    if (!message_.empty() && loaded_ == node.id) {
+    if (!message_.empty()) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(message_error_ ? t.error : t.text_dim, "%s", message_.c_str());
         ImGui::PopTextWrapPos();
-    }
-    if (loaded_ != node.id) {
-        loaded_ = node.id;
-        message_.clear();
-        guided_.Load({});  // no operations: this step is not an SQL step
     }
     // A scale, power or log step: its own view (settings, before / after).
     if (transform_step::KindOf(node.type) != transform_step::Kind::None) {
@@ -776,6 +849,12 @@ void PrepareView::RenderResult(const studio::GraphNode& node) {
         ImGui::TextColored(t.info, ICON_FA_SPINNER " Running (Background Tasks shows the steps)");
         return;
     }
+    if (node.stale) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.warning, "An input changed. Run this step again to refresh its result.");
+        ImGui::PopTextWrapPos();
+        return;
+    }
     if (!node.error.empty()) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.error, ICON_FA_CIRCLE_XMARK " %s", node.error.c_str());
@@ -786,12 +865,13 @@ void PrepareView::RenderResult(const studio::GraphNode& node) {
         ImGui::TextColored(t.text_dim, "Not run in this session: Run step shows its rows here.");
         return;
     }
-    const std::string key = node.output_dataset + "@" + node.finished_at;
+    const std::string key = ResultKey(node);
     if (key != grid_key_) {
         grid_key_ = key;
         grid_.SetTable(nullptr);
         if (auto table = DataRegistry::Instance().ReadTablePreview(node.output_dataset, kGridRows))
             grid_.SetTable(DataTableFromArrow(*table, node.name, kGridRows));
+        if (count_worker_) count_worker_->Cancel();
         if (node.type == ::gui::NodeType::SQLQuery) StartPartCounts(node);
         else parts_.reset();
     }

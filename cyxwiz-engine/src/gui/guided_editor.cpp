@@ -194,6 +194,11 @@ bool ListEditor(const char* id, json& p, const char* key, const json& fresh, con
 // ---- State ----------------------------------------------------------------------
 
 bool GuidedEditor::Load(const std::string& guided_ops, std::string* error) {
+    // Loading a step also starts its own history and column context.
+    undo_.clear();
+    redo_.clear();
+    inputs_.clear();
+    inputs_current_ = false;
     active_ = false;
     step_ = guided::GuidedStep{};
     bool ok = true;
@@ -205,37 +210,49 @@ bool GuidedEditor::Load(const std::string& guided_ops, std::string* error) {
             ok = false;
         }
     }
-    saved_json_ = active_ ? Json() : std::string();
+    saved_json_ = active_ ? guided::ToJson(step_) : std::string();
     picked_ = step_.ops.empty() ? -1 : 0;
     Regenerate();
-    inputs_key_.clear();  // the next SetInputs writes the SQL for the inputs as they are
+    return ok;
+}
+
+bool GuidedEditor::RestoreDraft(const std::string& operations, std::string* error) {
+    auto baseline = std::move(saved_json_);
+    const bool ok = Load(operations, error);
+    saved_json_ = std::move(baseline);
     return ok;
 }
 
 void GuidedEditor::Start() {
+    undo_.clear();
+    redo_.clear();
     active_ = true;
     step_ = guided::GuidedStep{};
     picked_ = -1;
-    Changed({});
+    Changed();
 }
 
 bool GuidedEditor::Edited() const {
     return active_ ? Json() != saved_json_ : !saved_json_.empty();
 }
 
-bool GuidedEditor::SetInputs(std::vector<Input> inputs) {
-    std::string key;
-    for (const auto& input : inputs) {
-        key += input.alias + ":" +
-               (input.table ? std::to_string(input.table->num_columns()) + "@" + std::to_string(reinterpret_cast<uintptr_t>(input.table.get()))
-                            : std::string("-")) +
-               ";";
-    }
+bool GuidedEditor::SetInputs(std::vector<Input> inputs, bool* columns_changed) {
+    // Parquet previews can provide a fresh zero-row table on each refresh.
+    // Keep the latest data for previews but regenerate SQL only for changes
+    // that affect the column context.
+    const auto same_columns = [](const Input& a, const Input& b) {
+        if (a.alias != b.alias) return false;
+        if (a.table == b.table) return true;
+        return a.table && b.table && a.table->schema()->Equals(*b.table->schema());
+    };
+    const bool same = inputs_current_ &&
+                      std::equal(inputs.begin(), inputs.end(), inputs_.begin(), inputs_.end(), same_columns);
+    if (columns_changed) *columns_changed = !same;
     inputs_ = std::move(inputs);
-    if (key == inputs_key_) return false;
-    inputs_key_ = key;
+    inputs_current_ = true;
+    if (same) return false;
     if (!active_) return false;
-    Changed({});
+    Changed();
     return true;
 }
 
@@ -261,15 +278,17 @@ void GuidedEditor::Regenerate() {
     step_.saved_context = context;
     generated_ = guided::GenerateSql(step_, context);
     columns_ = guided::TrackColumns(step_, context);
+    current_json_ = active_ ? guided::ToJson(step_) : std::string();
 }
 
-void GuidedEditor::Changed(const std::string& before_json) {
-    if (!before_json.empty() && before_json != Json()) {
-        undo_.push_back(before_json);
+void GuidedEditor::Changed(bool record_undo) {
+    auto previous = std::move(current_json_);
+    Regenerate();
+    if (record_undo && !previous.empty() && previous != current_json_) {
+        undo_.push_back(std::move(previous));
         if (undo_.size() > 100) undo_.erase(undo_.begin());
         redo_.clear();
     }
-    Regenerate();
     if (on_changed) on_changed();
 }
 
@@ -277,11 +296,10 @@ std::vector<guided::CheckNode> GuidedEditor::TakeChecks() {
     if (!active_) return {};
     auto split = guided::SplitOffChecks(step_);
     if (split.checks.empty()) return {};
-    const std::string before = Json();
     split.step.saved_context = step_.saved_context;
     step_ = std::move(split.step);
     picked_ = std::min(picked_, static_cast<int>(step_.ops.size()) - 1);
-    Changed(before);
+    Changed(true);
     return std::move(split.checks);
 }
 
@@ -296,7 +314,7 @@ void GuidedEditor::Undo() {
     redo_.push_back(Json());
     if (auto step = guided::FromJson(undo_.back())) step_ = std::move(*step);
     undo_.pop_back();
-    Changed({});
+    Changed();
 }
 
 void GuidedEditor::Redo() {
@@ -304,7 +322,7 @@ void GuidedEditor::Redo() {
     undo_.push_back(Json());
     if (auto step = guided::FromJson(redo_.back())) step_ = std::move(*step);
     redo_.pop_back();
-    Changed({});
+    Changed();
 }
 
 // ---- Layout ---------------------------------------------------------------------
@@ -322,11 +340,10 @@ void GuidedEditor::RenderTemplateButton(ui::ButtonSize size) {
         if (text_column.empty() && !in.names.empty()) text_column = in.names.back();
         for (const auto& tpl : guided::Templates()) {
             if (ImGui::MenuItem(tpl.name)) {
-                const std::string before = Json();
                 const auto made = guided::MakeTemplate(tpl.id, text_column);
                 step_.ops.insert(step_.ops.end(), made.ops.begin(), made.ops.end());
                 picked_ = static_cast<int>(step_.ops.size()) - static_cast<int>(made.ops.size());
-                Changed(before);
+                Changed(true);
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tpl.description);
         }
@@ -335,7 +352,6 @@ void GuidedEditor::RenderTemplateButton(ui::ButtonSize size) {
 }
 
 void GuidedEditor::AddOp(const guided::OpInfo& op) {
-    const std::string before = Json();
     const int at = picked_ < 0 ? static_cast<int>(step_.ops.size()) : picked_ + 1;
     const auto& in = at < static_cast<int>(columns_.size()) ? columns_[static_cast<size_t>(at)] : guided::Columns{};
     std::string column;
@@ -349,7 +365,7 @@ void GuidedEditor::AddOp(const guided::OpInfo& op) {
     }
     step_.ops.insert(step_.ops.begin() + at, std::move(added));
     picked_ = at;
-    Changed(before);
+    Changed(true);
 }
 
 bool GuidedEditor::Matches(const guided::OpInfo& op) const {
@@ -446,7 +462,6 @@ void GuidedEditor::RenderCards(const ImVec2& size, const CardFacts& facts) {
         }
         int move_from = -1, move_to = -1, remove = -1;
         bool toggled = false;
-        const std::string before = Json();
         for (size_t i = 0; i < step_.ops.size(); ++i) {
             auto& op = step_.ops[i];
             const auto* info = guided::FindOp(op.type);
@@ -529,13 +544,13 @@ void GuidedEditor::RenderCards(const ImVec2& size, const CardFacts& facts) {
         if (move_from >= 0 && move_from != move_to &&
             guided::MoveOp(step_, static_cast<size_t>(move_from), static_cast<size_t>(move_to))) {
             picked_ = move_to;
-            Changed(before);
+            Changed(true);
         } else if (remove >= 0) {
             step_.ops.erase(step_.ops.begin() + remove);
             picked_ = std::min(remove, static_cast<int>(step_.ops.size()) - 1);
-            Changed(before);
+            Changed(true);
         } else if (toggled) {
-            Changed(before);
+            Changed(true);
         }
         // Checks that come from the graph (Check nodes after the step).
         if (facts.checks_after > 0) {
@@ -562,8 +577,7 @@ void GuidedEditor::RenderEditor() {
                          : guided::Columns{};
     ImGui::Dummy(ImVec2(0.0f, t.space_xs));
     if (ImGui::BeginChild("##fields", ImGui::GetContentRegionAvail())) {
-        const std::string before = Json();
-        if (RenderFields(op, in)) Changed(before);
+        if (RenderFields(op, in)) Changed(true);
     }
     ImGui::EndChild();
 }

@@ -10,7 +10,14 @@
 #include "core/transformer_primitive_contracts.h"
 
 #if defined(CYXWIZ_HAS_PYTORCH) && !defined(_DEBUG)
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4702)  // unreachable code in c10/util/irange.h, found when its loops are inlined
+#endif
 #include <torch/torch.h>
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 #endif
 
 #include <algorithm>
@@ -2618,7 +2625,10 @@ void TestFullyBlockedAttentionRows() {
                 }
             }
             const Tensor dq = layer.Backward(upstream);
-            for (const Tensor& grad : {dq, layer.GetLastKeyGradient(), layer.GetLastValueGradient()}) {
+            const Tensor dk = layer.GetLastKeyGradient(), dv = layer.GetLastValueGradient();
+            Check(dk.Shape().empty() == self && dv.Shape().empty() == self,
+                  "key and value gradients are cross attention's; self-attention's are in the input gradient");
+            for (const Tensor& grad : self ? std::vector<Tensor>{dq} : std::vector<Tensor>{dq, dk, dv}) {
                 const auto* p = grad.ReadData<float>();
                 for (size_t i = 0; i < grad.NumElements(); ++i)
                     CheckNear(p[i], 0, 1e-6f, "blocked-only upstream gives zero Q/K/V derivative");

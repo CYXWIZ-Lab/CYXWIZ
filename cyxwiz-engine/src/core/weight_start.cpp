@@ -43,20 +43,31 @@ size_t FlattenedChannels(const std::vector<BuiltModuleProvenance>& provenance, s
 
 std::vector<weight_match::LayerSlot> WeightSlots(IExecutableModel& model,
                                                  const std::vector<BuiltModuleProvenance>& provenance) {
+    ModuleParameterShapes parameters;
+    for (const auto& entry : provenance) {
+        Module* module = entry.created() ? model.LayerModule(*entry.module_index) : nullptr;
+        if (!module || !module->HasParameters()) continue;
+        for (const auto& [key, tensor] : module->GetParameters())
+            parameters[*entry.module_index].emplace_back(key, tensor.Shape());
+    }
+    return WeightSlots(parameters, provenance);
+}
+
+std::vector<weight_match::LayerSlot> WeightSlots(const ModuleParameterShapes& parameters,
+                                                 const std::vector<BuiltModuleProvenance>& provenance) {
     std::vector<weight_match::LayerSlot> slots;
     for (size_t at = 0; at < provenance.size(); ++at) {
         const auto& entry = provenance[at];
-        if (!entry.created()) continue;
-        Module* module = model.LayerModule(*entry.module_index);
-        if (!module || !module->HasParameters()) continue;
+        const auto own = entry.created() ? parameters.find(*entry.module_index) : parameters.end();
+        if (own == parameters.end()) continue;
         weight_match::LayerSlot slot;
         slot.node_name = entry.node_name;
         slot.type = entry.node_type;
         slot.type_label = entry.module_name.substr(0, entry.module_name.find('('));
         slot.key_prefix = "layer" + std::to_string(*entry.module_index) + ".";
-        for (const auto& [key, tensor] : module->GetParameters()) slot.parameters.emplace_back(key, tensor.Shape());
+        slot.parameters = own->second;
         if (entry.node_type == gui::NodeType::Dense) slot.flattened_channels = FlattenedChannels(provenance, at);
-        if (!slot.parameters.empty()) slots.push_back(std::move(slot));
+        slots.push_back(std::move(slot));
     }
     return slots;
 }

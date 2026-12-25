@@ -8,6 +8,7 @@
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
 #include "../core/loss_node_types.h"
+#include "../core/audio_features.h"
 #include "../core/audio_input_presentation.h"
 #include "../core/paired_speech_text.h"
 #include "../core/graph_node_factory.h"
@@ -3003,6 +3004,7 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::WordEmbeddings,
         NodeType::LengthRegulator,
         NodeType::MonotonicAlignment,
+        NodeType::MelToAudio,
     };
     return node_types;
 }
@@ -3121,12 +3123,14 @@ static const MLNode* FirstLossAfter(int node_id, const NodeTruthContext& context
 
 // The Data Loader pin a node's input pin reads, walked up each node's first
 // input ("" when none is reached). `through`: the node just after the Data
-// Loader on the way (the input's own node when the pin is the loader's).
+// Loader on the way, or after the Voice Activity there (the input's own node
+// when the pin is the loader's).
 static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContext& context,
                                   const MLNode** through = nullptr) {
     if (!context.links) return {};
     int at = node_id;
     int pin = pin_id;
+    int reader = node_id;
     std::set<int> walked;
     while (walked.insert(at).second) {
         const auto link = std::find_if(context.links->begin(), context.links->end(),
@@ -3135,13 +3139,14 @@ static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContex
         const MLNode* from = CanvasNode(context, link->from_node);
         if (!from) return {};
         if (from->type == NodeType::DataLoader) {
-            if (through) *through = CanvasNode(context, at);
+            if (through) *through = CanvasNode(context, reader);
             const NodePin* out = FindPin(*from, link->from_pin);
             return out ? out->name : std::string();
         }
         if (from->inputs.empty()) return {};
         at = from->id;
         pin = from->inputs.front().id;
+        if (from->type != NodeType::VoiceActivity) reader = at;
     }
     return {};
 }
@@ -3233,6 +3238,23 @@ static void AddLengthRegulatorTruth(NodeTruthReport& report, const MLNode& node,
         part.empty() ? TruthStatus::Missing : TruthStatus::OK);
 }
 
+// Mel to Audio (TOFIX251 251.18): what its Mel pin is wired from. Whether that
+// is an output Speak can use is Compile's to say (the AS COMPILED card).
+static void AddMelToAudioTruth(NodeTruthReport& report, const MLNode& node, const NodeTruthContext& context) {
+    const NodeLink* mel = LinkIntoInput(node, 0, context);
+    if (mel) {
+        const MLNode* source = CanvasNode(context, mel->from_node);
+        const std::string from = source ? source->name : std::string("its source");
+        AddCompilerPinTruth(report, "Mel", "pin.mel", from, "The Mel frames Speak turns into sound, from '" + from + "'.",
+                            TruthStatus::OK);
+    } else {
+        AddCompilerPinTruth(report, "Mel", "pin.mel", "Not wired",
+                            "Mel to Audio '" + node.name + "' has nothing on its Mel pin: wire the layer trained against "
+                                                           "the Mel, or delete the node.",
+                            TruthStatus::Missing);
+    }
+}
+
 // A Monotonic Alignment's pins (TOFIX251 251.16a, design tofix251_s16
 // sections 12, 15, 17 and 22): where its Means and Frames come from, what
 // reads its Durations, and the prior loss that trains its Means, in
@@ -3252,14 +3274,12 @@ static void AddMonotonicAlignmentTruth(NodeTruthReport& report, const MLNode& no
                             TruthStatus::Missing);
     }
 
-    // Frames: the audio part through a feature node (the compiler's Mel
-    // Spectrogram, Spectrogram or MFCC), no layer of the model on the way.
+    // Frames: the audio part through a feature node, no layer of the model on
+    // the way.
     const MLNode* features = nullptr;
     const std::string part =
         node.inputs.size() > 1 ? LoaderPartInto(node.id, node.inputs[1].id, context, &features) : std::string();
-    const bool through_features =
-        features && (features->type == NodeType::MelSpectrogram || features->type == NodeType::Spectrogram ||
-                     features->type == NodeType::MFCC);
+    const bool through_features = features && cyxwiz::IsAudioFeatureNode(features->type);
     if (part == cyxwiz::kSpeechAudioField && through_features) {
         AddCompilerPinTruth(report, "Frames", "pin.frames", features->name,
                             "The recordings' Mel frames: the Data Loader's audio pin through '" + features->name +
@@ -3399,6 +3419,13 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
             TruthStatus::Unsupported);
     else
         add("Durations", "audio_durations", "from the column '" + durations_column + "'", {});
+    if (settings.durations == cyxwiz::AudioDurationsMode::Column) {
+        const bool mel = settings.durations_count.unit == cyxwiz::AudioDurationsUnit::MelFrames;
+        add("Counted in", "audio_durations_unit",
+            mel ? "this Mel's frames" : cyxwiz::AudioDurationsCountText(settings.durations_count),
+            mel ? "The column's numbers are read as they are."
+                : "The Engine converts the column's numbers to the Mel node's frames.");
+    }
     add("Lower case", "audio_lowercase", settings.lowercase ? "true" : "false", "Texts are read in lower case.");
 }
 
@@ -3568,6 +3595,7 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
 
     if (node.type == NodeType::LengthRegulator) AddLengthRegulatorTruth(report, node, context);
     if (node.type == NodeType::MonotonicAlignment) AddMonotonicAlignmentTruth(report, node, context);
+    if (node.type == NodeType::MelToAudio) AddMelToAudioTruth(report, node, context);
 
     if (node.type == NodeType::MultiHeadAttention ||
         node.type == NodeType::TransformerEncoder ||

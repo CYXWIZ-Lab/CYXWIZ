@@ -5,7 +5,7 @@ type: how-to
 area: data-studio
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: data-studio
 last_reviewed: 2026-11-25
 related:

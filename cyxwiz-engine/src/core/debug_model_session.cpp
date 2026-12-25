@@ -19,10 +19,21 @@ std::string ShapeText(const std::vector<size_t>& shape) {
     return text + "]";
 }
 
+void BindEvaluationDevice(ProcessDeviceSelection device) {
+    const auto activation = Device(device.type, device.device_id).ActivateExact(false);
+    if (!activation.success)
+        throw std::runtime_error("Cannot activate the model's evaluation device. " + activation.message);
+}
+
 }  // namespace
 
-DebugModelSession::DebugModelSession(std::unique_ptr<IExecutableModel> model, bool images_batch_first)
-    : model_(std::move(model)), images_batch_first_(images_batch_first) {
+void DebugModelSession::BindWorker() const {
+    BindEvaluationDevice(device_);
+}
+
+DebugModelSession::DebugModelSession(std::unique_ptr<IExecutableModel> model, bool images_batch_first,
+                                     ProcessDeviceSelection device)
+    : device_(device), model_(std::move(model)), images_batch_first_(images_batch_first) {
     model_->SetTraining(false);
 }
 
@@ -40,6 +51,15 @@ std::unique_ptr<DebugModelSession> DebugModelSession::FromCapture(const Training
         if (error) *error = std::move(why);
         return nullptr;
     };
+    // ArrayFire's selection is thread-local. Pin the session before model construction.
+    auto device = Device::GetProcessDevice();
+    if (!device) {
+        // Standalone callers may have initialized only their calling thread.
+        const auto* current = Device::GetCurrentDevice();
+        if (!current) return fail("no evaluation device is active");
+        device = ProcessDeviceSelection{current->GetType(), current->GetDeviceId()};
+    }
+    BindEvaluationDevice(*device);
     auto built = BuildExecutableFromConfig(config);
     if (!built.ok())
         return fail(built.error_message.empty() ? "the model could not be built" : built.error_message);
@@ -63,7 +83,8 @@ std::unique_ptr<DebugModelSession> DebugModelSession::FromCapture(const Training
         if (wanted.empty()) continue;
         const CapturedLayer* layer = nullptr;
         for (const auto& l : capture.Layers())
-            if (l.module_index == i) layer = &l;
+            // Shared module parameters are stored once, on its first call.
+            if (l.module_index == i) { layer = &l; break; }
         const std::string name = layer && !layer->node_name.empty() ? layer->node_name
                                                                     : "layer " + std::to_string(i);
         std::map<std::string, Tensor> weights;
@@ -81,7 +102,7 @@ std::unique_ptr<DebugModelSession> DebugModelSession::FromCapture(const Training
         module->SetParameters(weights);
     }
     return std::unique_ptr<DebugModelSession>(
-        new DebugModelSession(std::move(built.model), !UsesSpatialSequentialInput(config)));
+        new DebugModelSession(std::move(built.model), !UsesSpatialSequentialInput(config), *device));
 }
 
 DebugModelSession::SequenceLengthsHold::~SequenceLengthsHold() {

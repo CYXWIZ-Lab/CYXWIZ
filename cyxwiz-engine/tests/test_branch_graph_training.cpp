@@ -2166,7 +2166,7 @@ void CheckLengthsReachEveryPool() {
             if (!cyxwiz::PoolsSequenceSteps(config, 2)) continue;
             ++passing;
             const bool reads = cyxwiz::LayersReadingSequenceLengths(config).at(2);
-            const auto stop = cyxwiz::SequencePoolLengthsStop(config, 2);
+            const auto stop = cyxwiz::SequenceLengthsStop(config, 2);
             if (!reads) ++warned;
             Check(reads ? !stop.has_value() : stop == std::optional<size_t>{1},
                   "node type " + std::to_string(k) + (parameters.empty() ? "" : " (" + parameters.begin()->first + ")") +
@@ -2174,12 +2174,15 @@ void CheckLengthsReachEveryPool() {
         }
     }
     // Cross Attention takes the query's steps; the Length Regulator makes
-    // frames and their own lengths (its made lengths), not its input's.
+    // frames and their own lengths (its made lengths), not its input's; a
+    // Duration Average gives characters of its input's frames.
     std::string steps_only_types;
     for (const int type : steps_only) steps_only_types += " " + std::to_string(type);
     Check(steps_only == std::set<int>{static_cast<int>(gui::NodeType::CrossAttention),
-                                      static_cast<int>(gui::NodeType::LengthRegulator)},
-          "only Cross Attention and the Length Regulator pass steps and stop their input's lengths (types" +
+                                      static_cast<int>(gui::NodeType::LengthRegulator),
+                                      static_cast<int>(gui::NodeType::DurationAverage)},
+          "only Cross Attention, the Length Regulator and Duration Average pass steps and stop their input's "
+          "lengths (types" +
               steps_only_types + ")");
     Check(lengths_only.empty(), "no layer passes the lengths and ends the steps (" +
                                     std::to_string(lengths_only.size()) + " do)");
@@ -2197,7 +2200,7 @@ void CheckLengthsReachEveryPool() {
     // Attention (query, key and value the tokens) or Multi-Head Attention ->
     // Global Avg Pool -> Dense. The tokenizer tells the compiler the rows are
     // padded (their lengths come with the batches).
-    const auto compiled = [](bool cross, const std::string& category = "text") {
+    const auto compiled = [](bool cross, const std::string& category = "text", bool conv = false) {
         Graph g;
         gui::MLNode data;
         data.id = 1;
@@ -2226,6 +2229,12 @@ void CheckLengthsReachEveryPool() {
             g.nodes.push_back(Node(5, gui::NodeType::MultiHeadAttention, "Attention", 1, 1, {{"embed_dim", "4"}, {"num_heads", "1"}}));
             g.links = {Link(1, 0, 2, 0), Link(2, 0, 3, 0), Link(3, 0, 5, 0), Link(5, 0, 7, 0)};
         }
+        if (conv) {
+            g.nodes.push_back(Node(6, gui::NodeType::Conv1D, "Conv", 1, 1,
+                                   {{"filters", "4"}, {"kernel_size", "3"}, {"stride", "1"}, {"padding", "same"}}));
+            g.links.back() = Link(5, 0, 6, 0);
+            g.links.push_back(Link(6, 0, 7, 0));
+        }
         g.links.push_back(Link(7, 0, 8, 0));
         g.links.push_back(Link(8, 0, 9, 0));
         g.links.push_back(Link(9, 0, 10, 0));
@@ -2237,9 +2246,9 @@ void CheckLengthsReachEveryPool() {
         if (!config.is_valid) PrintIssues(config);
         return config;
     };
-    const auto warning = [](const cyxwiz::TrainingConfiguration& config) {
+    const auto warning = [](const cyxwiz::TrainingConfiguration& config, const std::string& layer = "Pool") {
         for (const auto& issue : config.issues)
-            if (issue.level == cyxwiz::IssueLevel::Warning && issue.node_name == "Pool" &&
+            if (issue.level == cyxwiz::IssueLevel::Warning && issue.node_name == layer &&
                 issue.message.find("the padding included") != std::string::npos)
                 return issue.message;
         return std::string();
@@ -2261,7 +2270,7 @@ void CheckLengthsReachEveryPool() {
         size_t pool_index = 0;
         for (size_t i = 0; i < config.layers.size(); ++i)
             if (config.layers[i].name == "Pool") pool_index = i;
-        const auto stop = cyxwiz::SequencePoolLengthsStop(config, pool_index);
+        const auto stop = cyxwiz::SequenceLengthsStop(config, pool_index);
         const std::string message = warning(config);
         if (cross) {
             Check(stop.has_value() && config.layers.at(*stop).name == "Cross" &&
@@ -2271,6 +2280,11 @@ void CheckLengthsReachEveryPool() {
             Check(!stop.has_value() && cyxwiz::LayersReadingSequenceLengths(config).at(pool_index) && message.empty(),
                   "after Multi-Head Attention the pool reads the lengths, with no warning: " + message);
         }
+        // A Conv1D between them slides over the padding in the same place.
+        const auto convolved = compiled(cross, "text", true);
+        const std::string slides = warning(convolved, "Conv");
+        Check(convolved.is_valid && (cross ? slides.find("they stop at 'Cross'") != std::string::npos : slides.empty()),
+              "a Conv1D after " + name + (cross ? " is warned that it reads the padding: " : " is not warned: ") + slides);
     }
     // A table (JSON Lines, CSV, a SQL Query result) whose training path holds
     // the Text Tokenizer is a text graph: the tokenizer decides what the model

@@ -1,5 +1,4 @@
 #include "node_documentation.h"
-#include "../core/extension_node_metadata.h"
 #include "../core/node_metadata_registry.h"
 #include "ui_tokens.h"
 #include <imgui.h>
@@ -27,15 +26,6 @@ void NodeDocumentationManager::RenderTooltip(NodeType type) {
     auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
     registry.Initialize();
     RenderTooltip(registry.GetMetadata(type), GetDocumentation(type));
-}
-
-void NodeDocumentationManager::RenderTooltip(const MLNode& node) {
-    if (node.type != NodeType::PluginCustom) {
-        RenderTooltip(node.type);
-        return;
-    }
-    const auto metadata = cyxwiz::ResolveNodeMetadata(node);
-    RenderTooltip(metadata ? &*metadata : nullptr, nullptr);
 }
 
 void NodeDocumentationManager::RenderTooltip(const cyxwiz::NodeMetadata* metadata,
@@ -152,6 +142,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::Dense:
         case NodeType::LengthRegulator:
         case NodeType::MonotonicAlignment:
+        case NodeType::DurationAverage:
             return "Core Layers";
 
         // Convolutional
@@ -371,7 +362,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Conv1D",
         "1D convolution over a sequence: slides a kernel along the length to extract local "
         "patterns. Put it first for time-series windows, audio features or table rows (channel-major "
-        "rows), or after an Embedding for text. End with Flatten or Global Avg / Max Pool before Dense. "
+        "rows), or after an Embedding for text or any other layer that gives steps. An LSTM, attention or Layer "
+        "Norm can read its steps; end them with Flatten or Global Avg / Max Pool before Dense. "
         "When the batch carries each row's length (Whole clip audio, padded token rows) a row reads only its "
         "own steps and its outputs after its own are 0.",
         "[L, C] -> [floor((L + 2p - d(k - 1) - 1) / s) + 1, filters], as torch.nn.Conv1d on (batch, "
@@ -386,8 +378,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"use_bias", "A learned value per output channel; off when a BatchNorm follows"}
         },
         {
-            "Use padding='same' to preserve sequence length",
-            "Good for NLP when combined with embeddings"
+            "padding='same' with stride 1 keeps the sequence length (odd kernels); an even kernel needs 'valid'",
+            "Text CNN: kernels 3, 4 and 5 side by side over one Embedding, each into a Global Max Pool, joined by a "
+            "Concatenate"
         },
         "Convolutional"
     };
@@ -492,8 +485,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::MaxPool1D] = {
         "Max Pool 1D",
-        "Downsamples a Conv1D's output along its steps by keeping each window's largest value. Runs inside "
-        "the Conv1D section, before the Flatten or global pool that ends it.",
+        "Downsamples a sequence along its steps by keeping each window's largest value: a Conv1D's output, "
+        "or the steps of any other layer.",
         "[L, C] -> [floor((L + 2p - k) / s) + 1, C], as torch.nn.MaxPool1d; the gradient goes to the first "
         "step holding the window's maximum. With each row's length in the batch, a row's windows read only "
         "its own steps.",
@@ -511,8 +504,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::AvgPool1D] = {
         "Avg Pool 1D",
-        "Downsamples a Conv1D's output along its steps by averaging each window. Runs inside the Conv1D "
-        "section, before the Flatten or global pool that ends it.",
+        "Downsamples a sequence along its steps by averaging each window: a Conv1D's output, or the steps of "
+        "any other layer.",
         "[L, C] -> [floor((L + 2p - k) / s) + 1, C], as torch.nn.AvgPool1d (zero padding counted: the sum "
         "over pool_size). With each row's length in the batch, a row's windows read only its own steps.",
         {
@@ -585,9 +578,10 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Batch Normalization",
         "Normalizes activations by mini-batch statistics. Stabilizes training, "
         "allows higher learning rates, and provides slight regularization.",
-        "Place after convolution/dense, before or after activation (debated).",
+        "Place after convolution/dense, before or after activation (debated). The channels or features come from its "
+        "input. After a Conv1D: one mean and variance per channel over the batch and the steps, each row's own "
+        "steps only when the batch carries the lengths.",
         {
-            {"num_features", "Number of features/channels to normalize"},
             {"momentum", "Running statistics momentum (default: 0.1)"},
             {"eps", "Small constant for numerical stability"}
         },
@@ -689,7 +683,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Flatten",
         "Reshapes multi-dimensional input to 1D. Required between Conv layers "
         "and Dense layers to convert spatial features to a vector.",
-        "Preserves batch dimension: (N, C, H, W) -> (N, C*H*W).",
+        "Preserves batch dimension: (N, C, H, W) -> (N, C*H*W); a Conv1D's (N, C, L) -> (N, C*L).",
         {},
         {
             "Place between last Conv/Pool and first Dense",
@@ -710,8 +704,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked LSTM layers"},
-            {"bidirectional", "Run explicit forward and reverse LSTM branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
-            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"bidirectional", "Run explicit forward and reverse LSTM branches (with padded rows the reverse branch reads each row backwards from its last real step)"},
+            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; with padded rows each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
@@ -732,8 +726,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Read-only input feature size derived from upstream"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked GRU layers"},
-            {"bidirectional", "Run explicit forward and reverse GRU branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
-            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"bidirectional", "Run explicit forward and reverse GRU branches (with padded rows the reverse branch reads each row backwards from its last real step)"},
+            {"return_sequences", "Return all timesteps instead of only the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; with padded rows each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"}
         },
         {
@@ -753,8 +747,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"input_size", "Input feature size per timestep (auto-derived)"},
             {"hidden_size", "Number of hidden units"},
             {"num_layers", "Number of stacked layers"},
-            {"bidirectional", "Run explicit forward and reverse RNN branches (on padded tokens the reverse branch reads each row backwards from its last real token)"},
-            {"return_sequences", "Return every timestep instead of the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; on padded tokens each row's last real step)"},
+            {"bidirectional", "Run explicit forward and reverse RNN branches (with padded rows the reverse branch reads each row backwards from its last real step)"},
+            {"return_sequences", "Return every timestep instead of the final step (bidirectional: the forward direction's last step joined with the reverse direction's first; with padded rows each row's last real step)"},
             {"dropout", "Share of each stacked layer's outputs dropped while training (between layers, not after the last; off in validation, test and inference), as PyTorch; with 1 layer it does nothing"},
             {"nonlinearity", "Cell activation: tanh or relu"}
         },
@@ -890,6 +884,74 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "on the Mel node gives more frames"
         },
         "Core Layers"
+    };
+
+    docs_[NodeType::DurationAverage] = {
+        "Duration Average",
+        "Averages the recordings' pitch over each character's frames (FastPitch).",
+        "Values and Weights [frames, 1], Durations [characters] and Predicted [characters, 1] in, Average "
+        "[characters, 1] out. Training, Evaluate and Run Test average the Values over each character's frames, "
+        "weighted by the Weights; a character without a voiced frame gets 0. Speak has no recording and passes "
+        "Predicted on in its place. No gradient flows through it: the pitch head learns through an MSE Loss whose "
+        "Targets are this node's output. The output leads through a Conv1D or a Time Distributed as wide as the "
+        "encodings into an Add with them, and the sum into the decoder's Length Regulator.",
+        {},
+        {
+            "Wire Values and Weights from the Pitch node's two outputs",
+            "The pitch head, the duration head and the aligner's Means read the text before the Add",
+            "Give only the decoder's Length Regulator the sum, not the aligner's prior",
+            "Without Predicted the model trains and Speak refuses it: add the pitch head before a long training",
+            "0.1 is a good first weight for the pitch loss"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::Pitch] = {
+        "Pitch",
+        "Measures the pitch of the recordings, one value per Mel frame.",
+        "One input, the Data Loader's audio pin, and two outputs: Pitch (normalized, 0 where unvoiced) and Voiced "
+        "(1 or 0), both [frames, 1] on the frames of the Mel node on the same pin. The pitch is measured once, on "
+        "the training device, and kept in the project's prepared audio set; changing a setting of the range measures "
+        "it again. The mean and std come from the voiced frames of the Train recordings and are kept with the "
+        "checkpoint. The run's log says the usual pitch it found for each speaker.",
+        {
+            {"fmin", "Lowest pitch looked for, Hz"},
+            {"fmax", "Highest pitch looked for, Hz; at most a quarter of the sample rate"},
+            {"voicing_threshold", "How regular a voiced frame must be, above 0 and below 1"},
+            {"normalization", "per_speaker or whole_set"}
+        },
+        {
+            "Wire both outputs to one Duration Average: no other layer may read them",
+            "With several speakers, wire the Data Loader's speaker pin too, or choose Whole set",
+            "If the log's usual pitch looks wrong for a voice, check the range first",
+            "The PyTorch code takes pitch and voiced as two inputs of its forward: it does not measure them",
+            "One Pitch node per graph"
+        },
+        "Audio"
+    };
+
+    docs_[NodeType::MelToAudio] = {
+        "Mel to Audio",
+        "Turns the model's Mel frames into sound.",
+        "One input, Mel, and no output. Wire it from the layer whose loss reads the Data Loader's audio pin, beside "
+        "that loss. Speak runs a typed text through the model to that layer, undoes the Normalize and the Mel node's "
+        "scale, finds the frequencies back from the Mel bands and lets Griffin-Lim find a phase that fits. The bins, "
+        "N FFT, hop length and sample rate come from the Mel Spectrogram node. Training leaves the node out: "
+        "results, speed and saved weights are the same with and without it, and adding it or changing its settings "
+        "does not stop a run from being resumed. A model with one output trained against the recordings speaks "
+        "without it.",
+        {
+            {"griffin_lim_steps", "Phase corrections, 0 or more (more: closer, slower)"},
+            {"momentum", "How far each step carries on from the one before, 0 to below 1"},
+            {"refine_steps", "Steps that fit the frequencies to the Mel bands; 0 = off"}
+        },
+        {
+            "With two outputs trained against the recordings (before and after a post-net), wire it from the one to "
+            "hear",
+            "Do not wire the Mel Spectrogram node itself: that is the recording's Mel, and Speak has only a text",
+            "One Mel to Audio node per graph"
+        },
+        "Audio"
     };
 
     docs_[NodeType::LinearAttention] = {
@@ -1317,11 +1379,12 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "All tensors must have same shape except in the concat dimension.",
         "Common for skip connections (DenseNet) and merging branches.",
         {
-            {"dim", "Dimension to concatenate along"}
+            {"dim", "Batched dimension to join on: 1 the features of rows, 2 the channels of a Conv1D's steps, -1 the last"}
         },
         {
             "Use for DenseNet-style skip connections",
-            "Increases channel count"
+            "Increases channel count",
+            "Conv1D branches: dim 1 after their global pools; dim 2 on their steps, the same for every row"
         },
         "Merge Operations"
     };
@@ -1336,6 +1399,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "Use for ResNet-style skip connections",
             "Doesn't increase channel count",
+            "A residual around a Conv1D: padding 'same', stride 1 and as many filters as its input has channels",
             "Add a speaker's [1, D] to every token of a [T, D] text: Unsqueeze gives [D] its size-1 axis"
         },
         "Merge Operations"
@@ -1960,7 +2024,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Normalize",
         "Centres and scales the inputs: output = (input - mean) / std.",
         "Statistics: from the training rows (tables and images: measured at the start of every run on the Train "
-        "part only, one value or one per image channel, kept with the model; not for audio), same for every "
+        "part only, one value, one per image channel or one per table column, kept with the model; not for "
+        "audio), same for every "
         "channel (one mean and std: tables, audio, images), per bin (audio features: one "
         "mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip "
         "(audio features: each clip by its own real frames), per channel (one for each image channel, applied each "
@@ -1968,13 +2033,21 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "after a clip's own frames is 0 afterwards. Same result in training, validation and test.",
         {
             {"statistics", "training, same, per_bin, per_clip, per_channel or imagenet"},
-            {"per", "From the training rows: one value, or one pair for each image channel"},
+            {"per", "From the training rows: one value, one pair for each image channel, or one pair for each table "
+                    "column (a constant column divided by 1, as scikit-learn's StandardScaler)"},
             {"mean, std", "Same for every channel: the one mean and std"},
             {"channel_mean, channel_std", "Per channel: one value for each image channel (R, G, B, or grey)"}
         },
         {
             "Tables and images: From the training rows needs nothing typed and never sees the validation or test "
             "rows",
+            "Tables whose columns have different units (0/1 flags beside counts in the thousands): Per: Each column "
+            "(a new Normalize on a table starts there); with One value the run start and Compile note columns "
+            "whose spreads differ more than 100 times",
+            "Columns that share one range (16 or more, all whole numbers 0 to 255 or all within 0..1, such as an "
+            "image kept as a table): Per: One value (a new Normalize there stays at it); Each column would turn a "
+            "rare value in a column that is almost always the same into a very large one. An id column without a "
+            "role makes the table mixed: give it a role",
             "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC (a new Normalize on an audio graph starts "
             "there); Per clip keeps the scaling the loader once did without a node",
             "ImageNet statistics for models pretrained on ImageNet",

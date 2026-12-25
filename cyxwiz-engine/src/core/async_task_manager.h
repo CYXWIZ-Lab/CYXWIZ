@@ -7,6 +7,7 @@
 #include <queue>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <atomic>
 #include <chrono>
@@ -69,8 +70,9 @@ public:
     // State management
     TaskState GetState() const { return state_.load(); }
     float GetProgress() const { return progress_.load(); }
-    const std::string& GetStatusMessage() const;
-    const std::string& GetErrorMessage() const;
+    // Callers can keep a message while a worker updates the task.
+    std::string GetStatusMessage() const;
+    std::string GetErrorMessage() const;
     bool IsCancellable() const { return cancellable_; }
 
     // Cancel request
@@ -91,7 +93,12 @@ public:
     bool HasOwner() const { return owned_; }
 
     // Get task info for UI
-    TaskInfo GetInfo() const;
+    virtual TaskInfo GetInfo() const;
+
+    // A graph preparation task starts its trace after checking the source.
+    // Other tasks keep the trace identity captured at submission.
+    void BeginTrainingTrace(const std::string& run_id);
+    long long TraceStart() const { return trace_start_.load(); }
 
 protected:
     // Call from Execute() with overall task progress in [0, 1]. Values are
@@ -111,6 +118,13 @@ protected:
 
 private:
     friend class AsyncTaskManager;
+    void Trace(const char* stage, float progress, const std::string& message,
+               const std::string& status, bool unsuccessful = false) const;
+    std::atomic<long long> trace_start_{0};
+    bool owns_preparation_ = false;  // only read on worker failure/cancellation
+
+    // Runs after execution, skipped dispatch or rejection, outside manager locks.
+    virtual void ReleaseWork() {}
 
     uint64_t id_;
     std::string name_;
@@ -124,9 +138,10 @@ private:
     std::string status_message_;
     std::string error_message_;
 
-    ProgressCallback progress_callback_;
+    std::shared_ptr<const ProgressCallback> progress_callback_;
     CompletionCallback completion_callback_;
     std::function<void()> cancellation_callback_;
+    bool cancellation_delivered_ = false;
     std::weak_ptr<const void> owner_;
     bool owned_ = false;
 
@@ -185,6 +200,15 @@ public:
     std::shared_ptr<AsyncTask> GetTask(uint64_t task_id);
     // Running and pending tasks, oldest first (a steady order on screen).
     std::vector<TaskInfo> GetActiveTasks() const;
+    uint64_t FindActiveTaskId(const std::string& name) const;
+    // Capture list membership once so a task cannot appear on both sides
+    // when it finishes during a frame.
+    struct TaskListSnapshot {
+        std::vector<TaskInfo> active;
+        std::vector<TaskInfo> finished;
+        size_t finished_total = 0;
+    };
+    TaskListSnapshot GetTaskList(size_t finished_limit) const;
     // The `count` most recently finished tasks (completed, failed or
     // cancelled), newest first; running tasks never take their places.
     std::vector<TaskInfo> GetFinishedTasks(size_t count) const;
@@ -239,7 +263,7 @@ private:
     };
 
     void WorkerThread();
-    void RetireTask(const std::shared_ptr<AsyncTask>& task);
+    CompletionCallback RetireTask(const std::shared_ptr<AsyncTask>& task);
     void EnqueueMainThread(MainThreadCallback callback, uint64_t generation);
 
     std::vector<std::thread> workers_;
@@ -294,6 +318,7 @@ public:
     using AsyncTask::MarkFailed;
 
 private:
+    void ReleaseWork() override { func_ = nullptr; }
     TaskFunction func_;
 };
 
@@ -317,10 +342,10 @@ uint64_t AsyncTaskManager::RunAsync(const std::string& name, Func&& func,
         });
 
     if (progress_cb) {
-        task->SetProgressCallback(progress_cb);
+        task->SetProgressCallback(std::move(progress_cb));
     }
     if (completion_cb) {
-        task->SetCompletionCallback(completion_cb);
+        task->SetCompletionCallback(std::move(completion_cb));
     }
     if (owner.lock()) {
         task->BindOwner(std::move(owner));

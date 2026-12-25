@@ -52,13 +52,14 @@ StudioDebuggerOutcome AggregateStudioDebuggerOutcome(
 // Training evidence is live only while a training run is active and its
 // trace has not reached a terminal status; anything else is historical and
 // must not stand in for this debugger run's execution (tofix96).
+std::string DebuggerBatchLabel(const TrainingTraceSummary& trace);
 bool IsTrainingTraceLive(const TrainingTraceSummary& trace, bool training_active);
 
 // Refresh only current debugger evidence. A matching training run may deliver
 // its terminal snapshot after the manager has already become inactive.
 bool UpdateStudioDebuggerTrainingTrace(
     StudioDebuggerSnapshot& snapshot, const std::string& current_run_id,
-    const TrainingTraceSummary& trace, bool training_active);
+    TrainingTraceSummary trace, bool training_active);
 
 // One vocabulary for raw trace statuses (ok, shape_mismatch, nan, ...).
 DebuggerTone TraceStatusTone(const std::string& status);
@@ -72,6 +73,7 @@ struct StudioDebuggerCounts {
     size_t warnings = 0;
     size_t fixes = 0;
 };
+size_t CountStudioDebuggerFixes(const StudioDebuggerSnapshot& snapshot);
 StudioDebuggerCounts CountStudioDebuggerFindings(const StudioDebuggerSnapshot& snapshot);
 
 // The single status line under the command bar.
@@ -132,5 +134,23 @@ std::map<int, DebuggerNodeStatus> AggregateDebuggerNodeStatus(const StudioDebugg
 DebugTraceRecord BuildStudioDebuggerRunSummaryTrace(const StudioDebuggerSnapshot& snapshot);
 // Restores the fields above from a run summary trace; false if none present.
 bool ApplyStudioDebuggerRunSummaryTrace(StudioDebuggerSnapshot& snapshot);
+
+// Responsive layout never writes a transient constraint back to the user's preference.
+struct DebuggerPanes {
+    float outline = 0;
+    float inspector = 0;
+    bool compact = false;
+};
+DebuggerPanes PlanDebuggerPanes(float width, float preferred, bool show_outline, bool show_inspector);
+int DebuggerMapColumns(float width, size_t channels);
+struct ReplayStatistics {
+    size_t finite = 0, zeros = 0;
+    float minimum = 0, maximum = 0;
+    double mean = 0;
+};
+ReplayStatistics SummarizeReplayValues(const std::vector<float>& values);
+const char* ReplayOperationHint(const std::string& name);
+int ReplayStep(int current, int direction, int count);
+int NearestReplayEpoch(const std::vector<int>& epochs, float fraction);
 
 } // namespace cyxwiz

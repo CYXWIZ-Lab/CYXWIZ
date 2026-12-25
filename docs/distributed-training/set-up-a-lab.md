@@ -1,6 +1,6 @@
 ---
 title: Set up a test lab
-description: Set up a small network of your own machines to try remote training: the roles, what runs where, the ports, and rules that keep the lab reliable.
+description: "Set up a small network of your own machines to try remote training: the roles, what runs where, the ports, and rules that keep the lab reliable."
 type: how-to
 area: remote
 audience: operator

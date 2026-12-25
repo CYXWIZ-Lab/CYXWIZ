@@ -22,6 +22,7 @@
 #include "explore_tab.h"
 #include "test_errors_by_value.h"
 #include "test_table_selection.h"
+#include "../../core/cross_validation_presentation.h"
 #include "../../core/test_executor.h"
 #include "../../core/test_results_export.h"
 #include "../../core/test_predictions_metrics.h"
@@ -55,8 +56,9 @@ public:
     // the last successful results; it never becomes the run compared against.
     void SetResults(const TestingMetrics& results);
     bool HasResults() const;
-    // The latest successful test's main score: accuracy, or MAE (regression).
-    std::optional<double> LatestScore() const;
+    // The latest successful test's main score: accuracy, MAE (regression)
+    // or the C-index (time to event), with its kind.
+    std::optional<folds_view::SingleTest> LatestScore() const;
     // What to show: the latest test on its Comparison section (Train > Test >
     // Compare test results), or A table... (Tools > Evaluation with no test yet).
     void ShowComparison();

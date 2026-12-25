@@ -1,11 +1,11 @@
 ---
 title: Limits of remote training
-description: What remote training cannot do in this build: safety, one node per job, the graphs and data a node takes, devices, and payments.
+description: "What remote training cannot do in this build: safety, one node per job, the graphs and data a node takes, devices, and payments."
 type: reference
 area: remote
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: remote
 last_reviewed: 2026-12-19
 related:

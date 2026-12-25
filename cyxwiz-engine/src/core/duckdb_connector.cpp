@@ -338,7 +338,8 @@ bool DuckDBConnector::RegisterTable(
             auto drop = conn_->Query(std::string("DROP ") + kind + " " + quoted_table_name);
             if (drop->HasError()) {
                 last_error_ = drop->GetError();
-                spdlog::error("Failed to drop existing {} '{}': {}", existing, table_name, last_error_);
+                if (drop->GetErrorType() != duckdb::ExceptionType::INTERRUPT)
+                    spdlog::error("Failed to drop existing {} '{}': {}", existing, table_name, last_error_);
                 return false;
             }
         }
@@ -369,7 +370,8 @@ bool DuckDBConnector::RegisterTable(
         stream.release(&stream);
         if (!created || created->HasError()) {
             last_error_ = created ? created->GetError() : "DuckDB could not scan the Arrow table";
-            spdlog::error("Failed to create table '{}': {}", table_name, last_error_);
+            if (!created || created->GetErrorType() != duckdb::ExceptionType::INTERRUPT)
+                spdlog::error("Failed to create table '{}': {}", table_name, last_error_);
             return false;
         }
 
@@ -426,7 +428,8 @@ std::shared_ptr<arrow::Table> DuckDBConnector::Query(const std::string& sql) {
 
         if (result->HasError()) {
             last_error_ = result->GetError();
-            spdlog::error("Query failed: {}", last_error_);
+            if (result->GetErrorType() != duckdb::ExceptionType::INTERRUPT)
+                spdlog::error("Query failed: {}", last_error_);
             return nullptr;
         }
 
@@ -485,7 +488,8 @@ bool DuckDBConnector::Execute(const std::string& sql) {
 
         if (result->HasError()) {
             last_error_ = result->GetError();
-            spdlog::error("Execute failed: {}", last_error_);
+            if (result->GetErrorType() != duckdb::ExceptionType::INTERRUPT)
+                spdlog::error("Execute failed: {}", last_error_);
             return false;
         }
 

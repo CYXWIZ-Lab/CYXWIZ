@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <mutex>
 #include <filesystem>
 #include <string>
@@ -105,6 +106,14 @@ public:
     }
 
     /**
+     * Every file the run's steps write stays under the artifact and export
+     * roots (a cross-validation fold's run of the data steps): a step's own
+     * output path (a model file, saved vectors, an export or converted file)
+     * is not used, and the step writes at its default place under the roots.
+     */
+    void KeepWritesUnderRoots(bool keep) { keep_writes_under_roots_ = keep; }
+
+    /**
      * Set the project-owned persistent CSV ingestion cache directory.
      * Empty uses DataRegistry's process-independent temporary fallback.
      */
@@ -198,6 +207,8 @@ public:
 
     /** Facts about each node's latest run (thread-safe; readable during a run). */
     std::map<int, PipelineNodeRunFacts> GetNodeRunFacts() const;
+    // The editor retains earlier runs. Copy only new or invalidated results into it.
+    void SyncNodeRunFacts(std::map<int, PipelineNodeRunFacts>& destination) const;
 
     /**
      * Register a completion callback
@@ -246,6 +257,8 @@ private:
         std::vector<int> inputs;   // Input node IDs
         std::vector<int> outputs;  // Output node IDs
         std::vector<InputLink> input_links; // Typed artifact/table routing
+        // Rows appended to a training source. These dependencies have no operator pins.
+        std::array<int, 2> supplied_inputs{-1, -1};
         std::string recipe;        // the Preparation Recipe the step came from ("" outside one)
         // Set by the run, not by the user (a fitted-state file's place in
         // the artifacts, new at each run): left out of the change hash.
@@ -262,6 +275,7 @@ private:
     // Nodes that write files or prepare a deployment always run.
     struct NodeRunCache {
         uint64_t hash = 0;
+        uint64_t revision = 0;  // Completion order across full and partial runs on this executor.
         std::string output;                     // node_results entry
         std::map<int, std::string> pin_outputs; // output pin >= 1 -> dataset
         std::string model_artifact;
@@ -270,6 +284,7 @@ private:
         std::map<std::string, std::string> parameters;
     };
     std::map<int, NodeRunCache> run_cache_;
+    uint64_t cache_revision_ = 0;
     // Restores each unchanged node's hash and output from run_cache_ (when
     // its output still exists), so MarkDirtyNodes can skip it.
     void RestoreRunCache(std::vector<Node>& nodes);
@@ -308,6 +323,7 @@ private:
     std::string current_status_;          // Phase 8: Current execution status message
     std::mutex status_mutex_;             // current_status_: nodes report progress from their own threads
     std::string artifact_root_;           // Project artifacts directory
+    bool keep_writes_under_roots_ = false;  // see KeepWritesUnderRoots
     std::string project_root_;            // Project root for relative source paths
     std::function<ProcessMemorySnapshot()> process_memory_probe_;
     // The training graph's split (TOFIX178 S0-g2, "training_split" in the
@@ -355,6 +371,8 @@ private:
     // Latest run facts per node (GetNodeRunFacts); start times of running nodes.
     mutable std::mutex node_run_facts_mutex_;
     std::map<int, PipelineNodeRunFacts> node_run_facts_;
+    std::map<int, std::vector<int>> fact_inputs_;  // Last-run edges, including omitted steps.
+    void InvalidateDownstreamFacts(const std::vector<Node>& nodes);
     std::map<int, double> node_started_seconds_;
     void RecordNodeRunFacts(const Node& node, PipelineNodeExecutionEvent event,
                             const std::string& output_dataset, const std::string& outcome,
@@ -367,8 +385,7 @@ private:
     // can interrupt each DuckDB.
     std::mutex active_sql_mutex_;
     std::set<SqlTransform*> active_sql_;
-    void StartSql(SqlTransform& transform);
-    void EndSql(SqlTransform& transform);
+    struct ActiveSql;
 
     // The error of the node this thread runs: a node's task writes its own
     // (TOFIX157 A2) and the scheduler publishes the failing one as last_error_;

@@ -12,6 +12,23 @@
 
 namespace cyxwiz::menu {
 
+// Display copy is independent of the keys stored in panel memory.
+std::string PanelLabel(const std::string& key);
+std::string PanelPurpose(const std::string& key);
+
+enum class StudioLayout : unsigned char { Automatic, Tabbed, Split };
+bool SplitStudio(StudioLayout layout, float dock_width);
+
+struct NavigationFit {
+    size_t visible_menus = 0;
+    bool compact_chips = false;
+    bool search_label = false;
+};
+// Widths include the space after each item. Reserve the compact actions
+// and overflow before admitting individual menus.
+NavigationFit FitNavigation(float available, const std::vector<float>& menus, float overflow,
+                            float full_actions, float compact_actions, float search_extra);
+
 // Which dock window has keyboard focus. Shortcuts are window-wise: the same
 // chord can do the matching action in another window (F5 runs a script in
 // the Script Editor and starts training elsewhere).
@@ -88,6 +105,9 @@ struct MenuInputs {
     std::string user_email;
     std::string user_role;  // "user", "pro", "admin"
     bool fullscreen = false;
+    bool sidebar_visible = true;
+    bool sidebar_left = false;
+    bool sidebar_auto_hide = false;
     // KNOWN_ISSUES.md ships beside the Engine (found by the toolbar).
     bool known_issues_found = false;
     bool script_open = false;

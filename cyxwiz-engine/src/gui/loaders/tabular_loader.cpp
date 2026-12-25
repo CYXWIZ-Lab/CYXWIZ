@@ -1,6 +1,7 @@
 #include <stdexcept>
 #include "tabular_loader.h"
 #include "../../core/archive_text_source.h"
+#include "../../core/data_input_parameters.h"
 #include "../../core/data_input_presentation.h"
 #include "../../core/plain_text_source.h"
 
@@ -353,10 +354,7 @@ CompletedLoadDescription TabularLoader::DescribeCompletedLoad(
     d.memory_is_estimate = false;
 
     const bool disk_backed = (state.backend == 2);
-    const std::string backing_suffix = disk_backed ? " (disk-backed)" : "";
-    d.node_description_suffix =
-        std::to_string(state.rows) + " rows, " +
-        std::to_string(state.cols) + " cols" + backing_suffix;
+    d.node_description_suffix = cyxwiz::TableLoadSummary(state.rows, state.cols, disk_backed);
 
     fs::path p(state.source_path);
     d.default_status_message = "Loaded " + p.filename().string() +

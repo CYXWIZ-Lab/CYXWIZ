@@ -1,0 +1,17 @@
+diff --git a/src/win32_window.c b/src/win32_window.c
+--- a/src/win32_window.c
++++ b/src/win32_window.c
+@@ -2136,7 +2136,12 @@ void _glfwPollEventsWin32(void)
+     handle = GetActiveWindow();
+     if (handle)
+     {
+-        window = GetPropW(handle, L"GLFW");
++        // Attached input queues can report a window in another process.
++        // Its GLFW property is a pointer meaningful only in that process.
++        // Resolve the handle using this GLFW instance's live windows.
++        window = _glfw.windowListHead;
++        while (window && window->win32.handle != handle)
++            window = window->next;
+         if (window)
+         {
+             int i;

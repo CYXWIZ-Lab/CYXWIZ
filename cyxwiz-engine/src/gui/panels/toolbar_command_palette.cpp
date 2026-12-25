@@ -4,6 +4,7 @@
 #include "toolbar.h"
 
 #include "../icons.h"
+#include "../interface_icons.h"
 
 #include <imgui.h>
 
@@ -158,7 +159,9 @@ void ToolbarPanel::RenderCommandPalette() {
         }
 
         ImGui::SameLine(10.0f);
-        ImGui::TextDisabled("%s", IconForAction(e.id));
+        const auto icon = ui::MenuIcon(e.id, e.argument);
+        if (e.enabled) ImGui::TextColored(icon.color, "%s", icon.glyph);
+        else ImGui::TextDisabled("%s", icon.glyph);
         ImGui::SameLine(40.0f);
         if (e.enabled) ImGui::TextUnformatted(e.label.c_str());
         else ImGui::TextDisabled("%s%s", e.label.c_str(), e.planned ? "  (planned)" : "");

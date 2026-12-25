@@ -1,6 +1,12 @@
 #include "properties_presentation.h"
 
+#include "audio_features.h"
+#include "audio_input_presentation.h"
+#include "audio_manifest.h"
+#include "graph_compiler_dataset_hooks.h"
 #include "graph_node_factory.h"
+#include "graph_topology_utils.h"
+#include "prepared_audio_set.h"
 #include "../gui/node_editor.h"
 #include "../gui/properties_parameter_rules.h"
 #include "fitted_state_link.h"
@@ -112,6 +118,21 @@ Truth TruthFrom(const gui::properties_truth::PropertyTruth& property) {
     return t;
 }
 
+// Which of an Audio Augmentation's settings its wires leave without a use: the
+// Recorded noise ones with nothing on the Noise pin, the Room ones with
+// nothing on the Rooms pin (Rooms itself stays), and a made room's while the
+// rooms are recorded.
+bool MootInAugmentation(const Inputs& in, const gui::MLNode& node, const std::string& key) {
+    const auto wired = [&](const char* pin) {
+        return !in.nodes || !in.links || RecordingsInputOf(node, pin, *in.nodes, *in.links) != nullptr;
+    };
+    const bool made = ParamOr(node, "rooms") == "made";
+    if (key.rfind("recorded_", 0) == 0) return !wired(kNoisePin);
+    if (key == "room_probability") return !made && !wired(kRoomsPin);
+    if (key.rfind("echo_", 0) == 0 || key.rfind("direct_", 0) == 0) return !made;
+    return false;
+}
+
 // A setting another node of the graph makes moot: a Policy Head's starting log
 // std when it feeds SAC, whose log std comes from the state, or TD3, which has
 // none (TOFIX216)
@@ -119,12 +140,83 @@ bool MootInGraph(const Inputs& in, const gui::MLNode& node, const ParameterDefin
     // A linked State wins over a state file (TOFIX253): the file hides.
     if (param.name == "state_path" && in.links && IsFitCapableNode(node.type))
         return StateInputLinked(node, *in.links);
+    if (node.type == gui::NodeType::AudioAugmentation) return MootInAugmentation(in, node, param.name);
     if (node.type != gui::NodeType::PolicyHead || param.name != "log_std_init" || !in.nodes || !in.links) return false;
     return std::any_of(in.links->begin(), in.links->end(), [&](const gui::NodeLink& l) {
         return l.from_node == node.id && std::any_of(in.nodes->begin(), in.nodes->end(), [&](const gui::MLNode& n) {
                    return n.id == l.to_node && (n.type == gui::NodeType::SAC || n.type == gui::NodeType::TD3);
                });
     });
+}
+
+SettingGroup* GroupNamed(View& view, const char* name) {
+    const auto it = std::find_if(view.groups.begin(), view.groups.end(),
+                                 [name](const SettingGroup& g) { return g.name == name; });
+    return it == view.groups.end() ? nullptr : &*it;
+}
+
+// A feature node says under its extra values how many the model reads.
+void AddFeatureNotes(const gui::MLNode& node, View& view) {
+    SettingGroup* extra = IsAudioFeatureNode(node.type) ? GroupNamed(view, "Extra values per frame") : nullptr;
+    AudioPreprocessingConfig feature;
+    if (!extra || !ReadAudioFeatureNode(node, feature).empty()) return;  // the settings say what is wrong
+    extra->notes.push_back({audio_input_view::FrameValuesLine(feature), GroupNote::Tone::Fact, extra->rows.size()});
+}
+
+// What an Audio Augmentation's Noise and Rooms pins read, or why their steps
+// are off, over the groups' settings.
+void AddAugmentationNotes(const Inputs& in, const gui::MLNode& node, View& view) {
+    if (node.type != gui::NodeType::AudioAugmentation || !in.nodes || !in.links) return;
+    // "Reads 120 noise recordings from Noise recordings."
+    const auto reads = [&](const gui::MLNode& from, const std::string& kind) -> GroupNote {
+        const auto clips = GraphAudioClipsOf(DatasetNameFromNode(from));
+        if (!clips || !clips->manifest)
+            return {from.name + " is not loaded: open it and select Apply.", GroupNote::Tone::Warning, 0};
+        const size_t count = clips->manifest->UsableRows().size();
+        return {"Reads " + WithThousands(count) + " " + kind + (count == 1 ? " recording" : " recordings") + " from " +
+                    from.name + ".",
+                GroupNote::Tone::Muted, 0};
+    };
+    const gui::MLNode* noise = RecordingsInputOf(node, kNoisePin, *in.nodes, *in.links);
+    if (SettingGroup* group = GroupNamed(view, "Recorded noise"); group && noise) {
+        group->notes.push_back(reads(*noise, "noise"));
+    } else if (!group) {
+        // Every setting of the group is moot: its place says why.
+        SettingGroup off{"Recorded noise", false, {}, {}};
+        off.notes.push_back({"Off: nothing is connected to the Noise pin. Connect a Data Input with a folder of noise "
+                             "recordings to use it.",
+                             GroupNote::Tone::Warning, 0});
+        const auto after = std::find_if(view.groups.begin(), view.groups.end(),
+                                        [](const SettingGroup& g) { return g.name == "Gaussian noise"; });
+        view.groups.insert(after == view.groups.end() ? after : after + 1, std::move(off));
+    }
+    SettingGroup* room = GroupNamed(view, "Room");
+    if (!room || ParamOr(node, "rooms") == "made") return;
+    const gui::MLNode* rooms = RecordingsInputOf(node, kRoomsPin, *in.nodes, *in.links);
+    GroupNote note = rooms ? reads(*rooms, "room")
+                           : GroupNote{"Off: nothing is connected to the Rooms pin. Connect a Data Input with room "
+                                       "recordings, or choose Made by the Engine.",
+                                       GroupNote::Tone::Warning, 0};
+    note.before_row = 1;  // under Rooms
+    room->notes.push_back(std::move(note));
+}
+
+// What a Voice Activity left of its recordings, once this session prepared or
+// opened a set with its settings; nothing before that.
+void AddVoiceActivityResult(const Inputs& in, const gui::MLNode& node, View& view) {
+    if (node.type != gui::NodeType::VoiceActivity || !in.nodes || !in.links) return;
+    AudioPreprocessingConfig read;
+    if (!ReadVoiceActivityNode(node, read).empty()) return;  // the settings say what is wrong
+    const gui::MLNode* source = gui::DataInputUpstreamOf(node, *in.nodes, *in.links);
+    const auto clips = source ? GraphAudioClipsOf(DatasetNameFromNode(*source)) : std::nullopt;
+    if (!clips || !clips->manifest) return;
+    const auto kept = KnownVoiceActivity(clips->manifest->fingerprint, clips->sample_rate, *read.voice_activity);
+    if (!kept) return;
+    SettingGroup result{"Result", false, {}, {}};
+    result.notes.push_back({VoiceActivityKeptText(*kept), GroupNote::Tone::Fact, 0});
+    if (std::string whole = VoiceActivityKeptWholeText(*kept); !whole.empty())
+        result.notes.push_back({std::move(whole), GroupNote::Tone::Muted, 0});
+    view.groups.push_back(std::move(result));
 }
 
 }  // namespace
@@ -249,6 +341,14 @@ View Build(const Inputs& in) {
         v.header.primary_tip_detail = "(Configure all settings with preview)";
     }
 
+    if (node.type == gui::NodeType::MelToAudio && in.compiled && in.compiled->config) {
+        for (const CompiledMelToAudio& compiled : in.compiled->config->mel_to_audio) {
+            if (compiled.node_id != node.id) continue;
+            v.header.state_ok = compiled.problem.empty();
+            v.header.state = v.header.state_ok ? "Ready for Speak" : "Needs a fix";
+        }
+    }
+
     // Truths
     for (const auto& property : in.truth.properties) v.truths.push_back(TruthFrom(property));
 
@@ -267,7 +367,7 @@ View Build(const Inputs& in) {
             for (auto& g : v.groups) {
                 if (g.name == name && g.advanced == advanced) return g;
             }
-            v.groups.push_back(SettingGroup{name, advanced, {}});
+            v.groups.push_back(SettingGroup{name, advanced, {}, {}});
             return v.groups.back();
         };
         for (const auto& param : in.metadata->parameters) {
@@ -292,9 +392,14 @@ View Build(const Inputs& in) {
             if (a.advanced != b.advanced) return !a.advanced;
             return a.name.empty() && !b.name.empty();
         });
+        AddFeatureNotes(node, v);
+        AddAugmentationNotes(in, node, v);
+        AddVoiceActivityResult(in, node, v);
         // Every setting hidden: the dialog has them, when the node has one (a
         // Policy Head under SAC keeps none and has none)
         if (v.groups.empty() && in.has_dialog) v.settings_note = "Configure this node from its dialog.";
+        if (node.type == gui::NodeType::MelToAudio)
+            v.settings_note = "Speak starts from these. Changing them never needs training again.";
     }
 
     // The steps inside a composite layer, sized from the node's compiled input.

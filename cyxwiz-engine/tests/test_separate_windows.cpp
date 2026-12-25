@@ -2,6 +2,8 @@
 // against a headless ImGui context with a pretend platform (one monitor; a
 // window of its own is a position, a size and a title).
 #include "../src/gui/separate_windows.h"
+#include "../src/gui/startup_window_bounds.h"
+#include "../src/gui/dock_style.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -25,6 +27,7 @@ constexpr const char* kProperties = "Properties";
 constexpr ImGuiID kDockSpace = 0x5EED;
 
 bool g_dashboard_open = true;
+bool g_toolbar_across = false;
 std::function<void()> g_before_dockspace;  // dock builder calls, inside the next frame
 bool g_draw_bar = false;  // a window the Engine places itself (sidebar, status bar)
 constexpr const char* kBar = "Bar";
@@ -76,8 +79,13 @@ void Frame(const ImVec2* dashboard_pos = nullptr, const ImVec2* properties_pos =
     if (dashboard_pos) ImGui::SetNextWindowPos(*dashboard_pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(300, 200), ImGuiCond_Once);
     gui::NextWindowMayLeave(kDashboard);
-    ImGui::Begin(kDashboard, &g_dashboard_open);
+    const bool expanded = ImGui::Begin(kDashboard, &g_dashboard_open);
     gui::TabMenu(kDashboard, &g_dashboard_open);
+    g_toolbar_across = expanded && gui::DockStyle::BeginStudioToolbarHost(34.0f, ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
+    if (g_toolbar_across) {
+        Check(ImGui::GetWindowWidth() == main->Size.x, "docked Studio toolbar spans the viewport");
+        gui::DockStyle::EndStudioToolbarHost();
+    }
     ImGui::Text("cards");
     ImGui::End();
 
@@ -124,9 +132,69 @@ void Teardown() {
     ImGui::DestroyContext();
 }
 
+void CheckShortSidebar() {
+    gui::DockStyle dock;
+    dock.SetSidebarAutoHide(false);
+    bool visible[25] = {};
+    int palette_opens = 0;
+    for (int i = 0; i < 25; ++i)
+        dock.RegisterPanel(std::to_string(i), "A", &visible[i], nullptr, std::to_string(i / 5));
+    dock.RegisterPanel("Command Palette", "P", nullptr, [&]() { ++palette_opens; });
+
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(820, 420);
+    constexpr float status_height = 26.0f;
+    const auto frame = [&]() {
+        ImGui::NewFrame();
+        if (ImGui::BeginMainMenuBar()) ImGui::EndMainMenuBar();
+        dock.RenderSidebarToggles(status_height);
+        ImGui::EndFrame();
+        ImGui::UpdatePlatformWindows();
+    };
+    for (int i = 0; i < 10; ++i) frame(); // let the rail slide in
+    auto* rail = Window("##SidebarPanel");
+    const auto* main = ImGui::GetMainViewport();
+    Check(rail && rail->Pos.x == main->WorkPos.x + main->WorkSize.x - dock.PinnedSidebarReserve() &&
+              rail->Pos.y == main->WorkPos.y, "sidebar fits below the menus");
+    Check(rail->DC.ChildWindows.Size == 1, "only the list of panels scrolls");
+    auto* list = rail->DC.ChildWindows[0];
+    Check(list->ScrollMax.y > 0, "short rail needs scrolling");
+    const auto click = [&](float y) {
+        io.AddMousePosEvent(rail->Pos.x + rail->Size.x * 0.5f, y);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+    };
+    click(rail->Pos.y + 17.0f);
+    Check(visible[0], "click toggles the original panel binding");
+    ImGui::SetScrollY(list, list->ScrollMax.y);
+    frame();
+    frame();
+    Check(list->Scroll.y > 0, "panel list scrolled");
+    click(rail->Pos.y + rail->Size.y - 17.0f);
+    Check(palette_opens == 1, "palette stays clickable above the status bar after scrolling");
+    dock.SetSidebarPosition(gui::SidebarPosition::Left);
+    frame();
+    Check(rail->Pos.x == main->WorkPos.x, "sidebar on left");
+    dock.SetSidebarPosition(gui::SidebarPosition::Hidden);
+    frame();
+    Check(!rail->Active && dock.PinnedSidebarReserve() == 0.0f, "hidden rail releases dock width");
+    dock.SetSidebarPosition(gui::SidebarPosition::Right);
+    frame();
+    Check(rail->Active, "recovered rail");
+}
+
 }  // namespace
 
 int main() {
+    const auto desktop = cyxwiz::gui::RestoreBounds(0, 0, 1920, 1032);
+    Check(desktop.width == 1280 && desktop.height == 720 && desktop.x == 320 && desktop.y == 156,
+          "Restore Down centers the normal frame within the desktop work area");
+    const auto small = cyxwiz::gui::RestoreBounds(-1280, 48, 1280, 672);
+    Check(small.x > -1280 && small.y > 48 && small.x + small.width < 0 && small.y + small.height < 720,
+          "normal frame stays inside a small left monitor with a top taskbar");
     Setup();
     Check(ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable, "the mode is on");
 
@@ -139,6 +207,7 @@ int main() {
     for (int i = 0; i < 3; ++i) Frame(&inside, &inside);
     Check(ImGui::GetMainViewport()->Pos.x == 100, "main window at its platform position");
     Check(Window(kDashboard)->Viewport == ImGui::GetMainViewport(), "dashboard starts inside");
+    Check(!g_toolbar_across, "floating Studio keeps its toolbar inline");
     Check(gui::WindowMayLeave(kDashboard), "dashboard may leave");
     Check(!gui::WindowMayLeave(kProperties), "properties may not");
     Check(!gui::WindowIsOutside(kDashboard), "dashboard not outside yet");
@@ -152,6 +221,7 @@ int main() {
     }
     Check(Window(kDashboard)->Viewport != ImGui::GetMainViewport(), "dashboard is in a viewport of its own");
     Check(gui::WindowIsOutside(kDashboard), "dashboard reports outside");
+    Check(!g_toolbar_across, "detached Studio keeps its toolbar inline");
     Check(g_last_title == "Dashboard \xC2\xB7 Text - CyxWiz Engine", "its window is titled: " + g_last_title);
     Check(Window(kProperties)->Viewport == ImGui::GetMainViewport(), "properties stays in the main window");
     Check(Window(kProperties)->Pos.x + Window(kProperties)->Size.x <= 100 + 1280 + 0.5f, "properties clamped inside");
@@ -167,6 +237,7 @@ int main() {
     Check(Window(kDashboard)->DockNode && !Window(kDashboard)->DockNode->IsFloatingNode(), "docked back into the dock space");
     Check(Window(kDashboard)->Viewport == ImGui::GetMainViewport(), "inside after dock back");
     Check(!gui::WindowIsOutside(kDashboard), "not outside after dock back");
+    Check(g_toolbar_across, "docking restores full-width Studio controls");
 
     // Move out from the dock: a window of its own where it was.
     gui::MoveWindowOut(kDashboard);
@@ -270,6 +341,17 @@ int main() {
     gui::BringToFront("Never drawn");  // let go after a while, no harm
     for (int i = 0; i < 40; ++i) Frame();
     Check(Window(kDashboard)->DockTabIsVisible, "a request for a missing window changes nothing");
+    ImGui::DockBuilderDockWindow(kProperties, 0);  // folded to its title bar: a floating window only
+    for (int i = 0; i < 2; ++i) Frame();
+    ImGui::SetWindowCollapsed(Window(kProperties), true);
+    for (int i = 0; i < 2; ++i) Frame();
+    Check(Window(kProperties)->Collapsed, "a floating window folds");
+    gui::BringToFront(kProperties);
+    for (int i = 0; i < 2; ++i) Frame();
+    Check(!Window(kProperties)->Collapsed, "and unfolds when it is asked for");
+    Check(gui::FocusedWindowName() == kProperties, "with the focus: " + gui::FocusedWindowName());
+    ImGui::DockBuilderDockWindow(kProperties, kDockSpace);
+    for (int i = 0; i < 2; ++i) Frame();
 
     // Between sessions: outside at the end of one, outside at the start of
     // the next (also when its window overlaps the main window).
@@ -302,6 +384,9 @@ int main() {
     Check(gui::WindowIsOutside(kProperties), "properties outside again in the next session");
     gui::SetEveryWindowMayLeave(false);
 
+    Teardown();
+    Setup();
+    CheckShortSidebar();
     Teardown();
     std::cout << "separate windows contract: ok\n";
     return 0;

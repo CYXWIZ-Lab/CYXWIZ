@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -53,6 +53,9 @@ Checkpoint code serializes this envelope without reaching into concrete optimize
 
 - `virtual ~Optimizer() = default`
 - `virtual void Step(std::map<std::string, Tensor>& parameters, const std::map<std::string, Tensor>& gradients) = 0`
+- `using ParameterObserver = std::function<void(const std::string& name, Tensor& parameter)>`: Receives each parameter as soon as it has its new value, before the next one is stepped.
+- `void StepEach(std::map<std::string, Tensor>& parameters, const std::map<std::string, Tensor>& gradients, const ParameterObserver& on_stepped)`: Step, giving each stepped parameter to on_stepped. A caller that stores the new value there and lets go of the old one never holds two copies of every parameter: the device is waited for, so that old values are freed, after every kStepInTurnBytes of them. The values are Step's. An optimizer that does not report its parameters calls on_stepped for none.
+- `static constexpr size_t kStepInTurnBytes = size_t{64} << 20`: A parameter of this many bytes or more is stepped one tensor at a time where an optimizer can (Adam, AdamW). If the device fails during such a step, that parameter's moments may be ahead of its value: start again from a checkpoint.
 - `virtual void ZeroGrad() = 0`
 - `virtual bool ExportState(OptimizerState& state, std::string& error) const`: Export complete state required for the next optimizer step.
 - `virtual bool ImportState(const OptimizerState& state, std::string& error)`: Import state transactionally; failure must not mutate the optimizer.

@@ -115,4 +115,8 @@ std::shared_ptr<const SequenceLengths> SequenceLengthsAfterWindows(std::shared_p
     }
 }
 
+std::shared_ptr<const SequenceLengths> WindowedSequenceLengthReader::TakeSequenceLengths() {
+    return SequenceLengthsAfterWindows(std::exchange(lengths_, nullptr), windows_);
+}
+
 }  // namespace cyxwiz

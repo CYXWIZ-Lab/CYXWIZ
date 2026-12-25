@@ -63,6 +63,8 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
         transform.norm_std = config.preprocessing.norm_std;
         transform.channel_mean = config.preprocessing.norm_channel_mean;
         transform.channel_std = config.preprocessing.norm_channel_std;
+        transform.per_column = config.preprocessing.norm_per_column;
+        if (transform.per_column) transform.norm_columns = config.preprocessing.norm_channel_names;
     }
     transform.excluded_columns = config.excluded_feature_columns;
     transform.token_padding = config.token_padding;
@@ -82,7 +84,8 @@ std::string RoleTransformChange(const RoleTransform& trained, const RoleTransfor
         return "the event column is now '" + now.event_column + "'; the model trained with '" + trained.event_column +
                "'";
     if (trained.normalize != now.normalize || trained.norm_mean != now.norm_mean || trained.norm_std != now.norm_std ||
-        trained.channel_mean != now.channel_mean || trained.channel_std != now.channel_std)
+        trained.channel_mean != now.channel_mean || trained.channel_std != now.channel_std ||
+        trained.per_column != now.per_column)
         return "the Normalize node's settings changed";
     if (trained.normalize && trained.statistics != now.statistics)
         return "the Normalize node's statistics are now " + now.statistics + "; the model trained with " +
@@ -136,10 +139,12 @@ Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& class
     const size_t n = classes.size();
     if (transform.form == TargetForm::ClassIndex) {
         // HostBatchTensor copies the values into tensor-owned storage.
-        if constexpr (std::is_same_v<int, int32_t>)
+        if constexpr (std::is_same_v<int, int32_t>) {
             return HostBatchTensor(batcher, "labels", {n}, classes.data(), DataType::Int32);
-        std::vector<int32_t> targets(classes.begin(), classes.end());
-        return HostBatchTensor(batcher, "labels", {n}, targets.data(), DataType::Int32);
+        } else {
+            std::vector<int32_t> targets(classes.begin(), classes.end());
+            return HostBatchTensor(batcher, "labels", {n}, targets.data(), DataType::Int32);
+        }
     }
     if (transform.form == TargetForm::OneHot) {
         const size_t width = transform.classes;

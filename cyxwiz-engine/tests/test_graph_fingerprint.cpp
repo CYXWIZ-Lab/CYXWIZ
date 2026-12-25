@@ -108,6 +108,18 @@ int main() {
     with_plots[4].parameters["plot_spec"] = "{\"kind\":\"scatter\"}";
     Check(ModelGraphFingerprint(with_plots, plot_links) == model, "editing a plot keeps it");
 
+    // A Mel to Audio node only runs in Speak: adding it, its settings and its
+    // place leave the model as it was.
+    auto with_sound = nodes;
+    with_sound.push_back(Node(7, NodeType::MelToAudio, "Speech", {{"griffin_lim_steps", "32"}}));
+    auto sound_links = links;
+    sound_links.push_back(Link(15, 3, 301, 7, 700));
+    Check(ModelGraphFingerprint(with_sound, sound_links) == model, "adding a Mel to Audio node keeps it");
+    with_sound.back().parameters["griffin_lim_steps"] = "64";
+    with_sound.back().initial_pos_x = 400.0f;
+    with_sound.back().has_initial_position = true;
+    Check(ModelGraphFingerprint(with_sound, sound_links) == model, "editing a Mel to Audio node keeps it");
+
     // Moving a model node: the same (positions are not part of it).
     auto moved = nodes;
     moved[1].initial_pos_x = 900.0f;
@@ -143,9 +155,9 @@ int main() {
     std::vector<NodeLink> reversed_links(links.rbegin(), links.rend());
     Check(ModelGraphFingerprint(reversed, reversed_links) == model, "node and link order do not change it");
 
-    Check(IsVisualizationNode(NodeType::Plot) && IsVisualizationNode(NodeType::Dashboard) &&
-              !IsVisualizationNode(NodeType::Dense),
-          "Plot and Dashboard are the visualization nodes");
+    Check(IsOutsideTheModel(NodeType::Plot) && IsOutsideTheModel(NodeType::Dashboard) &&
+              IsOutsideTheModel(NodeType::MelToAudio) && !IsOutsideTheModel(NodeType::Dense),
+          "Plot, Dashboard and Mel to Audio are the nodes a trained model does not depend on");
     {
         // A step's run settings: its own and upstream settings, links and the
         // Data Split; not a node downstream or beside it.
@@ -169,6 +181,45 @@ int main() {
         edited[2].parameters["seed"] = "8";
         Check(NodeRunSettingsHash(edited, wires, 2) != base, "the Data Split's seed changes it");
         Check(NodeRunSettingsHash(g, {Link(2, 2, 0, 3, 0)}, 2) != base, "an input unlinked changes it");
+
+        g[1].outputs = {{0, gui::PinType::Tensor, "Dataset", false}};
+        g[2].inputs = {{10, gui::PinType::Tensor, "Training Dataset", true},
+                       {11, gui::PinType::Tensor, "Validation Dataset", true},
+                       {12, gui::PinType::Tensor, "Test Dataset", true}};
+        g.push_back(Node(5, NodeType::DataInput, "Validation", {{"file_path", "val.csv"}}));
+        g.push_back(Node(6, NodeType::DataInput, "Test", {{"file_path", "test.csv"}}));
+        auto supplied = std::vector<NodeLink>{wires.front(), Link(2, 2, 0, 3, 10),
+                                              Link(3, 5, 0, 3, 11), Link(4, 6, 0, 3, 12)};
+        std::map<int, uint64_t> settings = {{4, 123}};
+        SnapshotNodeRunSettings(g, supplied, {1, 2}, settings);
+        Check(settings.size() == 3 && settings.at(4) == 123 && settings.at(1) == NodeRunSettingsHash(g, supplied, 1) &&
+                  settings.at(2) == NodeRunSettingsHash(g, supplied, 2), "partial snapshot preserves earlier steps");
+        const auto previous = settings.at(2);
+        const auto unrelated = NodeRunSettingsHash(g, supplied, 4);
+        edited = g;
+        edited[4].parameters["file_path"] = "changed.csv";
+        Check(NodeRunSettingsHash(edited, supplied, 2) != previous &&
+                  NodeRunSettingsHash(edited, supplied, 4) == unrelated, "supplied validation affects its training path");
+        edited = g;
+        edited[5].parameters["file_path"] = "changed.csv";
+        Check(NodeRunSettingsHash(edited, supplied, 2) != previous, "supplied test affects its training path");
+        g.push_back(Node(7, NodeType::TimeSeriesWindow, "Window"));
+        edited = g;
+        edited[5].parameters["file_path"] = "changed.csv";
+        Check(NodeRunSettingsHash(edited, supplied, 2) == NodeRunSettingsHash(g, supplied, 2),
+              "time series use their own split policy");
+        g.pop_back();
+        edited = g;
+        std::swap(edited[2].inputs[1], edited[2].inputs[2]);
+        Check(NodeRunSettingsHash(edited, supplied, 2) != previous, "a pin reorder changes role positions");
+        Check(ModelGraphFingerprint(edited, supplied) == ModelGraphFingerprint(g, supplied),
+              "run-only pin positions leave the persisted model hash format unchanged");
+        SnapshotNodeRunSettings(g, supplied, {99}, settings);
+        Check(settings.at(99) == 0, "a missing step in a group matches the single-step query");
+        std::swap(supplied[2].to_pin, supplied[3].to_pin);
+        Check(NodeRunSettingsHash(g, supplied, 2) != previous, "supplied validation and test roles matter");
+        supplied.resize(2);
+        Check(NodeRunSettingsHash(g, supplied, 2) != previous, "disconnecting supplied rows invalidates the run");
     }
 
     std::cout << "test_graph_fingerprint: all checks passed\n";

@@ -18,6 +18,11 @@ namespace cyxwiz::rl_graph {
 
 inline constexpr const char* kSettingPrefix = "setting.";  // Environment node: plugin settings
 
+// "0.02", "1000": as short as %g writes it
+std::string Number(double value);
+// "1 step", "500 steps"
+std::string Plural(int n, const char* one, const char* many);
+
 struct Fact {
     std::string label;
     std::string value;
@@ -34,7 +39,7 @@ struct ListedEnvironment {
     plugin::PluginEnvironmentInfo info;
 };
 
-// Sorted by id; an unknown key (plugin not loaded) is added as "<key> · not loaded"
+// Sorted by id; an unknown key (plugin not loaded, or not one it offers) is added as "<key> · not available"
 std::vector<EnvironmentChoice> EnvironmentChoices(const std::vector<ListedEnvironment>& environments,
                                                   const std::string& current_key);
 
@@ -82,6 +87,16 @@ std::map<std::string, std::string> StoredSettings(const std::map<std::string, st
 // The Environment node a node is reached from, following its inputs back; null if none
 const gui::MLNode* UpstreamEnvironment(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                                        int node_id);
+// The Environment node whose rules a reader wants, and the learner node type
+// that trains on it (Unknown: none does): the node `preferred` when it is an
+// Environment, else the one a learner trains on, else the first; null: the
+// graph has none
+struct ShownEnvironment {
+    const gui::MLNode* node = nullptr;
+    gui::NodeType learner = gui::NodeType::Unknown;
+};
+ShownEnvironment EnvironmentToShow(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                   int preferred = -1);
 // The units of the nearest Dense feeding the node (through activations), 0 if none
 size_t UpstreamUnits(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int node_id);
 

@@ -68,10 +68,24 @@ public:
     size_t LayerCount() const override { return layer_node_ids_.size(); }
     Module* LayerModule(size_t module_index) override { return model_->GetModule(module_index); }
 
+    // From now on a forward runs `part` alone: some of the plan's nodes in the
+    // same order, with the same modules and weights (a speech model's Speak
+    // part, speak_plan.h). A backward or a layer outside it is not run.
+    // Throws std::invalid_argument for a node the plan does not have.
+    void RunOnlyPart(CompiledGraphPlan part);
     const CompiledGraphPlan& Plan() const { return plan_; }
     const std::vector<int>& LayerNodeIds() const { return layer_node_ids_; }
     const std::vector<int>& GraphOpNodeIds() const { return graph_op_node_ids_; }
     const Tensor* FindCachedTensor(int node_id, int pin_id) const;
+
+    // Scoped to a debug forward. The module observer above the graph executor
+    // must never receive a made-up module id for a merge or split.
+    using CaptureObserver = std::function<void(const CompiledGraphNode&, std::optional<size_t>,
+                                               const std::vector<CompiledGraphEdge>&, int,
+                                               const Tensor*, size_t)>;
+    const CaptureObserver* ExchangeCaptureObserver(const CaptureObserver* observer) {
+        return std::exchange(capture_observer_, observer);
+    }
 
 private:
     // The forward over the plan, once the input pins hold their tensors.
@@ -87,6 +101,10 @@ private:
     CachedTensor FindSharedTensor(int node_id, int pin_id) const;
     void CacheTensor(int node_id, int pin_id, const Tensor& tensor);
     void ShareTensor(int node_id, int pin_id, CachedTensor tensor);
+    // What `edge` gives its layer: its pin's tensor, or the data's rows as
+    // steps (CompiledGraphEdge::rows_as_steps), turned once per forward for
+    // every layer that reads them. Throws when the pin holds nothing.
+    const Tensor& InputOver(const CompiledGraphEdge& edge);
     void ObserveLayer(size_t module_index, const Tensor& input, const Tensor& output,
                       std::chrono::steady_clock::time_point start) const;
 
@@ -97,6 +115,8 @@ private:
         int output_pin = -1;
     };
     static std::vector<NodeEdges> BuildNodeEdges(const CompiledGraphPlan& plan);
+    // node_edges_ of plan_, a layer with several inputs' one per pin.
+    void IndexNodeEdges();
 
     std::unique_ptr<SequentialModel> model_;
     CompiledGraphPlan plan_;
@@ -104,12 +124,15 @@ private:
     std::vector<int> layer_node_ids_;
     std::vector<int> graph_op_node_ids_;
     std::map<std::pair<int, int>, CachedTensor> tensor_cache_;
+    CachedTensor data_steps_;  // this forward's rows as steps, once an edge asked for them
+    std::vector<size_t> data_rows_shape_;  // the shape of the rows they were turned from
     // The modules the last BackwardHeads ran a backward of. A layer it did
     // not reach (a head with no gradient this step) has no gradient: its
     // entries leave GetGradients, as PyTorch leaves a parameter's grad None,
     // instead of the gradient an earlier backward left in it.
     bool backward_ran_ = false;
     std::set<size_t> backward_reached_;
+    const CaptureObserver* capture_observer_ = nullptr;
 };
 
 } // namespace cyxwiz

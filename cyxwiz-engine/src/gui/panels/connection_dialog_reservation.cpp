@@ -277,13 +277,12 @@ void ConnectionDialog::RenderTrainingOnNodePanel() {
             ImGui::TextColored(Muted(), "Connect to the reserved node to train on it.");
             if (ui::PrimaryButton(ICON_FA_LINK " Connect to node")) ConnectToReservedNode();
         } else {
-            UpdateJobEstimate();
-            RenderJobFitCard();
-            ImGui::Spacing();
-
             const bool streaming = p2p_client_->IsStreaming();
             const bool waiting = p2p_client_->IsWaitingForNewJob();
+            if (!streaming || waiting) UpdateJobEstimate();
             const auto fit = CurrentJobFitCard();
+            RenderJobFitCard(fit);
+            ImGui::Spacing();
             if (waiting) {
                 ImGui::TextColored(kVerified, ICON_FA_CIRCLE_CHECK " Job finished: ready for the next one");
                 RenderTrainingLoopLine();

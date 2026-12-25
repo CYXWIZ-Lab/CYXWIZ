@@ -1013,6 +1013,19 @@ void CheckBestAcrossResume() {
     const auto work = std::filesystem::temp_directory_path() / "cyxwiz_time_to_event_resume";
     std::error_code ec;
     std::filesystem::remove_all(work, ec);
+    {
+        // A file in place of a run directory makes the best checkpoint unwritable.
+        std::filesystem::create_directories(work);
+        const auto blocked = work / "not-a-directory";
+        std::ofstream(blocked) << "fixture";
+        cyxwiz::TrainingExecutor failed_save(config, cyxwiz::RunBatchers::Table(example->dataset, "duration"));
+        failed_save.SetRunFolder(blocked);
+        failed_save.Train(1, config.batch_size, nullptr, nullptr, nullptr);
+        const auto m = failed_save.GetMetrics();
+        Check(m.is_complete && m.val_c_index >= 0 && m.best_c_index_epoch == 0 &&
+                  m.best_val_c_index < 0 && m.restored_checkpoint_epoch == 0,
+              "an unwritten best checkpoint is never reported as kept");
+    }
     cyxwiz::TrainingExecutor straight(config, cyxwiz::RunBatchers::Table(example->dataset, "duration"));
     straight.SetRunFolder(work / "straight");
     straight.EnableResumeCheckpoints({"tte-straight"}, 100);

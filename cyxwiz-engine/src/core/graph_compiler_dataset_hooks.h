@@ -4,7 +4,8 @@
 // without depending on them (TOFIX118 P2: the compiler is part of the
 // GUI-free training core). The Engine installs hooks backed by its loader
 // registry (gui/loaders/data_loader.cpp); hosts without loaders keep the
-// defaults: no dataset is registered, categories carry no loader facts.
+// defaults: no dataset is registered, and categories carry no loader facts but
+// those of a paired speech set (audio, its targets with it).
 
 #include "audio_clip_mode.h"
 #include "dataset_partitions.h"
@@ -75,6 +76,7 @@ struct GraphAudioClips {
     int64_t shortest = 0;  // the shortest usable recording (0: not known)
     // Its rows as loaded: the split's groups (a labels CSV's group column).
     std::shared_ptr<const AudioManifest> manifest;
+    bool unlabeled = false;  // loaded with no labels: noises or rooms, no clips of a run
 };
 
 struct GraphDatasetCatalog {
@@ -104,6 +106,11 @@ GraphDatasetCatalog GetGraphDatasetCatalog();
 
 std::shared_ptr<ArrowDataset> GraphArrowDataset(const std::string& name);
 std::shared_ptr<ParquetBackedDataset> GraphParquetDataset(const std::string& name);
+// What holds a loaded table's rows now: its in-memory Arrow table, else its
+// Parquet file on disk; nullptr when none. A dataset reloaded or replaced
+// holds new ones, so this tells whether facts taken from a table (a column
+// sample, a profile, a step's result) are still about the table loaded.
+std::shared_ptr<const void> GraphTableIdentity(const std::string& name);
 std::shared_ptr<const SparseFeatureDataset> GraphSparseDataset(const std::string& name);
 bool GraphDatasetIsKind(const std::string& name, GraphDatasetKind kind);
 std::optional<GraphTextDatasetInfo> GraphTextDatasetInfoFor(const std::string& name);

@@ -3,12 +3,14 @@
 // route, reports a steady-state measurement, and its cache round-trips.
 #include "../src/core/compute_runtime_paths.h"
 #include "../src/core/training_benchmark.h"
+#include "../src/core/training_scratch_directory.h"
 #include "route_qualification_test_fixture.h"
 
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -54,11 +56,32 @@ int main() {
     Check(std::abs(result.first_loss - std::log(8192.0f)) < 1.0f, "first loss is near ln(vocabulary)");
     Check(!fs::exists(options.work_dir), "scratch data is removed");
 
+    const auto shared = root / "shared";
+    fs::create_directories(shared);
+    const auto sentinel = shared / "benchmark_windows.parquet";
+    std::ofstream(sentinel) << "existing";
+    {
+        cyxwiz::TrainingScratchDirectory a(shared), b(shared);
+        Check(!a.path().empty() && !b.path().empty() && a.path() != b.path(), "distinct work folders");
+    }
+    Check(fs::file_size(sentinel) == 8, "unrelated data survives scratch cleanup");
+    auto invalid = options;
+    invalid.work_dir = sentinel;
+    Check(!cyxwiz::RunTrainingBenchmark(invalid).ok, "refuse a file as work folder");
+    invalid.work_dir = shared;
+    invalid.warmup_steps = std::numeric_limits<int>::max();
+    Check(!cyxwiz::RunTrainingBenchmark(invalid).ok, "reject overflow before preparing data");
+
     std::cout << "cancellation\n";
     cyxwiz::TrainingBenchmarkOptions cancelled = options;
+    cancelled.work_dir = shared;
     cancelled.should_cancel = [] { return true; };
     const auto stopped = cyxwiz::RunTrainingBenchmark(cancelled);
     Check(!stopped.ok && stopped.error.find("cancelled") != std::string::npos, "a cancelled benchmark reports no result");
+
+    Check(fs::exists(sentinel) && fs::file_size(sentinel) == 8 && std::distance(
+              fs::directory_iterator(shared), fs::directory_iterator{}) == 1,
+          "cancelled benchmark leaves existing data and no scratch artifacts");
 
     std::cout << "cache\n";
     std::string error;

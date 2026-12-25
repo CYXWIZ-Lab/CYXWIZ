@@ -173,7 +173,7 @@ def render(rows: list[dict]) -> str:
     add = out.append
     add("---")
     add("title: What runs on my hardware")
-    add("description: For each kind of operation and each device family, what computes it: ArrayFire or a CyxWiz provider.")
+    add('description: "For each kind of operation and each device family, what computes it: ArrayFire or a CyxWiz provider."')
     add("type: reference")
     add("area: training")
     add("audience: user")

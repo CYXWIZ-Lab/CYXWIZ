@@ -2,17 +2,21 @@
 #include "algorithms/arrayfire_host_materialization.h"
 #include "audio_augmentation.h"
 #include "audio_clip_policy.h"
+#include "audio_normalize.h"
+#include "audio_shortest_clip.h"
 #include "batch_uploads.h"
 #include "device_data_budget.h"
 #include "normalize_divisor.h"
 #include "path_text.h"
 #include "training_trace_collector.h"
+#include "cyxwiz/audio_dsp.h"
 #include "cyxwiz/neural_provider.h"
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -42,7 +46,7 @@ PreparedAudioReader::PreparedAudioReader(
       preprocessing_(preprocess_config)
 {
     // Loading settings come from the Data Input entry; the features come only
-    // from the graph's Spectrogram / Mel Spectrogram / MFCC node (TOFIX129 B-9),
+    // from the graph's feature node (TOFIX129 B-9),
     // and without one the model reads the raw waveform (TOFIX251 251.10d).
     if (!preprocess_config.has_feature_node && preprocess_config.has_augmentation &&
         preprocess_config.augmentation.OnFeatures())
@@ -58,12 +62,20 @@ PreparedAudioReader::PreparedAudioReader(
     feature_shape_ = AudioFeatureShapeOf(preprocessing_, sample_rate_, clip_samples_);
     if (!feature_shape_.error.empty())
         throw std::invalid_argument("the recordings give no features: " + feature_shape_.error);
-    minimum_samples_ = preprocessing_.has_feature_node ? MinimumClipSamples(AudioFeatureSpecOf(preprocessing_, sample_rate_))
+    minimum_samples_ = preprocessing_.has_feature_node ? AudioFeatureLeastSamples(preprocessing_, sample_rate_)
                                                        : 1;
     set_kind_ = PreparedAudioKindFor(clip_mode_, preprocessing_);
 }
 
+void PreparedAudioReader::SetAugmentationRecordings(std::shared_ptr<AugmentationRecordings> noise,
+                                                    std::shared_ptr<AugmentationRecordings> rooms) {
+    noise_ = std::move(noise);
+    rooms_ = std::move(rooms);
+}
+
 void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
+    for (const auto& recordings : {noise_, rooms_})
+        if (recordings) recordings->PrepareData(stopped);
     if (set_) return;
     PreparedAudioSpec spec;
     spec.kind = set_kind_;
@@ -71,11 +83,14 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
     spec.clip_mode = clip_mode_;
     spec.clip_samples = clip_samples_;
     spec.features = preprocessing_;
+    const char* what = recordings_of_ ? recordings_of_
+                       : preprocessing_.feature_type == AudioFeatureType::Pitch ? "pitch"
+                                                                                : "audio";
     size_t reported = 0;
     PreparedAudioResult prepared = PrepareAudioSet(entry_, spec, 0, [&](size_t done, size_t total) {
         if (done * 10 / total != reported * 10 / total || done == total) {
             reported = done;
-            spdlog::info("Preparing audio: {} of {} recordings", done, total);
+            spdlog::info("Preparing {}: {} of {} recordings", what, done, total);
         }
         return !(stopped && stopped());
     });
@@ -89,10 +104,33 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
         if (prepared.set->RowOf(row) < 0)
             throw std::runtime_error("the prepared audio set " + PathText(prepared.set->Path()) + " has no row for '" +
                                      manifest_->rows[row].path + "'");
+    if (prepared_check_)
+        if (const std::string refusal = prepared_check_(*prepared.set); !refusal.empty()) throw std::runtime_error(refusal);
+    // The pitch set is trimmed as the audio set is, which says so.
+    if (const auto& activity = prepared.set->Activity(); activity && preprocessing_.feature_type != AudioFeatureType::Pitch) {
+        spdlog::info("{}: Voice Activity: {}", name_, VoiceActivityKeptText(*activity));
+        if (const std::string whole = VoiceActivityKeptWholeText(*activity); !whole.empty())
+            spdlog::warn("{}: Voice Activity: {}", name_, whole);
+    }
     if (prepared.from_cache)
         spdlog::info("Reading the {} prepared recordings from {}", prepared.set->Count(), PathText(prepared.set->Path()));
     set_ = std::move(prepared.set);
+    longest_row_ = 0;
+    for (size_t i = 0; i < set_->Count(); ++i) longest_row_ = std::max(longest_row_, static_cast<size_t>(set_->Length(i)));
     RecordFeatureDevice(prepared.from_cache);
+}
+
+std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config,
+                                                                             const DataRegistry::AudioDatasetEntry& entry) {
+    if (!config.audio_preprocessing.voice_activity || entry.clip_mode != AudioClipMode::Whole) return {};
+    const std::filesystem::path& from = entry.csv_path.empty() ? entry.folder_path : entry.csv_path;
+    return [run = std::make_shared<const TrainingConfiguration>(config),
+            name = "'" + PathText(from.filename()) + "' without its silence"](const PreparedAudioSet& set) {
+        const auto& activity = set.Activity();
+        if (!activity) return std::string();
+        const auto refusal = RefuseShortestClip(*run, {activity->sample_rate, activity->shortest, activity->longest}, name);
+        return refusal ? refusal->message : std::string();
+    };
 }
 
 af::array PreparedAudioReader::ClipFeatures(const size_t* indices, size_t actual_size, bool train, uint64_t round,
@@ -109,13 +147,18 @@ af::array PreparedAudioReader::ClipFeatures(const size_t* indices, size_t actual
 
     if (set_->Kind() == PreparedAudioKind::Features) {
         // Computed once: each clip's own frames, the batch as long as the
-        // length cap's frames or its longest clip.
+        // length cap's frames, or its longest clip (of long recordings, rounded
+        // up: PaddedBatchSteps).
+        constexpr size_t kFrameStep = 32, kFrameStepAbove = 256;
         own_frames.resize(actual_size);
-        int64_t frames = static_cast<int64_t>(set_->FixedFrames());
+        size_t longest = 0;
         for (size_t i = 0; i < actual_size; ++i) {
             own_frames[i] = set_->Length(positions[i]);
-            frames = std::max<int64_t>(frames, own_frames[i]);
+            longest = std::max(longest, static_cast<size_t>(own_frames[i]));
         }
+        const int64_t frames = static_cast<int64_t>(
+            set_->FixedFrames() > 0 ? std::max(longest, static_cast<size_t>(set_->FixedFrames()))
+                                    : PaddedBatchSteps(longest, longest_row_, kFrameStep, kFrameStepAbove));
         return GatherRows(positions, std::vector<int64_t>(actual_size, 0), own_frames, frames, "features");
     }
 
@@ -139,9 +182,9 @@ af::array PreparedAudioReader::ClipFeatures(const size_t* indices, size_t actual
     af::array waves = af::moddims(GatherRows(positions, first, own, samples, "waveforms"),
                                   static_cast<dim_t>(samples), static_cast<dim_t>(actual_size));
     if (train && preprocessing_.has_augmentation && preprocessing_.augmentation.OnWaveforms()) {
-        // Gain then noise on the device, inside each clip's own samples.
+        // On the device, inside each clip's own samples.
         waves = AugmentAudioWaveforms(waves, own, std::vector<int64_t>(indices, indices + actual_size), round,
-                                      preprocessing_.augmentation, name_);
+                                      preprocessing_.augmentation, sample_rate_, {noise_, rooms_}, name_);
         RecordAugmentationDevice();
     }
     if (!preprocessing_.has_feature_node) {
@@ -193,7 +236,10 @@ void PreparedAudioReader::KeepSetOnDevice() {
     resident_tried_ = true;
     if (af::getActiveBackend() == AF_BACKEND_CPU) return;
     const uint64_t bytes = set_->TotalValues() * sizeof(float);
-    const uint64_t budget = ResidentDataBudgetBytes();
+    // An Audio Augmentation's recordings lie beside the run's own set: a
+    // quarter of its share each. audio::RecordingPieces reads up to 2^30 samples.
+    const uint64_t budget = recordings_of_ ? std::min<uint64_t>(ResidentDataBudgetBytes() / 4, sizeof(float) << 30)
+                                           : ResidentDataBudgetBytes();
     const double megabytes = static_cast<double>(bytes) / 1048576.0;
     if (bytes > budget || set_->TotalValues() > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
         spdlog::info("{}: the prepared audio set ({:.1f} MB) is over the device budget ({:.1f} MB); each "
@@ -268,16 +314,98 @@ af::array PreparedAudioReader::GatherRows(const std::vector<size_t>& positions, 
     return GatherPreparedRows(resident_->values, first, own, frames, bins);
 }
 
+af::array PreparedAudioReader::GatherPieces(const std::vector<int64_t>& which, const std::vector<int64_t>& starts,
+                                            int64_t samples) {
+    if (!resident_tried_) KeepSetOnDevice();
+    const size_t clips = which.size();
+    std::vector<audio::RecordingPiece> pieces(clips, audio::RecordingPiece{0, 1, 0});
+    if (resident_ && resident_->device == af::getDevice()) {
+        for (size_t c = 0; c < clips; ++c)
+            if (which[c] >= 0)
+                pieces[c] = {resident_->starts[static_cast<size_t>(which[c])], set_->Length(static_cast<size_t>(which[c])),
+                             starts[c]};
+        RecordBatchUpload(name_, "recording places", BatchUploadReason::Index, {clips, 3}, DataType::Int32);
+        af::array taken = audio::RecordingPieces(resident_->values, pieces, samples);
+        if (std::find(which.begin(), which.end(), int64_t{-1}) == which.end()) return taken;
+        std::vector<float> used(clips);
+        for (size_t c = 0; c < clips; ++c) used[c] = which[c] >= 0 ? 1.0f : 0.0f;
+        return taken * af::tile(af::array(1, static_cast<dim_t>(clips), used.data()), static_cast<unsigned>(samples));
+    }
+    // From the mapped file: of each recording what its piece reads, after one 0
+    // for the clips that read none. A piece that ends inside its recording, or
+    // goes round its end once, goes up as it is; a recording shorter than the
+    // piece goes up whole and is repeated on the device.
+    std::vector<float> host(1, 0.0f);
+    for (size_t c = 0; c < clips; ++c) {
+        if (which[c] < 0) continue;
+        const float* values = set_->Values(static_cast<size_t>(which[c]));
+        const int64_t length = set_->Length(static_cast<size_t>(which[c]));
+        const auto first = static_cast<int64_t>(host.size());
+        if (length <= samples) {
+            host.insert(host.end(), values, values + length);
+            pieces[c] = {first, length, starts[c]};
+            continue;
+        }
+        const int64_t until_end = std::min(samples, length - starts[c]);
+        host.insert(host.end(), values + starts[c], values + starts[c] + until_end);
+        host.insert(host.end(), values, values + (samples - until_end));
+        pieces[c] = {first, samples, 0};
+    }
+    RecordBatchUpload(name_, "noise recordings", BatchUploadReason::Batch, {host.size()}, DataType::Float32);
+    return audio::RecordingPieces(af::array(static_cast<dim_t>(host.size()), host.data()), pieces, samples);
+}
+
+AugmentationRecordings::AugmentationRecordings(const DataRegistry::AudioDatasetEntry& entry, int sample_rate,
+                                               const char* what, const char* name)
+    : reader_(
+          [&] {
+              DataRegistry::AudioDatasetEntry recordings = entry;
+              recordings.target_sr = sample_rate;
+              recordings.clip_mode = AudioClipMode::Whole;
+              return recordings;
+          }(),
+          AudioPreprocessingConfig{}, 1, name) {
+    reader_.recordings_of_ = what;
+    if (std::string(what) != "room") return;
+    if (const std::string refusal = RoomRecordingsRefusal(*entry.manifest, sample_rate); !refusal.empty())
+        throw std::runtime_error(refusal);
+}
+
+size_t AugmentationRecordings::Count() const { return reader_.set_ ? reader_.set_->Count() : 0; }
+
+int64_t AugmentationRecordings::Samples(size_t recording) const { return reader_.set_->Length(recording); }
+
+af::array AugmentationRecordings::Pieces(const std::vector<int64_t>& which, const std::vector<int64_t>& starts,
+                                         int64_t samples) {
+    return reader_.GatherPieces(which, starts, samples);
+}
+
+af::array AugmentationRecordings::Whole(const std::vector<int64_t>& which) {
+    if (!reader_.resident_tried_) reader_.KeepSetOnDevice();
+    std::vector<size_t> positions(which.size(), 0);
+    std::vector<int32_t> own(which.size(), 0);
+    int64_t longest = 1;
+    for (size_t c = 0; c < which.size(); ++c) {
+        if (which[c] < 0) continue;
+        positions[c] = static_cast<size_t>(which[c]);
+        own[c] = reader_.set_->Length(positions[c]);
+        longest = std::max<int64_t>(longest, own[c]);
+    }
+    return af::moddims(reader_.GatherRows(positions, std::vector<int64_t>(which.size(), 0), own, longest, "room recordings"),
+                       static_cast<dim_t>(longest), static_cast<dim_t>(which.size()));
+}
+
 af::array PreparedAudioReader::Scale(const af::array& features, const std::vector<int32_t>& own_frames) {
     if (statistics_ == "none") return features;  // 0 after each clip's own frames already
-    const dim_t bins = features.dims(0), frames = features.dims(1), clips = features.dims(2);
+    const dim_t bins = features.dims(0), frames = features.dims(1);
     const af::array mask = AudioFrameMask(own_frames, bins, frames);
     af::array scaled;
     if (statistics_ == "per_clip") {
         // The population mean and std of each clip's own frames; a clip whose
         // values are all the same is only centred. With deltas, each block
-        // (the feature, its deltas, its delta-deltas) by its own: their values
-        // lie on other scales.
+        // (the feature, its deltas, its delta-deltas) by its own, and each
+        // extra value (a loudness, a frequency in Hz) by its own: their
+        // values lie on other scales.
         const auto per_clip = [&](const af::array& block, const af::array& block_mask) {
             const auto over = [&](const af::array& per) {
                 return af::tile(per, static_cast<unsigned>(block.dims(0)), static_cast<unsigned>(frames));
@@ -288,26 +416,27 @@ af::array PreparedAudioReader::Scale(const af::array& features, const std::vecto
             const af::array variance = af::sum(af::sum(centred * centred, 0), 1) / count;
             return centred / over(af::select(variance > 1e-8f, af::sqrt(variance), 1.0));
         };
-        const auto blocks = static_cast<dim_t>(AudioFeatureBlocks(preprocessing_));
-        if (blocks == 1) {
+        const auto width = static_cast<dim_t>(AudioFeatureBaseBins(preprocessing_));
+        const dim_t in_blocks = preprocessing_.has_feature_node
+                                    ? width * static_cast<dim_t>(AudioFeatureBlocks(preprocessing_))
+                                    : bins;
+        if (bins == width || !preprocessing_.has_feature_node) {
             scaled = per_clip(features, mask);
         } else {
-            const dim_t width = bins / blocks;
-            for (dim_t block = 0; block < blocks; ++block) {
-                const af::seq rows(static_cast<double>(block * width), static_cast<double>((block + 1) * width - 1));
+            for (dim_t first = 0; first < bins;) {
+                const dim_t next = first + (first < in_blocks ? width : 1);
+                const af::seq rows(static_cast<double>(first), static_cast<double>(next - 1));
                 af::array part = per_clip(features(rows, af::span, af::span), mask(rows, af::span, af::span));
                 part.eval();
-                scaled = block == 0 ? part : af::join(0, scaled, part);
+                scaled = first == 0 ? part : af::join(0, scaled, part);
+                first = next;
             }
         }
     } else if (statistics_ == "per_bin") {
-        const auto per_bin = [&](const af::array& v) {
-            return af::tile(v, 1, static_cast<unsigned>(frames), static_cast<unsigned>(clips));
-        };
         if (bin_device_ != af::getDevice()) UploadBinStatistics();
-        scaled = (features - per_bin(*bin_mean_)) / per_bin(*bin_std_);
+        scaled = NormalizeAudio(features, *bin_mean_, *bin_std_);
     } else {
-        scaled = (features - norm_mean_) / norm_std_;  // same
+        scaled = NormalizeAudio(features, norm_mean_, norm_std_);  // same
     }
     return scaled * mask;
 }
@@ -342,12 +471,10 @@ std::vector<FittedStep> PreparedAudioReader::PrepareFittedSteps(const std::vecto
 // worker assembles the batches on the run's device, maybe not the one they
 // were fitted or read on).
 void PreparedAudioReader::UploadBinStatistics() {
-    std::vector<float> mean, deviation;
-    for (const double m : bin_statistics_->mean) mean.push_back(static_cast<float>(m));
-    for (const double s : bin_statistics_->std) deviation.push_back(static_cast<float>(s));
-    const auto bins = static_cast<dim_t>(mean.size());
-    bin_mean_ = std::make_shared<const af::array>(bins, mean.data());
-    bin_std_ = std::make_shared<const af::array>(bins, deviation.data());
+    af::array mean, std_dev;
+    AudioBinValues(*bin_statistics_, mean, std_dev);
+    bin_mean_ = std::make_shared<const af::array>(mean);
+    bin_std_ = std::make_shared<const af::array>(std_dev);
     bin_device_ = af::getDevice();
 }
 
@@ -411,6 +538,11 @@ AudioBinStatistics PreparedAudioReader::FitBinStatistics(const std::vector<size_
 // computes the features, where, and whether once into the set or per batch.
 void PreparedAudioReader::RecordFeatureDevice(bool from_cache) {
     const NeuralDeviceTarget device = CaptureCurrentNeuralDeviceTarget();
+    if (recordings_of_) {
+        spdlog::info("{}: the Audio Augmentation reads {} {} recordings at {} Hz", name_, set_->Count(), recordings_of_,
+                     sample_rate_);
+        return;
+    }
     if (!preprocessing_.has_feature_node) {
         const std::string line = "the raw waveform of " + std::to_string(set_->Count()) + " clips x " +
                                  (clip_mode_ == AudioClipMode::Whole ? "up to " : "") + std::to_string(clip_samples_) +
@@ -425,7 +557,9 @@ void PreparedAudioReader::RecordFeatureDevice(bool from_cache) {
     const std::string line =
         std::string(AudioFeatureName(preprocessing_.feature_type)) + " of " + std::to_string(set_->Count()) +
         " clips x " + (clip_mode_ == AudioClipMode::Whole ? "up to " : "") + std::to_string(clip_samples_) +
-        " samples (FFT size " + std::to_string(preprocessing_.spec.n_fft) + ", " +
+        " samples (" + (preprocessing_.feature_type == AudioFeatureType::KaldiFilterbank
+                            ? "a frame every " + std::to_string(AudioFeatureHop(preprocessing_, sample_rate_)) + " samples"
+                            : "FFT size " + std::to_string(preprocessing_.spec.n_fft)) + ", " +
         (clip_mode_ == AudioClipMode::Whole ? "up to " : "") + std::to_string(feature_shape_.frames) + " frames a clip) on " +
         NeuralDevicePlatformName(device.platform) + ":" + std::to_string(device.device_id) +
         (once ? from_cache ? ", computed once before (prepared audio set)" : ", computed once into the prepared audio set"
@@ -443,7 +577,7 @@ void PreparedAudioReader::RecordAugmentationDevice() {
     const std::string line =
         std::string("Train clips augmented on ") + NeuralDevicePlatformName(device.platform) + ":" +
         std::to_string(device.device_id) + ": " + AudioAugmentationSummary(spec) +
-        (spec.OnWaveforms() ? "; gain and noise on each batch's waveforms before the features" : "") +
+        (spec.OnWaveforms() ? "; the steps before the masks on each batch's waveforms, before the features" : "") +
         (spec.OnFeatures() ? "; masks on each batch's features after Normalize" : "") +
         "; Validation and Test clips unchanged";
     spdlog::info("{}: {}", name_, line);

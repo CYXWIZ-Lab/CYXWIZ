@@ -1,5 +1,6 @@
 #include "crash_run_recorder.h"
 #include "debug_run_paths.h"
+#include "probe_diagnostics.h"
 #include "atomic_json_file.h"
 #include "trace_stamp.h"
 
@@ -21,6 +22,7 @@ namespace cyxwiz {
 namespace {
 
 std::filesystem::path DebugRunDir() {
+    if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->root;
     return GetDebugRunRoot();
 }
 
@@ -155,6 +157,7 @@ void AttachLatestWerReport(CrashRunSummary& summary) {
 } // namespace
 
 CrashRunRecorder& CrashRunRecorder::Instance() {
+    if (auto* probe = ScopedProbeDiagnostics::Current()) return probe->recorder;
     static CrashRunRecorder recorder;
     return recorder;
 }

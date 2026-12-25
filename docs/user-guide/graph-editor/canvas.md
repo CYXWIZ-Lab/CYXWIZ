@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-23
 related:
   - find-and-add-nodes.md
   - connect-nodes.md
@@ -66,6 +66,29 @@ current level.
 Left-drag on empty canvas always pans. There is no box (rubber-band)
 selection: use Ctrl+click or **Ctrl+A** instead.
 
+## Inspect a node or pin
+
+1. Hover over a node to read its purpose and available settings. Open
+   **Info** for the full reference. Hovering leaves your selection in place.
+   If the tooltip shows a page count, use **Page Up** and **Page Down**
+   to read longer notes or error messages.
+2. Move the pointer onto a pin to check its direction, data type and
+   connections. **From** identifies the source of an input. **To** shows
+   where an output goes. A count beside the name indicates additional links.
+3. Turn the mouse wheel to zoom. The tooltip keeps the interface text size
+   and follows the node or pin under the pointer.
+
+On **Multi-Head Attention**, connect the sequence to **Query**. The layer
+uses it for all three projections. Leave **Key**, **Value** and **Mask**
+disconnected. Use **Cross Attention** for a separate sequence.
+
+When a compiled shape is available, compare it with the shape from a
+matching Local Debug or Studio Debugger capture. A capture can contain fewer
+examples than the training batch. Studio omits the recorded shape when it
+cannot identify the source unambiguously or while training is active.
+See [The canvas while a graph trains](canvas-while-training.md) for live
+progress and run metrics.
+
 ## Select nodes
 
 - Click a node to select it. The **Properties** panel shows its settings.
@@ -93,10 +116,14 @@ its run state (Executing..., Completed, Error or Pending...).
 - Press **Delete** to remove the selected nodes and their links, or
   right-click a node and choose **Delete**. **Delete** does not remove a
   link; see [Connect nodes](connect-nodes.md#remove-a-link).
-- **Ctrl+D** duplicates the selection; **Ctrl+C**, **Ctrl+X** and
-  **Ctrl+V** copy, cut and paste it. The copies land at a fixed spot near
-  the top-left of the graph area, not beside the originals; press **F** if
-  you cannot see them.
+- **Ctrl+D** duplicates the selection. To duplicate just one node, right-click
+  it and choose **Duplicate**. **Ctrl+C**, **Ctrl+X** and **Ctrl+V** copy, cut
+  and paste the selection. The editor looks for free space near the centre
+  of the view for a single node. Multiple nodes keep their relative positions.
+  Press **F** to bring the selection into view.
+- Deleting or cutting a selection takes one undo step. A Data Input that
+  shares a loaded dataset with another input keeps access when you delete
+  the other input.
 - Right-click empty canvas and choose **Actions > Align / Distribute** to
   line up two or more selected nodes, or **Auto Layout (Grid)** to tidy
   them.
@@ -131,7 +158,7 @@ Right-click empty canvas for the canvas menu (add nodes, **Actions**).
   of its own. **Ctrl+Z** goes back to the graph as it was before the last
   canvas change, so it also takes back every setting you changed since
   then. Check your settings after an undo.
-- Groups and frames are not part of undo; see
+- You can also undo group edits and frame moves or resizes. See
   [Organise a graph](groups-frames-and-names.md).
 
 ## Save the graph
@@ -140,6 +167,28 @@ With the canvas focused, **Ctrl+S** saves the graph as a `.cyxgraph` file
 and **Ctrl+Shift+S** saves it under a new name. On an empty canvas the
 Engine says **Nothing to save yet**. **File > Save** in the menu bar saves
 the graph together with your scripts, layout and project settings.
+
+The dot in the tab counts only changes to the graph itself: its settings,
+nodes, links, names, notes, positions, and a description you typed. A run
+does not add it. When **Train** loads a Data Input's data first, what the
+load notes in the node (that the data is loaded, its rows and size, the line
+under the node with the file's name) is not a change; the file still records
+it the next time you save.
+
+Opening another graph replaces the one on the canvas, and **Ctrl+Z** does
+not bring it back. So when the graph has unsaved changes, opening another
+one (double-click or **Open in CyxWiz Studio** in the Asset Browser,
+**Load...** in the Studio's graph menu, **File > Open Model File...**)
+asks **Save changes to (graph)?** first:
+
+| Answer | What happens |
+| --- | --- |
+| **Save** | Saves the graph, then opens the other one. An untitled graph shows **Save...**, which asks for a file name. If the save fails or you cancel the file name, nothing is replaced and the question says so. |
+| **Don't save** | Opens the other graph; the changes are lost. |
+| **Keep working** (or Escape) | Nothing happens; the graph stays as it was. |
+
+While a run keeps the graph busy, nothing asks: the graph cannot be
+replaced then, and Studio says why.
 
 ## Organise a large graph
 
@@ -158,6 +207,9 @@ the links carry the run's batch shapes and loss. See
   buttons.
 - Changed in 1.0.8: while a graph trains, lights run along its training
   path instead of every link pulsing.
+- Changed in 1.0.8: a run no longer puts the unsaved dot on a saved graph.
+- Changed in 1.0.8: opening another graph over unsaved changes asks
+  **Save changes to (graph)?** first.
 
 ## Related
 

@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -38,3 +38,5 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `void SetParameters(const std::map<std::string, Tensor>&) override`
 
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+
+- `float GetProbability() const`

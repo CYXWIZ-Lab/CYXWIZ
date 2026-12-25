@@ -19,6 +19,7 @@
 #include "core/guided_sql.h"
 #include "core/sql_plan.h"
 #include "core/sql_transform.h"
+#include "core/sql_preview_worker.h"
 #include "core/filter_condition.h"
 #include "core/dataset_profiler.h"
 #include "core/plot/node_result_plan.h"
@@ -31,7 +32,9 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <future>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -1256,6 +1259,46 @@ void CheckSqlPartQueries() {
         "SELECT id, word FROM b ORDER BY id DESC;\n";
     const auto outline = cyxwiz::sqlstep::OutlineSqlQuery(sql);
     Check(outline.structured && outline.parts.size() == 3, "three parts");
+    // A stop before the worker starts must skip setup, binding and execution.
+    for (const auto mode : {cyxwiz::SqlRunMode::Check, cyxwiz::SqlRunMode::Run,
+                            cyxwiz::SqlRunMode::Explain, cyxwiz::SqlRunMode::Profile}) {
+        cyxwiz::SqlTransform stopped;
+        stopped.Interrupt();
+        const auto r = stopped.Run(sql, {{"input", input}}, mode);
+        Check(!r.ok && r.cancelled && !r.table && r.plan.empty(), "stop before SQL input registration");
+    }
+    {
+        // Hold the first job until the caller has cancelled and replaced it.
+        // The timeout bounds a regression to joining on the submitting thread.
+        using namespace std::chrono_literals;
+        std::promise<void> started, release;
+        auto gate = release.get_future();
+        std::promise<bool> cancelled, latest;
+        std::atomic<int> stale_runs{0};
+        cyxwiz::SqlPreviewWorker worker;
+        worker.Submit([&](cyxwiz::SqlTransform& active) noexcept {
+            started.set_value();
+            const bool released = gate.wait_for(5s) == std::future_status::ready;
+            cancelled.set_value(released && active.Run(sql, {{"input", input}}).cancelled);
+        });
+        Check(started.get_future().wait_for(5s) == std::future_status::ready, "preview worker started");
+        const auto start = std::chrono::steady_clock::now();
+        worker.Submit([&](cyxwiz::SqlTransform&) noexcept { ++stale_runs; });
+        worker.Cancel();
+        worker.Submit([&](cyxwiz::SqlTransform&) noexcept { ++stale_runs; });
+        worker.Submit([&](cyxwiz::SqlTransform& active) noexcept {
+            const auto r = active.Run(cyxwiz::sqlstep::PartCountsQuery(sql, outline), {{"input", input}});
+            latest.set_value(r.ok && r.table && r.table->num_rows() == 3);
+        });
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        release.set_value();
+        Check(cancelled.get_future().get(), "replacing a preview does not wait for its worker");
+        auto result = latest.get_future();
+        Check(result.wait_for(10s) == std::future_status::ready && result.get() && stale_runs == 0,
+              "only the latest queued SQL count runs on a fresh connection");
+        std::cout << "SQL preview cancel and replace while worker held: "
+                  << std::chrono::duration<double, std::micro>(elapsed).count() << " us\n";
+    }
     cyxwiz::SqlTransform transform;
     const auto through_a = transform.Run(cyxwiz::sqlstep::QueryThroughPart(sql, outline, 0), {{"input", input}});
     Check(through_a.ok && through_a.table->num_rows() == 3, "run to part a: " + through_a.error);
@@ -1521,6 +1564,13 @@ void CheckNodeRunFacts() {
     Check(failed.count(93103) && failed.at(93103).error.find("'long words' failed") != std::string::npos,
           "the failing check records its error: " + (failed.count(93103) ? failed.at(93103).error : std::string("none")));
     Check(failed.count(93102) && failed.at(93102).rows == 3, "nodes before the failure keep their facts");
+    Check(sql.completion_id > 0 && check.completion_id > sql.completion_id &&
+              failed.at(93103).completion_id > check.completion_id, "new results advance across executors");
+    failing.ReleaseNodes({93102});
+    const auto partial = failing.GetNodeRunFacts();
+    Check(!partial.count(93102) && partial.count(93103), "releasing a node drops only its facts");
+    failing.ReleaseAll();
+    Check(failing.GetNodeRunFacts().empty(), "a graph reset drops failed node facts too");
     fs::remove_all(dir);
     std::cout << "Node run facts passed\n";
 }
@@ -1617,10 +1667,13 @@ void CheckLazyEvaluation() {
         return executed;
     };
     Check(run("5") == std::set<int>{94101, 94102, 94103}, "the first run executes every node");
+    const auto first_sql = executor.GetNodeRunFacts().at(94102).completion_id;
     Check(run("5") == std::set<int>{94103}, "an unchanged rerun executes only the export (it writes a file)");
+    Check(executor.GetNodeRunFacts().at(94102).completion_id == first_sql, "a cache hit preserves the result stamp");
     Check(executor.GetNodeRunFacts().at(94102).rows == 2, "the reused SQL step keeps its facts");
     Check(run("4") == std::set<int>{94102, 94103}, "a changed parameter reruns that step and below");
     Check(executor.GetNodeRunFacts().at(94102).rows == 3, "the rerun step has its new rows");
+    Check(executor.GetNodeRunFacts().at(94102).completion_id > first_sql, "a recomputed result advances the stamp");
     { std::ofstream file(csv, std::ios::app); file << "4,delta\n"; }
     Check(run("4") == std::set<int>{94101, 94102, 94103}, "an edited source file reruns everything");
     Check(executor.GetNodeRunFacts().at(94102).rows == 4, "the rerun reads the edited file");
@@ -2329,6 +2382,10 @@ void CheckSqlStep() {
     // Cancellation reaches DuckDB: a long query stops soon after RequestCancel.
     {
         cyxwiz::PipelineExecutor executor;
+        std::atomic<bool> saw_error{false};
+        executor.SetNodeExecutionCallback([&](int id, cyxwiz::PipelineNodeExecutionEvent event, const std::string&) {
+            if (id == 2 && event == cyxwiz::PipelineNodeExecutionEvent::Error) saw_error = true;
+        });
         std::thread canceller([&executor] {
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             executor.RequestCancel();
@@ -2338,7 +2395,9 @@ void CheckSqlStep() {
             "SELECT count(*) AS n FROM range(20000000000) AS r(x), document", "document", true)));
         const auto elapsed = std::chrono::steady_clock::now() - start;
         canceller.join();
-        Check(!ran, "a cancelled SQL step does not report success");
+        Check(!ran && executor.IsCancelled(), "a cancelled SQL step does not report success");
+        Check(!saw_error && !executor.GetNodeRunFacts().count(2),
+              "a cancelled SQL step does not publish a failure badge or a result");
         Check(elapsed < std::chrono::seconds(20), "cancellation stops the query promptly");
     }
 
@@ -2698,6 +2757,18 @@ void CheckPreparationRecipe() {
         try { (void)cyxwiz::LowerPreparationRecipes(document); } catch (const std::exception& e) { error = e.what(); }
         Check(error.find(needle) != std::string::npos, what + " (got: " + error + ")");
     };
+    json duplicate = doc;
+    duplicate["subgraphs"][0]["links"].push_back(link(12, 2, 3));
+    Rejects(duplicate, "multiple connections", "two links cannot satisfy one input");
+    json missing = doc;
+    missing["subgraphs"][0]["inputs"][0]["node_id"] = 999;
+    Rejects(missing, "missing step", "input binding names an existing step");
+    json loop = doc;
+    loop["subgraphs"][0]["nodes"][0]["type"] = T(NodeType::JoinTables);
+    auto back = link(12, 3, 2);
+    back["to_pin_index"] = 1;
+    loop["subgraphs"][0]["links"].push_back(back);
+    Rejects(loop, "cycle", "a cyclic path into the recipe output is rejected");
     json visual = recipe_wrapper;
     visual["parameters"] = json::object();
     Rejects(Document(visual, json::array({filter, select}), json::array({link(11, 2, 3)}), in_bind, out_bind),
@@ -3445,6 +3516,22 @@ int main(int argc, char** argv) {
     }
     Check(async_task && async_task->GetState() == cyxwiz::TaskState::Completed,
           "task-backed pipeline execution should complete successfully");
+    // Simulate a hidden editor. Other work can fill the entire history before
+    // it next polls for its pipeline's result.
+    auto& history = cyxwiz::AsyncTaskManager::Instance();
+    Check(async_submission.task == async_task, "submission holds the dispatched task");
+    for (int i = 0; i < 1000 && history.HasActiveTasks(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    Check(!history.HasActiveTasks(), "pipeline retired before history churn");
+    async_task.reset();
+    for (int i = 0; i < 101; ++i)
+        history.RunHere("background work", [](cyxwiz::LambdaTask&) {});
+    Check(history.GetFinishedTaskCount() == 100 && !history.GetTask(async_submission.task_id),
+          "pipeline aged out of bounded history");
+    async_task = async_submission.task;
+    Check(async_task && async_task->GetState() == cyxwiz::TaskState::Completed &&
+              async_task->GetId() == async_submission.task_id,
+          "consumer still sees its completed pipeline after eviction");
     const auto async_snapshot = async_submission.tracker->GetSnapshot();
     Check(async_snapshot.node_states.at(6001) ==
               cyxwiz::PipelineNodeExecutionEvent::Completed &&
@@ -3453,6 +3540,21 @@ int main(int argc, char** argv) {
           "task-backed pipeline should expose completed per-node lifecycle states");
     Check(registry.GetArrowDataset("ds_operator_StandardScaler_6002") != nullptr,
           "task-backed pipeline should publish its runtime output");
+    cyxwiz::PipelineExecutionSnapshot editor_snapshot;
+    const auto& tracker = async_submission.tracker;
+    Check(tracker->ReadEditorSnapshot(editor_snapshot, false) &&
+              editor_snapshot.node_states == async_snapshot.node_states,
+          "first editor read sees all recorded nodes");
+    Check(!tracker->ReadEditorSnapshot(editor_snapshot, false), "unchanged editor frame skips copying maps");
+    Check(tracker->ReadEditorSnapshot(editor_snapshot, true), "terminal frame always gets a snapshot");
+    const auto finished_status = async_task->GetStatusMessage();
+    Check(async_submission.executor->ExecutePipeline(async_pipeline_json), "reuse executor without a task");
+    Check(async_task->GetStatusMessage() == finished_status && !tracker->ReadEditorSnapshot(editor_snapshot, false),
+          "standalone reuse does not report to a finished task or editor");
+    tracker->Record(6002, cyxwiz::PipelineNodeExecutionEvent::Error, "test failure");
+    Check(tracker->ReadEditorSnapshot(editor_snapshot, false) &&
+              editor_snapshot.node_status.at(6002) == "test failure",
+          "next event wakes the editor and carries the diagnostic");
 
     const std::string acf_json =
         R"({"nodes":[)"

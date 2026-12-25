@@ -126,7 +126,7 @@ std::vector<ValidationWarning> NodeEditor::ValidateShapes() {
 
         if (!from_node || !to_node) continue;
 
-        // Check for Conv2D/MaxPool2D (4D) → Dense (2D) without Flatten
+        // Check for a convolution or pool → Dense (2D) without Flatten
         if (Is4DOutputNode(from_node->type) && Expects2DInput(to_node->type)) {
             // Check if there's already a Flatten node between them
             bool has_flatten_between = false;
@@ -148,7 +148,9 @@ std::vector<ValidationWarning> NodeEditor::ValidateShapes() {
                 warnings.push_back({
                     .node_id = to_node->id,
                     .severity = ValidationSeverity::Warning,
-                    .message = "Dense layer expects 2D input but receiving 4D from " + from_node->name + ". Insert Flatten node.",
+                    .message = to_node->name + " reads one row of values per sample, and " + from_node->name + (GivesSteps(from_node->type)
+                                   ? " gives steps x channels. Insert a Flatten or a global pool, or use Time Distributed for a Dense on every step."
+                                   : " gives a feature map. Insert a Flatten or a global pool."),
                     .suggested_fix = "Auto-insert Flatten",
                     .has_auto_fix = true,
                     .from_node_id = from_node->id,
@@ -161,16 +163,19 @@ std::vector<ValidationWarning> NodeEditor::ValidateShapes() {
     return warnings;
 }
 
+bool NodeEditor::GivesSteps(NodeType type) {
+    return type == NodeType::Conv1D || type == NodeType::MaxPool1D || type == NodeType::AvgPool1D;
+}
+
 bool NodeEditor::Is4DOutputNode(NodeType type) const {
-    // Nodes that output 4D tensors: [batch, height, width, channels]
-    return type == NodeType::Conv2D ||
-           type == NodeType::Conv1D ||
+    // Convolution and pool outputs, not one row of values per sample:
+    // [batch, height, width, channels], or steps (GivesSteps).
+    return GivesSteps(type) ||
+           type == NodeType::Conv2D ||
            type == NodeType::Conv3D ||
            type == NodeType::DepthwiseConv2D ||
            type == NodeType::MaxPool2D ||
-           type == NodeType::AvgPool2D ||
-           type == NodeType::MaxPool1D ||
-           type == NodeType::AvgPool1D;
+           type == NodeType::AvgPool2D;
 }
 
 bool NodeEditor::Expects2DInput(NodeType type) const {

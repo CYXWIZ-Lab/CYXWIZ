@@ -332,6 +332,7 @@ public:
     const PreparationManifest& Preparation() const { return state_.preparation; }
     const CheckpointTokenizer& Tokenizer() const { return state_.tokenizer; }
     const RunIdentity& Identity() const { return state_.identity; }
+    bool MatchesReplayEnvironment(const CheckpointView& target, std::string& reason) const;
     const TrainingResumeRuntime& Runtime() const { return state_.runtime; }
     // What the checkpoint records about its run (both formats).
     const CheckpointMetadata& Record() const { return record_; }
@@ -358,6 +359,10 @@ std::vector<std::filesystem::path> RunResumeCheckpoints(const std::filesystem::p
 // A checkpoint folder as it is, or a run folder's best; empty when it is
 // neither.
 std::filesystem::path ResolveCheckpointFolder(const std::filesystem::path& path);
+// The checkpoint a user named: OpenCheckpoint on ResolveCheckpointFolder of
+// `path`, with the reason when the path is empty, no folder, or neither a
+// checkpoint nor a run with one.
+std::optional<CheckpointView> OpenChosenCheckpoint(const std::filesystem::path& path, std::string& error);
 // The summary alone, without verifying or loading the weights (listings).
 std::optional<CheckpointSummary> ReadCheckpointSummary(const std::filesystem::path& path, std::string& error);
 

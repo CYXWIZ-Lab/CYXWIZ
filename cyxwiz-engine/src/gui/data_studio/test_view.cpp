@@ -141,10 +141,10 @@ bool TestView::HasResults() const {
     return has_results_;
 }
 
-std::optional<double> TestView::LatestScore() const {
+std::optional<folds_view::SingleTest> TestView::LatestScore() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!has_results_ || results_.causal_lm_mode) return std::nullopt;
-    return results_.regression_mode ? static_cast<double>(results_.test_mae) : static_cast<double>(results_.test_accuracy);
+    if (!has_results_) return std::nullopt;
+    return folds_view::SingleTestOf(results_);
 }
 
 void TestView::LoadKept(const std::string& path) {

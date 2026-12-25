@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Reference of CyxWiz multi-node training in rounds (TOFIX166).
 
-The algorithm of docs/distributed-training/training-in-rounds.md: time-based
-DiLoCo rounds. This file is the contract the Engine, the server
-node (worker) and the coordinator must reproduce; PyTorch is the oracle,
-as for single-node layers.
+Time-based DiLoCo rounds, for CyxWiz's own tests. This file is the contract
+the Engine, the server node (worker) and the coordinator must reproduce;
+PyTorch is the oracle, as for single-node layers.
 
 The exchanged state is one float32 vector cut into segments (`Segment`), one
 per stored tensor. A segment is trainable (it has a gradient) or a statistic

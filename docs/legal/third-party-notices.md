@@ -53,6 +53,7 @@ the package is the authoritative text for the version shipped.
 | ImGuiColorTextEdit | The Script Editor's text widget | MIT |
 | GLFW, glad | Windows and OpenGL loading | zlib; MIT |
 | stb | Image reading and writing | Public domain or MIT |
+| miniaudio 0.11.23 | Sound output (Speak and the Asset Browser's Play) | Public domain or MIT No Attribution |
 | gRPC, Protocol Buffers | Messages between the Engine, server nodes and services | Apache 2.0; BSD 3-Clause |
 | OpenSSL | TLS and hashing | Apache 2.0 |
 | cpp-httplib, jwt-cpp | HTTP calls and sign-in tokens | MIT |

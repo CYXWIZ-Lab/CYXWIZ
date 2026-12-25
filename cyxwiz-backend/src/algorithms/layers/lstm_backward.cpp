@@ -119,7 +119,8 @@ Tensor LSTMLayer::BackwardArrayFire(const Tensor& grad_output) {
         for (int layer = num_layers_ - 1; layer >= 0; --layer) {
             const af::array W_ih = W_ih_[layer].GetSemanticArray();
             const af::array W_hh = W_hh_[layer].GetSemanticArray();
-            const af::array cached_input = cached_inputs_[layer].GetSemanticArray();
+            const auto level_input =
+                recurrent_detail::ReadLevelInput(cached_inputs_, cached_hidden_states_, dropout_masks_, layer);
             const af::array cached_gates = cached_gates_[layer].GetSemanticArray();
             const af::array cached_h = cached_hidden_states_[layer].GetSemanticArray();
             const af::array cached_c = cached_cell_states_[layer].GetSemanticArray();
@@ -159,7 +160,7 @@ Tensor LSTMLayer::BackwardArrayFire(const Tensor& grad_output) {
                 const af::array dgates_step = af::join(1, di_pre, df_pre, dg_pre, do_pre);
                 const af::array dgates =
                     forward_lengths_ ? af::select(af::tile(keep, 1, 4), dgates_step, 0.0) : dgates_step;
-                const af::array x_t = af::moddims(cached_input(t, af::span, af::span), af::dim4(batch_i, in_i));
+                const af::array x_t = level_input.At(t);
                 dW_ih = dW_ih + cyxwiz::DeviceMatMul(af::transpose(dgates), x_t);
                 dW_hh = dW_hh + cyxwiz::DeviceMatMul(af::transpose(dgates), h_prev);
                 db = db + af::moddims(af::sum(dgates, 0), af::dim4(G));

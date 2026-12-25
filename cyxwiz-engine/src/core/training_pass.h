@@ -111,6 +111,14 @@ public:
     // validation and Run Test call it between the forward and the losses.
     void ReadMadeTargets(const IExecutableModel& model, TrainingStepInput& step);
 
+    // Debug and snapshot evaluation of the primary loss. The returned step
+    // borrows the selected source batch and any converted targets in storage.
+    static TrainingStepInput SampleStep(const Batch& batch, const TrainingConfiguration& config, Tensor& storage);
+    // Resolve a primary target produced by the forward pass, using the same
+    // device conversion as training. Source targets are already bound.
+    static void ResolveSampleTarget(const IExecutableModel& model, const TrainingConfiguration& config,
+                                    TrainingStepInput& step, Tensor& storage);
+
 private:
     // How one loss reads its targets. A source with named parts: the target
     // part's name (empty: none is bound), whether the loss is a regression,
@@ -127,10 +135,12 @@ private:
     };
     // `read`'s targets of the current batch, and their lengths when padded;
     // null for a made target (ReadMadeTargets reads it after the forward).
-    const Tensor* ReadTargets(TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths);
+    static const Tensor* ReadTargets(const Batch& batch, TargetRead& read,
+                                     std::shared_ptr<const SequenceLengths>& lengths);
     // `values` as `read`'s loss reads them: as they are, or cast into
     // `read.cast` (Float32 for a regression loss, then log(1 + target)).
     static const Tensor* AsLossReads(const Tensor& values, TargetRead& read);
+    explicit TrainingPassBatches(const TrainingConfiguration& config);
 
     IBatcher* batcher_ = nullptr;
     StepKind kind_ = StepKind::Rows;

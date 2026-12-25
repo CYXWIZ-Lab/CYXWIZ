@@ -4,10 +4,12 @@
 
 #include "activation_codegen_contract.h"
 #include "audio_features.h"
+#include "backend_placement_capabilities.h"
 #include "extension_node_metadata.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
 #include "graph_node_factory.h"
+#include "graph_topology_utils.h"
 #include "loss_node_types.h"
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
@@ -16,6 +18,7 @@
 #include "rl_graph_compile.h"
 #include "sequence_conv_section.h"
 #include "sequence_length_readers.h"
+#include "sequence_paths.h"
 #include "spatial_layer_shapes.h"
 
 #include <spdlog/spdlog.h>
@@ -25,16 +28,19 @@
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <unordered_set>
 #include <vector>
 
 namespace cyxwiz {
 
 using namespace gui;
+using backend_placement::IsRecurrentLayer;
 
 std::string LocalClockText(const char* format) {
     const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
@@ -158,6 +164,11 @@ std::string RecurrentLastStepLine(const MLNode& node, bool packed) {
                "step, reverse after the first\n";
     if (packed) return "        x = h_n[-1]  # return_sequences=false: each row's last real step\n";
     return "        x = x[:, -1, :]  # return_sequences=false: the last time step\n";
+}
+
+// `layer` (an LSTM, GRU or RNN module) run on x.
+std::string RecurrentCallLine(const MLNode& node, const std::string& layer) {
+    return std::string(node.type == NodeType::LSTM ? "        x, (h_n, c_n) = " : "        x, h_n = ") + layer + "(x)\n";
 }
 
 // A recurrent layer that reads the rows' lengths: the padded rows packed
@@ -297,22 +308,64 @@ bool IsMergeNode(NodeType type) {
 // features, the Data Input's normalisation, its augmentation): a part read
 // through it is still that part (TOFIX251 251.16).
 bool IsAudioDataStep(NodeType type) {
-    return type == NodeType::Spectrogram || type == NodeType::MelSpectrogram || type == NodeType::MFCC ||
-           type == NodeType::Normalize || type == NodeType::AudioAugmentation;
+    return IsAudioFeatureNode(type) || type == NodeType::VoiceActivity || type == NodeType::Normalize ||
+           type == NodeType::AudioAugmentation;
+}
+
+// A name or value in a comment stays on its line.
+std::string OnOneLine(std::string text) {
+    std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+    return text;
+}
+
+// What a run does to the recordings before the model reads them, as comments
+// above the code, which holds the model alone: each step in the run's order
+// with the settings that are not their defaults (TOFIX251 251.21a). Empty for a
+// graph without audio.
+std::string AudioStepsNote(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+    const auto place = [](NodeType type) {  // the order a run keeps, whatever the canvas shows
+        return type == NodeType::VoiceActivity ? 0 : type == NodeType::AudioAugmentation ? 1 : type == NodeType::Normalize ? 3 : 2;
+    };
+    std::vector<const MLNode*> steps;
+    bool audio = false;
+    for (const auto& node : nodes) {
+        audio = audio || (node.type == NodeType::DataInput && GetParamOrDefault(node, "file_category", "") == "audio");
+        if (!IsAudioDataStep(node.type)) continue;
+        audio = audio || node.type != NodeType::Normalize;
+        if (std::any_of(links.begin(), links.end(), [&](const NodeLink& link) { return link.from_node == node.id; }))
+            steps.push_back(&node);
+    }
+    if (!audio || steps.empty()) return {};
+    std::stable_sort(steps.begin(), steps.end(),
+                     [&](const MLNode* a, const MLNode* b) { return place(a->type) < place(b->type); });
+    std::string note =
+        "# The model below reads what these steps make of the recordings. The code does not do them; a setting that is not\n"
+        "# named has its default.\n";
+    for (const MLNode* step : steps) {
+        note += "# - " + NodeTypeLabel(step->type) + " '" + OnOneLine(step->name) + "'";
+        if (step->type == NodeType::AudioAugmentation) note += " (training clips only)";
+        const auto* metadata = NodeMetadataRegistry::Instance().GetMetadata(step->type);
+        std::string settings;
+        for (const auto& param : metadata ? metadata->parameters : std::vector<ParameterDefinition>{}) {
+            const std::string value = GetParamOrDefault(*step, param.name.c_str(), param.default_value);
+            if (!value.empty() && value != param.default_value)
+                settings += (settings.empty() ? ": " : ", ") + param.name + " = " + OnOneLine(value);
+        }
+        note += settings;
+        for (const char* pin : {kNoisePin, kRoomsPin})
+            if (const MLNode* recordings = RecordingsInputOf(*step, pin, nodes, links))
+                note += "; its " + std::string(pin) + " pin reads '" + OnOneLine(recordings->name) + "'";
+        note += "\n";
+    }
+    return note;
 }
 
 // A layer of several inputs the PyTorch export writes (TOFIX251 251.16 /
-// 251.16a, design tofix251_s16 section 28): each input read from its own
-// source, as a merge's.
+// 251.16a, design tofix251_s16 section 28; the Duration Average 251.20b):
+// each input read from its own source, as a merge's.
 bool IsSeveralInputLayer(NodeType type) {
-    return type == NodeType::LengthRegulator || type == NodeType::MonotonicAlignment;
-}
-
-// The example loop's name for the durations Monotonic Alignment `aligner`
-// makes (a loss's target made inside the model); its node id after it when
-// the graph has `aligners` of them.
-std::string MadeTargetName(const MLNode& aligner, size_t aligners) {
-    return aligners == 1 ? std::string("aligned_durations") : "aligned_durations_" + std::to_string(aligner.id);
+    return type == NodeType::LengthRegulator || type == NodeType::MonotonicAlignment ||
+           type == NodeType::DurationAverage;
 }
 
 // A layer, activation, pool, normalization, attention, recurrent, shape,
@@ -345,7 +398,7 @@ bool KeepsLayout(NodeType type) {
     return spatial::IsShapePreservingLayer(type) || type == NodeType::BatchNorm || type == NodeType::LayerNorm ||
            type == NodeType::Dropout || type == NodeType::Identity || type == NodeType::Add ||
            type == NodeType::Concatenate || type == NodeType::Multiply || type == NodeType::Average ||
-           type == NodeType::Normalize || type == NodeType::AudioAugmentation;
+           type == NodeType::Normalize || type == NodeType::AudioAugmentation || type == NodeType::VoiceActivity;
 }
 
 // A Global Avg / Max Pool over a sequence's steps, [batch, steps, features]
@@ -400,6 +453,50 @@ std::string SequenceWindowLines(const MLNode& node, const std::string& call, boo
            std::to_string(shift < 0 ? -shift : shift) + ", " + std::to_string(g.stride) +
            ", rounding_mode='floor') + 1).clamp(min=0), 0)  # each row's own steps after it (none stays none)\n"
            "        x = x.masked_fill(" + SequenceStepsMask() + ", 0.0)\n";
+}
+
+// The helper functions the lines of a model on sequence paths call
+// (GraphCodeExporter::StepsLayerLines), written before the model when used.
+struct StepsHelpers {
+    bool after = false;   // steps_after
+    bool past = false;    // past_steps
+    bool attend = false;  // attend_steps
+    bool encode = false;  // encode_steps
+};
+
+std::string StepsHelperText(const StepsHelpers& uses) {
+    std::string code;
+    if (uses.after) {
+        code += "def steps_after(lengths, add, stride, shortest):\n";
+        code += "    \"\"\"Each row's own steps after the convolutions and pools before a layer: floor((L + add) / stride),\n";
+        code += "    none for a row of fewer than `shortest`.\"\"\"\n";
+        code += "    return torch.where(lengths < shortest, 0, torch.div(lengths + add, stride, rounding_mode='floor'))\n\n";
+    }
+    if (uses.past) {
+        code += "def past_steps(x, lengths):\n";
+        code += "    \"\"\"[batch, steps], True after each row's own steps of x [batch, steps, features].\"\"\"\n";
+        code += "    return torch.arange(x.size(1), device=x.device)[None, :] >= lengths.to(x.device)[:, None]\n\n";
+    }
+    if (uses.attend) {
+        code += "def attend_steps(attention, x, hidden):\n";
+        code += "    \"\"\"Self-attention, the `hidden` steps no keys. A row with every step hidden attends to nothing: its output\n";
+        code += "    is the output projection of 0, its bias, as the Engine computes it (torch's softmax over no key is NaN).\"\"\"\n";
+        code += "    none = hidden.all(dim=1)\n";
+        code += "    out, _ = attention(x, x, x, key_padding_mask=hidden & ~none[:, None], need_weights=False)\n";
+        code += "    bias = 0.0 if attention.out_proj.bias is None else attention.out_proj.bias\n";
+        code += "    return torch.where(none[:, None, None], bias, out)\n\n";
+    }
+    if (uses.encode) {
+        code += "def encode_steps(block, x, hidden):\n";
+        code += "    \"\"\"An nn.TransformerEncoderLayer's own computation, its self-attention through attend_steps.\"\"\"\n";
+        code += "    feed_forward = lambda h: block.dropout2(block.linear2(block.dropout(block.activation(block.linear1(h)))))\n";
+        code += "    if block.norm_first:\n";
+        code += "        x = x + block.dropout1(attend_steps(block.self_attn, block.norm1(x), hidden))\n";
+        code += "        return x + feed_forward(block.norm2(x))\n";
+        code += "    x = block.norm1(x + block.dropout1(attend_steps(block.self_attn, x, hidden)))\n";
+        code += "    return block.norm2(x + feed_forward(x))\n\n";
+    }
+    return code;
 }
 
 // A node the model's forward runs: not the loss, the Output, an optimizer, a
@@ -459,8 +556,8 @@ private:
     std::optional<std::string> FindSequenceSectionRefusal(const std::vector<int>& sorted_ids) const;
     // The Conv1D section as the compiler resolves it (PyTorch writes it):
     // its first Conv1D, the Flatten / global pool closing it, and how the
-    // input enters it. Read by ReadSequenceSection; the refusal when the
-    // compiler refuses the section.
+    // input enters it. Read by ReadSequenceLayers; the refusal when a model's
+    // 1-D layers cannot be written.
     struct SequenceSectionExport {
         int open_node = 0;
         int close_node = 0;
@@ -469,7 +566,31 @@ private:
     };
     std::optional<SequenceSectionExport> sequence_section_;
     std::string sequence_section_refusal_;
-    void ReadSequenceSection();
+    // The layers that read the data's rows as steps, by node id, and the rows'
+    // channels: each row holds one channel's steps after another's
+    // (ChainRowsAsSteps, CompiledGraphEdge::rows_as_steps).
+    std::map<int, size_t> rows_as_steps_;
+    // Every layer of a model on sequence paths (sequence_paths.h, TOFIX251
+    // 251.20a), by node id; empty for any other model. The forward holds the
+    // steps batch-first, and each reader works out its rows' own steps from
+    // the length of the sequence they began at, never from a layer beside it.
+    struct StepsLayer {
+        SequencePath path;                // what reaches it
+        SequenceLengthRule after;         // of what leaves it
+        std::string width;                // its input's last axis, "" while unknown
+        bool batch_norm = false;          // on steps: each channel over them
+        bool flatten = false;             // on a Conv1D's steps: channel by channel
+        bool pool = false;                // over the steps
+    };
+    std::map<int, StepsLayer> steps_layers_;
+    // The first such layer, or reader of rows, in a graph that branches; -1.
+    int graph_steps_node_ = -1;
+    void ReadSequenceLayers(const std::function<const TrainingConfiguration&()>& compiled);
+    // The forward's lines for `node`, one of steps_layers_; empty when it is
+    // written as in any other model. `masked`: it reads its rows' lengths,
+    // which `lengths` names.
+    std::string StepsLayerLines(const MLNode& node, const StepsLayer& reads, bool masked, const std::string& lengths,
+                                int& layer_idx, StepsHelpers& uses) const;
 
     // The model part of the graph as the forward reads it (TOFIX233 A19):
     // layers, tensor ops, merges and Split. Each input's source is a node and
@@ -586,13 +707,23 @@ private:
     // 251.15; CodeExportOptions::padded_targets); empty for none.
     std::vector<std::string> padded_targets_;
     // The part a model node's input reads straight from the Data Loader's
-    // pin, or null.
+    // pin, or the pitch the batches carry, from the Pitch node's (TOFIX251
+    // 251.20b); null for any other source.
     const ExportNamedInput* NamedInputAt(const ModelSource& source) const {
-        if (!named_source_ || source.node != named_source_->id || source.pin >= named_source_->outputs.size())
+        const MLNode* node = named_source_ ? FindNodeById(source.node) : nullptr;
+        if (!node || (node != named_source_ && node->type != NodeType::Pitch) || source.pin >= node->outputs.size())
             return nullptr;
         for (const auto& input : named_inputs_)
-            if (input.pin_id == named_source_->outputs[source.pin].id) return &input;
+            if (input.pin_id == node->outputs[source.pin].id) return &input;
         return nullptr;
+    }
+    // The example loop's name for a loss's target that layer `made` makes: a
+    // Monotonic Alignment's durations, a Duration Average's values; with its
+    // node id when the graph has several of its type.
+    std::string MadeTargetName(const MLNode& made) const {
+        const auto of_type = std::count_if(nodes_.begin(), nodes_.end(), [&](const MLNode& n) { return n.type == made.type; });
+        return (made.type == NodeType::DurationAverage ? "average_pitch" : "aligned_durations") +
+               (of_type == 1 ? std::string() : "_" + std::to_string(made.id));
     }
     // Why `framework` does not write this graph: on named pins (PyTorch,
     // given the parts the model reads), or with several losses (TOFIX251
@@ -602,33 +733,154 @@ private:
 
 }  // namespace
 
-void GraphCodeExporter::ReadSequenceSection() {
+void GraphCodeExporter::ReadSequenceLayers(const std::function<const TrainingConfiguration&()>& compiled) {
     sequence_section_.reset();
     sequence_section_refusal_.clear();
-    if (std::none_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) { return IsSequenceSectionWindow(n.type); }))
-        return;
-    const TrainingConfiguration config =
-        GraphCompiler{}.Compile(nodes_, links_, /*allow_unloaded_data=*/true, GraphCompiler::Purpose::ModelImport);
-    try {
-        const auto section = ResolveSequenceConvSection(config);
-        if (!section) return;
-        SequenceSectionExport out;
-        out.open_node = config.layers[section->open_index].node_id;
-        if (section->close_index < config.layers.size()) out.close_node = config.layers[section->close_index].node_id;
-        out.from_rows = section->from_rows;
-        if (out.from_rows) {
-            const std::vector<size_t> sample = SequenceInputSample(config);
-            if (sample.size() != 2) {
-                sequence_section_refusal_ = "code export cannot tell how the input rows split into channels and "
-                                            "steps for the Conv1D; load the data and export again";
-                return;
-            }
-            out.row_channels = sample[1];
+    rows_as_steps_.clear();
+    steps_layers_.clear();
+    graph_steps_node_ = -1;
+    const auto any_node = [&](auto matches) {
+        return std::any_of(nodes_.begin(), nodes_.end(), [&](const MLNode& n) { return matches(n.type); });
+    };
+    const bool windows = any_node([](NodeType type) { return IsSequenceSectionWindow(type); });
+    const bool recurrent_on_series =
+        any_node([](NodeType type) { return type == NodeType::TimeSeriesWindow; }) && any_node([](NodeType type) {
+            return IsRecurrentLayer(type);
+        });
+    if (!windows && !recurrent_on_series) return;
+    const TrainingConfiguration& config = compiled();
+    for (const CompiledGraphEdge& edge : config.graph_plan.edges)
+        if (edge.rows_as_steps.size() == 2) {
+            rows_as_steps_[edge.to_node_id] = edge.rows_as_steps[1];
+            graph_steps_node_ = edge.to_node_id;
         }
-        sequence_section_ = out;
-    } catch (const std::invalid_argument& error) {
-        sequence_section_refusal_ = error.what();
+    if (const auto rows = ChainRowsAsSteps(config); !rows.empty()) rows_as_steps_[config.layers.front().node_id] = rows[1];
+    // Without a loss the compiler has no plan of the branches, and nothing says
+    // whose steps a layer reads.
+    const bool no_plan = !config.graph_plan.available && FirstBranchNode(ReadModelGraph(TopologicalSort()));
+    for (const MLNode& node : nodes_)
+        if (no_plan && (IsSequenceSectionWindow(node.type) || IsRecurrentLayer(node.type))) {
+            sequence_section_refusal_ = EffectiveNodeName(node) + ": code export cannot follow the steps it reads; "
+                                                                  "give the graph a loss and compile it, then export";
+            return;
+        }
+    if (!windows) return;
+    if (RunsOnSequencePaths(config)) {
+        const SequencePaths paths = ResolveSequencePaths(config);
+        // Rows of one length may meet by any two rules that give them one count.
+        const bool reads_lengths = RunHasSequenceLengths(config) || !options_.packed_layer_nodes.empty();
+        if (reads_lengths && !paths.differences.empty()) {
+            sequence_section_refusal_ = SequenceMergeRefusal(config, paths.differences.front());
+            return;
+        }
+        for (size_t i = 0; i < config.layers.size(); ++i) {
+            const CompiledLayer& layer = config.layers[i];
+            const auto leaving = paths.outputs.find(layer.node_id);
+            if (leaving == paths.outputs.end()) continue;  // the plan does not hold it
+            StepsLayer reads;
+            reads.path = paths.inputs[i];
+            reads.after = leaving->second.rule;
+            if (layer.input_shape.size() == 2 && layer.input_shape.back() > 0)
+                reads.width = std::to_string(layer.input_shape.back());
+            reads.batch_norm = BuildsSequenceBatchNorm(config, i);
+            reads.flatten = BuildsSequenceStepsFlatten(config, i);
+            reads.pool = PoolsSequenceSteps(config, i);
+            const auto slopes = layer.parameters.find("num_parameters");
+            if (layer.type == NodeType::PReLU && reads.path.steps && slopes != layer.parameters.end() &&
+                std::atoi(slopes->second.c_str()) > 1)
+                sequence_section_refusal_ = layer.name + ": code export writes a PReLU on a sequence's steps with one "
+                                                         "slope only; set its slopes to 1 or train it in Studio";
+            steps_layers_[layer.node_id] = std::move(reads);
+        }
+        for (const MLNode& node : nodes_) {
+            if (!IsSequenceSectionWindow(node.type)) continue;
+            if (config.RunsOnGraphRuntime()) graph_steps_node_ = node.id;
+            if (!steps_layers_.count(node.id))
+                sequence_section_refusal_ = EffectiveNodeName(node) + ": code export cannot follow the steps it reads; "
+                                                                      "link it into the path to the loss and compile "
+                                                                      "the graph, then export";
+        }
+        return;
     }
+    const auto section = ResolveSequenceConvSection(config);
+    if (!section) return;
+    SequenceSectionExport out;
+    out.open_node = config.layers[section->open_index].node_id;
+    if (section->close_index < config.layers.size()) out.close_node = config.layers[section->close_index].node_id;
+    out.from_rows = section->from_rows;
+    if (out.from_rows) {
+        const std::vector<size_t> sample = SequenceInputSample(config);
+        if (sample.size() != 2) {
+            sequence_section_refusal_ = "code export cannot tell how the input rows split into channels and "
+                                        "steps for the Conv1D; load the data and export again";
+            return;
+        }
+        out.row_channels = sample[1];
+    }
+    sequence_section_ = out;
+}
+
+std::string GraphCodeExporter::StepsLayerLines(const MLNode& node, const StepsLayer& reads, bool masked,
+                                               const std::string& lengths, int& layer_idx, StepsHelpers& uses) const {
+    const auto own_steps = [&](const SequenceLengthRule& rule) {
+        if (rule.KeepsEveryLength()) return lengths;
+        uses.after = true;
+        return "steps_after(" + lengths + ", " + std::to_string(rule.add) + ", " + std::to_string(rule.stride) + ", " +
+               std::to_string(rule.shortest) + ")";
+    };
+    const auto past = [&](const SequenceLengthRule& rule) {
+        uses.past = true;
+        return "past_steps(x, " + own_steps(rule) + ")";
+    };
+    const auto layer = [&layer_idx] { return "self.layer" + std::to_string(layer_idx++); };
+    const SequenceLengthRule& rule = reads.path.rule;
+
+    if (IsSequenceSectionWindow(node.type)) {
+        const std::string run =
+            "        x = " + layer() + "(x.transpose(1, 2)).transpose(1, 2)  # over [batch, channels, steps]\n";
+        if (!masked) return run;
+        return "        x = x.masked_fill(" + past(rule) + "[..., None], " +
+               (node.type == NodeType::MaxPool1D ? "float('-inf')" : "0.0") + ")  # the padding after each row's own steps\n" +
+               run + "        x = x.masked_fill(" + past(reads.after) + "[..., None], 0.0)\n";
+    }
+    if (reads.batch_norm) {
+        if (!masked)
+            return "        x = " + layer() + "(x.transpose(1, 2)).transpose(1, 2)  # each channel over the batch's steps\n";
+        return "        real = ~" + past(rule) + "\n        x = x.new_zeros(x.shape).index_put((real,), " + layer() +
+               "(x[real]))  # each channel over the real steps only, 0 after them\n";
+    }
+    if (reads.flatten)
+        return (masked ? "        x = x.masked_fill(" + past(rule) + "[..., None], 0.0)\n" : std::string()) +
+               "        x = torch.flatten(x.transpose(1, 2), 1)  # one channel's steps after another's\n";
+    if (!masked || rule.KeepsEveryLength()) return {};
+
+    // The windows before it may leave a row no step at all: the Engine gives
+    // 0 there and no gradient; torch refuses to pack such a row.
+    const std::string own = "        own = " + own_steps(rule) + "  # each row's own steps here, 0 for a row too short\n";
+    switch (node.type) {
+        case NodeType::LSTM:
+        case NodeType::GRU:
+        case NodeType::RNN: {
+            const bool every_step = PythonBoolLiteral(GetParamOrDefault(node, "return_sequences", "false")) == "True";
+            return own + "        padded_steps = x.size(1)\n" +
+                   PackedRecurrentLines(RecurrentCallLine(node, layer()), "own.clamp(min=1)", "padded_steps") +
+                   RecurrentLastStepLine(node, true) + "        x = torch.where(own.to(x.device)[:, None" +
+                   (every_step ? ", None" : "") + "] > 0, x, 0.0)  # a row with no step gives 0 and no gradient\n";
+        }
+        case NodeType::TransformerEncoder:
+            uses.attend = uses.encode = true;
+            return "        x = encode_steps(" + layer() + ", x, " + past(rule) + ")\n";
+        case NodeType::MultiHeadAttention:
+            uses.attend = true;
+            return "        x = attend_steps(" + layer() + ", x, " + past(rule) + ")\n";
+        default:
+            break;
+    }
+    if (!reads.pool) return {};
+    return own + SequencePoolLines(node, true, "own") +
+           (GlobalPoolStatisticOr(node.type, node.parameters) == SequencePoolStatistic::Max
+                ? "        x = torch.where(own.to(x.device)[:, None] > 0, x, 0.0)  # a row with no step gives 0\n"
+                : "");
 }
 
 std::optional<std::string> GraphCodeExporter::FindSequenceSectionRefusal(const std::vector<int>& sorted_ids) const {
@@ -687,7 +939,7 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
         }
     }
     modules_.clear();
-    ReadSequenceSection();
+    ReadSequenceLayers(compiled);
     switch (framework) {
         case CodeFramework::PyTorch: out.code = GeneratePyTorchCode(sorted_ids); break;
         case CodeFramework::TensorFlow: out.code = GenerateTensorFlowCode(sorted_ids); break;
@@ -709,6 +961,10 @@ std::optional<std::string> GraphCodeExporter::FindExportRefusal(CodeFramework fr
             return EffectiveNodeName(*named_source_) + ": code export finds no named pin (" + pins +
                    ") that the model reads; wire a part to a model layer, and compile the graph to see why";
     }
+    if (const MLNode* node = rows_as_steps_.empty() ? nullptr : FindNodeById(rows_as_steps_.begin()->first);
+        node && framework != CodeFramework::PyTorch)
+        return EffectiveNodeName(*node) + " reads the data's rows as time steps, and code export writes that for "
+                                          "PyTorch only yet; export PyTorch or train it in Studio";
     // Several losses (an extension loss trains alone: Compile refuses it
     // beside another): PyTorch writes each loss and their weighted sum.
     const std::vector<const MLNode*> losses = ExportLosses();
@@ -1106,9 +1362,11 @@ std::optional<std::string> GraphCodeExporter::FindPyTorchOnlyLayerRefusal(const 
                                                                           const char* framework) const {
     for (const int node_id : sorted_ids) {
         const MLNode* node = FindNodeById(node_id);
-        if (!node || !IsSeveralInputLayer(node->type)) continue;
+        if (!node || !(IsSeveralInputLayer(node->type) || node->type == NodeType::Pitch)) continue;
         return EffectiveNodeName(*node) + ": " + framework + " export does not support " +
-               (node->type == NodeType::LengthRegulator ? "the Length Regulator" : "Monotonic Alignment") +
+               (node->type == NodeType::Pitch                ? "the recordings' pitch"
+                : node->type == NodeType::MonotonicAlignment ? "Monotonic Alignment"
+                                                             : "the " + NodeTypeLabel(node->type)) +
                "; export to PyTorch, or train it in Studio";
     }
     return std::nullopt;
@@ -1216,7 +1474,9 @@ const MLNode* GraphCodeExporter::MadeTargetOf(const MLNode& loss) const {
     if (loss.inputs.size() < 2) return nullptr;
     const NodeLink* link = FeedingLink(loss.id, loss.inputs[1].id);
     const MLNode* source = link ? FindNodeById(link->from_node) : nullptr;
-    return source && source->type == NodeType::MonotonicAlignment ? source : nullptr;
+    return source && (source->type == NodeType::MonotonicAlignment || source->type == NodeType::DurationAverage)
+               ? source
+               : nullptr;
 }
 
 const NodeLink* GraphCodeExporter::FeedingLink(int node_id, int to_pin) const {
@@ -1280,8 +1540,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     if (!sequence_section_refusal_.empty()) return BlockedCodegenConfiguration("PyTorch", sequence_section_refusal_);
     if (const auto error = FindExportRefusal(CodeFramework::PyTorch))
         return BlockedCodegenConfiguration("PyTorch", *error);
-    // The Length Regulator and Monotonic Alignment read a paired speech set's
-    // parts (TOFIX251 251.16 / 251.16a): nowhere else can they be written.
+    // The Length Regulator, Monotonic Alignment, the Duration Average and Pitch
+    // read a paired speech set's parts (TOFIX251 251.16 / 251.16a / 251.20b):
+    // nowhere else can they be written.
     const auto has_type = [&](NodeType type) {
         return std::any_of(sorted_ids.begin(), sorted_ids.end(), [&](int id) {
             const MLNode* node = FindNodeById(id);
@@ -1290,7 +1551,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     };
     if (!named_source_)
         for (const int id : sorted_ids)
-            if (const MLNode* node = FindNodeById(id); node && IsSeveralInputLayer(node->type))
+            if (const MLNode* node = FindNodeById(id);
+                node && (IsSeveralInputLayer(node->type) || node->type == NodeType::Pitch))
                 return BlockedCodegenConfiguration(
                     "PyTorch", EffectiveNodeName(*node) + ": code export writes the " + NodeTypeLabel(node->type) +
                                    " only in a graph on a Data Loader's named pins (a paired speech set); train it in "
@@ -1531,10 +1793,11 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "                self.reset_parameters()\n\n";
     }
 
-    // The Length Regulator and Monotonic Alignment (TOFIX251 251.16 / 251.16a,
-    // design tofix251_s16 section 28), only where the graph has them (other
-    // exports keep their text): the Engine's arithmetic, the regulator's Speak
-    // rounding halves up (not to even), the alignment search with no gradient.
+    // The Length Regulator, Monotonic Alignment and the Duration Average
+    // (TOFIX251 251.16 / 251.16a, design tofix251_s16 section 28; 251.20b), only
+    // where the graph has them (other exports keep their text): the Engine's
+    // arithmetic, the regulator's Speak rounding halves up (not to even), the
+    // alignment search and the average with no gradient.
     if (has_type(NodeType::LengthRegulator)) {
         code += "class LengthRegulator(nn.Module):\n";
         code += "    # FastSpeech's length regulator, as the Engine computes it: token t of row b repeated durations[b, t] times, by\n";
@@ -1605,8 +1868,36 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "        return durations\n";
         code += "\n";
     }
+    if (has_type(NodeType::DurationAverage)) {
+        code += "class DurationAverage(nn.Module):\n";
+        code += "    # One value per token from one per frame (FastPitch's pitch per character), as the Engine computes it, with\n";
+        code += "    # no gradient: the mean of each token's frames, every frame counted by its weight, 0 for a token without a\n";
+        code += "    # weighted frame; the Length Regulator's alignment matrix, transposed, and one batched matmul. Speak has no\n";
+        code += "    # frames (values None): the predictions themselves, 0 after the text. Returns [batch, tokens, 1].\n";
+        code += "    def forward(self, values=None, weights=None, durations=None, predicted=None, token_lengths=None):\n";
+        code += "        with torch.no_grad():\n";
+        code += "            if values is None:\n";
+        code += "                spoken = predicted.reshape(predicted.size(0), predicted.size(1), 1)\n";
+        code += "                if token_lengths is None:\n";
+        code += "                    return spoken\n";
+        code += "                real = torch.arange(spoken.size(1), device=spoken.device)[None, :] < token_lengths.to(spoken.device)[:, None]\n";
+        code += "                return torch.where(real[:, :, None], spoken, 0.0)\n";
+        code += "            value = values.reshape(values.size(0), values.size(1))\n";
+        code += "            weight = torch.ones_like(value) if weights is None else weights.reshape(value.shape).to(value.dtype)\n";
+        code += "            durations = durations.to(value.device).long()\n";
+        code += "            end = durations.cumsum(1)\n";
+        code += "            steps = torch.arange(value.size(1), device=value.device)[None, :, None]\n";
+        code += "            alignment = ((steps >= (end - durations)[:, None, :]) & (steps < end[:, None, :])).to(value.dtype)\n";
+        code += "            weight = torch.where(alignment.sum(2) > 0, weight, 0.0)  # no token's frame: its value is not read\n";
+        code += "            weighted = torch.where(weight != 0, value * weight, 0.0)\n";
+        code += "            total = torch.bmm(alignment.transpose(1, 2), torch.stack([weighted, weight], 2))\n";
+        code += "            return torch.where(total[:, :, 1:] != 0, total[:, :, :1] / total[:, :, 1:], 0.0)\n";
+        code += "\n";
+    }
 
-    // Model class
+    // Model class; the helpers its steps' lines use go before it.
+    const size_t before_model = code.size();
+    StepsHelpers steps_helpers;
     code += "class GeneratedModel(nn.Module):\n";
     code += "    def __init__(self):\n";
     code += "        super(GeneratedModel, self).__init__()\n";
@@ -1690,7 +1981,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     // the branch form: each part is a forward argument, and the node a pin
     // feeds (or the data step after it, the audio's feature node) reads that
     // argument. The Data Loader, its Data Input and the data steps between
-    // them (a Data Split: the run's rows and batches) are not the forward's.
+    // them (a Data Split: the run's rows and batches) are not the forward's,
+    // nor is Pitch: the batches carry what it measures, two arguments more.
     const bool named = named_source_ != nullptr;
     ModelGraph graph = ReadModelGraph(sorted_ids);
     const bool follow_branches = named || (fusion_embedding_layer.empty() && graph.entry_nodes <= 1);
@@ -1706,10 +1998,16 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 fed = true;
                 off = off && off_forward.count(source.node) && !NamedInputAt(source);
             }
-            if (fed && off) off_forward.insert(id);
+            if ((fed && off) || FindNodeById(id)->type == NodeType::Pitch) off_forward.insert(id);
         }
     }
     if (!follow_branches) {
+        if (const MLNode* node = FindNodeById(graph_steps_node_)) {
+            modules_.clear();
+            return BlockedCodegenConfiguration(
+                "PyTorch", EffectiveNodeName(*node) + ": code export writes a sequence's steps in a graph that branches "
+                               "only with one input and no word + POS fusion; train it in Studio");
+        }
         for (const int id : graph.order)
             if (const MLNode* n = FindNodeById(id); n->type == NodeType::Split) {
                 modules_.clear();
@@ -1747,8 +2045,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     // forward returns them all, in the losses' order.
     const std::vector<const MLNode*> losses = ExportLosses();
     std::vector<ModelSource> predictions;
-    // The durations a Monotonic Alignment makes as a loss's target (TOFIX251
-    // 251.16a): the forward returns them after the predictions.
+    // What a Monotonic Alignment or a Duration Average makes as a loss's target
+    // (TOFIX251 251.16a, 251.20b): the forward returns it after the predictions.
     std::vector<const MLNode*> made_targets;
     if (losses.size() > 1) {
         if (!follow_branches) {
@@ -1768,19 +2066,20 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             if (!is_split(source.node) && !NamedInputAt(source)) saved.insert(source.node);
         }
         for (const MLNode* loss : losses)
-            if (const MLNode* aligner = MadeTargetOf(*loss);
-                aligner && graph.position.count(aligner->id) &&
-                std::find(made_targets.begin(), made_targets.end(), aligner) == made_targets.end()) {
-                made_targets.push_back(aligner);
-                saved.insert(aligner->id);
+            if (const MLNode* maker = MadeTargetOf(*loss);
+                maker && graph.position.count(maker->id) &&
+                std::find(made_targets.begin(), made_targets.end(), maker) == made_targets.end()) {
+                made_targets.push_back(maker);
+                saved.insert(maker->id);
             }
-    } else if (losses.size() == 1 && MadeTargetOf(*losses.front())) {
+    } else if (const MLNode* maker = losses.size() == 1 ? MadeTargetOf(*losses.front()) : nullptr) {
         modules_.clear();
         return BlockedCodegenConfiguration(
-            "PyTorch", EffectiveNodeName(*losses.front()) +
-                           ": code export writes a loss on the Monotonic Alignment's durations only beside the losses "
-                           "that train its Means (the one-loss loop has no target made by the model); train it in "
-                           "Studio");
+            "PyTorch", EffectiveNodeName(*losses.front()) + ": code export writes a loss on the " +
+                           (maker->type == NodeType::DurationAverage
+                                ? "Duration Average's output only beside the loss that trains the Mel"
+                                : "Monotonic Alignment's durations only beside the losses that train its Means") +
+                           " (the one-loss loop has no target made by the model); train it in Studio");
     }
     const auto var = [](int id) { return "v" + std::to_string(id); };
     int current = 0;       // the node whose output `x` holds
@@ -1821,6 +2120,20 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += signature + "):\n";
         code += "        # One argument per part of the Data Input, in pin order, as the Engine's batches give them "
                 "(a part after a feature node: its features)\n";
+        // Pitch's: this script does not measure them (TOFIX251 251.20b).
+        std::string measured;
+        for (const int id : graph.order) {
+            const MLNode* pitch = FindNodeById(id);
+            if (pitch->type != NodeType::Pitch) continue;
+            for (const auto& input : named_inputs_)
+                if (std::any_of(pitch->outputs.begin(), pitch->outputs.end(),
+                                [&](const auto& pin) { return pin.id == input.pin_id; }))
+                    measured += (measured.empty() ? "" : ", ") + input.name;
+        }
+        if (!measured.empty())
+            code += "        # " + measured + ": [batch, frames, 1] on the audio's frames, measured by the Engine's Pitch "
+                    "node and not by this script: (ln Hz - mean) / std of the Train recordings' voiced frames, 0 where "
+                    "unvoiced; voiced is 1 or 0\n";
     } else {
         code += lengths_argument ? "    def forward(self, x, lengths=None):\n" : "    def forward(self, x):\n";
     }
@@ -1866,18 +2179,23 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         const ExportNamedInput* input = lengths_input(id);
         return input ? input->name + ".size(1)" : std::string("steps");
     };
-    const auto reads_with_attention = [this](const std::vector<int>& ids) {
+    // A layer after windows that change its rows' steps works them out itself.
+    const auto after_windows = [this](int id) {
+        const auto found = steps_layers_.find(id);
+        return found != steps_layers_.end() && !found->second.path.rule.KeepsEveryLength();
+    };
+    const auto reads_with_attention = [&](const std::vector<int>& ids) {
         bool attention = false;
         for (const int id : ids)
-            if (const MLNode* n = FindNodeById(id))
+            if (const MLNode* n = FindNodeById(id); n && !after_windows(id))
                 attention = attention || n->type == NodeType::MultiHeadAttention ||
                             n->type == NodeType::TransformerEncoder;
         return attention;
     };
-    const auto reads_recurrent = [this](const std::vector<int>& ids) {
-        return std::any_of(ids.begin(), ids.end(), [this](int id) {
+    const auto reads_recurrent = [&](const std::vector<int>& ids) {
+        return std::any_of(ids.begin(), ids.end(), [&](int id) {
             const MLNode* n = FindNodeById(id);
-            return n && (n->type == NodeType::LSTM || n->type == NodeType::GRU || n->type == NodeType::RNN);
+            return n && !after_windows(id) && IsRecurrentLayer(n->type);
         });
     };
     // Each named part's lengths, and its key padding for the attention that
@@ -1953,8 +2271,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 if (saved.count(node->id)) pending_save = node->id;
                 continue;
             }
-            // A Length Regulator or a Monotonic Alignment (TOFIX251 251.16 /
-            // 251.16a, design tofix251_s16 section 28): each input read from
+            // A Length Regulator, a Monotonic Alignment (TOFIX251 251.16 /
+            // 251.16a, design tofix251_s16 section 28) or a Duration Average
+            // (251.20b): each input read from
             // its source (an unwired one is None) and the parts' lengths it
             // reads by slot; after a regulator, the frames' lengths it makes,
             // with the key padding or the steps the layers after it read.
@@ -1972,6 +2291,10 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                     code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) + ", " +
                             part_lengths(kSpeechTextField) + ", " + part_lengths(kSpeechAudioField) +
                             ")  # each character's frames, found with no gradient\n";
+                } else if (node->type == NodeType::DurationAverage) {
+                    code += "        x = " + layer + "(" + input_at(0) + ", " + input_at(1) + ", " + input_at(2) + ", " +
+                            input_at(3) + ", " + part_lengths(kSpeechTextField) +
+                            ")  # each character's mean over its frames, no gradient\n";
                 } else {
                     const ExportMadeLengths* made = MadeLengthsOf(node->id);
                     const bool made_read = made && !made->reader_nodes.empty();
@@ -2055,6 +2378,19 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         if (activation.handled) {
             code += "        x = " + activation.expression + "\n";
             continue;
+        }
+
+        if (const auto rows = rows_as_steps_.find(node->id); rows != rows_as_steps_.end())
+            code += "        x = x.reshape(x.size(0), " + std::to_string(rows->second) +
+                    ", -1).transpose(1, 2)  # each row holds a channel's steps after another's: [batch, steps, channels]\n";
+
+        if (const auto steps = steps_layers_.find(node->id); steps != steps_layers_.end()) {
+            const std::string lines = StepsLayerLines(*node, steps->second, packed(node->id), lengths_of(node->id),
+                                                      layer_idx, steps_helpers);
+            if (!lines.empty()) {
+                code += lines;
+                continue;
+            }
         }
 
         // The Conv1D section (TOFIX251 251.10b): its rows enter as
@@ -2172,9 +2508,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             case NodeType::LSTM:
             case NodeType::GRU:
             case NodeType::RNN: {
-                const std::string call = std::string(node->type == NodeType::LSTM ? "        x, (h_n, c_n) = "
-                                                                                   : "        x, h_n = ") +
-                                         "self.layer" + std::to_string(layer_idx++) + "(x)\n";
+                const std::string call = RecurrentCallLine(*node, "self.layer" + std::to_string(layer_idx++));
                 code += packed(node->id) ? PackedRecurrentLines(call, lengths_of(node->id), steps_of(node->id)) : call;
                 code += RecurrentLastStepLine(*node, packed(node->id));
                 break;
@@ -2313,6 +2647,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         modules_.clear();  // no module of this graph is written
         return BlockedCodegenConfiguration("PyTorch", unwritten_layer);
     }
+    code.insert(before_model, StepsHelperText(steps_helpers));
     if (!predictions.empty()) {
         // The last one computed is still x (its v<id> is written before a
         // next line only).
@@ -2320,10 +2655,14 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         for (const ModelSource& source : predictions)
             returned += (returned.empty() ? "" : ", ") +
                         (source.node == current && !is_split(source.node) ? std::string("x") : read(source));
-        for (const MLNode* aligner : made_targets)
-            returned += ", " + (aligner->id == current ? std::string("x") : read(ModelSource{aligner->id, 0}));
+        for (const MLNode* maker : made_targets)
+            returned += ", " + (maker->id == current ? std::string("x") : read(ModelSource{maker->id, 0}));
+        const bool averages = std::any_of(made_targets.begin(), made_targets.end(),
+                                          [](const MLNode* maker) { return maker->type == NodeType::DurationAverage; });
         code += "        return " + returned +
                 (made_targets.empty() ? "  # one prediction per loss, in the losses' order\n\n"
+                 : averages           ? "  # one prediction per loss, in the losses' order, then the targets the model "
+                                        "made (a pitch, or durations, per character)\n\n"
                                       : "  # one prediction per loss, in the losses' order, then the durations each "
                                         "aligner made (a loss's target)\n\n");
     } else {
@@ -2419,7 +2758,8 @@ std::string ReplaceWord(const std::string& text, const std::string& word, const 
 // reader sees them (1 included). Each loss and prediction is named after its
 // target (its named part) when every loss reads its own part, else head1,
 // head2, ... in the losses' order. A target the model makes (TOFIX251
-// 251.16a: a Monotonic Alignment's durations) comes from the forward after
+// 251.16a: a Monotonic Alignment's durations; 251.20b: a Duration Average's
+// pitch) comes from the forward after
 // the predictions, with the text's lengths (one per character); a target that
 // is also a forward argument (the durations a Length Regulator reads) is
 // unpacked once.
@@ -2434,7 +2774,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         bool masked = false;
         bool logged = false;  // reads log(1 + target)
         std::string read;     // the variable its term reads: the target, or its log
-        const MLNode* made = nullptr;  // the Monotonic Alignment that makes it
+        const MLNode* made = nullptr;  // the layer that makes it (MadeTargetOf)
     };
     // The forward's arguments, by name.
     std::set<std::string> arguments;
@@ -2444,14 +2784,12 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         arguments.insert(batch.substr(at, comma - at));
         at = comma + 2;
     }
-    const size_t aligners = static_cast<size_t>(std::count_if(
-        nodes_.begin(), nodes_.end(), [](const MLNode& n) { return n.type == NodeType::MonotonicAlignment; }));
     std::vector<Head> heads;
     std::set<std::string> targets;
     for (const MLNode* loss : losses) {
         Head head{loss, ExportTargetOf(*loss)};
         head.made = MadeTargetOf(*loss);
-        if (head.made) head.target = MadeTargetName(*head.made, aligners);
+        if (head.made) head.target = MadeTargetName(*head.made);
         head.masked = LossReadsTargetLengths(loss->type) &&
                       (head.made || std::find(padded_targets_.begin(), padded_targets_.end(), head.target) !=
                                         padded_targets_.end());
@@ -2512,7 +2850,7 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
     }
     std::string outputs;
     for (const Head& head : heads) outputs += (outputs.empty() ? "" : ", ") + head.name + "_pred";
-    for (const MLNode* aligner : made) outputs += ", " + MadeTargetName(*aligner, aligners);
+    for (const MLNode* maker : made) outputs += ", " + MadeTargetName(*maker);
     code += "    # TODO: Add your training data here\n";
     code += "    # Example training loop:\n";
     code += "    # for epoch in range(num_epochs):\n";
@@ -2521,8 +2859,8 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
     code += "    #         " + outputs + " = model(" + batch + ")\n";
     // A made target's lengths: the text's, counted as the forward counts them.
     const ExportNamedInput* text = NamedInputCalled(kSpeechTextField);
-    for (const MLNode* aligner : made) {
-        const std::string name = MadeTargetName(*aligner, aligners);
+    for (const MLNode* maker : made) {
+        const std::string name = MadeTargetName(*maker);
         code += "    #         " + name + "_lengths = " +
                 (text && text->pad_id ? "(" + text->name + " != " + std::to_string(*text->pad_id) + ").sum(dim=1).clamp(min=1)"
                  : text              ? text->name + "_lengths"
@@ -3509,6 +3847,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
 // sequence), or a Data Input / Reshape shape (three entries a feature map,
 // two a sequence).
 GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node) const {
+    if (const auto steps = steps_layers_.find(node.id); steps != steps_layers_.end() && steps->second.path.steps)
+        return InputLayout::Sequence;
     const MLNode* at = &node;
     for (size_t guard = 0; guard < nodes_.size(); ++guard) {
         if (at->inputs.empty()) return InputLayout::Unknown;
@@ -3526,6 +3866,7 @@ GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node)
             case NodeType::PositionalEncoding:
             case NodeType::TimeDistributed:
             case NodeType::LengthRegulator:  // [batch, frames, features]
+            case NodeType::DurationAverage:  // [batch, characters, 1]
                 return InputLayout::Sequence;
             case NodeType::LSTM:
             case NodeType::GRU:
@@ -3536,6 +3877,8 @@ GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node)
             case NodeType::Spectrogram:
             case NodeType::MelSpectrogram:
             case NodeType::MFCC:
+            case NodeType::KaldiFilterbank:
+            case NodeType::Chroma:
                 return InputLayout::Sequence;  // [batch, frames, bins]
             case NodeType::Reshape:
             case NodeType::View:
@@ -3560,6 +3903,9 @@ bool GraphCodeExporter::ReadsFeatureMap(const MLNode& node) const {
 
 std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t input, size_t depth) const {
     if (depth > nodes_.size()) return {};
+    if (const auto steps = steps_layers_.find(node.id);
+        input == 0 && steps != steps_layers_.end() && !steps->second.width.empty())
+        return steps->second.width;
     const MLNode* at = &node;
     for (size_t guard = 0; guard < nodes_.size(); ++guard) {
         const size_t pin = at == &node ? input : 0;
@@ -3600,6 +3946,8 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
                            ? std::to_string(2 * std::atoi(hidden.c_str()))
                            : hidden;
             }
+            case NodeType::Conv1D:
+                return or_default(param({"filters"}), "32");
             case NodeType::Dense:
                 return or_default(param({"units"}), "64");
             case NodeType::TimeDistributed:
@@ -3623,12 +3971,16 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
             }
             case NodeType::Spectrogram:
             case NodeType::MelSpectrogram:
-            case NodeType::MFCC: {
+            case NodeType::MFCC:
+            case NodeType::KaldiFilterbank:
+            case NodeType::Chroma: {
                 // [batch, frames, bins]: the width the Engine computes.
                 AudioPreprocessingConfig feature;
                 if (!ReadAudioFeatureNode(*source, feature).empty()) return {};
                 return std::to_string(AudioFeatureBins(feature));
             }
+            case NodeType::DurationAverage:
+                return "1";  // one value per character
             case NodeType::Add: {
                 // Inputs of one rank broadcast where one of them is 1, as in
                 // PyTorch: a width of 1 (a gate per step) meets the other's.
@@ -3642,8 +3994,11 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
             }
             case NodeType::BatchNorm:
             case NodeType::Normalize:          // scales each value: the width it is given
-            case NodeType::AudioAugmentation:  // gain, noise and masks keep the shape
+            case NodeType::AudioAugmentation:  // gain, echo, noise and masks keep the shape
+            case NodeType::VoiceActivity:      // shorter recordings, the same values
             case NodeType::LengthRegulator:    // its Encodings' vectors, repeated
+            case NodeType::MaxPool1D:          // fewer steps of the same channels
+            case NodeType::AvgPool1D:
                 break;
             default:
                 if (!spatial::IsShapePreservingLayer(source->type)) return {};
@@ -3655,6 +4010,7 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
 }
 
 std::string GraphCodeExporter::RecurrentInputSize(const MLNode& node) const {
+    if (const auto rows = rows_as_steps_.find(node.id); rows != rows_as_steps_.end()) return std::to_string(rows->second);
     const std::string inferred = InferredInputWidth(node);
     if (!inferred.empty()) return inferred;
     const std::string own = GetParamOrDefault(node, "input_size", "");
@@ -3971,13 +4327,16 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
             break;
 
         // The helper modules written before the model (TOFIX251 251.16 /
-        // 251.16a); the forward gives them their inputs and lengths.
+        // 251.16a / 251.20b); the forward gives them their inputs and lengths.
         case NodeType::LengthRegulator:
             code = "LengthRegulator(predicted_form='" + GetParamOrDefault(node, "predicted_form", "log1p") +
                    "', duration_scale=" + GetParamOrDefault(node, "duration_scale", "1.0") + ")";
             break;
         case NodeType::MonotonicAlignment:
             code = "MonotonicAlignment()";
+            break;
+        case NodeType::DurationAverage:
+            code = "DurationAverage()";
             break;
 
         default:
@@ -4510,7 +4869,28 @@ std::vector<int> GraphCodeExporter::TopologicalSort() {
 
 GraphCodeExport ExportGraphCode(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
                                 CodeFramework framework, const CodeExportOptions& options) {
-    return GraphCodeExporter(nodes, links, options).Export(framework);
+    // A Mel to Audio node only runs in Speak, and an Audio Augmentation's
+    // recordings are no input of the model: the code is that of the graph
+    // without them, and says so.
+    const std::unordered_set<int> recordings = RecordingsInputIds(nodes, links);
+    std::vector<MLNode> written;
+    std::string left_out;
+    for (const auto& node : nodes) {
+        if (node.type == NodeType::MelToAudio)
+            left_out += "# Mel to Audio '" + OnOneLine(node.name) + "' is left out: it turns the Mel into sound in Speak "
+                        "only and takes no part in training.\n";
+        else if (!recordings.count(node.id))
+            written.push_back(node);
+    }
+    left_out += AudioStepsNote(nodes, links);
+    if (left_out.empty()) return GraphCodeExporter(nodes, links, options).Export(framework);
+    std::vector<NodeLink> written_links;
+    for (const auto& link : LinksOfRows(nodes, links))
+        if (std::any_of(written.begin(), written.end(), [&](const MLNode& n) { return n.id == link.to_node; }))
+            written_links.push_back(link);
+    GraphCodeExport out = GraphCodeExporter(written, written_links, options).Export(framework);
+    if (!out.code.empty()) out.code = left_out + out.code;
+    return out;
 }
 
 }  // namespace cyxwiz

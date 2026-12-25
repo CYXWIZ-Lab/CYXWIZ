@@ -32,7 +32,9 @@ std::string TypeId(gui::NodeType type) {
 void CheckGraphImportNameContract(
     const cyxwiz::NodeMetadataRegistry& registry) {
     const auto import_names = gui::GetNodeTypeImportNames();
-    Check(import_names.size() == 266,  // + CoxModel (TOFIX269 269.2); + MonotonicAlignment (TOFIX251 251.16a); + CoxLoss (TOFIX269 269.1); + LengthRegulator (TOFIX251 251.16); + PreferencePairLoss; + MaxPool1D, AvgPool1D (TOFIX251 251.10b); + the five task nodes (TOFIX257); - DatasetInput and its "Input" alias (retired, TOFIX178 4f); + PortfolioWeights (TOFIX129 D10), + TruncatedSVD, Whitening, LinearSolve, LinearProjection (TOFIX129 D9), + ClassicModelPredictor (TOFIX145), ConvTranspose2D, WordEmbeddings (TOFIX152), TestEvaluationNode (TOFIX157),
+    Check(gui::ResolveNodeTypeImportName("SQLQuery") == gui::NodeType::SQLQuery,
+          "a training template can name its SQL preparation step");
+    Check(import_names.size() == 273,  // + VoiceActivity (TOFIX251 251.21b); + KaldiFilterbank, Chroma (TOFIX251 251.21a); + Pitch, DurationAverage (TOFIX251 251.20b); + MelToAudio (TOFIX251 251.18); + SQLQuery (TOFIX260), + CoxModel (TOFIX269 269.2); + MonotonicAlignment (TOFIX251 251.16a); + CoxLoss (TOFIX269 269.1); + LengthRegulator (TOFIX251 251.16); + PreferencePairLoss; + MaxPool1D, AvgPool1D (TOFIX251 251.10b); + the five task nodes (TOFIX257); - DatasetInput and its "Input" alias (retired, TOFIX178 4f); + PortfolioWeights (TOFIX129 D10), + TruncatedSVD, Whitening, LinearSolve, LinearProjection (TOFIX129 D9), + ClassicModelPredictor (TOFIX145), ConvTranspose2D, WordEmbeddings (TOFIX152), TestEvaluationNode (TOFIX157),
                                        // MaxAbsScaler, QuantileTransform, PowerTransform (TOFIX129 D2), HypothesisTest (D3), TSNENode, UMAPNode (D5),
                                        // the seven OpenCV image steps (TOFIX178 1.3f), Random Resized Crop, Random Affine,
                                        // Random Perspective, Gaussian Noise, Random Grayscale (TOFIX178 1.6b), IFFTNode, WaveletTransform (TOFIX129 D7),
@@ -148,6 +150,16 @@ void CheckParameterSchema(const cyxwiz::NodeMetadata& metadata) {
         } else {
             Check(parameter.enum_values.empty() && parameter.enum_labels.empty(),
                   "non-choice parameter declares options: " + context);
+        }
+        // A column picker's empty choice says what the node then reads.
+        if (parameter.type == "column") {
+            const std::string empty = cyxwiz::ColumnParameterEmptyChoice(metadata.type, parameter.name);
+            const bool strata = parameter.name == "strata_column";
+            const char* want = !strata ? "(the Data Input's label)"
+                               : metadata.type == gui::NodeType::CoxLoss ? "(none)"
+                               : metadata.type == gui::NodeType::CrossValidationNode ? "(the Cox Loss's strata column)"
+                                                                                       : "";
+            Check(empty == want, "column parameter's empty choice: " + context + " shows '" + empty + "'");
         }
     }
 }

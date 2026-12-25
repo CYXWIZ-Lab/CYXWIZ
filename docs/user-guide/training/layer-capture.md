@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-19
 related:
   - studio-debugger.md
   - inspect-layers.md
@@ -95,7 +95,29 @@ each snapshot's epoch, training loss, validation loss, validation accuracy
 (or MAE) and size on disk, with **Open in Model > Layers**. For a Local
 Debug run, Compare sets the run against the latest one.
 
+## Follow a recorded computation
+
+1. In **Overview > Runs**, choose a training run that kept snapshots.
+2. In **Training > Loss & metrics**, select an epoch on the curve. The curve
+   can include epochs without a snapshot. Choose a recorded epoch to see tensors.
+3. In **Model > Layers**, select a call. A split can have several outputs
+   and a merge can have several inputs. Check the pin order when you
+   compare each output with the next input. A capture size limit can
+   leave individual values unavailable.
+4. In **Model > Graph path**, follow the connections saved with the run.
+   A node can appear on the graph without a recorded computation.
+5. In **Training > Gradients**, select a parameter gradient to inspect its
+   recorded values. For a single sample run, choose **Training > Local debug**.
+
+A block such as the Cyx Transformer Decoder keeps the input and final
+output of the block. Its internal repeats share weights and appear as one
+call. A parameter-free operation can have activations without weights or
+parameter gradients.
+
 ## Limits
+
+- Paired speech captures use the named sample and its lengths. Local Debug
+  supports one loss. Training snapshots with multiple losses omit gradients.
 
 - Data that cannot hand over an item by number (token tagging sequences,
   sparse features in training) has no training snapshots; the log says

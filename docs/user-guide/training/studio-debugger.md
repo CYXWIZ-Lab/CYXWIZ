@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-21
 related:
   - layer-capture.md
   - inspect-layers.md
@@ -21,6 +21,9 @@ The Studio Debugger runs your graph on one item of your data before you
 spend time on full training (**Local Debug**, F6), and shows what every
 step found. A passed Local Debug means the data reaches the model, the
 shapes fit, the loss is computed and gradients flow back to every weight.
+
+For a guided example, [debug a digit classifier](../../tutorials/studio-debugger.md)
+and [watch tensors and pause training](../../tutorials/studio-debugger-watches.md).
 
 ## Before you start
 
@@ -54,7 +57,7 @@ shapes fit, the loss is computed and gradients flow back to every weight.
 | --- | --- |
 | **Full Workflow** | Compile, Preflight, Smoke Run and Local Debug in turn, and collects runtime evidence. Every required step must pass; a Smoke Run the graph does not support is skipped, not failed. |
 | **Preflight** | Compiles the graph and checks the dataset, preprocessing, shapes, loss and training readiness, without running the model. |
-| **Local Debug** | Compiles and checks the graph, then runs the picked sample through forward, loss, backward, gradient and optimizer checks. Timings are wall-clock times on the host, not device kernel times. |
+| **Local Debug** | Compiles and checks the graph, then uses the selected compute device to run the picked sample through forward, loss, backward, gradient and optimizer checks. Timings are wall-clock times on the host, not device kernel times. |
 | **Smoke Run** | Runs preprocessing and a short real-data training sample. Text graphs only; for other graphs the mode reads *(not for this graph)* and its tooltip says why. |
 | **Runtime Trace** | Reads the latest training trace (status, warnings, transfers, synchronisations, fallbacks) and crash evidence. It does not run the graph. |
 
@@ -76,24 +79,38 @@ synthetic sample instead; the Sample line then says *a synthetic sample
 (seed 1337)* and a warning gives the reason. Data that a reopened project
 has not loaded yet loads first, as for Train.
 
+For an in-memory Arrow table connected to **Data Split**, open **Debug** on
+the split node after **Local Debug**. The trace shows which part contains
+the selected row. Its training, validation and test counts cover the
+prepared table before class balancing. Changing **Sample** and running
+again changes the row you inspect without changing the split.
+
+For a paired speech graph with one loss, Local Debug takes a real sample
+and reads the parts wired to the model and the loss. It uses each part's
+recorded length to handle padding. If the named sample is unavailable,
+check the dataset and target connection before running again.
+
 ## Read the run
 
-The rail on the left lists the debugger's sections; a dot beside a section
-takes the colour of what it found. Under them, **Steps this run** lists the
-run's steps with their state (hover a step for its detail).
+Select a section in the row across the top. The list button on the left
+shows the graph outline or recorded layers. For a completed debug run,
+**Steps this run** shows each step's state. Hover a step for details.
+In narrow panels, use the list and inspector buttons to switch panes.
 
 | Section | Views | What you read there |
 | --- | --- | --- |
-| **Overview** | **Summary**, **Runs**, **Compare** | The outcome, the sample and the device; the saved runs; one run against another. See [Training runs and their snapshots](layer-capture.md#training-runs-and-their-snapshots). |
-| **Data** | One view | The batch as the model receives it, after the data steps. |
-| **Model** | **Layers**, **Construction**, **Shape comparison**, **Graph path** | What every layer held ([Inspect the layers](inspect-layers.md)), how the model was built from the graph, expected against observed shapes, and the path through the graph. |
-| **Training** | **Gradients**, **Loss & metrics** | Gradient health per layer; how the loss and the metrics were computed. |
-| **Runtime** | **Execution**, **Timeline**, **Data preparation**, **Backend**, **Tensors**, **Memory**, **Crash** | Where the time and memory went, which back end ran each step, and the last crash's evidence. |
-| **Diagnostics** | One view | The Studio events of the run. |
+| **Overview** | **Summary**, **Runs**, **Compare** | Review outcomes, inspect [snapshots](layer-capture.md#training-runs-and-their-snapshots), [compare saved values](../../tutorials/studio-debugger-differences.md) or [follow backward history](../../tutorials/studio-debugger-backward.md). |
+| **Data** | One view | The first prepared batch when a Smoke Run stored one. |
+| **Model** | **Layers**, **Construction**, **Shape comparison**, **Graph path**, **Recorded tensor** | Inspect [layer values](inspect-layers.md) or follow a saved graph. **Recorded tensor** opens values from a training capture. Construction and shape comparison use the local trace. |
+| **Training** | **Loss & metrics**, **Gradients**, **Local debug** | Pick an epoch on a saved training curve and inspect its captured parameter gradients. Choose **Local debug** for the single sample’s gradient health and loss calculation. |
+| **Runtime** | **Execution**, **Timeline**, **Data Loader**, **Data preparation**, **Backend**, **Tensors**, **Memory**, **Crash**, **Breakpoints**, **Watches** | Check worker activity, device placement, timing, memory and crash evidence. Pause local training or scan saved outputs. |
+| **Diagnostics** | **Error codes** and **Studio events** | Search messages, nodes and sources. Select a row to see details. |
+| **Replay** | **Nodes**, **Epochs**, **Events** when available | Follow recorded calls and inspect saved tensors. |
 
-The right column has three tabs: **Inspector** (the selected trace, node or
-item), **Issues (n)** (what the run found) and **Fixes (n)** (what to
-change, per node).
+The right pane follows your selection. In the debug run, **Inspector**
+shows the selected trace, node or item. **Issues** and **Fixes** list
+findings and recommended changes. Runtime and Diagnostics show details
+for the selected event or watch.
 
 ## The debugger and the canvas
 
@@ -124,7 +141,7 @@ including early stopping. It then becomes historical training evidence.
 Selecting a saved debugger run keeps that run's evidence; later training
 does not replace it.
 
-The gear button at the right of the debugger's toolbar (*Debugger options*)
+The **Settings** button at the right of the debugger's toolbar
 opens:
 
 | Group | Option | What it does |
@@ -132,6 +149,7 @@ opens:
 | DATA | **Rebuild prepared data on the next run** | The next run prepares the dataset again (TF-IDF, encoders, ...) instead of reusing the copy it shares with Train. Applies to one run. |
 | VIEW | **Show trace timeline** | Shows or hides the trace timeline under the run. |
 | VIEW | **Wide inspector** | Widens the inspector on the right. |
+| VIEW | **Inspector width (px)** and **Trace height (px)** | Set preferred pane sizes. The available space limits the actual size. |
 | VIEW | **Reset pane sizes** | Puts the inspector and the timeline back to their first sizes and hides the timeline. |
 | TRACE CAPTURE | **Persist training trace to disk** | Writes the training trace to disk while training runs, so a crash leaves evidence. |
 | TRACE CAPTURE | **Write every N events** | How often it writes (at least 1). These routine writes are made beside training, so they do not slow its steps; a warning, a failure, a checkpoint and the run's start and end are written at once. Lower gives better crash evidence; higher writes less. |

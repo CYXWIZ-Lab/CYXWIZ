@@ -72,9 +72,13 @@ af::array AsRows(const af::array& values, const std::vector<size_t>& shape) {
 }
 
 // Each row's last real step as a row of AsRows: b + batch * (length[b] - 1).
+// A row with no step left after the windows (LastIndex -1) names its step 0,
+// which the layer holds at 0 and whose gradient it drops, as every step past
+// a row's length.
 af::array LastStepRows(const SequenceLengths& lengths) {
+    const af::array last = lengths.LastIndex().GetSemanticArray();
     return (af::range(af::dim4(static_cast<dim_t>(lengths.Batch())), 0, s32) +
-            static_cast<int>(lengths.Batch()) * lengths.LastIndex().GetSemanticArray())
+            static_cast<int>(lengths.Batch()) * af::select(last > 0, last, 0.0).as(s32))
         .as(s32);
 }
 
@@ -208,6 +212,18 @@ af::array ValidSteps(const SequenceLengths& lengths) {
 af::array StepRows(const af::array& valid_steps, int t, dim_t width) {
     return af::tile(af::moddims(valid_steps(t, af::span), af::dim4(valid_steps.dims(1), 1)), 1,
                     static_cast<unsigned>(width));
+}
+
+af::array LevelInput::At(int t) const {
+    return af::moddims(steps(t + first, af::span, af::span), af::dim4(steps.dims(1), steps.dims(2)));
+}
+
+LevelInput ReadLevelInput(const std::vector<Tensor>& inputs, const std::vector<Tensor>& hidden_states,
+                          const std::vector<Tensor>& dropout_masks, int level) {
+    const size_t index = static_cast<size_t>(level);
+    const bool dropped = level > 0 && index - 1 < dropout_masks.size();
+    if (level == 0 || dropped) return {inputs[index].GetSemanticArray(), 0};
+    return {hidden_states[index - 1].GetSemanticArray(), 1};
 }
 
 Tensor MakeDropoutMask(const std::vector<size_t>& shape, float dropout) {

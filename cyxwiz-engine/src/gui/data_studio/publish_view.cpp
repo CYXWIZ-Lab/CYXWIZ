@@ -50,13 +50,12 @@ std::string ProjectRelative(const std::string& path) {
 void PublishView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::GraphNode>& nodes,
                            const std::string& active_dataset) {
     editor_ = editor;
-    nodes_ = nodes;
     const auto& pm = ProjectManager::Instance();
-    rows_ = studio::OutputRows(nodes_, pm.GetProjectRoot(), pm.GetExportsPath());
+    rows_ = studio::OutputRows(nodes, pm.GetProjectRoot(), pm.GetExportsPath());
 
     targets_.clear();
     int active = -1, last_step = -1;
-    for (const auto& n : nodes_) {
+    for (const auto& n : nodes) {
         studio::Job job;
         if (!studio::JobOf(n.type, job) || n.type == ::gui::NodeType::Subgraph) continue;
         if (n.type != ::gui::NodeType::DataInput && job != studio::Job::Prepare) continue;

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <memory>
 #include <vector>
 
 namespace cyxwiz::studio {
@@ -35,7 +36,8 @@ struct GraphNode {
     std::string dataset_name;  // a Data Input's registry name once loaded ("documents_train")
     std::string time_column;   // a Data Input's time column (Explore > Series and Forecast take it first)
     bool recipe = false;       // a Preparation Recipe (a Subgraph)
-    int recipe_steps = 0;
+    std::vector<int> recipe_steps;  // display order, including steps needing repair
+    int recipe_output = -1;         // bound primary output, only for a usable recipe
     std::vector<int> input_from;  // the node linked to each input pin, in pin order (-1: none)
     std::string balance;       // a Data Loader's balance mode
     std::map<std::string, std::string> parameters;  // checks, validators and outputs: their settings (Validate, Publish)
@@ -44,11 +46,15 @@ struct GraphNode {
     int64_t rows = -1, columns = -1;
     double seconds = 0.0;
     std::string outcome, error, output_dataset, finished_at;
+    int64_t finished_unix_ms = 0;  // orders it against a cross-validation (finished_at is for display)
     std::string written_path;  // the file an output node wrote (Publish)
     std::string fitted_state;  // the fitted values a fitting node saved or applied
     // Its other output pins' tables: (pin name, registry table), e.g. a Cox
     // Model's ("Coefficients", "ds_operator_..._pin2").
     std::vector<std::pair<std::string, std::string>> pin_tables;
+    uint64_t completion_id = 0;  // Process-local, stable across cache hits. The clock is display-only.
+    bool stale = false;  // Previous result only. Do not offer it as a current table.
+    std::string ResultStamp() const { return completion_id ? std::to_string(completion_id) : finished_at; }
 };
 
 // The name of a node's output pin `pin` for its run's table there ("Coefficients"),
@@ -76,6 +82,18 @@ struct Input {
     // generation previews, and the latest test run's rows (test_predictions).
     size_t preview_runs = 0;
     int64_t test_rows = 0;
+    // Cross-validation and learning-curve runs finished this session: the
+    // Results stage's words ("" for a failed or cancelled run), the footer's
+    // line and the clock time it finished ("HH:MM:SS", as a node's).
+    struct FinishedEvaluation {
+        std::string stage;
+        std::string line;
+        std::string finished_at;  // "HH:MM:SS", shown
+        bool failed = false;
+        bool cancelled = false;
+        int64_t finished_unix_ms = 0;  // compared with the node runs' (the clock text wraps at midnight)
+    };
+    std::vector<FinishedEvaluation> evaluations;
 };
 
 enum class Tone { Plain, Ok, Warn, Error };
@@ -173,6 +191,10 @@ struct View {
     TrainingReader training;   // what training reads
 };
 
+// Populate canvas links in pin order, resolving recipe outputs for training.
+void ConnectInputs(std::vector<GraphNode>& rows, const std::vector<gui::MLNode>& nodes,
+                   const std::vector<gui::NodeLink>& links);
+
 View Build(const Input& input);
 
 // What training makes of `dataset` (a registry name): This when it is the
@@ -190,7 +212,22 @@ struct StepRow {
     Tone tone = Tone::Plain;
     bool sql = false;          // edited in place (an SQL Query step)
 };
+StepRow StepRowOf(const GraphNode& node);
 std::vector<StepRow> StepRows(const std::vector<GraphNode>& steps);
+
+// Prepare and Validate share the immutable rows and index of a single
+// refresh. A view retaining the previous snapshot never borrows editor data.
+class GraphSnapshot {
+public:
+    explicit GraphSnapshot(std::vector<GraphNode> nodes = {});
+    const std::vector<GraphNode>& Nodes() const;
+    const GraphNode* Find(int id) const;
+    int RecipeOf(int id) const;
+
+private:
+    struct Storage;
+    std::shared_ptr<const Storage> storage_;
+};
 
 // The split a dataset name ends in ("documents_train" -> "train", stem
 // "documents"); "" when none.

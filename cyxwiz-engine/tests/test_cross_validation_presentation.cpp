@@ -3,12 +3,24 @@
 // species from bill length and body mass): the headline with its spread, the
 // range and the single test beside it, the fold that stands out, the learning
 // curve's plateau and gap, a regression's MAE, progress and the shares field.
+// A time-to-event graph (TOFIX272 272.2, approved mockup): 5 folds x 3
+// repeats scored by the C-index, the repeat filter and its mean row (M1),
+// the strata, best-epoch and events chips (M2), a stratum lower in most
+// folds (M3), the validation C-index in the progress line (M4), too few
+// events (M7), the live table and the node's settings line. A classifier's
+// folds with a validation part publish their best epoch's validation loss;
+// CSV names and texts with a comma or quote are quoted (RFC 4180).
 
 #include "../src/core/cross_validation_presentation.h"
+#include "../src/core/test_executor.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -47,7 +59,7 @@ CrossValidationOutcome PenguinsFolds() {
 }
 
 void CheckCrossValidation() {
-    const CrossValidationView v = BuildCrossValidationView(PenguinsFolds(), 0.985);
+    const CrossValidationView v = BuildCrossValidationView(PenguinsFolds(), SingleTest{CrossValidationTarget::Classes, 0.985});
     Check(v.headline == "Accuracy 94.6% \xC2\xB1 1.7 over 5 folds", "headline: " + v.headline);
     Check(v.pills.size() == 4 && v.pills[0] == "macro F1 0.945 \xC2\xB1 0.017" && v.pills[2] == "range 92.4% .. 97.0%" &&
               v.pills[3] == "2 min 41 s",
@@ -57,19 +69,47 @@ void CheckCrossValidation() {
           "sentence: " + v.sentence);
     Check(v.rows.size() == 5 && v.rows[4].flagged && !v.rows[0].flagged && Has(v.note, "Fold 5's loss is high (0.245)"),
           "fold 5 stands out: " + v.note);
-    Check(v.rows[0].scores[0] == "94.0%" && v.rows[0].train_rows == "266" && v.mean.scores[0] == "94.6%", "fold rows and mean");
+    Check(v.headers.size() == 6 && v.headers[0] == "Fold" && v.headers[3] == "accuracy" && v.rows[0].cells[3] == "94.0%" &&
+              v.rows[0].cells[1] == "266" && v.mean.cells[0] == "mean" && v.mean.cells[3] == "94.6%" && v.filters.empty() &&
+              v.watch_column == 5,
+          "fold rows and mean");
     Check(Has(v.note, "and its accuracy low"), "fold 5's accuracy is low too: " + v.note);
     CrossValidationOutcome confident = PenguinsFolds();
     confident.runs[4].val.accuracy = 0.973;  // the highest accuracy, the highest loss (seen in the Engine)
     Check(Has(BuildCrossValidationView(confident).note, "though its accuracy is not low: a few mistakes made with great confidence"),
           "high loss, high accuracy: " + BuildCrossValidationView(confident).note);
     Check(v.bars.size() == 5 && v.percent && v.bars_label == "accuracy", "bars");
-    Check(Has(BuildCrossValidationView(PenguinsFolds(), 0.95).sentence, "The single test's 95.0% is inside that range."), "a test inside the range");
+    Check(Has(BuildCrossValidationView(PenguinsFolds(), SingleTest{CrossValidationTarget::Classes, 0.95}).sentence,
+              "The single test's 95.0% is inside that range."),
+          "a test inside the range");
+    Check(!Has(BuildCrossValidationView(PenguinsFolds(), SingleTest{CrossValidationTarget::Numbers, 0.95}).sentence, "single test"),
+          "a test of another kind is not set beside the folds");
     Check(!Has(BuildCrossValidationView(PenguinsFolds()).sentence, "single test"), "no test: not mentioned");
     const std::string csv = OutcomeCsv(PenguinsFolds());
-    Check(csv.rfind("fold,share,train_rows,val_rows,val_accuracy,val_macro_f1,val_loss,epochs,seconds\n1,1,266,67,0.9403,", 0) == 0 &&
-              Has(csv, "\n5,1,267,66,0.9242,0.9244,0.2452,") && Has(csv, "# rows used,333"),
+    Check(csv.rfind("repeat,fold,share,train_rows,val_rows,val_accuracy,val_macro_f1,val_loss,epochs,seconds\n1,1,1,266,67,0.9403,", 0) == 0 &&
+              Has(csv, "\n1,5,1,267,66,0.9242,0.9244,0.2452,") && Has(csv, "# kind,classes") && Has(csv, "# rows used,333"),
           "csv: " + csv.substr(0, 140));
+
+    // With a validation part: each fold's best epoch and its validation loss.
+    CrossValidationOutcome validated = PenguinsFolds();
+    validated.validation_part = true;
+    validated.validation_share = 0.1 / 0.9;
+    for (size_t k = 0; k < validated.runs.size(); ++k) {
+        validated.runs[k].fit_val_rows = 30;
+        validated.runs[k].best_epoch = 10 + static_cast<int>(k);
+        validated.runs[k].best_val_loss = 0.1 + 0.01 * static_cast<double>(k);
+    }
+    const CrossValidationView vv = BuildCrossValidationView(validated);
+    Check(vv.headers == std::vector<std::string>{"Fold", "training rows", "validation rows", "held-out rows", "best epoch",
+                                                 "best val loss", "accuracy", "macro F1", "val loss"} &&
+              vv.rows[0].cells[4] == "10" && vv.rows[0].cells[5] == "0.100" && vv.mean.cells[4] == "median 12" &&
+              vv.mean.cells[5] == "0.120" && vv.watch_column == 8,
+          "best val loss column");
+    Check(Has(vv.rows_line, "Each fold's validation part: 11% of its training rows."), "validation share: " + vv.rows_line);
+    const std::string vcsv = OutcomeCsv(validated);
+    Check(vcsv.rfind("repeat,fold,share,train_rows,val_rows,fit_val_rows,best_epoch,best_val_loss,val_accuracy,", 0) == 0 &&
+              Has(vcsv, "\n1,1,1,266,67,30,10,0.1,0.9403,") && Has(vcsv, "# validation share,0.1111111111"),
+          "csv with a validation part: " + vcsv.substr(0, 160));
 }
 
 void CheckLearningCurve() {
@@ -125,7 +165,7 @@ void CheckLearningCurve() {
 void CheckRegression() {
     CrossValidationOutcome o;
     o.ok = true;
-    o.regression = true;
+    o.kind = CrossValidationTarget::Numbers;
     const double mae[] = {318.2, 300.5, 340.0, 290.4, 600.0};
     for (int k = 0; k < 5; ++k) {
         CrossValidationRun r;
@@ -135,8 +175,8 @@ void CheckRegression() {
         r.val.r2 = 0.7;
         o.runs.push_back(r);
     }
-    const CrossValidationView v = BuildCrossValidationView(o, 318.2);
-    Check(v.headline.rfind("MAE 369.8 \xC2\xB1 ", 0) == 0 && v.columns[0] == "MAE" && !v.percent, "regression headline: " + v.headline);
+    const CrossValidationView v = BuildCrossValidationView(o, SingleTest{CrossValidationTarget::Numbers, 318.2});
+    Check(v.headline.rfind("MAE 369.8 \xC2\xB1 ", 0) == 0 && v.headers[3] == "MAE" && !v.percent, "regression headline: " + v.headline);
     Check(Has(v.sentence, "expect an error of about 369.8 on new rows.") && Has(v.sentence, "inside that range"), "regression sentence: " + v.sentence);
     Check(v.rows[4].flagged && Has(v.note, "Fold 5's MAE (600.0) stands apart"), "a hard fold: " + v.note);
 }
@@ -149,8 +189,43 @@ void CheckProgressAndShares() {
     p.folds = 5;
     p.epoch = 22;
     p.epochs = 40;
-    const std::string line = ProgressLine(p, 62.0);
-    Check(line.rfind("Fold 3 of 5 \xC2\xB7 epoch 22 of 40 \xC2\xB7 about ", 0) == 0 && Has(line, " left"), "progress: " + line);
+    // Two trainings finished, 18 s each; the third has run 4 s: 3 left at
+    // 18 s less the 4 s spent, whatever the epochs say.
+    CrossValidationRun took;
+    took.seconds = 18.0;
+    const std::string line = ProgressLine(p, 40.0, {took, took});
+    Check(line == "Fold 3 of 5 \xC2\xB7 epoch 22 of 40 \xC2\xB7 about 50 s left", "progress: " + line);
+    // The same run after 30 s of compiling and preparing its data: the clock
+    // starts at the first fold, so the running fold still counts (not
+    // "about 40 s left", as when the preparation counted as time in it).
+    FoldClock clock;
+    CrossValidationProgress preparing;  // no run yet
+    clock.Progress(preparing, 10.0);
+    CrossValidationProgress fold1 = p;
+    fold1.run = 1;
+    clock.Progress(fold1, 30.0);
+    clock.Progress(p, 66.0);  // a later fold does not move it
+    const std::string after_preparation = ProgressLine(p, clock.InFolds(70.0), {took, took});
+    Check(clock.InFolds(70.0) == 40.0 && after_preparation == line, "time left after a long preparation: " + after_preparation);
+    Check(FoldClock{}.InFolds(70.0) == 0.0, "no fold yet: no time in folds");
+    // The first training of 15, 114 of 300 epochs in 18 s: at most about 12 min
+    // more, "up to" since its validation part may stop it early.
+    CrossValidationProgress first;
+    first.run = 1;
+    first.runs = 15;
+    first.fold = 1;
+    first.folds = 5;
+    first.epoch = 114;
+    first.epochs = 300;
+    first.validation_part = true;
+    first.may_stop_early = true;
+    const std::string first_line = ProgressLine(first, 18.0);
+    Check(first_line == "Fold 1 of 5 \xC2\xB7 epoch 114 of 300 \xC2\xB7 up to 12 min left", "first training: " + first_line);
+    first.may_stop_early = false;
+    Check(Has(ProgressLine(first, 18.0), "about 12 min left"),
+          "a validation part without early stopping trains every epoch: about");
+    first.validation_part = false;
+    Check(Has(ProgressLine(first, 18.0), "about 12 min left"), "without a validation part it trains every epoch: about");
     p.waiting = "Waiting for the GPU: another training run is using NVIDIA GeForce GTX 1050 Ti";
     Check(ProgressLine(p, 62.0) == "Fold 3 of 5 \xC2\xB7 " + p.waiting, "a fold waiting for the GPU says why: " + ProgressLine(p, 62.0));
     std::vector<double> shares;
@@ -163,6 +238,204 @@ void CheckProgressAndShares() {
     Check(!ParseShares("50%", shares, error) && Has(error, "two shares"), "one share refused: " + error);
 }
 
+// 5 folds x 3 repeats of a time-to-event graph with a validation part and
+// strata A / B: C-index 0.70 .. 0.76 with repeat 2's fold 1 at 0.670, B
+// lower than A in 11 of the 15 trainings, 156 or 157 held-out events each.
+CrossValidationOutcome TimeToEventFolds() {
+    CrossValidationOutcome o;
+    o.ok = true;
+    o.kind = CrossValidationTarget::TimeToEvent;
+    o.folds = 5;
+    o.repeats = 3;
+    o.validation_part = true;
+    o.validation_share = 0.15 / 0.85;
+    o.strata_column = "variant";
+    o.rows = 1275;
+    o.events = 781;
+    o.test_rows_left_out = 225;
+    o.seconds = 95.0;
+    const double c[] = {0.731, 0.744, 0.722, 0.755, 0.738, 0.670, 0.729, 0.741, 0.733, 0.736,
+                        0.728, 0.750, 0.735, 0.739, 0.742};
+    const int epochs[] = {74, 29, 80, 66, 100, 52, 74, 91, 70, 74, 63, 74, 85, 77, 74};
+    for (int i = 0; i < 15; ++i) {
+        CrossValidationRun r;
+        r.repeat = i / 5 + 1;
+        r.fold = i % 5 + 1;
+        r.train_rows = 867;
+        r.fit_val_rows = 153;
+        r.val_rows = 255;
+        r.val.events = i % 5 == 0 ? 157 : 156;
+        r.val.c_index = c[i];
+        r.val.c_index_text = "C-index";
+        // B lower than A in 11 of 15: i = 0..10.
+        const double gap = i < 11 ? 0.04 : -0.01;
+        r.val.strata = {{"A", 128, c[i] + gap / 2.0}, {"B", 127, c[i] - gap / 2.0}};
+        r.best_epoch = epochs[i];
+        r.best_val_c_index = c[i] + 0.01;
+        r.epochs = 100;
+        o.runs.push_back(r);
+    }
+    return o;
+}
+
+void CheckTimeToEvent() {
+    const CrossValidationOutcome o = TimeToEventFolds();
+    const CrossValidationView v = BuildCrossValidationView(o, SingleTest{CrossValidationTarget::TimeToEvent, 0.739});
+    Check(v.headline == "C-index 0.733 \xC2\xB1 0.019 over 5 folds \xC3\x97 3 repeats", "headline: " + v.headline);
+    // M2: strata means, range, best epoch median (range), events per fold.
+    Check(v.pills.size() == 5 && v.pills[0] == "variant A 0.746 \xC2\xB7 B 0.720" &&
+              v.pills[1] == "range 0.670 .. 0.755" && v.pills[2] == "best epoch 74 (29 .. 100)" &&
+              v.pills[3] == "156-157 events per fold" && v.pills[4] == "1 min 35 s",
+          "chips: " + v.pills[0] + " | " + v.pills[1] + " | " + v.pills[2] + " | " + v.pills[3]);
+    Check(Has(v.sentence, "Each fold puts 0.670 to 0.755 of its comparable pairs in the right order, so expect a C-index of "
+                          "about 0.73 on new rows.") &&
+              Has(v.sentence, "The single test's 0.739 is inside that range."),
+          "sentence: " + v.sentence);
+    Check(v.rows_line == "1,275 rows used (781 events); the graph's 225 test rows were left out. Each fold's validation part: "
+                         "18% of its training rows.",
+          "rows line: " + v.rows_line);
+    // RFC 4180: a stratum, target or strata column with a comma or quote is quoted.
+    CrossValidationOutcome quoted = o;
+    quoted.target = "time, days";
+    quoted.strata_column = "site \"x\"";
+    for (auto& r : quoted.runs) r.val.strata = {{"north, east", 128, 0.7}, {"B", 127, 0.7}};
+    const std::string qcsv = OutcomeCsv(quoted);
+    Check(Has(qcsv, ",val_c_index_B,\"val_c_index_north, east\",") && Has(qcsv, "# target,\"time, days\"") &&
+              Has(qcsv, "# strata column,\"site \"\"x\"\"\""),
+          "quoted csv: " + qcsv.substr(0, 200));
+    Check(v.headers == std::vector<std::string>{"Repeat", "Fold", "training rows", "validation rows", "held-out rows", "events",
+                                                "best epoch", "val C-index", "C-index", "variant A", "variant B"},
+          "time-to-event columns, no accuracy");
+    Check(v.rows.size() == 15 && v.rows[5].flagged && v.rows[5].cells[0] == "2" && v.rows[5].cells[1] == "1" &&
+              v.rows[5].cells[8] == "0.670" && v.watch_column == 8,
+          "repeat 2, fold 1 stands out");
+    Check(Has(v.note, "Repeat 2, fold 1 scores 0.670, below the mean less 1.5 standard deviations (0.704): its rows are harder to rank."), "flag note: " + v.note);
+    // M3: the stratum lower in most folds.
+    Check(Has(v.note, "Variant B scores lower than A in 11 of 15 folds."), "strata sentence: " + v.note);
+    Check(v.mean.cells[0] == "mean" && v.mean.cells[2] == "867" && v.mean.cells[3] == "153" && v.mean.cells[6] == "median 74",
+          "mean row of every repeat");
+    Check(v.bars.size() == 15 && v.bar_flagged[5] && !v.bar_flagged[0] && v.bars_label == "C-index" && !v.percent, "bars");
+    // M1: the repeat filter; the mean row follows it, the bars stay.
+    Check(v.filters == std::vector<std::string>{"All repeats", "Repeat 1", "Repeat 2", "Repeat 3"} && v.filter == 0, "filters");
+    const CrossValidationView r3 = BuildCrossValidationView(o, std::nullopt, 3);
+    double mean3 = 0.0;
+    for (size_t i = 10; i < 15; ++i) mean3 += *o.runs[i].val.c_index / 5.0;
+    char text[16];
+    std::snprintf(text, sizeof(text), "%.3f", mean3);
+    Check(r3.filter == 3 && r3.rows.size() == 5 && r3.rows[0].cells[0] == "3" && r3.mean.cells[0] == "mean 3" &&
+              r3.mean.cells.size() > 8 && r3.mean.cells[8] == text && r3.bars.size() == 15 &&
+              std::count(r3.bar_shown.begin(), r3.bar_shown.end(), true) == 5 && !r3.bar_shown[0] && r3.bar_shown[14],
+          "repeat 3 shown: mean " + (r3.mean.cells.size() > 8 ? r3.mean.cells[8] : std::string()) + " (" + text + ")");
+    Check(BuildCrossValidationView(o, std::nullopt, 7).filter == 3, "a filter past the repeats is clamped");
+    // A narrow panel scrolls the table sideways with Repeat and Fold kept in view.
+    Check(r3.frozen_columns == 2 && r3.headers[0] == "Repeat" && r3.headers[1] == "Fold" &&
+              BuildCrossValidationView(PenguinsFolds()).frozen_columns == 1,
+          "the columns naming a training stay in view: Repeat and Fold, or Fold alone");
+    // Data Studio's Results stage and footer after the run.
+    const FinishedRunLine done = FinishedRun(o, false);
+    Check(done.stage == "cross-validation: 5 folds \xC3\x97 3 repeats" && !done.failed &&
+              done.line.starts_with("Cross-validation \xC2\xB7 " + v.headline + " \xC2\xB7 "),
+          "finished run: " + done.stage + " | " + done.line);
+    CrossValidationOutcome broke = o;
+    broke.ok = false;
+    broke.error = "the graph has no Data Split";
+    const FinishedRunLine failed = FinishedRun(broke, false);
+    Check(failed.failed && failed.stage.empty() && failed.line == "Cross-validation failed: the graph has no Data Split",
+          "failed run: " + failed.line);
+    broke.cancelled = true;
+    Check(FinishedRun(broke, true).cancelled && FinishedRun(broke, true).line == "Learning curve cancelled", "cancelled run");
+    // The results belong to the graph they ran on: another graph loaded (a
+    // new generation) or another project drops them.
+    const std::string ran_on = GraphIdentity("D:/projects/a", 4);
+    Check(OutcomeBelongs(ran_on, GraphIdentity("D:/projects/a", 4)) && !OutcomeBelongs(ran_on, GraphIdentity("D:/projects/a", 5)) &&
+              !OutcomeBelongs(ran_on, GraphIdentity("D:/projects/b", 4)) && OutcomeBelongs("", GraphIdentity("D:/projects/b", 9)),
+          "results show only under the graph and project they ran on");
+
+    // M4: the running fold's validation C-index.
+    CrossValidationProgress p;
+    p.run = 8;
+    p.runs = 15;
+    p.fold = 3;
+    p.folds = 5;
+    p.repeat = 2;
+    p.repeats = 3;
+    p.epoch = 41;
+    p.epochs = 100;
+    p.kind = CrossValidationTarget::TimeToEvent;
+    p.validation_part = true;
+    p.val_c_index = 0.7312;
+    const std::vector<CrossValidationRun> seven(o.runs.begin(), o.runs.begin() + 7);
+    const std::string line = ProgressLine(p, 300.0, seven);
+    Check(line.rfind("Repeat 2 of 3 \xC2\xB7 fold 3 of 5 \xC2\xB7 epoch 41 of 100 \xC2\xB7 val C-index 0.731 \xC2\xB7 about ", 0) == 0 &&
+              Has(line, " left"),
+          "progress: " + line);
+    const LiveTable live = BuildLiveTable({o.runs[0], o.runs[1]}, p, false);
+    Check(live.headers == std::vector<std::string>{"Repeat", "Fold", "training rows", "validation rows", "held-out rows", "events",
+                                                   "best epoch", "val C-index", "C-index"} &&
+              live.rows.size() == 2 && live.rows[0][0] == "1" && live.rows[0][5] == "157" && live.rows[0][8] == "0.731",
+          "the live table");
+    Check(live.frozen_columns == 2, "the live table keeps Repeat and Fold in view");
+    CrossValidationProgress classes;
+    classes.folds = 5;
+    Check(BuildLiveTable({PenguinsFolds().runs[0]}, classes, false).headers ==
+              std::vector<std::string>{"Fold", "training rows", "validation rows", "accuracy"},
+          "classes keep accuracy in the live table");
+
+    // M7: too few events.
+    Check(TooFewEventsReason(5, 1) == "Too few events for 5 folds: the smallest fold would hold 1 event", "one event");
+    Check(TooFewEventsReason(5, 0) == "Too few events for 5 folds: the smallest fold would hold 0 events", "no events");
+    Check(TooFewEventsReason(5, 2).empty(), "two events are enough");
+    GraphTarget target;
+    target.kind = CrossValidationTarget::TimeToEvent;
+    target.loss_strata_column = "variant";
+    target.validation_share = 0.15 / 0.85;
+    target.split_test = 0.15;
+    target.events = 9;
+    CrossValidationSettings settings;
+    settings.folds = 5;
+    Check(FoldSettingsBlocker(target, settings) == "Too few events for 5 folds: the smallest fold would hold 1 event",
+          "Run is blocked: " + FoldSettingsBlocker(target, settings));
+    target.events = 781;
+    Check(FoldSettingsBlocker(target, settings).empty(), "enough events");
+
+    // The node's settings line.
+    settings.repeats = 3;
+    Check(NodeSettingsLine("Cross-Validation", settings, target, false) ==
+              "From the graph's node \"Cross-Validation\": 5 folds \xC3\x97 3 repeats, event shares kept, validation part 18% "
+              "of the training rows, strata variant, seed 42. Edit them in the node.",
+          "node line: " + NodeSettingsLine("Cross-Validation", settings, target, false));
+    settings.strata_column = std::string();
+    settings.validation_part = ValidationPart::Off;
+    Check(Has(NodeSettingsLine("Cross-Validation", settings, target, false), "event shares kept, no strata, seed 42"),
+          "no strata, no validation part: " + NodeSettingsLine("Cross-Validation", settings, target, false));
+
+    // The latest test's C-index.
+    TestingMetrics m;
+    m.time_to_event_mode = true;
+    m.test_c_index = 0.739f;
+    const auto single = SingleTestOf(m);
+    Check(single && single->kind == CrossValidationTarget::TimeToEvent && std::abs(single->value - 0.739) < 1e-6,
+          "a time-to-event test gives its C-index");
+    m.test_c_index = -1.0f;
+    Check(!SingleTestOf(m), "a test without a C-index gives none");
+
+    // The graph's nodes give its kind and the Cox Loss's strata.
+    gui::MLNode cox{};
+    cox.id = 1;
+    cox.type = gui::NodeType::CoxLoss;
+    cox.parameters["strata_column"] = "variant";
+    gui::MLNode split{};
+    split.id = 2;
+    split.type = gui::NodeType::DataSplit;
+    split.parameters = {{"train_ratio", "0.7"}, {"val_ratio", "0.15"}, {"test_ratio", "0.15"}};
+    const GraphTarget from_nodes = GraphTargetOf({cox, split});
+    Check(from_nodes.kind == CrossValidationTarget::TimeToEvent && from_nodes.loss_strata_column == "variant" &&
+              std::abs(from_nodes.validation_share - 0.15 / 0.85) < 1e-9 && std::abs(from_nodes.split_test - 0.15) < 1e-9 &&
+              std::abs(GraphTargetOf({cox}).validation_share - 0.1 / 0.9) < 1e-9,
+          "a Cox Loss graph is time to event");
+    Check(CurveScores(CrossValidationTarget::Numbers)[0] == CurveScore::Mae, "numbers' curve scores");
+}
+
 }  // namespace
 
 int main() {
@@ -170,7 +443,9 @@ int main() {
     CheckLearningCurve();
     CheckRegression();
     CheckProgressAndShares();
+    CheckTimeToEvent();
     std::cout << "cross-validation presentation: headline, range and single test, standing-out fold, learning curve, regression, "
-                 "progress, shares. OK\n";
+                 "progress, shares, time to event with repeats, filter, chips, strata, too few events, best val loss, "
+                 "validation share, quoted csv, frozen columns, finished run, graph-bound results. OK\n";
     return 0;
 }

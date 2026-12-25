@@ -13,6 +13,7 @@
 #include "../core/project_manager.h"
 #include "../core/extension_node_registry.h"
 #include <imgui.h>
+#include <imnodes.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -79,17 +80,20 @@ void NodeEditor::ShowSingleNodeContextMenu() {
 
     // Duplicate
     if (ImGui::MenuItem(ICON_FA_COPY " Duplicate", "Ctrl+D")) {
-        // Select only this node and duplicate
-        selected_node_ids_.clear();
-        selected_node_ids_.push_back(right_clicked_node_id_);
-        DuplicateSelection();
+        DuplicateSelection(right_clicked_node_id_);
         ImGui::CloseCurrentPopup();
+        return;  // Insertion can move the node this menu was reading.
     }
 
     // Delete
     if (ImGui::MenuItem(ICON_FA_TRASH " Delete", "Delete")) {
-        DeleteNode(right_clicked_node_id_);
+        if (CanReplaceGraph("delete a node")) {
+            DeleteNodes({right_clicked_node_id_}, true);
+            if (!FindNodeById(right_clicked_node_id_) && ImNodes::IsNodeSelected(right_clicked_node_id_))
+                ImNodes::ClearNodeSelection(right_clicked_node_id_);
+        }
         ImGui::CloseCurrentPopup();
+        return;  // The menu's node pointer may no longer be valid.
     }
 
     ImGui::Separator();

@@ -628,14 +628,15 @@ void TableViewerPanel::RenderOpening() {
     for (const auto& open : opening_) {
         ImGui::PushID(static_cast<int>(open.task));
         const auto task = AsyncTaskManager::Instance().GetTask(open.task);
-        const TaskInfo info = task ? task->GetInfo() : TaskInfo{};
+        const float progress = task ? task->GetProgress() : 0.0f;
+        const auto status = task ? task->GetStatusMessage() : std::string{};
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(t.accent, ICON_FA_SPINNER);
         ImGui::SameLine();
         ImGui::TextColored(t.text, "Opening %s", open.name.c_str());
         ImGui::SameLine();
-        const std::string detail = std::to_string(static_cast<int>(info.progress * 100.0f + 0.5f)) + "%" +
-                                   (info.status_message.empty() ? "" : " \xC2\xB7 " + info.status_message);
+        const std::string detail = std::to_string(static_cast<int>(progress * 100.0f + 0.5f)) + "%" +
+                                   (status.empty() ? "" : " \xC2\xB7 " + status);
         ImGui::TextColored(t.text_dim, "%s", detail.c_str());
         ImGui::SameLine();
         if (ui::LinkButton("Cancel")) AsyncTaskManager::Instance().Cancel(open.task);

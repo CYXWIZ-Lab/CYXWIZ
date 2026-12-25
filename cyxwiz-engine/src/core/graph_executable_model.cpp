@@ -3,6 +3,7 @@
 #include "training_profile_fence.h"
 
 #include <cyxwiz/debug_hooks.h>
+#include <cyxwiz/device_memory.h>
 
 #include <chrono>
 #include <sstream>
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -393,6 +395,29 @@ std::vector<int> SplitSizes(const CompiledGraphNode& node, const Tensor& input) 
     return {first, static_cast<int>(size) - first};
 }
 
+// The data's rows [N, C*L], channel after channel, as steps [N, L, C].
+Tensor RowsAsSteps(const Tensor& rows, const std::vector<size_t>& sample) {
+    const size_t steps = sample[0], channels = sample[1];
+    const size_t batch = rows.Shape().empty() ? 0 : rows.Shape().front();
+    if (rows.NumElements() != batch * channels * steps) {
+        throw std::runtime_error("GraphExecutableModel: a layer reads the data's rows as [" + std::to_string(steps) +
+                                 " steps, " + std::to_string(channels) + " features], and the batch is " +
+                                 TensorShapeText(rows.Shape()));
+    }
+    if (channels == 1) return rows.Reshape({batch, steps, 1});
+    return rows.Reshape({batch, channels, steps}).Permute({0, 2, 1});
+}
+
+// The gradient of those steps, back in the rows' shape.
+Tensor StepsAsRows(const Tensor& gradient, const std::vector<size_t>& rows_shape) {
+    if (gradient.Shape().size() != 3) {
+        throw std::runtime_error("GraphExecutableModel: a layer on the data's steps gave the gradient " +
+                                 TensorShapeText(gradient.Shape()) + ", not [N, L, C]");
+    }
+    return gradient.Shape().back() == 1 ? gradient.Reshape(rows_shape)
+                                        : gradient.Permute({0, 2, 1}).Reshape(rows_shape);
+}
+
 // Gradients are kept per output pin: a node with two outputs (Split) gets
 // one gradient per branch, and their shapes differ.
 using PinKey = std::pair<int, int>;
@@ -465,6 +490,16 @@ GraphExecutableModel::GraphExecutableModel(std::unique_ptr<SequentialModel> mode
         throw std::invalid_argument(
             "GraphExecutableModel requires an available data-to-loss graph plan");
     }
+    const std::vector<size_t>* rows_as_steps = nullptr;
+    for (const CompiledGraphEdge& edge : plan_.edges) {
+        if (edge.rows_as_steps.empty()) continue;
+        if (edge.rows_as_steps.size() != 2 || edge.rows_as_steps[0] == 0 || edge.rows_as_steps[1] == 0 ||
+            (rows_as_steps && *rows_as_steps != edge.rows_as_steps)) {
+            throw std::invalid_argument("GraphExecutableModel: every layer that reads the data's rows as steps needs "
+                                        "one [steps, features] sample");
+        }
+        rows_as_steps = &edge.rows_as_steps;
+    }
     if (!plan_.field_pins.empty() && plan_.field_node_id < 0) {
         throw std::invalid_argument("GraphExecutableModel: the plan has named parts and no node that carries "
                                     "them (field_node_id)");
@@ -484,19 +519,7 @@ GraphExecutableModel::GraphExecutableModel(std::unique_ptr<SequentialModel> mode
                 "GraphExecutableModel requires a linear graph plan: " + reason);
         }
     }
-    node_edges_ = BuildNodeEdges(plan_);
-    if (multi_input_layer) {
-        for (size_t i = 0; i < plan_.nodes.size(); ++i) {
-            const auto& node = plan_.nodes[i];
-            size_t layer = 0;
-            if (!IsLayerNode(node.node_id, &layer)) continue;
-            const Module* module = model_->GetModule(layer);
-            if (module && module->InputCount() > 1) {
-                auto& incoming = node_edges_[i].incoming;
-                incoming = TensorIncomingEdgesByPin(incoming, node);
-            }
-        }
-    }
+    IndexNodeEdges();
     for (const int node_id : graph_op_node_ids_) {
         const auto node = std::find_if(plan_.nodes.begin(), plan_.nodes.end(),
                                        [node_id](const auto& n) { return n.node_id == node_id; });
@@ -527,6 +550,33 @@ GraphExecutableModel::GraphExecutableModel(std::unique_ptr<SequentialModel> mode
                 "GraphExecutableModel graph op requires at least two inputs");
         }
     }
+}
+
+void GraphExecutableModel::IndexNodeEdges() {
+    node_edges_ = BuildNodeEdges(plan_);
+    for (size_t i = 0; i < plan_.nodes.size(); ++i) {
+        const auto& node = plan_.nodes[i];
+        size_t layer = 0;
+        if (!IsLayerNode(node.node_id, &layer)) continue;
+        const Module* module = model_->GetModule(layer);
+        if (module && module->InputCount() > 1) {
+            auto& incoming = node_edges_[i].incoming;
+            incoming = TensorIncomingEdgesByPin(incoming, node);
+        }
+    }
+}
+
+void GraphExecutableModel::RunOnlyPart(CompiledGraphPlan part) {
+    for (const auto& node : part.nodes) {
+        if (std::none_of(plan_.nodes.begin(), plan_.nodes.end(),
+                         [&node](const CompiledGraphNode& n) { return n.node_id == node.node_id; }))
+            throw std::invalid_argument("GraphExecutableModel: node " + std::to_string(node.node_id) +
+                                        " of the part to run is not in the plan");
+    }
+    plan_ = std::move(part);
+    tensor_cache_.clear();
+    data_steps_.reset();
+    IndexNodeEdges();
 }
 
 bool GraphExecutableModel::CanRunLinearPlan(const CompiledGraphPlan& plan,
@@ -647,6 +697,7 @@ Tensor GraphExecutableModel::Forward(const Tensor& input) {
     }
     ReadSequenceLengthsFromInput(input);
     tensor_cache_.clear();
+    data_steps_.reset();
     // The forward's one copy of the batch, shared by every pin it leaves by
     const CachedTensor batch = std::make_shared<const Tensor>(input.Clone());
     ShareTensor(plan_.data_node_id, plan_.data_pin_id, batch);
@@ -671,7 +722,7 @@ Tensor GraphExecutableModel::ForwardFields(const Batch& batch) {
     }
     lengths_given_ = false;
     tensor_cache_.clear();
-    // Each part bound as an input on its own pin of the field node, one copy
+    // Each part bound as an input on the pin it leaves by, one copy
     // per forward, shared by the data steps after it (the feature node hands
     // the audio on). The Dataset pin and an unwired or target part carry
     // nothing.
@@ -682,7 +733,7 @@ Tensor GraphExecutableModel::ForwardFields(const Batch& batch) {
             throw std::runtime_error("the batch has no '" + pin.name + "' part, which the model reads on the " +
                                      pin.name + " pin (the batch has " + BatchShapesText(batch) + ")");
         }
-        ShareTensor(plan_.field_node_id, pin.pin_id, std::make_shared<const Tensor>(field->values.Clone()));
+        ShareTensor(plan_.NodeOf(pin), pin.pin_id, std::make_shared<const Tensor>(field->values.Clone()));
     }
     return RunPlan();
 }
@@ -691,9 +742,9 @@ Tensor GraphExecutableModel::RunPlan() {
     for (size_t pos = 0; pos < plan_.nodes.size(); ++pos) {
         const auto& node = plan_.nodes[pos];
         const auto& incoming = node_edges_[pos].incoming;
-        // The field node's pins hold the parts ForwardFields gave: a data
-        // step's hand-on never runs there.
-        if (node.node_id == plan_.data_node_id || node.node_id == plan_.field_node_id ||
+        // A node that carries parts holds what ForwardFields gave on its
+        // pins: a data step's hand-on never runs there.
+        if (node.node_id == plan_.data_node_id || plan_.CarriesFields(node.node_id) ||
             plan_.IsLossNode(node.node_id) ||
             node.node_id == plan_.optimizer_node_id) {
             continue;
@@ -703,7 +754,8 @@ Tensor GraphExecutableModel::RunPlan() {
         Tensor output;
         bool executed = false;
 
-        if (IsLayerNode(node.node_id, &module_index)) {
+        const bool has_module = IsLayerNode(node.node_id, &module_index);
+        if (has_module) {
             Module* module = model_->GetModule(module_index);
             if (!module) {
                 throw std::runtime_error("GraphExecutableModel missing module for node " +
@@ -738,16 +790,11 @@ Tensor GraphExecutableModel::RunPlan() {
                 throw std::runtime_error(
                     "GraphExecutableModel layer node requires exactly one input");
             }
-            const Tensor* input_tensor =
-                FindCachedTensor(incoming.front().from_node_id,
-                                 incoming.front().from_pin_id);
-            if (!input_tensor) {
-                throw std::runtime_error("GraphExecutableModel missing cached input tensor");
-            }
+            const Tensor& input_tensor = InputOver(incoming.front());
             const auto layer_start = std::chrono::steady_clock::now();
-            output = module->Forward(*input_tensor);
+            output = module->Forward(input_tensor);
             TraceLayer("ModelForward", module_index, *module, layer_start);
-            ObserveLayer(module_index, *input_tensor, output, layer_start);
+            ObserveLayer(module_index, input_tensor, output, layer_start);
             executed = true;
             }
         } else if (IsGraphOpNode(node.node_id)) {
@@ -764,6 +811,8 @@ Tensor GraphExecutableModel::RunPlan() {
             if (node.type == gui::NodeType::Split) {
                 const auto pieces = inputs.front()->Split(
                     SplitSizes(node, *inputs.front()), SplitAxis(node, *inputs.front()));
+                if (capture_observer_)
+                    (*capture_observer_)(node, std::nullopt, incoming, -1, pieces.data(), pieces.size());
                 for (size_t i = 0; i < pieces.size(); ++i) {
                     CacheTensor(node.node_id, node.output_pin_ids[i], pieces[i]);
                 }
@@ -803,9 +852,13 @@ Tensor GraphExecutableModel::RunPlan() {
         }
 
         const int output_pin_id = node_edges_[pos].output_pin;
+        if (capture_observer_)
+            (*capture_observer_)(node, has_module ? std::optional<size_t>(module_index) : std::nullopt,
+                                 incoming, output_pin_id, &output, 1);
         if (output_pin_id >= 0) {
             CacheTensor(node.node_id, output_pin_id, output);
         }
+        BoundKeptDeviceMemory();
     }
 
     // Every head's prediction, kept on its loss's Predictions pin (no copy:
@@ -872,14 +925,17 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
         if (!like) like = &head_gradients[i];
     }
     if (!like) throw std::invalid_argument("GraphExecutableModel backward was given no gradient");
+    // The gradients of the layers that read the data's rows as steps, summed
+    // in the steps' layout [N, L, C] and turned back once at the end.
+    std::optional<Tensor> steps_grad;
     backward_ran_ = true;
     backward_reached_.clear();
 
     for (size_t pos = plan_.nodes.size(); pos > 0; --pos) {
         const auto& node = plan_.nodes[pos - 1];
-        // A part's gradient stays at its pin of the field node: the parts'
-        // shapes differ (text, audio), and nothing before them trains.
-        if (node.node_id == plan_.field_node_id) continue;
+        // A part's gradient stays at its pin: the parts' shapes differ
+        // (text, audio), and nothing before them trains.
+        if (plan_.CarriesFields(node.node_id)) continue;
         // The gradients that reached this node's output pins.
         const auto first = pin_grads.lower_bound({node.node_id, (std::numeric_limits<int>::min)()});
         if (first == pin_grads.end() || first->first.first != node.node_id) {
@@ -887,6 +943,16 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
         }
 
         const auto& incoming = node_edges_[pos - 1].incoming;
+        auto returned = [&](size_t slot, const Tensor* value, int axis = -1, const char* note = "") {
+            const auto& edge = incoming[slot];
+            if (history_) history_->Graph(node.node_id, edge.to_pin_id, static_cast<int>(slot), true,
+                                          edge.from_node_id, edge.from_pin_id, value, axis, note);
+            if (!value) return;
+            if (edge.rows_as_steps.empty())
+                AccumulatePinGrad(pin_grads, edge.from_node_id, edge.from_pin_id, *value);
+            else
+                steps_grad = steps_grad ? *steps_grad + *value : value->Clone();
+        };
         if (node.type == gui::NodeType::Split && IsGraphOpNode(node.node_id)) {
             // Concatenate the branch gradients back, in output order; an
             // unused branch gives zeros.
@@ -918,9 +984,12 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                 }
                 pieces.push_back(Tensor::Zeros(forward->Shape(), forward->GetDataType()));
             }
-            AccumulatePinGrad(pin_grads, incoming.front().from_node_id,
-                              incoming.front().from_pin_id,
-                              Tensor::Cat(pieces, SplitAxis(node, *input_tensor)));
+            const int axis = SplitAxis(node, *input_tensor);
+            if (history_) for (size_t i = 0; i < pieces.size(); ++i)
+                history_->Graph(node.node_id, node.output_pin_ids[i], static_cast<int>(i), false, -1, -1,
+                                &pieces[i], axis, pin_grad[i] ? "" : "Unused output, zero fill");
+            const auto joined = Tensor::Cat(pieces, axis);
+            returned(0, &joined, axis);
             continue;
         }
 
@@ -931,7 +1000,11 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
             grad = grad + next->second;
         }
 
+        const int join_axis = history_ && node.type == gui::NodeType::Concatenate
+            ? (GraphOpConcatDim(node) < 0 ? static_cast<int>(grad.Shape().size()) : 0) + GraphOpConcatDim(node) : -1;
+        if (history_) history_->Graph(node.node_id, first->first.second, 0, false, -1, -1, &grad, join_axis);
         size_t module_index = 0;
+        BoundKeptDeviceMemory();
         if (IsLayerNode(node.node_id, &module_index)) {
             Module* module = model_->GetModule(module_index);
             if (!module) {
@@ -955,8 +1028,9 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                 for (size_t i = 0; i < incoming.size(); ++i) {
                     // No gradient for an unwired pin, nor where the layer
                     // gives none (a Length Regulator's durations).
-                    if (UnwiredOptionalInput(incoming[i]) || NoGradient(input_grads[i])) continue;
-                    AccumulatePinGrad(pin_grads, incoming[i].from_node_id, incoming[i].from_pin_id, input_grads[i]);
+                    if (UnwiredOptionalInput(incoming[i])) returned(i, nullptr, -1, "Unwired");
+                    else if (NoGradient(input_grads[i])) returned(i, nullptr, -1, "No derivative");
+                    else returned(i, &input_grads[i]);
                 }
                 continue;
             }
@@ -967,8 +1041,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
             const auto layer_start = std::chrono::steady_clock::now();
             Tensor input_grad = module->Backward(grad);
             TraceLayer("ModelBackward", module_index, *module, layer_start);
-            AccumulatePinGrad(pin_grads, incoming.front().from_node_id,
-                              incoming.front().from_pin_id, input_grad);
+            returned(0, &input_grad);
         } else if (IsGraphOpNode(node.node_id)) {
             std::vector<const Tensor*> inputs;
             inputs.reserve(incoming.size());
@@ -993,12 +1066,11 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                 input_grads = RunMergeBackward(node.type, inputs, grad);
             }
             for (size_t i = 0; i < incoming.size(); ++i) {
-                AccumulatePinGrad(pin_grads, incoming[i].from_node_id,
-                                  incoming[i].from_pin_id, input_grads[i]);
+                returned(i, &input_grads[i], join_axis);
             }
         } else if (incoming.size() == 1) {
             // A data step passed the batch on unchanged: so does its gradient.
-            AccumulatePinGrad(pin_grads, incoming.front().from_node_id, incoming.front().from_pin_id, grad);
+            returned(0, &grad);
         }
     }
 
@@ -1008,6 +1080,10 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
     if (data_grad == pin_grads.end()) {
         data_grad = pin_grads.lower_bound({plan_.data_node_id, (std::numeric_limits<int>::min)()});
         if (data_grad != pin_grads.end() && data_grad->first.first != plan_.data_node_id) data_grad = pin_grads.end();
+    }
+    if (steps_grad) {
+        const Tensor turned = StepsAsRows(*steps_grad, data_rows_shape_);
+        return data_grad != pin_grads.end() ? data_grad->second + turned : turned;
     }
     return data_grad != pin_grads.end() ? data_grad->second.Clone()
                                         : Tensor::Zeros(like->Shape(), like->GetDataType());
@@ -1073,6 +1149,17 @@ bool GraphExecutableModel::IsGraphOpNode(int node_id) const {
 
 const Tensor* GraphExecutableModel::FindCachedTensor(int node_id, int pin_id) const {
     return FindSharedTensor(node_id, pin_id).get();
+}
+
+const Tensor& GraphExecutableModel::InputOver(const CompiledGraphEdge& edge) {
+    const Tensor* pin = FindCachedTensor(edge.from_node_id, edge.from_pin_id);
+    if (!pin) throw std::runtime_error("GraphExecutableModel missing cached input tensor");
+    if (edge.rows_as_steps.empty()) return *pin;
+    if (!data_steps_) {
+        data_steps_ = std::make_shared<const Tensor>(RowsAsSteps(*pin, edge.rows_as_steps));
+        data_rows_shape_ = pin->Shape();
+    }
+    return *data_steps_;
 }
 
 GraphExecutableModel::CachedTensor GraphExecutableModel::FindSharedTensor(int node_id, int pin_id) const {

@@ -65,6 +65,9 @@ step, use Data Studio's [Query tab](query.md) instead.
 - **Stop** on the toolbar stops the query that is running (a run, a check,
   a part, a count or a plan). It is greyed when nothing runs. **Messages**
   says *Stopped.*, and the query is kept in **History** as stopped.
+  Stop also cancels the column profile that follows a query. If the
+  Workbench is writing a large result for profiling, it can finish the
+  current row group before stopping.
 
 The status bar under the editor names the limits and keys (*DuckDB,
 read-only, no file access*, *Results must be flat columns*, *Ctrl+Enter

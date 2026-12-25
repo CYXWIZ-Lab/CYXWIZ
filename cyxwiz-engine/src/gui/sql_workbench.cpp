@@ -117,7 +117,8 @@ struct SqlWorkbenchDialog::Run {
     RunKind kind = RunKind::Step;
     std::string label;
     std::string draft;  // the editor text the run was started from
-    cyxwiz::SqlTransform transform;
+    std::weak_ptr<cyxwiz::SqlTransform> transform;
+    std::stop_source stop;
     std::atomic<bool> done{false};
     cyxwiz::SqlTransformResult result;
     cyxwiz::DatasetProfile profile;                   // of the result, computed on the worker
@@ -139,7 +140,7 @@ SqlWorkbenchDialog::SqlWorkbenchDialog(MLNode* node)
 
 SqlWorkbenchDialog::~SqlWorkbenchDialog() {
     if (run_) {
-        run_->transform.Interrupt();
+        StopRun();
         if (run_->thread.joinable()) run_->thread.join();
     }
 }
@@ -201,7 +202,7 @@ void SqlWorkbenchDialog::RefreshInputs() {
         table.source = SpacedType(input.type) + " \"" + input.name + "\"";
         table.node_id = input.id;
         const auto it = facts.find(input.id);
-        if (it != facts.end() && !it->second.output_dataset.empty()) {
+        if (it != facts.end() && !it->second.stale && !it->second.output_dataset.empty()) {
             const auto source = cyxwiz::SqlInputForDataset(table.alias, it->second.output_dataset);
             if (source.table) {
                 table.table = source.table;
@@ -338,15 +339,36 @@ void SqlWorkbenchDialog::StartRun(RunKind kind, size_t part_index, bool on_sampl
     run->draft = draft;
     Run* raw = run.get();
     const bool profile = mode == cyxwiz::SqlRunMode::Run && kind != RunKind::Counts;
-    raw->thread = std::thread([raw, query, mode, profile, inputs = std::move(inputs)]() {
-        const auto start = std::chrono::steady_clock::now();
-        raw->result = raw->transform.Run(query, inputs, mode);
-        // The time shown is the query's; profiling the result comes after.
-        raw->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        if (profile && raw->result.ok && raw->result.table) raw->profile = cyxwiz::ProfileArrow(raw->result.table);
-        if (raw->result.ok && (mode == cyxwiz::SqlRunMode::Explain || mode == cyxwiz::SqlRunMode::Profile)) {
-            raw->plan = cyxwiz::sqlplan::ParsePlanJson(raw->result.plan);
-            cyxwiz::sqlplan::ExplainPlan(raw->plan, query, sqlstep::OutlineSqlQuery(query));
+    auto transform = std::make_shared<cyxwiz::SqlTransform>();
+    raw->transform = transform;
+    raw->thread = std::thread([raw, transform = std::move(transform), query = std::move(query),
+                               mode, profile, inputs = std::move(inputs)]() mutable {
+        try {
+            const auto start = std::chrono::steady_clock::now();
+            raw->result = transform->Run(query, inputs, mode);
+            // The time shown is the query's; profiling the result comes after.
+            raw->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            transform.reset();  // Release DuckDB's input copies before profiling.
+            if (profile && raw->result.ok && raw->result.table) {
+                cyxwiz::ProfileOptions options;
+                options.stop = raw->stop.get_token();
+                raw->profile = cyxwiz::ProfileArrow(raw->result.table, options);
+            }
+            if (raw->result.ok && (mode == cyxwiz::SqlRunMode::Explain || mode == cyxwiz::SqlRunMode::Profile)) {
+                raw->plan = cyxwiz::sqlplan::ParsePlanJson(raw->result.plan);
+                cyxwiz::sqlplan::ExplainPlan(raw->plan, query, sqlstep::OutlineSqlQuery(query));
+            }
+        } catch (const std::exception& e) {
+            raw->result = {};
+            raw->result.error = e.what();
+        } catch (...) {
+            raw->result = {};
+            raw->result.error = "Unknown error running SQL";
+        }
+        transform.reset();
+        if (raw->stop.stop_requested()) {
+            raw->result = {};
+            raw->result.cancelled = true;
         }
         raw->done = true;
     });
@@ -357,7 +379,10 @@ void SqlWorkbenchDialog::StartRun(RunKind kind, size_t part_index, bool on_sampl
 }
 
 void SqlWorkbenchDialog::StopRun() {
-    if (run_) run_->transform.Interrupt();
+    if (run_) {
+        run_->stop.request_stop();
+        if (auto transform = run_->transform.lock()) transform->Interrupt();
+    }
 }
 
 void SqlWorkbenchDialog::MarkError(const std::string& error) {
@@ -764,7 +789,7 @@ void SqlWorkbenchDialog::RenderInputsTab() {
         if (input.table) {
             const auto& facts = node_editor_->GetNodeRunFacts();
             const auto found = facts.find(input.node_id);
-            if (open_table_ && found != facts.end() && ui::LinkButton("Open input in Table Viewer")) {
+            if (open_table_ && found != facts.end() && !found->second.stale && ui::LinkButton("Open input in Table Viewer")) {
                 open_table_(found->second.output_dataset, input.source);
             }
             for (const auto& field : input.table->schema()->fields()) {
