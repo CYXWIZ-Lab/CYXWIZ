@@ -172,7 +172,7 @@ TrainingConfiguration ConfigOf(const json& c, int grow_epochs) {
     config.validation_freq = 1;
     config.early_stopping_patience = 0;
     config.num_workers = 0;
-    config.log_interval = 0;
+    config.log_interval = 1;  // the callback's loss is read back at every step
     config.model_seed = 7;
     config.dataloader_seed = 7;
     return config;
@@ -228,8 +228,9 @@ struct Run {
 };
 
 // `stop_at`: the step the run is stopped after, keeping a checkpoint (0: none).
+// `taken`: the steps taken before it, by the run it goes on from.
 Run TrainRows(const json& c, TrainingConfiguration config, const std::shared_ptr<ArrowDataset>& rows, const fs::path& folder,
-              const std::function<void(TrainingExecutor&)>& prepare = {}, size_t stop_at = 0) {
+              const std::function<void(TrainingExecutor&)>& prepare = {}, size_t stop_at = 0, size_t taken = 0) {
     const double atol = c.at("tolerance").at("atol").get<double>(), rtol = c.at("tolerance").at("rtol").get<double>();
     const auto losses = c.at("losses").get<std::vector<double>>();
     const size_t batches = c.at("rows").at("train").get<size_t>() / static_cast<size_t>(config.batch_size);
@@ -243,9 +244,9 @@ Run TrainRows(const json& c, TrainingConfiguration config, const std::shared_ptr
         config.epochs, config.batch_size,
         [&](int, int, int, float loss, float) {
             // The callback's loss is the epoch's so far, the mean of its steps.
-            const size_t in_epoch = run.steps % batches;
+            const size_t in_epoch = (taken + run.steps) % batches;
             if (in_epoch == 0) sum = 0.0;
-            if (run.steps < losses.size()) {
+            if (taken == 0 && run.steps < losses.size()) {
                 sum += losses[run.steps];
                 Compare({loss}, {static_cast<float>(sum / static_cast<double>(in_epoch + 1))}, atol, rtol,
                         "step " + std::to_string(run.steps + 1) + " loss", run.losses);
@@ -254,7 +255,7 @@ Run TrainRows(const json& c, TrainingConfiguration config, const std::shared_ptr
             if (run.steps == stop_at) executor.StopWithCheckpoint();
             IExecutableModel* const model = executor.GetExecutableModel();
             if (in_epoch + 1 < batches || !model) return;
-            const std::string epoch = std::to_string(run.steps / batches);
+            const std::string epoch = std::to_string((taken + run.steps) / batches);
             run.last = ParametersOf(*model, executor.GetModuleProvenance());
             if (!c.at("held").contains(epoch)) return;
             for (const auto& [name, tensor] : c.at("held").at(epoch).items()) {
@@ -363,7 +364,7 @@ void CheckResume(const json& c, const std::shared_ptr<ArrowDataset>& rows, const
         const Run resumed = TrainRows(c, config, rows, folder, [&](TrainingExecutor& run) {
             keep(run);
             run.SetResumeFrom(kept);
-        });
+        }, 0, at);
         Check(resumed.metrics.terminal_status == "completed" && resumed.metrics.resume_exact &&
                   resumed.steps == straight.steps - at,
               where + ": resumed, it trains the steps left (" + std::to_string(resumed.steps) + ", " +

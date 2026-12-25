@@ -2176,13 +2176,15 @@ void CheckLengthsReachEveryPool() {
     }
     // Cross Attention takes the query's steps; the Length Regulator makes
     // frames and their own lengths (its made lengths), not its input's; a
-    // Duration Average gives characters of its input's frames.
+    // Duration Average gives characters of its input's frames, and an Apply
+    // Mask the samples of its sound.
     std::string steps_only_types;
     for (const int type : steps_only) steps_only_types += " " + std::to_string(type);
     Check(steps_only == std::set<int>{static_cast<int>(gui::NodeType::CrossAttention),
                                       static_cast<int>(gui::NodeType::LengthRegulator),
-                                      static_cast<int>(gui::NodeType::DurationAverage)},
-          "only Cross Attention, the Length Regulator and Duration Average pass steps and stop their input's "
+                                      static_cast<int>(gui::NodeType::DurationAverage),
+                                      static_cast<int>(gui::NodeType::ApplyMask)},
+          "only Cross Attention, the Length Regulator, Duration Average and Apply Mask pass steps and stop their input's "
           "lengths (types" +
               steps_only_types + ")");
     Check(lengths_only.empty(), "no layer passes the lengths and ends the steps (" +

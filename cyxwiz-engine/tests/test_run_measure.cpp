@@ -223,6 +223,7 @@ void CheckDashboard() {
     td::RunFacts done;
     done.last_executed_epoch = 6;
     done.total_epochs = 10;
+    done.total_seconds = 60.0;
     td::HeaderFacts h;
     h.terminal_status = "early_stopped";
     h.terminal_reason = "validation_gain_plateau_patience_3";

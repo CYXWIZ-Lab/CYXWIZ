@@ -168,11 +168,14 @@ void TestVoices(const Example& example, const cyxwiz::TrainingConfiguration& con
         return voices;
     };
     size_t train = 0, validation = 0, test = 0;
-    Check(heard(cyxwiz::BatcherPhase::Train, train) == std::set<std::string>{"george", "jackson"} && train == 200,
+    const auto in_train = heard(cyxwiz::BatcherPhase::Train, train);
+    const auto in_validation = heard(cyxwiz::BatcherPhase::Val, validation);
+    const auto in_test = heard(cyxwiz::BatcherPhase::Test, test);
+    Check(in_train == std::set<std::string>{"george", "jackson"} && train == 200,
           "training hears george and jackson, " + std::to_string(train) + " clips");
-    Check(heard(cyxwiz::BatcherPhase::Val, validation) == std::set<std::string>{"theo"} && validation == 100,
+    Check(in_validation == std::set<std::string>{"theo"} && validation == 100,
           "Validation hears theo, " + std::to_string(validation) + " clips");
-    Check(heard(cyxwiz::BatcherPhase::Test, test) == std::set<std::string>{"lucas"} && test == 100,
+    Check(in_test == std::set<std::string>{"lucas"} && test == 100,
           "Test hears lucas, whose voice noisy_digits holds, " + std::to_string(test) + " clips");
 }
 

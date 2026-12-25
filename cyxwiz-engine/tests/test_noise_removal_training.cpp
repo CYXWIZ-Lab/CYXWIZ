@@ -194,7 +194,7 @@ void TestParts(const Entry& entry) {
     const auto expect = [&](const cyxwiz::Batch& batch, uint64_t round, const std::string& name) {
         const Part heard = Read(batch, "sound"), clean = Read(batch, "clean"), features = Read(batch, "audio");
         const size_t clips = batch.size;
-        Check(batch.data.NumElements() == 0 && batch.labels.NumElements() == 0 && batch.fields.size() == 3 &&
+        Check(batch.data.Shape().empty() && batch.labels.Shape().empty() && batch.fields.size() == 3 &&
                   heard.shape == std::vector<size_t>{clips, noisy::kSamples, 1} && clean.shape == heard.shape &&
                   features.shape == std::vector<size_t>{clips, noisy::kFrames, noisy::kBins},
               name + ": three parts and no labels");
@@ -224,7 +224,8 @@ void TestParts(const Entry& entry) {
                                                 af::array(count, snrs.data()), af::array(count, heard.own.data()));
         Check(Apart(heard.values, Host(added)) < 1e-6 && Apart(heard.values, clean.values) > 0.01,
               name + ": sound is clean with the draw's noise (" + std::to_string(Apart(heard.values, Host(added))) + " apart)");
-        // What the model reads is the Spectrogram of that sound.
+        // What the model reads is the Spectrogram of that sound, each clip's
+        // own samples alone, and 0 after its frames.
         const auto steps = batcher->PrepareFittedSteps({}, true);
         const cyxwiz::FittedStep* fitted = cyxwiz::FindFittedStep(steps, cyxwiz::kAudioBinStatistics);
         if (!fitted) {
@@ -235,12 +236,16 @@ void TestParts(const Entry& entry) {
         frames.sample_rate = noisy::kRate;
         af::array mean, std_dev;
         cyxwiz::AudioBinValues(cyxwiz::AudioBinStatisticsOf(*fitted), mean, std_dev);
-        const af::array read = cyxwiz::NormalizeAudio(
-            audio::ScaleFeatures(audio::Spectrogram(af::array(samples, count, heard.values.data()), frames), frames), mean,
-            std_dev);
-        Check(Apart(features.values, Host(read)) < 1e-3,
-              name + ": the features are the Spectrogram of that sound, scaled (" +
-                  std::to_string(Apart(features.values, Host(read))) + " apart)");
+        std::vector<float> read;
+        for (size_t c = 0; c < clips; ++c) {
+            const std::vector<float> sound = heard.Clip(c);
+            const std::vector<float> clip =
+                Host(cyxwiz::NormalizeAudio(audio::Spectrogram(af::array(heard.own[c], sound.data()), frames), mean, std_dev));
+            read.insert(read.end(), clip.begin(), clip.end());
+            read.resize((c + 1) * noisy::kFrames * noisy::kBins, 0.0f);
+        }
+        Check(Apart(features.values, read) < 1e-3, name + ": the features are the Spectrogram of that sound, scaled (" +
+                                                       std::to_string(Apart(features.values, read)) + " apart)");
     };
     const cyxwiz::Batch train = FirstOf(*batcher, cyxwiz::BatcherPhase::Train, 11);
     expect(train, RoundOf(11), "Train");
