@@ -52,7 +52,8 @@ struct SpeakOptions {
     float momentum = 0.99f;  // of Griffin-Lim, 0 .. below 1
     int refine_steps = 50;   // of the inverse mel scale
     // Added to the pitch the model predicts for every character: 12 an octave
-    // up, 0 the model's own. Another value needs Facts::predicts_pitch.
+    // up, 0 the model's own. Another value needs Facts::predicts_pitch. No
+    // checkpoint sets it: Facts::start has 0.
     float pitch_semitones = 0.0f;
 };
 

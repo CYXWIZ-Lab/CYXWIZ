@@ -712,12 +712,14 @@ refused too.
 | Setting | What it does |
 | --- | --- |
 | **Speed** | Divides the predicted durations: 2 is twice as fast, 0.5 half as fast. From 0.25 to 4 |
+| **Pitch (semitones)** | Moves the voice up or down, from -12 to 12: 12 is one octave, 0 the voice as the model speaks it. Shown for a model trained with a pitch head. Far from 0 it sounds less natural, because the model never heard those pitches |
 | **Iterations** | Griffin-Lim steps; more sound cleaner and take longer |
 | **Griffin-Lim momentum** (**Details**) | How much of each step carries into the next, 0 to below 1 |
 | **Mel refinement steps** (**Details**) | Steps that fit a full spectrum to the Mel first; 0 keeps the first estimate |
 
 The settings start from the checkpoint's Mel to Audio node, or from that
-node's defaults, and a change is for the window only. The same text, speaker
+node's defaults, and a change is for the window only. **Pitch (semitones)** is
+0 each time a model is loaded. The same text, speaker
 and settings give the same sound on the same device. Griffin-Lim needs no
 extra model; its sound is clear but buzzy.
 
