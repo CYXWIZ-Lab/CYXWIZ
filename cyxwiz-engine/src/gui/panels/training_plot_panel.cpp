@@ -739,12 +739,13 @@ void TrainingPlotPanel::RenderEmptyState() {
             ImGui::Dummy(extent);
         }
         ImGui::Spacing();
-        centered("No training data yet", c.text);
         // Only canvas training reports here; the script hint named a file
         // that does not exist and scripts cannot feed this panel.
-        centered("Press Train on the canvas to see real-time metrics", c.text_dim);
+        const auto words = training_dashboard::EmptyWordsOf(is_training_ || is_preparing_);
+        centered(words.title.c_str(), c.text);
+        centered(words.hint.c_str(), c.text_dim);
         ImGui::Spacing();
-        centered("Loss and accuracy charts will appear here", c.text_faint);
+        centered(words.note.c_str(), c.text_faint);
         ImGui::Dummy(ImVec2(0.0f, 48.0f));
     }
     ui::EndCard();

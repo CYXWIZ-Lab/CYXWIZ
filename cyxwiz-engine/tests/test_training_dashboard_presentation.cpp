@@ -81,6 +81,13 @@ const td::Card* Find(const std::vector<td::Card>& cards, const std::string& id) 
 }  // namespace
 
 int main() {
+    // Before the first figure: a run under way is never told to press Train.
+    Check(td::EmptyWordsOf(false).hint.find("Press Train") != std::string::npos, "no run: how to start one");
+    const auto waiting = td::EmptyWordsOf(true);
+    Check((waiting.title + waiting.hint + waiting.note).find("Press Train") == std::string::npos,
+          "a run under way is not told to press Train");
+    Check(waiting.note.find("prepared") != std::string::npos, "a run under way says what it waits for");
+
     // Completed: the epoch-10 values, not the last batch window.
     td::RunFacts done = Run(10, 0);
     // The run's last batch window (0.2322 on the old card) after the epoch end.

@@ -256,6 +256,14 @@ std::string FileSafe(const std::string& label) {
     return out.empty() ? "loss" : out;
 }
 
+EmptyWords EmptyWordsOf(bool run_under_way) {
+    if (run_under_way)
+        return {"No figures yet", "They appear with the first batches",
+                "Recordings and images are prepared before that, the first time only. The Console's log counts them."};
+    return {"No training data yet", "Press Train on the canvas to see real-time metrics",
+            "Loss and accuracy charts will appear here"};
+}
+
 std::vector<Card> BuildCards(const RunFacts& facts) {
     std::vector<Card> cards;
     const bool several = facts.losses.size() > 1;

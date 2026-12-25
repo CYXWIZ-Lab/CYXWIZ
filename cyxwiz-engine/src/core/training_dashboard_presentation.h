@@ -115,6 +115,15 @@ struct Card {
 };
 std::vector<Card> BuildCards(const RunFacts& facts);
 
+// The dashboard before it has a figure: with no run, how to start one; during
+// a run, what it waits for.
+struct EmptyWords {
+    std::string title;
+    std::string hint;
+    std::string note;
+};
+EmptyWords EmptyWordsOf(bool run_under_way);
+
 // "How the run is going": rows in plain words and the suggestion.
 struct InsightRow {
     std::string label;
