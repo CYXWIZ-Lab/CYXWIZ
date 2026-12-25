@@ -243,6 +243,10 @@ LayerCostInput LinearModule::CostInput(const std::vector<size_t>& input, const s
     return cost;
 }
 
+LayerCostInput CosineDenseModule::CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const {
+    return Shaped(LayerCostKind::Dense, input, output);
+}
+
 LayerCostInput SqueezeExcitationModule::CostInput(const std::vector<size_t>& input,
                                                   const std::vector<size_t>& output) const {
     auto cost = Shaped(LayerCostKind::SqueezeExcitation, input, output);
@@ -326,6 +330,7 @@ LayerCostInput ModuleCostInput(const Module& module, const std::vector<size_t>& 
     if (const auto* typed = dynamic_cast<const Conv3DModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const LinearModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const TimeDistributedDenseModule*>(&module)) return typed->CostInput(input, output);
+    if (const auto* typed = dynamic_cast<const CosineDenseModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const LSTMModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const GRUModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const RNNModule*>(&module)) return typed->CostInput(input, output);

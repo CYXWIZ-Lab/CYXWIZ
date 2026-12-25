@@ -176,6 +176,7 @@ set(BACKEND_SOURCES
     src/algorithms/layers/pixel_shuffle.cpp
     src/algorithms/layers/dense.cpp
     src/algorithms/layers/linear.cpp
+    src/algorithms/layers/cosine_dense.cpp
     src/algorithms/layers/multi_head_attention.cpp
     src/algorithms/layers/multi_head_attention_arrayfire.cpp
     src/algorithms/layers/transformer_layers.cpp

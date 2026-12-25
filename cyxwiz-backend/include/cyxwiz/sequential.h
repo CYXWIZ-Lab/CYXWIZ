@@ -684,6 +684,33 @@ private:
 };
 
 /**
+ * @brief SequentialModel adapter for CosineDenseLayer: [N,D] or [N,T,D] to
+ * scale * cos(x, w_c) for each class c, no bias. AngularMarginLoss takes the
+ * output as it is, with the same scale. Parameter: weight [classes, D].
+ */
+class CYXWIZ_API CosineDenseModule : public Module {
+public:
+    CosineDenseModule(size_t in_features, size_t classes, float scale = 30.0f);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override { return layer_->GetParameters(); }
+    void SetParameters(const std::map<std::string, Tensor>& params) override { layer_->SetParameters(params); }
+    std::map<std::string, Tensor> GetGradients() override { return layer_->GetGradients(); }
+    bool HasParameters() const override { return true; }
+    std::string GetName() const override { return layer_->GetName(); }
+    float Scale() const { return layer_->Scale(); }
+    // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
+    // sample's input and output shapes: a Dense layer's.
+    LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
+    // Backward holds the unit rows and their gradient.
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+
+private:
+    std::unique_ptr<CosineDenseLayer> layer_;
+};
+
+/**
  * @brief The choices inside a Squeeze-and-Excitation block. The defaults are
  * the paper's block; MobileNetV3 uses ReLU with a Hardsigmoid gate.
  */

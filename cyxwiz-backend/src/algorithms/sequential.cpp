@@ -1099,6 +1099,10 @@ size_t AttentivePoolModule::BackwardWorkingElementsPerSample(const std::vector<s
     return rows * row + 2 * steps * layer_->AttentionSize();
 }
 
+size_t CosineDenseModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
+    return 2 * ElementCount(sample_input_shape);
+}
+
 size_t DropoutModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     return p_ > 0.0f ? ElementCount(sample_input_shape) : 0;  // the mask
 }
