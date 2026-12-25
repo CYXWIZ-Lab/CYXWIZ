@@ -117,6 +117,7 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
 - `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
 - `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
+- `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
 - `examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph`: audio_speaker_verification
 - `examples/cyxgraph/noise_removal/noise_removal.cyxgraph`: audio_noise_removal
 - `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
