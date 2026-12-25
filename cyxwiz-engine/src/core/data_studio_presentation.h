@@ -46,6 +46,7 @@ struct GraphNode {
     int64_t rows = -1, columns = -1;
     double seconds = 0.0;
     std::string outcome, error, output_dataset, finished_at;
+    int64_t finished_unix_ms = 0;  // orders it against a cross-validation (finished_at is for display)
     std::string written_path;  // the file an output node wrote (Publish)
     std::string fitted_state;  // the fitted values a fitting node saved or applied
     // Its other output pins' tables: (pin name, registry table), e.g. a Cox
@@ -81,6 +82,18 @@ struct Input {
     // generation previews, and the latest test run's rows (test_predictions).
     size_t preview_runs = 0;
     int64_t test_rows = 0;
+    // Cross-validation and learning-curve runs finished this session: the
+    // Results stage's words ("" for a failed or cancelled run), the footer's
+    // line and the clock time it finished ("HH:MM:SS", as a node's).
+    struct FinishedEvaluation {
+        std::string stage;
+        std::string line;
+        std::string finished_at;  // "HH:MM:SS", shown
+        bool failed = false;
+        bool cancelled = false;
+        int64_t finished_unix_ms = 0;  // compared with the node runs' (the clock text wraps at midnight)
+    };
+    std::vector<FinishedEvaluation> evaluations;
 };
 
 enum class Tone { Plain, Ok, Warn, Error };

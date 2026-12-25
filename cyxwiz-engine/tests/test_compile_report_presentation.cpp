@@ -228,7 +228,9 @@ void CheckTrainingMemory() {
     m.optimizer_bytes = 1228097ull * 8;
     m.state_bytes = 2880ull * 4;
     m.activation_bytes = 1400ull * 1024 * 1024;
-    m.total_bytes = m.parameter_bytes * 4 + m.state_bytes + m.activation_bytes;
+    m.backward_bytes = 3ull * 1024 * 1024;
+    m.optimizer_step_bytes = 5ull * 1024 * 1024;
+    m.total_bytes = m.parameter_bytes * 4 + m.state_bytes + m.activation_bytes + m.optimizer_step_bytes;
     Report r = BuildReport(in);
     Check(r.tiles.size() == 5 && r.tiles[4].value == "about 1.39 GB" &&
               r.tiles[4].label == "per training step, batch 64",
@@ -241,7 +243,20 @@ void CheckTrainingMemory() {
     Check(group.rows[3].first == "Kept state" && Contains(group.rows[3].second, "BatchNorm running statistics"),
           "kept state row");
     Check(group.rows[4].first == "Activations" && Contains(group.rows[4].second, "batch 64"), "activations row");
-    Check(group.rows[5].first == "Total" && Contains(group.rows[5].second, "device runtime"), "total row");
+    Check(group.rows[1].second.find("frozen") == std::string::npos, "gradients row: " + group.rows[1].second);
+    Check(group.rows[5].first == "Total" && Contains(group.rows[5].second, "device runtime") &&
+              Contains(group.rows[5].second, "the optimizer step, which adds 5.00 MB") &&
+              !Contains(group.rows[5].second, "Not counted"),
+          "total row: " + group.rows[5].second);
+    m.backward_bytes = 9ull * 1024 * 1024;
+    m.gradient_bytes += 4096;
+    m.not_counted = {"the output of 'A'", "the output of 'B'"};
+    r = BuildReport(in);
+    Check(Contains(r.config.back().rows[5].second, "the backward pass, which adds 9.00 MB") &&
+              Contains(r.config.back().rows[5].second, "not known: the output of 'A', the output of 'B'") &&
+              Contains(r.config.back().rows[1].second, "frozen layers keep theirs too"),
+          "total row with what is not counted: " + r.config.back().rows[5].second);
+    m.not_counted.clear();
 
     m.device_name = "NVIDIA GeForce GTX 1050 Ti";
     m.device_memory_bytes = 4ull * 1024 * 1024 * 1024;

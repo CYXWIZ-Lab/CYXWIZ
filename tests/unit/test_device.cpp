@@ -25,6 +25,8 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
+#include <string>
 #include <thread>
 #include <tuple>
 
@@ -235,6 +237,50 @@ TEST_CASE("Device kind and identity names preserve unknown values",
     CHECK(std::string(cyxwiz::DeviceIdentityConfidenceName(
               static_cast<cyxwiz::DeviceIdentityConfidence>(999))) ==
           "unknown");
+}
+
+TEST_CASE("An OpenCL device carries the name of the device that computes",
+          "[device][identity]") {
+    if (cyxwiz::test::ProcessTestDevice().type != cyxwiz::DeviceType::OPENCL) {
+        SKIP("runs on an OpenCL test device");
+    }
+    // ArrayFire marks the active device "[N] <platform>: <name>, <memory> MB"
+    std::istringstream lines(af::infoString());
+    std::string active;
+    while (std::getline(lines, active) && (active.empty() || active[0] != '[')) {}
+    const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
+    REQUIRE(device != nullptr);
+    const cyxwiz::DeviceInfo info = device->GetInfo();
+    INFO("ArrayFire computes on: " << active << "; the Engine names: " << info.name);
+    CHECK(active.find(": " + info.name + ",") != std::string::npos);
+    if (info.name.find("CPU") != std::string::npos) {
+        CHECK(info.kind == cyxwiz::DeviceKind::CPU);
+    }
+}
+
+TEST_CASE("A device says whether it computes in the computer's RAM",
+          "[device][identity]") {
+    const cyxwiz::DeviceInfo unknown{};
+    CHECK_FALSE(unknown.shares_host_memory);
+    CHECK_FALSE(unknown.shares_host_memory_known);
+
+    const cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
+    REQUIRE(device != nullptr);
+    const cyxwiz::DeviceInfo info = device->GetInfo();
+    INFO(info.name << ": shared " << info.shares_host_memory << ", known "
+                   << info.shares_host_memory_known);
+    if (info.shares_host_memory) CHECK(info.shares_host_memory_known);
+    if (info.kind == cyxwiz::DeviceKind::CPU) CHECK(info.shares_host_memory);
+    if (info.type == cyxwiz::DeviceType::CUDA ||
+        info.type == cyxwiz::DeviceType::OPENCL) {
+        CHECK(info.shares_host_memory_known);
+    }
+    // Graphics cards with memory of their own.
+    for (const char* card : {"GeForce", "Quadro", "RTX", "Radeon RX"}) {
+        if (info.name.find(card) != std::string::npos) {
+            CHECK_FALSE(info.shares_host_memory);
+        }
+    }
 }
 
 TEST_CASE("Physical identity uses stable provider fields and never names",

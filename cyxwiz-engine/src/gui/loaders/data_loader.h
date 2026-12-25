@@ -231,7 +231,9 @@ struct RestoreState {
 // rules (images → "N images, K classes", tabular → "N rows, M cols")
 // in the owning loader instead of an if/else-if chain in the dialog.
 struct CompletedLoadDescription {
-    std::string node_description_suffix;  // appended after "<filename>\n"
+    // The load summary (core/data_input_parameters.h builds and recognises
+    // it), written after "<filename>\n" by DataInputLoadDescription.
+    std::string node_description_suffix;
     std::string default_status_message;   // fallback when state->message is empty
     bool memory_is_estimate = false;      // true for lazy-loaded backends
 };

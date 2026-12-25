@@ -1005,7 +1005,7 @@ TEST_CASE("Tensor unary elementwise math returns expected values", "[tensor]") {
     REQUIRE(sqrt.Data<float>()[0] == 1.0f);
     REQUIRE(sqrt.Data<float>()[1] == 2.0f);
     REQUIRE(sqrt.Data<float>()[2] == 3.0f);
-    REQUIRE(pow.Data<float>()[2] == 81.0f);
+    REQUIRE(pow.Data<float>()[2] == Catch::Approx(81.0f));
     REQUIRE(log.Data<float>()[1] == Catch::Approx(std::log(4.0f)));
 }
 

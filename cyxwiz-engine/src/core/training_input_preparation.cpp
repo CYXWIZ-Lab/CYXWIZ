@@ -47,13 +47,16 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     policy.label_column = param(*split, "label_column");
     // A continuous loss stratifies by the target's quantile bins (the loss
     // types UsesContinuousTargetMetrics reads; a plugin loss's targets are
-    // known only at compile); so does a time-to-event loss, by its time's
-    // (UsesValueTargets).
-    for (const auto& node : nodes)
+    // known only at compile). A time-to-event loss stratifies by its event
+    // column (owner D7, TOFIX272; the Data Split's wins, as at compile), so
+    // each part keeps its share of events.
+    bool time_to_event = false;
+    for (const auto& node : nodes) {
         if (node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
-            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss ||
-            node.type == gui::NodeType::CoxLoss)
+            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss)
             policy.continuous_target = true;
+        if (node.type == gui::NodeType::CoxLoss) time_to_event = true;
+    }
     const auto ancestors = CollectAncestorNodeIds(TrainingInputFeeder(nodes, links), links);
     const gui::MLNode* last_source = nullptr;
     size_t source_count = 0;
@@ -64,6 +67,10 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         if (!last_source || node.id > last_source->id) last_source = &node;
     }
     if (policy.label_column.empty() && last_source) policy.label_column = param(*last_source, "label_column");
+    if (time_to_event) {
+        policy.continuous_target = false;
+        policy.stratify_column = last_source ? EventColumnOf(*last_source, split) : EventColumnOf(*split, nullptr);
+    }
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2
     // (the compiler refuses steps there).

@@ -455,6 +455,49 @@ int main() {
     Check(v.last_run == "tier1_paragraphs \xC2\xB7 15,349 rows \xC2\xB7 4/4 checks \xC2\xB7 3.1 s \xC2\xB7 at 12:39:04",
           "last run: " + v.last_run);
     Check(v.last_run_tone == Tone::Ok, "last run fine");
+    {
+        // A cross-validation finished in Data Studio: the Results stage names
+        // it and, finished after the last node run, it is the last run; one
+        // finished before stays in the stage only. Ordered by when they
+        // finished, not by the clock text: the node runs finished at 12:39:04
+        // or before (1,000,000 s plus their second of the day).
+        Input cv = in;
+        const auto at = [](int h, int m, int s) { return (1000000LL + h * 3600 + m * 60 + s) * 1000; };
+        for (auto& n : cv.nodes)
+            if (!n.finished_at.empty())
+                n.finished_unix_ms = at(std::stoi(n.finished_at.substr(0, 2)), std::stoi(n.finished_at.substr(3, 2)),
+                                        std::stoi(n.finished_at.substr(6, 2)));
+        cv.evaluations.push_back({"cross-validation: 5 folds \xC3\x97 3 repeats",
+                                  "Cross-validation \xC2\xB7 C-index 0.725 over 5 folds \xC2\xB7 2 min 41 s", "12:40:10", false,
+                                  false, at(12, 40, 10)});
+        const View later = Build(cv);
+        Check(JobOfView(later, Job::Results).state == "cross-validation: 5 folds \xC3\x97 3 repeats",
+              "Results after a cross-validation: " + JobOfView(later, Job::Results).state);
+        Check(later.last_run == "Cross-validation \xC2\xB7 C-index 0.725 over 5 folds \xC2\xB7 2 min 41 s \xC2\xB7 at 12:40:10" &&
+                  later.last_run_tone == Tone::Ok,
+              "the cross-validation is the last run: " + later.last_run);
+        cv.evaluations[0].finished_at = "12:30:00";
+        cv.evaluations[0].finished_unix_ms = at(12, 30, 0);
+        Check(Build(cv).last_run.starts_with("tier1_paragraphs"), "an earlier cross-validation does not hide a later node run");
+        // Across midnight: a run at 00:05 the next day is later than the
+        // nodes' 12:39, though "00:05:00" sorts first as text.
+        cv.evaluations[0].finished_at = "00:05:00";
+        cv.evaluations[0].finished_unix_ms = at(24, 5, 0);
+        Check(Build(cv).last_run.starts_with("Cross-validation") && Build(cv).last_run.ends_with("at 00:05:00"),
+              "a cross-validation after midnight is the last run: " + Build(cv).last_run);
+        // And one from late yesterday stays behind today's node runs.
+        Input night = cv;
+        for (auto& n : night.nodes)
+            if (n.finished_unix_ms) n.finished_unix_ms += 24LL * 3600 * 1000;
+        night.evaluations[0].finished_at = "23:59:00";
+        night.evaluations[0].finished_unix_ms = at(23, 59, 0);
+        Check(Build(night).last_run.starts_with("tier1_paragraphs"),
+              "yesterday's cross-validation does not hide today's node run: " + Build(night).last_run);
+        cv.evaluations[0] = {"", "Cross-validation failed: no graph", "12:41:00", true, false, at(12, 41, 0)};
+        const View failed = Build(cv);
+        Check(failed.last_run_tone == Tone::Error && JobOfView(failed, Job::Results).state == "nothing yet",
+              "a failed cross-validation is a failed last run, not a result");
+    }
 
     {
         // A fitting node's summary on hover, and its other output tables

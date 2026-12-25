@@ -249,7 +249,10 @@ void AddConfig(Report& r, const ConfigFacts& c) {
         memory.rows.emplace_back("Weights", FormatCompiledBytes(m.parameter_bytes) + " (" +
                                                 FormatCompiledCount(static_cast<long long>(m.trained_elements)) +
                                                 " parameters)");
-        memory.rows.emplace_back("Gradients", FormatCompiledBytes(m.gradient_bytes) + " (one per parameter)");
+        memory.rows.emplace_back("Gradients", FormatCompiledBytes(m.gradient_bytes) +
+                                                  (m.gradient_bytes > m.parameter_bytes
+                                                       ? " (one per parameter; frozen layers keep theirs too)"
+                                                       : " (one per parameter)"));
         memory.rows.emplace_back("Optimizer state",
                                  m.optimizer_tensors_per_parameter == 0
                                      ? std::string("none (") + c.optimizer + " keeps nothing per parameter)"
@@ -261,8 +264,14 @@ void AddConfig(Report& r, const ConfigFacts& c) {
         memory.rows.emplace_back("Activations", FormatCompiledBytes(m.activation_bytes) + " (batch " +
                                                     std::to_string(m.batch_size) +
                                                     ": each layer's output and what it keeps for the backward pass)");
-        memory.rows.emplace_back("Total", "about " + FormatCompiledBytes(m.total_bytes) +
-                                              "; the device runtime and the training data come on top");
+        std::string total = "about " + FormatCompiledBytes(m.total_bytes) + " at the peak, " +
+                            (m.PeaksInOptimizerStep() ? "the optimizer step, which adds "
+                                                      : "the backward pass, which adds ") +
+                            FormatCompiledBytes((std::max)(m.backward_bytes, m.optimizer_step_bytes)) +
+                            " to the above; the device runtime and the training data come on top";
+        for (size_t i = 0; i < m.not_counted.size(); ++i)
+            total += (i == 0 ? ". Not counted, their size is not known: " : ", ") + m.not_counted[i];
+        memory.rows.emplace_back("Total", std::move(total));
         if (m.device_memory_bytes > 0) {
             const double share = static_cast<double>(m.total_bytes) / static_cast<double>(m.device_memory_bytes);
             memory.rows.emplace_back(

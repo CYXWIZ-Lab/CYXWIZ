@@ -140,6 +140,7 @@
 #include "../core/data_budget.h"
 #include "../core/data_registry.h"
 #include "../core/arrow_dataset.h"
+#include "../core/split_partitioning.h"
 #include "../core/parquet_backed_dataset.h"
 #include "../core/graph_compiler.h"
 #include "../core/debug_executor.h"
@@ -171,7 +172,8 @@
 #include "../core/test_predictions_metrics.h"
 #include "../core/test_predictions_table.h"
 #include "../core/graph_compile_task.h"
-#include "../core/split_partitioning.h"
+#include "../core/cross_validation_folds.h"
+#include "../core/training_input_graph.h"
 #include "../core/model_converter.h"
 #include "../core/model_importer.h"
 #include "../core/node_metadata_registry.h"
@@ -1652,6 +1654,8 @@ MainWindow::MainWindow()
             view->add_to_graph = [this, curve](const cyxwiz::CrossValidationSettings& settings) {
                 return AddFoldsNode(curve, settings);
             };
+            view->graph_target = [this]() { return FoldsGraphTarget(); };
+            view->graph_identity = [this]() { return OpenGraphIdentity(); };
         }
     }
     // Train > Evaluate: Results' views, running.
@@ -3055,6 +3059,7 @@ void MainWindow::Render() {
     cyxwiz::AsyncTaskManager::Instance().ProcessCompletedCallbacks();
     PollDataInputLoads();
     PollTrainingPipelineRun();
+    ReleaseOtherGraphsFoldsTables();
     // Dataset labels for the catalog: each Data Input node's name for its
     // dataset, so Data Studio and queries say "Spotify", not ds_datainput_1,
     // and each node's name for the table a pipeline run made from it.
@@ -3992,6 +3997,50 @@ std::string MainWindow::AddFoldsNode(bool learning_curve, const cyxwiz::CrossVal
            "\": the graph keeps these settings, and Run uses them from now on.";
 }
 
+cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
+    if (!node_editor_) return {};
+    const auto& nodes = node_editor_->GetNodes();
+    cyxwiz::folds_view::GraphTarget target = cyxwiz::folds_view::GraphTargetOf(nodes);
+    if (target.kind != cyxwiz::CrossValidationTarget::TimeToEvent) return target;
+    // The one Data Input's table, when it is in memory, and its event column
+    // (the Data Split's wins, as at compile).
+    const MLNode* input = nullptr;
+    const MLNode* split = nullptr;
+    for (const auto& n : nodes) {
+        if (n.type == NodeType::DataInput) {
+            if (input) return target;
+            input = &n;
+        }
+        if (n.type == NodeType::DataSplit && !split) split = &n;
+    }
+    if (!input) return target;
+    const auto param = [](const MLNode& n, const char* key) {
+        const auto it = n.parameters.find(key);
+        return it == n.parameters.end() ? std::string() : it->second;
+    };
+    const std::string event_column = cyxwiz::training_input::EventColumnOf(*input, split);
+    std::string dataset_name = param(*input, "dataset_name");
+    if (dataset_name.empty()) dataset_name = param(*input, "dataset");
+    const auto dataset = dataset_name.empty() ? nullptr : cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
+    const auto table = dataset ? dataset->GetArrowTable() : nullptr;
+    if (!table || event_column.empty()) return target;
+    if (folds_event_count_.dataset != dataset_name || folds_event_count_.table.lock() != table ||
+        folds_event_count_.event_column != event_column) {
+        folds_event_count_ = {dataset_name, table, event_column, -1, {}};
+        const std::string label = param(*input, "label_column");
+        for (const auto& field : table->schema()->fields())
+            if (field->name() != label && field->name() != event_column && field->name() != cyxwiz::kSplitPartitionColumn)
+                folds_event_count_.columns.push_back(field->name());
+        if (const auto events = cyxwiz::EventsOfColumn(table, event_column); events.ok())
+            folds_event_count_.events = std::count(events->begin(), events->end(), char{1});
+    }
+    target.columns = folds_event_count_.columns;
+    // The folds use the rows the split does not keep for its test.
+    if (folds_event_count_.events >= 0)
+        target.events = static_cast<int64_t>(static_cast<double>(folds_event_count_.events) * (1.0 - target.split_test));
+    return target;
+}
+
 void MainWindow::EndTrainLaunch(const std::string& why) {
     pending_resume_from_.clear();
     if (!marked_launch_) return;
@@ -4034,6 +4083,27 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
     return "";
 }
 
+std::string MainWindow::OpenGraphIdentity() const {
+    return cyxwiz::folds_view::GraphIdentity(cyxwiz::ProjectManager::Instance().GetProjectRoot(),
+                                             node_editor_ ? node_editor_->GraphGeneration() : 0);
+}
+
+void MainWindow::ReleaseOtherGraphsFoldsTables() {
+    if (folds_results_tables_.empty()) return;
+    const std::string open = OpenGraphIdentity();
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    std::erase_if(folds_results_tables_, [&](const FoldsResultsTable& kept) {
+        if (kept.graph == open) return false;
+        const auto table = kept.table.lock();
+        const auto registered = registry.GetArrowDataset(kept.name);
+        if (table && registered && registered->GetArrowTable() == table) {
+            registry.UnregisterTabularDataset(kept.name);
+            spdlog::info("Released '{}': the cross-validation results of a graph no longer open", kept.name);
+        }
+        return true;
+    });
+}
+
 // The last step of a marked launch: the prepared table to the runner, on a
 // task that reports into the view.
 ::gui::GraphTrainingDispatch MainWindow::MakeFoldsDispatch(const FoldsLaunch& launch) {
@@ -4054,9 +4124,10 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
         const cyxwiz::CrossValidationSettings settings = launch.settings;
         const std::string results_table = launch.results_table;
         const std::string name = settings.train_shares.empty() ? "Cross-validation" : "Learning curve";
+        const std::string run_graph = OpenGraphIdentity();
         folds_task_ = cyxwiz::AsyncTaskManager::Instance().RunAsync(
             name,
-            [view, settings, config, dataset, label_column, epochs, batch_size, name, results_table,
+            [this, lifetime, view, settings, config, dataset, label_column, epochs, batch_size, name, results_table, run_graph,
              graph = launch.graph](cyxwiz::LambdaTask& task) {
                 cyxwiz::CrossValidationCallbacks callbacks;
                 callbacks.should_cancel = [&task] { return task.ShouldStop(); };
@@ -4065,21 +4136,35 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
                     const float done = (static_cast<float>(p.run - 1) +
                                         (p.epochs > 0 ? static_cast<float>(p.epoch) / static_cast<float>(p.epochs) : 0.0f)) /
                                        static_cast<float>(std::max(1, p.runs));
-                    task.ReportProgress(done, name + ": fold " + std::to_string(p.fold) + " of " + std::to_string(p.folds));
+                    task.ReportProgress(done, name + ": " +
+                                                  (p.repeats > 1 ? "repeat " + std::to_string(p.repeat) + " of " +
+                                                                       std::to_string(p.repeats) + ", "
+                                                                 : std::string()) +
+                                                  "fold " + std::to_string(p.fold) + " of " + std::to_string(p.folds));
                 };
                 callbacks.on_run = [view](const cyxwiz::CrossValidationRun& run) { view->FoldDone(run); };
+                // RunCrossValidation reports every failure in its outcome; the
+                // view hears how the run ended in every case, so it never
+                // stays "running" after a failed task.
                 cyxwiz::CrossValidationOutcome outcome =
                     cyxwiz::RunCrossValidation(config, dataset, label_column, epochs, batch_size, settings, callbacks, &graph);
-                if (!outcome.ok && !outcome.cancelled) task.MarkFailed(outcome.error);
                 // The run's table, for the node's second pin and any reader (as test_predictions is).
                 if (outcome.ok) {
                     if (auto table = cyxwiz::CrossValidationTable(outcome)) {
-                        cyxwiz::AsyncTaskManager::Instance().PostToMainThread([table, results_table]() {
-                            cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, results_table);
-                        });
+                        cyxwiz::AsyncTaskManager::Instance().PostToMainThread(
+                            [this, lifetime, table, results_table, run_graph]() {
+                                cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, results_table);
+                                if (lifetime.expired()) return;
+                                std::erase_if(folds_results_tables_,
+                                              [&](const FoldsResultsTable& kept) { return kept.name == results_table; });
+                                folds_results_tables_.push_back({results_table, table, run_graph});
+                            });
                     }
                 }
+                const bool failed = !outcome.ok && !outcome.cancelled;
+                const std::string why = outcome.error;
                 view->Finished(std::move(outcome));
+                if (failed) task.MarkFailed(why);
             },
             nullptr,
             [this, lifetime](bool, const std::string&) {

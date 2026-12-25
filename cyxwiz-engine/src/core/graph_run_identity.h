@@ -56,6 +56,13 @@ std::string SavedGraphFingerprint(const std::string& recorded, const std::string
 // the file itself keeps everything. Subgraphs' nodes too.
 nlohmann::json WithoutSessionState(nlohmann::json graph_document);
 
+// What differs between two saved-graph texts, in words for a log line, at
+// most `max_changes` of them then "and N more": "node 'Normalize'
+// parameters/per: \"column\" -> \"global\"", "node 'Dense' pos_x: 300 ->
+// 320", "nodes: added node 'Dense 2'". Names why the canvas shows unsaved
+// changes when nobody edited it.
+std::string GraphDocumentChanges(const std::string& before, const std::string& after, size_t max_changes = 6);
+
 // The run's identity: the graph's JSON (kept as graph.cyxgraph), its
 // fingerprint, and each Data Input's file (path, bytes, modification time;
 // a relative path is the project's). The run id is the run's own (empty).

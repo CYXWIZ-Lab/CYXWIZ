@@ -8,6 +8,7 @@
 #include "cyxwiz/layers/normalization.h"
 #include "layer_arrayfire_utils.h"
 #include "layer_utils.h"
+#include "../arrayfire_eval.h"
 
 #include <cmath>
 #include <limits>
@@ -60,7 +61,7 @@ Tensor RMSNormLayer::Forward(const Tensor& input) {
 
 Tensor RMSNormLayer::Backward(const Tensor& grad_output) {
     if (grad_output.GetDataType() != DataType::Float32 ||
-        grad_output.Shape() != cached_input_.Shape() || normalized_.Shape() != cached_input_.Shape()) {
+        grad_output.Shape() != normalized_.Shape()) {
         throw std::runtime_error("RMSNorm backward requires a Float32 gradient matching the forward input");
     }
     const size_t rows = grad_output.NumElements() / normalized_size_;
@@ -86,11 +87,12 @@ Tensor RMSNormLayer::ForwardArrayFire(const Tensor& input, size_t rows) {
         y = y * af::tile(af::moddims(gamma_.GetSemanticArray(), 1, static_cast<dim_t>(d)),
                          af::dim4(static_cast<dim_t>(rows)));
     }
-    y.eval();  // publish only complete forward caches
+    // Publish only complete forward caches; unevaluated, `normalized` would
+    // hold the input until the backward pass.
+    EvalArrays(y, normalized);
     Tensor result = Tensor::FromSemanticArray(y, {rows, d}).Reshape(input.Shape());
     normalized_ = Tensor::FromSemanticArray(normalized, {rows, d}).Reshape(input.Shape());
     inv_rms_ = Tensor::FromSemanticArray(af::flat(inverse), {rows});
-    cached_input_ = input;
     return result;
 }
 
@@ -122,6 +124,8 @@ std::map<std::string, Tensor> RMSNormLayer::GetParameters() {
     }
     return params;
 }
+
+void RMSNormLayer::ReleaseGradients() { grad_gamma_ = Tensor(); }
 
 void RMSNormLayer::SetParameters(const std::map<std::string, Tensor>& params) {
     if (!elementwise_affine_) return;

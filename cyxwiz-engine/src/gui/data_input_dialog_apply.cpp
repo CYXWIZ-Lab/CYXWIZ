@@ -3,6 +3,7 @@
 #include "node_config_dialog.h"
 #include "node_editor.h"
 #include "loaders/data_loader.h"
+#include "../core/data_input_parameters.h"
 #include "../core/data_input_presentation.h"
 #include "../core/graph_node_factory.h"
 #include "../core/data_registry.h"
@@ -839,7 +840,7 @@ void DataInputDialog::PollAsyncLoadResult() {
         if (loader) {
             auto desc = loader->DescribeCompletedLoad(*state);
             loaded_memory_is_estimate_ = desc.memory_is_estimate;
-            node_->description = p.filename().string() + "\n" + desc.node_description_suffix;
+            node_->description = cyxwiz::DataInputLoadDescription(p.filename().string(), desc.node_description_suffix);
             apply_status_message_ = state->message.empty()
                 ? desc.default_status_message
                 : state->message;
