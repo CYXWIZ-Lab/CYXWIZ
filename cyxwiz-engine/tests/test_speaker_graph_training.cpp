@@ -20,6 +20,12 @@
 // 4. The committed example (examples/cyxgraph/speaker_verification) on made
 //    voices in place of its download: it compiles, trains an epoch, and its
 //    checkpoint opens in Compare Voices.
+//
+//   test_speaker_graph_training                       the checks
+//   test_speaker_graph_training --example FOLDER [--split N] SEED...
+//       trains the committed example with each seed of the Data Loader on the
+//       voices make_librispeech_voices.py wrote to FOLDER, and prints the
+//       figures of its README. --split: another seed of the Data Split.
 
 #include "example_graph_test_util.h"
 #include "model_session_test_util.h"
@@ -35,6 +41,7 @@
 #include "../src/core/data_registry.h"
 #include "../src/core/label_policy.h"
 #include "../src/core/metric_learning_metrics.h"
+#include "../src/core/path_text.h"
 #include "../src/core/sample_split.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/test_executor.h"
@@ -534,29 +541,43 @@ void CheckRecordings(const fs::path& root) {
     DataRegistry::Instance().UnregisterAudioDataset(kVoices);
 }
 
-void CheckExample(const fs::path& root) {
-    std::cout << "the committed example, on made voices\n";
-    constexpr const char* kVoices = "speaker_example_voices";
-    const fs::path file = fs::path(CYXWIZ_SOURCE_ROOT) / "examples" / "cyxgraph" / "speaker_verification" /
-                          "speaker_verification.cyxgraph";
-    Graph g;
+constexpr const char* kExampleVoices = "speaker_example_voices";
+
+fs::path ExampleFile() {
+    return fs::path(CYXWIZ_SOURCE_ROOT) / "examples" / "cyxgraph" / "speaker_verification" / "speaker_verification.cyxgraph";
+}
+
+std::string ExampleText() {
+    std::ifstream in(ExampleFile());
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// The committed example's graph on `voices`, read as its Data Input asks and
+// registered; false when it does not load.
+bool OpenExample(Graph& g, Entry& voices) {
     std::string error;
-    const bool loaded = test::LoadExampleGraph(file, g.nodes, g.links, error);
+    const bool loaded = test::LoadExampleGraph(ExampleFile(), g.nodes, g.links, error);
     Check(loaded, "it loads " + error);
-    if (!loaded) return;
-    Entry entry = WriteVoices(root / "example", 14, 4);
+    if (!loaded) return false;
     for (auto& node : g.nodes) {
         if (node.type != T::DataInput) continue;
-        // The clips as the graph's Data Input asks for them.
-        entry.target_sr = std::stoi(node.parameters.at("sample_rate"));
-        entry.max_duration = std::stof(node.parameters.at("max_duration"));
-        Check(ReadAudioClipMode(node.parameters.at("audio_clip_mode"), entry.clip_mode), "its clip mode is one the Engine reads");
-        node.parameters["dataset_name"] = kVoices;
+        voices.target_sr = std::stoi(node.parameters.at("sample_rate"));
+        voices.max_duration = std::stof(node.parameters.at("max_duration"));
+        Check(ReadAudioClipMode(node.parameters.at("audio_clip_mode"), voices.clip_mode), "its clip mode is one the Engine reads");
+        node.parameters["dataset_name"] = kExampleVoices;
         node.parameters["data_loaded"] = "true";
         node.parameters["configured"] = "true";
     }
-    LoadAudioManifest(entry);
-    DataRegistry::Instance().RegisterAudioDataset(kVoices, entry);
+    LoadAudioManifest(voices);
+    DataRegistry::Instance().RegisterAudioDataset(kExampleVoices, voices);
+    return true;
+}
+
+void CheckExample(const fs::path& root) {
+    std::cout << "the committed example, on made voices\n";
+    Graph g;
+    Entry entry = WriteVoices(root / "example", 14, 4);
+    if (!OpenExample(g, entry)) return;
     auto config = Compile(g);
     Check(config.is_valid && config.pair_metrics && config.pair_every_pair && config.pair_cosine &&
               config.embedding_size == 128 && config.dataset_roles.policy.whole_classes && config.output_size >= 8 &&
@@ -565,11 +586,10 @@ void CheckExample(const fs::path& root) {
               ErrorsOf(config));
     if (config.is_valid) {
         config.epochs = 1;
-        const auto trained = Train(entry, config, root / "example_run", [&file](TrainingExecutor& run) {
-            std::ifstream in(file);
+        const auto trained = Train(entry, config, root / "example_run", [](TrainingExecutor& run) {
             RunIdentity identity;
             identity.run_id = "example";
-            identity.graph_json.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            identity.graph_json = ExampleText();
             run.SetRunIdentity(identity);
         });
         const TrainingMetrics& m = trained.metrics;
@@ -592,24 +612,97 @@ void CheckExample(const fs::path& root) {
                   "and compares two voices " + refused + window.Now().run_error);
         }
     }
-    DataRegistry::Instance().UnregisterAudioDataset(kVoices);
+    DataRegistry::Instance().UnregisterAudioDataset(kExampleVoices);
+}
+
+// --example: the figures of the example's README, one line a run.
+void MeasureExample(const fs::path& voices, int split_seed, const std::vector<int>& seeds, const fs::path& root) {
+    Graph g;
+    Entry entry;
+    entry.folder_path = voices;
+    if (!OpenExample(g, entry)) return;
+    for (auto& node : g.nodes)
+        if (split_seed >= 0 && node.type == T::DataSplit) node.parameters["seed"] = std::to_string(split_seed);
+    const auto config = Compile(g);
+    Check(config.is_valid, "it compiles " + ErrorsOf(config));
+    if (!config.is_valid) return;
+    const std::vector<int> classes = entry.manifest->Labels();
+    const SampleSplitParts parts = SplitSamples(
+        entry.manifest->UsableRows(), classes,
+        SampleSplitSettings{config.train_ratio, config.val_ratio, config.test_ratio, false,
+                            static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle, true},
+        entry.manifest->Groups());
+    const auto print = [&](const char* part, const std::vector<size_t>& rows, bool names) {
+        std::map<std::string, size_t> people;
+        for (const size_t row : rows) ++people[entry.manifest->class_names.at(static_cast<size_t>(classes[row]))];
+        std::cout << "  " << part << ": " << people.size() << " people, " << rows.size() << " clips";
+        if (names)
+            for (const auto& [name, clips] : people) std::cout << (name == people.begin()->first ? ": " : ", ") << name;
+        std::cout << "\n";
+    };
+    print("Train", parts.train, false);
+    print("Validation", parts.val, false);
+    print("Test", parts.test, true);
+    for (const int seed : seeds) {
+        auto run = config;
+        run.model_seed = run.dataloader_seed = seed;
+        run.checkpoint_dir = (root / ("seed" + std::to_string(seed))).string();
+        test::PinTrainingDevice();
+        std::string error;
+        auto executor = AudioTrainingRecipe(entry).make(run, run.batch_size, error);
+        Check(executor != nullptr, "seed " + std::to_string(seed) + " starts " + error);
+        if (!executor) return;
+        RunIdentity identity;
+        identity.run_id = "example";
+        identity.graph_json = ExampleText();
+        executor->SetRunIdentity(identity);
+        const auto start = std::chrono::steady_clock::now();
+        executor->Train(run.epochs, run.batch_size);
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const TrainingMetrics m = executor->GetMetrics();
+        const bool whole = m.terminal_status == "completed" || m.terminal_status == "early_stopped";
+        Check(whole && m.test_pair_scores && m.best_val_measure,
+              "seed " + std::to_string(seed) + " trains (" + m.terminal_status + ": " + m.terminal_reason + ")");
+        if (!whole || !m.test_pair_scores || !m.best_val_measure) continue;
+        const auto model = executor->ReleaseModel();
+        const auto trained = model->GetTrainableParameters();
+        size_t numbers = 0;
+        for (const auto& [name, values] : trained) numbers += values.NumElements();
+        const size_t epochs = m.val_measure_history.size();
+        std::printf("    seed %d: %zu numbers trained, %zu epochs in %.0f s (%.1f s each), best %d with %.2f %% in "
+                    "Validation; Test: equal error rate %.2f %%, threshold %.3f, detection cost %.3f, %llu pairs\n",
+                    seed, numbers, epochs, seconds, seconds / static_cast<double>(std::max<size_t>(epochs, 1)),
+                    m.best_measure_epoch, 100.0 * *m.best_val_measure, 100.0 * m.test_pair_scores->equal_error_rate,
+                    m.test_pair_scores->threshold, m.test_pair_scores->min_detection_cost,
+                    static_cast<unsigned long long>(m.test_pair_scores->Pairs()));
+        std::fflush(stdout);
+    }
+    DataRegistry::Instance().UnregisterAudioDataset(kExampleVoices);
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     if (!test::BeginTrainingOracleTest("test_speaker_graph_training")) return 1;
     const fs::path root = fs::temp_directory_path() /
                           ("cyxwiz_speaker_training_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);
     (void)loaders::All();  // the loaders install the compiler's dataset hooks
     try {
-        const json c = Fixture();
-        const auto rows = RowsOf(c);
-        CheckAgainstTorch(c, rows, root);
-        CheckResume(c, rows, root);
-        CheckRecordings(root);
-        CheckExample(root);
+        const std::vector<std::string> arguments(argv + 1, argv + argc);
+        if (arguments.size() > 1 && arguments[0] == "--example") {
+            const bool other_split = arguments.size() > 3 && arguments[2] == "--split";
+            std::vector<int> seeds;
+            for (size_t i = other_split ? 4 : 2; i < arguments.size(); ++i) seeds.push_back(std::stoi(arguments[i]));
+            MeasureExample(PathFromText(arguments[1]), other_split ? std::stoi(arguments[3]) : -1, seeds, root);
+        } else {
+            const json c = Fixture();
+            const auto rows = RowsOf(c);
+            CheckAgainstTorch(c, rows, root);
+            CheckResume(c, rows, root);
+            CheckRecordings(root);
+            CheckExample(root);
+        }
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }
