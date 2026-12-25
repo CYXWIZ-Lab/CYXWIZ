@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 514 | 372 |
+| Engine tests | 516 | 374 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -284,9 +284,10 @@ its own program and exits with a non-zero code when a check fails.
 | `test_language_model_inference_contract` | Checks `inference/bert_encoder_inference_contract.h` *(no description in the source yet)* | no |
 | `test_mnist_onnx` | Tests the mnist.onnx model using our ONNXLoader. | no |
 | `test_model_builder_upsampling` | The main of the Catch2 suites. | yes |
+| `test_model_cut_contract` | The model cut contract (model_cut_contract.h). | yes |
 | `test_model_explain` | The Model window's Explain tab against PyTorch (generate_model_explain_fixtures.py). | yes |
 | `test_model_input_normalization` | The graph's Normalize on raw rows outside training. | yes |
-| `test_model_memory_estimate` | The training-step memory estimate for every layer kind. | yes |
+| `test_model_memory_estimate` | The training-step memory estimate (model_memory_estimate.h). | yes |
 | `test_model_state_layout` | The model's full state as one flat layout for group training: segment order, roles (trainable, statistic, frozen) and the values read and written. | no |
 | `test_model_summary_presentation` | The Model window's Summary against PyTorch. | yes |
 | `test_normalize_from_checkpoint` | Normalize from the training rows kept with the checkpoint. | yes |
@@ -348,6 +349,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_hyperparam_search_presentation` | Hyperparameter Search's presentation. | yes |
 | `test_inference_server_lifecycle` | Only used with a stopped listener. | yes |
 | `test_kept_tests` | Kept tests: a test's per-row table saved once as a Parquet file in &lt;project&gt;/results/tests - the file name, the round trip with its metadata and kept name, never replacing a file, and the list newest ... | yes |
+| `test_lean_optimizer_step` | The training step stores each layer's new weights before it steps the next layer, and Adam steps a large tensor one of its three at a time. | yes |
 | `test_learning_rate_range` | The learning rate range test. | yes |
 | `test_length_regulator_graph_training` | The Length Regulator on the graph runtime. | yes |
 | `test_masked_regression_training` | A padded target trains as PyTorch's masked mean, training-core only. | yes |
@@ -674,7 +676,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_data_loader.cpp` | Helper to create a test CSV file |
 | `tests/unit/test_debug.cpp` | *No description in the source yet.* |
 | `tests/unit/test_dense_layer.cpp` | Cases "DenseLayer supports unbiased rank-1 affine gradients", "DenseLayer rejects invalid state before compute", "DenseLayer with one input feature keeps [out, 1] weights through an optimizer step" and 21 more |
-| `tests/unit/test_device.cpp` | Cases "Device kind and identity names preserve unknown values", "Physical identity uses stable provider fields and never names", "PCI identity is backend independent and requires vendor evidence" and 43 more |
+| `tests/unit/test_device.cpp` | Cases "Device kind and identity names preserve unknown values", "An OpenCL device carries the name of the device that computes", "A device says whether it computes in the computer's RAM" and 45 more |
 | `tests/unit/test_device_memory.cpp` | The CPU backend, whatever the machine's default is: these checks are about the bookkeeping, not about a graphics card. |
 | `tests/unit/test_device_process_selection.cpp` | The process-wide selected device vs ArrayFire's thread-local active backend. |
 | `tests/unit/test_dropout_layer.cpp` | Cases "Dropout eval and boundary probabilities match PyTorch", "Dropout backward follows the exact forward mask contract", "Dropout distribution matches PyTorch and backend seed replays" and 1 more |

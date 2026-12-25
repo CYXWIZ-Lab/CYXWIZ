@@ -112,6 +112,12 @@ struct DeviceInfo {
     bool compute_units_known = false;
     bool supports_fp64_known = false;
     bool supports_fp16_known = false;
+    // The device computes in the computer's own RAM (a processor, a graphics
+    // chip without memory of its own) instead of a graphics card's memory, so
+    // memory_total is not on top of the RAM. The driver's own answer (OpenCL,
+    // CUDA); not known for a oneAPI GPU, whose answer ArrayFire does not give.
+    bool shares_host_memory = false;
+    bool shares_host_memory_known = false;
 };
 
 enum class DeviceRouteResolutionStatus {

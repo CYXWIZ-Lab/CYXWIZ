@@ -128,19 +128,16 @@ Tensor TransformerEncoderLayer::Forward(const Tensor& input) {
 
 Tensor TransformerEncoderLayer::Forward(const Tensor& input, const Tensor* src_mask) {
     ValidateTransformerSequence(input, d_model_);
-    cached_input_ = input;
 
     if (norm_first_) {
         // Pre-LN: x + attn(norm(x))
         Tensor normed = norm1_->Forward(input);
         Tensor attn_out = self_attn_->Forward(normed, normed, normed, src_mask);
         attn_out = dropout1_->Forward(attn_out);
-        cached_residual1_ = input;
 
         // Add residual
         const auto& shape = input.Shape();
         Tensor x = AddSameShape(input, attn_out);
-        cached_attn_output_ = x;
 
         // FFN
         Tensor normed2 = norm2_->Forward(x);
@@ -155,7 +152,6 @@ Tensor TransformerEncoderLayer::Forward(const Tensor& input, const Tensor* src_m
         ffn_out = linear2_->Forward(ffn_out);
         ffn_out = RestoreTransformerSequenceFromDense(ffn_out, shape[0], shape[1]);
         ffn_out = dropout2_->Forward(ffn_out);
-        cached_residual2_ = x;
 
         // Add residual
         Tensor result = AddSameShape(x, ffn_out);
@@ -165,14 +161,12 @@ Tensor TransformerEncoderLayer::Forward(const Tensor& input, const Tensor* src_m
         // Post-LN: norm(x + attn(x))
         Tensor attn_out = self_attn_->Forward(input, input, input, src_mask);
         attn_out = dropout1_->Forward(attn_out);
-        cached_residual1_ = input;
 
         // Add residual and norm
         const auto& shape = input.Shape();
         Tensor x = AddSameShape(input, attn_out);
 
         x = norm1_->Forward(x);
-        cached_attn_output_ = x;
 
         // FFN
         Tensor ffn_out = linear1_->Forward(
@@ -186,7 +180,6 @@ Tensor TransformerEncoderLayer::Forward(const Tensor& input, const Tensor* src_m
         ffn_out = linear2_->Forward(ffn_out);
         ffn_out = RestoreTransformerSequenceFromDense(ffn_out, shape[0], shape[1]);
         ffn_out = dropout2_->Forward(ffn_out);
-        cached_residual2_ = x;
 
         // Add residual and norm
         Tensor result = AddSameShape(x, ffn_out);
@@ -494,16 +487,12 @@ Tensor TransformerDecoderLayer::ForwardModernPreNorm(const Tensor& input, const 
         Tensor attn = dropout1_->Forward(self_attn_->Forward(normed, normed, normed, &mask));
         Tensor ffn = SequenceFeedForward(normed);
         Tensor result = AddSameShape(AddSameShape(input, attn), ffn);
-        cached_self_attn_output_ = result;
-        cached_cross_attn_output_ = result;
         return result;
     }
     Tensor normed = norm1_->Forward(input);
     Tensor attn = self_attn_->Forward(normed, normed, normed, &mask);
     attn = dropout1_->Forward(post_attn_norm_->Forward(attn));
     Tensor x = AddSameShape(input, attn);
-    cached_self_attn_output_ = x;
-    cached_cross_attn_output_ = x;
     const auto& shape = x.Shape();
     Tensor ffn = FeedForward(FlattenTransformerSequenceForDense(norm2_->Forward(x)));
     ffn = RestoreTransformerSequenceFromDense(ffn, shape[0], shape[1]);
@@ -585,8 +574,6 @@ Tensor TransformerDecoderLayer::ForwardBlock(const Tensor& input) {
         throw std::invalid_argument("TransformerDecoderLayer expects [batch, seq_len, d_model] input");
     }
     ValidateTransformerSequence(input, d_model_);
-    cached_input_ = input;
-    cached_memory_ = Tensor();
     cached_has_cross_attention_ = false;
 
     if (shape[1] > static_cast<size_t>(std::numeric_limits<int>::max())) {
@@ -617,8 +604,6 @@ Tensor TransformerDecoderLayer::ForwardBlock(const Tensor& input) {
         self_attn_out = dropout1_->Forward(self_attn_out);
 
         Tensor x = AddSameShape(input, self_attn_out);
-        cached_self_attn_output_ = x;
-        cached_cross_attn_output_ = x;
 
         ScopedProfileSpan ffn_span("Decoder.norm2_ffn");
         Tensor normed2 = norm2_->Forward(x);
@@ -636,8 +621,6 @@ Tensor TransformerDecoderLayer::ForwardBlock(const Tensor& input) {
 
     Tensor x = AddSameShape(input, self_attn_out);
     x = norm1_->Forward(x);
-    cached_self_attn_output_ = x;
-    cached_cross_attn_output_ = x;
 
     Tensor ffn_out = FeedForward(FlattenTransformerSequenceForDense(x));
 
@@ -668,8 +651,6 @@ Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
     // The caller's tgt_mask is arbitrary here: keep self-attention on the
     // ArrayFire path, which applies the mask as given.
     self_attn_->ClearStandardMaskDeclaration();
-    cached_input_ = tgt;
-    cached_memory_ = memory;
     cached_has_cross_attention_ = true;
 
     const auto& shape = tgt.Shape();
@@ -684,7 +665,6 @@ Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
 
         // Residual
         Tensor x = AddSameShape(tgt, self_attn_out);
-        cached_self_attn_output_ = x;
 
         // Cross-attention
         Tensor normed2 = norm2_->Forward(x);
@@ -693,7 +673,6 @@ Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
 
         // Residual
         Tensor x2 = AddSameShape(x, cross_attn_out);
-        cached_cross_attn_output_ = x2;
 
         // FFN
         Tensor normed3 = norm3_->Forward(x2);
@@ -716,7 +695,6 @@ Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
         // Residual + norm
         Tensor x = AddSameShape(tgt, self_attn_out);
         x = norm1_->Forward(x);
-        cached_self_attn_output_ = x;
 
         // Cross-attention
         Tensor cross_attn_out = cross_attn_->Forward(x, memory, memory, memory_mask);
@@ -725,7 +703,6 @@ Tensor TransformerDecoderLayer::Forward(const Tensor& tgt, const Tensor& memory,
         // Residual + norm
         Tensor x2 = AddSameShape(x, cross_attn_out);
         x2 = norm2_->Forward(x2);
-        cached_cross_attn_output_ = x2;
 
         // FFN
         Tensor ffn_out = FeedForward(FlattenTransformerSequenceForDense(x2));
@@ -780,6 +757,7 @@ Tensor TransformerDecoderLayer::Backward(const Tensor& grad_output) {
     for (const auto& [key, value] : GetBlockParameters()) {
         if (IsGradientKey(key) && !value.Shape().empty()) loop_gradients_[key] = value;
     }
+    ReleaseBlockGradients();
     for (auto& replica : replicas_) {
         for (const auto& [key, value] : replica->GetParameters()) {
             if (!IsGradientKey(key) || value.Shape().empty()) continue;
@@ -792,8 +770,22 @@ Tensor TransformerDecoderLayer::Backward(const Tensor& grad_output) {
                 throw std::runtime_error("TransformerDecoderLayer repeat: gradient shape mismatch for '" + key + "'");
             }
         }
+        replica->ReleaseBlockGradients();
     }
     return has_injected ? AddSameShape(grad, injected) : grad;
+}
+
+void TransformerDecoderLayer::ReleaseBlockGradients() {
+    // Only what every decoder-only Backward makes again: an unused
+    // cross-attention keeps its zero gradients.
+    self_attn_->ReleaseGradients();
+    linear1_->ReleaseGradients();
+    linear2_->ReleaseGradients();
+    if (ffn_gate_) ffn_gate_->ReleaseGradients();
+    for (Layer* norm : {norm1_.get(), norm2_.get(), post_attn_norm_.get(), post_ffn_norm_.get()}) {
+        if (auto* layer_norm = dynamic_cast<LayerNormLayer*>(norm)) layer_norm->ReleaseGradients();
+        if (auto* rms_norm = dynamic_cast<RMSNormLayer*>(norm)) rms_norm->ReleaseGradients();
+    }
 }
 
 Tensor TransformerDecoderLayer::BackwardBlock(const Tensor& grad_output) {

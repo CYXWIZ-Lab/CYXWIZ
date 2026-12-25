@@ -859,19 +859,7 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
     // so (GraphAdamPart). Every other optimizer steps per tensor.
     const bool joint_adam = config.optimizer_type == gui::NodeType::Adam;
     LayerProviderSelection adam_provider;
-    if (joint_adam) {
-        NeuralOpRequest adam;
-        adam.op = NeuralOp::AdamStep;
-        adam.target = bound_target;
-        adam.device_resident = true;
-        adam.dtype = DataType::Float32;
-        adam.adam_tensors = 1;
-        adam.adam_learning_rate = config.learning_rate;
-        adam.adam_bias_correction1 = 1.0f - adam.adam_beta1;
-        adam.adam_bias_correction2 = 1.0f - adam.adam_beta2;
-        adam.adam_max_norm = config.grad_clip_norm > 0.0f ? config.grad_clip_norm : 0.0f;
-        adam_provider = SelectLayerProvider({adam});
-    }
+    if (joint_adam) adam_provider = SelectLayerProvider({JointAdamRequest(config, bound_target, 1)});
     const std::string adam_provider_id =
         adam_provider.provider ? std::string(adam_provider.provider->ProviderId()) : std::string();
     const bool adam_on_provider = !adam_provider_id.empty();

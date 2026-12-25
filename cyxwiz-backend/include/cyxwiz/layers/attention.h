@@ -49,8 +49,14 @@ public:
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { key_lengths_ = std::move(lengths); }
 
     Tensor GetAttentionWeights() const { return cached_attn_weights_; }
+    // Cross attention's key and value gradients of the last Backward. Empty after
+    // self-attention (one tensor as query, key and value): the input gradient
+    // Backward returned is the sum of all three.
     Tensor GetLastKeyGradient() const { return cached_grad_key_; }
     Tensor GetLastValueGradient() const { return cached_grad_value_; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients();
 
     // Rotary position embedding (RoFormer, arXiv:2104.09864; LLaMA/GPT-NeoX
     // half-split convention): Q and K of every head are rotated by
@@ -76,6 +82,7 @@ public:
     void SetLogitSoftcap(float cap);
     float GetLogitSoftcap() const { return logit_softcap_; }
     int GetNumKvHeads() const { return num_kv_heads_; }
+    float GetDropout() const { return dropout_; }
 
     // Fused (FlashAttention-style) provider dispatch (tofix112 phase 5b).
     // Declare the standard causal mask (optionally windowed) or no mask.

@@ -188,6 +188,8 @@ std::map<std::string, Tensor> DenseLayer::GetParameters() {
     return params;
 }
 
+void DenseLayer::ReleaseGradients() { grad_weights_ = grad_bias_ = Tensor(); }
+
 std::map<std::string, Tensor> DenseLayer::GetGradients() const {
     std::map<std::string, Tensor> gradients;
     gradients["weights"] = grad_weights_;

@@ -8,6 +8,10 @@ and torch's parameters after training, where every step is
     loss = mse(model(x), y) + penalty(model.parameters())
     loss.backward(); optimizer.step()
 
+With batch_norm, a BatchNorm(1) follows the Dense: its scale and shift take the
+penalty like every parameter, its running mean and variance are buffers and
+take none.
+
 The Engine test compiles a graph with the node, trains it with the
 TrainingExecutor and compares the trained parameters with these.
 
@@ -76,13 +80,15 @@ def sgd(model: torch.nn.Module, settings: dict[str, str]) -> torch.optim.Optimiz
 
 
 def case(name: str, node: str | None, params: dict[str, str],
-         optimizer_settings: dict[str, str] | None = None) -> dict[str, Any]:
-    model = torch.nn.Linear(2, 1)
+         optimizer_settings: dict[str, str] | None = None, batch_norm: bool = False) -> dict[str, Any]:
+    dense = torch.nn.Linear(2, 1)
+    norm = torch.nn.BatchNorm1d(1)
+    model = torch.nn.Sequential(dense, norm) if batch_norm else dense
     weight_name, bias_name = list(INITIAL)
     with torch.no_grad():
         # Engine [in, out] -> torch [out, in]
-        model.weight.copy_(torch.tensor(INITIAL[weight_name]).reshape(2, 1).t())
-        model.bias.copy_(torch.tensor(INITIAL[bias_name]))
+        dense.weight.copy_(torch.tensor(INITIAL[weight_name]).reshape(2, 1).t())
+        dense.bias.copy_(torch.tensor(INITIAL[bias_name]))
     optimizer = sgd(model, optimizer_settings or {})
     x = torch.tensor([X0, X1]).t()
     y = torch.tensor(LABEL).reshape(-1, 1)
@@ -101,9 +107,17 @@ def case(name: str, node: str | None, params: dict[str, str],
     if optimizer_settings:
         result["optimizer"] = optimizer_settings
     result["parameters_after"] = {
-        weight_name: model.weight.detach().t().reshape(-1).tolist(),
-        bias_name: model.bias.detach().tolist(),
+        weight_name: dense.weight.detach().t().reshape(-1).tolist(),
+        bias_name: dense.bias.detach().tolist(),
     }
+    if batch_norm:
+        result["batch_norm"] = True
+        result["parameters_after"].update({
+            "layer1.gamma": norm.weight.detach().tolist(),
+            "layer1.beta": norm.bias.detach().tolist(),
+            "layer1.running_mean": norm.running_mean.tolist(),
+            "layer1.running_var": norm.running_var.tolist(),
+        })
     return result
 
 
@@ -134,6 +148,10 @@ def main() -> None:
             case("sgd_nesterov_decay_no_bias", None, {},
                  {"momentum": "0.9", "nesterov": "true", "weight_decay": "0.05",
                   "weight_decay_exclude": "norms_and_biases"}),
+            # BatchNorm's running statistics take no penalty. Not L1: the bias under a
+            # BatchNorm has no gradient but rounding noise, whose sign L1 would follow.
+            case("batch_norm", None, {}, batch_norm=True),
+            case("batch_norm_l2", "L2Regularization", {"lambda": "0.05"}, batch_norm=True),
         ],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

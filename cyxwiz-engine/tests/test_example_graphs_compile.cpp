@@ -8,6 +8,7 @@
 // Tokenizer's Tensor output feeding Data Split) shipped and no example with a
 // tokenizer compiled.
 
+#include "example_graph_test_util.h"
 #include "oracle/training_oracle_test.h"
 
 #include "../src/core/arrow_dataset.h"
@@ -18,8 +19,6 @@
 #include "../src/core/error_codes.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
-#include "../src/core/graph_document.h"
-#include "../src/core/graph_node_factory.h"
 #include "../src/core/graph_topology_utils.h"
 #include "../src/core/graph_training_prep.h"
 #include "../src/core/media_training_recipe.h"
@@ -27,7 +26,6 @@
 #include "../src/core/training_executor.h"
 #include "../src/core/training_input_preparation.h"
 #include "../src/core/training_recipe.h"
-#include "../src/gui/node_type_import_registry.h"
 
 #include <nlohmann/json.hpp>
 
@@ -38,7 +36,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -60,77 +57,13 @@ void Check(bool condition, const std::string& message) {
     }
 }
 
-fs::path FindRepoRoot() {
-    for (auto dir = fs::current_path(); !dir.empty(); dir = dir.parent_path()) {
-        if (fs::exists(dir / "examples" / "cyxgraph") && fs::exists(dir / "cyxwiz-engine" / "CMakeLists.txt"))
-            return dir;
-        if (dir.parent_path() == dir) break;
-    }
-    return fs::current_path();
-}
-
-// "$name" -> the template parameter's default.
-std::string Substitute(std::string value, const std::map<std::string, std::string>& defaults) {
-    for (const auto& [name, default_value] : defaults) {
-        const std::string token = "$" + name;
-        for (size_t at = value.find(token); at != std::string::npos; at = value.find(token, at + default_value.size()))
-            value.replace(at, token.size(), default_value);
-    }
-    return value;
-}
-
 // `report`: a graph that does not load is a failure (false: it is skipped).
 bool LoadTemplate(const fs::path& path, std::vector<gui::MLNode>& nodes, std::vector<gui::NodeLink>& links,
                   bool report = true) {
-    const auto Check = [report](bool condition, const std::string& message) {
-        if (report) ::Check(condition, message);
-    };
-    std::ifstream in(path);
-    if (!in) return false;
-    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const json document = json::parse(text, nullptr, /*allow_exceptions=*/false);
-    if (document.is_discarded()) {
-        Check(false, path.filename().string() + ": not JSON");
-        return false;
-    }
-    if (!document.contains("template")) {
-        // A saved graph: read by the editor's own document loader.
-        cyxwiz::GraphDocument graph;
-        std::string error;
-        const bool parsed = cyxwiz::ParseGraphDocument(text, graph, error);
-        Check(parsed, path.filename().string() + ": " + error);
-        nodes = std::move(graph.nodes);
-        links = std::move(graph.links);
-        return parsed;
-    }
-    std::map<std::string, std::string> defaults;
-    for (const auto& parameter : document.value("parameters", json::array()))
-        defaults[parameter.at("name").get<std::string>()] = parameter.value("default_value", std::string());
-    const json& graph = document.at("template");
-    int next_node_id = 1, next_pin_id = 1, next_link_id = 1;
-    std::map<std::string, size_t> index_of;
-    for (const auto& node_json : graph.at("nodes")) {
-        const std::string type_name = node_json.at("type").get<std::string>();
-        const auto type = gui::ResolveNodeTypeImportName(type_name);
-        Check(type.has_value(), path.filename().string() + ": unknown node type " + type_name);
-        if (!type) return false;
-        gui::MLNode node = gui::CreateGraphNode(*type, node_json.value("name", type_name), next_node_id, next_pin_id);
-        const json params = node_json.value("params", json::object());
-        for (const auto& [key, value] : params.items())
-            node.parameters[key] = Substitute(value.is_string() ? value.get<std::string>() : value.dump(), defaults);
-        index_of[node_json.at("id").get<std::string>()] = nodes.size();
-        nodes.push_back(std::move(node));
-    }
-    for (const auto& link_json : graph.at("links")) {
-        const auto& from = nodes.at(index_of.at(link_json.at("from").get<std::string>()));
-        const auto& to = nodes.at(index_of.at(link_json.at("to").get<std::string>()));
-        const size_t from_pin = link_json.value("from_pin", 0), to_pin = link_json.value("to_pin", 0);
-        Check(from_pin < from.outputs.size() && to_pin < to.inputs.size(),
-              path.filename().string() + ": link " + from.name + " -> " + to.name + " names a missing pin");
-        if (from_pin >= from.outputs.size() || to_pin >= to.inputs.size()) return false;
-        links.push_back({next_link_id++, from.id, from.outputs[from_pin].id, to.id, to.inputs[to_pin].id});
-    }
-    return true;
+    std::string error;
+    const bool loaded = cyxwiz::test::LoadExampleGraph(path, nodes, links, error);
+    if (report) Check(loaded, path.filename().string() + ": " + error);
+    return loaded;
 }
 
 // Every committed graph and pattern with a loss, against the loss / last-op
@@ -488,7 +421,7 @@ int main(int argc, char** argv) {
         for (int i = 2; i < argc; ++i) {
             const int seed = std::atoi(argv[i]);
             for (const auto& kernels : choices) {
-                const auto result = TrainWordOrder(FindRepoRoot(), kernels, seed);
+                const auto result = TrainWordOrder(cyxwiz::test::FindRepoRoot(), kernels, seed);
                 PrintWordOrder(kernels.empty() ? "as saved" : kernels[0] + " " + kernels[1] + " " + kernels[2], seed,
                                result);
                 ok = ok && result.error.empty();
@@ -497,7 +430,7 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
 
-    const fs::path root = FindRepoRoot() / "examples" / "cyxgraph";
+    const fs::path root = cyxwiz::test::FindRepoRoot() / "examples" / "cyxgraph";
     const std::vector<fs::path> graphs = {
         root / "Sentiment analysis" / "sentiment_analysis_gru_classifier.cyxgraph",
         root / "Sentiment analysis" / "sentiment_analysis_lstm_classifier.cyxgraph",
@@ -589,7 +522,7 @@ int main(int argc, char** argv) {
     // Each starter names a sample that is in the repo, by a repo-relative path,
     // so it trains right after it opens (owner 2026-11-17: small samples in the
     // repo).
-    const fs::path repo = FindRepoRoot();
+    const fs::path repo = cyxwiz::test::FindRepoRoot();
     for (const char* starter : {"cats_dogs_classifier.cyxgraph", "mnist_mlp.cyxgraph",
                                 "review_sentiment_classifier.cyxgraph", "speech_command_classifier.cyxgraph",
                                 "audio/test_07_mfcc_statistics_pooling.cyxgraph",

@@ -3,9 +3,10 @@
 // Recompiles the graph on the canvas in the background shortly after each
 // edit (TOFIX123), so the Properties panel and canvas colours always show
 // the compile of the current graph. One worker at a time; a newer edit
-// waits for it and compiles again. The worker also builds the model once to
-// count learnable parameters per layer and estimate a training step's memory
-// (skipped while training runs).
+// waits for it and compiles again. The worker also reads the model's
+// layers, one at a time (model_memory_estimate.h), to count learnable
+// parameters per layer and estimate a training step's memory (skipped while
+// training runs).
 //
 // Not an AsyncTaskManager task on purpose: a compile per edit would flood
 // Background Tasks. Update() is called from the UI thread every frame.
@@ -44,10 +45,10 @@ public:
     const TrainingConfiguration* Config() const { return result_ ? &result_->config : nullptr; }
     const std::map<size_t, long long>& LayerParameters() const;
     bool ParametersCounted() const { return result_ && result_->parameters_counted; }
-    // The built model's layers that hold weights, by node name (available
+    // The model's layers that hold weights, by node name (available
     // once counted): what a weights file is matched against.
     const std::vector<weight_match::LayerSlot>& WeightSlots() const;
-    // A training step's memory for the built model (available once counted).
+    // A training step's memory (once counted; `available` says whether it is known).
     const ModelMemoryEstimate& Memory() const;
     bool ParametersCounting() const { return pending_.valid(); }
     // Increments each time a compile finishes (for callers that mirror it).
@@ -77,7 +78,7 @@ public:
                               const std::vector<gui::NodeLink>& links);
 
     std::chrono::milliseconds debounce{400};
-    // The open project's folder: the parameter count builds the model, which
+    // The open project's folder: the parameter count builds a layer that
     // reads project-relative files (an Embedding's saved vectors).
     std::string project_root;
 

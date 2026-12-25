@@ -6,6 +6,7 @@
 #include <cyxwiz/loss.h>
 #include <cyxwiz/optimizer.h>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -148,6 +149,20 @@ BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& conf
 // The layers alone, from a flat input of input_size values: no loss and no
 // optimizer (the PPO run's policy and value networks, TOFIX195 S4.3).
 BuiltExecutableModel BuildNetworkFromLayers(const std::vector<CompiledLayer>& layers, size_t input_size);
+
+// Builds config's layers one at a time and drops each before the next, so a
+// model larger than the device can be looked at: `layer` holds one compiled
+// layer's modules only (none for an Output), `provenance` lists them as a
+// whole build would, their module_index counted in the whole model. describe:
+// one value per compiled layer; a Dense, a Time Distributed or an Embedding
+// without a weights file asked for there is not built, only named, for a
+// caller that knows its tensors (model_cut_contract.h). Nor is a projection
+// that shares an Embedding's table, which has none. False with `error` when a
+// layer does not build.
+using BuiltLayerVisitor =
+    std::function<void(SequentialModel& layer, const std::vector<BuiltModuleProvenance>& provenance)>;
+bool VisitModelLayers(const TrainingConfiguration& config, const std::vector<bool>& describe,
+                      const BuiltLayerVisitor& visit, std::string& error);
 
 // While alive, graph compiles and model builds on this thread do not log
 // their info lines (the background compile runs after every edit and counts

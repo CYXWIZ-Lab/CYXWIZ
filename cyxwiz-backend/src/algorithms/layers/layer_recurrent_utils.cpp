@@ -214,6 +214,18 @@ af::array StepRows(const af::array& valid_steps, int t, dim_t width) {
                     static_cast<unsigned>(width));
 }
 
+af::array LevelInput::At(int t) const {
+    return af::moddims(steps(t + first, af::span, af::span), af::dim4(steps.dims(1), steps.dims(2)));
+}
+
+LevelInput ReadLevelInput(const std::vector<Tensor>& inputs, const std::vector<Tensor>& hidden_states,
+                          const std::vector<Tensor>& dropout_masks, int level) {
+    const size_t index = static_cast<size_t>(level);
+    const bool dropped = level > 0 && index - 1 < dropout_masks.size();
+    if (level == 0 || dropped) return {inputs[index].GetSemanticArray(), 0};
+    return {hidden_states[index - 1].GetSemanticArray(), 1};
+}
+
 Tensor MakeDropoutMask(const std::vector<size_t>& shape, float dropout) {
     if (!(dropout > 0.0f && dropout < 1.0f) || shape.size() != 3) {
         throw std::invalid_argument("MakeDropoutMask expects 0 < dropout < 1 and a rank-3 shape");
