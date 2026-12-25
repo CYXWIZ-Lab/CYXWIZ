@@ -8,6 +8,7 @@
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
 #include "../core/loss_node_types.h"
+#include "../core/audio_features.h"
 #include "../core/audio_input_presentation.h"
 #include "../core/paired_speech_text.h"
 #include "../core/graph_node_factory.h"
@@ -3122,12 +3123,14 @@ static const MLNode* FirstLossAfter(int node_id, const NodeTruthContext& context
 
 // The Data Loader pin a node's input pin reads, walked up each node's first
 // input ("" when none is reached). `through`: the node just after the Data
-// Loader on the way (the input's own node when the pin is the loader's).
+// Loader on the way, or after the Voice Activity there (the input's own node
+// when the pin is the loader's).
 static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContext& context,
                                   const MLNode** through = nullptr) {
     if (!context.links) return {};
     int at = node_id;
     int pin = pin_id;
+    int reader = node_id;
     std::set<int> walked;
     while (walked.insert(at).second) {
         const auto link = std::find_if(context.links->begin(), context.links->end(),
@@ -3136,13 +3139,14 @@ static std::string LoaderPartInto(int node_id, int pin_id, const NodeTruthContex
         const MLNode* from = CanvasNode(context, link->from_node);
         if (!from) return {};
         if (from->type == NodeType::DataLoader) {
-            if (through) *through = CanvasNode(context, at);
+            if (through) *through = CanvasNode(context, reader);
             const NodePin* out = FindPin(*from, link->from_pin);
             return out ? out->name : std::string();
         }
         if (from->inputs.empty()) return {};
         at = from->id;
         pin = from->inputs.front().id;
+        if (from->type != NodeType::VoiceActivity) reader = at;
     }
     return {};
 }
@@ -3270,14 +3274,12 @@ static void AddMonotonicAlignmentTruth(NodeTruthReport& report, const MLNode& no
                             TruthStatus::Missing);
     }
 
-    // Frames: the audio part through a feature node (the compiler's Mel
-    // Spectrogram, Spectrogram or MFCC), no layer of the model on the way.
+    // Frames: the audio part through a feature node, no layer of the model on
+    // the way.
     const MLNode* features = nullptr;
     const std::string part =
         node.inputs.size() > 1 ? LoaderPartInto(node.id, node.inputs[1].id, context, &features) : std::string();
-    const bool through_features =
-        features && (features->type == NodeType::MelSpectrogram || features->type == NodeType::Spectrogram ||
-                     features->type == NodeType::MFCC);
+    const bool through_features = features && cyxwiz::IsAudioFeatureNode(features->type);
     if (part == cyxwiz::kSpeechAudioField && through_features) {
         AddCompilerPinTruth(report, "Frames", "pin.frames", features->name,
                             "The recordings' Mel frames: the Data Loader's audio pin through '" + features->name +

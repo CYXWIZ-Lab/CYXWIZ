@@ -27,7 +27,8 @@ std::string ChannelsText(int channels) {
 Mel Compute(const Sound& sound, const AudioPreprocessingConfig& config, int sample_rate, const std::string& prefix,
             const std::string& suffix) {
     Mel mel;
-    mel.caption = prefix + MelSettingsText(config.spec);
+    mel.caption = prefix + MelSettingsText(config.spec, config.options.pcen ? "PCEN" : nullptr);
+    if (config.options.preemphasis != 0.0f) mel.caption += ", with pre-emphasis";
     try {
         if (!sound.samples || sound.samples->empty()) throw std::runtime_error("the clip has no samples");
         AudioData resampled;
@@ -152,11 +153,13 @@ Mel MelOfGraph(const Sound& sound, const GraphMel& graph) {
     if (!graph.error.empty()) return {"No Mel: " + graph.error, {}, prefix + "its settings are wrong"};
     AudioPreprocessingConfig config = graph.config;
     config.deltas = AudioDeltas::None;  // the picture is the Mel itself
+    config.options.frame_values = {};
     const int rate = graph.sample_rate > 0 ? graph.sample_rate : sound.sample_rate;
     std::string suffix;
     if (rate != sound.sample_rate)
         suffix += kDot + std::string("at ") + std::to_string(rate) + " Hz, as its Data Input reads it";
     if (graph.config.deltas != AudioDeltas::None) suffix += kDot + std::string("its deltas are not shown");
+    if (graph.config.options.frame_values.Count() > 0) suffix += kDot + std::string("its extra values are not shown");
     return Compute(sound, config, rate, prefix, suffix);
 }
 

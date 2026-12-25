@@ -11,6 +11,7 @@
 #include "../src/core/fitted_step.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/paired_speech_text.h"
+#include "../src/core/pitch_statistics.h"
 #include "../src/core/training_checkpoint.h"
 
 #include <cyxwiz/optimizer.h>
@@ -28,8 +29,13 @@ inline constexpr int kRate = 8000;
 inline const std::vector<std::string> kSpeakers = {"ann", "bob", "cid"};
 inline const std::vector<std::string> kTokens = {"[PAD]", "[UNK]", "[BOS]", "[EOS]", " ", "a", "b", "c", "t"};
 
+// The pitch scale a made checkpoint keeps: each speaker another spread, and
+// 'cid' never heard voiced (the whole set's scales them).
+inline const PitchStatistics kPitchScale = {{5.1, 0.35, 900}, {{5.3, 0.125, 400}, {4.8, 0.2, 500}, {0.0, 1.0, 0}}};
+
 // A checkpoint of `g` as a run would keep it: the graph, the Mel's record, the
-// vocabulary and the speaker map, and the model's first weights.
+// vocabulary and the speaker map, with a Pitch node its record and scale, and
+// the model's first weights.
 struct Made {
     paired_graph::Graph g;
     TrainingCheckpointState state;
@@ -45,6 +51,8 @@ struct Made {
                 AudioPreprocessingConfig mel;
                 ReadAudioFeatureNode(node, mel);
                 audio.spec = AudioFeatureSpecOf(mel, kRate);
+            } else if (node.type == ::gui::NodeType::Pitch) {
+                ReadPitchNode(node, audio.pitch.emplace());
             }
         audio.clip = "whole";
         state.preparation.audio = audio;
@@ -52,6 +60,7 @@ struct Made {
         state.preparation.fitted_steps = {
             {kTextCharacters, "Speech", 8, {{"version", {1.0}}, {"lowercase", {1.0}}}, {{"tokens", tokens}}},
             {kSpeakerMap, "Speech", 8, {{"version", {1.0}}}, {{"speakers", kSpeakers}}}};
+        if (audio.pitch) state.preparation.fitted_steps.push_back(PitchStatisticsStep(kPitchScale, "", 8));
     }
     // Every value of a node's parameter.
     void Fill(const std::string& parameter, float value) {

@@ -1,6 +1,5 @@
 #include "audio_shortest_clip.h"
 
-#include "audio_clip_policy.h"
 #include "audio_features.h"
 #include "paired_speech_text.h"
 #include "sequence_conv_section.h"
@@ -70,11 +69,11 @@ std::optional<ShortClipRefusal> RefuseShortestClip(const TrainingConfiguration& 
     if (windows.empty()) return std::nullopt;
     const AudioPreprocessingConfig& sound = config.audio_preprocessing;
     const bool features = sound.has_feature_node;
-    const audio::AudioFeatureSpec spec =
-        features ? AudioFeatureSpecOf(sound, lengths.sample_rate) : audio::AudioFeatureSpec{};
     // The steps a recording of `samples` keeps after the first `count` windows.
     const auto steps_after = [&](int64_t samples, size_t count) {
-        size_t steps = features ? static_cast<size_t>(audio::FrameCount(spec, std::max(samples, MinimumClipSamples(spec))))
+        const int rate = lengths.sample_rate;
+        size_t steps = features ? static_cast<size_t>(AudioFeatureFrames(
+                                      sound, rate, std::max(samples, AudioFeatureLeastSamples(sound, rate))))
                                 : static_cast<size_t>(samples);
         for (size_t w = 0; w < count && w < windows.size(); ++w) steps = SequenceLengthAfterWindow(steps, windows[w].window);
         return steps;

@@ -160,9 +160,8 @@ void GraphCompiler::CompileMelToAudio(const std::vector<gui::MLNode>& nodes, con
             refuse(name + " reads '" + compiled.from_name +
                        "', which the model does not make: wire the layer that makes the Mel" + comma + ".",
                    errors::Compiler::InvalidConnectivity);
-        if (speech && sound.deltas != AudioDeltas::None)
-            refuse(name + " needs the plain Mel, and '" + (feature ? feature->name : std::string()) +
-                       "' adds deltas, which are no sound. Set its Deltas to none.",
+        if (const std::string no_sound = MelIsNoSound(sound.deltas, sound.options); speech && !no_sound.empty())
+            refuse(name + " needs the plain Mel, and '" + (feature ? feature->name : std::string()) + "' " + no_sound + ".",
                    errors::Compiler::InvalidParameter);
 
         if (speech && from && planned) {

@@ -92,6 +92,27 @@ TEST_CASE("Mel to Audio may stand in a training graph and is no layer of it",
     REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(gui::NodeType::MelToAudio));
 }
 
+TEST_CASE("Pitch prepares the batch and Duration Average is a layer of the training graph",
+          "[pipeline_runtime_capabilities][audio][speech]") {
+    for (const auto type : {gui::NodeType::Pitch, gui::NodeType::DurationAverage}) {
+        const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
+        REQUIRE(support.compile_supported);
+        REQUIRE(support.training_supported);
+        REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(type));
+    }
+}
+
+TEST_CASE("Kaldi Filterbank, Chroma and Voice Activity prepare the batch as a Mel Spectrogram does",
+          "[pipeline_runtime_capabilities][audio]") {
+    const auto mel = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::MelSpectrogram);
+    for (const auto type : {gui::NodeType::KaldiFilterbank, gui::NodeType::Chroma, gui::NodeType::VoiceActivity}) {
+        const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
+        REQUIRE(support.compile_supported == mel.compile_supported);
+        REQUIRE(support.training_supported == mel.training_supported);
+        REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(type));
+    }
+}
+
 TEST_CASE("Cross Attention is a supported trainable model layer",
           "[pipeline_runtime_capabilities][attention]") {
     const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::CrossAttention);

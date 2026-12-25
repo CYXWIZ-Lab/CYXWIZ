@@ -145,6 +145,55 @@ std::string Parameter(const gui::MLNode& node, const char* key) {
 
 } // namespace
 
+std::vector<RecordingsLink> RecordingsLinks(const std::vector<gui::MLNode>& nodes,
+                                            const std::vector<gui::NodeLink>& links) {
+    std::vector<RecordingsLink> found;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::AudioAugmentation) continue;
+        for (const auto& link : links) {
+            if (link.to_node != node.id) continue;
+            for (const auto& pin : node.inputs) {
+                if (pin.id != link.to_pin || (pin.name != kNoisePin && pin.name != kRoomsPin)) continue;
+                for (const auto& from : nodes)
+                    if (from.id == link.from_node) found.push_back({&from, &node, &pin});
+            }
+        }
+    }
+    return found;
+}
+
+const gui::MLNode* RecordingsInputOf(const gui::MLNode& node, const char* pin_name,
+                                     const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    for (const RecordingsLink& link : RecordingsLinks(nodes, links))
+        if (link.to->id == node.id && link.pin->name == pin_name) return link.from;
+    return nullptr;
+}
+
+std::vector<gui::NodeLink> LinksOfRows(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    std::unordered_set<int> pins;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::AudioAugmentation) continue;
+        for (const auto& pin : node.inputs)
+            if (pin.name == kNoisePin || pin.name == kRoomsPin) pins.insert(pin.id);
+    }
+    std::vector<gui::NodeLink> rows;
+    rows.reserve(links.size());
+    for (const auto& link : links)
+        if (!pins.count(link.to_pin)) rows.push_back(link);
+    return rows;
+}
+
+std::unordered_set<int> RecordingsInputIds(const std::vector<gui::MLNode>& nodes,
+                                           const std::vector<gui::NodeLink>& links) {
+    std::unordered_set<int> ids;
+    const auto recordings = RecordingsLinks(nodes, links);
+    if (recordings.empty()) return ids;
+    const auto rows = LinksOfRows(nodes, links);
+    for (const RecordingsLink& link : recordings)
+        if (link.from->type == gui::NodeType::DataInput && !HasOutgoingLink(link.from->id, rows)) ids.insert(link.from->id);
+    return ids;
+}
+
 std::vector<int> CollectDataInputsToLoad(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
@@ -154,10 +203,12 @@ std::vector<int> CollectDataInputsToLoad(
     for (const auto& node : nodes)
         if (node.type == gui::NodeType::DataLoader) loaders.push_back(node.id);
     if (loaders.empty()) return {};
-    const auto feeding_loader = CollectAncestorsOf(loaders, BuildIncomingNodeMap(links));
+    // Those that feed a Data Loader, and those of a recordings pin.
+    auto read = CollectAncestorsOf(loaders, BuildIncomingNodeMap(links));
+    for (const int id : RecordingsInputIds(nodes, links)) read.insert(id);
     std::vector<int> ids;
     for (const auto& node : nodes) {
-        if (node.type != gui::NodeType::DataInput || !feeding_loader.count(node.id)) continue;
+        if (node.type != gui::NodeType::DataInput || !read.count(node.id)) continue;
         const std::string source_type = Parameter(node, "source_type");
         if (!source_type.empty() && source_type != "file") continue;
         const std::string file = Parameter(node, "file_path");

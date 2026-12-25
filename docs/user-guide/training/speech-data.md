@@ -61,7 +61,12 @@ speakers. It is not speech, but you can check by ear what the model says.
 5. Open **Tools > Speak**, type `fen so mil`, pick a **Speaker**, select
    **Generate**, then **Play**. The model never saw this text.
 
-The example's `README.md` lists each character's sound and what to expect. To
+`tiny_tts_pitch.cyxgraph` beside it is the same model with the
+[recordings' pitch](#give-the-model-the-recordings-pitch). It shows how to wire
+the nodes and does not sound better: in this data each letter has one tone, so
+the pitch tells the model nothing the text does not.
+
+The examples' `README.md` lists each character's sound and what to expect. To
 build such a graph on your own recordings, start at
 [Make the Mel frames from the text](#make-the-mel-frames-from-the-text).
 
@@ -302,6 +307,7 @@ Compile refuses, each by name:
 
 | What | What to do |
 | --- | --- |
+| A **Voice Activity** node, and **Durations** set to **From a column** | Choose **Align**, or remove the node: the column counts the whole recordings |
 | The **speaker** pin wired, and the set has no speaker column | Pick the speaker column, or unwire the pin |
 | The **durations** pin wired in Align mode | Wire the Monotonic Alignment node's **Durations** where the pin goes, or choose **From a column** |
 | A Monotonic Alignment node, and the durations **From a column** | Choose **Align in the Engine**, or remove the Monotonic Alignment node |
@@ -321,7 +327,7 @@ Compile refuses, each by name:
 | An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
 | No Mel Spectrogram, Spectrogram or MFCC on the audio pin | Link the Data Loader's audio pin to a Mel Spectrogram (or another feature node), whose frames count the durations; when the model does not read the audio, its output can stay unlinked. The raw waveform is not read for paired speech |
 | Two feature nodes linked from the audio pin, and the model reads neither | Keep one: Compile cannot tell which one counts the frames |
-| An Audio Augmentation on the path | Remove it: its gain, noise and masks would change the Mel frames the model learns to make |
+| An Audio Augmentation on the path | Remove it: its gain, rooms, noise and masks would change the Mel frames the model learns to make |
 | A layer that needs one number of frames (a Flatten on the Mel frames) | End the frames first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool: a batch is as long as its longest recording, and paired speech has no clip mode to choose |
 | A layer that reads lengths reached by two padded pins ("'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") | Give each such layer one padded pin's rows: join the text and the audio with a Cross Attention, or after a pool |
 | A Pair or Triplet Dataset Builder, or a metric-learning loss | Remove it: metric learning pairs one input's rows by their class, and the set gives its parts on named pins |
@@ -557,6 +563,84 @@ through it; trained by the prior loss 'Prior loss'*, or what is missing, in
 Compile's words. **Code** exports it to PyTorch only: see
 [Export the graph's code](#export-the-graphs-code).
 
+### Give the model the recordings' pitch
+
+The same sentence can be said high or low, rising or falling, and the text
+does not say which. A model that is told nothing learns the average of them
+all, and its Mel is blurred, most in the low bands. A **Pitch** node measures
+the recordings' pitch, and a **Duration Average** node gives the model one
+value per character, as FastPitch does. Add them to a graph that trains with
+durations (a Monotonic Alignment, or a durations column), or start from
+`examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`, which has them:
+
+1. The **audio** pin into **Pitch**, beside the Mel Spectrogram.
+2. Its **Pitch** into the Duration Average's **Values**, its **Voiced** into
+   **Weights**, and the durations the decoder's Length Regulator reads into
+   **Durations**.
+3. The Duration Average into a **Conv1D** (kernel 3, padding `same`) with as
+   many filters as the encodings are wide, and that into an **Add** with the
+   encodings.
+4. The Add into the **decoder's** Length Regulator only. The heads and the
+   Monotonic Alignment's **Means** keep reading the encodings before it.
+5. For Speak, a pitch head: a **Time Distributed** with 1 unit from the
+   encodings before the Add into the Duration Average's **Predicted**, and
+   into an **MSE Loss** (weight 0.1) whose **Targets** are the Duration
+   Average's output.
+
+```mermaid
+flowchart LR
+    audio[audio pin] --> pitch[Pitch]
+    pitch -->|Pitch to Values| avg[Duration Average]
+    pitch -->|Voiced to Weights| avg
+    dur[durations] -->|Durations| avg
+    enc[encodings] --> add[Add]
+    avg --> conv[Conv1D] --> add
+    add --> dec[Length Regulator: decoder]
+    enc --> head[Time Distributed: 1 unit]
+    head -->|Predicted| avg
+    head --> mse[MSE Loss: pitch]
+    avg -->|Targets| mse
+```
+
+| Setting of Pitch | Default | What it does |
+| --- | --- | --- |
+| **Lowest pitch (Hz)** | 65 | The lowest pitch looked for, at least 1 |
+| **Highest pitch (Hz)** | 600 | The highest, at most a quarter of the recordings' sample rate |
+| **Voicing threshold** | 0.3 | How regular a voiced frame must be; higher counts more frames as voiced |
+| **Normalization** | Per speaker | Each speaker's pitch by their own mean and spread, or **Whole set**: one for all recordings |
+
+The pitch is measured once, on the training device, and kept in the
+project's prepared audio set; only a change of the range, the threshold, the
+Mel's frames or the recordings measures it again. The model reads the
+logarithm of the pitch, less the mean and divided by the spread of the
+**voiced** frames of the **Train** recordings, and 0 where a frame has no
+pitch. The run's log gives each speaker's usual pitch: check the range first
+when one looks wrong. The means are kept with the checkpoint, and a resumed
+run uses them.
+
+Compile refuses, each by name:
+
+| What | What to do |
+| --- | --- |
+| **Pitch** not wired from the audio pin, or no Mel node on that pin | Wire both from the Data Loader's audio pin |
+| A second Pitch node | Keep one |
+| A layer or a loss that reads the pitch frame by frame | Average it with a Duration Average first: Speak has no recording |
+| **Values** or **Weights** from anything but the Pitch node | Wire Pitch to Values and Voiced to Weights: no gradient flows through the average |
+| **Predicted** with more than one value per character | Use a Time Distributed with 1 unit |
+| **Predicted** that no loss trains | Add the MSE Loss of step 5 |
+| A pitch loss with **Targets** log(1 + target) | Set it to as they are: a normalized pitch is often negative |
+| A pitch head made from the Add's output | Read the encodings before the Add: it would copy its target |
+
+Warnings: no **Weights** (unvoiced frames count as average pitch), no
+**Predicted** (the model trains, and Speak cannot run it), and several
+speakers normalized each on their own while the **speaker** pin is not wired.
+
+A graph with these two nodes trains, evaluates and resumes, and
+[Speak](#hear-the-model-speak) runs it: there is no recording to measure, so
+each character gets the pitch the pitch head predicts for it. **Code** exports
+it to PyTorch only, and the script does not measure pitch: see
+[Export the graph's code](#export-the-graphs-code).
+
 ### Name the Mel to hear
 
 A **Mel to Audio** node names the model's output that is its Mel, and holds
@@ -603,6 +687,14 @@ durations**, trained on a paired speech set through a Mel Spectrogram. It
 reads the checkpoint folder alone, not the recordings or the graph on the
 canvas.
 
+A model that learnt the [recordings' pitch](#give-the-model-the-recordings-pitch)
+speaks with the pitch its own pitch head predicts for each character, in the
+voice of the speaker you pick. Without a pitch head it is refused, by the name
+of its Duration Average: wire a **Time Distributed** with 1 unit into
+**Predicted** and into an **MSE Loss** on the node's output, and train again. A
+checkpoint that does not hold the scale of the pitch it was trained on is
+refused too.
+
 1. Open the window. It loads the last model trained or loaded in this session,
    when that run kept a best checkpoint. For another model, choose **Change
    model...** (**Choose a model...** when none is loaded) and pick a run's
@@ -621,12 +713,14 @@ canvas.
 | Setting | What it does |
 | --- | --- |
 | **Speed** | Divides the predicted durations: 2 is twice as fast, 0.5 half as fast. From 0.25 to 4 |
+| **Pitch (semitones)** | Moves the voice up or down, from -12 to 12: 12 is one octave, 0 the voice as the model speaks it. Shown for a model trained with a pitch head. Far from 0 it sounds less natural, because the model never heard those pitches |
 | **Iterations** | Griffin-Lim steps; more sound cleaner and take longer |
 | **Griffin-Lim momentum** (**Details**) | How much of each step carries into the next, 0 to below 1 |
 | **Mel refinement steps** (**Details**) | Steps that fit a full spectrum to the Mel first; 0 keeps the first estimate |
 
 The settings start from the checkpoint's Mel to Audio node, or from that
-node's defaults, and a change is for the window only. The same text, speaker
+node's defaults, and a change is for the window only. **Pitch (semitones)** is
+0 each time a model is loaded. The same text, speaker
 and settings give the same sound on the same device. Griffin-Lim needs no
 extra model; its sound is clear but buzzy.
 
@@ -646,7 +740,8 @@ per pin the model reads, named after the pin, in pin order:
 `forward(self, text, speaker)`. The node a pin feeds reads that argument.
 The audio argument is what the feature node gives the model, `[batch,
 frames, bins]`: the Engine's batches compute the Mel Spectrogram, so the
-export writes no feature step, as for a Whole clip audio graph. Each padded
+export writes no feature step, as for a Whole clip audio graph, and names the
+steps in comments at the top. Each padded
 part's lengths reach only the layers its pin feeds, as in training. The
 text's are counted from its pad id 0 (`text_lengths`, and `text_key_padding`
 for an attention or Transformer Encoder that reads them). The audio's come
@@ -695,6 +790,22 @@ v9`, and the loop trains the duration head on them, one per character:
 aligned_durations_lengths, 'mean')`. TensorFlow, Keras and PyCyxWiz refuse
 either node by name, and PyTorch refuses them in a graph that is not on a
 Data Loader's named pins.
+
+A graph that reads the
+[recordings' pitch](#give-the-model-the-recordings-pitch) takes two more
+arguments after the parts, `forward(self, text, audio, pitch, voiced,
+audio_lengths=None)`, each `[batch, frames, 1]` on the audio's frames. The
+script does not measure them, as it does not make a Mel: give it what the
+Engine's Pitch node gives. That is, the logarithm of the pitch less the mean
+and divided by the spread of the Train recordings' voiced frames (each
+speaker's own with **Per speaker**), 0 where a frame has no pitch, and `voiced`
+1 or 0. Another pitch tracker gives other values, and a model trained on them
+is another model. A **Duration Average** is written as a `DurationAverage`
+module with the Engine's arithmetic and no gradient: `x = self.layer6(pitch,
+voiced, v9, v20, text_lengths)`. The forward returns its values last, and the
+loop trains the pitch head on them by the text's lengths (`average_pitch`,
+`average_pitch_lengths`). TensorFlow, Keras and PyCyxWiz refuse both nodes by
+name, and PyTorch refuses a graph whose only loss is the pitch head's.
 
 ## Where else it shows
 

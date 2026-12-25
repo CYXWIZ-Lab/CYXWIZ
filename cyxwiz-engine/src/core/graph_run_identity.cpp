@@ -1,5 +1,6 @@
 #include "graph_run_identity.h"
 
+#include "data_input_parameters.h"
 #include "sha256_digest.h"
 #include "training_parameter_contract.h"
 
@@ -93,11 +94,15 @@ bool IsUnreadDataInputSetting(const gui::MLNode& node, const std::string& key) {
     return false;
 }
 
-// Which rule a fingerprint is made by: the Data Input settings Apply writes
-// or drops are not the graph (kAfterApply); before 2026-12 they were
-// (kBeforeApply), so a graph opened from its file and the same graph after
-// its data loaded were two graphs.
-enum class FingerprintRule { kAfterApply, kBeforeApply };
+// Which rule a fingerprint is made by. Today's (kByPlace) names a link's pin
+// by its place among its node's inputs or outputs: a pin's id is a number
+// counted through the whole graph, so a node type that gained an input
+// (Audio Augmentation's Noise and Rooms) moved every id after it, and a graph
+// nobody changed was another one. Checkpoints saved before 2026-12-25 counted
+// the ids (kAfterApply), and before 2026-12 also the Data Input settings Apply
+// writes or drops (kBeforeApply), so a graph opened from its file and the same
+// graph after its data loaded were two graphs.
+enum class FingerprintRule { kByPlace, kAfterApply, kBeforeApply };
 
 bool CountsInFingerprint(const gui::MLNode& node, const std::string& key, const std::string& value,
                          FingerprintRule rule) {
@@ -145,9 +150,12 @@ std::string SourceName(const std::string& path) {
 
 // The line a Data Input's Apply writes under the node: empty before any
 // Apply, then the source's name first ("survival.csv - label time", then
-// "survival.csv" and what loaded; "images/"; "file.csv (CyxCloud)").
+// "survival.csv" and what loaded; "images/"; "file.csv (CyxCloud)"). A
+// completed load's line is one whatever source it names (a graph copied
+// from another and given a new file keeps the old line until its next load,
+// which rewrites it).
 bool IsApplyDescription(const gui::MLNode& node, const std::string& description) {
-    if (description.empty()) return true;
+    if (description.empty() || IsDataInputLoadDescription(description)) return true;
     for (const char* key : {"file_path", "folder_path", "cloud_file_name"}) {
         const std::string name = SourceName(Parameter(node, key));
         if (!name.empty() && description.compare(0, name.size(), name) == 0) return true;
@@ -214,11 +222,21 @@ std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vect
         }
         graph["nodes"].push_back(std::move(entry));
     }
+    std::map<int, const gui::MLNode*> by_id;
+    for (const auto& node : nodes) by_id.emplace(node.id, &node);
+    // The id itself for a pin its node does not list.
+    const auto pin = [&by_id, rule](int node_id, int pin_id, bool output) {
+        const auto node = by_id.find(node_id);
+        if (rule != FingerprintRule::kByPlace || node == by_id.end()) return pin_id;
+        const auto& pins = output ? node->second->outputs : node->second->inputs;
+        const auto it = std::find_if(pins.begin(), pins.end(), [pin_id](const gui::NodePin& p) { return p.id == pin_id; });
+        return it == pins.end() ? pin_id : static_cast<int>(it - pins.begin());
+    };
     std::vector<std::array<int, 5>> sorted_links;
     for (const auto& link : links)
         if (!speak_only.count(link.from_node) && !speak_only.count(link.to_node))
-            sorted_links.push_back(
-                {link.from_node, link.from_pin, link.to_node, link.to_pin, static_cast<int>(link.type)});
+            sorted_links.push_back({link.from_node, pin(link.from_node, link.from_pin, true), link.to_node,
+                                    pin(link.to_node, link.to_pin, false), static_cast<int>(link.type)});
     std::sort(sorted_links.begin(), sorted_links.end());
     for (const auto& link : sorted_links) graph["links"].push_back(link);
     return Sha256Text(graph.dump());
@@ -226,12 +244,24 @@ std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vect
 
 // The nodes and links a graph.cyxgraph holds, as the canvas held them when
 // it was written (NodeEditor::GetGraphJson): its top level and each expanded
-// subgraph's nodes, which are on the canvas too. False when it cannot be read.
+// subgraph's nodes, which are on the canvas too. A node lists the pins its
+// links say the place of. False when it cannot be read.
 bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& nodes,
                        std::vector<gui::NodeLink>& links) {
     try {
         const nlohmann::json document = nlohmann::json::parse(graph_json);
-        const auto read = [&nodes, &links](const nlohmann::json& content) {
+        const auto list_pin = [&nodes](const nlohmann::json& link, const char* place_key, int node_id, int pin_id,
+                                       bool output) {
+            constexpr int kMostPins = 1024;  // of a file that may be broken
+            const int place = link.value(place_key, -1);
+            const auto node =
+                std::find_if(nodes.begin(), nodes.end(), [node_id](const gui::MLNode& n) { return n.id == node_id; });
+            if (place < 0 || place >= kMostPins || node == nodes.end()) return;
+            auto& pins = output ? node->outputs : node->inputs;
+            if (pins.size() <= static_cast<size_t>(place)) pins.resize(static_cast<size_t>(place) + 1);
+            pins[static_cast<size_t>(place)].id = pin_id;
+        };
+        const auto read = [&nodes, &links, &list_pin](const nlohmann::json& content) {
             for (const auto& entry : content.at("nodes")) {
                 gui::MLNode node{};
                 node.id = entry.at("id").get<int>();
@@ -255,6 +285,8 @@ bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& 
                 link.to_node = entry.at("to_node").get<int>();
                 link.to_pin = entry.at("to_pin").get<int>();
                 link.type = static_cast<gui::LinkType>(entry.value("link_type", 0));
+                list_pin(entry, "from_pin_index", link.from_node, link.from_pin, true);
+                list_pin(entry, "to_pin_index", link.to_node, link.to_pin, false);
                 links.push_back(link);
             }
         };
@@ -271,7 +303,7 @@ bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& 
 }  // namespace
 
 std::string TrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
-    return FingerprintBy(nodes, links, FingerprintRule::kAfterApply);
+    return FingerprintBy(nodes, links, FingerprintRule::kByPlace);
 }
 
 std::string EarlierTrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes,
@@ -284,10 +316,12 @@ std::string SavedGraphFingerprint(const std::string& recorded, const std::string
     std::vector<gui::MLNode> nodes;
     std::vector<gui::NodeLink> links;
     if (!ReadGraphSnapshot(graph_json, nodes, links) || nodes.empty()) return recorded;
-    // Only when the recorded fingerprint is the earlier rule's of this very
+    // Only when the recorded fingerprint is an earlier rule's of this very
     // graph: then the graph kept is the one it stands for.
-    if (FingerprintBy(nodes, links, FingerprintRule::kBeforeApply) != recorded) return recorded;
-    return FingerprintBy(nodes, links, FingerprintRule::kAfterApply);
+    for (const FingerprintRule rule : {FingerprintRule::kAfterApply, FingerprintRule::kBeforeApply})
+        if (FingerprintBy(nodes, links, rule) == recorded)
+            return FingerprintBy(nodes, links, FingerprintRule::kByPlace);
+    return recorded;
 }
 
 nlohmann::json WithoutSessionState(nlohmann::json graph_document) {
@@ -299,6 +333,67 @@ nlohmann::json WithoutSessionState(nlohmann::json graph_document) {
             if (record.is_object() && record.contains("nodes")) LeaveOutSessionState(record["nodes"]);
     }
     return graph_document;
+}
+
+namespace {
+std::string Short(const nlohmann::json& value) {
+    std::string text = value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    if (text.size() > 60) text = text.substr(0, 57) + "...";
+    return text;
+}
+
+// "/nodes/3/parameters/per" -> "node 'Normalize' parameters/per" (the name
+// from whichever document has that node); other paths as they are.
+std::string PathWords(const std::string& path, const nlohmann::json& before, const nlohmann::json& after) {
+    static const std::string kNodes = "/nodes/";
+    if (path.rfind(kNodes, 0) != 0) return path;
+    const size_t end = path.find('/', kNodes.size());
+    const std::string index = path.substr(kNodes.size(), end == std::string::npos ? std::string::npos : end - kNodes.size());
+    if (index.empty() || index.find_first_not_of("0123456789") != std::string::npos) return path;
+    const std::string rest = end == std::string::npos ? std::string() : path.substr(end + 1);
+    std::string name;
+    const nlohmann::json::json_pointer at("/nodes/" + index);
+    for (const auto* document : {&before, &after}) {
+        if (!document->contains(at)) continue;
+        const auto& node = document->at(at);
+        if (node.is_object() && node.contains("name") && node["name"].is_string()) {
+            name = node["name"].get<std::string>();
+            break;
+        }
+    }
+    const std::string who = name.empty() ? "node #" + index : "node '" + name + "'";
+    return rest.empty() ? who : who + " " + rest;
+}
+}  // namespace
+
+std::string GraphDocumentChanges(const std::string& before, const std::string& after, size_t max_changes) {
+    const nlohmann::json a = nlohmann::json::parse(before, nullptr, false);
+    const nlohmann::json b = nlohmann::json::parse(after, nullptr, false);
+    if (a.is_discarded() || b.is_discarded()) return "the graph could not be read to compare";
+    const nlohmann::json patch = nlohmann::json::diff(a, b);
+    if (patch.empty()) return "no difference";
+    std::string out;
+    size_t shown = 0;
+    for (const auto& op : patch) {
+        if (shown == max_changes) {
+            out += "; and " + std::to_string(patch.size() - shown) + " more";
+            break;
+        }
+        const std::string kind = op.value("op", "");
+        const std::string path = op.value("path", "");
+        const std::string where = PathWords(path, a, b);
+        const nlohmann::json::json_pointer pointer(path);
+        std::string words;
+        if (kind == "replace")
+            words = where + ": " + (a.contains(pointer) ? Short(a.at(pointer)) : "?") + " -> " + Short(op["value"]);
+        else if (kind == "add")
+            words = where + ": added " + Short(op["value"]);
+        else
+            words = where + ": removed " + (a.contains(pointer) ? Short(a.at(pointer)) : std::string());
+        out += (shown ? "; " : "") + words;
+        ++shown;
+    }
+    return out;
 }
 
 RunIdentity GraphRunIdentity(const std::string& graph_json, const std::vector<gui::MLNode>& nodes,

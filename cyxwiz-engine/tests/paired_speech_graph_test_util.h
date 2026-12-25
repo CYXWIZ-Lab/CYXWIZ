@@ -366,6 +366,55 @@ inline Aligner VoiceGraph(size_t bins = 12) {
     return a;
 }
 
+// The recordings' pitch in a graph whose `decoder` is a Length Regulator
+// (TOFIX251 251.20b, its design section 7): 'Pitch' on the audio pin -> 'Pitch
+// average' (Duration Average: Values, Weights = Voiced, Durations = the
+// decoder's) -> 'Pitch conv' (Conv1D 3 'same', `width` wide) -> 'With pitch'
+// (Add) between what the decoder read and the decoder. With `head`: the same text -> 'Pitch
+// head' (Time Distributed 1) -> Predicted and 'Pitch loss' (MSE, weight 0.1)
+// whose Targets are the average.
+struct PitchParts {
+    int pitch = -1, average = -1, conv = -1, sum = -1, head = -1, loss = -1;
+};
+
+inline PitchParts AddPitch(Graph& g, int decoder, size_t width = 8, const Params& settings = {}, bool head = true) {
+    PitchParts p;
+    const auto link_into = [&](size_t input) {
+        const int pin = g.Node(decoder).inputs.at(input).id;
+        return std::find_if(g.links.begin(), g.links.end(),
+                            [pin](const ::gui::NodeLink& link) { return link.to_pin == pin; });
+    };
+    const int durations_node = link_into(1)->from_node, durations_pin = link_into(1)->from_pin;
+    const int text = link_into(0)->from_node;
+    g.links.erase(link_into(0));
+    p.pitch = g.Add(T::Pitch, "Pitch", settings);
+    p.average = g.Add(T::DurationAverage, "Pitch average");
+    p.conv = g.Add(T::Conv1D, "Pitch conv",
+                   {{"filters", std::to_string(width)}, {"kernel_size", "3"}, {"padding", "same"}});
+    p.sum = g.Add(T::Add, "With pitch");
+    g.Field("audio", p.pitch);
+    g.Link(p.pitch, p.average, 0, 0);
+    g.Link(p.pitch, p.average, 1, 1);
+    g.LinkPins(durations_node, durations_pin, p.average, g.Node(p.average).inputs.at(2).id);
+    g.Link(p.average, p.conv);
+    g.Link(text, p.sum, 0, 0);
+    g.Link(p.conv, p.sum, 0, 1);
+    g.Link(p.sum, decoder, 0, 0);
+    if (head) {
+        const int adam = std::find_if(g.nodes.begin(), g.nodes.end(), [](const ::gui::MLNode& n) {
+                             return n.type == T::Adam;
+                         })->id;
+        p.head = g.Add(T::TimeDistributed, "Pitch head", {{"units", "1"}});
+        p.loss = g.Add(T::MSELoss, "Pitch loss", {{"loss_weight", "0.1"}});
+        g.Link(text, p.head);
+        g.Link(p.head, p.average, 0, 3);
+        g.Link(p.head, p.loss, 0, 0);
+        g.Link(p.average, p.loss, 0, 1);
+        g.Link(p.loss, adam);
+    }
+    return p;
+}
+
 inline cyxwiz::TrainingConfiguration Compile(const Graph& g) {
     return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, false);
 }

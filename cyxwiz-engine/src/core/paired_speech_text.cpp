@@ -418,7 +418,7 @@ std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> dura
 
 SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                           const std::vector<int64_t>& frames, const AudioDurationsCount& count,
-                                          const audio::AudioFeatureSpec& spec, int rate) {
+                                          int hop, int rate) {
     if (frames.size() != rows.size())
         throw std::invalid_argument("CheckSpeechDurations: " + std::to_string(frames.size()) + " frame counts for " +
                                     std::to_string(rows.size()) + " rows");
@@ -427,7 +427,7 @@ SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const s
         const std::vector<double>& given = manifest.rows.at(rows[i]).durations;
         if (given.empty()) continue;
         ++check.checked;
-        const std::vector<int32_t> durations = SpeechDurationsToMelFrames(given, count, spec.HopLength(), rate);
+        const std::vector<int32_t> durations = SpeechDurationsToMelFrames(given, count, hop, rate);
         int64_t sum = 0;
         for (const int32_t d : durations) sum += d;
         const auto fitted = FitSpeechDurations(durations, frames[i]);
@@ -444,8 +444,8 @@ SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const s
 
 std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                    const std::vector<int64_t>& frames, const AudioDurationsCount& count,
-                                   const audio::AudioFeatureSpec& spec, int rate) {
-    const SpeechDurationsCheck check = CheckSpeechDurations(manifest, rows, frames, count, spec, rate);
+                                   int hop, int rate) {
+    const SpeechDurationsCheck check = CheckSpeechDurations(manifest, rows, frames, count, hop, rate);
     const size_t off = check.off.size();
     if (off == 0) return {};
     std::string examples;
@@ -459,7 +459,7 @@ std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vec
     return std::to_string(off) + (off == 1 ? " recording has" : " recordings have") + " durations" +
            (mel ? std::string() : ", read as " + AudioDurationsCountText(count) + ",") + " more than " +
            std::to_string(kSpeechDurationsTolerance) + " frames from their Mel frames (hop " +
-           std::to_string(spec.HopLength()) + " samples at " + std::to_string(rate) + " Hz), e.g. " + examples +
+           std::to_string(hop) + " samples at " + std::to_string(rate) + " Hz), e.g. " + examples +
            (mel ? ". The durations were made with another hop, sample rate or centring: on the Data Input, say what "
                   "they are counted in, or let the Engine align them"
                 : ". They are counted in something else, or were made from other recordings: on the Data Input, "
@@ -469,7 +469,7 @@ std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vec
 std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const AudioManifest& manifest,
                                                                const std::vector<size_t>& rows,
                                                                const std::vector<int64_t>& frames,
-                                                               const audio::AudioFeatureSpec& spec, int rate) {
+                                                               int hop, int rate) {
     if (frames.size() != rows.size())
         throw std::invalid_argument("SuggestSpeechDurationsCount: " + std::to_string(frames.size()) +
                                     " frame counts for " + std::to_string(rows.size()) + " rows");
@@ -498,7 +498,7 @@ std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const AudioManife
             int64_t total = 0;
             bool fits = true;
             for (const auto& [sum, have] : sums) {
-                const int64_t off = std::llabs(have - MelFrameOf(sum, count, spec.HopLength(), rate));
+                const int64_t off = std::llabs(have - MelFrameOf(sum, count, hop, rate));
                 fits = off <= kSpeechDurationsTolerance;
                 if (!fits) break;
                 total += off;

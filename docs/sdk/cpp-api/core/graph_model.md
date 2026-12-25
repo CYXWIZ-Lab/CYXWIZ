@@ -849,6 +849,14 @@ Node types for ML model building.
 **Appended speech output**
 
 - `MelToAudio`: the model's Mel frames into sound (Griffin-Lim), in Speak only
+
+**Appended speech pitch**
+
+- `Pitch`: the recordings' pitch per Mel frame, normalized, and which frames are voiced
+- `DurationAverage`: a value per frame averaged over each character's frames (FastPitch)
+- `KaldiFilterbank`: audio features: log mel energies as Kaldi computes them
+- `Chroma`: audio features: how much of each note of the octave a frame holds
+- `VoiceActivity`: the recordings without their silence, before a clip is cut from them
 - `Unknown`: Special sentinel value.
 
 ## PinType

@@ -1569,6 +1569,58 @@ Lengths (SequenceLengthsBySlotReader, one forward each): slot kTokenLengthsSlot,
 
 - `const Tensor& LastDurations() const`: The last forward's frames per token (int32 [batch, tokens]), as given or as SpeakDurations made them. Empty before a forward.
 
+## DurationAverageModule
+
+`class cyxwiz::DurationAverageModule : public cyxwiz::Module, public cyxwiz::SequenceLengthsBySlotReader`
+
+Duration Average (FastPitch): one value per frame averaged over each token's frames, one value per token; the way back from the Length Regulator's frames.
+
+Four inputs, in pin order: Values, floating point [batch, frames] or [batch, frames, 1]; Weights, a number of 0 or more per frame, shaped the same; Durations, whole frames per token, int32 or int64 [batch, tokens] (0 on padded tokens); Predicted, floating point [batch, tokens] or [batch, tokens, 1]. Returns [batch, tokens, 1].
+
+With Values this forward (an empty tensor: none), which then needs Durations: the sum of value x weight over the token's frames divided by the sum of their weights, and 0 where the weights sum to 0 (a token of 0 frames, or one whose every frame weighs 0). Without Weights each frame weighs 1. A frame of weight 0 and a frame past the row's durations are not read; a row whose durations pass the frames is cut there. Predicted is never read.
+
+Without Values (Speak): Predicted as it is, plus the shift of SetPredictedShift, on each real token, 0 on a padded one. A prediction that is not a finite number on a real token throws std::domain_error (one value read back).
+
+Computed on the device as one batched matmul with the Length Regulator's alignment matrix transposed. No gradient flows through it: Values are data and Durations are counts, so BackwardInputs returns four empty tensors, and nothing before Predicted learns through it.
+
+Lengths (SequenceLengthsBySlotReader, one forward): slot kTokenLengthsSlot, the tokens', read only with Predicted; without them every token is real.
+
+- `static constexpr size_t kTokenLengthsSlot = 0`
+
+- `DurationAverageModule() = default`
+
+- `Tensor Forward(const Tensor& input) override`: Forward pass.
+
+  Parameters:
+
+  - `input`: Input tensor
+
+  Returns: Output tensor
+
+- `Tensor Backward(const Tensor& grad_output) override`: Backward pass.
+
+  Parameters:
+
+  - `grad_output`: Gradient from next layer
+
+  Returns: Gradient w.r.t input
+
+- `size_t InputCount() const override`: Modules with several inputs (Cross Attention). The graph runtime passes one tensor per input pin, in pin order, and gets one gradient per input pin back. A single-input module keeps the defaults.
+
+- `Tensor ForwardInputs(const std::vector<Tensor>& inputs) override`
+
+- `std::vector<Tensor> BackwardInputs(const Tensor& grad_output) override`
+
+- `std::string GetName() const override`: Get module name for debugging.
+
+- `size_t SequenceLengthSlots() const override`
+
+- `void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override`: Throws std::out_of_range for a slot at or past SequenceLengthSlots().
+
+- `void SetPredictedShift(float shift)`: Added to every real token's prediction from the next forward on, in the prediction's own unit; never to an average of Values. Throws std::invalid_argument for a shift that is not a finite number.
+
+- `float PredictedShift() const`
+
 ## MonotonicAlignmentModule
 
 `class cyxwiz::MonotonicAlignmentModule : public cyxwiz::Module, public cyxwiz::SequenceLengthsBySlotReader`

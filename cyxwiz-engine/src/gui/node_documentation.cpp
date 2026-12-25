@@ -142,6 +142,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::Dense:
         case NodeType::LengthRegulator:
         case NodeType::MonotonicAlignment:
+        case NodeType::DurationAverage:
             return "Core Layers";
 
         // Convolutional
@@ -883,6 +884,50 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "on the Mel node gives more frames"
         },
         "Core Layers"
+    };
+
+    docs_[NodeType::DurationAverage] = {
+        "Duration Average",
+        "Averages the recordings' pitch over each character's frames (FastPitch).",
+        "Values and Weights [frames, 1], Durations [characters] and Predicted [characters, 1] in, Average "
+        "[characters, 1] out. Training, Evaluate and Run Test average the Values over each character's frames, "
+        "weighted by the Weights; a character without a voiced frame gets 0. Speak has no recording and passes "
+        "Predicted on in its place. No gradient flows through it: the pitch head learns through an MSE Loss whose "
+        "Targets are this node's output. The output leads through a Conv1D or a Time Distributed as wide as the "
+        "encodings into an Add with them, and the sum into the decoder's Length Regulator.",
+        {},
+        {
+            "Wire Values and Weights from the Pitch node's two outputs",
+            "The pitch head, the duration head and the aligner's Means read the text before the Add",
+            "Give only the decoder's Length Regulator the sum, not the aligner's prior",
+            "Without Predicted the model trains and Speak refuses it: add the pitch head before a long training",
+            "0.1 is a good first weight for the pitch loss"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::Pitch] = {
+        "Pitch",
+        "Measures the pitch of the recordings, one value per Mel frame.",
+        "One input, the Data Loader's audio pin, and two outputs: Pitch (normalized, 0 where unvoiced) and Voiced "
+        "(1 or 0), both [frames, 1] on the frames of the Mel node on the same pin. The pitch is measured once, on "
+        "the training device, and kept in the project's prepared audio set; changing a setting of the range measures "
+        "it again. The mean and std come from the voiced frames of the Train recordings and are kept with the "
+        "checkpoint. The run's log says the usual pitch it found for each speaker.",
+        {
+            {"fmin", "Lowest pitch looked for, Hz"},
+            {"fmax", "Highest pitch looked for, Hz; at most a quarter of the sample rate"},
+            {"voicing_threshold", "How regular a voiced frame must be, above 0 and below 1"},
+            {"normalization", "per_speaker or whole_set"}
+        },
+        {
+            "Wire both outputs to one Duration Average: no other layer may read them",
+            "With several speakers, wire the Data Loader's speaker pin too, or choose Whole set",
+            "If the log's usual pitch looks wrong for a voice, check the range first",
+            "The PyTorch code takes pitch and voiced as two inputs of its forward: it does not measure them",
+            "One Pitch node per graph"
+        },
+        "Audio"
     };
 
     docs_[NodeType::MelToAudio] = {

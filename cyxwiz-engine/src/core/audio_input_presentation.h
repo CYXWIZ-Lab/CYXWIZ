@@ -70,8 +70,9 @@ inline constexpr const char* kClipModeLabels[] = {"Head", "Centre", "Random (Tra
 // The first Spectrogram, Mel Spectrogram or MFCC after the input, read as the
 // compiler reads it: none (the model reads the raw waveform), a feature node
 // (`feature` filled), or a feature node whose settings are wrong. `node_id`
-// (may be null): that node's id, -1 for none.
-enum class FeatureAfterInput { None, Feature, Invalid };
+// (may be null): that node's id, -1 for none. Recordings: the Data Input feeds an Audio Augmentation's Noise or Rooms pin
+// alone, and no model reads its recordings as clips.
+enum class FeatureAfterInput { None, Feature, Invalid, Recordings };
 FeatureAfterInput FindFeatureAfterInput(const std::vector<::gui::MLNode>& nodes, const std::vector<::gui::NodeLink>& links,
                                         int input_id, AudioPreprocessingConfig& feature, int* node_id = nullptr);
 // What the found feature node's words depend on (what was found, the node and
@@ -82,6 +83,10 @@ std::string FeatureNodeKey(const std::vector<::gui::MLNode>& nodes, FeatureAfter
 // "Mel Spectrogram \xC2\xB7 40 mel bins, n_fft 512, hop 256, dB": the Data Input's
 // Features row.
 std::string FeatureFacts(const AudioPreprocessingConfig& feature);
+
+// "The model reads 82 values per frame: 80 Mel bands and 2 extra values.":
+// under a feature node's Extra values per frame.
+std::string FrameValuesLine(const AudioPreprocessingConfig& feature);
 
 // Normalize's statistics, in the order Properties lists them.
 struct StatisticsChoice {

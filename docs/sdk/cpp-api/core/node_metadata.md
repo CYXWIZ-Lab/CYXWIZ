@@ -162,3 +162,4 @@ In `cyxwiz`:
 - `void ApplyStaticNodeMetadataContract(const NodeMetadata& metadata, gui::MLNode& node, int& next_pin_id)`: Apply the declarative static contract to a newly constructed node. Dynamic dialogs may add or replace fields after this bootstrap step.
 - `std::string GetCategoryDisplayName(NodeCategory category)`: Get display name for a category
 - `const char* GetCategoryIcon(NodeCategory category)`: Get icon for a category (defined in node_metadata_registry.cpp)
+- `const char* ColumnParameterEmptyChoice(NodeType type, const std::string& parameter)`: The words for an empty value of a "column" parameter, the list's first choice: what the node reads when no column is picked (defined in node_metadata_registry.cpp beside the parameters it names).

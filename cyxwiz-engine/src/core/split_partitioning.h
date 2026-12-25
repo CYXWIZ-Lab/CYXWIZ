@@ -36,6 +36,10 @@ struct SplitPartitionOptions {
     // Stratified with a continuous target: by its quantile bins
     // (QuantileBins), not by its values.
     bool quantile_bins = false;
+    // Stratified by this column's classes instead of the label's: a
+    // time-to-event target's event column, so each part keeps its share of
+    // events (owner D7, TOFIX272). Empty: the label.
+    std::string stratify_column = {};
 };
 
 // Stratified with a continuous target (owner Q19, TOFIX242 2.4d): the rows
@@ -591,10 +595,11 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
 
     const size_t total = static_cast<size_t>(table->num_rows());
     std::vector<uint32_t> class_of_row;
-    if (options.stratified && options.quantile_bins) {
+    const bool by_column = !options.stratify_column.empty();
+    if (options.stratified && options.quantile_bins && !by_column) {
         ARROW_ASSIGN_OR_RAISE(class_of_row, QuantileBinIdsOfColumn(table, options.label_column));
     } else if (options.stratified) {
-        ARROW_ASSIGN_OR_RAISE(class_of_row, ClassIdsOfColumn(table, options.label_column));
+        ARROW_ASSIGN_OR_RAISE(class_of_row, ClassIdsOfColumn(table, by_column ? options.stratify_column : options.label_column));
         if (class_of_row.size() != total) {
             return arrow::Status::Invalid(
                 "stratified split label count does not match row count");
@@ -605,7 +610,10 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
     size_t counts[3] = {0, 0, 0};
     for (const int8_t partition : partitions) ++counts[static_cast<size_t>(partition)];
     spdlog::info("{}: {}split assigned {} train / {} val / {} test rows", options.log_context,
-                 !options.stratified ? "" : options.quantile_bins ? "stratified (target quantile bins) " : "stratified ",
+                 !options.stratified ? std::string()
+                 : by_column         ? "stratified (by '" + options.stratify_column + "') "
+                 : options.quantile_bins ? std::string("stratified (target quantile bins) ")
+                                         : std::string("stratified "),
                  counts[0], counts[1], counts[2]);
     return split_partition_detail::AppendPartitionColumn(table, partitions);
 }

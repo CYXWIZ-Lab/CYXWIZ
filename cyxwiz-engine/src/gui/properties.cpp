@@ -30,6 +30,7 @@
 #include "../core/rl_graph_compile.h"
 #include "../core/dashboard/dashboard_model.h"
 #include "../core/plot/plot_model.h"
+#include "../core/prepared_audio_set.h"
 #include "plot/plot_image_source.h"
 #include "plot/plot_window.h"
 #include "../core/transformer_configuration_policy.h"
@@ -135,8 +136,9 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
         fact.has_labels = !audio->paired && (audio->labeled_subdirs || !audio->label_col.empty());
         fact.has_label_column_metadata = !audio->label_col.empty();
         fact.label_column = audio->label_col;
-        fact.has_class_count = true;
+        fact.has_class_count = !audio->Unlabeled();
         fact.class_count = audio->num_classes;
+        if (audio->Unlabeled()) fact.message = "The recordings have no labels.";
         return fact;
     }
 
@@ -264,6 +266,11 @@ void Properties::RefreshDatasetFacts() {
     }
     if (!same) {
         dataset_facts_ = std::move(facts);
+        ++facts_serial_;
+    }
+    // A run prepared recordings: a Voice Activity says what it kept of them.
+    if (const uint64_t known = cyxwiz::KnownVoiceActivitySerial(); known != voice_activity_serial_) {
+        voice_activity_serial_ = known;
         ++facts_serial_;
     }
 }
@@ -864,8 +871,18 @@ void Properties::RenderMetadataRows(MLNode& node, const View& view) {
         }
         if (!ImGui::TreeNodeEx(group.name.c_str(), group.advanced ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) continue;
         {
+            // The rows, each note above the row it stands before, in line with the fields.
             properties_rows::Rows rows("##group");
-            if (rows.ok) for (const auto& row : group.rows) RenderMetadataRow(node, row);
+            for (size_t row = 0, note = 0; rows.ok && row <= group.rows.size(); ++row) {
+                for (; note < group.notes.size() && (group.notes[note].before_row <= row || row == group.rows.size()); ++note) {
+                    using Tone = cyxwiz::properties_view::GroupNote::Tone;
+                    const auto& t = cyxwiz::ui::CurrentTokens();
+                    const Tone tone = group.notes[note].tone;
+                    properties_rows::Note(group.notes[note].text.c_str(),
+                                          tone == Tone::Warning ? t.warning : tone == Tone::Muted ? t.text_dim : t.text);
+                }
+                if (row < group.rows.size()) RenderMetadataRow(node, group.rows[row]);
+            }
         }
         ImGui::TreePop();
     }
@@ -1162,9 +1179,9 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         }
     } else if (param.type == "column") {
         // A column of the data reaching the node (TOFIX178 S0-e); empty keeps
-        // the Data Input's label.
+        // the Data Input's label, or means what the parameter says.
         const auto columns = node_editor_ ? node_editor_->InputColumns(node.id) : std::vector<std::string>{};
-        constexpr const char* kSourceLabel = "(the Data Input's label)";
+        const char* kSourceLabel = cyxwiz::ColumnParameterEmptyChoice(node.type, param.name);
         ImGui::SetNextItemWidth(editor_width);
         if (!columns.empty()) {
             if (ImGui::BeginCombo("##value", value.empty() ? kSourceLabel : value.c_str())) {

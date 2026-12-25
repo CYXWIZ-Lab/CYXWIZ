@@ -1300,11 +1300,6 @@ DatasetAuditResult DatasetAudit::AuditAudio(
                    "missing_source_path",
                    "Audio dataset has no source folder.");
     }
-    if (!entry.labeled_subdirs && entry.csv_path.empty()) {
-        result.Add(DatasetAuditSeverity::Error,
-                   "missing_label_csv",
-                   "Flat audio layout requires a labels CSV.");
-    }
     if (entry.manifest) AuditAudioManifest(result, *entry.manifest);
     return result;
 }

@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 515 | 373 |
+| Engine tests | 529 | 388 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -59,6 +59,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_data_transform` | DataTransform (the data transformation panels) against PyTorch float64 references of the scikit-learn / scipy definitions. | yes |
 | `test_computation_truth_dimensionality_reduction` | DimensionalityReduction (the Dimensionality Reduction panel and PCA node) against PyTorch float64 references of scikit-learn PCA / exact t-SNE and umap-learn's graph, a / b fit (scipy curve_fit) and ... | yes |
 | `test_computation_truth_dqn` | Stable-Baselines3 2.7. | yes |
+| `test_computation_truth_duration_average` | The Duration Average: the backend's DurationAverageModule, one value per frame averaged over each token's frames. | yes |
 | `test_computation_truth_gradient_clipping` | Gradient clipping by the global norm against PyTorch. | yes |
 | `test_computation_truth_length_regulator` | The Length Regulator: the backend's LengthRegulatorModule, token vectors repeated by their durations in frames. | yes |
 | `test_computation_truth_linear_algebra` | The host LinearAlgebra API (the analysis panels) against PyTorch torch.linalg in float64. | yes |
@@ -88,7 +89,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_vec_normalize` | The Engine's VecNormalize (core/rl/vec_normalize) against Stable-Baselines3's. | yes |
 | `test_computation_truth_word_embeddings` | Word vectors. | yes |
 | `test_engine_node_parity` | Engine vs Server Node training parity. | yes |
+| `test_oracle_audio_activity` | Voice activity and silence trimming (cyxwiz/audio_dsp.h: VoiceActivity, TrimSilence) against the rule written out frame by frame in float64. | yes |
 | `test_oracle_audio_dsp` | The audio DSP core (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
+| `test_oracle_audio_kaldi` | Kaldi's filterbank features and pre-emphasis (cyxwiz/audio_dsp.h: KaldiFbank, KaldiFrameCount, Preemphasis) against torchaudio 2.10's compliance.kaldi.fbank and functional.preemphasis. | yes |
+| `test_oracle_audio_measures` | PCEN, chroma and the values per frame (cyxwiz/audio_dsp.h: Pcen, ChromaFilterbank, ChromaSpectrogram, RmsEnergy, ZeroCrossingRate, SpectralCentroid, SpectralBandwidth, SpectralRolloff) against ... | yes |
+| `test_oracle_audio_pitch` | The pitch of speech (audio::MeasurePitch, cyxwiz/audio_dsp.h) on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND selects. | yes |
+| `test_oracle_audio_pitch_digits` | audio::MeasurePitch (cyxwiz/audio_dsp.h) on real speech. | yes |
+| `test_oracle_audio_room` | Rooms and recorded noise (cyxwiz/audio_dsp.h: Convolve, AddRoomEcho, MakeRoomResponses, RecordingPieces) against torchaudio 2.10's fftconvolve and NumPy. | yes |
 | `test_oracle_audio_synthesis` | A mel spectrogram back into sound (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
 | `test_oracle_data` | Level 3 of the oracle harness, tabular data end to end. | yes |
 | `test_oracle_resume` | The resume oracle: a run resumed from a checkpoint is the run that was never stopped. | yes |
@@ -379,6 +386,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sparse_training_executor` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | yes |
 | `test_speech_batcher` | The paired speech batcher. | yes |
 | `test_speech_conv_training` | A voice model whose feed-forward parts hold Conv1D, against PyTorch. | yes |
+| `test_speech_pitch_training` | The recordings' pitch in a run, through the Engine's own path: WAV files, the prepared sets, the split, the speech batches, the graph. | yes |
 | `test_speech_training` | A graph on a paired speech Data Loader's named pins trains, resumes and is tested, through the Engine's own path. | yes |
 | `test_system_metrics` | What the machine and the process use, and the sampler that keeps a history. | yes |
 | `test_threshold_calibration` | Results &gt; Test &gt; Threshold and Calibration against scikit-learn / scipy (generate_threshold_calibration_fixtures.py, on the penguins predictions of fixtures/evaluation_sklearn.json). | yes |
@@ -403,13 +411,16 @@ its own program and exits with a non-zero code when a check fails.
 | `test_arrow_data_table` | Arrow &lt;-&gt; DataTable: the Table Viewer profiles its DataTable as Arrow, and opens Arrow results as a DataTable. | yes |
 | `test_arrow_integration` | Tests the complete Data Studio foundation. | no |
 | `test_asset_preview` | Asset Browser light preview: file kinds, the bounded CSV / TSV / Parquet / text peek, the large-file row estimate and the summary line. | yes |
-| `test_audio_deltas` | Delta features on the Spectrogram, Mel Spectrogram and MFCC nodes. | no |
+| `test_audio_augmentation_recordings` | The Audio Augmentation's Noise and Rooms pins and its made rooms: recorded noise and a room's echo on the Train clips. | yes |
+| `test_audio_deltas` | Delta features on the Spectrogram, Mel Spectrogram and MFCC nodes. | yes |
+| `test_audio_feature_options` | The Kaldi Filterbank and Chroma nodes, and what a Spectrogram, Mel Spectrogram or MFCC node can add to its features. | yes |
 | `test_audio_ingress` | Audio from files to the batch's waveforms. | yes |
 | `test_audio_input_presentation` | What the audio screens say (mockup M1). | yes |
 | `test_audio_manifest` | The audio manifest (audio_manifest.h): what an audio Data Input holds, decided once when it is applied. | yes |
 | `test_audio_normalize` | Audio features are scaled only by the graph's Normalize: nothing hidden. | yes |
 | `test_audio_player` | The sound player on miniaudio's null device, which takes the samples in real time and plays nothing. | yes |
 | `test_audio_preparation` | What an audio run's checkpoint records about its recordings and their features, and who reads it. | yes |
+| `test_audio_voice_activity` | The Voice Activity node: the silence taken out of every recording when it is prepared, before a clip is cut from it. | yes |
 | `test_audio_wired_roles` | An audio Validation / Test dataset wired to the Data Split, as training and Run Test read it. | yes |
 | `test_cache_prune` | The prepared-data caches' rule. | yes |
 | `test_cloud_job_datasets` | The Engine's side of a CyxCloud dataset in a remote job. | yes |
@@ -541,6 +552,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_random_forest_operator` | Checks `core/node_executors/random_forest_operator.h` *(no description in the source yet)* | no |
 | `test_saved_graph_unsaved` | The canvas graph's unsaved mark (NodeEditor::UpdateUnsavedState compares the graph as it would be saved with the last save or load), and what it guards. | yes |
 | `test_shipped_patterns` | Every shipped pattern (cyxwiz-engine/resources/patterns) is inserted the way the Pattern Browser inserts it - PatternLibrary with the registry's node factory - and then. | yes |
+| `test_speech_pitch_compile` | The recordings' pitch at Compile. | yes |
 | `test_subgraph_document` | Checks `gui/subgraph_document.h` *(no description in the source yet)* | yes |
 | `test_subgraph_presentation` | Checks `gui/subgraph_presentation.h` *(no description in the source yet)* | no |
 | `test_tensor_reshape_runtime_contract` | Checks `core/model_builder.h` *(no description in the source yet)* | no |
@@ -627,6 +639,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_conv1d_branches` | Conv1D, the 1-D pools and Batch Norm in graphs that branch. | yes |
 | `test_cross_validation_folds` | The fold plan of a cross-validation and the pipeline run's marks made with it. | yes |
 | `test_cross_validation_refit` | Cross-validation of a graph with data steps before its Data Split. | yes |
+| `test_cross_validation_time_to_event` | Cross-validation of a time-to-event graph. | yes |
 | `test_decision_boundary` | The decision boundary model. | yes |
 | `test_decision_boundary_source` | The decision boundary of the Engine's fitted classic models. | yes |
 | `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |
@@ -642,7 +655,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
 | `test_speak_model` | A trained speech model speaks from its checkpoint folder alone. | yes |
 | `test_time_to_event_target` | Time to event: the target a graph with a Cox Loss compiles to, its compile checks, the batchers' [B, 2] (time, event) targets, the end-of-pass row checks and the strata read by row. | yes |
-| `test_tiny_tts_example` | The text to speech example (examples/cyxgraph/speech/tiny_tts.cyxgraph on examples/datasets/tiny_speech) does what its README says. | yes |
+| `test_tiny_tts_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
+| `test_tiny_tts_pitch_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
 | `test_tutorial_content` | The built-in tutorials. | yes |
 | `test_user_folders` | Where the Engine writes (core/user_folders.h). | yes |
 | `test_weight_download` | Checks `network/weight_download.h` *(no description in the source yet)* | yes |
@@ -700,7 +714,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_onnx_export.cpp` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. |
 | `tests/unit/test_opencl_provider_parity.cpp` | The OpenCL neural provider. |
 | `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 17 more |
-| `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 6 more |
+| `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 8 more |
 | `tests/unit/test_pixel_shuffle_execution.cpp` | Cases "PixelShuffle rejects empty and unrepresentable geometry before ", "PixelShuffle strict permutation and inverse stay device resident", "PixelShuffle composes with trainable modules and checkpoint state" and 1 more |
 | `tests/unit/test_pooling_layer.cpp` | Cases "MaxPool2D honors negative padding and overlapping gradients", "MaxPool2D uses row-major first-index tie behavior", "MaxPool2D preserves [H, W, C, N] batch/channel layout" and 4 more |
 | `tests/unit/test_ppo_contract.cpp` | The PPO contracts (sampling, the loss, the advantages) the provider modules that serve them apply (one header in the providers' folder, not a public one). |

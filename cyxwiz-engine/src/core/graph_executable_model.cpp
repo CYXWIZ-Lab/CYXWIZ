@@ -722,7 +722,7 @@ Tensor GraphExecutableModel::ForwardFields(const Batch& batch) {
     }
     lengths_given_ = false;
     tensor_cache_.clear();
-    // Each part bound as an input on its own pin of the field node, one copy
+    // Each part bound as an input on the pin it leaves by, one copy
     // per forward, shared by the data steps after it (the feature node hands
     // the audio on). The Dataset pin and an unwired or target part carry
     // nothing.
@@ -733,7 +733,7 @@ Tensor GraphExecutableModel::ForwardFields(const Batch& batch) {
             throw std::runtime_error("the batch has no '" + pin.name + "' part, which the model reads on the " +
                                      pin.name + " pin (the batch has " + BatchShapesText(batch) + ")");
         }
-        ShareTensor(plan_.field_node_id, pin.pin_id, std::make_shared<const Tensor>(field->values.Clone()));
+        ShareTensor(plan_.NodeOf(pin), pin.pin_id, std::make_shared<const Tensor>(field->values.Clone()));
     }
     return RunPlan();
 }
@@ -742,9 +742,9 @@ Tensor GraphExecutableModel::RunPlan() {
     for (size_t pos = 0; pos < plan_.nodes.size(); ++pos) {
         const auto& node = plan_.nodes[pos];
         const auto& incoming = node_edges_[pos].incoming;
-        // The field node's pins hold the parts ForwardFields gave: a data
-        // step's hand-on never runs there.
-        if (node.node_id == plan_.data_node_id || node.node_id == plan_.field_node_id ||
+        // A node that carries parts holds what ForwardFields gave on its
+        // pins: a data step's hand-on never runs there.
+        if (node.node_id == plan_.data_node_id || plan_.CarriesFields(node.node_id) ||
             plan_.IsLossNode(node.node_id) ||
             node.node_id == plan_.optimizer_node_id) {
             continue;
@@ -933,9 +933,9 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
 
     for (size_t pos = plan_.nodes.size(); pos > 0; --pos) {
         const auto& node = plan_.nodes[pos - 1];
-        // A part's gradient stays at its pin of the field node: the parts'
-        // shapes differ (text, audio), and nothing before them trains.
-        if (node.node_id == plan_.field_node_id) continue;
+        // A part's gradient stays at its pin: the parts' shapes differ
+        // (text, audio), and nothing before them trains.
+        if (plan_.CarriesFields(node.node_id)) continue;
         // The gradients that reached this node's output pins.
         const auto first = pin_grads.lower_bound({node.node_id, (std::numeric_limits<int>::min)()});
         if (first == pin_grads.end() || first->first.first != node.node_id) {

@@ -343,6 +343,7 @@ struct Reader {
     size_t unit = 0;
     size_t slot = 0;  // the reading unit's input or loss, by position
     bool gives_gradient = false;
+    bool loss = false;  // a loss in that unit's place, not the unit itself
 };
 
 struct Flow {
@@ -555,6 +556,7 @@ private:
     bool GivesGradient(size_t unit, size_t slot) const {
         switch (contract_.units[unit].type) {
             case T::MonotonicAlignment:
+            case T::DurationAverage:
             case T::TensorCompare:
             case T::TensorLogicalMask: return false;
             case T::LengthRegulator: return slot == 0;  // not its durations
@@ -584,9 +586,9 @@ private:
                 if (pin == pins.end()) break;
                 return {unit->second, static_cast<size_t>(pin - pins.begin()), {}};
             }
-            if (node_id == config_.field_node_id)
-                for (const auto& field : config_.fields)
-                    if (field.pin_id == pin_id) return {std::nullopt, 0, field.name};
+            // The Data Loader's parts, and a Pitch node's two of its own.
+            for (const auto& field : config_.fields)
+                if (plan.NodeOf(field) == node_id && field.pin_id == pin_id) return {std::nullopt, 0, field.name};
             if (node_id == plan.data_node_id)
                 return {std::nullopt, 0, pin_id == plan.label_pin_id ? kLabelsPart : kInputPart};
             const auto edge = std::find_if(plan.edges.begin(), plan.edges.end(),
@@ -635,11 +637,13 @@ private:
                 FlowFor(CutValueKind::Lengths, unit_of_layer_.at(*made_by[i]), 0, config_.layers[*made_by[i]].frames_part)
                     .readers.push_back({unit, 0, false});
             }
-            // The two layers that take the tokens' and the frames' lengths by
+            // The layers that take the tokens' or the frames' lengths by
             // slot, as RouteSequenceLengths gives them.
             if (layer.type == T::MonotonicAlignment) {
                 for (const char* part : {kSpeechTextField, kSpeechAudioField})
                     if (config_.FieldNamed(part)) ReadLengths(unit, part);
+            } else if (layer.type == T::DurationAverage) {
+                if (text) ReadLengths(unit, kSpeechTextField);
             } else if (MakesSequenceLengths(config_, i)) {
                 const auto& reaching = fields[i];
                 const bool reads_text = text && std::find(reaching.begin(), reaching.end(), *text) != reaching.end();
@@ -682,7 +686,7 @@ private:
                 ReadBatch(CutValueKind::Target, loss.target_part, {loss.unit, l, false});
                 if (loss.target_part == kLabelsPart) DescribeLabels(compiled);
             }
-            ReadOutput(loss.prediction_unit, prediction.output, OutputKind(loss.prediction_unit), {loss.unit, l, true});
+            ReadOutput(loss.prediction_unit, prediction.output, OutputKind(loss.prediction_unit), {loss.unit, l, true, true});
 
             loss.reads_target_lengths = compiled.target_padded && LossReadsTargetLengths(compiled.type);
             if (loss.reads_target_lengths)  // made durations are padded as the text is
@@ -720,7 +724,7 @@ private:
                 const auto& from = flow.value.from_unit;
                 if (!from || *from >= u || !trains[*from]) continue;
                 for (const Reader& reader : flow.readers)
-                    if (reader.unit == u && reader.gives_gradient) trains[u] = true;
+                    if (reader.unit == u && reader.gives_gradient && !reader.loss) trains[u] = true;
             }
         }
         return trains;

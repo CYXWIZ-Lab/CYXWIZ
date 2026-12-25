@@ -722,6 +722,13 @@ enum class NodeType {
     // ===== Appended speech output (TOFIX251 251.18) =====
     MelToAudio,         // the model's Mel frames into sound (Griffin-Lim), in Speak only
 
+    // ===== Appended speech pitch (TOFIX251 251.20b) =====
+    Pitch,              // the recordings' pitch per Mel frame, normalized, and which frames are voiced
+    DurationAverage,    // a value per frame averaged over each character's frames (FastPitch)
+    KaldiFilterbank,    // audio features: log mel energies as Kaldi computes them
+    Chroma,             // audio features: how much of each note of the octave a frame holds
+    VoiceActivity,      // the recordings without their silence, before a clip is cut from them
+
     // Special sentinel value
     Unknown
 };

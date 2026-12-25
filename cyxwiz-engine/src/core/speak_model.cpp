@@ -10,6 +10,7 @@
 #include "model_graph_compile.h"
 #include "normalize_divisor.h"
 #include "path_text.h"
+#include "pitch_statistics.h"
 #include "sequence_length_readers.h"
 #include "training_checkpoint.h"
 #include "training_pass.h"
@@ -143,6 +144,11 @@ std::unique_ptr<SpeakModel> SpeakModel::Load(const std::filesystem::path& checkp
         loaded->regulators_.push_back(regulator);
         loaded->duration_scales_.push_back(regulator->DurationScale());
     }
+    for (const size_t layer : loaded->speak_.averages) {
+        auto* average = dynamic_cast<DurationAverageModule*>(graph->LayerModule(layer));
+        if (!average) CannotSpeak("'" + loaded->config_.layers[layer].name + "' did not build as a Duration Average");
+        loaded->averages_.push_back(average);
+    }
     loaded->FindLimits();
     RequireNotCancelled(cancel);
     if (progress) progress("Ready", 3, 3);
@@ -164,8 +170,8 @@ void SpeakModel::ReadPreparation(const CheckpointView& checkpoint) {
                                                             : std::string("the ") + AudioFeatureName(made.feature)) +
                     ", and only a Mel Spectrogram is turned back into sound. Use a Mel Spectrogram node and train "
                     "again");
-    if (made.deltas != AudioDeltas::None)
-        CannotSpeak("its Mel Spectrogram node adds deltas, which are no sound. Set its Deltas to none and train again");
+    if (const std::string no_sound = MelIsNoSound(made.deltas, made.options); !no_sound.empty())
+        CannotSpeak("its Mel Spectrogram node " + no_sound + " and train again");
     facts_.mel = made.spec;
 
     // Settings that lose what a sound needs (a hop past the window, no centre
@@ -214,6 +220,13 @@ void SpeakModel::ReadPreparation(const CheckpointView& checkpoint) {
         const FittedStep* speakers = FindFittedStep(preparation.fitted_steps, kSpeakerMap);
         if (!speakers) CannotSpeak("the model's speaker map was not kept with it: train again");
         facts_.speakers = SpeakerMapOf(*speakers);
+    }
+    // The unit of the pitch it predicts, for a shift in semitones.
+    facts_.predicts_pitch = !speak_.averages.empty();
+    if (facts_.predicts_pitch) {
+        const FittedStep* pitch = FindFittedStep(preparation.fitted_steps, kAudioPitchStatistics);
+        if (!pitch) CannotSpeak("the scale of the pitch it was trained on was not kept with it: train again");
+        pitch_scale_ = std::make_unique<const PitchStatistics>(PitchStatisticsOf(*pitch));
     }
 }
 
@@ -281,6 +294,22 @@ void SpeakModel::SetSpeed(float speed) {
     for (size_t i = 0; i < regulators_.size(); ++i) regulators_[i]->SetDurationScale(duration_scales_[i] / speed);
 }
 
+// The model reads (ln Hz - mean) / std of each speaker (pitch_statistics.h), so
+// a semitone is ln 2 / 12 over this speaker's std.
+void SpeakModel::SetPitch(float semitones, int64_t speaker) {
+    if (!(semitones >= -kMaxPitchShift && semitones <= kMaxPitchShift))
+        throw std::runtime_error("The pitch shift must be from " + NumberText(-kMaxPitchShift) + " to " +
+                                 NumberText(kMaxPitchShift) + " semitones (0 is the model's own pitch, 12 an octave "
+                                 "up), not " + NumberText(semitones) + ".");
+    if (semitones != 0.0f && !facts_.predicts_pitch)
+        throw std::runtime_error("This model predicts no pitch, so its voice cannot be moved by " +
+                                 NumberText(semitones) + " semitones. Leave the pitch shift at 0, or add a Pitch and "
+                                 "a Duration Average node with a pitch head to its graph and train again.");
+    if (!pitch_scale_) return;
+    const double shift = semitones * std::log(2.0) / 12.0 / pitch_scale_->Of(static_cast<int32_t>(speaker)).std;
+    for (DurationAverageModule* average : averages_) average->SetPredictedShift(static_cast<float>(shift));
+}
+
 // The model on one text: its Mel (bins, frames), Normalize undone.
 af::array SpeakModel::MakeMel(const std::vector<int32_t>& ids, int64_t speaker, SpokenAudio& spoken) {
     const std::string regulator = "Length Regulator '" + config_.layers[speak_.regulators.front()].name + "'";
@@ -298,10 +327,15 @@ af::array SpeakModel::MakeMel(const std::vector<int32_t>& ids, int64_t speaker, 
     Tensor made;
     try {
         made = ForwardStep(*model_, config_, step);
-    } catch (const std::domain_error&) {
-        throw std::runtime_error("The model predicted durations that are not finite numbers (NaN or infinity) for " +
-                                 regulator + ": its training broke down. Use an earlier checkpoint, or train again "
-                                 "with a lower learning rate.");
+    } catch (const std::domain_error& e) {
+        // The Length Regulator's durations, or the Duration Average's pitch: each names itself.
+        const bool pitch = std::string(e.what()).find("Duration Average") != std::string::npos;
+        throw std::runtime_error("The model predicted " + std::string(pitch ? "pitch values" : "durations") +
+                                 " that are not finite numbers (NaN or infinity) for " +
+                                 (pitch ? "Duration Average '" + config_.layers[speak_.averages.front()].name + "'"
+                                        : regulator) +
+                                 ": its training broke down. Use an earlier checkpoint, or train again with a lower "
+                                 "learning rate.");
     } catch (const std::length_error&) {
         throw std::runtime_error("The model would make more than " + Count(facts_.max_frames, "frame") +
                                  " from this text (" + regulator + " adds up its predicted durations), the most it makes at "
@@ -343,6 +377,7 @@ SpokenAudio SpeakModel::Speak(const std::string& text, const std::string& speake
         throw std::runtime_error("The Griffin-Lim momentum must be 0 or more and below 1.");
     SetSpeed(options.speed);
     const int64_t speaker_id = SpeakerId(speaker);
+    SetPitch(options.pitch_semitones, speaker_id);
     if (!IsUtf8(text)) throw std::runtime_error("The text is not valid UTF-8.");
 
     SpokenAudio spoken;

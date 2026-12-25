@@ -241,8 +241,8 @@ void CheckExamples() {
     // Three need the length of a loaded clip, one the word vectors file.
     Check(outcome["not built"].size() <= 4, "at most 4 examples compile and cannot be built without their data");
     // Analyses without a loss, graphs that are wrong on purpose, an extension that is not installed,
-    // a speech graph whose clips are not loaded.
-    Check(outcome["does not compile"].size() <= 14, "at most 14 examples do not compile without their data");
+    // two speech graphs whose clips are not loaded.
+    Check(outcome["does not compile"].size() <= 15, "at most 15 examples do not compile without their data");
     std::cout << files.size() << " examples, " << tally.tensors << " tensors compared, " << tally.unknown_shapes
               << " of unknown shape\n";
 }
@@ -476,6 +476,29 @@ void CheckSpeech() {
           "a loss on made targets is where both its sides are");
     Check(Says(MayRecomputeUnit(a, aligner), CutVerdict::WithCare, "makes the targets of 'Duration loss"),
           "the made targets must be kept");
+
+    // Pitch's two parts leave by its own pins, not the Data Loader's; no
+    // gradient goes back through the average of them, so what reads it gets
+    // values nothing is trained by.
+    auto pitch_graph = AlignerGraph();
+    AddPitch(pitch_graph.g, pitch_graph.decoder);
+    const auto pitch_config = test::paired_graph::Compile(pitch_graph.g);
+    Check(!pitch_config.HasErrors(), "the pitch graph compiles: " + ErrorsOf(pitch_config));
+    const auto p = Describe("pitch", pitch_config);
+    const size_t average = UnitNamed(p, "Pitch average");
+    Check(p.units[average].reads_lengths, "the average reads the text's lengths");
+    const auto crossing = [&](size_t unit, const std::string& mention) {
+        std::vector<std::string> lines;
+        for (const auto& value : p.cuts[unit - 1].crossing)
+            if (const std::string text = ValueText(p, value); text.find(mention) != std::string::npos) lines.push_back(text);
+        return Joined(lines);
+    };
+    const std::string into = crossing(average, "'Pitch average'");
+    Check(into.find("input pitch ") != std::string::npos && into.find("input voiced ") != std::string::npos &&
+              into.find("lengths text ") != std::string::npos && into.find("input audio ") == std::string::npos,
+          "the average reads the pitch, the voiced frames and the text's lengths: " + into);
+    const std::string out = crossing(UnitNamed(p, "Pitch conv"), " 'Pitch average' ");
+    Check(!out.empty() && out.find("gradient") == std::string::npos, "nothing before the average is trained by it: " + out);
 }
 
 void CheckFingerprint() {

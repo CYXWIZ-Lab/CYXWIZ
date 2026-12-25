@@ -232,18 +232,19 @@ bool LabelWithReset(const char* label, bool required, const char* tooltip, const
     return clicked;
 }
 
-void Note(const char* text) {
+void Note(const char* text) { Note(text, cyxwiz::ui::CurrentTokens().text_dim); }
+
+void Note(const char* text, const ImVec4& colour) {
     if (!text || !text[0]) return;
-    const auto& t = cyxwiz::ui::CurrentTokens();
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(1);
     const std::string note(text);
     if (HasGroupedNumber(note) && note.find('\n') == std::string::npos) {
-        SpaceWrappedText(note, t.text_dim);
+        SpaceWrappedText(note, colour);
         return;
     }
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(t.text_dim, "%s", text);
+    ImGui::TextColored(colour, "%s", text);
     ImGui::PopTextWrapPos();
 }
 

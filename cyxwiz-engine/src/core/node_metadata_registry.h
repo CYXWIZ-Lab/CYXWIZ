@@ -154,11 +154,15 @@ private:
     // Initialize data transform nodes (Manipulation)
     void InitializeDataTransformNodes();
 
-    // Initialize analytics nodes
+    // Initialize analytics nodes; model evaluation and preprocessing nodes
+    // (split to keep each function's stack frame small)
     void InitializeAnalyticsNodes();
+    void InitializeEvaluationNodes();
+    void InitializePreprocessingNodes();
 
-    // Initialize ML layer nodes
+    // Initialize ML layer nodes (two functions, for the same reason)
     void InitializeLayerNodes();
+    void InitializeMoreLayerNodes();
 
     // Initialize training nodes (optimizers, losses, schedulers)
     void InitializeTrainingNodes();

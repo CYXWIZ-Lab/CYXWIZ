@@ -132,8 +132,10 @@ void CheckLossAgainstLastActivation(const fs::path& repo) {
 // saved: the starter (one-second Head clips, a Dense network on the mel
 // spectrogram), Dense on MFCC statistics (TOFIX251 251.10a), the Conv1D ones
 // (251.10b) and the raw waveform (251.10d), each with its own clip length
-// (Whole clip: the shapes are the longest clip's). They compile against the
-// loaded recordings and train one epoch on the test device to a finite loss.
+// (Whole clip: the shapes are the longest clip's); the Mel Spectrogram's PCEN
+// and extra values, the Voice Activity and the Audio Augmentation with its noise
+// and room recordings (251.21a-c). They compile against the loaded recordings
+// and train one epoch on the test device to a finite loss.
 void TrainAudioExamples(const fs::path& repo) {
     auto hooks = cyxwiz::GetGraphCompilerDatasetHooks();
     hooks.is_dataset_registered = [](const std::string& name) {
@@ -145,34 +147,43 @@ void TrainAudioExamples(const fs::path& repo) {
     for (const char* example : {"speech_command_classifier.cyxgraph", "audio/test_07_mfcc_statistics_pooling.cyxgraph",
                                 "audio/test_08_mel_conv1d_cnn.cyxgraph",
                                 "audio/test_09_mfcc_tdnn.cyxgraph", "audio/test_10_mfcc_deltas.cyxgraph",
-                                "audio/test_11_raw_waveform_m5.cyxgraph"}) {
+                                "audio/test_11_raw_waveform_m5.cyxgraph",
+                                "audio/test_12_pcen_frame_values.cyxgraph", "audio/test_13_voice_activity.cyxgraph",
+                                "audio/test_14_noise_and_rooms.cyxgraph"}) {
         std::vector<gui::MLNode> nodes;
         std::vector<gui::NodeLink> links;
         if (!LoadTemplate(repo / "examples" / "cyxgraph" / example, nodes, links)) {
             Check(false, std::string(example) + ": not loaded");
             continue;
         }
+        // The run's clips, and the recordings an Audio Augmentation's pins read.
+        const auto recordings = cyxwiz::RecordingsInputIds(nodes, links);
         cyxwiz::DataRegistry::AudioDatasetEntry entry;
+        std::vector<std::string> loaded;
         for (auto& node : nodes) {
             if (node.type != gui::NodeType::DataInput) continue;
-            entry.folder_path = repo / node.parameters.at("folder_path");
-            entry.target_sr = std::stoi(node.parameters.at("sample_rate"));
+            const bool of_run = !recordings.count(node.id);
+            cyxwiz::DataRegistry::AudioDatasetEntry one;
+            one.folder_path = repo / node.parameters.at("folder_path");
+            one.target_sr = std::stoi(node.parameters.at("sample_rate"));
             // The node's clip length, as the Data Input dialog loads it
             // (Head and 5 s when the graph does not say).
             const auto mode = node.parameters.find("audio_clip_mode");
-            Check(cyxwiz::ReadAudioClipMode(mode == node.parameters.end() ? "head" : mode->second, entry.clip_mode),
+            Check(cyxwiz::ReadAudioClipMode(mode == node.parameters.end() ? "head" : mode->second, one.clip_mode),
                   std::string(example) + ": its clip length is one the Engine reads");
             const auto seconds = node.parameters.find("max_duration");
-            entry.max_duration = seconds == node.parameters.end() ? 5.0f : std::stof(seconds->second);
-            node.parameters["dataset_name"] = "example_spoken_digits";
+            one.max_duration = seconds == node.parameters.end() ? 5.0f : std::stof(seconds->second);
+            loaded.push_back(of_run ? "example_spoken_digits" : "example " + node.name);
+            node.parameters["dataset_name"] = loaded.back();
             node.parameters["data_loaded"] = "true";
             node.parameters["configured"] = "true";
+            cyxwiz::LoadAudioManifest(one);
+            cyxwiz::DataRegistry::Instance().RegisterAudioDataset(loaded.back(), one);
+            if (of_run) entry = one;
         }
-        cyxwiz::LoadAudioManifest(entry);
         Check(entry.num_samples == 400 && entry.num_classes == 10,
               std::string(example) + ": the sample's 400 clips of 10 digits load (" +
                   std::to_string(entry.num_samples) + ", " + std::to_string(entry.num_classes) + ")");
-        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("example_spoken_digits", entry);
         auto config = cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/false);
         for (const auto& issue : config.issues)
             Check(issue.level == cyxwiz::IssueLevel::Info,
@@ -200,7 +211,10 @@ void TrainAudioExamples(const fs::path& repo) {
                                 static_cast<double>(metrics.loss_history.back()));
             }
         }
-        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("example_spoken_digits");
+        Check(!loaded.empty() && config.audio_preprocessing.augmentation.RecordedNoise() == (loaded.size() > 1) &&
+                  config.audio_preprocessing.augmentation.Room() == (loaded.size() > 1),
+              std::string(example) + ": its noise and room recordings, and no others, reach the run");
+        for (const auto& name : loaded) cyxwiz::DataRegistry::Instance().UnregisterAudioDataset(name);
     }
     std::error_code ignored;
     fs::remove_all(work, ignored);
@@ -477,13 +491,21 @@ int main(int argc, char** argv) {
         // The raw waveform: an M5-style CNN with Batch Norm in its Conv1D
         // section, no feature node (TOFIX251 251.10d). It also trains below.
         root / "audio" / "test_11_raw_waveform_m5.cyxgraph",
+        // Pre-emphasis, PCEN and extra values per frame; the recordings
+        // without their silence; recorded noise and rooms (TOFIX251
+        // 251.21a-c). They also train below.
+        root / "audio" / "test_12_pcen_frame_values.cyxgraph",
+        root / "audio" / "test_13_voice_activity.cyxgraph",
+        root / "audio" / "test_14_noise_and_rooms.cyxgraph",
         // Conv1D with kernels 3, 4 and 5 side by side on text (TOFIX251
         // 251.20a). It also trains below.
         root / "branching" / "text_cnn_word_order.cyxgraph",
         root / "drone_sound_detector.cyxgraph",
-        // Text to speech on a paired speech set's pins; test_tiny_tts_example
-        // trains it and makes it speak.
+        // Text to speech on a paired speech set's pins, without and with the
+        // recordings' pitch; test_tiny_tts_example and
+        // test_tiny_tts_pitch_example train them and make them speak.
         root / "speech" / "tiny_tts.cyxgraph",
+        root / "speech" / "tiny_tts_pitch.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
         root / "cats_dogs_classifier.cyxgraph",
@@ -528,18 +550,23 @@ int main(int argc, char** argv) {
                                 "audio/test_07_mfcc_statistics_pooling.cyxgraph",
                                 "audio/test_08_mel_conv1d_cnn.cyxgraph", "audio/test_09_mfcc_tdnn.cyxgraph",
                                 "audio/test_10_mfcc_deltas.cyxgraph", "audio/test_11_raw_waveform_m5.cyxgraph",
+                                "audio/test_12_pcen_frame_values.cyxgraph", "audio/test_13_voice_activity.cyxgraph",
+                                "audio/test_14_noise_and_rooms.cyxgraph",
                                 "branching/text_cnn_word_order.cyxgraph",
                                 "timeseries/airline_passengers_dense.cyxgraph"}) {
         std::ifstream in(root / starter);
         const json document = json::parse(in);
-        std::string sample;
+        size_t inputs = 0;
         for (const auto& node : document.at("template").at("nodes")) {
             if (node.value("type", "") != "DataInput") continue;
+            ++inputs;
             const json params = node.value("params", json::object());
-            sample = params.value("folder_path", params.value("file_path", std::string()));
+            const std::string sample = params.value("folder_path", params.value("file_path", std::string()));
+            Check(!sample.empty() && fs::path(sample).is_relative(),
+                  std::string(starter) + ": names no repo-relative sample");
+            Check(!sample.empty() && fs::exists(repo / sample), std::string(starter) + ": sample missing: " + sample);
         }
-        Check(!sample.empty() && fs::path(sample).is_relative(), std::string(starter) + ": names no repo-relative sample");
-        Check(!sample.empty() && fs::exists(repo / sample), std::string(starter) + ": sample missing: " + sample);
+        Check(inputs > 0, std::string(starter) + ": has no Data Input");
     }
     CheckLossAgainstLastActivation(repo);
     TrainAudioExamples(repo);

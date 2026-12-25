@@ -374,9 +374,9 @@ void TestMasks(const fs::path& root) {
         spec.freq_masks = 3;
         spec.freq_mask_bins = widest;
         const af::array ones = af::constant(1.0f, 3 * kBase, kMaskFrames, 3);
-        const std::vector<float> masked = Host(cyxwiz::MaskAudioFeatures(ones, own_frames, rows, kRound, spec, 3, "test"));
+        const std::vector<float> masked = Host(cyxwiz::MaskAudioFeatures(ones, own_frames, rows, kRound, spec, 3, 0, "test"));
         const std::vector<float> one_block =
-            Host(cyxwiz::MaskAudioFeatures(af::constant(1.0f, kBase, kMaskFrames, 3), own_frames, rows, kRound, spec, 1, "test"));
+            Host(cyxwiz::MaskAudioFeatures(af::constant(1.0f, kBase, kMaskFrames, 3), own_frames, rows, kRound, spec, 1, 0, "test"));
         bool copies = true, inside = true, same_as_plain = true;
         size_t bands = 0;
         for (size_t c = 0; c < 3; ++c) {
@@ -408,7 +408,7 @@ void TestMasks(const fs::path& root) {
         spec.time_masks = 2;
         spec.time_mask_frames = 8;
         const std::vector<float> masked =
-            Host(cyxwiz::MaskAudioFeatures(af::constant(1.0f, 3 * kBase, kMaskFrames, 3), own_frames, rows, kRound, spec, 3, "test"));
+            Host(cyxwiz::MaskAudioFeatures(af::constant(1.0f, 3 * kBase, kMaskFrames, 3), own_frames, rows, kRound, spec, 3, 0, "test"));
         bool whole_frames = true;
         for (size_t c = 0; c < 3; ++c)
             for (int64_t f = 0; f < kMaskFrames; ++f) {
@@ -420,7 +420,7 @@ void TestMasks(const fs::path& root) {
     bool refused = false;
     try {
         cyxwiz::AudioAugmentationSpec spec;
-        (void)cyxwiz::MaskAudioFeatures(af::constant(1.0f, 40, 5, 1), {5}, {0}, 1, spec, 3, "test");
+        (void)cyxwiz::MaskAudioFeatures(af::constant(1.0f, 40, 5, 1), {5}, {0}, 1, spec, 3, 0, "test");
     } catch (const std::invalid_argument&) {
         refused = true;
     }
