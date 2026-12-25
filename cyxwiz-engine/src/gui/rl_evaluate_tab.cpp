@@ -648,9 +648,11 @@ void RLEvaluateTab::DrawTable(bool can_open) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             if (can_open) {
-                if (ui::InlineLink(row.condition.c_str()))
+                if (ui::InlineLink(row.condition.c_str())) {
                     for (size_t c = 0; c < conditions.size(); ++c)
                         if (conditions[c].name == row.condition) opened_ = c;
+                    note_.clear();  // where a report went belongs to the results
+                }
                 ui::Tooltip("Shows its episodes, start by start");
             } else {
                 ImGui::TextUnformatted(row.condition.c_str());
@@ -720,7 +722,7 @@ void RLEvaluateTab::DrawResults() {
     DrawTable(true);
     if (ui::SecondaryButton("Export report...", !results_.rows.empty(), "No condition was finished.", ui::ButtonSize::Regular)) Export();
     if (!results_.rows.empty())
-        ui::Tooltip("Writes the policies, settings, seeds and every episode: JSON to run it again, CSV for a spreadsheet");
+        ui::Tooltip("Writes the policies, settings, seeds and every episode: JSON for the whole record, CSV for a spreadsheet");
     ui::NextInRow("Change and run again");
     if (ui::SecondaryButton("Change and run again", true, nullptr, ui::ButtonSize::Regular)) show_job_ = false;
     ui::Tooltip("Goes back to the policies and conditions. These results stay until the next evaluation");
@@ -758,7 +760,7 @@ void RLEvaluateTab::DrawOpened() {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             if (ui::InlineLink((ICON_FA_PLAY " Watch " + std::to_string(i + 1)).c_str())) watch = static_cast<int>(i);
-            ui::Tooltip("Plays this exact start again, with the policy it is compared with as a ghost");
+            ui::Tooltip("Plays this exact start again and again, with the policy it is compared with as a ghost");
             for (const auto& cell : open.starts[i]) {
                 ImGui::TableNextColumn();
                 if (cell.done) RightText(cell.total_return, t.text);

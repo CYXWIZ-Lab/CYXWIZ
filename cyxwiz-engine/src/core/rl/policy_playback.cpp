@@ -109,9 +109,11 @@ bool PolicyPlayback::Start(std::shared_ptr<TrainedPolicy> policy, PlaybackSpeed 
     first_seed_ = pending_seed_;
     start_ = std::max(0, pending_start_);
     copies_ = std::max(start_ + 1, pending_copies_);
+    repeat_ = pending_repeat_;
     ghost_settings_ = std::move(pending_ghost_settings_);
     pending_start_ = 0;
     pending_copies_ = 1;
+    pending_repeat_ = false;
     pending_ghost_settings_.reset();
     pending_conditions_ = false;
     pending_settings_.clear();
@@ -149,6 +151,7 @@ void PolicyPlayback::SetConditions(std::map<std::string, std::string> settings, 
     pending_seed_ = first_seed;
     pending_start_ = 0;
     pending_copies_ = 1;
+    pending_repeat_ = false;
     pending_ghost_settings_.reset();
 }
 
@@ -156,6 +159,7 @@ void PolicyPlayback::SetEvaluatedStart(EvaluatedStart start) {
     SetConditions(std::move(start.settings), start.seed);
     pending_start_ = start.start;
     pending_copies_ = start.copies;
+    pending_repeat_ = true;
     pending_ghost_settings_ = std::move(start.ghost_settings);
 }
 
@@ -307,6 +311,7 @@ void PolicyPlayback::Run() {
         }
         uint64_t ghost_sample_seed = (ghost_ ? ghost_->config.ppo.seed : 0) ^ 0x5A5A5A5Aull;
         uint64_t sample_seed = p.config.ppo.seed ^ 0xA5A5A5A5ull;
+        bool played_waits = false, ghost_waits = false;  // repeat_: its episode ended, the other's has not
         auto next_step = std::chrono::steady_clock::now();
         while (!stop_) {
             if (remove_ghost_.exchange(false)) drop_ghost("");  // also while paused
@@ -315,11 +320,14 @@ void PolicyPlayback::Run() {
                 next_step = std::chrono::steady_clock::now();
                 continue;
             }
-            if (new_episode_.exchange(false)) {
+            const bool both_ended = played_waits && (ghost_waits || !ghost_batch);
+            if (new_episode_.exchange(false) || both_ended) {
                 episode_starts();
-                if (!batch->Reset(++episode_seed, copies.obs.data(), error)) return fail(error);
+                if (!repeat_) ++episode_seed;
+                if (!batch->Reset(episode_seed, copies.obs.data(), error)) return fail(error);
                 // Both start again together, on one seed
                 if (ghost_batch && !ghost_batch->Reset(episode_seed, ghost_copies.obs.data(), error)) drop_ghost(error);
+                played_waits = ghost_waits = false;
                 std::lock_guard<std::mutex> lock(mutex_);
                 ++snapshot_.episode;
                 snapshot_.step = 0;
@@ -331,9 +339,13 @@ void PolicyPlayback::Run() {
                     snapshot_.ghost_return = 0.0;
                 }
             }
-            const auto actions = PolicyActions(p, copies.obs, copies.count, best_, ++sample_seed);
-            if (!batch->Step(actions.data(), copies.out, error)) return fail(error);
-            if (ghost_batch) {  // the ghost's step, with its own actions
+            const bool plays = !played_waits;
+            std::vector<float> actions;
+            if (plays) {
+                actions = PolicyActions(p, copies.obs, copies.count, best_, ++sample_seed);
+                if (!batch->Step(actions.data(), copies.out, error)) return fail(error);
+            }
+            if (ghost_batch && !ghost_waits) {  // the ghost's step, with its own actions
                 const auto ghost_actions =
                     PolicyActions(*ghost_, ghost_copies.obs, ghost_copies.count, best_, ++ghost_sample_seed);
                 if (!ghost_batch->Step(ghost_actions.data(), ghost_copies.out, error)) {
@@ -344,14 +356,19 @@ void PolicyPlayback::Run() {
                     snapshot_.ghost_return += ghost_copies.Reward();
                     if (ghost_copies.Ended()) {
                         KeepReturn(snapshot_.ghost_returns, snapshot_.ghost_return);
-                        ++snapshot_.ghost_episode;
-                        snapshot_.ghost_step = 0;
-                        snapshot_.ghost_return = 0.0;
+                        if (repeat_) {
+                            ghost_waits = true;  // its numbers stay
+                        } else {
+                            ++snapshot_.ghost_episode;
+                            snapshot_.ghost_step = 0;
+                            snapshot_.ghost_return = 0.0;
+                        }
                     }
                 }
             }
-            if (copies.Ended()) episode_starts();  // the copy started its next episode in Step
-            {
+            // The copy started its next episode in Step
+            if (plays && copies.Ended() && !repeat_) episode_starts();
+            if (plays) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 ++snapshot_.step;
                 snapshot_.episode_return += copies.Reward();
@@ -360,9 +377,13 @@ void PolicyPlayback::Run() {
                 snapshot_.observation = copies.Watched(copies.Ended() ? copies.final_obs : copies.obs, copies.width);
                 if (copies.Ended()) {
                     KeepReturn(snapshot_.returns, snapshot_.episode_return);
-                    ++snapshot_.episode;
-                    snapshot_.step = 0;
-                    snapshot_.episode_return = 0.0;
+                    if (repeat_) {
+                        played_waits = true;  // its numbers stay
+                    } else {
+                        ++snapshot_.episode;
+                        snapshot_.step = 0;
+                        snapshot_.episode_return = 0.0;
+                    }
                 }
             }
             // Pace: the environment's step time, or four times faster, or none

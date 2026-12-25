@@ -573,7 +573,8 @@ many copies as the evaluation did, so it shows the episode in the table.
   condition with a bar of how its episodes ended. Read the return and the bar
   together: a policy that hardly moves also falls less.
 - **Choose a condition** to see every start. **Watch** plays that exact start
-  again in the Policy Playback panel, with the second policy as a ghost.
+  in the Policy Playback panel, again and again, with the second policy as a
+  ghost. The one that ends first waits for the other, then both start again.
 - **Export report...** writes the policies (with their files' SHA-256), the
   settings, the seeds and every episode: JSON for the whole record, CSV with a
   row for each episode.

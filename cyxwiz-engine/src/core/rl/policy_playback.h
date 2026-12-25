@@ -84,6 +84,8 @@ public:
     // copy `start` of `copies`. All of them are played, as the evaluation did:
     // a network computes a row a last digit apart in a batch of another size,
     // and in a contact-rich environment that digit becomes another episode.
+    // The start plays again and again: the copy that ends first waits for the
+    // other, then both begin it together.
     struct EvaluatedStart {
         std::map<std::string, std::string> settings;        // the policy's, under the condition's
         std::map<std::string, std::string> ghost_settings;  // the ghost's own, under the condition's
@@ -139,12 +141,14 @@ private:
     uint64_t first_seed_ = 0;
     int start_ = 0;                    // the copy that is shown
     int copies_ = 1;                   // all that are played
+    bool repeat_ = false;              // one start, again and again (SetEvaluatedStart)
     std::optional<std::map<std::string, std::string>> ghost_settings_;  // whole (SetEvaluatedStart), or mixed
     bool pending_conditions_ = false;  // for the next Start
     std::map<std::string, std::string> pending_settings_;
     uint64_t pending_seed_ = 0;
     int pending_start_ = 0;
     int pending_copies_ = 1;
+    bool pending_repeat_ = false;
     std::optional<std::map<std::string, std::string>> pending_ghost_settings_;
     std::thread worker_;
     std::atomic<bool> stop_{false};

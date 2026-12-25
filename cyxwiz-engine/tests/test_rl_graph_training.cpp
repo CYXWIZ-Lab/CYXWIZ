@@ -285,7 +285,7 @@ void CheckEvaluation(const std::shared_ptr<cyxwiz::rl::TrainedPolicy>& policy) {
               same(fewer.results[0][1].episodes[3], all.results[0][1].episodes[3]),
           "start 4 plays again in a batch of four");
 
-    // Watch plays start 4 again: its first episode is the evaluation's
+    // Watch plays start 4 again and again: each time the evaluation's episode
     PolicyPlayback again;
     auto settings = spec.environment_settings;
     for (const auto& [key, value] : spec.conditions[0].settings) settings[key] = value;
@@ -293,14 +293,33 @@ void CheckEvaluation(const std::shared_ptr<cyxwiz::rl::TrainedPolicy>& policy) {
     again.SetGhost(policy, "ghost", "played");
     std::string error;
     Check(again.Start(policy, PlaybackSpeed::Fastest, true, error), "a start is played again: " + error);
-    for (int i = 0; i < 3000 && again.Get().returns.empty() && again.Get().state == PolicyPlayback::State::Playing; ++i)
+    for (int i = 0; i < 3000 && again.Get().returns.size() < 3 && again.Get().state == PolicyPlayback::State::Playing; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     const auto seen = again.Get();
     again.Stop();
-    Check(!seen.returns.empty() && seen.returns[0] == all.results[0][0].episodes[3].total_return,
-          "with the return the evaluation gave it " + seen.message);
-    Check(!seen.ghost_returns.empty() && seen.ghost_returns[0] == all.results[0][0].episodes[3].total_return,
-          "and the ghost with its own: " + seen.ghost_note);
+    const auto each_is_the_start = [&all](const std::vector<double>& returns) {
+        return returns.size() >= 2 && std::all_of(returns.begin(), returns.end(), [&all](double r) {
+                   return r == all.results[0][0].episodes[3].total_return;
+               });
+    };
+    Check(seen.returns.size() >= 3 && each_is_the_start(seen.returns),
+          "with the return the evaluation gave it, every time " + seen.message);
+    Check(each_is_the_start(seen.ghost_returns), "and the ghost with its own: " + seen.ghost_note);
+
+    // Two that end apart still begin each round together: the ghost's episodes stop at 20 steps
+    PolicyPlayback apart;
+    auto shorter = settings;
+    shorter["max_episode_steps"] = "20";
+    apart.SetEvaluatedStart({settings, shorter, spec.conditions[0].seed, 3, 6});
+    apart.SetGhost(policy, "ghost", "played");
+    Check(apart.Start(policy, PlaybackSpeed::Fastest, true, error), "two that end apart play: " + error);
+    for (int i = 0; i < 3000 && apart.Get().returns.size() < 3 && apart.Get().state == PolicyPlayback::State::Playing; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto rounds = apart.Get();
+    apart.Stop();
+    const size_t played = rounds.returns.size(), ghosts = rounds.ghost_returns.size();
+    Check(played >= 3 && (ghosts == played || ghosts == played + 1) && rounds.episode == rounds.ghost_episode,
+          "the one that ends first waits for the other: " + std::to_string(played) + " and " + std::to_string(ghosts));
 
     // Training met every step up to its limit: only longer episodes can be held out
     auto held_out = spec;
