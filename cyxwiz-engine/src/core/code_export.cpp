@@ -9,6 +9,7 @@
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
 #include "graph_node_factory.h"
+#include "graph_topology_utils.h"
 #include "loss_node_types.h"
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
@@ -33,6 +34,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <unordered_set>
 #include <vector>
 
 namespace cyxwiz {
@@ -306,8 +308,56 @@ bool IsMergeNode(NodeType type) {
 // features, the Data Input's normalisation, its augmentation): a part read
 // through it is still that part (TOFIX251 251.16).
 bool IsAudioDataStep(NodeType type) {
-    return type == NodeType::Spectrogram || type == NodeType::MelSpectrogram || type == NodeType::MFCC ||
-           type == NodeType::Normalize || type == NodeType::AudioAugmentation;
+    return IsAudioFeatureNode(type) || type == NodeType::VoiceActivity || type == NodeType::Normalize ||
+           type == NodeType::AudioAugmentation;
+}
+
+// A name or value in a comment stays on its line.
+std::string OnOneLine(std::string text) {
+    std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+    return text;
+}
+
+// What a run does to the recordings before the model reads them, as comments
+// above the code, which holds the model alone: each step in the run's order
+// with the settings that are not their defaults (TOFIX251 251.21a). Empty for a
+// graph without audio.
+std::string AudioStepsNote(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+    const auto place = [](NodeType type) {  // the order a run keeps, whatever the canvas shows
+        return type == NodeType::VoiceActivity ? 0 : type == NodeType::AudioAugmentation ? 1 : type == NodeType::Normalize ? 3 : 2;
+    };
+    std::vector<const MLNode*> steps;
+    bool audio = false;
+    for (const auto& node : nodes) {
+        audio = audio || (node.type == NodeType::DataInput && GetParamOrDefault(node, "file_category", "") == "audio");
+        if (!IsAudioDataStep(node.type)) continue;
+        audio = audio || node.type != NodeType::Normalize;
+        if (std::any_of(links.begin(), links.end(), [&](const NodeLink& link) { return link.from_node == node.id; }))
+            steps.push_back(&node);
+    }
+    if (!audio || steps.empty()) return {};
+    std::stable_sort(steps.begin(), steps.end(),
+                     [&](const MLNode* a, const MLNode* b) { return place(a->type) < place(b->type); });
+    std::string note =
+        "# The model below reads what these steps make of the recordings. The code does not do them; a setting that is not\n"
+        "# named has its default.\n";
+    for (const MLNode* step : steps) {
+        note += "# - " + NodeTypeLabel(step->type) + " '" + OnOneLine(step->name) + "'";
+        if (step->type == NodeType::AudioAugmentation) note += " (training clips only)";
+        const auto* metadata = NodeMetadataRegistry::Instance().GetMetadata(step->type);
+        std::string settings;
+        for (const auto& param : metadata ? metadata->parameters : std::vector<ParameterDefinition>{}) {
+            const std::string value = GetParamOrDefault(*step, param.name.c_str(), param.default_value);
+            if (!value.empty() && value != param.default_value)
+                settings += (settings.empty() ? ": " : ", ") + param.name + " = " + OnOneLine(value);
+        }
+        note += settings;
+        for (const char* pin : {kNoisePin, kRoomsPin})
+            if (const MLNode* recordings = RecordingsInputOf(*step, pin, nodes, links))
+                note += "; its " + std::string(pin) + " pin reads '" + OnOneLine(recordings->name) + "'";
+        note += "\n";
+    }
+    return note;
 }
 
 // A layer of several inputs the PyTorch export writes (TOFIX251 251.16 /
@@ -362,7 +412,7 @@ bool KeepsLayout(NodeType type) {
     return spatial::IsShapePreservingLayer(type) || type == NodeType::BatchNorm || type == NodeType::LayerNorm ||
            type == NodeType::Dropout || type == NodeType::Identity || type == NodeType::Add ||
            type == NodeType::Concatenate || type == NodeType::Multiply || type == NodeType::Average ||
-           type == NodeType::Normalize || type == NodeType::AudioAugmentation;
+           type == NodeType::Normalize || type == NodeType::AudioAugmentation || type == NodeType::VoiceActivity;
 }
 
 // A Global Avg / Max Pool over a sequence's steps, [batch, steps, features]
@@ -3778,6 +3828,8 @@ GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node)
             case NodeType::Spectrogram:
             case NodeType::MelSpectrogram:
             case NodeType::MFCC:
+            case NodeType::KaldiFilterbank:
+            case NodeType::Chroma:
                 return InputLayout::Sequence;  // [batch, frames, bins]
             case NodeType::Reshape:
             case NodeType::View:
@@ -3870,7 +3922,9 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
             }
             case NodeType::Spectrogram:
             case NodeType::MelSpectrogram:
-            case NodeType::MFCC: {
+            case NodeType::MFCC:
+            case NodeType::KaldiFilterbank:
+            case NodeType::Chroma: {
                 // [batch, frames, bins]: the width the Engine computes.
                 AudioPreprocessingConfig feature;
                 if (!ReadAudioFeatureNode(*source, feature).empty()) return {};
@@ -3889,7 +3943,8 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t inp
             }
             case NodeType::BatchNorm:
             case NodeType::Normalize:          // scales each value: the width it is given
-            case NodeType::AudioAugmentation:  // gain, noise and masks keep the shape
+            case NodeType::AudioAugmentation:  // gain, echo, noise and masks keep the shape
+            case NodeType::VoiceActivity:      // shorter recordings, the same values
             case NodeType::LengthRegulator:    // its Encodings' vectors, repeated
             case NodeType::MaxPool1D:          // fewer steps of the same channels
             case NodeType::AvgPool1D:
@@ -4760,23 +4815,23 @@ std::vector<int> GraphCodeExporter::TopologicalSort() {
 
 GraphCodeExport ExportGraphCode(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
                                 CodeFramework framework, const CodeExportOptions& options) {
-    // A Mel to Audio node only runs in Speak: the code is that of the graph
-    // without it, and says so.
+    // A Mel to Audio node only runs in Speak, and an Audio Augmentation's
+    // recordings are no input of the model: the code is that of the graph
+    // without them, and says so.
+    const std::unordered_set<int> recordings = RecordingsInputIds(nodes, links);
     std::vector<MLNode> written;
     std::string left_out;
     for (const auto& node : nodes) {
-        if (node.type != NodeType::MelToAudio) {
+        if (node.type == NodeType::MelToAudio)
+            left_out += "# Mel to Audio '" + OnOneLine(node.name) + "' is left out: it turns the Mel into sound in Speak "
+                        "only and takes no part in training.\n";
+        else if (!recordings.count(node.id))
             written.push_back(node);
-            continue;
-        }
-        std::string name = node.name;
-        std::replace_if(name.begin(), name.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
-        left_out += "# Mel to Audio '" + name + "' is left out: it turns the Mel into sound in Speak only and takes no "
-                    "part in training.\n";
     }
+    left_out += AudioStepsNote(nodes, links);
     if (left_out.empty()) return GraphCodeExporter(nodes, links, options).Export(framework);
     std::vector<NodeLink> written_links;
-    for (const auto& link : links)
+    for (const auto& link : LinksOfRows(nodes, links))
         if (std::any_of(written.begin(), written.end(), [&](const MLNode& n) { return n.id == link.to_node; }))
             written_links.push_back(link);
     GraphCodeExport out = GraphCodeExporter(written, written_links, options).Export(framework);

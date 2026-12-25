@@ -204,9 +204,12 @@ or replaced after Compile. Use a smaller kernel, stride or pool, padding
 could not run). A clip shorter than the feature node needs for one frame
 counts as that minimum, since the batches pad it with zeros to it.
 
-Code export does not compute audio features, deltas included: the exported
-model reads them, as many values a frame as the feature node gives (an LSTM,
-GRU or RNN after it gets that `input_size`). The exported model of a Whole
+Code export writes the model alone. What the Engine does to the recordings
+before it, from **Voice Activity** to **Normalize**, is listed in comments at
+the top of the code, each step with the settings that are not its defaults. The
+exported model reads the features, as many values a frame as the feature node
+gives, deltas and extra values included (an LSTM, GRU or RNN after it gets that
+`input_size`). The exported model of a Whole
 clip run takes each clip's frames as `forward(x, lengths=None)` and gives them
 to the layers that read them (global pools, LSTM, GRU, RNN, Conv1D and the
 1-D pools); without `lengths`, every frame is read.

@@ -427,14 +427,20 @@ void CheckWidthsAndNoModel() {
              {gui::NodeType::MFCC, {}, "40", "MFCC with no settings: torchaudio's 40 coefficients"},
              {gui::NodeType::MFCC, {{"n_mfcc", "13"}, {"deltas", "delta_delta"}}, "39",
               "MFCC with deltas and delta-deltas: 3 x 13"},
-             {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}, {"deltas", "delta"}}, "128", "Mel Spectrogram with deltas"}}) {
+             {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}, {"deltas", "delta"}}, "128", "Mel Spectrogram with deltas"},
+             {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}, {"rms", "true"}, {"spectral_centroid", "true"}}, "66",
+              "Mel Spectrogram with two extra values a frame"},
+             {gui::NodeType::KaldiFilterbank, {{"n_mels", "40"}}, "40", "Kaldi Filterbank: its bands"},
+             {gui::NodeType::Chroma, {}, "12", "Chroma: its classes"}}) {
         Graph clips;
         const int input = clips.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
+        const int trim = clips.Add(gui::NodeType::VoiceActivity, "Trim");
         const int feature = clips.Add(type, "Feature", params);
         const int augment = clips.Add(gui::NodeType::AudioAugmentation, "Augment");
         const int scale = clips.Add(gui::NodeType::Normalize, "Scale", {{"statistics", "per_bin"}});
         const int gru = clips.Add(gui::NodeType::GRU, "GRU", {{"hidden_size", "8"}});
-        clips.Connect(input, feature);
+        clips.Connect(input, trim);
+        clips.Connect(trim, feature);
         clips.Connect(feature, augment);
         clips.Connect(augment, scale);
         clips.Connect(scale, gru);
@@ -448,6 +454,48 @@ void CheckWidthsAndNoModel() {
     analysis.Connect(table, pca);
     Check(Contains(PyTorchOf(analysis), "raise ValueError('the graph has no model layers"),
           "a data or analysis pipeline: no model to write, said so (not an empty model and a failing optimizer)");
+}
+
+// What a run does to the recordings before the model (TOFIX251 251.21a): not
+// written, and said above the code with each step's settings; the noise and room
+// recordings are no input of the model.
+void CheckAudioSteps() {
+    const auto clips = [](bool recordings) {
+        Graph g;
+        const int input = g.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
+        const int noise = recordings ? g.Add(gui::NodeType::DataInput, "Street\nimport os", {{"file_category", "audio"}}) : 0;
+        const int scale = g.Add(gui::NodeType::Normalize, "Scale", {{"statistics", "per_bin"}});
+        const int feature = g.Add(gui::NodeType::MelSpectrogram, "Mel", {{"n_mels", "64"}, {"scale", "pcen"}});
+        const int augment = g.Add(gui::NodeType::AudioAugmentation, "Augment", {{"rooms", "made"}});
+        const int trim = g.Add(gui::NodeType::VoiceActivity, "Trim", {{"remove", "all"}});
+        const int gru = g.Add(gui::NodeType::GRU, "GRU", {{"hidden_size", "8"}});
+        const int head = g.Add(gui::NodeType::Dense, "Head", {{"units", "3"}});
+        g.Connect(input, trim);
+        g.Connect(trim, augment);
+        g.Connect(augment, feature);
+        g.Connect(feature, scale);
+        g.Connect(scale, gru);
+        g.Connect(gru, head);
+        if (recordings) g.Connect(noise, augment, 0, 1);
+        cyxwiz::CodeExportOptions options;
+        options.timestamp = false;
+        return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    };
+    const std::string plain = clips(false), noisy = clips(true);
+    const std::string head = plain.substr(0, plain.find("# - Normalize"));
+    Check(Contains(head, "# named has its default.\n# - Voice Activity 'Trim': remove = all\n"
+                         "# - Audio Augmentation 'Augment' (training clips only): rooms = made\n"
+                         "# - Mel Spectrogram 'Mel': ") &&
+              Contains(head, "n_mels = 64") && Contains(head, "scale = pcen") &&
+              Contains(plain, "\n# - Normalize 'Scale': statistics = per_bin\n"),
+          "the steps before the model, in the run's order, with the settings that are not their defaults: " + head);
+    // The noise recordings change the comment alone: one forward input, the same model.
+    std::string expected = plain;
+    const std::string made = "rooms = made\n";
+    expected.replace(expected.find(made), made.size(), "rooms = made; its Noise pin reads 'Street import os'\n");
+    Check(Contains(plain, "nn.GRU(input_size=64") && noisy == expected,
+          "the recordings of a Noise pin are no input of the model, and their name stays on its line");
+    Check(!Contains(PyTorchOf(Mlp()), "recordings"), "a graph without audio says nothing of it");
 }
 
 // Branches and image layers (ORA-20, ORA-26): a residual block, a pool.
@@ -1950,6 +1998,7 @@ int main() {
         CheckRefusals();
         CheckRecurrentAndLoss();
         CheckRecurrentOnWindowRows();
+        CheckAudioSteps();
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckBroadcastingAdd();

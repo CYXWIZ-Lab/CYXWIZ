@@ -1624,10 +1624,11 @@ PairedDurationsView MakePairedDurationsView(const AudioManifest& manifest, const
                        off_text(check.off.front()) + ".";
         view.suggested = SuggestSpeechDurationsCount(manifest, rows, frames, hop, sample_rate);
         if (view.suggested) {
-            const std::string hop = std::to_string(view.suggested->hop), rate = std::to_string(view.suggested->rate);
-            view.hint = "Every row adds up at " + hop + " samples and " + rate + " Hz (" +
+            const std::string counted_hop = std::to_string(view.suggested->hop),
+                              rate = std::to_string(view.suggested->rate);
+            view.hint = "Every row adds up at " + counted_hop + " samples and " + rate + " Hz (" +
                         FrameLengthText(view.suggested->hop, view.suggested->rate) + " a frame).";
-            view.use_hint = "Use " + hop + " at " + rate;
+            view.use_hint = "Use " + counted_hop + " at " + rate;
         }
     }
 

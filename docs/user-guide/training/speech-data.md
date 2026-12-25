@@ -721,7 +721,8 @@ per pin the model reads, named after the pin, in pin order:
 `forward(self, text, speaker)`. The node a pin feeds reads that argument.
 The audio argument is what the feature node gives the model, `[batch,
 frames, bins]`: the Engine's batches compute the Mel Spectrogram, so the
-export writes no feature step, as for a Whole clip audio graph. Each padded
+export writes no feature step, as for a Whole clip audio graph, and names the
+steps in comments at the top. Each padded
 part's lengths reach only the layers its pin feeds, as in training. The
 text's are counted from its pad id 0 (`text_lengths`, and `text_key_padding`
 for an attention or Transformer Encoder that reads them). The audio's come
