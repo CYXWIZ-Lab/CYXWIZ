@@ -26,6 +26,7 @@ struct TrainingConfiguration;
 struct RunMeasure {
     std::string key;   // the log's and the files': "c_index" (validation: "val_c_index")
     std::string name;  // the screen's: "C-index"
+    std::string task;  // the kind of model, in a test's files: "time_to_event"
     // How a value is shown: value * scale with `decimals`, a plus before one
     // above 0 (`sign`), then the unit ("+9.5 dB", "9.4 %", "0.641").
     std::string unit;

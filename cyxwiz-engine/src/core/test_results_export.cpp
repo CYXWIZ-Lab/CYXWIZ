@@ -17,12 +17,11 @@ namespace cyxwiz {
 
 namespace {
 
-const char* Objective(const TestingMetrics& m) {
-    return m.causal_lm_mode         ? "causal_lm"
-           : m.regression_mode      ? "regression"
-           : m.time_to_event_mode   ? "time_to_event"
-           : m.metric_learning_mode ? "metric_learning"
-                                    : "classification";
+std::string Objective(const TestingMetrics& m) {
+    if (m.causal_lm_mode) return "causal_lm";
+    if (m.regression_mode) return "regression";
+    if (MeasuredInsteadOfAccuracy(m.measure)) return m.measure->task;
+    return m.metric_learning_mode ? "metric_learning" : "classification";
 }
 
 // A CSV field: quoted when it holds a comma, quote or line break.
@@ -358,7 +357,7 @@ size_t RowPredictionRows(const TestingMetrics& m, RowPrediction kind) {
 std::string RowPredictionsProblem(const TestingMetrics& m, RowPrediction kind) {
     const auto choices = RowPredictionChoices(m);
     if (std::find(choices.begin(), choices.end(), kind) == choices.end())
-        return m.causal_lm_mode || m.metric_learning_mode
+        return choices.empty()
                    ? "this model gives no one prediction per row"
                    : std::string("a ") + (m.time_to_event_mode ? "time-to-event model" : m.regression_mode ? "regression" : "classifier") +
                          " has no " + RowPredictionLabel(m, kind) + " prediction";

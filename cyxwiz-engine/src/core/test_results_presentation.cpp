@@ -115,7 +115,8 @@ std::string ClassName(const TestingMetrics& m, int index) {
 
 View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     View v;
-    v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression" : m.time_to_event_mode ? "time_to_event"
+    v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression"
+           : MeasuredInsteadOfAccuracy(m.measure) ? m.measure->task
            : m.metric_learning_mode ? "metric_learning" : "classification";
     v.classification = !m.causal_lm_mode && !m.regression_mode && !MeasuredInsteadOfAccuracy(m.measure);
     v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples") +

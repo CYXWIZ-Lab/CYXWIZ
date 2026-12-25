@@ -4,6 +4,7 @@
 #include "label_policy.h"
 #include "loss_node_types.h"
 #include "model_builder.h"
+#include "noise_removal.h"
 #include "paired_speech_text.h"
 #include "sequence_length_readers.h"
 #include "spatial_batch_layout.h"
@@ -274,7 +275,8 @@ void GiveLossTargetLengths(Loss& loss, const TrainingStepInput& step) {
     } else if (step.target_lengths) {
         throw std::runtime_error("'" + loss.GetName() +
                                  "' reads every position of its targets, and the targets are padded after each "
-                                 "row's steps. Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss");
+                                 "row's steps. Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss, "
+                                 "and on sounds SI-SDR and Multi-Resolution STFT Loss");
     }
 }
 
@@ -367,10 +369,12 @@ PassMetrics::PassMetrics(const TrainingConfiguration& config, const std::vector<
       sequences_(sequences),
       regression_(!sequences && UsesContinuousTargetMetrics(config)),
       time_to_event_(!sequences && UsesTimeToEventTargets(config)),
+      sound_(!sequences && UsesSoundTargets(config)),
       language_model_(sequences && config.sequence_batch.create_causal_lm_targets),
       ignore_index_(ClassificationMetricIgnoreIndex(config)) {}
 
 void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
+    if (sound_) return;
     if (step.Rows()) {
         if (time_to_event_) {
             concordance.Add(predictions, *step.targets, step.batch ? step.batch->row_ids : std::vector<int64_t>{});
@@ -454,6 +458,7 @@ std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const 
     if (!measure) return std::nullopt;
     if (measure->key == kCIndexKey)
         return MeasureValueOf(ReadPassConcordance(pass.Part(0), config, batcher, operation, where));
+    if (measure->key == kSiSdrGainKey && pass.Gain()) return pass.Gain()->Value(operation);
     throw std::runtime_error("the run's measure '" + measure->key + "' is not read from its passes");
 }
 
@@ -493,7 +498,9 @@ TrainingConfiguration LossView(const TrainingConfiguration& config, const Compil
     view.loss_extension_version = loss.extension_version;
     view.loss_extension_name = loss.extension_name;
     if (loss.output_size > 0) view.output_size = loss.output_size;
-    view.target.value_kind = loss.continuous ? TargetValueKind::Continuous : TargetValueKind::Categorical;
+    view.target.value_kind = loss.target_part == kCleanPart ? TargetValueKind::Sound
+                             : loss.continuous              ? TargetValueKind::Continuous
+                                                            : TargetValueKind::Categorical;
     // The labels' inverse transform is the labels' own: a part's target has
     // none, nor has one the model makes (251.16a).
     if (!loss.target_part.empty() || loss.target_made_by) view.regression_target_transform = RegressionTargetTransform{};
@@ -552,6 +559,7 @@ ObjectivePass::ObjectivePass(const RunObjective& objective, const std::vector<st
     parts_.reserve(objective.Count());
     for (size_t i = 0; i < objective.Count(); ++i)
         parts_.push_back(std::make_unique<PassMetrics>(objective.ViewOf(i), tag_labels, sequences));
+    if (UsesSoundTargets(objective.ViewOf(0))) gain_ = std::make_unique<SoundGain>(objective.ViewOf(0));
 }
 
 std::vector<Tensor> ObjectivePass::Forward(const std::vector<Tensor>& predictions,
@@ -570,6 +578,7 @@ std::vector<Tensor> ObjectivePass::Forward(const std::vector<Tensor>& prediction
 LossAggregationWeightValue ObjectivePass::Add(const std::vector<Tensor>& batch_losses,
                                               const std::vector<Tensor>& predictions, const TrainingStepInput& step,
                                               bool counts) {
+    if (gain_) gain_->Add(predictions.front(), *step.batch);
     // The weight after the loss: a Mean loss's denominator is its last forward's.
     if (parts_.size() == 1) {
         const LossAggregationWeightValue weight = StepLossWeight(objective_.LossAt(0), step);
