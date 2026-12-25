@@ -781,16 +781,18 @@ void CheckResetRestartsCurriculum() {
         return std::string();
     };
     const size_t copies = 2, width = static_cast<size_t>(batch->ObservationSize());
-    std::vector<float> first(copies * width), again(copies * width), obs(copies * width), final_obs(copies * width);
+    std::vector<float> obs(copies * width), final_obs(copies * width);
     std::vector<float> rewards(copies), actions(copies * static_cast<size_t>(batch->ActionSize()), 0.0f);
     std::vector<uint8_t> terminated(copies), truncated(copies);
     const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(), final_obs.data()};
-    Check(batch->Reset(7, first.data()) && difficulty() == "0.00", "it starts at 'from': " + difficulty());
+    Check(batch->Reset(7, obs.data()) && difficulty() == "0.00", "it starts at 'from': " + difficulty());
+    const auto ground = batch->ProfileOf(0).heights;
     bool stepped = true;
     for (int s = 0; s < 60; ++s) stepped = stepped && batch->Step(actions.data(), out);
-    Check(stepped && difficulty() > "0.00", "good episodes raise it: " + difficulty());
-    Check(batch->Reset(7, again.data()) && difficulty() == "0.00", "a reset starts it over: " + difficulty());
-    Check(first == again, "and the seed gives the same episodes");
+    Check(stepped && difficulty() > "0.00" && batch->ProfileOf(0).heights != ground,
+          "good episodes raise it, and the ground with it: " + difficulty());
+    Check(batch->Reset(7, obs.data()) && difficulty() == "0.00", "a reset starts it over: " + difficulty());
+    Check(!ground.empty() && batch->ProfileOf(0).heights == ground, "and the seed gives the same ground");
 }
 
 }  // namespace
