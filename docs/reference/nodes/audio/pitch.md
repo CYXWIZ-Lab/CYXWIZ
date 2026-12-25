@@ -45,7 +45,7 @@ For a paired speech set. A text says neither the melody nor the voice's height, 
 | Range | Lowest pitch (Hz) | `fmin` | Number | `65` | `>=1` | The run | The lowest pitch looked for, in Hz, at least 1. 65 suits speech; a much lower value takes longer to measure and lets a deep voice's half pitch in. |
 | Range | Highest pitch (Hz) | `fmax` | Number | `600` | `>=1` | The run | The highest pitch looked for, in Hz: above the lowest and at most a quarter of the recordings' sample rate. 600 suits speech; singing and small children may need more. |
 | Range | Voicing threshold | `voicing_threshold` | Number | `0.3` | `0-1` | The run | How regular a frame must be to count as voiced, above 0 and below 1. Lower: only very regular frames have a pitch. Higher: breathy and noisy frames get one too. |
-| Normalization | Normalization | `normalization` | Choice | `per_speaker` | `per_speaker`, `whole_set` | The run | Per speaker: each speaker's pitch by their own mean and std, so the value says how the voice moves and the speaker embedding says how high it is (wire the speaker pin). Whole set: one mean and std for every recording. A speaker without a voiced Train recording takes the whole set's. |
+| Normalization | Normalization | `normalization` | Choice | `per_speaker` | `per_speaker` (Per speaker), `whole_set` (Whole set) | The run | Per speaker: each speaker's pitch by their own mean and std, so the value says how the voice moves and the speaker embedding says how high it is (wire the speaker pin). Whole set: one mean and std for every recording. A speaker without a voiced Train recording takes the whole set's. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 
@@ -89,4 +89,11 @@ One input, the Data Loader's audio pin, and two outputs: Pitch (normalized, 0 wh
 - Wire both outputs to one Duration Average: no other layer may read them.
 - With several speakers, wire the Data Loader's speaker pin too, or choose Whole set.
 - If the log's usual pitch looks wrong for a voice, check the range first.
+- The PyTorch code takes pitch and voiced as two inputs of its forward: it does not measure them.
 - One Pitch node per graph.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch

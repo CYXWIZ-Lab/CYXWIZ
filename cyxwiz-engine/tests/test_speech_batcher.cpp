@@ -706,6 +706,15 @@ void TestPitch(const fs::path& root) {
     Check(other.PreparedPitch()->Key() != hertz.Key() && other.PreparedSet()->Key() == plain.PreparedSet()->Key() &&
               again.PreparedPitch()->Key() == hertz.Key() && files().size() == before.size() + 2,
           "another threshold is another pitch file and the same Mel file");
+    std::set<std::string> keys{hertz.Key(), other.PreparedPitch()->Key()};
+    for (const bool lowest : {true, false}) {
+        auto range = MelAndPitch();
+        (lowest ? range.pitch->spec.f_min : range.pitch->spec.f_max) = lowest ? 220.0f : 1900.0f;
+        cyxwiz::SpeechBatcher ranged(entry, range, 4, kSplit, true, 7);
+        ranged.PrepareData();
+        keys.insert(ranged.PreparedPitch()->Key());
+    }
+    Check(keys.size() == 4, "so is another lowest or highest pitch (" + std::to_string(keys.size()) + " files of 4)");
 
     // The model's own scale, given back.
     cyxwiz::SpeechBatcher tested(entry, MelAndPitch(), 4, kSplit, true, 7);

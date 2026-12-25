@@ -89,3 +89,4 @@ Linear penalty regardless of error magnitude.
 Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
+- `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
