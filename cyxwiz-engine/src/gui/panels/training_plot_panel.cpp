@@ -834,7 +834,7 @@ training_dashboard::RunFacts TrainingPlotPanel::DashboardFacts() const {
         loss.val = series(part.val);
         f.losses.push_back(std::move(loss));
     }
-    f.time_to_event = time_to_event_;
+    f.measure = measure_;
     return f;
 }
 
@@ -849,7 +849,7 @@ void TrainingPlotPanel::AddLossPoint(double epoch, double train_loss, double val
     train_loss_.values.push_back(train_loss);
     TrimDataIfNeeded(train_loss_);
 
-    if (val_loss >= 0.0) {
+    if (!std::isnan(val_loss)) {  // NaN: no validation at this point
         val_loss_.epochs.push_back(epoch);
         val_loss_.values.push_back(val_loss);
         TrimDataIfNeeded(val_loss_);
@@ -891,7 +891,7 @@ void TrainingPlotPanel::AddEpochLoss(int epoch, double train_loss, double val_lo
         train_loss_.values.push_back(train_loss);
         TrimDataIfNeeded(train_loss_);
     }
-    if (val_loss >= 0.0) {
+    if (!std::isnan(val_loss)) {  // NaN: no validation at this point
         val_loss_.epochs.push_back(epoch);
         val_loss_.values.push_back(val_loss);
         TrimDataIfNeeded(val_loss_);
@@ -1043,7 +1043,9 @@ void TrainingPlotPanel::ClearLocked() {
     val_accuracy_.values.clear();
     custom_metrics_.clear();
     loss_parts_.clear();
-    time_to_event_.reset();
+    measure_.reset();
+    run_measure_.reset();
+    test_measure_ = {};
     total_shown_ = true;
     materialization_events_.clear();
     materialization_output_dataset_.clear();
@@ -1217,7 +1219,8 @@ void TrainingPlotPanel::SetTrainingComplete(
     has_test_metrics_ = metrics.has_test_metrics;
     test_loss_ = metrics.test_loss;
     test_accuracy_ = metrics.test_accuracy;
-    test_c_index_text_ = metrics.time_to_event_metrics ? metrics.test_c_index_text : std::string();
+    run_measure_ = metrics.measure;
+    test_measure_ = metrics.test_measure;
     test_mae_ = metrics.test_mae;
     test_preference_ = metrics.preference_metrics;
     test_margin_ = metrics.test_margin;
@@ -1643,9 +1646,18 @@ void TrainingPlotPanel::DrawAccuracyPlot(const ImVec2& size, bool fit, bool in_w
 }
 
 
+const RunMeasure* TrainingPlotPanel::MeasureChart() const {
+    if (!measure_ || !measure_->what || measure_->what->chart_title.empty()) return nullptr;
+    const std::string& name = measure_->what->name;
+    for (const auto& metric : custom_metrics_)
+        if (!metric.values.empty() && metric.name != "Train " + name && metric.name != "Val " + name) return nullptr;
+    return measure_->what.get();
+}
+
 void TrainingPlotPanel::RenderCustomMetricsPlot(float plot_height) {
     const char* plot_title = nullptr;
     ClassifyCustomMetrics(custom_metrics_, &plot_title, nullptr);
+    if (const RunMeasure* measure = MeasureChart()) plot_title = measure->chart_title.c_str();
     ui::BeginCard("##dash_custom_card");
     {
         ui::CardTitle(plot_title, "per epoch");
@@ -1733,13 +1745,16 @@ plot::Prepared TrainingPlotPanel::ChartData(int chart) const {
         const char* title = nullptr;
         const char* y_label = nullptr;
         ClassifyCustomMetrics(custom_metrics_, &title, &y_label);
-        p.spec.title = title ? title : "Metrics";
-        p.spec.y_label = y_label ? y_label : "";
+        const RunMeasure* measure = MeasureChart();
+        p.spec.title = measure ? measure->chart_title.c_str() : title ? title : "Metrics";
+        p.spec.y_label = measure ? measure->chart_title.c_str() : y_label ? y_label : "";
         for (size_t i = 0; i < custom_metrics_.size() && i < d.custom.size(); ++i) {
             const MetricSeries& full = custom_metrics_[i];
             if (full.values.empty()) continue;
             p.series.push_back(ToPlotSeries(full, d.custom[i], {}, {}, static_cast<int>(i % 6),
                                             IsValidationMetricName(full.name)));
+            if (measure)
+                p.series.back().label = training_dashboard::MeasureCurveName(*measure, IsValidationMetricName(full.name));
             shown += d.custom[i].values.size();
             total += full.values.size();
         }
@@ -1945,9 +1960,9 @@ void TrainingPlotPanel::RenderControls() {
         }
         ImGui::PopID();
     }
-    // A time-to-event run has no accuracy chart (its C-index curves are in
-    // Custom metrics).
-    if (!time_to_event_) {
+    // A run that shows its own measure instead has no accuracy chart (its
+    // curves are the metrics chart).
+    if (!(measure_ && MeasuredInsteadOfAccuracy(measure_->what))) {
         row.Next(ChipToggleWidth("Accuracy"));
         ChipToggle("Accuracy", &show_accuracy_plot_);
     }
@@ -1965,7 +1980,9 @@ void TrainingPlotPanel::RenderControls() {
             }
         }
 
-        const char* label = has_sequence_metrics && !has_non_sequence_metrics
+        const RunMeasure* measure = MeasureChart();
+        const char* label = measure ? measure->name.c_str()
+                            : has_sequence_metrics && !has_non_sequence_metrics
             ? "Sequence metrics"
             : "Custom metrics";
         row.Next(ChipToggleWidth(label));
@@ -2781,10 +2798,10 @@ training_dashboard::HeaderFacts TrainingPlotPanel::HeaderFactsNow() const {
     for (const auto& metric : custom_metrics_) {
         if (IsRegressionMetricName(metric.name) && !metric.values.empty()) h.classification = false;
     }
-    // A time-to-event run reports the C-index and no accuracy.
-    h.time_to_event = time_to_event_.has_value();
-    if (h.time_to_event) h.classification = false;
-    h.test_c_index_text = test_c_index_text_;
+    // A run's own measure, in place of its accuracy or beside it.
+    h.measure = measure_ ? measure_->what : run_measure_;
+    if (MeasuredInsteadOfAccuracy(h.measure)) h.classification = false;
+    h.test_measure = test_measure_;
     h.has_test = has_test_metrics_;
     h.test_loss = test_loss_;
     h.test_accuracy = test_accuracy_;
@@ -3213,12 +3230,8 @@ TrainingStatusSnapshot TrainingPlotPanel::GetStatusSnapshot(training_dashboard::
     snapshot.total_epochs = total_epochs_;
     snapshot.current_batch = current_batch_;
     snapshot.total_batches = total_batches_;
-    snapshot.train_loss = train_loss_.values.empty()
-        ? -1.0
-        : train_loss_.values.back();
-    snapshot.val_loss = val_loss_.values.empty()
-        ? -1.0
-        : val_loss_.values.back();
+    if (!train_loss_.values.empty()) snapshot.train_loss = train_loss_.values.back();
+    if (!val_loss_.values.empty()) snapshot.val_loss = val_loss_.values.back();
     snapshot.train_accuracy = train_accuracy_.values.empty()
         ? -1.0
         : train_accuracy_.values.back();

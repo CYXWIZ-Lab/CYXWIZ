@@ -174,7 +174,7 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
         }
     };
     const EpochCallback on_epoch = [&](int epoch, float train_loss, float, float val_loss, float val_acc, float) {
-        // The executor numbers epochs from 1; val_loss is -1 when validation skipped it.
+        // The executor numbers epochs from 1; val_loss is NaN when validation skipped it.
         if (callbacks.on_epoch) callbacks.on_epoch({epoch, epochs, train_loss, val_loss, val_acc});
     };
     try {

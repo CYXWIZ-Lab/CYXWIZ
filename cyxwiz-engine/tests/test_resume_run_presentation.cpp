@@ -23,6 +23,7 @@
 #include <map>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -535,14 +536,33 @@ int main() {
         restored.val_loss_history = {0.9f, 0.55f};
         restored.val_accuracy_history = {0.65f, 0.75f};
         const auto epochs = cyxwiz::ResumedEpochs(restored);
-        Check(epochs.size() == 4 && epochs[0].val_loss < 0.0 && std::abs(epochs[1].val_loss - 0.9) < 1e-6 &&
-                  epochs[2].val_loss < 0.0 && std::abs(epochs[3].val_loss - 0.55) < 1e-6 &&
+        Check(epochs.size() == 4 && !epochs[0].val_loss && epochs[1].val_loss &&
+                  std::abs(*epochs[1].val_loss - 0.9) < 1e-6 && !epochs[2].val_loss && epochs[3].val_loss &&
+                  std::abs(*epochs[3].val_loss - 0.55) < 1e-6 &&
                   std::abs(epochs[3].train_accuracy - 0.8) < 1e-6,
               "the restored epochs draw validation on the epochs that validated");
         restored.plan.validation_freq = 1;
         restored.val_loss_history = {0.9f, 0.7f, 0.6f, 0.55f};
         const auto every = cyxwiz::ResumedEpochs(restored);
-        Check(every.size() == 4 && std::abs(every[0].val_loss - 0.9) < 1e-6, "every epoch validated: one each");
+        Check(every.size() == 4 && every[0].val_loss && std::abs(*every[0].val_loss - 0.9) < 1e-6,
+              "every epoch validated: one each");
+        Check(!every[0].train_measure && !every[0].val_measure, "no measure for a run without one");
+        {
+            // A run with its own measure (SI-SDR gain, below 0 as well): the
+            // values of the epochs that had one, a loss below 0 included.
+            cyxwiz::TrainingResumeRuntime measured = restored;
+            const float none = std::numeric_limits<float>::quiet_NaN();
+            measured.plan.validation_freq = 2;
+            measured.val_loss_history = {-4.0f, -8.0f};
+            measured.measure = "si_sdr_gain";
+            measured.measure_history = {-1.5f, none, 3.0f, 4.5f};
+            measured.val_measure_history = {-0.5f, 4.0f};
+            const auto rows = cyxwiz::ResumedEpochs(measured);
+            Check(rows.size() == 4 && rows[1].val_loss && *rows[1].val_loss == -4.0 && rows[0].train_measure &&
+                      *rows[0].train_measure == -1.5 && !rows[1].train_measure && rows[1].val_measure &&
+                      *rows[1].val_measure == -0.5 && !rows[2].val_measure && *rows[3].val_measure == 4.0,
+                  "the restored epochs draw the measure on the epochs that had one, below 0 included");
+        }
         Check(every[0].train_losses.empty() && every[0].val_losses.empty(), "one loss: no values per loss");
         // A graph with two losses (TOFIX251 251.15): each loss's earlier
         // epochs go back onto the Dashboard, validation where it ran.

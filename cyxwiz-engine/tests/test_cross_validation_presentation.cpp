@@ -412,11 +412,12 @@ void CheckTimeToEvent() {
     // The latest test's C-index.
     TestingMetrics m;
     m.time_to_event_mode = true;
-    m.test_c_index = 0.739f;
+    m.measure = std::make_shared<const cyxwiz::RunMeasure>(cyxwiz::CIndexMeasure());
+    m.test_measure.value = 0.739;
     const auto single = SingleTestOf(m);
     Check(single && single->kind == CrossValidationTarget::TimeToEvent && std::abs(single->value - 0.739) < 1e-6,
           "a time-to-event test gives its C-index");
-    m.test_c_index = -1.0f;
+    m.test_measure.value.reset();
     Check(!SingleTestOf(m), "a test without a C-index gives none");
 
     // The graph's nodes give its kind and the Cox Loss's strata.

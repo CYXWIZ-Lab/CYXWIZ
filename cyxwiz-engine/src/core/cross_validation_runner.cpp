@@ -72,8 +72,8 @@ CrossValidationScores ScoresFrom(const TestingMetrics& m) {
     s.rmse = m.test_rmse;
     s.r2 = RegressionRSquared(m);
     if (m.time_to_event_mode) {
-        if (m.test_c_index >= 0.0f) s.c_index = m.test_c_index;
-        s.c_index_text = m.test_c_index_text;
+        s.c_index = m.test_measure.value;
+        s.c_index_text = m.test_measure.text;
         s.strata = m.test_c_index_strata;
         s.events = static_cast<int64_t>(m.test_events);
     }
@@ -649,10 +649,8 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
                 const EpochCallback on_epoch = [&](int epoch, float, float, float, float, float) {
                     progress.epoch = epoch;  // the executor numbers epochs from 1
                     progress.waiting.clear();
-                    if (time_to_event && result.validation_part) {
-                        const float c = executor.GetLiveMetrics().val_c_index;
-                        progress.val_c_index = c >= 0.0f ? std::optional<double>(c) : std::nullopt;
-                    }
+                    if (time_to_event && result.validation_part)
+                        progress.val_c_index = executor.GetLiveMetrics().val_measure.value;
                     if (callbacks.on_progress) callbacks.on_progress(progress);
                 };
                 try {
@@ -679,14 +677,14 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
                     // No C-index in any epoch is the validation part's; a best
                     // epoch whose weights did not come back is the checkpoint's.
                     if (trained.restored_checkpoint_epoch <= 0)
-                        return fail(time_to_event && trained.best_val_c_index < 0.0f
+                        return fail(time_to_event && !trained.best_val_measure
                                         ? which + ": its validation part gave no C-index in any epoch (no pair of rows to "
                                                   "compare), so no epoch could be picked: use fewer folds, or turn the "
                                                   "validation part off"
                                         : which + ": the best epoch's weights could not be saved or put back, so the fold "
                                                   "cannot be scored with them (see the log)");
                     run.best_epoch = trained.restored_checkpoint_epoch;
-                    if (time_to_event && trained.best_val_c_index >= 0.0f) run.best_val_c_index = trained.best_val_c_index;
+                    if (time_to_event && trained.best_val_measure) run.best_val_c_index = *trained.best_val_measure;
                     if (!time_to_event) run.best_val_loss = trained.restored_checkpoint_val_loss;
                 }
                 std::shared_ptr<IExecutableModel> model = executor.ReleaseModel();
@@ -737,7 +735,8 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
                     data.trained_rows = static_cast<int64_t>(trained.train_sample_count);
                     data.scored_rows = scored_rows;
                     data.validated_rows = static_cast<int64_t>(trained.val_sample_count);
-                    data.val_c_index_history.assign(trained.val_c_index_history.begin(), trained.val_c_index_history.end());
+                    if (time_to_event)
+                        data.val_c_index_history.assign(trained.val_measure_history.begin(), trained.val_measure_history.end());
                     data.restored_epoch = trained.restored_checkpoint_epoch;
                     callbacks.on_fold_data(data);
                 }

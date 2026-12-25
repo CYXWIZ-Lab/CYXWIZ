@@ -444,6 +444,32 @@ void TestView::RenderHeader(const TestingMetrics& m) {
 
 void TestView::RenderOverview() {
     const ui::Tokens& t = ui::CurrentTokens();
+    // The model's own measure: its name, the value and what it is over.
+    if (!view_.measure_tiles.empty()) {
+        ui::FlowRow tiles;
+        for (const auto& tile : view_.measure_tiles) {
+            float w = 0.0f;
+            {
+                ui::FontScope heading(ui::Font::Heading);
+                w = ImGui::CalcTextSize(tile.value.c_str()).x;
+            }
+            w = (std::max)({w, ImGui::CalcTextSize(tile.name.c_str()).x, ImGui::CalcTextSize(tile.detail.c_str()).x}) +
+                t.space_lg;
+            tiles.Next(w);
+            ImGui::BeginGroup();
+            ImGui::TextColored(t.text_dim, "%s", tile.name.c_str());
+            {
+                ui::FontScope heading(ui::Font::Heading);
+                ImGui::TextUnformatted(tile.value.c_str());
+            }
+            ImGui::TextColored(t.text_dim, "%s", tile.detail.c_str());
+            ImGui::EndGroup();
+            ImGui::SameLine(0.0f, 0.0f);
+            ImGui::Dummy(ImVec2(t.space_lg, 0.0f));
+        }
+        ImGui::NewLine();
+        ImGui::Dummy(ImVec2(0.0f, t.space_sm));
+    }
     if (!view_.tiles.empty()) {
         ui::FlowRow tiles;
         for (const auto& tile : view_.tiles) {

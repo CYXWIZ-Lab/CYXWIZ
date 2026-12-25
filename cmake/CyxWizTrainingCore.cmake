@@ -165,6 +165,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/stacked_metric_loss.cpp
     ${_cyxwiz_engine_src}/core/cox_loss.cpp
     ${_cyxwiz_engine_src}/core/concordance_index.cpp
+    ${_cyxwiz_engine_src}/core/run_measure.cpp
     ${_cyxwiz_engine_src}/core/cox_model.cpp
     ${_cyxwiz_engine_src}/core/concordance_collector.cpp
     ${_cyxwiz_engine_src}/core/time_to_event_target.cpp

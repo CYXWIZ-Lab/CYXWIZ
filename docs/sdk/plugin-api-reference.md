@@ -327,7 +327,9 @@ tensor's type). The operations are listed in
 All members have empty defaults; override what you need. The
 `TrainingContext` holds `current_epoch`, `total_epochs`, `current_batch`,
 `total_batches`, `train_loss`, `train_accuracy`, `val_loss`,
-`val_accuracy`, `learning_rate` and `custom_metrics`.
+`val_accuracy`, `learning_rate` and `custom_metrics`. In `OnEpochEnd` and
+`ShouldStopEarly`, `val_loss` is NaN when the epoch did not validate (test it
+with `std::isnan`): a loss may be below 0, so no number stands for "none".
 
 | Member | Called today |
 |---|---|

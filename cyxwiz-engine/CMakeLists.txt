@@ -9873,6 +9873,13 @@ target_include_directories(test_training_dashboard_presentation PRIVATE ${CMAKE_
 set_target_properties(test_training_dashboard_presentation PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_training_dashboard_presentation COMMAND test_training_dashboard_presentation)
 
+# ===== Test: a run's own measure (C-index, SI-SDR gain, ...) in one mechanism (TOFIX251 251.21d) =====
+add_executable(test_run_measure tests/test_run_measure.cpp)
+target_link_libraries(test_run_measure PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_run_measure PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_run_measure PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_run_measure COMMAND test_run_measure)
+
 # ===== Test: Train > Resume a run lists a graph's resumable runs (TOFIX242 2.6h) =====
 add_executable(test_resume_run_presentation tests/test_resume_run_presentation.cpp)
 target_link_libraries(test_resume_run_presentation PRIVATE cyxwiz-engine-lib)

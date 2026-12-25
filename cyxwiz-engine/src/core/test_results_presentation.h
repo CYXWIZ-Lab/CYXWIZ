@@ -27,6 +27,14 @@ struct Tile {
     std::string help;  // hover text; empty: none
 };
 
+// A tile of the model's own measure (run_measure.h): its name above the value,
+// the detail under it ("SI-SDR gain", "+8.2 dB", "mean of 1200 clips").
+struct MeasureTile {
+    std::string name;
+    std::string value;
+    std::string detail;
+};
+
 struct ClassRow {
     int index = 0;
     std::string name;
@@ -54,13 +62,14 @@ struct ComparisonRow {
 };
 
 struct View {
-    std::string kind;              // "classification", "regression", "causal_lm", "metric_learning"
+    std::string kind;              // "classification", "regression", "causal_lm", "metric_learning", "time_to_event"
     bool classification = false;   // the class tabs apply
     std::string headline;          // "Accuracy 61.04%", "MAE 0.1234", "Token accuracy 41.20%"
     Tone headline_tone = Tone::Neutral;
     std::string subtitle;          // "5,311 test samples, 1.50 s"
     std::string note;              // quick test, 1-NN explanation
     std::vector<Chip> chips;
+    std::vector<MeasureTile> measure_tiles;  // the model's own measure and its figures; empty: none to show so
     std::vector<Tile> tiles;
     std::vector<std::pair<std::string, std::string>> facts;  // best / worst classes, pair and retrieval metrics, regression bias
     std::vector<ClassRow> classes;

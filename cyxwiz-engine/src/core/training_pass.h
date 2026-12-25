@@ -17,6 +17,7 @@
 #include "graph_compiler.h"
 #include "metric_accumulator.h"
 #include "optimizer_step.h"
+#include "run_measure.h"
 #include "sequence_tag_metrics.h"
 
 #include <cyxwiz/loss.h>
@@ -265,6 +266,9 @@ private:
 // (TimeToEventPartProblem).
 PassConcordance ReadPassConcordance(const PassMetrics& metrics, const TrainingConfiguration& config,
                                     const IBatcher* batcher, std::string_view operation, const std::string& where);
+// The C-index as the run's measure (CIndexMeasure): its text with each
+// stratum, and the pass's counts as figures.
+RunMeasureValue MeasureValueOf(const PassConcordance& concordance);
 
 // The run's objective (TOFIX251 251.15, design section 16): every loss of
 // the graph with its weight, built once from RunLosses(config). The graph
@@ -346,6 +350,14 @@ private:
     const RunObjective& objective_;
     std::vector<std::unique_ptr<PassMetrics>> parts_;
 };
+
+// The pass's value of the run's own measure (RunMeasureOf), read once at its
+// end; nullopt when the run has none. `batcher` and `where` (its rows, in
+// words) as ReadPassConcordance takes them. Training, validation and the
+// held-out test read theirs here.
+std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const TrainingConfiguration& config,
+                                               const IBatcher* batcher, std::string_view operation,
+                                               const std::string& where);
 
 // A step's loss on the device, added to the pass's sums with its weight, and
 // the batch's metrics (counts: as PassMetrics::Add). Nothing is read to the

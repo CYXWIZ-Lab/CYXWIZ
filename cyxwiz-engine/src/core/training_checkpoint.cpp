@@ -4,6 +4,7 @@
 #include "graph_run_identity.h"
 #include "loss_node_types.h"
 #include "path_text.h"
+#include "run_measure.h"
 #include "executable_model.h"
 #include "sha256_digest.h"
 #include "tensor_file.h"
@@ -282,6 +283,24 @@ std::string DataFilesDifference(const std::string& saved_text, const std::string
 // The backend of a "backend:id" device.
 std::string BackendOf(const std::string& device) { return device.substr(0, device.find(':')); }
 
+// The measure's values an epoch: null for an epoch with nothing to measure.
+json MeasuresToJson(const std::vector<float>& values) {
+    json out = json::array();
+    for (const float value : values) out.push_back(std::isfinite(value) ? json(value) : json(nullptr));
+    return out;
+}
+
+// The same read back, NaN for null. Older checkpoints wrote -1 for an epoch
+// whose C-index had no pair to compare.
+std::vector<float> MeasuresFromJson(const json& values, const std::string& key) {
+    std::vector<float> out;
+    for (const auto& value : values) {
+        const float number = value.is_null() ? std::numeric_limits<float>::quiet_NaN() : value.get<float>();
+        out.push_back(key == kCIndexKey && number < 0.0f ? std::numeric_limits<float>::quiet_NaN() : number);
+    }
+    return out;
+}
+
 json RuntimeToJson(const TrainingResumeRuntime& r) {
     json j{{"runtime_schema_version", kTrainingRuntimeSchemaVersion},
            {"plan", PlanToJson(r.plan)},
@@ -306,7 +325,6 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
                            : json(nullptr)},
            {"early_stopping",
             {{"best_val_loss", r.best_val_loss_set ? json(r.best_val_loss) : json(nullptr)},
-             {"best_val_c_index", r.best_val_c_index_set ? json(r.best_val_c_index) : json(nullptr)},
              {"epochs_without_improvement", r.epochs_without_improvement}}},
            {"histories",
             {{"loss", r.loss_history},
@@ -321,9 +339,14 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"margin", r.margin_history},
              {"reward_accuracy", r.reward_accuracy_history},
              {"val_margin", r.val_margin_history},
-             {"val_reward_accuracy", r.val_reward_accuracy_history},
-             {"c_index", r.c_index_history},
-             {"val_c_index", r.val_c_index_history}}}};
+             {"val_reward_accuracy", r.val_reward_accuracy_history}}}};
+    // The run's own measure, under its key ("c_index", "val_c_index").
+    if (!r.measure.empty()) {
+        j["measure"] = r.measure;
+        j["early_stopping"]["best_val_" + r.measure] = r.best_val_measure ? json(*r.best_val_measure) : json(nullptr);
+        j["histories"][r.measure] = MeasuresToJson(r.measure_history);
+        j["histories"]["val_" + r.measure] = MeasuresToJson(r.val_measure_history);
+    }
     // Each loss's histories, only with several (a one-loss file as before).
     if (!r.loss_histories.empty()) {
         json losses = json::array();
@@ -363,6 +386,18 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
     return j;
 }
 
+// An older checkpoint does not name its measure: only the C-index was kept,
+// and every file has its keys, filled for a time-to-event run.
+std::string MeasureKeyOf(const json& runtime) {
+    if (runtime.contains("measure")) return runtime.at("measure").get<std::string>();
+    const std::string key = kCIndexKey;
+    const auto& early = runtime.at("early_stopping");
+    const auto& histories = runtime.at("histories");
+    const bool best = early.contains("best_val_" + key) && !early.at("best_val_" + key).is_null();
+    const bool epochs = histories.contains(key) && !histories.at(key).empty();
+    return best || epochs ? key : std::string();
+}
+
 TrainingResumeRuntime RuntimeFromJson(const json& j) {
     TrainingResumeRuntime r;
     r.plan = PlanFromJson(j.at("plan"));
@@ -393,9 +428,10 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     r.best_val_loss_set = !early.at("best_val_loss").is_null();
     r.best_val_loss = r.best_val_loss_set ? early.at("best_val_loss").get<float>()
                                           : std::numeric_limits<float>::infinity();
-    // Kept since the time-to-event runs: absent in older checkpoints.
-    r.best_val_c_index_set = early.contains("best_val_c_index") && !early.at("best_val_c_index").is_null();
-    r.best_val_c_index = r.best_val_c_index_set ? early.at("best_val_c_index").get<float>() : 0.0f;
+    r.measure = MeasureKeyOf(j);
+    if (const std::string best = "best_val_" + r.measure;
+        !r.measure.empty() && early.contains(best) && !early.at(best).is_null())
+        r.best_val_measure = early.at(best).get<float>();
     r.epochs_without_improvement = early.at("epochs_without_improvement").get<int>();
     const auto& h = j.at("histories");
     r.loss_history = h.at("loss").get<std::vector<float>>();
@@ -419,8 +455,11 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     optional_series("reward_accuracy", r.reward_accuracy_history);
     optional_series("val_margin", r.val_margin_history);
     optional_series("val_reward_accuracy", r.val_reward_accuracy_history);
-    optional_series("c_index", r.c_index_history);
-    optional_series("val_c_index", r.val_c_index_history);
+    if (!r.measure.empty()) {
+        if (h.contains(r.measure)) r.measure_history = MeasuresFromJson(h.at(r.measure), r.measure);
+        if (h.contains("val_" + r.measure))
+            r.val_measure_history = MeasuresFromJson(h.at("val_" + r.measure), r.measure);
+    }
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
         TrainingEpochProgress p;
@@ -1041,7 +1080,7 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
         summary.run_id = path.parent_path().filename().string();
         summary.completed_epoch = view.record_.epoch;
         summary.val_loss = view.record_.val_loss;
-        summary.val_loss_known = view.record_.val_loss > 0.0f;
+        summary.val_loss_known = view.record_.val_loss != 0.0f;
         summary.saved_at = view.record_.timestamp;
         summary.resume_refusal =
             "it is a checkpoint of format 1.0, which holds the weights and a learning rate but not the optimizer, "
@@ -1504,7 +1543,7 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
         summary.run_id = path.parent_path().filename().string();
         summary.completed_epoch = record.epoch;
         summary.val_loss = record.val_loss;
-        summary.val_loss_known = record.val_loss > 0.0f;
+        summary.val_loss_known = record.val_loss != 0.0f;
         summary.saved_at = record.timestamp;
         return summary;
     }
