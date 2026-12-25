@@ -34,8 +34,20 @@ struct PairScores {
 
     uint64_t Pairs() const { return same_pairs + other_pairs; }
     // The two rows of a pair with this cosine or distance are taken for one class.
-    bool TakesForOne(double value) const { return cosine ? value >= threshold : value <= threshold; }
+    bool TakesForOne(double value) const { return TakesForOneAt(value, threshold); }
+    bool TakesForOneAt(double value, double another_threshold) const {
+        return cosine ? value >= another_threshold : value <= another_threshold;
+    }
 };
+
+// How often a threshold is wrong about the pairs counted, 0..1.
+struct PairMistakes {
+    double one_for_two = 0.0;  // of the pairs of one class, those taken for two
+    double two_for_one = 0.0;  // of the pairs of two classes, those taken for one
+};
+// At the scores' own threshold both are the equal error rate; at another one
+// they are read off the counted steps, so they are close and not exact.
+PairMistakes PairMistakesAt(const PairScores& scores, double threshold);
 
 std::string PairScoresToJson(const PairScores& scores);
 // nullopt, with `error`, when the text is not what PairScoresToJson writes.

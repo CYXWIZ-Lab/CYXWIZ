@@ -17,6 +17,7 @@
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
 #include "../model_images.h"
+#include "../pair_scores_view.h"
 #include "../../core/test_predictions_metrics.h"
 
 #include <arrow/compute/api.h>
@@ -513,46 +514,11 @@ void TestView::RenderOverview() {
 // Pair Metrics over every pair: the scores of the two kinds of pairs, with
 // the threshold between them.
 void TestView::RenderPairScores() {
-    const test_report::PairScoresChart& chart = view_.pair_scores;
+    const PairScoresChart& chart = view_.pair_scores;
     if (chart.Empty()) return;
     const ui::Tokens& t = ui::CurrentTokens();
-    const ImVec4 other = t.text_dim, same = t.success, line = t.caution;
-    // The title with its key on one line: a grey, a green and an orange stroke.
-    ui::FlowRow row;
-    row.Next(ImGui::CalcTextSize(chart.title.c_str()).x);
-    ImGui::TextColored(t.text_dim, "%s", chart.title.c_str());
-    ui::Tooltip(chart.help.c_str());
-    const float stroke = ImGui::GetFontSize();
-    const auto key = [&](const ImVec4& colour, const char* name) {
-        row.Next(stroke + t.space_xs + ImGui::CalcTextSize(name).x);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float middle = at.y + ImGui::GetTextLineHeight() * 0.5f;
-        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(at.x, middle - 1.5f), ImVec2(at.x + stroke, middle + 1.5f),
-                                                  ImGui::GetColorU32(colour));
-        ImGui::Dummy(ImVec2(stroke, ImGui::GetTextLineHeight()));
-        ImGui::SameLine(0.0f, t.space_xs);
-        ImGui::TextColored(t.text_dim, "%s", name);
-    };
-    key(other, chart.other_name.c_str());
-    key(same, chart.same_name.c_str());
-    key(line, "threshold");
-    if (ImPlot::BeginPlot("##pair_scores", ImVec2(-1, 170.0f), ImPlotFlags_NoMenus | ImPlotFlags_NoLegend | ImPlotFlags_NoFrame)) {
-        ImPlot::SetupAxes(chart.axis.c_str(), nullptr, ImPlotAxisFlags_NoGridLines,
-                          ImPlotAxisFlags_NoDecorations | ImPlotAxisFlags_Lock);
-        ImPlot::SetupAxesLimits(chart.from, chart.to, 0.0, 1.08, ImPlotCond_Always);
-        const int n = static_cast<int>(chart.at.size());
-        const auto area = [&](const char* id, const std::vector<double>& values, const ImVec4& colour) {
-            ImPlot::SetNextFillStyle(ui::WithAlpha(colour, 0.45f));
-            ImPlot::PlotShaded(id, chart.at.data(), values.data(), n, 0.0);
-            ImPlot::SetNextLineStyle(colour, 1.5f);
-            ImPlot::PlotLine(id, chart.at.data(), values.data(), n);
-        };
-        area("##other", chart.other, other);
-        area("##same", chart.same, same);
-        ImPlot::SetNextLineStyle(line, 2.0f);
-        ImPlot::PlotInfLines("##threshold", &chart.threshold, 1);
-        ImPlot::EndPlot();
-    }
+    pair_scores_view::Key(chart);
+    pair_scores_view::Plot("##pair_scores", chart, 170.0f);
     if (!chart.note.empty()) Wrapped(t.text_dim, chart.note);
     ImGui::Dummy(ImVec2(0.0f, t.space_sm));
 }

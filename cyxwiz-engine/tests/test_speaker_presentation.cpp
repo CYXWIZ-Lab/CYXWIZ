@@ -259,8 +259,8 @@ MetricEvaluation Evaluated() {
 void CheckMeasure() {
     const auto speaker = SpeakerCompile();
     const auto measure = RunMeasureOf(speaker);
-    Check(measure && measure->key == kEqualErrorRateKey && measure->judges_run && !measure->higher_is_better &&
-              measure->held_out_classes && measure->instead_of_accuracy,
+    Check(measure && measure->key == kEqualErrorRateKey && measure->task == "verification" && measure->judges_run &&
+              !measure->higher_is_better && measure->held_out_classes && measure->instead_of_accuracy,
           "every pair: the equal error rate judges the run, the lower the better; held-out people have no accuracy");
     if (!measure) return;
     Same(measure->chart_title, "Equal error rate (%), lower is better", "its chart");

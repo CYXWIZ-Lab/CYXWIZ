@@ -1,6 +1,6 @@
 #include "pair_scores.h"
 
-#include <cmath>
+#include <algorithm>
 #include <exception>
 #include <stdexcept>
 
@@ -9,7 +9,30 @@
 namespace cyxwiz {
 
 namespace {
+
 constexpr int kPairScoresSchema = 1;
+
+// The share of the pairs counted in `steps` that lie below `value`, the pairs
+// of a step spread evenly over it.
+double ShareBelow(const std::vector<uint64_t>& steps, double from, double to, double value) {
+    double all = 0.0, below = 0.0;
+    const double width = (to - from) / static_cast<double>(steps.size());
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const double pairs = static_cast<double>(steps[i]);
+        all += pairs;
+        below += pairs * std::clamp((value - (from + static_cast<double>(i) * width)) / width, 0.0, 1.0);
+    }
+    return all > 0.0 ? below / all : 0.0;
+}
+
+}  // namespace
+
+PairMistakes PairMistakesAt(const PairScores& scores, double threshold) {
+    if (threshold == scores.threshold || scores.same.empty() || scores.other.empty() || !(scores.to > scores.from))
+        return {scores.equal_error_rate, scores.equal_error_rate};
+    const double same = ShareBelow(scores.same, scores.from, scores.to, threshold);
+    const double other = ShareBelow(scores.other, scores.from, scores.to, threshold);
+    return scores.cosine ? PairMistakes{same, 1.0 - other} : PairMistakes{1.0 - same, other};
 }
 
 std::string PairScoresToJson(const PairScores& scores) {

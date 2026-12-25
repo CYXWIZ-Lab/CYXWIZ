@@ -1,6 +1,5 @@
 #include "test_results_presentation.h"
 
-#include "class_part_counts.h"
 #include "compiled_node_presentation.h"
 
 #include <algorithm>
@@ -43,37 +42,6 @@ std::string Count(long long n) {
 std::string ShortMeasure(const TestingMetrics& m) {
     return m.test_measure.value && !m.test_measure.detail.empty() ? MeasureText(*m.measure, *m.test_measure.value)
                                                                   : MeasureTestWords(*m.measure, m.test_measure);
-}
-
-PairScoresChart PairChart(const PairScores& scores, const RunMeasure* measure) {
-    PairScoresChart chart;
-    const size_t steps = std::min(scores.same.size(), scores.other.size());
-    if (steps == 0 || !(scores.to > scores.from)) return chart;
-    const ClassWords words = ClassWordsFor(scores.people);
-    chart.title = "Scores of the Test pairs";
-    chart.other_name = std::string("different ") + words.many;
-    chart.same_name = std::string("the same ") + words.one;
-    chart.axis = scores.cosine ? "cosine" : "distance";
-    chart.from = scores.from;
-    chart.to = scores.to;
-    chart.threshold = scores.threshold;
-    const auto tallest = [](const std::vector<uint64_t>& n) {
-        return static_cast<double>(std::max<uint64_t>(*std::max_element(n.begin(), n.end()), 1));
-    };
-    const double same_top = tallest(scores.same), other_top = tallest(scores.other);
-    const double width = (scores.to - scores.from) / static_cast<double>(steps);
-    for (size_t i = 0; i < steps; ++i) {
-        chart.at.push_back(scores.from + (static_cast<double>(i) + 0.5) * width);
-        chart.same.push_back(static_cast<double>(scores.same[i]) / same_top);
-        chart.other.push_back(static_cast<double>(scores.other[i]) / other_top);
-    }
-    chart.help = Count(static_cast<long long>(scores.same_pairs)) + " pairs of the same " + words.one + " and " +
-                 Count(static_cast<long long>(scores.other_pairs)) + " of different " + words.many +
-                 ", each drawn to its own height. The less they overlap, the better the model tells " + words.many +
-                 " apart.";
-    if (measure && measure->judges_run && measure->key == kEqualErrorRateKey)
-        chart.note = "Early stopping and the best checkpoint follow the equal error rate.";
-    return chart;
 }
 
 void AddComparison(View& v, const TestingMetrics& a, const TestingMetrics& b) {
@@ -236,7 +204,11 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         const std::string& about = m.test_measure.note.empty() ? m.measure->test_about : m.test_measure.note;
         if (!about.empty()) v.note = v.note.empty() ? about : about + " " + v.note;
     }
-    if (m.pair_scores) v.pair_scores = PairChart(*m.pair_scores, m.measure.get());
+    if (m.pair_scores) {
+        v.pair_scores = PairScoresChartOf(*m.pair_scores);
+        if (m.measure && m.measure->judges_run && m.measure->key == kEqualErrorRateKey)
+            v.pair_scores.note = "Early stopping and the best checkpoint follow the equal error rate.";
+    }
     // A graph that reads several inputs keeps no rows (TOFIX251 251.13).
     if (!m.rows_note.empty()) v.note = v.note.empty() ? m.rows_note : m.rows_note + " " + v.note;
     // A graph with several losses (TOFIX251 251.15): the loss chip is their

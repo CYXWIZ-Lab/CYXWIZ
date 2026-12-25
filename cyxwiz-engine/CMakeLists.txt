@@ -565,6 +565,7 @@ set(ENGINE_SOURCES
     src/core/cloud_source_presentation.cpp
     src/core/cloud_connection.cpp
     src/core/test_results_presentation.cpp
+    src/core/pair_scores_chart.cpp
     src/core/test_evaluation_tables.cpp
     src/core/kept_tests.cpp
     src/core/test_results_export.cpp
@@ -807,6 +808,7 @@ set(ENGINE_SOURCES
     src/gui/clip_view.cpp
     src/gui/model_window.cpp
     src/gui/sound_view.cpp
+    src/gui/pair_scores_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
     src/gui/panels/studio_debugger_runtime.cpp
