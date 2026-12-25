@@ -582,6 +582,18 @@ int main() {
         Check(!r.ok && r.error.find("Too few events for 5 folds") != std::string::npos, "too few events: " + r.error);
     }
     {
+        // An unset Time or Event column, said as what to do.
+        for (const auto& [key, words] : {std::pair<std::string, std::string>{"event_column", "choose the Event column in the Cox Model"},
+                                         std::pair<std::string, std::string>{"target_col", "choose the Time column in the Cox Model"}}) {
+            auto graph = StepsGraph("cox_rows", {CoxStep("x1,x2,x3", 0.1)}, {{"seed", "42"}});
+            graph["nodes"][1]["parameters"][key] = "";
+            const auto document = Parse(graph);
+            const auto r =
+                cyxwiz::RunFittedModelCrossValidation(cyxwiz::CrossValidationGraph{document.nodes, document.links, roots}, {});
+            Check(!r.ok && r.error.find(words) != std::string::npos, "no " + key + ": " + r.error);
+        }
+    }
+    {
         // A graph that trains (a loss after the Split) is not a fitted-model graph.
         auto hybrid = StepsGraph("cox_rows", {CoxStep("x1,x2,x3", 0.1)}, {{"seed", "42"}});
         hybrid["nodes"].push_back({{"id", 10}, {"type", static_cast<int>(gui::NodeType::CoxLoss)}, {"name", "Cox Loss"},

@@ -873,6 +873,11 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
         return fail("cross-validation without training needs a graph whose Data Split's training rows come through a "
                     "Cox Model and that has no loss; a graph with a loss trains each fold (Train's own checks)");
     if (!step->refusal.empty()) return fail(step->refusal);
+    // An unset column, said as what to do.
+    if (step->time_column.empty())
+        return fail("'" + step->name + "' names no time column: choose the Time column in the Cox Model");
+    if (step->event_column.empty())
+        return fail("'" + step->name + "' names no event column: choose the Event column in the Cox Model");
     result.target = step->time_column;
     if (const std::string refusal = FoldSettingsRefusal(settings); !refusal.empty()) return fail(refusal);
     if (!settings.train_shares.empty())
@@ -898,7 +903,7 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     const std::shared_ptr<arrow::Table> table = dataset->GetArrowTable();
     const std::string& event_column = step->event_column;
     for (const auto& [column, role] : {std::pair{step->time_column, "time"}, std::pair{event_column, "event"}})
-        if (column.empty() || !table->GetColumnByName(column))
+        if (!table->GetColumnByName(column))
             return fail("the Cox Model's " + std::string(role) + " column '" + column + "' is not in '" + source->name + "'");
     result.strata_column = settings.strata_column.value_or(std::string());
     if (!result.strata_column.empty() && !table->GetColumnByName(result.strata_column))
