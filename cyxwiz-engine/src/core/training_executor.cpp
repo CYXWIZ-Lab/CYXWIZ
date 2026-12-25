@@ -4161,6 +4161,10 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             } else if (metrics.Regression()) {
                 spdlog::info("Epoch {} [{}/{}] loss={:.4f} mae={:.4f} rmse={:.4f} ({:.1f}s, {:.1f} batches/s)", epoch,
                              batch_num, total_batches, current_loss, metrics.Mae(), metrics.Rmse(), elapsed_s, rate);
+            } else if (TrainMeasuredOnly(RunMeasureOf(config_))) {
+                // Its measure is the epoch's; it has no accuracy.
+                spdlog::info("Epoch {} [{}/{}] loss={:.4f} ({:.1f}s, {:.1f} batches/s)", epoch, batch_num, total_batches,
+                             current_loss, elapsed_s, rate);
             } else {
                 spdlog::info("Epoch {} [{}/{}] loss={:.4f} acc={:.2f}% ({:.1f}s, {:.1f} batches/s)", epoch, batch_num,
                              total_batches, current_loss, current_acc * 100.0f, elapsed_s, rate);
