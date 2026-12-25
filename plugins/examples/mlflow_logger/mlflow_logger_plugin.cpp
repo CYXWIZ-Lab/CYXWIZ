@@ -1,5 +1,6 @@
 #include "mlflow_logger_plugin.h"
 
+#include <cmath>
 #include <fstream>
 #include <nlohmann/json.hpp>
 
@@ -94,7 +95,8 @@ void MLflowLoggerPlugin::OnEpochEnd(TrainingContext& ctx) {
         LogInfo("[MLflow]   {} = {:.4f}", name, value);
     }
 
-    // Track best validation loss for early stopping
+    // Track best validation loss for early stopping. An epoch that measured none has NaN.
+    if (std::isnan(ctx.val_loss)) return;
     if (ctx.val_loss < best_val_loss_) {
         best_val_loss_ = ctx.val_loss;
         epochs_without_improvement_ = 0;
