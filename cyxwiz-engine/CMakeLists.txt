@@ -10399,6 +10399,10 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_training
     test_audio_clip_policy
     test_audio_normalize
+    test_audio_deltas
+    test_audio_feature_options
+    test_audio_voice_activity
+    test_audio_augmentation_recordings
     test_audio_preparation
     test_prepared_audio_set
     test_audio_wired_roles

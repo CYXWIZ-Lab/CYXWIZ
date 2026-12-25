@@ -3,8 +3,9 @@
 and the frames) over the 400 clips of examples/datasets/spoken_digits, 8 kHz.
 
 pYIN (Mauch and Dixon, 2014) searches a path over all frames of a clip with a
-hidden Markov model; MeasurePitch decides each frame on its own. So the two
-are not to agree exactly: the test bounds how often they differ.
+hidden Markov model; MeasurePitch searches one too, over other candidates and
+with other costs. So the two are not to agree exactly: the test bounds how
+often they differ.
 
 The frames are centred, 128 samples apart, 512 long, 65 to 600 Hz. Stored per
 clip: pYIN's Hz per frame (one decimal), 0 where it calls the frame unvoiced,

@@ -136,8 +136,9 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
         fact.has_labels = !audio->paired && (audio->labeled_subdirs || !audio->label_col.empty());
         fact.has_label_column_metadata = !audio->label_col.empty();
         fact.label_column = audio->label_col;
-        fact.has_class_count = true;
+        fact.has_class_count = !audio->Unlabeled();
         fact.class_count = audio->num_classes;
+        if (audio->Unlabeled()) fact.message = "The recordings have no labels.";
         return fact;
     }
 

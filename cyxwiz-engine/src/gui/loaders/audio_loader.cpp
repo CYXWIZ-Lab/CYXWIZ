@@ -127,6 +127,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                 state->cols         = 1;
                 state->bytes        = 0;  // prepared into cache/audio when training starts
                 state->num_classes  = final_entry.num_classes;
+                state->unlabeled    = final_entry.Unlabeled();
                 state->message      = "Loaded " + cyxwiz::PathText((entry.paired ? entry.csv_path : entry.folder_path).filename()) +
                     " (" + LoadedText(final_entry) + ")";
                 auto audit = cyxwiz::DatasetAudit::AuditAudio(name, final_entry);
@@ -165,7 +166,7 @@ bool AudioLoader::RestoreFromRegistry(const std::string& name,
 
     out.found   = true;
     out.rows    = static_cast<int64_t>(entry->num_samples);
-    out.classes = static_cast<int64_t>(entry->num_classes);
+    out.classes = entry->Unlabeled() ? -1 : static_cast<int64_t>(entry->num_classes);
     out.cols    = 1;
     out.bytes   = 0;  // prepared into cache/audio when training starts
     out.backend = 4;
@@ -179,7 +180,8 @@ CompletedLoadDescription AudioLoader::DescribeCompletedLoad(
     CompletedLoadDescription d;
     d.memory_is_estimate = false;
     // No classes: paired speech (recordings with their text).
-    d.node_description_suffix = cyxwiz::AudioLoadSummary(state.rows, static_cast<int64_t>(state.num_classes));
+    d.node_description_suffix =
+        cyxwiz::AudioLoadSummary(state.rows, static_cast<int64_t>(state.num_classes), state.unlabeled);
 
     d.default_status_message = "Loaded audio from " +
         cyxwiz::PathText(cyxwiz::PathFromText(state.source_path).filename());

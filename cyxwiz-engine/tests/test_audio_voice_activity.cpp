@@ -217,6 +217,19 @@ void TestPlace() {
         refused(g, "Second", "another Voice Activity node, 'Voice Activity'");
     }
     {
+        // One nothing reads, first or last in the graph's order: no matter.
+        Graph g = MelGraph({});
+        const int stray = g.Add(T::VoiceActivity, "Stray", {{"remove", "all"}});
+        g.Link(Named(g, "Loader"), stray);
+        for (int i = 0; i < 2; ++i) {
+            const auto config = Compile(g);
+            Check(config.is_valid && config.audio_preprocessing.voice_activity &&
+                      config.audio_preprocessing.voice_activity->trim == audio::SilenceTrim::Ends,
+                  "an unused Voice Activity changes nothing: " + ErrorsOf(config));
+            std::swap(g.nodes.front(), g.nodes.back());
+        }
+    }
+    {
         // A second branch that reads the recordings past it.
         Graph g = WaveformGraph(kDataset, {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "64"}, {"stride", "32"}, {"padding", "valid"}}},
                                            {T::GlobalAvgPool, {}},

@@ -89,9 +89,10 @@ inline constexpr const char* kTableOnDisk = "# rows, # cols (disk-backed)";
 inline constexpr const char* kImages = "# images, # classes";
 inline constexpr const char* kTextSamples = "# samples, # classes";
 inline constexpr const char* kAudioFiles = "# audio files, # classes";
+inline constexpr const char* kUnlabeled = "# audio files, no labels";
 inline constexpr const char* kRecordings = "# recordings with text";
-inline constexpr std::array<const char*, 6> kShapes = {kTable,       kTableOnDisk, kImages,
-                                                       kTextSamples, kAudioFiles,  kRecordings};
+inline constexpr std::array<const char*, 7> kShapes = {kTable,      kTableOnDisk, kImages,    kTextSamples,
+                                                       kAudioFiles, kUnlabeled,   kRecordings};
 
 inline std::string Fill(const char* shape, std::initializer_list<int64_t> counts) {
     std::string out;
@@ -124,8 +125,8 @@ inline bool Matches(const std::string& line, const char* shape) {
 
 // What loaded, per kind of data ("1146 rows, 234 cols", "1146 rows, 234 cols
 // (disk-backed)", "120 images, 3 classes", "500 samples, 2 classes",
-// "80 audio files, 4 classes"; audio without classes is paired speech,
-// "80 recordings with text").
+// "80 audio files, 4 classes", "80 audio files, no labels"; audio without
+// classes is paired speech, "80 recordings with text").
 inline std::string TableLoadSummary(int64_t rows, int64_t cols, bool on_disk) {
     return data_input_load_line::Fill(on_disk ? data_input_load_line::kTableOnDisk : data_input_load_line::kTable,
                                       {rows, cols});
@@ -136,7 +137,8 @@ inline std::string ImageLoadSummary(int64_t images, int64_t classes) {
 inline std::string TextLoadSummary(int64_t samples, int64_t classes) {
     return data_input_load_line::Fill(data_input_load_line::kTextSamples, {samples, classes});
 }
-inline std::string AudioLoadSummary(int64_t files, int64_t classes) {
+inline std::string AudioLoadSummary(int64_t files, int64_t classes, bool unlabeled) {
+    if (unlabeled) return data_input_load_line::Fill(data_input_load_line::kUnlabeled, {files});
     return classes == 0 ? data_input_load_line::Fill(data_input_load_line::kRecordings, {files})
                         : data_input_load_line::Fill(data_input_load_line::kAudioFiles, {files, classes});
 }

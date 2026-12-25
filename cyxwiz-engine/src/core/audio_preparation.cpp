@@ -240,7 +240,7 @@ std::string AudioPreparationChange(const AudioPreparation& trained, const AudioP
     if (trained.normalization != now.normalization)
         return Changed("scaling of the features", Scaling(now.normalization), Scaling(trained.normalization));
     if (trained.voice_activity.has_value() != now.voice_activity.has_value())
-        return now.voice_activity ? "a Voice Activity node now takes silence out of the recordings; the model trained with it"
+        return now.voice_activity ? "a Voice Activity node now takes silence out of the recordings; the model trained on them with their silence"
                                   : "no Voice Activity node takes silence out of the recordings now; the model trained on them with it taken out";
     if (now.voice_activity) {
         const Settings silence_was = VoiceActivitySettingsOf(*trained.voice_activity),
