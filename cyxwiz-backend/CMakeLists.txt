@@ -280,6 +280,7 @@ set(BACKEND_SOURCES
     src/algorithms/audio_measures.cpp
     src/algorithms/audio_resample.cpp
     src/algorithms/audio_room.cpp
+    src/algorithms/audio_stft_gradient.cpp
     src/algorithms/audio_synthesis.cpp
     src/algorithms/audio_pitch.cpp
     src/algorithms/utilities.cpp

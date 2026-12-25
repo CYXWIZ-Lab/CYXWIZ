@@ -241,6 +241,12 @@ af::array InFrameBlocks(const af::array& signals, dim_t frames, dim_t size, dim_
     return out;
 }
 
+void InClipBlocks(dim_t clips, dim_t values, const std::function<void(const af::seq&)>& run) {
+    const dim_t at_once = std::max<dim_t>(1, kBlockValues / std::max<dim_t>(1, values));
+    for (dim_t first = 0; first < clips; first += at_once)
+        run(af::seq(static_cast<double>(first), static_cast<double>(std::min(first + at_once, clips) - 1)));
+}
+
 af::array MirrorOwn(const af::array& clips, const af::array& own, dim_t before, dim_t rows, bool edge_twice) {
     const dim_t samples = clips.dims(0), count = clips.dims(1);
     RequireIndexable(clips.elements(), "a waveform batch");
@@ -297,9 +303,9 @@ af::array OwnFrames(const af::array& own, const AudioFeatureSpec& spec) {
                       af::constant(0, own.dims(), s32));
 }
 
-af::array OwnFrameMask(const af::array& own_frames, dim_t rows, dim_t frames) {
+af::array OwnFrameMask(const af::array& own_frames, dim_t rows, dim_t frames, dim_t first) {
     const dim_t clips = own_frames.elements();
-    return af::range(af::dim4(rows, frames, clips), 1, s32) <
+    return af::range(af::dim4(rows, frames, clips), 1, s32) + static_cast<int>(first) <
            af::tile(af::moddims(own_frames, 1, 1, clips), static_cast<unsigned>(rows), static_cast<unsigned>(frames));
 }
 

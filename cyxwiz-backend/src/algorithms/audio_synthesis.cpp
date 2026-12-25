@@ -25,14 +25,15 @@
 namespace cyxwiz::audio {
 
 using detail::Cached;
+using detail::kSmallestEnvelope;
+using detail::OverlapAdd;
 using detail::Refuse;
 using detail::RequireValid;
 
 namespace {
 
-constexpr float kSmallestEnvelope = 1e-11f;  // torch.istft's bound
-constexpr float kPhaseFloor = 1e-16f;        // torchaudio's, against 0 / 0
-constexpr int kMaxInverseMels = 2048;        // the inverse filterbank's time grows with n_mels^3
+constexpr float kPhaseFloor = 1e-16f;  // torchaudio's, against 0 / 0
+constexpr int kMaxInverseMels = 2048;  // the inverse filterbank's time grows with n_mels^3
 
 std::string Shape(const af::array& a) {
     return std::to_string(a.dims(0)) + " x " + std::to_string(a.dims(1)) + " x " + std::to_string(a.dims(2));
@@ -54,12 +55,31 @@ void RequireReal(const af::array& a, const std::string& what) {
 
 // ---- Inverse STFT ----
 
-// (n_fft, frames, clips) added up `hop` samples apart: (n_fft + hop (frames -
-// 1), clips).
-af::array OverlapAdd(const af::array& framed, dim_t hop) {
-    const dim_t n_fft = framed.dims(0), clips = framed.dims(2);
-    const dim_t samples = n_fft + hop * (framed.dims(1) - 1);
-    return af::moddims(af::wrap(framed, samples, 1, n_fft, 1, hop, 1, 0, 0, true), samples, clips);
+// Why settings cannot come back, in the words of every function that says so.
+std::string HopTooLong(const AudioFeatureSpec& spec) {
+    return "hop_length (" + std::to_string(spec.HopLength()) + ") must not be larger than win_length (" +
+           std::to_string(spec.WinLength()) + ") to go back to sound: samples between two frames would be lost";
+}
+
+std::string WindowsAddUpToNothing(const AudioFeatureSpec& spec) {
+    return "the windows add up to 0 at some samples (n_fft " + std::to_string(spec.n_fft) + ", win_length " +
+           std::to_string(spec.WinLength()) + ", hop_length " + std::to_string(spec.HopLength()) +
+           (spec.center ? "" : ", no center") + "), which cannot come back; use a smaller hop" +
+           (spec.center ? "" : " or center");
+}
+
+// FftWindow's values squared, on the host in float64.
+std::vector<double> SquaredWindow(const AudioFeatureSpec& spec) {
+    const int length = spec.WinLength(), left = (spec.n_fft - length) / 2;
+    std::vector<double> squares(static_cast<size_t>(spec.n_fft), 0.0);
+    for (int i = 0; i < length; ++i) {
+        const double c = std::cos(2.0 * 3.14159265358979323846 * i / length);
+        const double v = spec.window == WindowType::Rectangular || length == 1 ? 1.0
+                         : spec.window == WindowType::Hann                     ? 0.5 - 0.5 * c
+                                                                               : 0.54 - 0.46 * c;
+        squares[static_cast<size_t>(left + i)] = v * v;
+    }
+    return squares;
 }
 
 // What torch.istft cuts from the frames added up: `kept` samples from `first`,
@@ -75,9 +95,7 @@ struct Cut {
 Cut CutOf(const AudioFeatureSpec& spec, dim_t frames, int64_t length) {
     if (length < 0) Refuse("the length must be 0 (every sample of the frames) or more, not " + std::to_string(length));
     const dim_t n_fft = spec.n_fft, hop = spec.HopLength();
-    if (hop > spec.WinLength())
-        Refuse("hop_length (" + std::to_string(hop) + ") must not be larger than win_length (" +
-               std::to_string(spec.WinLength()) + ") to go back to sound: samples between two frames would be lost");
+    if (hop > spec.WinLength()) Refuse(HopTooLong(spec));
     const dim_t samples = n_fft + hop * (frames - 1);
     Cut cut;
     cut.first = spec.center ? n_fft / 2 : 0;
@@ -88,11 +106,7 @@ Cut CutOf(const AudioFeatureSpec& spec, dim_t frames, int64_t length) {
     const af::array squares = OverlapAdd(af::tile(window * window, 1, static_cast<unsigned>(frames)), hop);
     cut.envelope = squares(af::seq(static_cast<double>(cut.first), static_cast<double>(cut.first + cut.kept - 1)));
     cut.envelope.eval();
-    if (af::min<float>(cut.envelope) < kSmallestEnvelope)
-        Refuse("the windows add up to 0 at some samples (n_fft " + std::to_string(n_fft) + ", win_length " +
-               std::to_string(spec.WinLength()) + ", hop_length " + std::to_string(hop) +
-               (spec.center ? "" : ", no center") + "), which cannot come back; use a smaller hop" +
-               (spec.center ? "" : " or center"));
+    if (af::min<float>(cut.envelope) < kSmallestEnvelope) Refuse(WindowsAddUpToNothing(spec));
     return cut;
 }
 
@@ -205,6 +219,37 @@ af::array InverseFilterbank(const AudioFeatureSpec& spec) {
 }
 
 }  // namespace
+
+af::array detail::OverlapAdd(const af::array& framed, dim_t hop) {
+    const dim_t size = framed.dims(0), clips = framed.dims(2);
+    const dim_t samples = size + hop * (framed.dims(1) - 1);
+    return af::moddims(af::wrap(framed, samples, 1, size, 1, hop, 1, 0, 0, true), samples, clips);
+}
+
+std::string ValidateInverseStft(const AudioFeatureSpec& spec) {
+    const std::string error = ValidateSpec(spec);
+    if (!error.empty()) return error;
+    const int64_t n_fft = spec.n_fft, hop = spec.HopLength(), pad = spec.center ? n_fft / 2 : 0;
+    if (hop > spec.WinLength()) return HopTooLong(spec);
+    const std::vector<double> squares = SquaredWindow(spec);
+    const auto square = [&](int64_t at) { return at >= 0 && at < n_fft ? squares[static_cast<size_t>(at)] : 0.0; };
+    // The longest clips of one frame and of so many that a sample lies in every
+    // frame that can hold it: between them they have a clip's start, its middle
+    // and the longest end after a last frame's centre.
+    for (const int64_t frames : {int64_t{1}, n_fft / hop + 2}) {
+        const int64_t reached = n_fft + hop * (frames - 1);
+        const int64_t end = std::min(reached, pad + frames * hop + n_fft - 2 * pad - 1);
+        std::vector<double> sums(static_cast<size_t>(end));
+        for (int64_t at = 0; at < end; ++at) {
+            // The frame that starts here comes in, the one after the last goes out.
+            double sum = square(at) - square(at - frames * hop);
+            if (at >= hop) sum += sums[static_cast<size_t>(at - hop)];
+            sums[static_cast<size_t>(at)] = sum;
+            if (at >= pad && sum < kSmallestEnvelope) return WindowsAddUpToNothing(spec);
+        }
+    }
+    return {};
+}
 
 af::array InverseStft(const af::array& spectra, const AudioFeatureSpec& spec, int64_t length) {
     RequireValid(spec);
