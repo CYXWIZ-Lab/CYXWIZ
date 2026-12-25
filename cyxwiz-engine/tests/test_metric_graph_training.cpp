@@ -198,8 +198,13 @@ Graph BuildGraph(std::optional<gui::NodeType> builder, gui::NodeType loss_type, 
         auto pair = FactoryNode(gui::NodeType::PairMetrics, 11, "Pair Metrics");
         auto retrieval = FactoryNode(gui::NodeType::RetrievalMetrics, 12, "Retrieval Metrics");
         Check(pair.inputs.size() == 2 && pair.outputs.empty() && pair.parameters.at("threshold") == "0.5" &&
+                  pair.parameters.at("pairs") == "all" && pair.parameters.at("compare_by") == "cosine" &&
                   retrieval.inputs.size() == 2 && retrieval.outputs.empty() && retrieval.parameters.at("k") == "10",
-              "Pair / Retrieval Metrics: Embeddings + Class IDs in, nothing out, threshold 0.5 / k 10");
+              "Pair / Retrieval Metrics: Embeddings + Class IDs in, nothing out, every pair by cosine / k 10");
+        // A graph saved before Pair Metrics had these two settings: pairs
+        // within each batch, by their distance.
+        pair.parameters.erase("pairs");
+        pair.parameters.erase("compare_by");
         retrieval.parameters["k"] = k;
         g.nodes.push_back(pair);
         g.nodes.push_back(retrieval);
@@ -496,14 +501,32 @@ void CheckRefusals() {
     CheckRefused(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "hardest"),
                  "mining", "an unknown mining");
     CheckRefused(BuildGraph(std::nullopt, NodeType::MSELoss, "", 0.1, "random", true),
-                 "Pair or Triplet Dataset Builder", "metrics nodes on a model without a builder");
-    CheckRefused(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random", true, 3),
-                 "layer that feeds the loss", "metrics nodes on another layer than the encoder output");
+                 "Pair Metrics 'Pair Metrics' compares rows by their class, and this graph's targets are not one class "
+                 "per row: remove it, or train on classes",
+                 "metrics nodes on a model that does not learn classes");
+    // Any layer that gives one row of numbers per row will do (TOFIX251 251.21e).
+    const auto inner = Compile(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random",
+                                          true, 3));
+    if (!inner.is_valid) PrintIssues(inner);
+    Check(inner.is_valid && inner.pair_metrics && inner.retrieval_metrics && inner.embedding_node_id == 3 &&
+              inner.embedding_layer == "Dense 4" && inner.embedding_size == 4,
+          "metrics nodes on a layer in the middle of the model read that layer");
+    const auto output = Compile(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random",
+                                           true));
+    Check(output.is_valid && output.embedding_node_id == -1 && output.embedding_layer == "Embedding",
+          "metrics nodes on the encoder output read the model's output");
+    auto apart = BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random", true);
+    for (auto& link : apart.links)
+        if (link.id == 8) link = Link(8, 3, 311, 11, 1101);
+    CheckRefused(apart, "Retrieval Metrics 'Retrieval Metrics' reads 'Embedding' and 'Pair Metrics' reads 'Dense 4': link "
+                        "both from the same layer",
+                 "metrics nodes on two layers");
     CheckRefused(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random", true, 5,
                             "0"),
                  "k", "Retrieval Metrics k 0");
     CheckRefused(BuildGraph(std::nullopt, NodeType::MSELoss, "", 0.1, "random", false, 5, "2", "e.parquet"),
-                 "Pair or Triplet Dataset Builder", "the outputs on a model without a builder");
+                 "Embedding Output 'Embedding Output' compares rows by their class",
+                 "the outputs on a model that does not learn classes");
     CheckRefused(BuildGraph(NodeType::TripletDatasetBuilder, NodeType::TripletLoss, "1.0", 0.1, "random", false, 5,
                             "2", "e.parquet", "everything"),
                  "partition", "an unknown Embedding Output partition");
@@ -635,7 +658,8 @@ int RunChecks(char** argv) {
         auto config = CompileValid(BuildGraph(gui::NodeType::TripletDatasetBuilder, gui::NodeType::TripletLoss,
                                               "1.0", learning_rate, "random", true),
                                    fixture, "the Test-step graph");
-        Check(config.pair_metrics && config.retrieval_metrics && config.retrieval_k == 2 &&
+        Check(config.pair_metrics && !config.pair_every_pair && !config.pair_cosine && config.retrieval_metrics &&
+                  config.retrieval_k == 2 &&
                   std::abs(config.pair_metric_threshold - 0.5) < 1e-12,
               "the Pair / Retrieval Metrics nodes compile into the evaluation");
         cyxwiz::test::PinTrainingDevice();

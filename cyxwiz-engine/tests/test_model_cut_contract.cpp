@@ -293,7 +293,8 @@ void CheckEveryLayer() {
     for (const T type : {T::Dense, T::PReLU, T::LSTM, T::GRU, T::RNN, T::TransformerEncoder, T::TransformerDecoder,
                          T::CyxTransformerDecoder, T::MultiHeadAttention, T::LinearAttention, T::PositionalEncoding,
                          T::BatchNorm, T::LayerNorm, T::GroupNorm, T::InstanceNorm, T::Conv1D, T::Conv2D,
-                         T::DepthwiseConv2D, T::ConvTranspose2D, T::SqueezeExcitation})
+                         T::DepthwiseConv2D, T::ConvTranspose2D, T::SqueezeExcitation, T::AttentivePool,
+                         T::CosineDense})
         Check(tally.types.count(type) == 1, "no graph here compares layer type " + std::to_string(static_cast<int>(type)));
     std::cout << tally.tensors << " tensors compared, " << tally.unknown_shapes << " of unknown shape\n";
 }

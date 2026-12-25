@@ -1905,6 +1905,7 @@ public:
     // The step's named forward (TOFIX251 251.13): the lengths are what is seen.
     cyxwiz::Tensor ForwardFields(const cyxwiz::Batch&) override { return {}; }
     cyxwiz::Tensor Backward(const cyxwiz::Tensor& grad_output) override { return grad_output; }
+    void StopAfterNode(std::optional<int>) override {}
     void SetTraining(bool) override {}
     std::map<std::string, cyxwiz::Tensor> GetParameters() override { return {}; }
     void SetParameters(const std::map<std::string, cyxwiz::Tensor>&) override {}
@@ -2125,6 +2126,7 @@ void CheckLengthsReachEveryPool() {
     std::set<int> steps_only, lengths_only, in_section;
     size_t passing = 0, warned = 0;
     for (int k = 0; k < static_cast<int>(gui::NodeType::Unknown); ++k) {
+        if (gui::IsReservedNodeTypeNumber(k)) continue;
         const auto type = static_cast<gui::NodeType>(k);
         for (const auto& parameters : settings) {
             cyxwiz::CompiledLayer layer;

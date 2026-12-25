@@ -4018,24 +4018,49 @@ int main() {
                   "metric losses take the stacked embeddings and the class ids");
         }
         // Pair / Retrieval Metrics measure the trained encoder: side sinks.
-        for (const auto& [type, parameter, value] :
-             {std::tuple{gui::NodeType::PairMetrics, "threshold", "0.5"},
-              std::tuple{gui::NodeType::RetrievalMetrics, "k", "10"}}) {
+        for (const auto type : {gui::NodeType::PairMetrics, gui::NodeType::RetrievalMetrics}) {
             const auto* meta = metadata.GetMetadata(type);
             Check(meta != nullptr &&
                       meta->status == cyxwiz::NodeImplementationStatus::Implemented &&
                       meta->badge.empty() && cyxwiz::CanAddNodeToGraph(*meta) &&
                       meta->outputs.empty() &&
                       HasInputType(meta, "Embeddings", gui::PinType::Tensor) &&
-                      HasInputType(meta, "Class IDs", gui::PinType::Labels) &&
-                      meta->parameters.size() == 1 &&
-                      meta->parameters.front().name == parameter &&
-                      meta->parameters.front().default_value == value,
-                  "Pair / Retrieval Metrics: implemented sinks on the encoder output");
+                      HasInputType(meta, "Class IDs", gui::PinType::Labels),
+                  "Pair / Retrieval Metrics: implemented sinks beside the model");
             const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
             Check(support.compile_supported && support.training_supported,
                   "Pair / Retrieval Metrics compile into the training evaluation");
         }
+        const auto* pair_metrics = metadata.GetMetadata(gui::NodeType::PairMetrics);
+        Check(pair_metrics->parameters.size() == 3 && ParameterMatches(pair_metrics, "pairs", "enum", "all") &&
+                  ParameterMatches(pair_metrics, "compare_by", "enum", "cosine") &&
+                  ParameterMatches(pair_metrics, "threshold", "float", "0.5"),
+              "Pair Metrics: a new node compares every pair of the part by cosine");
+        const auto* retrieval_metrics = metadata.GetMetadata(gui::NodeType::RetrievalMetrics);
+        Check(retrieval_metrics->parameters.size() == 1 && ParameterMatches(retrieval_metrics, "k", "int", "10"),
+              "Retrieval Metrics: k");
+
+        // Speaker recognition (TOFIX251 251.21e): two layers and a loss.
+        for (const auto type : {gui::NodeType::AttentivePool, gui::NodeType::CosineDense,
+                                gui::NodeType::AngularMarginLoss}) {
+            const auto* meta = metadata.GetMetadata(type);
+            Check(meta != nullptr && meta->status == cyxwiz::NodeImplementationStatus::Implemented &&
+                      meta->badge.empty() && cyxwiz::CanAddNodeToGraph(*meta) && meta->outputs.size() == 1,
+                  "the speaker nodes should be implemented and addable: " + TypeId(type));
+            const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
+            Check(support.compile_supported && support.training_supported,
+                  "the speaker nodes should compile and train: " + TypeId(type));
+        }
+        const auto* pool = metadata.GetMetadata(gui::NodeType::AttentivePool);
+        Check(ParameterMatches(pool, "attention_size", "int", "128") && ParameterMatches(pool, "context", "bool", "true"),
+              "Attentive Pool: attention size and context");
+        const auto* cosine = metadata.GetMetadata(gui::NodeType::CosineDense);
+        Check(ParameterMatches(cosine, "classes", "enum", "train") && ParameterMatches(cosine, "scale", "float", "30.0"),
+              "Cosine Dense: one output for each Train class, scale 30");
+        const auto* margin = metadata.GetMetadata(gui::NodeType::AngularMarginLoss);
+        Check(HasInputType(margin, "Predictions", gui::PinType::Tensor) &&
+                  ParameterMatches(margin, "margin", "float", "0.2"),
+              "Angular Margin Loss: margin 0.2");
     }
 
     {

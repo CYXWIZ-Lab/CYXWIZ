@@ -422,13 +422,22 @@ static_assert(Number(NodeType::DurationAverage) == 401);
 static_assert(Number(NodeType::KaldiFilterbank) == 402);
 static_assert(Number(NodeType::Chroma) == 403);
 static_assert(Number(NodeType::VoiceActivity) == 404);
+static_assert(Number(NodeType::AttentivePool) == 408);
+static_assert(Number(NodeType::CosineDense) == 409);
+static_assert(Number(NodeType::AngularMarginLoss) == 410);
+
+// Kept for nodes that are not in this build: a file that holds one is newer.
+static_assert(!gui::IsReservedNodeTypeNumber(404) && gui::IsReservedNodeTypeNumber(405) &&
+              gui::IsReservedNodeTypeNumber(407) && !gui::IsReservedNodeTypeNumber(408));
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 405);
+static_assert(Number(NodeType::Unknown) == 411);
 
 }  // namespace
 
 int main() {
-    std::printf("node type numbers: %d types pinned\n", Number(NodeType::Unknown));
+    int types = 0;
+    for (int number = 0; number < Number(NodeType::Unknown); ++number) types += gui::IsReservedNodeTypeNumber(number) ? 0 : 1;
+    std::printf("node type numbers: %d types pinned\n", types);
     return 0;
 }
