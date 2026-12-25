@@ -20,7 +20,8 @@ Use this to answer "are these two recordings of the same person?", also for
 people who were not in the training data. The model learns to name the people
 in Train; the layer before the names then gives each recording a short row of
 numbers, its **embedding**. Two recordings of one person point the same way,
-two people's point apart.
+two people's point apart. **Tools > Compare Voices** then
+[compares any two](#compare-two-voices).
 
 The same graph works for any classes that are to be compared rather than
 named: products in photos, machines by their vibration, rows of a table. On
@@ -96,9 +97,51 @@ After training, and in **Train > Test > Run Test**, the Test people give:
   different people are spread over the cosine. The less they overlap, the
   better the model.
 
-The best checkpoint keeps the threshold and these scores (`pair_scores.json`),
-so a later comparison of two recordings can use them. Few people give a coarse
+The best checkpoint keeps the threshold and these scores (`pair_scores.json`):
+[Compare Voices](#compare-two-voices) reads them. Few people give a coarse
 rate: with 3 people in Test, one that sounds like another moves it a lot.
+
+## Compare two voices
+
+**Tools > Compare Voices** says whether two voices are the same person. It
+reads the checkpoint folder alone, not the data or the graph on the canvas, and
+any recording the Engine reads will do, of any sample rate.
+
+1. Open the window. It loads the last model trained or loaded in this session,
+   when that run kept a best checkpoint. For another model, choose **Change
+   model...** (**Choose a model...** when none is loaded) and pick a run's
+   folder, or one of its checkpoint folders. A model whose graph does not say
+   which layer gives the voice is refused with the reason: it needs a **Pair
+   Metrics** (step 6).
+2. Under **Voice 1**, press **Add...** and choose one or more recordings of the
+   person you know. Under **Voice 2**, press **Choose...** and pick the
+   recording you ask about, or several of one person.
+3. Press **Compare**. It answers **Same person** or **Different people**, with
+   the score and the threshold, and marks the score among the pairs of the
+   model's Test. Recordings that were heard once are not heard again, so the
+   next comparison with them is there at once.
+
+Each recording can be played. A recording in both voices is not taken: it
+always fits itself. A silent recording, one the Engine cannot read, and one too
+short for the model are refused by name.
+
+**Threshold** starts at the value of the model's Test, where both mistakes are
+equally frequent. Type a higher one to take fewer strangers for the same
+person; more real matches are then missed. **How sure** says how often each
+mistake happened among the Test pairs at the threshold you use. A model without
+a Test has no threshold of its own: open its graph and run **Train > Test > Run
+Test** with it, or type one.
+
+How the score is made: each recording gives its embedding, brought to length 1;
+a voice is the mean of its recordings' embeddings, so more recordings make it
+steadier; the score is the cosine between the two. A model whose **Pair
+Metrics** compares by **Distance** is compared by the distance between the two
+means instead: there, lower is more alike.
+
+A comparison is **not proof of who someone is**. The model can be wrong as
+often as its equal error rate says, more often on recordings unlike the ones it
+learned from, and it does not notice a voice that was played back or made by a
+machine.
 
 ## Use the embeddings
 
@@ -107,6 +150,8 @@ rate: with 3 people in Test, one that sounds like another moves it a lot.
   embeddings](measure-and-export-embeddings.md).
 - The local inference server's `/v1/embeddings` gives the numbers of the layer
   the side nodes read, not the scores of the Train people.
+- The example `examples/cyxgraph/speaker_verification/` trains this graph on
+  Mini LibriSpeech, 54 people reading aloud, which a script downloads.
 - The PyTorch code export writes the whole graph, the pool, the Cosine Dense
   and the loss as classes of their own, with the number of people counted from
   the data.
@@ -151,8 +196,8 @@ people. Whole people are kept apart without it: pick no group column.
 - With whole classes, the Data Split makes Validation and Test itself: datasets
   wired to its other inputs are refused. So are cross-validation,
   hyperparameter search and training in a group.
-- **Run Test** on a whole table that was given for the test, with classes the
-  training did not have, is refused.
+- So the equal error rate is always of people in the same data set. To hear how
+  the model does on others, compare them in **Tools > Compare Voices**.
 - The TensorFlow, Keras and PyCyxWiz code exports do not write these layers and
   say so.
 

@@ -240,6 +240,7 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
   - **Language Model Generation**: Opens the Language Model Generation tool.
 - **Speak**: Opens the Speak window: a trained speech model says a typed text, to play or to save as a WAV file.
 - **Clean a Recording**: Opens the Clean a Recording window: a trained noise removal model takes the noise out of a recording, to play beside it or to save as a WAV file.
+- **Compare Voices**: Opens the Compare Voices window: a trained speaker model says whether two voices are the same person, and how sure that is.
 - **Utilities**: Small helper tools.
   - **Calculator**: Opens the Calculator tool.
   - **Unit Converter**: Opens the Unit Converter tool.

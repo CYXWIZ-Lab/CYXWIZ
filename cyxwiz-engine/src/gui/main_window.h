@@ -83,6 +83,7 @@ class OptimizationPanel;
 class LanguageModelGenerationPanel;
 class SpeakPanel;
 class CleanPanel;
+class ComparePanel;
 class AudioPlayer;
 // Utilities panels (Phase 12)
 class UtilitiesPanel;
@@ -575,6 +576,7 @@ private:
     std::unique_ptr<cyxwiz::LanguageModelGenerationPanel> language_model_generation_panel_;
     std::unique_ptr<cyxwiz::SpeakPanel> speak_panel_;
     std::unique_ptr<cyxwiz::CleanPanel> clean_panel_;
+    std::unique_ptr<cyxwiz::ComparePanel> compare_panel_;
 
     // Utilities panels (Phase 12)
     std::unique_ptr<cyxwiz::UtilitiesPanel> utilities_panel_;
