@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 534 | 393 |
+| Engine tests | 537 | 396 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -388,6 +388,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_tag_metrics` | Sequence-tag metrics on the device. | yes |
 | `test_sparse_feature_dataset_batcher` | Checks `core/model_input_normalization.h` *(no description in the source yet)* | yes |
 | `test_sparse_training_executor` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | yes |
+| `test_speaker_graph_training` | Training a graph that tells people apart. | yes |
 | `test_speech_batcher` | The paired speech batcher. | yes |
 | `test_speech_conv_training` | A voice model whose feed-forward parts hold Conv1D, against PyTorch. | yes |
 | `test_speech_pitch_training` | The recordings' pitch in a run, through the Engine's own path: WAV files, the prepared sets, the split, the speech batches, the graph. | yes |
@@ -556,6 +557,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_random_forest_operator` | Checks `core/node_executors/random_forest_operator.h` *(no description in the source yet)* | no |
 | `test_saved_graph_unsaved` | The canvas graph's unsaved mark (NodeEditor::UpdateUnsavedState compares the graph as it would be saved with the last save or load), and what it guards. | yes |
 | `test_shipped_patterns` | Every shipped pattern (cyxwiz-engine/resources/patterns) is inserted the way the Pattern Browser inserts it - PatternLibrary with the registry's node factory - and then. | yes |
+| `test_speaker_graph_compile` | A graph that tells people apart, compiled as the Studio compiles it. | yes |
 | `test_speech_pitch_compile` | The recordings' pitch at Compile. | yes |
 | `test_subgraph_document` | Checks `gui/subgraph_document.h` *(no description in the source yet)* | yes |
 | `test_subgraph_presentation` | Checks `gui/subgraph_presentation.h` *(no description in the source yet)* | no |
@@ -595,6 +597,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_fusion_presentation` | Word + POS fusion presentation: the verdict the compiler and the Properties panel share. | no |
 | `test_settings_folder_move` | One settings folder on Linux and macOS (core/settings_folder_move). | yes |
 | `test_sound_presentation` | What the Speak window and a recording's preview say and draw. | yes |
+| `test_speaker_presentation` | The words of a graph that tells people apart. | yes |
 | `test_start_page_presentation` | Start page and Create Project model: recent project grouping and search, time labels, templates, and Create validation. | yes |
 | `test_studio_toolbar_presentation` | The Studio window's words, rules and folding (core/studio_toolbar_presentation). | yes |
 | `test_task_list_presentation` | What the Background Tasks window says. | yes |

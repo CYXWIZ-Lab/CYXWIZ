@@ -2581,7 +2581,7 @@ void CompileWholeClasses(const std::vector<gui::MLNode>& nodes, const std::vecto
 
     const ClassPartCounts& counts = ClassPartsOf(config, nodes, links, dataset_node);
     if (!counts.known) {
-        AddIssue(config, IssueLevel::Info, head + "and the classes of each part are known when the run starts: " + counts.reason,
+        AddIssue(config, IssueLevel::Info, head + "and the classes of each part are not known yet: " + counts.reason,
                  node_id, node_name);
         return;
     }

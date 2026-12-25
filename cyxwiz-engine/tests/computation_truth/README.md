@@ -500,6 +500,16 @@ model. Then: slopes measured by moving the input and the weights, a margin of 0
 against `CrossEntropyLoss` bit for bit, and the sequence's squeeze-excitation
 without lengths against the image's.
 
+`test_speaker_graph_training` (ctest `oracle_speaker_graph_training_<device>`)
+trains those layers as one graph against PyTorch: padded token rows through
+Embedding, Conv1D, Squeeze-Excitation, Attentive Pool, Dense and Cosine Dense, 20
+steps of SGD with an Angular Margin Loss whose margin grows with the epoch
+(`fixtures/speaker_graph_pytorch.json`,
+`reference/generate_speaker_graph_fixtures.py`). Every loss and, after each epoch,
+every parameter, the Validation loss and the equal error rate of the Validation and
+Test pairs; the best epoch by that rate is not the one with the lowest loss, and a
+learning rate a tenth higher must not match.
+
 The PyTorch export writes these layers and the loss as classes of its own.
 `reference/verify_speaker_code_export.py` (oracle venv, no build needed) takes their
 text from `core/code_export.cpp` and runs it on the same cases: run it after a change
@@ -578,7 +588,8 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_sound_loss_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_layer_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_pair_verification_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json apply_mask_pytorch.json sound_losses_pytorch.json speaker_layers_pytorch.json pair_verification_numpy.json
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_graph_fixtures.py
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json apply_mask_pytorch.json sound_losses_pytorch.json speaker_layers_pytorch.json pair_verification_numpy.json speaker_graph_pytorch.json
 ```
 
 `generate_audio_measures_fixtures.py` needs librosa: a venv of its own with

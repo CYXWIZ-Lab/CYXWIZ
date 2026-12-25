@@ -6334,6 +6334,27 @@ target_link_libraries(test_audio_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_training)
 
+# ===== Test: a graph that tells people apart: what it compiles to and every refusal by its words (TOFIX251 251.21e) =====
+add_executable(test_speaker_graph_compile
+    tests/test_speaker_graph_compile.cpp
+)
+target_link_libraries(test_speaker_graph_compile PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speaker_graph_compile PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speaker_graph_compile)
+
+# ===== Test: the same graph trained against PyTorch, judged by the equal error rate, resumed; people apart end to end (TOFIX251 251.21e) =====
+# fixtures/speaker_graph_pytorch.json, reference/generate_speaker_graph_fixtures.py
+add_executable(test_speaker_graph_training
+    tests/test_speaker_graph_training.cpp
+)
+target_link_libraries(test_speaker_graph_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speaker_graph_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speaker_graph_training)
+if(MSVC)  # the node registry is built on the main thread
+    target_link_options(test_speaker_graph_compile PRIVATE /STACK:4194304)
+    target_link_options(test_speaker_graph_training PRIVATE /STACK:4194304)
+endif()
+
 # ===== Test: the audio clip policy: head, centre, random and whole clips, each clip's frames, lengths, replay (TOFIX251 251.7) =====
 add_executable(test_audio_clip_policy
     tests/test_audio_clip_policy.cpp
@@ -8906,15 +8927,13 @@ target_link_libraries(test_oracle_data PRIVATE duckdb cyxwiz-image-cv ${OpenCV_L
 # ===== Oracle: the split with rows kept together (TOFIX251 251.11) =====
 # AssignGroupedSplitPartitions / SplitSamples with groups against its Python
 # port (fixtures/grouped_split_reference.json,
-# reference/generate_grouped_split_fixtures.py). Host only.
+# reference/generate_grouped_split_fixtures.py); whole classes in one part,
+# the same for samples, tables and Parquet files (251.21e). Host only.
 add_executable(test_grouped_split
     tests/test_grouped_split.cpp
 )
 target_link_libraries(test_grouped_split PRIVATE cyxwiz-engine-lib)
-target_include_directories(test_grouped_split PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-set_target_properties(test_grouped_split PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
+configure_training_executor_harness(test_grouped_split)
 
 # ===== Oracle: a resumed run is the run never stopped (TOFIX242 2.6g) =====
 # Every kind of data the executor trains, resumed at every epoch end and
@@ -9912,6 +9931,15 @@ target_include_directories(test_run_measure PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/
 set_target_properties(test_run_measure PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_run_measure COMMAND test_run_measure)
 
+# ===== Test: the words, figures and picture of a graph that tells people apart (TOFIX251 251.21e) =====
+add_executable(test_speaker_presentation tests/test_speaker_presentation.cpp)
+target_link_libraries(test_speaker_presentation PRIVATE cyxwiz-engine-lib imgui::imgui)
+configure_training_executor_harness(test_speaker_presentation)
+if(MSVC)
+    target_link_options(test_speaker_presentation PRIVATE /STACK:4194304)
+endif()
+add_test(NAME test_speaker_presentation COMMAND test_speaker_presentation)
+
 # ===== Test: Train > Resume a run lists a graph's resumable runs (TOFIX242 2.6h) =====
 add_executable(test_resume_run_presentation tests/test_resume_run_presentation.cpp)
 target_link_libraries(test_resume_run_presentation PRIVATE cyxwiz-engine-lib)
@@ -10467,6 +10495,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_tiny_tts_pitch_example
     test_sound_presentation
     test_audio_training
+    test_speaker_graph_compile
+    test_speaker_graph_training
     test_audio_clip_policy
     test_audio_normalize
     test_audio_deltas
