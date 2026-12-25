@@ -4,6 +4,7 @@
 #include "graph_run_identity.h"
 #include "loss_node_types.h"
 #include "path_text.h"
+#include "run_measure.h"
 #include "executable_model.h"
 #include "sha256_digest.h"
 #include "tensor_file.h"
@@ -41,6 +42,7 @@ constexpr const char* kPreparationPath = "preparation.json";
 constexpr const char* kGraphPath = "graph.cyxgraph";
 constexpr const char* kDatasetsPath = "datasets.json";
 constexpr const char* kDecisionPath = "decision.json";
+constexpr const char* kPairScoresPath = "pair_scores.json";
 // The tokenizer's files (checkpoint_tokenizer.h), each its own payload.
 constexpr const char* kTokenizerPaths[] = {"tokenizer/config.json", "tokenizer/vocab.txt", "tokenizer/sequence.json"};
 // How the run's random draws follow from its seeds (training_executor.cpp).
@@ -282,6 +284,24 @@ std::string DataFilesDifference(const std::string& saved_text, const std::string
 // The backend of a "backend:id" device.
 std::string BackendOf(const std::string& device) { return device.substr(0, device.find(':')); }
 
+// The measure's values an epoch: null for an epoch with nothing to measure.
+json MeasuresToJson(const std::vector<float>& values) {
+    json out = json::array();
+    for (const float value : values) out.push_back(std::isfinite(value) ? json(value) : json(nullptr));
+    return out;
+}
+
+// The same read back, NaN for null. Older checkpoints wrote -1 for an epoch
+// whose C-index had no pair to compare.
+std::vector<float> MeasuresFromJson(const json& values, const std::string& key) {
+    std::vector<float> out;
+    for (const auto& value : values) {
+        const float number = value.is_null() ? std::numeric_limits<float>::quiet_NaN() : value.get<float>();
+        out.push_back(key == kCIndexKey && number < 0.0f ? std::numeric_limits<float>::quiet_NaN() : number);
+    }
+    return out;
+}
+
 json RuntimeToJson(const TrainingResumeRuntime& r) {
     json j{{"runtime_schema_version", kTrainingRuntimeSchemaVersion},
            {"plan", PlanToJson(r.plan)},
@@ -302,11 +322,11 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
                                   {"checkpoint_id", r.best->checkpoint_id},
                                   {"manifest_sha256", r.best->manifest_sha256},
                                   {"epoch", r.best->epoch},
-                                  {"val_loss", r.best->val_loss}}
+                                  {"val_loss", std::isfinite(r.best->val_loss) ? json(r.best->val_loss)
+                                                                               : json(nullptr)}}
                            : json(nullptr)},
            {"early_stopping",
             {{"best_val_loss", r.best_val_loss_set ? json(r.best_val_loss) : json(nullptr)},
-             {"best_val_c_index", r.best_val_c_index_set ? json(r.best_val_c_index) : json(nullptr)},
              {"epochs_without_improvement", r.epochs_without_improvement}}},
            {"histories",
             {{"loss", r.loss_history},
@@ -321,9 +341,14 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"margin", r.margin_history},
              {"reward_accuracy", r.reward_accuracy_history},
              {"val_margin", r.val_margin_history},
-             {"val_reward_accuracy", r.val_reward_accuracy_history},
-             {"c_index", r.c_index_history},
-             {"val_c_index", r.val_c_index_history}}}};
+             {"val_reward_accuracy", r.val_reward_accuracy_history}}}};
+    // The run's own measure, under its key ("c_index", "val_c_index").
+    if (!r.measure.empty()) {
+        j["measure"] = r.measure;
+        j["early_stopping"]["best_val_" + r.measure] = r.best_val_measure ? json(*r.best_val_measure) : json(nullptr);
+        j["histories"][r.measure] = MeasuresToJson(r.measure_history);
+        j["histories"]["val_" + r.measure] = MeasuresToJson(r.val_measure_history);
+    }
     // Each loss's histories, only with several (a one-loss file as before).
     if (!r.loss_histories.empty()) {
         json losses = json::array();
@@ -352,6 +377,11 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
             for (const MetricTotals& t : e.loss_totals) more.push_back(TotalsToJson(t));
             j["in_epoch"]["loss_sums"] = std::move(more);
         }
+        if (!e.gain_totals.empty()) {
+            json gain = json::array();
+            for (const MetricTotals& t : e.gain_totals) gain.push_back(TotalsToJson(t));
+            j["in_epoch"]["gain_sums"] = std::move(gain);
+        }
         if (e.margins.pairs > 0) {
             j["in_epoch"]["preference"] = {{"margin_sum", e.margins.margin_sum},
                                            {"preferred", e.margins.preferred},
@@ -361,6 +391,18 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
         j["in_epoch"] = nullptr;
     }
     return j;
+}
+
+// An older checkpoint does not name its measure: only the C-index was kept,
+// and every file has its keys, filled for a time-to-event run.
+std::string MeasureKeyOf(const json& runtime) {
+    if (runtime.contains("measure")) return runtime.at("measure").get<std::string>();
+    const std::string key = kCIndexKey;
+    const auto& early = runtime.at("early_stopping");
+    const auto& histories = runtime.at("histories");
+    const bool best = early.contains("best_val_" + key) && !early.at("best_val_" + key).is_null();
+    const bool epochs = histories.contains(key) && !histories.at(key).empty();
+    return best || epochs ? key : std::string();
 }
 
 TrainingResumeRuntime RuntimeFromJson(const json& j) {
@@ -386,16 +428,18 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         best.checkpoint_id = b.at("checkpoint_id").get<std::string>();
         best.manifest_sha256 = b.at("manifest_sha256").get<std::string>();
         best.epoch = b.at("epoch").get<int>();
-        best.val_loss = b.at("val_loss").get<float>();
+        best.val_loss = b.at("val_loss").is_null() ? std::numeric_limits<float>::quiet_NaN()
+                                                   : b.at("val_loss").get<float>();
         r.best = best;
     }
     const auto& early = j.at("early_stopping");
     r.best_val_loss_set = !early.at("best_val_loss").is_null();
     r.best_val_loss = r.best_val_loss_set ? early.at("best_val_loss").get<float>()
                                           : std::numeric_limits<float>::infinity();
-    // Kept since the time-to-event runs: absent in older checkpoints.
-    r.best_val_c_index_set = early.contains("best_val_c_index") && !early.at("best_val_c_index").is_null();
-    r.best_val_c_index = r.best_val_c_index_set ? early.at("best_val_c_index").get<float>() : 0.0f;
+    r.measure = MeasureKeyOf(j);
+    if (const std::string best = "best_val_" + r.measure;
+        !r.measure.empty() && early.contains(best) && !early.at(best).is_null())
+        r.best_val_measure = early.at(best).get<float>();
     r.epochs_without_improvement = early.at("epochs_without_improvement").get<int>();
     const auto& h = j.at("histories");
     r.loss_history = h.at("loss").get<std::vector<float>>();
@@ -419,8 +463,11 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     optional_series("reward_accuracy", r.reward_accuracy_history);
     optional_series("val_margin", r.val_margin_history);
     optional_series("val_reward_accuracy", r.val_reward_accuracy_history);
-    optional_series("c_index", r.c_index_history);
-    optional_series("val_c_index", r.val_c_index_history);
+    if (!r.measure.empty()) {
+        if (h.contains(r.measure)) r.measure_history = MeasuresFromJson(h.at(r.measure), r.measure);
+        if (h.contains("val_" + r.measure))
+            r.val_measure_history = MeasuresFromJson(h.at("val_" + r.measure), r.measure);
+    }
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
         TrainingEpochProgress p;
@@ -429,6 +476,8 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         p.totals = TotalsFromJson(e.at("sums"));
         if (e.contains("loss_sums"))
             for (const auto& sums : e.at("loss_sums")) p.loss_totals.push_back(TotalsFromJson(sums));
+        if (e.contains("gain_sums"))
+            for (const auto& sums : e.at("gain_sums")) p.gain_totals.push_back(TotalsFromJson(sums));
         p.sample_count = e.at("sample_count").get<std::uint64_t>();
         p.metrics.correct_tokens = e.at("correct_tokens").get<size_t>();
         p.metrics.total_tokens = e.at("total_tokens").get<size_t>();
@@ -524,16 +573,21 @@ json LabelPolicyToJson(const LabelPolicy& p) {
     std::map<std::string, int32_t> sorted_texts(p.text_classes.begin(), p.text_classes.end());
     json texts = json::array();
     for (const auto& [text, cls] : sorted_texts) texts.push_back({text, cls});
-    return {{"mode", LabelModeName(p.mode)},
-            {"column", p.column},
-            {"num_classes", p.num_classes},
-            {"ignore_index", p.ignore_index},
-            {"classes", p.classes},
-            {"number_classes", std::move(numbers)},
-            {"text_classes", std::move(texts)},
-            {"train_counts", p.train_counts},
-            {"train_missing", p.train_missing},
-            {"class_weights", p.class_weights}};
+    json j{{"mode", LabelModeName(p.mode)},
+           {"column", p.column},
+           {"num_classes", p.num_classes},
+           {"ignore_index", p.ignore_index},
+           {"classes", p.classes},
+           {"number_classes", std::move(numbers)},
+           {"text_classes", std::move(texts)},
+           {"train_counts", p.train_counts},
+           {"train_missing", p.train_missing},
+           {"class_weights", p.class_weights}};
+    // Only when set (whole classes apart): every other run writes the file it
+    // always wrote.
+    if (!p.other_classes.empty()) j["other_classes"] = p.other_classes;
+    if (!p.item_classes.empty()) j["item_classes"] = p.item_classes;
+    return j;
 }
 
 std::shared_ptr<LabelPolicy> LabelPolicyFromJson(const json& j) {
@@ -549,6 +603,8 @@ std::shared_ptr<LabelPolicy> LabelPolicyFromJson(const json& j) {
     p->train_counts = j.at("train_counts").get<std::vector<uint64_t>>();
     p->train_missing = j.at("train_missing").get<uint64_t>();
     p->class_weights = j.at("class_weights").get<std::vector<float>>();
+    p->other_classes = j.value("other_classes", std::vector<std::string>());
+    p->item_classes = j.value("item_classes", std::vector<int32_t>());
     return p;
 }
 
@@ -614,6 +670,7 @@ json DataSplitToJson(const CheckpointDataSplit& s) {
               {"excluded_files", s.excluded_files}};
     // Only when set: a split without one writes the file it always wrote.
     if (!s.group_column.empty()) j["group_column"] = s.group_column;
+    if (s.whole_classes) j["whole_classes"] = true;
     return j;
 }
 
@@ -629,6 +686,7 @@ CheckpointDataSplit DataSplitFromJson(const json& j) {
     s.shuffle = j.at("shuffle").get<bool>();
     s.excluded_files = j.at("excluded_files").get<std::vector<std::string>>();
     s.group_column = j.value("group_column", std::string());
+    s.whole_classes = j.value("whole_classes", false);
     return s;
 }
 
@@ -1041,7 +1099,7 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
         summary.run_id = path.parent_path().filename().string();
         summary.completed_epoch = view.record_.epoch;
         summary.val_loss = view.record_.val_loss;
-        summary.val_loss_known = view.record_.val_loss > 0.0f;
+        summary.val_loss_known = view.record_.val_loss != 0.0f;
         summary.saved_at = view.record_.timestamp;
         summary.resume_refusal =
             "it is a checkpoint of format 1.0, which holds the weights and a learning rate but not the optimizer, "
@@ -1168,29 +1226,31 @@ bool CheckpointView::LoadTrainingState(IExecutableModel& model, Optimizer& optim
     return true;
 }
 
-std::string CheckpointView::Decision() const {
-    if (summary_.format == 1) return record_.decision_json;
-    std::ifstream in(path_ / kDecisionPath, std::ios::binary);
+namespace {
+
+// A sidecar beside checkpoint v2's immutable payloads; empty without one.
+std::string ReadCheckpointSidecar(const fs::path& checkpoint, const char* name) {
+    std::ifstream in(checkpoint / name, std::ios::binary);
     if (!in.is_open()) return {};
-    const json decision = json::parse(in, nullptr, false);
-    return decision.is_object() ? decision.dump() : std::string{};
+    const json content = json::parse(in, nullptr, false);
+    return content.is_object() ? content.dump() : std::string{};
 }
 
-std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::string& decision_json) {
+// Empty `content_json` removes it. Returns "" or what went wrong.
+std::string WriteCheckpointSidecar(const fs::path& checkpoint, const char* name, const std::string& content_json) {
     try {
         const fs::path dir = fs::is_directory(checkpoint) ? checkpoint : checkpoint.parent_path();
         std::error_code ec;
         if (fs::exists(dir / "manifest.json", ec)) {
-            // Checkpoint v2: the sidecar beside the immutable payloads.
-            const fs::path path = dir / kDecisionPath;
-            if (decision_json.empty()) {
+            const fs::path path = dir / name;
+            if (content_json.empty()) {
                 fs::remove(path, ec);
                 return ec ? "could not remove " + path.string() + ": " + ec.message() : "";
             }
-            const fs::path temporary = dir / "decision.json.tmp";
+            const fs::path temporary = dir / (std::string(name) + ".tmp");
             {
                 std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-                out << json::parse(decision_json).dump(2);
+                out << json::parse(content_json).dump(2);
                 if (!out.good()) return "could not write " + temporary.string();
             }
             fs::rename(temporary, path);
@@ -1202,6 +1262,26 @@ std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::strin
     } catch (const std::exception& error) {
         return error.what();
     }
+}
+
+}  // namespace
+
+std::string CheckpointView::Decision() const {
+    return summary_.format == 1 ? record_.decision_json : ReadCheckpointSidecar(path_, kDecisionPath);
+}
+
+std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::string& decision_json) {
+    return WriteCheckpointSidecar(checkpoint, kDecisionPath, decision_json);
+}
+
+std::optional<PairScores> CheckpointView::TestPairScores(std::string& error) const {
+    error.clear();
+    const std::string text = summary_.format == 1 ? std::string() : ReadCheckpointSidecar(path_, kPairScoresPath);
+    return text.empty() ? std::nullopt : PairScoresFromJson(text, error);
+}
+
+std::string WriteCheckpointPairScores(const fs::path& checkpoint, const PairScores& scores) {
+    return WriteCheckpointSidecar(checkpoint, kPairScoresPath, PairScoresToJson(scores));
 }
 
 bool CheckpointView::MatchesReplayEnvironment(const CheckpointView& target, std::string& reason) const {
@@ -1504,7 +1584,7 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
         summary.run_id = path.parent_path().filename().string();
         summary.completed_epoch = record.epoch;
         summary.val_loss = record.val_loss;
-        summary.val_loss_known = record.val_loss > 0.0f;
+        summary.val_loss_known = record.val_loss != 0.0f;
         summary.saved_at = record.timestamp;
         return summary;
     }
@@ -1548,6 +1628,10 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
             summary.val_loss = record.val_loss_history.back();
             summary.val_loss_known = std::isfinite(summary.val_loss);
         }
+        summary.measure = record.measure;
+        summary.best_val_measure = record.best_val_measure;
+        if (!record.val_measure_history.empty() && std::isfinite(record.val_measure_history.back()))
+            summary.last_val_measure = record.val_measure_history.back();
         summary.plan = record.plan;
         summary.graph_fingerprint = manifest->graph_fingerprint;
         // A checkpoint saved before a Data Input's Apply stopped changing

@@ -3,6 +3,7 @@
 #include "frozen_layers.h"
 #include "graph_compiler.h"
 #include "loss_node_types.h"
+#include "noise_removal.h"
 #include "normalization_regularization_configuration_policy.h"
 #include "recurrent_configuration_policy.h"
 #include "sequence_conv_section.h"
@@ -10,6 +11,7 @@
 #include "sequence_pool_layers.h"
 #include "sha256_digest.h"
 #include "spatial_layer_shapes.h"
+#include "speaker_layers.h"
 #include "spatial_sequential_head.h"
 #include "training_parameter_contract.h"
 #include "transformer_configuration_policy.h"
@@ -301,6 +303,17 @@ LayerState StateOf(const TrainingConfiguration& config, const CompiledLayer& lay
             }
             break;
         }
+        case T::AttentivePool: {
+            const AttentivePoolSettings settings = ResolveAttentivePool(layer.parameters);
+            weight("attention_weight", Shape({settings.attention_size, Times(width, size_t{settings.context ? 3u : 1u})}));
+            weight("attention_bias", Shape({settings.attention_size}));
+            weight("score_weight", Shape({width, settings.attention_size}));
+            weight("score_bias", Shape({width}));
+            break;
+        }
+        case T::CosineDense:
+            weight("weight", Shape({Known(layer.units > 0 ? static_cast<size_t>(layer.units) : 0), width}));
+            break;
         default:
             state.known = layer.type != T::PluginCustom && !frozen::LayerNodeHoldsWeights(layer.type);
             break;
@@ -459,6 +472,7 @@ private:
             if (on_paths_ && layer.input_shape.size() == 2 &&
                 (layer.type == T::Conv1D || BuildsSequenceBatchNorm(config_, i)))
                 channels = Known(layer.input_shape[1]);
+            if (spatial::SqueezesSequenceSteps(layer.type, layer.input_shape)) channels = Known(layer.input_shape[1]);
 
             Width width = InputWidth(layer);
             if (const auto rows = i == 0 ? ChainRowsAsSteps(config_) : std::vector<size_t>{}; !rows.empty()) {
@@ -547,8 +561,12 @@ private:
     void ReadBatch(CutValueKind kind, const std::string& part, const Reader& reader) {
         Flow& flow = FlowFor(kind, std::nullopt, 0, part);
         if (kind != CutValueKind::Lengths)
-            if (const CompiledFieldPin* field = config_.FieldNamed(part)) flow.value.dtype = field->dtype;
-        if (kind == CutValueKind::Input && part == kInputPart) flow.value.sample_shape = KnownShape(config_.input_shape);
+            if (const CompiledFieldPin* field = config_.FieldNamed(part)) {
+                flow.value.dtype = field->dtype;
+                flow.value.sample_shape = KnownShape(field->sample_shape);
+            }
+        const bool features = part == kInputPart || (part == kSpeechAudioField && UsesSoundTargets(config_));
+        if (kind == CutValueKind::Input && features) flow.value.sample_shape = KnownShape(config_.input_shape);
         flow.readers.push_back(reader);
     }
 
@@ -560,6 +578,8 @@ private:
             case T::TensorCompare:
             case T::TensorLogicalMask: return false;
             case T::LengthRegulator: return slot == 0;  // not its durations
+            case T::ApplyMask:  // the sound's only from another Apply Mask
+                return slot == 0 || sources_[unit].layer->parameters.at(kSoundGradientParameter) == "true";
             default: return true;
         }
     }
@@ -644,6 +664,8 @@ private:
                     if (config_.FieldNamed(part)) ReadLengths(unit, part);
             } else if (layer.type == T::DurationAverage) {
                 if (text) ReadLengths(unit, kSpeechTextField);
+            } else if (layer.type == T::ApplyMask) {
+                if (config_.FieldNamed(kSoundPart)) ReadLengths(unit, kSoundPart);
             } else if (MakesSequenceLengths(config_, i)) {
                 const auto& reaching = fields[i];
                 const bool reads_text = text && std::find(reaching.begin(), reaching.end(), *text) != reaching.end();

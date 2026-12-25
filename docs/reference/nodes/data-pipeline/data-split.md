@@ -42,9 +42,10 @@ Resolves train, validation, and held-out test partition policy.
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Split | train_ratio | `train_ratio` | Number | `0.8` | `0-1` | The run | Training fraction. |
-| Split | val_ratio | `val_ratio` | Number | `0.1` | `0-1` | The run | Validation fraction. |
-| Split | test_ratio | `test_ratio` | Number | `0.1` | `0-1` | The run | Held-out test fraction. |
+| Split | Train | `train_ratio` | Number | `0.8` | `0-1` | The run | Training fraction. |
+| Split | Validation | `val_ratio` | Number | `0.1` | `0-1` | The run | Validation fraction. |
+| Split | Test | `test_ratio` | Number | `0.1` | `0-1` | The run | Held-out test fraction. |
+| Split | Parts are made of | `parts_of` | Choice | `rows` | `rows` (Rows), `classes` (Whole classes) | The run | Rows: every class is in every part. Whole classes: a class is in one part only, so Validation and Test are about classes the model never saw (people it never heard). Each class goes to the part furthest below its share of the rows (seeded), so with few classes the parts' shares can differ from the ratios. The model's classes are the Train classes, numbered 0 to K-1. A class loss and accuracy need those, so Validation and Test have none and the equal error rate of a Pair Metrics node over every pair judges the run. For audio, images and tables with a class label. |
 | Split | stratified | `stratified` | On / off | `true` |   | The run | Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. With a Cox Loss (time to event): keep the share of events (1) and censored rows (0) of the Event column in every part, the same for a table in memory and on disk. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts) |
 | Split | shuffle | `shuffle` | On / off | `true` |   | The run | Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split. |
 | Split | seed | `seed` | Integer | `42` | `0-2147483647` | The run | Deterministic split seed. |
@@ -101,6 +102,9 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
 - `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
 - `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
+- `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
+- `examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph`: audio_speaker_verification
+- `examples/cyxgraph/noise_removal/noise_removal.cyxgraph`: audio_noise_removal
 - `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
 - `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
 - `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)

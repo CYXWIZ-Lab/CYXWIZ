@@ -1,7 +1,7 @@
 #pragma once
 
 // The clips of an audio Data Input: class folders, a flat folder with a labels
-// CSV, or a flat folder without labels. Lists files only; no audio is read.
+// CSV, or a flat folder without labels; or the recordings an entry names. Lists files only; no audio is read.
 
 #include "data_registry.h"
 

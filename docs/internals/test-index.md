@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 531 | 390 |
+| Engine tests | 548 | 407 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -89,6 +89,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_vec_normalize` | The Engine's VecNormalize (core/rl/vec_normalize) against Stable-Baselines3's. | yes |
 | `test_computation_truth_word_embeddings` | Word vectors. | yes |
 | `test_engine_node_parity` | Engine vs Server Node training parity. | yes |
+| `test_oracle_apply_mask` | Apply Mask (cyxwiz/audio_layers.h) and what it is made of (cyxwiz/audio_dsp.h: Stft, StftAdjoint, InverseStft and InverseStftAdjoint by own lengths, ValidateInverseStft) against PyTorch. | yes |
 | `test_oracle_audio_activity` | Voice activity and silence trimming (cyxwiz/audio_dsp.h: VoiceActivity, TrimSilence) against the rule written out frame by frame in float64. | yes |
 | `test_oracle_audio_dsp` | The audio DSP core (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
 | `test_oracle_audio_kaldi` | Kaldi's filterbank features and pre-emphasis (cyxwiz/audio_dsp.h: KaldiFbank, KaldiFrameCount, Preemphasis) against torchaudio 2.10's compliance.kaldi.fbank and functional.preemphasis. | yes |
@@ -98,7 +99,10 @@ its own program and exits with a non-zero code when a check fails.
 | `test_oracle_audio_room` | Rooms and recorded noise (cyxwiz/audio_dsp.h: Convolve, AddRoomEcho, MakeRoomResponses, RecordingPieces) against torchaudio 2.10's fftconvolve and NumPy. | yes |
 | `test_oracle_audio_synthesis` | A mel spectrogram back into sound (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
 | `test_oracle_data` | Level 3 of the oracle harness, tabular data end to end. | yes |
+| `test_oracle_pair_verification` | Every pair of rows compared. | yes |
 | `test_oracle_resume` | The resume oracle: a run resumed from a checkpoint is the run that was never stopped. | yes |
+| `test_oracle_sound_losses` | The losses that compare sounds (cyxwiz/losses/audio.h: SISDRLoss, MultiResolutionStftLoss, DefaultStftResolutions), alone and behind Apply Mask, against PyTorch. | yes |
+| `test_oracle_speaker_layers` | The layers and the loss of a speaker model. | yes |
 | `test_oracle_train` | Level 2 of the oracle harness. | yes |
 | `test_pipeline_operator_materializer_parity` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 
@@ -374,6 +378,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_nas_mutation` | NAS mutations keep the graph connected: adding a layer splices it into the links that fed its target, removing one joins what fed it to what it fed. | no |
 | `test_nas_presentation` | Neural Architecture Search's presentation. | yes |
 | `test_network_worker_lifecycle` | Checks `network/datastream_client.h` *(no description in the source yet)* | yes |
+| `test_noise_removal_training` | A model that takes noise out of recordings, through the Engine's own path. | yes |
 | `test_normalize_from_training` | Normalize from the training rows. | yes |
 | `test_one_batch_type` | One batch type for every kind of data. | yes |
 | `test_one_vs_rest_curves` | Multi-class ROC / PR for the Test step. | yes |
@@ -386,6 +391,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_tag_metrics` | Sequence-tag metrics on the device. | yes |
 | `test_sparse_feature_dataset_batcher` | Checks `core/model_input_normalization.h` *(no description in the source yet)* | yes |
 | `test_sparse_training_executor` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | yes |
+| `test_speaker_graph_training` | Training a graph that tells people apart. | yes |
 | `test_speech_batcher` | The paired speech batcher. | yes |
 | `test_speech_conv_training` | A voice model whose feed-forward parts hold Conv1D, against PyTorch. | yes |
 | `test_speech_pitch_training` | The recordings' pitch in a run, through the Engine's own path: WAV files, the prepared sets, the split, the speech batches, the graph. | yes |
@@ -544,6 +550,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_node_type_numbers` | Saved graphs store each node's NodeType as a number (graph_document.cpp reads the "type" integer), and saved RL policies compare layer kinds by number. | yes |
 | `test_nodes_panel_presentation` | The Nodes panel's model: the filters in plain words, the groups, the search order, a card's mark and its tooltip, read from the real node registry. | yes |
 | `test_nodes_panel_user_nodes` | The Nodes panel's Favourites and Recent. | yes |
+| `test_noise_removal_compile` | A graph that takes noise out of recordings, at Compile. | yes |
 | `test_operator_configure_resets` | Checks `core/node_executors/clustering_operators.h` *(no description in the source yet)* | no |
 | `test_outlier_detector_operator` | The Outlier Detector step. | no |
 | `test_pattern_browser_presentation` | The Pattern Browser's model. | yes |
@@ -554,6 +561,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_random_forest_operator` | Checks `core/node_executors/random_forest_operator.h` *(no description in the source yet)* | no |
 | `test_saved_graph_unsaved` | The canvas graph's unsaved mark (NodeEditor::UpdateUnsavedState compares the graph as it would be saved with the last save or load), and what it guards. | yes |
 | `test_shipped_patterns` | Every shipped pattern (cyxwiz-engine/resources/patterns) is inserted the way the Pattern Browser inserts it - PatternLibrary with the registry's node factory - and then. | yes |
+| `test_speaker_graph_compile` | A graph that tells people apart, compiled as the Studio compiles it. | yes |
 | `test_speech_pitch_compile` | The recordings' pitch at Compile. | yes |
 | `test_subgraph_document` | Checks `gui/subgraph_document.h` *(no description in the source yet)* | yes |
 | `test_subgraph_presentation` | Checks `gui/subgraph_presentation.h` *(no description in the source yet)* | no |
@@ -577,6 +585,8 @@ its own program and exits with a non-zero code when a check fails.
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_appearance_options` | Checks `core/appearance_options.h` *(no description in the source yet)* | yes |
+| `test_clean_presentation` | What the window Clean a Recording says, in the words of the approved board. | yes |
+| `test_compare_presentation` | What the window Compare Voices says, in the words of the approved board. | yes |
 | `test_cross_validation_presentation` | Results &gt; Cross-validation and Learning curve wording. | yes |
 | `test_linear_algebra_presentation` | Tools &gt; Linear Algebra. | yes |
 | `test_menu_presentation` | Menu bar presentation model. | yes |
@@ -593,6 +603,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_fusion_presentation` | Word + POS fusion presentation: the verdict the compiler and the Properties panel share. | no |
 | `test_settings_folder_move` | One settings folder on Linux and macOS (core/settings_folder_move). | yes |
 | `test_sound_presentation` | What the Speak window and a recording's preview say and draw. | yes |
+| `test_speaker_presentation` | The words of a graph that tells people apart. | yes |
 | `test_start_page_presentation` | Start page and Create Project model: recent project grouping and search, time labels, templates, and Create validation. | yes |
 | `test_studio_toolbar_presentation` | The Studio window's words, rules and folding (core/studio_toolbar_presentation). | yes |
 | `test_task_list_presentation` | What the Background Tasks window says. | yes |
@@ -616,6 +627,8 @@ its own program and exits with a non-zero code when a check fails.
 | --- | --- | --- |
 | `test_async_task_cancellation` | Checks `core/async_task_manager.h` *(no description in the source yet)* | no |
 | `test_child_process` | RunHidden (core/child_process): the Python checks and venv creation start their programs with it, without a shell or a console window. | yes |
+| `test_clean_session` | The jobs of the window Clean a Recording. | yes |
+| `test_compare_session` | The jobs of the window Compare Voices, and what the voice model does for it. | yes |
 | `test_crash_heartbeat_atomic` | The crash heartbeat is replaced atomically, so a reader polling LoadLastRun while heartbeats are written never sees an empty or partial document. | no |
 | `test_engine_config_observability` | Checks `core/engine_config.h` *(no description in the source yet)* | no |
 | `test_error_codes` | Checks `core/error_codes.h` *(no description in the source yet)* | no |
@@ -638,6 +651,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_auth_refresh_order` | Checks `auth/auth_client.h` *(no description in the source yet)* | yes |
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
 | `test_class_weights` | Class weights in the run's label policy. | yes |
+| `test_clean_model` | A trained noise removal model that cleans recordings, loaded from a checkpoint folder alone. | yes |
 | `test_conv1d_branches` | Conv1D, the 1-D pools and Batch Norm in graphs that branch. | yes |
 | `test_cross_validation_folds` | The fold plan of a cross-validation and the pipeline run's marks made with it. | yes |
 | `test_cross_validation_refit` | Cross-validation of a graph with data steps before its Data Split. | yes |
@@ -649,12 +663,15 @@ its own program and exits with a non-zero code when a check fails.
 | `test_fitted_state_link` | Fitted state as a graph link. | yes |
 | `test_glfw_activation` | *No description in the source yet.* | yes |
 | `test_neural_boundary_source` | The decision boundary of a network trained in the Engine, and the example graph examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph (its seeded figures pinned, D6). | yes |
+| `test_noise_removal_example` | The noise removal example does what its README says. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
 | `test_paired_speech_source` | A paired speech source. | yes |
 | `test_preference_step` | The preference-tuning step (DPO): the pair step the training executor runs. | yes |
 | `test_role_transform` | The run's role transform. | yes |
+| `test_run_measure` | A run's own measure (run_measure.h): one mechanism for the C-index of a time-to-event run and every other measure. | yes |
 | `test_run_resolver` | One run resolver for every host. | yes |
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
+| `test_sound_pieces` | A sound of any length through a model that takes a piece at a time. | yes |
 | `test_speak_model` | A trained speech model speaks from its checkpoint folder alone. | yes |
 | `test_time_to_event_target` | Time to event: the target a graph with a Cox Loss compiles to, its compile checks, the batchers' [B, 2] (time, event) targets, the end-of-pass row checks and the strata read by row. | yes |
 | `test_tiny_tts_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
@@ -716,7 +733,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_onnx_export.cpp` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. |
 | `tests/unit/test_opencl_provider_parity.cpp` | The OpenCL neural provider. |
 | `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 17 more |
-| `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 8 more |
+| `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 9 more |
 | `tests/unit/test_pixel_shuffle_execution.cpp` | Cases "PixelShuffle rejects empty and unrepresentable geometry before ", "PixelShuffle strict permutation and inverse stay device resident", "PixelShuffle composes with trainable modules and checkpoint state" and 1 more |
 | `tests/unit/test_pooling_layer.cpp` | Cases "MaxPool2D honors negative padding and overlapping gradients", "MaxPool2D uses row-major first-index tie behavior", "MaxPool2D preserves [H, W, C, N] batch/channel layout" and 4 more |
 | `tests/unit/test_ppo_contract.cpp` | The PPO contracts (sampling, the loss, the advantages) the provider modules that serve them apply (one header in the providers' folder, not a public one). |

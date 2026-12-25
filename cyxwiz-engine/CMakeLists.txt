@@ -262,8 +262,15 @@ set(ENGINE_SOURCES
     src/core/audio_player.cpp  # the one place miniaudio is compiled
     src/core/clip_preview.cpp
     src/core/sound_presentation.cpp
+    src/core/model_window_presentation.cpp
+    src/core/model_window_session.cpp
     src/core/speak_presentation.cpp
     src/core/speak_session.cpp
+    src/core/sound_spectrum.cpp
+    src/core/clean_presentation.cpp
+    src/core/clean_session.cpp
+    src/core/compare_presentation.cpp
+    src/core/compare_session.cpp
     src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp
@@ -563,6 +570,7 @@ set(ENGINE_SOURCES
     src/core/cloud_source_presentation.cpp
     src/core/cloud_connection.cpp
     src/core/test_results_presentation.cpp
+    src/core/pair_scores_chart.cpp
     src/core/test_evaluation_tables.cpp
     src/core/kept_tests.cpp
     src/core/test_results_export.cpp
@@ -571,6 +579,7 @@ set(ENGINE_SOURCES
     src/core/properties_presentation.cpp
     src/core/layer_inside_presentation.cpp
     src/core/audio_input_presentation.cpp  # the audio Data Input, feature nodes and Normalize in words (TOFIX251 251.7)
+    src/core/speaker_presentation.cpp  # the speaker nodes, whole classes apart and Pair Metrics in words (TOFIX251 251.21e)
     src/core/weight_report_presentation.cpp
     src/core/freeze_actions.cpp
     src/core/node_presets.cpp
@@ -802,7 +811,10 @@ set(ENGINE_SOURCES
     src/gui/panels/model_panel_boundary.cpp
     src/gui/model_images.cpp
     src/gui/clip_view.cpp
+    src/gui/model_window.cpp
+    src/gui/sound_reader.cpp
     src/gui/sound_view.cpp
+    src/gui/pair_scores_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
     src/gui/panels/studio_debugger_runtime.cpp
@@ -834,6 +846,8 @@ set(ENGINE_SOURCES
     src/gui/panels/optimization_plots.cpp
     src/gui/panels/language_model_generation_panel.cpp
     src/gui/panels/speak_panel.cpp
+    src/gui/panels/clean_panel.cpp
+    src/gui/panels/compare_panel.cpp
     src/gui/panels/language_model_load_dialog.cpp
     src/gui/panels/resume_run_dialog.cpp
     src/core/data_analyzer.cpp
@@ -1124,6 +1138,8 @@ set(ENGINE_HEADERS
     src/gui/panels/optimization_plots.h
     src/gui/panels/language_model_generation_panel.h
     src/gui/panels/speak_panel.h
+    src/gui/panels/clean_panel.h
+    src/gui/panels/compare_panel.h
     src/gui/panels/language_model_load_dialog.h
     src/gui/panels/resume_run_dialog.h
     src/gui/tutorial/tutorial_system.h
@@ -6315,6 +6331,14 @@ target_link_libraries(test_tiny_tts_pitch_example PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_tiny_tts_pitch_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_tiny_tts_pitch_example)
 
+# ===== Test: the noise removal example: trained on its samples, then cleaning a voice and noises it never heard (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_example
+    tests/test_noise_removal_example.cpp
+)
+target_link_libraries(test_noise_removal_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_noise_removal_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_noise_removal_example)
+
 # ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
 add_executable(test_speak_session
     tests/test_speak_session.cpp
@@ -6322,6 +6346,48 @@ add_executable(test_speak_session
 target_link_libraries(test_speak_session PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speak_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speak_session)
+
+# ===== Test: the noise removal model behind Clean a Recording: lengths, pieces, refusals (TOFIX251 251.21d) =====
+add_executable(test_clean_model
+    tests/test_clean_model.cpp
+)
+target_link_libraries(test_clean_model PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_model PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(test_clean_model)
+
+# ===== Test: the jobs of the window Clean a Recording: clean, noise left in, compare, cancel, save (TOFIX251 251.21d) =====
+add_executable(test_clean_session
+    tests/test_clean_session.cpp
+)
+target_link_libraries(test_clean_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_clean_session)
+
+# ===== Test: what the window Clean a Recording says (TOFIX251 251.21d) =====
+add_executable(test_clean_presentation
+    tests/test_clean_presentation.cpp
+)
+target_link_libraries(test_clean_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_clean_presentation)
+add_test(NAME clean_presentation COMMAND test_clean_presentation)
+
+# ===== Test: the jobs of the window Compare Voices: compare, compare again, refusals, cancel (TOFIX251 251.21e) =====
+add_executable(test_compare_session
+    tests/test_compare_session.cpp
+)
+target_link_libraries(test_compare_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_compare_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_compare_session)
+
+# ===== Test: what the window Compare Voices says (TOFIX251 251.21e) =====
+add_executable(test_compare_presentation
+    tests/test_compare_presentation.cpp
+)
+target_link_libraries(test_compare_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_compare_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_compare_presentation)
+add_test(NAME compare_presentation COMMAND test_compare_presentation)
 
 # ===== Test: what the Speak window and a recording's preview say and draw (TOFIX251 251.19) =====
 add_executable(test_sound_presentation
@@ -6338,6 +6404,27 @@ add_executable(test_audio_training
 target_link_libraries(test_audio_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_training)
+
+# ===== Test: a graph that tells people apart: what it compiles to and every refusal by its words (TOFIX251 251.21e) =====
+add_executable(test_speaker_graph_compile
+    tests/test_speaker_graph_compile.cpp
+)
+target_link_libraries(test_speaker_graph_compile PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speaker_graph_compile PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speaker_graph_compile)
+
+# ===== Test: the same graph trained against PyTorch, judged by the equal error rate, resumed; people apart end to end (TOFIX251 251.21e) =====
+# fixtures/speaker_graph_pytorch.json, reference/generate_speaker_graph_fixtures.py
+add_executable(test_speaker_graph_training
+    tests/test_speaker_graph_training.cpp
+)
+target_link_libraries(test_speaker_graph_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speaker_graph_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speaker_graph_training)
+if(MSVC)  # the node registry is built on the main thread
+    target_link_options(test_speaker_graph_compile PRIVATE /STACK:4194304)
+    target_link_options(test_speaker_graph_training PRIVATE /STACK:4194304)
+endif()
 
 # ===== Test: the audio clip policy: head, centre, random and whole clips, each clip's frames, lengths, replay (TOFIX251 251.7) =====
 add_executable(test_audio_clip_policy
@@ -6399,6 +6486,14 @@ add_executable(test_audio_augmentation_recordings
 target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
 target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_augmentation_recordings)
+
+# ===== Test: a graph that takes noise out of recordings: its batches' sounds, a draw that stays for Validation and Test, the SI-SDR gain in training and Run Test, resume, one clip through a checkpoint (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_training
+    tests/test_noise_removal_training.cpp
+)
+target_link_libraries(test_noise_removal_training PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_noise_removal_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_noise_removal_training)
 
 # Audio data-path benchmark (TOFIX251 251.8): manifest, prepared set, epochs.
 add_executable(cyxwiz-bench-audio-data tests/tool_bench_audio_data.cpp)
@@ -8924,15 +9019,13 @@ target_link_libraries(test_oracle_data PRIVATE duckdb cyxwiz-image-cv ${OpenCV_L
 # ===== Oracle: the split with rows kept together (TOFIX251 251.11) =====
 # AssignGroupedSplitPartitions / SplitSamples with groups against its Python
 # port (fixtures/grouped_split_reference.json,
-# reference/generate_grouped_split_fixtures.py). Host only.
+# reference/generate_grouped_split_fixtures.py); whole classes in one part,
+# the same for samples, tables and Parquet files (251.21e). Host only.
 add_executable(test_grouped_split
     tests/test_grouped_split.cpp
 )
 target_link_libraries(test_grouped_split PRIVATE cyxwiz-engine-lib)
-target_include_directories(test_grouped_split PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-set_target_properties(test_grouped_split PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
+configure_training_executor_harness(test_grouped_split)
 
 # ===== Oracle: a resumed run is the run never stopped (TOFIX242 2.6g) =====
 # Every kind of data the executor trains, resumed at every epoch end and
@@ -9030,6 +9123,64 @@ target_link_libraries(test_oracle_audio_activity PRIVATE nlohmann_json::nlohmann
 target_compile_definitions(test_oracle_audio_activity PRIVATE
     CYXWIZ_AUDIO_ACTIVITY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_activity_reference.json")
 set_target_properties(test_oracle_audio_activity PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: a mask on a sound's spectrum, back to sound (TOFIX251 251.21d) =====
+# cyxwiz/audio_layers.h (ApplyMaskModule) and, by own lengths, cyxwiz/audio_dsp.h
+# (Stft, StftAdjoint, InverseStft, InverseStftAdjoint, ValidateInverseStft),
+# fixtures/apply_mask_pytorch.json (reference/generate_apply_mask_fixtures.py, run
+# from the oracle venv).
+add_executable(test_oracle_apply_mask
+    tests/oracle/test_oracle_apply_mask.cpp
+)
+target_include_directories(test_oracle_apply_mask PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_apply_mask PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_apply_mask PRIVATE
+    CYXWIZ_APPLY_MASK_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/apply_mask_pytorch.json")
+set_target_properties(test_oracle_apply_mask PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: the losses that compare sounds (TOFIX251 251.21d) =====
+# cyxwiz/losses/audio.h (SISDRLoss, MultiResolutionStftLoss), alone and behind
+# Apply Mask, fixtures/sound_losses_pytorch.json
+# (reference/generate_sound_loss_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_sound_losses
+    tests/oracle/test_oracle_sound_losses.cpp
+)
+target_include_directories(test_oracle_sound_losses PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_sound_losses PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_sound_losses PRIVATE
+    CYXWIZ_SOUND_LOSSES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/sound_losses_pytorch.json")
+set_target_properties(test_oracle_sound_losses PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: a speaker model's layers and loss (TOFIX251 251.21e) =====
+# AttentivePoolModule, CosineDenseModule, SequenceSqueezeExcitationModule
+# (cyxwiz/sequential.h) and AngularMarginLoss (cyxwiz/losses/classification.h),
+# fixtures/speaker_layers_pytorch.json
+# (reference/generate_speaker_layer_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_speaker_layers
+    tests/oracle/test_oracle_speaker_layers.cpp
+)
+target_include_directories(test_oracle_speaker_layers PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_speaker_layers PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_speaker_layers PRIVATE
+    CYXWIZ_SPEAKER_LAYERS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/speaker_layers_pytorch.json")
+set_target_properties(test_oracle_speaker_layers PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: every pair of rows compared (TOFIX251 251.21e) =====
+# ComputePairVerification (core/metric_learning_metrics.h): equal error rate,
+# threshold and detection cost, fixtures/pair_verification_numpy.json
+# (reference/generate_pair_verification_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_pair_verification
+    tests/oracle/test_oracle_pair_verification.cpp
+)
+target_include_directories(test_oracle_pair_verification PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_oracle_pair_verification PRIVATE
+    cyxwiz-training-core nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_pair_verification PRIVATE
+    CYXWIZ_PAIR_VERIFICATION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/pair_verification_numpy.json")
+if(WIN32)
+    target_compile_definitions(test_oracle_pair_verification PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_oracle_pair_verification PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # ===== Oracle: the pitch of speech (TOFIX251 251.20b) =====
 # audio::MeasurePitch (cyxwiz/audio_dsp.h) against the paper's sums in float64,
@@ -9865,6 +10016,22 @@ target_include_directories(test_training_dashboard_presentation PRIVATE ${CMAKE_
 set_target_properties(test_training_dashboard_presentation PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_training_dashboard_presentation COMMAND test_training_dashboard_presentation)
 
+# ===== Test: a run's own measure (C-index, SI-SDR gain, ...) in one mechanism (TOFIX251 251.21d) =====
+add_executable(test_run_measure tests/test_run_measure.cpp)
+target_link_libraries(test_run_measure PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_run_measure PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_run_measure PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_run_measure COMMAND test_run_measure)
+
+# ===== Test: the words, figures and picture of a graph that tells people apart (TOFIX251 251.21e) =====
+add_executable(test_speaker_presentation tests/test_speaker_presentation.cpp)
+target_link_libraries(test_speaker_presentation PRIVATE cyxwiz-engine-lib imgui::imgui)
+configure_training_executor_harness(test_speaker_presentation)
+if(MSVC)
+    target_link_options(test_speaker_presentation PRIVATE /STACK:4194304)
+endif()
+add_test(NAME test_speaker_presentation COMMAND test_speaker_presentation)
+
 # ===== Test: Train > Resume a run lists a graph's resumable runs (TOFIX242 2.6h) =====
 add_executable(test_resume_run_presentation tests/test_resume_run_presentation.cpp)
 target_link_libraries(test_resume_run_presentation PRIVATE cyxwiz-engine-lib)
@@ -10077,6 +10244,20 @@ if(MSVC)
     target_link_options(test_speech_pitch_compile PRIVATE /STACK:4194304)
 endif()
 add_test(NAME speech_pitch_compile COMMAND test_speech_pitch_compile)
+
+# ===== Test: a graph that takes noise out of recordings at Compile: its parts on the pins the sounds leave by, the mask's frames, the losses' settings, each refusal by its words (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_compile tests/test_noise_removal_compile.cpp)
+target_link_libraries(test_noise_removal_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_noise_removal_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME noise_removal_compile COMMAND test_noise_removal_compile)
+
+# ===== Test: a sound of any length through a model in pieces that fade into each other (TOFIX251 251.21d) =====
+add_executable(test_sound_pieces tests/test_sound_pieces.cpp)
+target_link_libraries(test_sound_pieces PRIVATE cyxwiz-training-core)
+add_test(NAME sound_pieces COMMAND test_sound_pieces)
 
 # ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
 add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
@@ -10338,6 +10519,10 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_audio_kaldi
     test_oracle_audio_measures
     test_oracle_audio_activity
+    test_oracle_apply_mask
+    test_oracle_sound_losses
+    test_oracle_speaker_layers
+    test_oracle_pair_verification
     test_oracle_audio_pitch
     test_oracle_audio_pitch_digits
     test_computation_truth_batchnorm1d
@@ -10414,14 +10599,21 @@ set(CYXWIZ_ORACLE_TESTS
     test_speech_pitch_training
     test_tiny_tts_example
     test_tiny_tts_pitch_example
+    test_noise_removal_example
     test_sound_presentation
     test_audio_training
+    test_speaker_graph_compile
+    test_speaker_graph_training
     test_audio_clip_policy
     test_audio_normalize
     test_audio_deltas
     test_audio_feature_options
     test_audio_voice_activity
     test_audio_augmentation_recordings
+    test_noise_removal_training
+    test_clean_model
+    test_clean_session
+    test_compare_session
     test_audio_preparation
     test_prepared_audio_set
     test_audio_wired_roles

@@ -630,6 +630,48 @@ struct MelToAudioOptions {
 CYXWIZ_API af::array MelToAudio(const af::array& features, const AudioFeatureSpec& spec,
                                 const MelToAudioOptions& options = {}, int64_t length = 0);
 
+// ---- The STFT and its inverse inside a network ----
+
+// What a layer or a loss that works on spectra needs: each clip of a padded
+// batch on its own samples, and the way back for gradients. `lengths` holds the
+// samples of each clip that are its own (0 .. samples); each clip comes out as it
+// would alone, whatever the batch is padded to, and what the batch holds after a
+// clip's own samples or frames is never read. For clips of one length give it
+// for each of them. The functions work in blocks of frames, so a long clip never
+// has all its frames in memory at once.
+//
+// The gradient of a complex value z is dL/dRe z + i dL/dIm z, as torch's.
+
+// Whether InverseStft can bring sound of any length back with these settings:
+// "" or why not, in InverseStft's own words. InverseStft looks at one length, so
+// it may take a clip whose end misses the place where the windows add up to 0.
+CYXWIZ_API std::string ValidateInverseStft(const AudioFeatureSpec& spec);
+
+// Stft of each clip's own samples: (samples, clips) -> (bins, frames, clips), 0
+// after the clip's own FrameCount frames. With center a clip is padded at its
+// own end.
+CYXWIZ_API af::array Stft(const af::array& waveforms, const af::array& lengths, const AudioFeatureSpec& spec);
+
+// The gradient of the sound (samples, clips) from the gradient of its spectrum
+// (bins, frames, clips), Stft's: its adjoint, <Stft(x), G> = <x, StftAdjoint(G)>
+// with <A, B> the sum of Re A Re B + Im A Im B. 0 after a clip's own samples.
+CYXWIZ_API af::array StftAdjoint(const af::array& gradient, const af::array& lengths, const AudioFeatureSpec& spec,
+                                 int64_t samples);
+
+// InverseStft of each clip's own frames back to its own samples: (bins, frames,
+// clips) -> (samples, clips), 0 after them; torch.istft(length = the clip's own
+// samples) of each clip alone. `samples` is the batch's length and `frames` its
+// FrameCount. Refused as ValidateInverseStft says.
+CYXWIZ_API af::array InverseStft(const af::array& spectra, const af::array& lengths, const AudioFeatureSpec& spec,
+                                 int64_t samples);
+
+// The gradient of the spectrum (bins, frames, clips) from the gradient of the
+// sound (samples, clips), InverseStft's: its adjoint, <InverseStft(X), g> =
+// <X, InverseStftAdjoint(g)>. The imaginary parts of bin 0 and, for an even
+// n_fft, of the last bin get 0: no sound depends on them.
+CYXWIZ_API af::array InverseStftAdjoint(const af::array& gradient, const af::array& lengths,
+                                        const AudioFeatureSpec& spec);
+
 // ---- The pitch of speech ----
 
 // The version of MeasurePitch. A store of measured pitch keys on it: a change

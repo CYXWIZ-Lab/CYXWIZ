@@ -304,6 +304,9 @@ bool ChipButton(const char* label, unsigned int swatch) {
 bool SegmentedControl(const char* id, const char* const* labels, int count, int* selected, float room) {
     RefreshColors();
     ImGui::PushID(id);
+    // One item to its line: placing the segments by hand would forget the
+    // height of a taller item before them, and the next line would cover it.
+    ImGui::BeginGroup();
     const float height = ImGui::GetFrameHeight();
     const ImVec2 start = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -363,6 +366,7 @@ bool SegmentedControl(const char* id, const char* const* labels, int count, int*
     ImGui::SetCursorScreenPos(start);
     const float widest = *std::max_element(row_width.begin(), row_width.end());
     ImGui::Dummy(ImVec2(widest, row_step * static_cast<float>(row_width.size() - 1) + height));
+    ImGui::EndGroup();
     ImGui::PopID();
     return changed;
 }

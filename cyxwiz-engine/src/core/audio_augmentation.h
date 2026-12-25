@@ -2,8 +2,10 @@
 
 // The Audio Augmentation node (TOFIX251 251.9, D15): what a training pass
 // changes in each Train clip, drawn per (run seed, epoch, row id) so a resumed
-// run, SkipBatches and a replayed epoch draw the same; Validation and Test
-// clips are never changed. Each step has its own probability per clip:
+// run, SkipBatches and a replayed epoch draw the same. Validation and Test
+// clips stay as recorded, or, when it applies to them too (251.21d), are drawn
+// once per row: the same in every epoch and every run. Each step has its own
+// probability per clip:
 //
 // - gain: the waveform times 10^(g / 20), g drawn in [gain_min_db,
 //   gain_max_db] (torchaudio.functional.gain);
@@ -46,7 +48,17 @@ enum class AudioRooms {
     Made       // by the Engine (audio::MakeRoomResponses)
 };
 
+// Which clips the node changes.
+enum class AudioAppliesTo {
+    Train,    // Validation and Test clips stay as recorded
+    AllParts  // Validation and Test clips too, drawn from kHeldOutAugmentationRound
+};
+// The round Validation and Test clips are drawn from: no training epoch's
+// (AudioEpochOrder::AugmentationRound is a 32-bit seed and an epoch).
+inline constexpr uint64_t kHeldOutAugmentationRound = ~uint64_t{0};
+
 struct AudioAugmentationSpec {
+    AudioAppliesTo applies_to = AudioAppliesTo::Train;
     float gain_probability = 0.5f;
     float gain_min_db = -6.0f;
     float gain_max_db = 6.0f;
@@ -84,8 +96,10 @@ struct AudioAugmentationSpec {
     // A step on the waveforms: the batches need them (the prepared set keeps
     // waveforms and the features are computed per batch).
     bool OnWaveforms() const {
-        return gain_probability > 0.0f || noise_probability > 0.0f || RecordedNoise() || Room();
+        return gain_probability > 0.0f || AddsSound();
     }
+    // A step that puts something else into the clip: a noise or a room.
+    bool AddsSound() const { return noise_probability > 0.0f || RecordedNoise() || Room(); }
     // Frequency or time masks: they run on the features, which the prepared
     // set can keep.
     bool OnFeatures() const {
@@ -174,11 +188,13 @@ struct AudioAugmentationRecordings {
 // Gain, room echo, recorded noise and noise on waveforms (samples, clips) at
 // `sample_rate` on the device: clip c is row rows[c] with own_samples[c]
 // samples (the rest is padding and stays 0). `uploader` names the batcher in
-// the run's copy budget. Throws when the spec reads recordings and
-// `recordings` has none.
+// the run's copy budget. `clean`: gets the clips with their gain alone, no
+// room and no noise (what a noise removal run compares with). Throws when the
+// spec reads recordings and `recordings` has none.
 af::array AugmentAudioWaveforms(const af::array& waveforms, const std::vector<int32_t>& own_samples,
                                 const std::vector<int64_t>& rows, uint64_t round, const AudioAugmentationSpec& spec,
-                                int sample_rate, const AudioAugmentationRecordings& recordings, const char* uploader);
+                                int sample_rate, const AudioAugmentationRecordings& recordings, const char* uploader,
+                                af::array* clean = nullptr);
 
 // The masks on features (bins, frames, clips) on the device. The bins are
 // `blocks` blocks of the same width (the feature, then its deltas and

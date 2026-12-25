@@ -778,7 +778,7 @@ int DebuggerMapColumns(float width, size_t channels) {
     // Keep the channel and its mean legible, including side-by-side comparisons.
     const int fit = std::max(1, static_cast<int>((width + 10.f) / 158.f));
     int columns = 1;
-    while (columns < 8 && columns * 2 <= fit && columns * 2 <= channels) columns *= 2;
+    while (columns < 8 && columns * 2 <= fit && static_cast<size_t>(columns) * 2 <= channels) columns *= 2;
     return columns;
 }
 

@@ -1,5 +1,6 @@
 #include "sequence_paths.h"
 
+#include "noise_removal.h"
 #include "paired_speech_text.h"
 #include "sequence_pool_layers.h"
 
@@ -76,12 +77,14 @@ SequencePath PathAfterLayer(const TrainingConfiguration& config, size_t index, c
         if (!layer.output_shape.empty()) out.longest = layer.output_shape.front();
         return out;
     }
-    if (layer.type == gui::NodeType::DurationAverage) {
-        // One value a character: the text's own steps again.
+    if (layer.type == gui::NodeType::DurationAverage || layer.type == gui::NodeType::ApplyMask) {
+        // One value a character: the text's own steps again. Or one a sample
+        // (TOFIX251 251.21d): the sound's.
+        const char* const part = layer.type == gui::NodeType::ApplyMask ? kSoundPart : kSpeechTextField;
         out.steps = true;
         out.origin = node.output_pin_ids.empty() ? node.node_id : node.output_pin_ids.front();
         for (const CompiledFieldPin& field : config.fields)
-            if (field.name == kSpeechTextField && field.pin_id >= 0) out.origin = field.pin_id;
+            if (field.name == part && field.pin_id >= 0) out.origin = field.pin_id;
         if (!layer.output_shape.empty()) out.longest = layer.output_shape.front();
         return out;
     }
@@ -92,7 +95,8 @@ SequencePath PathAfterLayer(const TrainingConfiguration& config, size_t index, c
         out = in;
         out.steps = rule.starts || in.steps;
         out.conv_steps = in.conv_steps &&
-                         (spatial::IsShapePreservingLayer(layer.type) || layer.type == gui::NodeType::PReLU);
+                         (spatial::IsShapePreservingLayer(layer.type) || layer.type == gui::NodeType::PReLU ||
+                          layer.type == gui::NodeType::SqueezeExcitation);
         return out;
     }
     // [T, 1] -> [T]: one value a step, on the same axis (a durations head).
@@ -155,7 +159,7 @@ SequencePaths ResolveSequencePaths(const TrainingConfiguration& config) {
     for (const CompiledFieldPin& field : config.fields) {
         if (field.role != FieldRole::Input || field.pin_id < 0) continue;
         SequencePath& part = parts[field.pin_id];
-        part.steps = field.name == kSpeechAudioField && InputIsSequenceSteps(config);
+        part.steps = (field.name == kSpeechAudioField && InputIsSequenceSteps(config)) || field.name == kSoundPart;
         part.origin = field.pin_id;
     }
     const auto along = [&](const CompiledGraphEdge& edge) -> SequencePath {
@@ -239,7 +243,7 @@ std::string SequenceMergeRefusal(const TrainingConfiguration& config, const Sequ
         const auto& nodes = config.graph_plan.nodes;
         const auto node = std::find_if(nodes.begin(), nodes.end(),
                                        [node_id](const CompiledGraphNode& n) { return n.node_id == node_id; });
-        return node == nodes.end() ? CompiledGraphNode{gui::NodeType::Add} : *node;
+        return node == nodes.end() ? CompiledGraphNode{} : *node;
     };
     // The last layer that changed the steps, else the node that feeds the merge.
     const auto kept_by = [&](const SequencePath& path, int node_id) {

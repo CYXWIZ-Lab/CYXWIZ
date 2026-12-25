@@ -82,6 +82,8 @@ class OptimizationPanel;
 // Text: Language Model Generation (the data tools are Explore > Text)
 class LanguageModelGenerationPanel;
 class SpeakPanel;
+class CleanPanel;
+class ComparePanel;
 class AudioPlayer;
 // Utilities panels (Phase 12)
 class UtilitiesPanel;
@@ -217,6 +219,7 @@ private:
         const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config);
     std::shared_ptr<cyxwiz::AsyncTask> test_preparation_task_;
     uint64_t test_model_serial_ = 0;  // the tested model (ActiveModelInfo::serial), kept with its rows
+    std::string test_checkpoint_;     // its checkpoint; empty: the model was not saved
     std::shared_ptr<int> test_callback_lifetime_ = std::make_shared<int>(0);
     // A launch marked for another runner: Results > Cross-validation / Learning
     // curve (TOFIX129 D4), Hyperparameter Search and Neural Architecture
@@ -515,7 +518,7 @@ private:
 
     // New panel system
     std::unique_ptr<cyxwiz::ToolbarPanel> toolbar_;
-    std::unique_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time; Speak and the Asset Browser use it
+    std::unique_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time, whatever window plays it
     std::unique_ptr<cyxwiz::AssetBrowserPanel> asset_browser_;
     std::shared_ptr<cyxwiz::TrainingPlotPanel> training_plot_panel_;
     std::unique_ptr<cyxwiz::ScriptEditorPanel> script_editor_;
@@ -572,6 +575,8 @@ private:
     // Text: Language Model Generation
     std::unique_ptr<cyxwiz::LanguageModelGenerationPanel> language_model_generation_panel_;
     std::unique_ptr<cyxwiz::SpeakPanel> speak_panel_;
+    std::unique_ptr<cyxwiz::CleanPanel> clean_panel_;
+    std::unique_ptr<cyxwiz::ComparePanel> compare_panel_;
 
     // Utilities panels (Phase 12)
     std::unique_ptr<cyxwiz::UtilitiesPanel> utilities_panel_;

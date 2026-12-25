@@ -1,6 +1,7 @@
 #include "compiled_node_presentation.h"
 #include "frozen_layers.h"
 #include "loss_node_types.h"
+#include "noise_removal.h"
 #include "paired_speech_text.h"
 #include "rl_graph_compile.h"
 #include "rl_graph_task.h"
@@ -424,7 +425,26 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         // A loss on a named part of a paired speech set (TOFIX251 251.14):
         // what it averages over, and what it compares with. Each loss of the
         // graph has its own card (251.15).
-        if (const CompiledFieldPin* target = config->FieldNamed(loss->target_part); target && config->HasFields()) {
+        if (config->HasFields() && loss->target_part == kCleanPart) {
+            // The clean clips of a noise removal run (251.21d): what enters
+            // the Audio Augmentation.
+            const std::string reduction = Param(node->parameters, "reduction");
+            card.details.emplace_back("Reduction", IsSoundLossType(node->type)
+                                                       ? std::string("mean over the clips, each over its own samples")
+                                                       : (reduction.empty() ? std::string("mean") : reduction) +
+                                                             " over real " + PaddedPartStepsWord(kCleanPart) +
+                                                             " (each clip's own)");
+            const auto maker = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& n) {
+                const CompiledFieldPin* clean = config->FieldNamed(kCleanPart);
+                return clean && n.type == gui::NodeType::AudioAugmentation && !n.inputs.empty() &&
+                       std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+                           return link.from_pin == clean->pin_id && link.to_pin == n.inputs.front().id;
+                       });
+            });
+            card.details.emplace_back("Target", "The clean clips: what enters '" +
+                                                    (maker == nodes.end() ? std::string("Audio Augmentation") : maker->name) +
+                                                    "'");
+        } else if (const CompiledFieldPin* target = config->FieldNamed(loss->target_part); target && config->HasFields()) {
             const std::string reduction = Param(node->parameters, "reduction");
             const std::string over =
                 target->lengths_padded && LossReadsTargetLengths(node->type)

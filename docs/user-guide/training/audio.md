@@ -7,8 +7,9 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-25
 related:
+  - remove-noise.md
   - ../../main-window/data-input-formats.md
   - ../data-studio/split-images-and-audio.md
   - ../../tutorials/audio-classification.md
@@ -190,7 +191,7 @@ and the first layers decide what that means:
 | **LSTM**, **GRU**, **RNN** | Each clip stops at its own last frame (the lengths are given to the layer). |
 | **Multi-Head Attention**, **Transformer Encoder** | The padding frames are masked out. |
 | **Normalize** | Its statistics leave the padding out. |
-| **Global Avg Pool**, **Global Max Pool** | Each clip is pooled over its own frames: the mean divides by the clip's frames, the maximum never comes from the padding. |
+| **Global Avg Pool**, **Global Max Pool**, **Attentive Pool** | Each clip is pooled over its own frames: the mean divides by the clip's frames, the maximum never comes from the padding, and the Attentive Pool gives the padding no weight. |
 | **Time Distributed**, **Layer Norm**, **Dropout**, activations | Frame by frame: they keep the frames, and the next layer decides. |
 | **Conv1D**, **Max Pool 1D**, **Avg Pool 1D** | Each reads each clip's own frames only: the padding never reaches a real output, and a clip gives the same output in any batch. The global pool that ends them pools each clip's own frames after them. A **Batch Norm** between them normalises each channel over the batch's real frames only, and writes 0 after each clip's own. An **LSTM**, **GRU**, **RNN**, attention or **Transformer Encoder** after them reads the frames they leave of each clip. |
 | **Flatten**, **Reshape**, **Conv2D** | Refused: they need every clip to have the same number of frames. Use **Head**, **Centre** or **Random**. |
@@ -469,7 +470,18 @@ They run in this order. They are torchaudio's `gain`, `fftconvolve`,
 `add_noise` and `mask_along_axis`, and are checked against them. Each clip's draws come from the run's seed, the epoch
 and the clip, so a resumed run draws the same and every epoch draws new ones.
 **Validation**, **Test**, **Run Test**, **Local Debug**'s sample and the
-**Per bin** statistics read every clip as it is.
+**Per bin** statistics read every clip as it is, unless **Applies to** says
+otherwise:
+
+- **Train** (the default): only Train clips are changed. Right for a model that
+  has to understand noisy sound, since its score is then on the recordings as
+  they are.
+- **Train, Validation and Test**: a Validation or Test clip is changed too, by
+  one draw of its own that is the same in every epoch and every run, so epochs
+  and models can be compared. For a model that [takes noise out of
+  recordings](remove-noise.md). Every step whose probability is above 0 then
+  reaches those clips, the masks too. The **Per bin** statistics are still
+  fitted on the clips without the changes.
 
 Where each step runs:
 
@@ -612,6 +624,10 @@ until you apply again, as for a label. A run records its group column, and
 **Run Test** refuses a Data Input that now keeps another one (or none),
 since its test part would not be the one the model was kept from.
 Class folders have no group column yet: use a labels CSV.
+
+When the speaker is the class (a model that tells people apart), set the Data
+Split's **Parts are made of** to **Whole classes** instead: [Tell people apart by
+voice](tell-people-apart-by-voice.md).
 
 ## See what was left out
 
@@ -816,6 +832,7 @@ rate, such as 16,000 Hz.
 
 ## Related
 
+- [Remove noise from recordings](remove-noise.md)
 - [Split images and audio](../data-studio/split-images-and-audio.md)
 - [Data Input formats](../../main-window/data-input-formats.md)
 - [Audio nodes](../../reference/nodes/categories/audio.md)

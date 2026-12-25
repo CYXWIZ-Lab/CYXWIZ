@@ -115,6 +115,17 @@ LayerCost CountMultiplyAdds(const LayerCostInput& layer) {
                                                             " + " + std::to_string(layer.hidden) + "·" +
                                                             std::to_string(channels));
         }
+        case LayerCostKind::AttentivePool: {
+            // Each step: its C values (with the context 3 C) -> hidden -> C;
+            // the weighted sums count nothing, as PyTorch counts them.
+            const auto [length, width] = LengthAndWidth(in);
+            if (length <= 0 || width <= 0 || layer.hidden <= 0) return NotCounted("its input has no sequence shape yet");
+            const long long read = (layer.context ? 3 : 1) * width;
+            return Counted(length * layer.hidden * (read + width),
+                           std::to_string(length) + " steps · (" + std::to_string(read) + "·" +
+                               std::to_string(layer.hidden) + " + " + std::to_string(layer.hidden) + "·" +
+                               std::to_string(width) + ")");
+        }
         case LayerCostKind::Dense: {
             // Each output value is a dot product over the input features of
             // its position: a sequence keeps its positions.
@@ -232,10 +243,21 @@ LayerCostInput LinearModule::CostInput(const std::vector<size_t>& input, const s
     return cost;
 }
 
+LayerCostInput CosineDenseModule::CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const {
+    return Shaped(LayerCostKind::Dense, input, output);
+}
+
 LayerCostInput SqueezeExcitationModule::CostInput(const std::vector<size_t>& input,
                                                   const std::vector<size_t>& output) const {
     auto cost = Shaped(LayerCostKind::SqueezeExcitation, input, output);
     cost.hidden = static_cast<long long>(squeeze_channels_);
+    return cost;
+}
+
+LayerCostInput AttentivePoolModule::CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const {
+    auto cost = Shaped(LayerCostKind::AttentivePool, input, output);
+    cost.hidden = static_cast<long long>(layer_->AttentionSize());
+    cost.context = layer_->Context();
     return cost;
 }
 
@@ -308,6 +330,7 @@ LayerCostInput ModuleCostInput(const Module& module, const std::vector<size_t>& 
     if (const auto* typed = dynamic_cast<const Conv3DModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const LinearModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const TimeDistributedDenseModule*>(&module)) return typed->CostInput(input, output);
+    if (const auto* typed = dynamic_cast<const CosineDenseModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const LSTMModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const GRUModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const RNNModule*>(&module)) return typed->CostInput(input, output);
@@ -316,6 +339,7 @@ LayerCostInput ModuleCostInput(const Module& module, const std::vector<size_t>& 
     if (const auto* typed = dynamic_cast<const MultiHeadAttentionModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const LinearAttentionModule*>(&module)) return typed->CostInput(input, output);
     if (const auto* typed = dynamic_cast<const SqueezeExcitationModule*>(&module)) return typed->CostInput(input, output);
+    if (const auto* typed = dynamic_cast<const AttentivePoolModule*>(&module)) return typed->CostInput(input, output);
     return Shaped(LayerCostKind::None, input, output);
 }
 

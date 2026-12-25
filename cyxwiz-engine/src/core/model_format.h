@@ -101,6 +101,9 @@ struct ExportOptions {
     std::string text_tokenizer_model_path;
     std::string text_tokenizer_model_data;
     std::optional<TrainingConfig> trained_config;
+    // The Train classes a Cosine Dense counted; the saved graph has them typed,
+    // so the model is rebuilt without its data. 0: none counted.
+    size_t counted_classes = 0;
 
     // Optional sequence deployment assets for CyxModel packages.
     // When empty, ModelExporter may infer these from graph_json for

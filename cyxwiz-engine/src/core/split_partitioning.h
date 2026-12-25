@@ -40,6 +40,10 @@ struct SplitPartitionOptions {
     // time-to-event target's event column, so each part keeps its share of
     // events (owner D7, TOFIX272). Empty: the label.
     std::string stratify_column = {};
+    // The parts are made of whole classes of label_column (the Data Split's
+    // Parts are made of: Whole classes): a class is in one part only, by
+    // AssignGroupParts, and `stratified` has no say.
+    bool whole_classes = false;
 };
 
 // Stratified with a continuous target (owner Q19, TOFIX242 2.4d): the rows
@@ -427,36 +431,33 @@ struct GroupedSplit {
     size_t group_count = 0;             // the groups among the rows
 };
 
-inline GroupedSplit AssignGroupedSplitPartitions(const std::vector<int64_t>& group_of_row, float train,
-                                                 float val, float test, bool shuffle, uint32_t seed) {
-    GroupedSplit out;
-    const size_t rows = group_of_row.size();
-    out.partitions.assign(rows, 0);
+// One group to place whole: its number (below 0: a row alone), its first row
+// in the set's order, and its rows.
+struct SplitGroup {
+    int64_t number = -1;
+    size_t first_row = 0;
+    uint64_t rows = 0;
+};
+
+struct GroupParts {
+    std::vector<int8_t> part_of;        // each group's part
+    std::array<uint64_t, 3> rows{};     // rows in each part
+    std::array<uint64_t, 3> groups{};   // groups in each part
+    std::array<bool, 3> asked{};        // the parts with a share above 0
+};
+
+// The part of each group, given in order of first row: steps 2 to 5 of the
+// rule above. A table on disk counts its groups first and then places its
+// rows; AssignGroupedSplitPartitions does both for rows held in memory.
+inline GroupParts AssignGroupParts(const std::vector<SplitGroup>& groups, float train, float val, float test,
+                                   bool shuffle, uint32_t seed) {
+    GroupParts out;
+    uint64_t rows = 0;
+    for (const SplitGroup& group : groups) rows += group.rows;
     if (rows == 0) return out;
     const auto share = split_partition_detail::Normalize(train, val, test);
     const double shares[3] = {share.train, share.val, share.test};
     for (size_t p = 0; p < 3; ++p) out.asked[p] = shares[p] > 0.0;
-
-    // The groups: each one's rows, and the key that orders them (its number;
-    // a row alone after the numbered groups, by row).
-    struct Group {
-        int64_t number;
-        size_t first_row;
-        std::vector<size_t> members;
-    };
-    std::vector<Group> groups;
-    std::map<int64_t, size_t> index_of;
-    for (size_t row = 0; row < rows; ++row) {
-        const int64_t number = group_of_row[row];
-        if (number < 0) {
-            groups.push_back({-1, row, {row}});
-            continue;
-        }
-        const auto [it, fresh] = index_of.emplace(number, groups.size());
-        if (fresh) groups.push_back({number, row, {}});
-        groups[it->second].members.push_back(row);
-    }
-    out.group_count = groups.size();
 
     std::vector<size_t> order(groups.size());
     std::iota(order.begin(), order.end(), size_t{0});
@@ -471,8 +472,9 @@ inline GroupedSplit AssignGroupedSplitPartitions(const std::vector<int64_t>& gro
         cyxwiz::portable::Shuffle(order.begin(), order.end(), rng);
     }  // unshuffled: `groups` is already in order of each one's first row
 
-    const auto target = split_partition_detail::CountsPerClass({static_cast<uint64_t>(rows)}, share, seed).front();
-    std::vector<int8_t> part_of(groups.size(), 0);
+    const auto target = split_partition_detail::CountsPerClass({rows}, share, seed).front();
+    auto& part_of = out.part_of;
+    part_of.assign(groups.size(), 0);
     std::vector<size_t> position_of(groups.size(), 0);
     for (size_t k = 0; k < order.size(); ++k) {
         const size_t g = order[k];
@@ -488,7 +490,7 @@ inline GroupedSplit AssignGroupedSplitPartitions(const std::vector<int64_t>& gro
         }
         part_of[g] = static_cast<int8_t>(best);
         position_of[g] = k;
-        out.rows[best] += groups[g].members.size();
+        out.rows[best] += groups[g].rows;
         ++out.groups[best];
     }
 
@@ -504,22 +506,55 @@ inline GroupedSplit AssignGroupedSplitPartitions(const std::vector<int64_t>& gro
         size_t smallest = groups.size();
         for (size_t g = 0; g < groups.size(); ++g) {
             if (part_of[g] != donor) continue;
-            if (smallest == groups.size() || groups[g].members.size() < groups[smallest].members.size() ||
-                (groups[g].members.size() == groups[smallest].members.size() &&
-                 position_of[g] > position_of[smallest]))
+            if (smallest == groups.size() || groups[g].rows < groups[smallest].rows ||
+                (groups[g].rows == groups[smallest].rows && position_of[g] > position_of[smallest]))
                 smallest = g;
         }
-        const uint64_t moved = groups[smallest].members.size();
+        const uint64_t moved = groups[smallest].rows;
         part_of[smallest] = static_cast<int8_t>(empty);
         out.rows[donor] -= moved;
         out.rows[empty] += moved;
         --out.groups[donor];
         ++out.groups[empty];
     }
-
-    for (size_t g = 0; g < groups.size(); ++g)
-        for (const size_t row : groups[g].members) out.partitions[row] = part_of[g];
     return out;
+}
+
+inline GroupedSplit AssignGroupedSplitPartitions(const std::vector<int64_t>& group_of_row, float train,
+                                                 float val, float test, bool shuffle, uint32_t seed) {
+    GroupedSplit out;
+    const size_t rows = group_of_row.size();
+    out.partitions.assign(rows, 0);
+    if (rows == 0) return out;
+    std::vector<SplitGroup> groups;
+    std::vector<size_t> group_index(rows);
+    std::map<int64_t, size_t> index_of;
+    for (size_t row = 0; row < rows; ++row) {
+        const int64_t number = group_of_row[row];
+        size_t g = groups.size();
+        if (number >= 0) g = index_of.emplace(number, groups.size()).first->second;
+        if (g == groups.size()) groups.push_back({number < 0 ? -1 : number, row, 0});
+        ++groups[g].rows;
+        group_index[row] = g;
+    }
+    const GroupParts parts = AssignGroupParts(groups, train, val, test, shuffle, seed);
+    out.rows = parts.rows;
+    out.groups = parts.groups;
+    out.asked = parts.asked;
+    out.group_count = groups.size();
+    for (size_t row = 0; row < rows; ++row) out.partitions[row] = parts.part_of[group_index[row]];
+    return out;
+}
+
+// Why whole classes cannot fill the parts asked for (each needs one class at
+// least); empty when they can. `source`: the label column or the data set, as
+// the message names it.
+inline std::string WholeClassesRefusal(size_t classes, const std::array<bool, 3>& asked, const std::string& source) {
+    const auto parts = static_cast<size_t>(std::count(asked.begin(), asked.end(), true));
+    if (classes >= parts) return {};
+    return "whole classes apart: " + std::to_string(parts) + " parts need " + std::to_string(parts) + " classes, and " +
+           source + " has " + std::to_string(classes) +
+           ". Set a part's ratio to 0, or set the Data Split's Parts are made of to Rows";
 }
 
 // Each row's class, numbered from 0 in order of first appearance: numbers
@@ -550,6 +585,19 @@ inline arrow::Result<std::vector<uint32_t>> ClassIdsOfColumn(const std::shared_p
     std::map<int64_t, uint32_t> seen;
     for (const int64_t label : labels) ids.push_back(seen.emplace(label, static_cast<uint32_t>(seen.size())).first->second);
     return ids;
+}
+
+// Whole classes apart: each row has to say its class.
+inline std::string EmptyClassCellsRefusal(const std::string& label_column) {
+    return "whole classes apart needs a class in every row; '" + label_column + "' has empty cells";
+}
+
+// ClassIdsOfColumn for parts of whole classes.
+inline arrow::Result<std::vector<uint32_t>> WholeClassIdsOfColumn(const std::shared_ptr<arrow::Table>& table,
+                                                                 const std::string& label_column) {
+    const auto column = table->GetColumnByName(label_column);
+    if (column && column->null_count() > 0) return arrow::Status::Invalid(EmptyClassCellsRefusal(label_column));
+    return ClassIdsOfColumn(table, label_column);
 }
 
 // Each row's quantile bin of a continuous label column (QuantileBins). A
@@ -595,6 +643,19 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
 
     const size_t total = static_cast<size_t>(table->num_rows());
     std::vector<uint32_t> class_of_row;
+    if (options.whole_classes) {
+        ARROW_ASSIGN_OR_RAISE(class_of_row, WholeClassIdsOfColumn(table, options.label_column));
+        const auto split = AssignGroupedSplitPartitions(std::vector<int64_t>(class_of_row.begin(), class_of_row.end()),
+                                                        options.train_split, options.val_split, options.test_split,
+                                                        options.shuffle, options.seed);
+        const std::string refusal =
+            WholeClassesRefusal(split.group_count, split.asked, "the label column '" + options.label_column + "'");
+        if (!refusal.empty()) return arrow::Status::Invalid(refusal);
+        spdlog::info("{}: whole classes of '{}': {} / {} / {} classes and {} / {} / {} rows in train / val / test",
+                     options.log_context, options.label_column, split.groups[0], split.groups[1], split.groups[2],
+                     split.rows[0], split.rows[1], split.rows[2]);
+        return split_partition_detail::AppendPartitionColumn(table, split.partitions);
+    }
     const bool by_column = !options.stratify_column.empty();
     if (options.stratified && options.quantile_bins && !by_column) {
         ARROW_ASSIGN_OR_RAISE(class_of_row, QuantileBinIdsOfColumn(table, options.label_column));

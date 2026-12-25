@@ -88,3 +88,4 @@ Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
 - `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
+- `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice

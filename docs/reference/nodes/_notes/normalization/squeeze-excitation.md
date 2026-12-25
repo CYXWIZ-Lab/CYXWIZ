@@ -24,6 +24,10 @@ layer** in Properties lists them in order (mean over the map, Dense,
 activation, Dense, gate, multiply) with each step's output for one image and
 the weights of the two Dense steps. The defaults are the paper's block.
 
-The code exports refuse a graph with Squeeze-Excitation and say so.
+After a Conv1D it weighs the channels of a sequence instead of a map; with padded
+rows each row's mean is over its own steps.
+
+The PyTorch code export writes the block as a class of its own, with its
+settings. The TensorFlow, Keras and PyCyxWiz exports refuse it and say so.
 `examples/cyxgraph/cats_dogs_se_hardswish.cyxgraph` is a small CNN that uses
 it.

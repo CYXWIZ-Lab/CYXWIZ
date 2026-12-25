@@ -2021,24 +2021,18 @@ int main() {
 
     config = compiler.Compile(nodes, links, true);
     Check(!config.is_valid,
-          "typed metric-learning output node should be invalid");
-    Check(config.metric_learning_graph.detected,
-          "metric-learning contract should detect typed PairScoreOutput");
-    Check(config.metric_learning_graph.kind ==
-              cyxwiz::MetricLearningGraphKind::PairScoring,
-          "PairScoreOutput should infer pair-scoring contract kind");
+          "a Pair Score Output between the model and its loss should be invalid");
+    Check(!config.metric_learning_graph.detected,
+          "a Pair Score Output alone does not make a model a metric-learning one");
     Check(config.metric_learning_graph.pair_score_output_node_ids.size() == 1 &&
               config.metric_learning_graph.pair_score_output_node_ids[0] == 42,
           "metric-learning contract should record pair-score output node");
-    // Pair Score Output is an implemented side node on the encoder output of
-    // a Pair / Triplet Dataset Builder graph since 1f89033e (TOFIX140 A5);
-    // without that training graph it is refused with that requirement.
-    Check(HasMetricLearningBlocker(
-              config, "metric-learning outputs need a model trained by a Pair or Triplet Dataset Builder"),
-          "pair-score contract should report the missing metric-learning training graph");
+    // It reads a layer beside the model: with the loss after it, the loss has
+    // no numbers of the model to train on.
     Check(HasIssueText(config, cyxwiz::IssueLevel::Error,
-                       "train it with a Pair or Triplet Dataset Builder and its loss"),
-          "Pair Score Output without a metric-learning model should name the training requirement");
+                       "Pair Score Output 'Renamed Pair Scorer' gives the loss nothing to train on: link the loss from "
+                       "the layer before it, and keep this node beside it"),
+          "Pair Score Output before the loss should say what the loss needs");
 
     auto metric_side_output = Node(39,
                                    gui::NodeType::Output,

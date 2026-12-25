@@ -6,8 +6,10 @@
 // test_training_dashboard_presentation checks them on a real run's numbers.
 
 #include "missing_columns.h"
+#include "run_measure.h"
 #include "training_run_comparison_record.h"
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -30,8 +32,9 @@ struct Point {
 };
 
 // What a loss averages over (the Data Loader's lengths of its target): every
-// row's values, or a padded target's real audio frames or text tokens only.
-enum class LossScope { EveryRow, RealFrames, RealTokens };
+// row's values, a padded target's real audio frames or text tokens only, or a
+// clean clip's own samples.
+enum class LossScope { EveryRow, RealFrames, RealTokens, OwnSamples };
 
 // One loss of a graph with several (TOFIX251 251.15): its own values (not
 // times its weight), as the run's are kept.
@@ -73,22 +76,22 @@ struct RunFacts {
     // loss values above are then their total); empty with one loss, whose
     // Dashboard is as before.
     std::vector<LossFacts> losses;
-    // A time-to-event run (Cox Loss, TOFIX269 269.1): Harrell's C-index an
-    // epoch (validation: an epoch that validated; a value below 0 had no
-    // comparable pair), the latest validation's text (its strata named), the
-    // latest epoch's batches without an event, and the best epoch, chosen by
-    // the highest validation C-index.
-    struct TimeToEvent {
-        Series train_c_index;
-        Series val_c_index;
-        std::string val_text;  // "0.641 (A 0.652, B 0.630)"
-        size_t strata = 0;     // > 0: the C-index is the mean over these strata
-        size_t batches = 0;
-        size_t batches_without_event = 0;
+    // A run with its own measure (run_measure.h: a time-to-event run's
+    // C-index): its value an epoch (validation: an epoch that validated; NaN
+    // when the pass had nothing to measure), the latest passes in words and
+    // figures, and the best epoch when the measure judges the run.
+    struct Measure {
+        std::shared_ptr<const RunMeasure> what;
+        Series train;
+        Series val;
+        RunMeasureValue latest_train;
+        RunMeasureValue latest_val;
         int best_epoch = 0;
-        double best_c_index = -1.0;
+        std::optional<double> best;
     };
-    std::optional<TimeToEvent> time_to_event;
+    std::optional<Measure> measure;
+    // The run's training rows show its measure and no accuracy.
+    bool MeasuredOnly() const { return measure && TrainMeasuredOnly(measure->what); }
 };
 
 enum class Tone { Good, Bad, Error, Plain, Faint };
@@ -111,6 +114,15 @@ struct Card {
     Tone line3_tone = Tone::Plain;
 };
 std::vector<Card> BuildCards(const RunFacts& facts);
+
+// The dashboard before it has a figure: with no run, how to start one; during
+// a run, what it waits for.
+struct EmptyWords {
+    std::string title;
+    std::string hint;
+    std::string note;
+};
+EmptyWords EmptyWordsOf(bool run_under_way);
 
 // "How the run is going": rows in plain words and the suggestion.
 struct InsightRow {
@@ -190,11 +202,11 @@ struct HeaderFacts {
     double checkpoint_val_loss = 0.0;
     double checkpoint_val_accuracy = 0.0;  // a fraction
     bool classification = true;           // accuracy means something (not a regression)
-    // A time-to-event run (Cox Loss): no accuracy anywhere; the held-out
-    // test's C-index in words ("0.718 (A 0.733, B 0.703)"; empty: no
-    // comparable pair).
-    bool time_to_event = false;
-    std::string test_c_index_text;
+    // The run's own measure (null: none) and its held-out test value ("0.718
+    // (A 0.733, B 0.703)"; empty text: nothing to measure). A run that shows
+    // it instead of accuracy (Cox Loss) has no accuracy anywhere.
+    std::shared_ptr<const RunMeasure> measure;
+    RunMeasureValue test_measure;
     // The held-out test after the run.
     bool has_test = false;
     double test_loss = 0.0;
@@ -239,7 +251,7 @@ struct Header {
     Tone outcome_tone = Tone::Plain;
     std::string active_model;   // "Active model: the best validation checkpoint, epoch 10"
     std::string active_model_detail;  // "(validation loss 0.2554, accuracy 92.61%)"
-    std::string test;           // "Held-out test: accuracy 94.15%, loss 0.2220" ("C-index 0.718 (...)" for time to event)
+    std::string test;           // "Held-out test: accuracy 94.15%, loss 0.2220" ("C-index 0.718 (...)" for a run with its own measure)
     std::string test_detail;    // "(188 rows the model never saw)"
     bool missing_values = false;  // failed for missing values: the fix card goes under the outcome
     // Run details > The run: the stop code, checkpoint, batches, engine tasks.
@@ -280,6 +292,10 @@ struct CsvColumn {
 };
 std::string MetricsCsv(const std::vector<CsvColumn>& columns);
 
+// The curves of a run's own measure: "Train C-index" and "Val C-index", and
+// in a chart of their own (RunMeasure::chart_title) "Train" and "Validation".
+std::string MeasureCurveName(const RunMeasure& measure, bool validation);
+
 // The loss chart of a graph with several losses (TOFIX251 251.15, design
 // section 20 and ruling Q14): the total and each loss, training solid and
 // validation dashed, each group in its own theme colour. With one loss it
@@ -287,7 +303,8 @@ std::string MetricsCsv(const std::vector<CsvColumn>& columns);
 constexpr int kTotalLossColour = 4;  // the training-loss colour (coral)
 // The theme series colour of loss `index` (1, 3, 2, 5, 0, then again).
 int LossColour(size_t index);
-// "over real frames only", "over real tokens only", "over every row".
+// "over real frames only", "over real tokens only", "over each clip's own
+// samples", "over every row".
 std::string LossScopeWords(LossScope scope);
 // The total from the labels and weights: "1 x mel + 0.1 x durations", with a
 // times sign for the x.

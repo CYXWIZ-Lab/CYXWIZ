@@ -601,6 +601,37 @@ private:
 };
 
 /**
+ * @brief SequentialModel adapter for AttentivePoolLayer: a sequence [N,T,C]
+ * (time first: [T,C,N]) to [N,2C] rows, each channel's mean and std over the
+ * row's steps, weighted by a small attention layer of its own (attentive
+ * statistics pooling, the pooling of ECAPA-TDNN). `context`: a step is weighed
+ * against the row's plain mean and std too. Lengths as SequencePoolModule.
+ * Parameters: attention_weight [A, C or 3C], attention_bias [A], score_weight
+ * [C, A], score_bias [C].
+ */
+class CYXWIZ_API AttentivePoolModule : public Module, public WindowedSequenceLengthReader {
+public:
+    explicit AttentivePoolModule(size_t channels, size_t attention_size = 128, bool context = true,
+                                 SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst, float std_epsilon = 1e-5f);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override { return layer_->GetParameters(); }
+    void SetParameters(const std::map<std::string, Tensor>& params) override { layer_->SetParameters(params); }
+    std::map<std::string, Tensor> GetGradients() override { return layer_->GetGradients(); }
+    bool HasParameters() const override { return true; }
+    std::string GetName() const override { return layer_->GetName(); }
+    // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
+    // sample's input and output shapes.
+    LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
+    size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+
+private:
+    std::unique_ptr<AttentivePoolLayer> layer_;
+};
+
+/**
  * @brief Parameter-free SequentialModel adapter for AdaptiveAvgPool2DLayer:
  * [H,W,C,N] -> [out_h,out_w,C,N] (torch AdaptiveAvgPool2d).
  */
@@ -653,6 +684,33 @@ private:
 };
 
 /**
+ * @brief SequentialModel adapter for CosineDenseLayer: [N,D] or [N,T,D] to
+ * scale * cos(x, w_c) for each class c, no bias. AngularMarginLoss takes the
+ * output as it is, with the same scale. Parameter: weight [classes, D].
+ */
+class CYXWIZ_API CosineDenseModule : public Module {
+public:
+    CosineDenseModule(size_t in_features, size_t classes, float scale = 30.0f);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override { return layer_->GetParameters(); }
+    void SetParameters(const std::map<std::string, Tensor>& params) override { layer_->SetParameters(params); }
+    std::map<std::string, Tensor> GetGradients() override { return layer_->GetGradients(); }
+    bool HasParameters() const override { return true; }
+    std::string GetName() const override { return layer_->GetName(); }
+    float Scale() const { return layer_->Scale(); }
+    // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
+    // sample's input and output shapes: a Dense layer's.
+    LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
+    // Backward holds the unit rows and their gradient.
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+
+private:
+    std::unique_ptr<CosineDenseLayer> layer_;
+};
+
+/**
  * @brief The choices inside a Squeeze-and-Excitation block. The defaults are
  * the paper's block; MobileNetV3 uses ReLU with a Hardsigmoid gate.
  */
@@ -687,6 +745,16 @@ public:
     // Backward holds the gate laid over the map and two products of the map's size.
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
 
+protected:
+    // Makes gate_, the value per channel, from the squeezed channels [N,C].
+    void MakeGate(const Tensor& squeezed);
+    // The gradient of the squeezed channels from the gate's [N,C]; the
+    // weights' gradients are kept on the way.
+    Tensor GateBackward(const Tensor& to_gate);
+    size_t Channels() const { return channels_; }
+
+    Tensor gate_;  // [N,C], the last Forward's
+
 private:
     // The gate [N,C] laid over the map's shape [H,W,C,N].
     Tensor Over(const std::vector<size_t>& shape) const;
@@ -701,7 +769,33 @@ private:
     SqueezeExcitationOptions options_;
     Tensor reduce_out_;  // before the activation
     Tensor expand_out_;  // before the gate
-    Tensor gate_;        // [N,C]
+};
+
+/**
+ * @brief Squeeze-and-Excitation over time: SqueezeExcitationModule's gate on a
+ * sequence [N,T,C] (time first: a 1-D convolution's [T,C,N]). The squeeze is
+ * each channel's mean over the row's steps, and every step of the row is
+ * multiplied by the row's one value per channel. Reads a padded batch's lengths
+ * as SequencePoolModule does: the mean is over the row's own steps, and the
+ * padded steps are never read, give 0 and get a gradient of exactly 0.
+ * Parameters, options and their defaults are the image module's.
+ *
+ * A module of its own, not lengths on the image one: the model gives the
+ * batch's lengths to every module that is a SequenceLengthReader, and an image
+ * has none to read.
+ */
+class CYXWIZ_API SequenceSqueezeExcitationModule : public SqueezeExcitationModule, public WindowedSequenceLengthReader {
+public:
+    SequenceSqueezeExcitationModule(size_t channels, size_t squeeze_channels, SqueezeExcitationOptions options = {},
+                                    SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::string GetName() const override;
+
+private:
+    std::unique_ptr<SequencePoolLayer> mean_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;  // the last Forward's, for its Backward
 };
 
 /**
@@ -2211,8 +2305,9 @@ public:
     Tensor ForwardIncremental(const Tensor& input, size_t position_offset);
     void ResetIncrementalState();
 
-    /** Execute a CSR input through a Linear first module, then continue dense. */
-    Tensor ForwardSparseCsr(const LinearSparseCsrBatchView& input);
+    /** Execute a CSR input through a Linear first module, then continue dense
+     *  (`end`: the modules before it only, as ForwardModules). */
+    Tensor ForwardSparseCsr(const LinearSparseCsrBatchView& input, size_t end = static_cast<size_t>(-1));
 
     /**
      * @brief Backward pass through all layers (reverse order)

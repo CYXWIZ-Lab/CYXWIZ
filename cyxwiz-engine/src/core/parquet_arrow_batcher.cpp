@@ -207,6 +207,9 @@ namespace {
 // The copy budget's name for this batcher's uploads (batch_uploads.h).
 constexpr const char* kUploader = "ParquetArrowBatcher";
 
+// The key of the empty cells' class.
+std::string NullClassKey() { return std::string("\0null", 5); }
+
 // The class of each row of one chunk as a small id (ids assigned in order of
 // first appearance); nulls are a class of their own.
 void AppendClassIds(const arrow::Array& chunk, std::unordered_map<std::string, uint32_t>& ids,
@@ -220,7 +223,7 @@ void AppendClassIds(const arrow::Array& chunk, std::unordered_map<std::string, u
     };
     for (int64_t i = 0; i < chunk.length(); ++i) {
         if (chunk.IsNull(i)) {
-            out.push_back(id_of(std::string("\0null", 5)));
+            out.push_back(id_of(NullClassKey()));
             continue;
         }
         switch (chunk.type_id()) {
@@ -266,7 +269,8 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
                                                             const std::string& stratify_column,
                                                             const std::array<double, 3>& ratios,
                                                             bool shuffle, uint32_t seed,
-                                                            std::string& error, bool quantile_bins) {
+                                                            std::string& error, bool quantile_bins,
+                                                            bool whole_classes) {
     auto split = UnassignedRowSplit(dataset);
     const int groups = dataset.GetNumRowGroups();
     const auto rows = static_cast<int64_t>(split->bucket.size());
@@ -354,6 +358,32 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
         if (!classes_of_group(g)) return nullptr;
         if (class_rows.size() < ids.size()) class_rows.resize(ids.size(), 0);
         for (const auto id : class_of) ++class_rows[id];
+    }
+
+    if (whole_classes) {
+        // Each class whole in one part (AssignGroupParts), numbered in order
+        // of first appearance as a table in memory is.
+        if (ids.count(NullClassKey())) {
+            error = EmptyClassCellsRefusal(stratify_column);
+            return nullptr;
+        }
+        std::vector<SplitGroup> classes;
+        for (size_t c = 0; c < class_rows.size(); ++c) classes.push_back({static_cast<int64_t>(c), c, class_rows[c]});
+        const GroupParts parts = AssignGroupParts(classes, static_cast<float>(ratios[0]), static_cast<float>(ratios[1]),
+                                                  static_cast<float>(ratios[2]), shuffle, seed);
+        error = WholeClassesRefusal(classes.size(), parts.asked, "the label column '" + stratify_column + "'");
+        if (!error.empty()) return nullptr;
+        split->classes = parts.groups;
+        for (int g = 0; g < groups; ++g) {
+            if (!classes_of_group(g)) return nullptr;
+            const auto offset = static_cast<size_t>(split->group_offset[static_cast<size_t>(g)]);
+            for (size_t i = 0; i < class_of.size(); ++i) {
+                const auto bucket = static_cast<uint8_t>(parts.part_of[class_of[i]]);
+                split->bucket[offset + i] = bucket;
+                ++split->counts[bucket];
+            }
+        }
+        return split;
     }
 
     // Pass 2: the shared split rule (split_partitioning.h) row by row in file
@@ -777,7 +807,7 @@ void ParquetArrowBatcher::SetRoleTransform(const RoleTransform& transform) {
 std::vector<std::string> ParquetArrowBatcher::ClassNames() const {
     // A continuous target's columns hold values, not classes.
     if (!target_form_ || (*target_form_ == TargetForm::Float && !label_col_indices_.empty())) return {};
-    if (label_policy_ && !label_policy_->classes.empty()) return label_policy_->classes;
+    if (label_policy_ && !label_policy_->classes.empty()) return label_policy_->AllClassNames();
     // Class numbers from a Text Tokenizer carry their names.
     const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
     const auto field = schema && !label_column_.empty() ? schema->GetFieldByName(label_column_) : nullptr;

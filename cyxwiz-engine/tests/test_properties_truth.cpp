@@ -167,8 +167,9 @@ int main() {
         // WordEmbeddings (TOFIX152) + Max-Abs Scaler, Quantile Transform and
         // Power Transform (TOFIX129 D2) + Hardswish and Hardsigmoid (TOFIX178 1.7) + ReLU6 (TOFIX178 1.9)
         // + Cyx Transformer Decoder (TOFIX124) + Preference Loss (DPO) + Length Regulator (TOFIX251 251.16)
-        // + Cox Loss (TOFIX269 269.1) + Monotonic Alignment (TOFIX251 251.16a) + Mel to Audio (TOFIX251 251.18).
-        Check(covered.size() == 90,
+        // + Cox Loss (TOFIX269 269.1) + Monotonic Alignment (TOFIX251 251.16a) + Mel to Audio (TOFIX251 251.18)
+        // + SI-SDR Loss and Multi-Resolution STFT Loss (TOFIX251 251.21d).
+        Check(covered.size() == 92,
               "the baseline should record each specialized truth-covered node");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::CoxLoss),
               "Cox Loss should be in specialized truth coverage");

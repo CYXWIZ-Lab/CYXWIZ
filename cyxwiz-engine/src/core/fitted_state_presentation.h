@@ -33,8 +33,8 @@ struct Row {
     std::string label;
     std::string text;            // shown before the link, or alone
     int link_node = -1;          // a node to jump to, -1 for none
-    std::string link_text;
-    std::string after;           // shown after the link
+    std::string link_text{};
+    std::string after{};         // shown after the link
 };
 
 struct View {

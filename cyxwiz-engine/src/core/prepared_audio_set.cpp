@@ -224,7 +224,7 @@ std::string RowsChecksum(const int64_t* ids, const int32_t* lengths, const float
 PreparedAudioKind PreparedAudioKindFor(AudioClipMode mode, const AudioPreprocessingConfig& features) {
     // Masks run on the features: only the steps before them need the waveforms. With
     // no feature node the model reads the waveforms themselves.
-    return mode == AudioClipMode::Random || !features.has_feature_node ||
+    return mode == AudioClipMode::Random || !features.has_feature_node || features.reads_waves ||
                    (features.has_augmentation && features.augmentation.OnWaveforms())
                ? PreparedAudioKind::Waveform
                : PreparedAudioKind::Features;

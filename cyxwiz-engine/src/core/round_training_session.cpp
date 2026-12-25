@@ -4,6 +4,7 @@
 #include "executable_model.h"
 #include "label_vocabulary.h"
 #include "sequence_arrow_batcher.h"
+#include "speaker_layers.h"
 #include "split_partitioning.h"
 #include "training_batcher_setup.h"
 #include "training_executor.h"
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace cyxwiz {
 
@@ -76,6 +78,15 @@ std::string MarkedPartRefusal(const ArrowDataset& part) {
            kSplitPartitionColumn + "); a group's rounds train every leased row. Give the group the data before its split";
 }
 
+bool RunHasGrowingMargin(const TrainingConfiguration& config) {
+    const auto grows = [](gui::NodeType type, const std::map<std::string, std::string>& params) {
+        return type == gui::NodeType::AngularMarginLoss && ResolveAngularMargin(params).grow_epochs > 1;
+    };
+    return grows(config.loss_type, config.loss_params) ||
+           std::any_of(config.losses.begin(), config.losses.end(),
+                       [&](const CompiledLoss& loss) { return grows(loss.type, loss.params); });
+}
+
 // What a round cannot honour: these belong to one node training alone.
 std::string RefusalFor(const TrainingConfiguration& config) {
     if (config.sequence_batch.enabled && !config.sequence_batch.create_causal_lm_targets) {
@@ -98,6 +109,14 @@ std::string RefusalFor(const TrainingConfiguration& config) {
     if (UsesTimeToEventTargets(config)) {
         return "a time-to-event run (Cox Loss) compares each row with the rows of its batch and picks its best epoch "
                "by the validation C-index; it trains on one node, not in a group";
+    }
+    if (config.dataset_roles.policy.whole_classes) {
+        return "a Data Split of whole classes numbers the classes of its own Train part, and in a group every worker "
+               "would number its own. Set Parts are made of to Rows, or train on one node";
+    }
+    if (RunHasGrowingMargin(config)) {
+        return "the Angular Margin Loss's margin grows epoch by epoch, and a group's rounds have no epochs. Set Grow "
+               "over to 0, or train on one node";
     }
     // A round's rows are trained once each, in order (rows_done counts them so).
     if (config.balance_classes) {

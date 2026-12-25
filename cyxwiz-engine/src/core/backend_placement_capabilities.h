@@ -38,6 +38,7 @@ inline const char* LayerTypeName(gui::NodeType type) {
         case gui::NodeType::AvgPool1D: return "AvgPool1D";
         case gui::NodeType::GlobalMaxPool: return "GlobalMaxPool";
         case gui::NodeType::GlobalAvgPool: return "GlobalAvgPool";
+        case gui::NodeType::AttentivePool: return "AttentivePool";
         case gui::NodeType::AdaptiveAvgPool: return "AdaptiveAvgPool";
         case gui::NodeType::Flatten: return "Flatten";
         case gui::NodeType::Reshape: return "Reshape";
@@ -75,6 +76,8 @@ inline const char* LayerTypeName(gui::NodeType type) {
         case gui::NodeType::LengthRegulator: return "LengthRegulator";
         case gui::NodeType::MonotonicAlignment: return "MonotonicAlignment";
         case gui::NodeType::DurationAverage: return "DurationAverage";
+        case gui::NodeType::ApplyMask: return "ApplyMask";
+        case gui::NodeType::CosineDense: return "CosineDense";
         case gui::NodeType::LinearAttention: return "LinearAttention";
         case gui::NodeType::ConvTranspose2D: return "ConvTranspose2D";
         case gui::NodeType::Upsample: return "Upsample";
@@ -140,7 +143,10 @@ inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::Nod
         case gui::NodeType::LengthRegulator:  // one batched matmul (alignment x encodings)
         case gui::NodeType::MonotonicAlignment:  // the score's one batched matmul, then the search
         case gui::NodeType::DurationAverage:  // one batched matmul (alignment transposed x values)
+        case gui::NodeType::CosineDense:  // unit rows x unit weights
             return F::DenseMatmul;
+        case gui::NodeType::ApplyMask:  // Fourier transforms of the clips' frames, there and back
+            return F::Transform;
         case gui::NodeType::Embedding:
             return F::EmbeddingIndexing;
         case gui::NodeType::BatchNorm:
@@ -162,6 +168,7 @@ inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::Nod
         case gui::NodeType::AvgPool1D:
         case gui::NodeType::GlobalMaxPool:
         case gui::NodeType::GlobalAvgPool:
+        case gui::NodeType::AttentivePool:
         case gui::NodeType::AdaptiveAvgPool:
             return F::ConvolutionPooling;
         case gui::NodeType::ReLU:
@@ -208,7 +215,9 @@ inline bool IsKnownArrayFireTensorLayer(gui::NodeType type) {
         case gui::NodeType::AvgPool1D:
         case gui::NodeType::GlobalMaxPool:
         case gui::NodeType::GlobalAvgPool:
+        case gui::NodeType::AttentivePool:
         case gui::NodeType::AdaptiveAvgPool:
+        case gui::NodeType::CosineDense:
         case gui::NodeType::Flatten:
         case gui::NodeType::Reshape:
         case gui::NodeType::View:
@@ -249,6 +258,7 @@ inline bool IsKnownArrayFireTensorLayer(gui::NodeType type) {
         case gui::NodeType::LengthRegulator:
         case gui::NodeType::MonotonicAlignment:  // BatchMatMul, sums, lookups
         case gui::NodeType::DurationAverage:
+        case gui::NodeType::ApplyMask:
         case gui::NodeType::TransformerEncoder:
         case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:

@@ -6,6 +6,7 @@
 // say the same words.
 
 #include "class_words.h"
+#include "pair_scores_chart.h"
 #include "test_executor.h"
 
 #include <string>
@@ -24,7 +25,15 @@ struct Chip {
 struct Tile {
     std::string value;
     std::string label;
-    std::string help;  // hover text; empty: none
+    std::string help{};  // hover text; empty: none
+};
+
+// A tile of the model's own measure (run_measure.h): its name above the value,
+// the detail under it ("SI-SDR gain", "+8.2 dB", "mean of 1200 clips").
+struct MeasureTile {
+    std::string name;
+    std::string value;
+    std::string detail;
 };
 
 struct ClassRow {
@@ -54,13 +63,16 @@ struct ComparisonRow {
 };
 
 struct View {
-    std::string kind;              // "classification", "regression", "causal_lm", "metric_learning"
+    std::string kind;              // "classification", "regression", "causal_lm", "metric_learning"; RunMeasure::task
     bool classification = false;   // the class tabs apply
     std::string headline;          // "Accuracy 61.04%", "MAE 0.1234", "Token accuracy 41.20%"
     Tone headline_tone = Tone::Neutral;
     std::string subtitle;          // "5,311 test samples, 1.50 s"
     std::string note;              // quick test, 1-NN explanation
+    Tone note_tone = Tone::Neutral;  // Warning: a part was tested, or a figure is missing
     std::vector<Chip> chips;
+    std::vector<MeasureTile> measure_tiles;  // the model's own measure and its figures; empty: none to show so
+    PairScoresChart pair_scores;             // Pair Metrics over every pair of the test rows
     std::vector<Tile> tiles;
     std::vector<std::pair<std::string, std::string>> facts;  // best / worst classes, pair and retrieval metrics, regression bias
     std::vector<ClassRow> classes;

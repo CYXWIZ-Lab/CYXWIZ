@@ -79,7 +79,8 @@ struct PreparedAudioSpec {
 };
 
 // The kind a run needs: Waveform for a Random window, an Audio Augmentation
-// with a step on the waveforms, or no feature node (the model reads the raw waveform);
+// with a step on the waveforms, a graph that reads the sound beside its features
+// (reads_waves), or no feature node (the model reads the raw waveform);
 // Features otherwise (masks alone included).
 PreparedAudioKind PreparedAudioKindFor(AudioClipMode mode, const AudioPreprocessingConfig& features);
 

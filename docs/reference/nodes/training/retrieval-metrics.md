@@ -17,7 +17,7 @@ related:
 
 Measures how well a metric model finds rows of the same class among their nearest neighbours.
 
-Side node on the encoder output of a Pair / Triplet Dataset Builder graph. At every validated epoch (validation rows), at the end of training (held-out test rows) and in the Test step, every row is a query against all the other rows (leave-one-out, Euclidean distance; up to 4096 rows): Recall@k is the share of queries with a same-class row among their k nearest, MRR the mean of 1 / rank of the first same-class row, 1-NN agreement the share whose nearest row is of their class. Cosine Embedding models are measured on L2-normalised embeddings.
+Side node on any layer that gives one row of numbers per data row: the encoder output of a Pair / Triplet Dataset Builder graph, or a layer in the middle of a classification graph. At every validated epoch (validation rows), at the end of training (held-out test rows) and in the Test step, every row is a query against all the other rows (leave-one-out, Euclidean distance; up to 4096 rows): Recall@k is the share of queries with a same-class row among their k nearest, MRR the mean of 1 / rank of the first same-class row, 1-NN agreement the share whose nearest row is of their class. Cosine Embedding models are measured on L2-normalised embeddings.
 
 | | |
 | --- | --- |
@@ -30,7 +30,7 @@ Side node on the encoder output of a Pair / Triplet Dataset Builder graph. At ev
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Embeddings** | Tensor | Yes | 1 | The encoder output (the layer that feeds the loss) |
+| **Embeddings** | Tensor | Yes | 1 | One row of numbers per data row: the encoder output of a Pair / Triplet Dataset Builder graph, or any layer of a classification graph that gives one row of numbers, such as the Dense before the Cosine Dense |
 | **Class IDs** | Labels | Yes | 1 | Class ids from the Data node's label column |
 
 ## Outputs

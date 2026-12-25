@@ -26,6 +26,11 @@
 //   Train rows do not have is refused at run start, naming the role, the
 //   value and its rows (owner Q14). With numbers kept as they are (0..K-1),
 //   every class number below K is a class of the model.
+// - Whole classes apart (the Data Split's Parts are made of): no class is in
+//   two parts, so Validation and Test hold other classes than Train. The
+//   Train classes are always numbered 0..K-1 in the order above (never kept as
+//   they are), and the other parts' classes from K on in the same order: ids
+//   that tell the rows' classes apart, and no class of the model.
 //
 // PyTorch is the behaviour reference: nn.CrossEntropyLoss takes integer
 // class targets only ("expected scalar type Long but found Float") and
@@ -92,6 +97,27 @@ struct LabelPolicy {
     // accepted because the class numbers are kept as they are (owner Q-b1):
     // one warning per part, logged once with the policy.
     std::vector<std::string> warnings;
+    // Whole classes apart: the names of the classes only Validation or Test
+    // hold, numbered on from `classes` (K, K + 1, ...). Empty for every other
+    // run.
+    std::vector<std::string> other_classes;
+    // Whole classes apart on an image or audio set: the run's class of each of
+    // the set's own class numbers (its folders in order). Empty: they are the
+    // run's.
+    std::vector<int32_t> item_classes;
+
+    // The run's class of an image or audio set's class number.
+    int32_t RunClassOf(int item_class) const {
+        return item_class >= 0 && static_cast<size_t>(item_class) < item_classes.size()
+                   ? item_classes[static_cast<size_t>(item_class)]
+                   : item_class;
+    }
+    // The class names by class number: `classes`, then the other parts' own.
+    std::vector<std::string> AllClassNames() const {
+        std::vector<std::string> names = classes;
+        names.insert(names.end(), other_classes.begin(), other_classes.end());
+        return names;
+    }
 
     // The class of a label cell. Throws, naming the column, the value and
     // (when given) the role and row, for a value that is no class of the run.
@@ -116,8 +142,10 @@ LabelClassSummary SummarizeLabelClasses(const arrow::ChunkedArray& column, size_
 // 1 Validation, 2 Test; any other part is skipped.
 class LabelPass {
 public:
-    // `outputs`: the model's class outputs (0: not known).
-    LabelPass(LabelMode mode, std::string column, size_t outputs);
+    // `outputs`: the model's class outputs (0: not known). `whole_classes`: no
+    // class is in two parts (see above): the Validation and Test classes are
+    // numbered on from the Train ones instead of refused.
+    LabelPass(LabelMode mode, std::string column, size_t outputs, bool whole_classes = false);
 
     // `parts`: one per cell of the column, or nullptr for all Train.
     void Add(const arrow::ChunkedArray& column, const int8_t* parts = nullptr);
@@ -151,10 +179,13 @@ private:
         bool more = false;  // more different values than kept
     };
     void AddCell(int8_t part, const arrow::Array& chunk, int64_t i);
+    // Whole classes apart: the Validation and Test classes, from K on.
+    void NumberOtherClasses(LabelPolicy& policy) const;
 
     LabelMode mode_;
     std::string column_;
     size_t outputs_;
+    bool whole_classes_;
     size_t keep_;  // different values kept per part
     Part parts_[3];
 };

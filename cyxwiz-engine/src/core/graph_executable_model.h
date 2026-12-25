@@ -8,6 +8,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -55,6 +56,7 @@ public:
     // forward, or for a pin the forward did not fill.
     Tensor OutputOf(int node_id, int pin_id) const override;
     Tensor BackwardHeads(const std::vector<Tensor>& head_gradients) override;
+    void StopAfterNode(std::optional<int> node_id) override;
     void SetTraining(bool training) override;
 
     std::map<std::string, Tensor> GetParameters() override;
@@ -124,6 +126,8 @@ private:
     std::vector<int> layer_node_ids_;
     std::vector<int> graph_op_node_ids_;
     std::map<std::pair<int, int>, CachedTensor> tensor_cache_;
+    std::optional<int> stop_after_;  // the node a forward stops after
+    std::set<int> stop_nodes_;       // and the nodes it needs, itself included
     CachedTensor data_steps_;  // this forward's rows as steps, once an edge asked for them
     std::vector<size_t> data_rows_shape_;  // the shape of the rows they were turned from
     // The modules the last BackwardHeads ran a backward of. A layer it did

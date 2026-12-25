@@ -4,6 +4,7 @@
 #include "graph_run_identity.h"
 #include "loss_node_types.h"
 #include "language_model_checkpoints.h"
+#include "run_measure.h"
 #include "training_parameter_contract.h"
 
 #include <algorithm>
@@ -147,9 +148,20 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const Resu
         add("Saved (UTC)", row.saved);
         add("Trained on", summary.plan.execution_device);
         if (summary.plan.epochs > 0) add("Planned", std::to_string(summary.plan.epochs) + " epochs");
-        if (summary.best)
-            add("Best so far", summary.best->folder + " (validation loss " + LossText(summary.best->val_loss) + ")");
+        // A run with a measure of its own is judged by it, and may have no
+        // validation loss.
+        const auto measure = RunMeasureByKey(summary.measure);
+        if (summary.best) {
+            std::string judged;
+            if (measure && summary.best_val_measure)
+                judged = " (validation " + MeasureMidName(*measure) + " " + MeasureText(*measure, *summary.best_val_measure) + ")";
+            else if (std::isfinite(summary.best->val_loss))
+                judged = " (validation loss " + LossText(summary.best->val_loss) + ")";
+            add("Best so far", summary.best->folder + judged);
+        }
         if (summary.val_loss_known) add("Last validation loss", LossText(summary.val_loss));
+        if (measure && summary.last_val_measure)
+            add(("Last validation " + MeasureMidName(*measure)).c_str(), MeasureText(*measure, *summary.last_val_measure));
         add("Optimizer", summary.plan.optimizer);
         if (summary.plan.batch_size > 0) add("Batch size", std::to_string(summary.plan.batch_size));
         if (!summary.not_exact.empty()) add("Not exact", summary.not_exact);
@@ -183,6 +195,14 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         reward = rewards[i - first];
         return true;
     };
+    // The measure's value of entry `i` of a loss history of `losses` entries;
+    // a shorter series covers the latest ones, as above.
+    const auto measure_at = [](size_t i, size_t losses, const std::vector<float>& values) -> std::optional<double> {
+        if (values.empty() || values.size() > losses || i >= losses) return std::nullopt;
+        const size_t first = losses - values.size();
+        if (i < first || !std::isfinite(values[i - first])) return std::nullopt;
+        return static_cast<double>(values[i - first]);
+    };
     for (int epoch = 1; epoch <= completed; ++epoch) {
         const size_t i = static_cast<size_t>(epoch - 1);
         if (i >= restored.loss_history.size()) break;
@@ -197,20 +217,28 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         if (e.train_losses.size() != restored.loss_histories.size()) e.train_losses.clear();
         e.has_margin = preference_at(i, restored.loss_history.size(), restored.margin_history,
                                      restored.reward_accuracy_history, e.train_margin, e.train_reward_accuracy);
+        e.train_measure = measure_at(i, restored.loss_history.size(), restored.measure_history);
         out.push_back(e);
     }
-    // The validation series: one entry for each epoch that validated.
+    // The validation series: one entry for each epoch that validated. A run
+    // whose Validation classes are not in Train has its measure and no loss.
+    const size_t validations =
+        restored.val_loss_history.empty() ? restored.val_measure_history.size() : restored.val_loss_history.size();
     const int freq = std::max(1, restored.plan.validation_freq);
     std::vector<size_t> validated;
-    if (restored.val_loss_history.size() >= out.size()) {
+    if (validations >= out.size()) {
         for (size_t i = 0; i < out.size(); ++i) validated.push_back(i);
     } else {
         for (size_t i = 0; i < out.size(); ++i)
             if (out[i].epoch % freq == 0) validated.push_back(i);
     }
-    for (size_t v = 0; v < validated.size() && v < restored.val_loss_history.size(); ++v) {
+    for (size_t v = 0; v < validated.size() && v < validations; ++v) {
         ResumedEpoch& e = out[validated[v]];
-        e.val_loss = at(restored.val_loss_history, v);
+        if (restored.val_loss_history.empty()) {
+            e.val_measure = measure_at(v, validations, restored.val_measure_history);
+            continue;
+        }
+        e.val_loss = static_cast<double>(restored.val_loss_history[v]);
         e.val_accuracy = at(restored.val_accuracy_history, v);
         e.val_mae = at(restored.val_mae_history, v);
         e.val_rmse = at(restored.val_rmse_history, v);
@@ -219,6 +247,7 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         if (e.val_losses.size() != restored.loss_histories.size()) e.val_losses.clear();
         e.has_val_margin = preference_at(v, restored.val_loss_history.size(), restored.val_margin_history,
                                          restored.val_reward_accuracy_history, e.val_margin, e.val_reward_accuracy);
+        e.val_measure = measure_at(v, restored.val_loss_history.size(), restored.val_measure_history);
     }
     return out;
 }

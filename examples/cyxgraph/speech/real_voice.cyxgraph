@@ -1,0 +1,1780 @@
+{
+  "version": "2.1",
+  "data_boundary_version": 2,
+  "data_validator_contract_version": 2,
+  "evaluation_table_contract_version": 2,
+  "classical_tree_table_contract_version": 2,
+  "framework": 0,
+  "execution_mode": 1,
+  "workflow_description": "Text to speech in one real voice, from recordings and their text alone. A Monotonic Alignment finds which frames each character lasts while the model trains; the pitch is measured from the recordings, and a head learns it from the text. make_ljspeech_voice.py in examples/datasets fetches the recordings. See REAL_VOICE.md beside this graph.",
+  "groups": [],
+  "annotations": [],
+  "nodes": [
+    {
+      "id": 1,
+      "type": 157,
+      "name": "LJSpeech",
+      "pos_x": 0,
+      "pos_y": 300,
+      "parameters": {
+        "dataset_name": "ljspeech",
+        "source_type": "file",
+        "file_path": "examples/datasets/ljspeech/utterances.csv",
+        "file_type": "csv",
+        "file_category": "paired_speech",
+        "has_header": "true",
+        "sample_rate": "22050",
+        "audio_durations": "align",
+        "audio_lowercase": "true"
+      }
+    },
+    {
+      "id": 2,
+      "type": 106,
+      "name": "Data Split",
+      "pos_x": 230,
+      "pos_y": 300,
+      "parameters": {
+        "train_ratio": "0.96",
+        "val_ratio": "0.02",
+        "test_ratio": "0.02",
+        "shuffle": "true",
+        "stratified": "false"
+      }
+    },
+    {
+      "id": 3,
+      "type": 104,
+      "name": "Data Loader",
+      "pos_x": 460,
+      "pos_y": 300,
+      "parameters": {
+        "batch_size": "16",
+        "epochs": "30",
+        "batch_parts": "paired_speech",
+        "early_stopping_patience": "0",
+        "log_interval": "20",
+        "model_seed": "7"
+      }
+    },
+    {
+      "id": 4,
+      "type": 21,
+      "name": "Text embedding",
+      "pos_x": 690,
+      "pos_y": 0,
+      "parameters": {
+        "num_embeddings": "64",
+        "embedding_dim": "192"
+      }
+    },
+    {
+      "id": 5,
+      "type": 28,
+      "name": "Text positions",
+      "pos_x": 920,
+      "pos_y": 0,
+      "parameters": {
+        "d_model": "192",
+        "max_sequence_length": "1000",
+        "encoding_type": "sinusoidal"
+      }
+    },
+    {
+      "id": 6,
+      "type": 26,
+      "name": "Text encoder 1",
+      "pos_x": 1150,
+      "pos_y": 0,
+      "parameters": {
+        "d_model": "192",
+        "num_heads": "2",
+        "dim_feedforward": "192",
+        "dropout": "0.1",
+        "norm_first": "true"
+      }
+    },
+    {
+      "id": 7,
+      "type": 11,
+      "name": "Text encoder 1: norm",
+      "pos_x": 1150,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 8,
+      "type": 1,
+      "name": "Text encoder 1: Conv1D",
+      "pos_x": 1380,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "288",
+        "kernel_size": "5",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 9,
+      "type": 29,
+      "name": "Text encoder 1: ReLU",
+      "pos_x": 1610,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 10,
+      "type": 1,
+      "name": "Text encoder 1: Conv1D back",
+      "pos_x": 1840,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "1",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 11,
+      "type": 14,
+      "name": "Text encoder 1: Dropout",
+      "pos_x": 2070,
+      "pos_y": -170,
+      "parameters": {
+        "rate": "0.1"
+      }
+    },
+    {
+      "id": 12,
+      "type": 47,
+      "name": "Text encoder 1: Add",
+      "pos_x": 2300,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 13,
+      "type": 26,
+      "name": "Text encoder 2",
+      "pos_x": 2530,
+      "pos_y": 0,
+      "parameters": {
+        "d_model": "192",
+        "num_heads": "2",
+        "dim_feedforward": "192",
+        "dropout": "0.1",
+        "norm_first": "true"
+      }
+    },
+    {
+      "id": 14,
+      "type": 11,
+      "name": "Text encoder 2: norm",
+      "pos_x": 2530,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 15,
+      "type": 1,
+      "name": "Text encoder 2: Conv1D",
+      "pos_x": 2760,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "288",
+        "kernel_size": "5",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 16,
+      "type": 29,
+      "name": "Text encoder 2: ReLU",
+      "pos_x": 2990,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 17,
+      "type": 1,
+      "name": "Text encoder 2: Conv1D back",
+      "pos_x": 3220,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "1",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 18,
+      "type": 14,
+      "name": "Text encoder 2: Dropout",
+      "pos_x": 3450,
+      "pos_y": -170,
+      "parameters": {
+        "rate": "0.1"
+      }
+    },
+    {
+      "id": 19,
+      "type": 47,
+      "name": "Text encoder 2: Add",
+      "pos_x": 3680,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 20,
+      "type": 26,
+      "name": "Text encoder 3",
+      "pos_x": 3910,
+      "pos_y": 0,
+      "parameters": {
+        "d_model": "192",
+        "num_heads": "2",
+        "dim_feedforward": "192",
+        "dropout": "0.1",
+        "norm_first": "true"
+      }
+    },
+    {
+      "id": 21,
+      "type": 11,
+      "name": "Text encoder 3: norm",
+      "pos_x": 3910,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 22,
+      "type": 1,
+      "name": "Text encoder 3: Conv1D",
+      "pos_x": 4140,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "288",
+        "kernel_size": "5",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 23,
+      "type": 29,
+      "name": "Text encoder 3: ReLU",
+      "pos_x": 4370,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 24,
+      "type": 1,
+      "name": "Text encoder 3: Conv1D back",
+      "pos_x": 4600,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "1",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 25,
+      "type": 14,
+      "name": "Text encoder 3: Dropout",
+      "pos_x": 4830,
+      "pos_y": -170,
+      "parameters": {
+        "rate": "0.1"
+      }
+    },
+    {
+      "id": 26,
+      "type": 47,
+      "name": "Text encoder 3: Add",
+      "pos_x": 5060,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 27,
+      "type": 11,
+      "name": "Text norm",
+      "pos_x": 5290,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 28,
+      "type": 149,
+      "name": "Mel",
+      "pos_x": 690,
+      "pos_y": 480,
+      "parameters": {
+        "n_fft": "1024",
+        "hop_length": "256",
+        "n_mels": "80",
+        "fmin": "0",
+        "fmax": "8000",
+        "mel_scale": "slaney",
+        "mel_norm": "slaney",
+        "power": "1",
+        "scale": "log",
+        "floor": "1e-5"
+      }
+    },
+    {
+      "id": 29,
+      "type": 108,
+      "name": "Normalize Mel",
+      "pos_x": 920,
+      "pos_y": 480,
+      "parameters": {
+        "statistics": "per_bin"
+      }
+    },
+    {
+      "id": 30,
+      "type": 20,
+      "name": "Means head",
+      "pos_x": 5520,
+      "pos_y": 300,
+      "parameters": {
+        "units": "80"
+      }
+    },
+    {
+      "id": 31,
+      "type": 397,
+      "name": "Aligner",
+      "pos_x": 5750,
+      "pos_y": 380,
+      "parameters": {}
+    },
+    {
+      "id": 32,
+      "type": 395,
+      "name": "Means on frames",
+      "pos_x": 5980,
+      "pos_y": 300,
+      "parameters": {}
+    },
+    {
+      "id": 33,
+      "type": 72,
+      "name": "Means loss",
+      "pos_x": 6210,
+      "pos_y": 300,
+      "parameters": {}
+    },
+    {
+      "id": 34,
+      "type": 1,
+      "name": "Duration 1: Conv1D",
+      "pos_x": 5520,
+      "pos_y": -400,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "3",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 35,
+      "type": 29,
+      "name": "Duration 1: ReLU",
+      "pos_x": 5750,
+      "pos_y": -400,
+      "parameters": {}
+    },
+    {
+      "id": 36,
+      "type": 11,
+      "name": "Duration 1: norm",
+      "pos_x": 5980,
+      "pos_y": -400,
+      "parameters": {}
+    },
+    {
+      "id": 37,
+      "type": 14,
+      "name": "Duration 1: Dropout",
+      "pos_x": 6210,
+      "pos_y": -400,
+      "parameters": {
+        "rate": "0.2"
+      }
+    },
+    {
+      "id": 38,
+      "type": 1,
+      "name": "Duration 2: Conv1D",
+      "pos_x": 6440,
+      "pos_y": -400,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "3",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 39,
+      "type": 29,
+      "name": "Duration 2: ReLU",
+      "pos_x": 6670,
+      "pos_y": -400,
+      "parameters": {}
+    },
+    {
+      "id": 40,
+      "type": 11,
+      "name": "Duration 2: norm",
+      "pos_x": 6900,
+      "pos_y": -400,
+      "parameters": {}
+    },
+    {
+      "id": 41,
+      "type": 14,
+      "name": "Duration 2: Dropout",
+      "pos_x": 7130,
+      "pos_y": -400,
+      "parameters": {
+        "rate": "0.2"
+      }
+    },
+    {
+      "id": 42,
+      "type": 20,
+      "name": "Duration head",
+      "pos_x": 7360,
+      "pos_y": -400,
+      "parameters": {
+        "units": "1"
+      }
+    },
+    {
+      "id": 43,
+      "type": 72,
+      "name": "Duration loss",
+      "pos_x": 7590,
+      "pos_y": -400,
+      "parameters": {
+        "targets": "log1p",
+        "loss_weight": "0.2"
+      }
+    },
+    {
+      "id": 44,
+      "type": 395,
+      "name": "Decoder frames",
+      "pos_x": 7130,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 45,
+      "type": 400,
+      "name": "Pitch",
+      "pos_x": 690,
+      "pos_y": 700,
+      "parameters": {
+        "fmin": "65",
+        "fmax": "600",
+        "voicing_threshold": "0.3",
+        "normalization": "whole_set"
+      }
+    },
+    {
+      "id": 46,
+      "type": 401,
+      "name": "Pitch average",
+      "pos_x": 6440,
+      "pos_y": 600,
+      "parameters": {}
+    },
+    {
+      "id": 47,
+      "type": 1,
+      "name": "Pitch conv",
+      "pos_x": 6670,
+      "pos_y": 600,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "3",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 48,
+      "type": 47,
+      "name": "With pitch",
+      "pos_x": 6900,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 49,
+      "type": 28,
+      "name": "Frame positions",
+      "pos_x": 7360,
+      "pos_y": 0,
+      "parameters": {
+        "d_model": "192",
+        "max_sequence_length": "3000",
+        "encoding_type": "sinusoidal"
+      }
+    },
+    {
+      "id": 50,
+      "type": 26,
+      "name": "Frame decoder 1",
+      "pos_x": 7590,
+      "pos_y": 0,
+      "parameters": {
+        "d_model": "192",
+        "num_heads": "2",
+        "dim_feedforward": "192",
+        "dropout": "0.1",
+        "norm_first": "true"
+      }
+    },
+    {
+      "id": 51,
+      "type": 11,
+      "name": "Frame decoder 1: norm",
+      "pos_x": 7590,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 52,
+      "type": 1,
+      "name": "Frame decoder 1: Conv1D",
+      "pos_x": 7820,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "288",
+        "kernel_size": "9",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 53,
+      "type": 29,
+      "name": "Frame decoder 1: ReLU",
+      "pos_x": 8050,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 54,
+      "type": 1,
+      "name": "Frame decoder 1: Conv1D back",
+      "pos_x": 8280,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "1",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 55,
+      "type": 14,
+      "name": "Frame decoder 1: Dropout",
+      "pos_x": 8510,
+      "pos_y": -170,
+      "parameters": {
+        "rate": "0.1"
+      }
+    },
+    {
+      "id": 56,
+      "type": 47,
+      "name": "Frame decoder 1: Add",
+      "pos_x": 8740,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 57,
+      "type": 26,
+      "name": "Frame decoder 2",
+      "pos_x": 8970,
+      "pos_y": 0,
+      "parameters": {
+        "d_model": "192",
+        "num_heads": "2",
+        "dim_feedforward": "192",
+        "dropout": "0.1",
+        "norm_first": "true"
+      }
+    },
+    {
+      "id": 58,
+      "type": 11,
+      "name": "Frame decoder 2: norm",
+      "pos_x": 8970,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 59,
+      "type": 1,
+      "name": "Frame decoder 2: Conv1D",
+      "pos_x": 9200,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "288",
+        "kernel_size": "9",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 60,
+      "type": 29,
+      "name": "Frame decoder 2: ReLU",
+      "pos_x": 9430,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 61,
+      "type": 1,
+      "name": "Frame decoder 2: Conv1D back",
+      "pos_x": 9660,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "1",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 62,
+      "type": 14,
+      "name": "Frame decoder 2: Dropout",
+      "pos_x": 9890,
+      "pos_y": -170,
+      "parameters": {
+        "rate": "0.1"
+      }
+    },
+    {
+      "id": 63,
+      "type": 47,
+      "name": "Frame decoder 2: Add",
+      "pos_x": 10120,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 64,
+      "type": 26,
+      "name": "Frame decoder 3",
+      "pos_x": 10350,
+      "pos_y": 0,
+      "parameters": {
+        "d_model": "192",
+        "num_heads": "2",
+        "dim_feedforward": "192",
+        "dropout": "0.1",
+        "norm_first": "true"
+      }
+    },
+    {
+      "id": 65,
+      "type": 11,
+      "name": "Frame decoder 3: norm",
+      "pos_x": 10350,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 66,
+      "type": 1,
+      "name": "Frame decoder 3: Conv1D",
+      "pos_x": 10580,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "288",
+        "kernel_size": "9",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 67,
+      "type": 29,
+      "name": "Frame decoder 3: ReLU",
+      "pos_x": 10810,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 68,
+      "type": 1,
+      "name": "Frame decoder 3: Conv1D back",
+      "pos_x": 11040,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "1",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 69,
+      "type": 14,
+      "name": "Frame decoder 3: Dropout",
+      "pos_x": 11270,
+      "pos_y": -170,
+      "parameters": {
+        "rate": "0.1"
+      }
+    },
+    {
+      "id": 70,
+      "type": 47,
+      "name": "Frame decoder 3: Add",
+      "pos_x": 11500,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 71,
+      "type": 26,
+      "name": "Frame decoder 4",
+      "pos_x": 11730,
+      "pos_y": 0,
+      "parameters": {
+        "d_model": "192",
+        "num_heads": "2",
+        "dim_feedforward": "192",
+        "dropout": "0.1",
+        "norm_first": "true"
+      }
+    },
+    {
+      "id": 72,
+      "type": 11,
+      "name": "Frame decoder 4: norm",
+      "pos_x": 11730,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 73,
+      "type": 1,
+      "name": "Frame decoder 4: Conv1D",
+      "pos_x": 11960,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "288",
+        "kernel_size": "9",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 74,
+      "type": 29,
+      "name": "Frame decoder 4: ReLU",
+      "pos_x": 12190,
+      "pos_y": -170,
+      "parameters": {}
+    },
+    {
+      "id": 75,
+      "type": 1,
+      "name": "Frame decoder 4: Conv1D back",
+      "pos_x": 12420,
+      "pos_y": -170,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "1",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 76,
+      "type": 14,
+      "name": "Frame decoder 4: Dropout",
+      "pos_x": 12650,
+      "pos_y": -170,
+      "parameters": {
+        "rate": "0.1"
+      }
+    },
+    {
+      "id": 77,
+      "type": 47,
+      "name": "Frame decoder 4: Add",
+      "pos_x": 12880,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 78,
+      "type": 11,
+      "name": "Frame norm",
+      "pos_x": 13110,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 79,
+      "type": 20,
+      "name": "Mel head",
+      "pos_x": 13340,
+      "pos_y": 0,
+      "parameters": {
+        "units": "80"
+      }
+    },
+    {
+      "id": 80,
+      "type": 76,
+      "name": "Mel loss",
+      "pos_x": 13570,
+      "pos_y": 120,
+      "parameters": {}
+    },
+    {
+      "id": 81,
+      "type": 399,
+      "name": "Speech",
+      "pos_x": 13570,
+      "pos_y": -140,
+      "parameters": {
+        "griffin_lim_steps": "60",
+        "momentum": "0.99",
+        "refine_steps": "50"
+      }
+    },
+    {
+      "id": 82,
+      "type": 82,
+      "name": "AdamW",
+      "pos_x": 13800,
+      "pos_y": 120,
+      "parameters": {
+        "learning_rate": "0.0005",
+        "beta1": "0.9",
+        "beta2": "0.98",
+        "weight_decay": "0.01",
+        "lr_schedule": "warmup_cosine",
+        "warmup_ratio": "0.05",
+        "min_lr_ratio": "0.05",
+        "grad_clip_norm": "1.0"
+      }
+    },
+    {
+      "id": 83,
+      "type": 1,
+      "name": "Pitch 1: Conv1D",
+      "pos_x": 5520,
+      "pos_y": 860,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "3",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 84,
+      "type": 29,
+      "name": "Pitch 1: ReLU",
+      "pos_x": 5750,
+      "pos_y": 860,
+      "parameters": {}
+    },
+    {
+      "id": 85,
+      "type": 11,
+      "name": "Pitch 1: norm",
+      "pos_x": 5980,
+      "pos_y": 860,
+      "parameters": {}
+    },
+    {
+      "id": 86,
+      "type": 14,
+      "name": "Pitch 1: Dropout",
+      "pos_x": 6210,
+      "pos_y": 860,
+      "parameters": {
+        "rate": "0.2"
+      }
+    },
+    {
+      "id": 87,
+      "type": 1,
+      "name": "Pitch 2: Conv1D",
+      "pos_x": 6440,
+      "pos_y": 860,
+      "parameters": {
+        "filters": "192",
+        "kernel_size": "3",
+        "stride": "1",
+        "padding": "same"
+      }
+    },
+    {
+      "id": 88,
+      "type": 29,
+      "name": "Pitch 2: ReLU",
+      "pos_x": 6670,
+      "pos_y": 860,
+      "parameters": {}
+    },
+    {
+      "id": 89,
+      "type": 11,
+      "name": "Pitch 2: norm",
+      "pos_x": 6900,
+      "pos_y": 860,
+      "parameters": {}
+    },
+    {
+      "id": 90,
+      "type": 14,
+      "name": "Pitch 2: Dropout",
+      "pos_x": 7130,
+      "pos_y": 860,
+      "parameters": {
+        "rate": "0.2"
+      }
+    },
+    {
+      "id": 91,
+      "type": 20,
+      "name": "Pitch head",
+      "pos_x": 7360,
+      "pos_y": 860,
+      "parameters": {
+        "units": "1"
+      }
+    },
+    {
+      "id": 92,
+      "type": 72,
+      "name": "Pitch loss",
+      "pos_x": 7590,
+      "pos_y": 860,
+      "parameters": {
+        "loss_weight": "0.1"
+      }
+    }
+  ],
+  "links": [
+    {
+      "id": 1,
+      "from_node": 1,
+      "to_node": 2,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 2,
+      "from_node": 2,
+      "to_node": 3,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 3,
+      "from_node": 3,
+      "to_node": 4,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 4,
+      "from_node": 4,
+      "to_node": 5,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 5,
+      "from_node": 5,
+      "to_node": 6,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 6,
+      "from_node": 6,
+      "to_node": 7,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 7,
+      "from_node": 7,
+      "to_node": 8,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 8,
+      "from_node": 8,
+      "to_node": 9,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 9,
+      "from_node": 9,
+      "to_node": 10,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 10,
+      "from_node": 10,
+      "to_node": 11,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 11,
+      "from_node": 6,
+      "to_node": 12,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 12,
+      "from_node": 11,
+      "to_node": 12,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 13,
+      "from_node": 12,
+      "to_node": 13,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 14,
+      "from_node": 13,
+      "to_node": 14,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 15,
+      "from_node": 14,
+      "to_node": 15,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 16,
+      "from_node": 15,
+      "to_node": 16,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 17,
+      "from_node": 16,
+      "to_node": 17,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 18,
+      "from_node": 17,
+      "to_node": 18,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 19,
+      "from_node": 13,
+      "to_node": 19,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 20,
+      "from_node": 18,
+      "to_node": 19,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 21,
+      "from_node": 19,
+      "to_node": 20,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 22,
+      "from_node": 20,
+      "to_node": 21,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 23,
+      "from_node": 21,
+      "to_node": 22,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 24,
+      "from_node": 22,
+      "to_node": 23,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 25,
+      "from_node": 23,
+      "to_node": 24,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 26,
+      "from_node": 24,
+      "to_node": 25,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 27,
+      "from_node": 20,
+      "to_node": 26,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 28,
+      "from_node": 25,
+      "to_node": 26,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 29,
+      "from_node": 26,
+      "to_node": 27,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 30,
+      "from_node": 3,
+      "to_node": 28,
+      "from_pin_index": 2,
+      "to_pin_index": 0
+    },
+    {
+      "id": 31,
+      "from_node": 28,
+      "to_node": 29,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 32,
+      "from_node": 27,
+      "to_node": 30,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 33,
+      "from_node": 30,
+      "to_node": 31,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 34,
+      "from_node": 29,
+      "to_node": 31,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 35,
+      "from_node": 30,
+      "to_node": 32,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 36,
+      "from_node": 31,
+      "to_node": 32,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 37,
+      "from_node": 32,
+      "to_node": 33,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 38,
+      "from_node": 29,
+      "to_node": 33,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 39,
+      "from_node": 27,
+      "to_node": 34,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 40,
+      "from_node": 34,
+      "to_node": 35,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 41,
+      "from_node": 35,
+      "to_node": 36,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 42,
+      "from_node": 36,
+      "to_node": 37,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 43,
+      "from_node": 37,
+      "to_node": 38,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 44,
+      "from_node": 38,
+      "to_node": 39,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 45,
+      "from_node": 39,
+      "to_node": 40,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 46,
+      "from_node": 40,
+      "to_node": 41,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 47,
+      "from_node": 41,
+      "to_node": 42,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 48,
+      "from_node": 42,
+      "to_node": 43,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 49,
+      "from_node": 31,
+      "to_node": 43,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 50,
+      "from_node": 3,
+      "to_node": 45,
+      "from_pin_index": 2,
+      "to_pin_index": 0
+    },
+    {
+      "id": 51,
+      "from_node": 45,
+      "to_node": 46,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 52,
+      "from_node": 45,
+      "to_node": 46,
+      "from_pin_index": 1,
+      "to_pin_index": 1
+    },
+    {
+      "id": 53,
+      "from_node": 31,
+      "to_node": 46,
+      "from_pin_index": 0,
+      "to_pin_index": 2
+    },
+    {
+      "id": 54,
+      "from_node": 46,
+      "to_node": 47,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 55,
+      "from_node": 27,
+      "to_node": 48,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 56,
+      "from_node": 47,
+      "to_node": 48,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 57,
+      "from_node": 48,
+      "to_node": 44,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 58,
+      "from_node": 31,
+      "to_node": 44,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 59,
+      "from_node": 42,
+      "to_node": 44,
+      "from_pin_index": 0,
+      "to_pin_index": 2
+    },
+    {
+      "id": 60,
+      "from_node": 44,
+      "to_node": 49,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 61,
+      "from_node": 49,
+      "to_node": 50,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 62,
+      "from_node": 50,
+      "to_node": 51,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 63,
+      "from_node": 51,
+      "to_node": 52,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 64,
+      "from_node": 52,
+      "to_node": 53,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 65,
+      "from_node": 53,
+      "to_node": 54,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 66,
+      "from_node": 54,
+      "to_node": 55,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 67,
+      "from_node": 50,
+      "to_node": 56,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 68,
+      "from_node": 55,
+      "to_node": 56,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 69,
+      "from_node": 56,
+      "to_node": 57,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 70,
+      "from_node": 57,
+      "to_node": 58,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 71,
+      "from_node": 58,
+      "to_node": 59,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 72,
+      "from_node": 59,
+      "to_node": 60,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 73,
+      "from_node": 60,
+      "to_node": 61,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 74,
+      "from_node": 61,
+      "to_node": 62,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 75,
+      "from_node": 57,
+      "to_node": 63,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 76,
+      "from_node": 62,
+      "to_node": 63,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 77,
+      "from_node": 63,
+      "to_node": 64,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 78,
+      "from_node": 64,
+      "to_node": 65,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 79,
+      "from_node": 65,
+      "to_node": 66,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 80,
+      "from_node": 66,
+      "to_node": 67,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 81,
+      "from_node": 67,
+      "to_node": 68,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 82,
+      "from_node": 68,
+      "to_node": 69,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 83,
+      "from_node": 64,
+      "to_node": 70,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 84,
+      "from_node": 69,
+      "to_node": 70,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 85,
+      "from_node": 70,
+      "to_node": 71,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 86,
+      "from_node": 71,
+      "to_node": 72,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 87,
+      "from_node": 72,
+      "to_node": 73,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 88,
+      "from_node": 73,
+      "to_node": 74,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 89,
+      "from_node": 74,
+      "to_node": 75,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 90,
+      "from_node": 75,
+      "to_node": 76,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 91,
+      "from_node": 71,
+      "to_node": 77,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 92,
+      "from_node": 76,
+      "to_node": 77,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 93,
+      "from_node": 77,
+      "to_node": 78,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 94,
+      "from_node": 78,
+      "to_node": 79,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 95,
+      "from_node": 79,
+      "to_node": 80,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 96,
+      "from_node": 29,
+      "to_node": 80,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 97,
+      "from_node": 79,
+      "to_node": 81,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 98,
+      "from_node": 33,
+      "to_node": 82,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 99,
+      "from_node": 43,
+      "to_node": 82,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 100,
+      "from_node": 80,
+      "to_node": 82,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 101,
+      "from_node": 83,
+      "to_node": 84,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 102,
+      "from_node": 84,
+      "to_node": 85,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 103,
+      "from_node": 85,
+      "to_node": 86,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 104,
+      "from_node": 86,
+      "to_node": 87,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 105,
+      "from_node": 87,
+      "to_node": 88,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 106,
+      "from_node": 88,
+      "to_node": 89,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 107,
+      "from_node": 89,
+      "to_node": 90,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 108,
+      "from_node": 90,
+      "to_node": 91,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 109,
+      "from_node": 27,
+      "to_node": 83,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 110,
+      "from_node": 91,
+      "to_node": 46,
+      "from_pin_index": 0,
+      "to_pin_index": 3
+    },
+    {
+      "id": 111,
+      "from_node": 91,
+      "to_node": 92,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 112,
+      "from_node": 46,
+      "to_node": 92,
+      "from_pin_index": 0,
+      "to_pin_index": 1
+    },
+    {
+      "id": 113,
+      "from_node": 92,
+      "to_node": 82,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    }
+  ]
+}

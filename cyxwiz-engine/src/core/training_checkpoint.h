@@ -19,6 +19,8 @@
 //   graph.cyxgraph, datasets.json   who the checkpoint belongs to
 //   decision.json      the kept decision: a sidecar outside the manifest,
 //                      edited after training
+//   pair_scores.json   the pairs' scores of the model's last test (Pair
+//                      Metrics over every pair): a sidecar too
 //
 // Randomness is not stored as generator state: every epoch and batch draws
 // from (seed, epoch[, batch]), so the seeds and the scheme are enough.
@@ -28,6 +30,7 @@
 #include "checkpoint_tokenizer.h"
 #include "label_policy.h"
 #include "metric_totals.h"
+#include "pair_scores.h"
 #include "role_transform.h"
 #include "sequence_tag_metrics.h"
 #include "training_randomness.h"
@@ -101,6 +104,9 @@ struct TrainingEpochProgress {
     // after the first, in the losses' order (`totals` is the first's). Empty
     // with one loss.
     std::vector<MetricTotals> loss_totals;
+    // A noise removal run's SI-SDR gain so far (SoundGain::Totals, TOFIX251
+    // 251.21d); empty for every other run.
+    std::vector<MetricTotals> gain_totals;
     std::uint64_t sample_count = 0;
     SequenceTagMetrics metrics;  // token tagging's counts (made on the host)
     PreferenceMarginTotals margins;  // a preference (DPO) run's pairs so far
@@ -133,10 +139,13 @@ struct TrainingResumeRuntime {
     int scheduler_step_count = 0;
     float best_val_loss = 0.0f;       // +inf when no validation improved yet
     bool best_val_loss_set = false;
-    // A time-to-event run (TOFIX269 269.1) picks its best epoch by the
-    // highest validation C-index: the best so far, when one was scored.
-    float best_val_c_index = 0.0f;
-    bool best_val_c_index_set = false;
+    // The run's own measure (run_measure.h) by its key ("c_index": the C-index
+    // of a time-to-event run, TOFIX269 269.1); empty: none. A run its measure
+    // judges picks its best epoch by it: the best so far, when one was scored.
+    // The files keep both under the key: early_stopping.best_val_<key>,
+    // histories.<key> and histories.val_<key>.
+    std::string measure;
+    std::optional<float> best_val_measure;
     int epochs_without_improvement = 0;
     std::int64_t model_seed = -1;      // < 0: unseeded run (resume not exact)
     std::int64_t dataloader_seed = -1;
@@ -158,7 +167,8 @@ struct TrainingResumeRuntime {
     // checkpoint written before these were kept).
     std::vector<float> margin_history, reward_accuracy_history;
     std::vector<float> val_margin_history, val_reward_accuracy_history;
-    std::vector<float> c_index_history, val_c_index_history;  // time to event
+    // The measure's; NaN: an epoch with nothing to measure (null in the file).
+    std::vector<float> measure_history, val_measure_history;
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
     std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };
@@ -220,6 +230,9 @@ struct CheckpointDataSplit {
     // The column whose rows the split kept together (SplitPolicy::group_column);
     // empty: none, and absent from the file (checkpoints before it read as none).
     std::string group_column;
+    // The parts are made of whole classes (SplitPolicy::whole_classes); absent
+    // from the file when not.
+    bool whole_classes = false;
 };
 
 // What a checkpoint records about its run, as dialogs and Run Test show it:
@@ -295,6 +308,10 @@ struct CheckpointSummary {
     int next_batch = 0;  // > 0: taken inside epoch completed_epoch + 1
     float val_loss = 0.0f;
     bool val_loss_known = false;
+    // The run's own measure by its key (run_measure.h; empty: none), its best
+    // validation value and the last one.
+    std::string measure;
+    std::optional<float> best_val_measure, last_val_measure;
     std::string saved_at;  // UTC, ISO 8601
     // Continues a run exactly (runtime schema 2); else why not.
     bool can_resume = false;
@@ -338,6 +355,10 @@ public:
     const CheckpointMetadata& Record() const { return record_; }
     // The kept decision (ModelDecision JSON), or empty.
     std::string Decision() const;
+    // The pairs' scores of the model's last test (WriteCheckpointPairScores):
+    // the threshold and how the scores lie around it. nullopt: none is kept,
+    // or, with `error`, it cannot be read.
+    std::optional<PairScores> TestPairScores(std::string& error) const;
 
 private:
     friend std::optional<CheckpointView> OpenCheckpoint(const std::filesystem::path& path, std::string& error);
@@ -401,6 +422,10 @@ bool SetAsideLaterCheckpoints(const std::filesystem::path& run_folder, int resum
 // checkpoint folder: decision.json beside the manifest. "" when written,
 // else why not (a checkpoint of format 1.0 is read only).
 std::string WriteCheckpointDecision(const std::filesystem::path& checkpoint, const std::string& decision_json);
+
+// The same for the pairs' scores of the model's Test rows (TOFIX251 251.21e):
+// pair_scores.json, written by the run's own test and by Run Test.
+std::string WriteCheckpointPairScores(const std::filesystem::path& checkpoint, const PairScores& scores);
 
 // The scheduler payload's JSON (scheduler.json).
 std::string SchedulerResumeStateJson(const TrainingSchedulerResumeState& state);

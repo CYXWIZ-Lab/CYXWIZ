@@ -151,8 +151,9 @@ std::string ImageProfileView::GraphIdentity() const {
     // left-out files make them stale too.
     const SampleSplitSettings split = ImageSplitOf(*config);
     char split_key[96];
-    std::snprintf(split_key, sizeof(split_key), "|split %g %g %g %d %u|left out %zu", split.train, split.val,
-                  split.test, split.stratified ? 1 : 0, split.seed, LeftOutImages(*config).size());
+    std::snprintf(split_key, sizeof(split_key), "|split %g %g %g %d %u %d|left out %zu", split.train, split.val,
+                  split.test, split.stratified ? 1 : 0, split.seed, split.whole_classes ? 1 : 0,
+                  LeftOutImages(*config).size());
     return ImageStepsKey(PreparedImageSpecFrom(config->image_preprocessing), config->image_augmentation,
                          config->image_cv_steps) +
            split_key;

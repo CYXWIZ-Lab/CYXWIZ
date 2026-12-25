@@ -356,7 +356,8 @@ void TestRecordings(const Entry& noises, const Entry& rooms) {
             expected.push_back(which[c] < 0 ? 0.0f
                                             : whole[static_cast<size_t>(which[c])][static_cast<size_t>(
                                                   (starts[c] + s) % noise->Samples(static_cast<size_t>(which[c])))]);
-    Check(SameBits(Host(noise->Pieces(which, starts, kSamples)), expected),
+    // By value: the device's silence is a sample times 0, which can be -0.
+    Check(Host(noise->Pieces(which, starts, kSamples)) == expected,
           "a piece starts where it was drawn and goes on at the recording's beginning");
     const auto room = Recordings(rooms, "room");
     const auto both = Host(room->Whole({1, -1, 0}));
@@ -641,7 +642,7 @@ void TestProperties() {
         for (const auto& group : v.groups) text += group.name + ", ";
         return text;
     };
-    const std::string order = "Gain, Gaussian noise, Recorded noise, Room, Frequency masks, Time masks, ";
+    const std::string order = "Clips, Gain, Gaussian noise, Recorded noise, Room, Frequency masks, Time masks, ";
     Graph wired = Augmented();
     Wire(wired, cyxwiz::kNoisePin, kNoises, "Noise recordings");
     Wire(wired, cyxwiz::kRoomsPin, kRooms, "Room recordings");

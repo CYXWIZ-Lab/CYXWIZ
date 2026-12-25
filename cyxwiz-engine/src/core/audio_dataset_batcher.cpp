@@ -1,8 +1,11 @@
 #include "audio_dataset_batcher.h"
 #include "audio_augmentation.h"
 #include "audio_clip_policy.h"
+#include "audio_clip_waves.h"
 #include "batch_uploads.h"
 #include "graph_topology_utils.h"
+#include "noise_removal.h"
+#include "paired_speech_text.h"
 #include "path_text.h"
 #include "training_batcher_setup.h"
 #include <arrayfire.h>
@@ -49,9 +52,18 @@ AudioDatasetBatcher::AudioDatasetBatcher(
                  manifest_->class_names.size(), input, AudioClipModeWord(reader_.ClipMode()), order_.BatchSize(),
                  PreparedAudioKindWord(reader_.SetKind()),
                  reader_.Preprocessing().has_augmentation
-                     ? ", Audio Augmentation on Train clips only: " +
+                     ? std::string(", Audio Augmentation on ") +
+                           (reader_.Preprocessing().AugmentsHeldOut() ? "every clip" : "Train clips only") + ": " +
                            AudioAugmentationSummary(reader_.Preprocessing().augmentation)
                      : std::string());
+}
+
+void AudioDatasetBatcher::SetParts(bool sound, bool clean) {
+    if ((sound || clean) && !reader_.Preprocessing().reads_waves)
+        throw std::logic_error("AudioDatasetBatcher: the batch's sound parts need a prepared set of waveforms");
+    parts_ = true;
+    sound_part_ = sound;
+    clean_part_ = clean;
 }
 
 void AudioDatasetBatcher::PrepareData(const std::function<bool()>& stopped) { reader_.PrepareData(stopped); }
@@ -60,8 +72,6 @@ Batch AudioDatasetBatcher::GetNextBatch() {
     if (IsEpochComplete()) return {};
     const size_t actual_size = std::min(static_cast<size_t>(order_.BatchSize()), order_.Left());
     if (actual_size == 0) return {};
-    // The Audio Augmentation node changes Train clips of a training pass
-    // only: Validation and Test read each clip as it is.
     Batch batch = AssembleBatch(order_.Cursor(), actual_size, order_.Phase() == BatcherPhase::Train);
     order_.Advance(actual_size);
     batch.last = IsEpochComplete();
@@ -108,9 +118,11 @@ std::vector<int> AudioDatasetBatcher::ClassesOf(BatcherPhase phase) const {
     return classes;
 }
 
-std::vector<std::string> AudioDatasetBatcher::ClassNames() const { return manifest_->class_names; }
+std::vector<std::string> AudioDatasetBatcher::ClassNames() const {
+    return RunClassNames(targets_ ? targets_->labels.get() : nullptr, manifest_->class_names);
+}
 
-Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_size, bool augment) {
+Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_size, bool train) {
     if (!targets_)
         throw std::runtime_error("AudioDatasetBatcher: the clips' labels have no target form: the run's role "
                                  "transform was not set before the first batch");
@@ -119,26 +131,49 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
                                  "and they were not prepared before the first batch");
     std::vector<int32_t> own_frames;
     const AudioPreprocessingConfig& preprocessing = reader_.Preprocessing();
+    // The Audio Augmentation changes a training pass's Train clips, drawn from
+    // the epoch; Validation and Test clips are read as they are, or, when it
+    // applies to them too, drawn from one round of their own.
+    AudioClipDraw draw;
+    draw.random_window = train;
+    draw.augment = train || preprocessing.AugmentsHeldOut();
+    draw.round = train ? order_.AugmentationRound() : kHeldOutAugmentationRound;
+    AudioClipWaves waves;
     af::array features = reader_.Scale(
-        reader_.ClipFeatures(indices, actual_size, augment, order_.AugmentationRound(), own_frames), own_frames);
-    if (augment && preprocessing.has_augmentation && preprocessing.augmentation.OnFeatures()) {
+        reader_.ClipFeatures(indices, actual_size, draw, own_frames, sound_part_ || clean_part_ ? &waves : nullptr),
+        own_frames);
+    if (draw.augment && preprocessing.has_augmentation && preprocessing.augmentation.OnFeatures()) {
         // The masks after Normalize: a masked value is the scaled features' 0.
         features = MaskAudioFeatures(features, own_frames, std::vector<int64_t>(indices, indices + actual_size),
-                                     order_.AugmentationRound(), preprocessing.augmentation,
+                                     draw.round, preprocessing.augmentation,
                                      AudioFeatureBlocks(preprocessing),
                                      static_cast<size_t>(preprocessing.options.frame_values.Count()), kUploader);
         reader_.RecordAugmentationDevice();
     }
     features.eval();
-    std::vector<int> classes;
-    classes.reserve(actual_size);
-    for (size_t i = 0; i < actual_size; ++i) classes.push_back(manifest_->rows[indices[i]].label);
 
     Batch batch;
     const auto frames = static_cast<size_t>(features.dims(1));
-    batch.data = Tensor::FromRowMajorFlatArray(af::flat(features), {actual_size, frames, reader_.FeatureShape().bins});
-    batch.lengths = Tensor({actual_size}, own_frames.data(), DataType::Int32);
-    batch.labels = ItemTargets(*targets_, classes, "AudioDatasetBatcher");
+    Tensor data = Tensor::FromRowMajorFlatArray(af::flat(features), {actual_size, frames, reader_.FeatureShape().bins});
+    Tensor lengths({actual_size}, own_frames.data(), DataType::Int32);
+    if (parts_) {
+        // Each part [clips, steps, values] with its own steps; no label is read.
+        const auto part = [&](const char* name, const af::array& wave) {
+            batch.fields.push_back({name,
+                                    Tensor::FromRowMajorFlatArray(af::flat(wave), {actual_size, static_cast<size_t>(wave.dims(0)), 1}),
+                                    Tensor({actual_size}, waves.own.data(), DataType::Int32)});
+        };
+        batch.fields.push_back({kSpeechAudioField, std::move(data), std::move(lengths)});
+        if (sound_part_) part(kSoundPart, waves.sound);
+        if (clean_part_) part(kCleanPart, waves.clean);
+    } else {
+        std::vector<int> classes;
+        classes.reserve(actual_size);
+        for (size_t i = 0; i < actual_size; ++i) classes.push_back(manifest_->rows[indices[i]].label);
+        batch.data = std::move(data);
+        batch.lengths = std::move(lengths);
+        batch.labels = ItemTargets(*targets_, classes, "AudioDatasetBatcher");
+    }
     // Clip numbers in the dataset: test results name the clips with them.
     batch.row_ids.assign(indices, indices + actual_size);
     batch.size = actual_size;
@@ -206,6 +241,8 @@ std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry
         labels = *run_labels;
     }
     batcher->SetRoleTransform(ItemRoleTransform(config, labels, batcher->ClassNames(), "audio"));
+    if (config.HasFields())
+        batcher->SetParts(config.FieldNamed(kSoundPart) != nullptr, config.FieldNamed(kCleanPart) != nullptr);
     batcher->SetPreparedCheck(ShortestTrimmedClipCheck(config, entry));
     return batcher;
 }

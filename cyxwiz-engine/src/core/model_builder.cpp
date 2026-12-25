@@ -2,6 +2,7 @@
 #include "guarded_extension_module.h"
 #include "model_builder.h"
 #include "label_policy.h"
+#include "noise_removal.h"
 #include "frozen_layers.h"
 #include "dense_activation_configuration_policy.h"
 #include "error_codes.h"
@@ -19,6 +20,7 @@
 #include "sequence_conv_section.h"
 #include "sequence_length_readers.h"
 #include "sequence_pool_layers.h"
+#include "speaker_layers.h"
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -425,6 +427,12 @@ size_t SequenceInputFeatures(const CompiledLayer& layer, size_t running_width) {
     return layer.input_shape.size() >= 2 && layer.input_shape.back() > 0 ? layer.input_shape.back() : running_width;
 }
 
+
+// A Squeeze-Excitation's settings and the module's options from them.
+struct SqueezeExcitationBuild {
+    spatial::SqueezeExcitationSettings settings;
+    SqueezeExcitationOptions options;
+};
 
 // VisitModelLayers' run of the builder: `model` holds one layer at a time.
 struct LayerWalk {
@@ -1012,6 +1020,22 @@ bool BuildSequential(
                 break;
             }
 
+            case gui::NodeType::ApplyMask: {
+                // The noisy sound's spectrum times the mask, back to sound
+                // (TOFIX251 251.21d); the graph runtime feeds its two inputs
+                // (ApplyMaskModule::ForwardInputs). Compile kept the frames of
+                // the mask's Spectrogram with the layer.
+                ApplyMaskSettings settings;
+                if (const std::string error = ReadApplyMask(layer_cfg.parameters, settings); !error.empty())
+                    throw std::invalid_argument("Apply Mask '" + layer_cfg.name + "': " + error);
+                model.Add<ApplyMaskModule>(settings.frames, settings.kind);
+                static_cast<ApplyMaskModule*>(model.GetModule(model.Size() - 1))->SetSoundGradient(settings.sound_gradient);
+                CYXWIZ_BUILDER_INFO("  [{}] ApplyMask({}, n_fft={}, win_length={}, hop_length={})", i,
+                                    kMaskKindWords[static_cast<size_t>(settings.kind)], settings.frames.n_fft,
+                                    settings.frames.WinLength(), settings.frames.HopLength());
+                break;
+            }
+
             case gui::NodeType::LinearAttention: {
                 // Kernel self-attention over [batch, length, embed_dim] (TOFIX140 Group C).
                 const auto param = [&](const char* key, const char* fallback) {
@@ -1352,6 +1376,35 @@ bool BuildSequential(
             case gui::NodeType::GroupNorm:
             case gui::NodeType::SqueezeExcitation:
             case gui::NodeType::InstanceNorm: {
+                const auto squeeze_excitation = [&](size_t squeezed_channels) {
+                    SqueezeExcitationBuild build;
+                    try {
+                        build.settings = spatial::ResolveSqueezeExcitation(squeezed_channels, layer_cfg.parameters);
+                    } catch (const std::invalid_argument& error) {
+                        throw std::runtime_error("invalid layer configuration at index " + std::to_string(i) + ": " +
+                                                 error.what());
+                    }
+                    build.options.activation = build.settings.inner_activation == "hardswish" ? ActivationType::Hardswish
+                                               : build.settings.inner_activation == "swish"   ? ActivationType::Swish
+                                                                                              : ActivationType::ReLU;
+                    build.options.gate =
+                        build.settings.gate == "hardsigmoid" ? ActivationType::Hardsigmoid : ActivationType::Sigmoid;
+                    build.options.use_bias = build.settings.use_bias;
+                    CYXWIZ_BUILDER_INFO("  [{}] SqueezeExcitation(channels={}, squeeze={}, activation={}, gate={}, bias={})",
+                                        i, squeezed_channels, build.settings.squeeze, build.settings.inner_activation,
+                                        build.settings.gate, build.settings.use_bias);
+                    return build;
+                };
+                // On a sequence's steps: each row's mean over its own steps.
+                if (spatial::SqueezesSequenceSteps(layer_cfg.type, layer_cfg.input_shape)) {
+                    const size_t step_channels = layer_cfg.input_shape[1];
+                    const SqueezeExcitationBuild build = squeeze_excitation(step_channels);
+                    add_length_reader(i, std::make_unique<SequenceSqueezeExcitationModule>(
+                                             step_channels, build.settings.squeeze, build.options,
+                                             SequenceTimeAxis::BatchFirst));
+                    current_input_size = step_channels;
+                    break;
+                }
                 if (!spatial_head || i >= spatial_head->input_shapes.size()) {
                     throw std::runtime_error(
                         "spatial layer at index " + std::to_string(i) +
@@ -1412,23 +1465,9 @@ bool BuildSequential(
                         break;
                     }
                     case gui::NodeType::SqueezeExcitation: {
-                        spatial::SqueezeExcitationSettings settings;
-                        try {
-                            settings = spatial::ResolveSqueezeExcitation(static_cast<size_t>(channels), layer_cfg.parameters);
-                        } catch (const std::invalid_argument& error) {
-                            throw std::runtime_error("invalid layer configuration at index " + std::to_string(i) +
-                                                     ": " + error.what());
-                        }
-                        SqueezeExcitationOptions options;
-                        options.activation = settings.inner_activation == "hardswish" ? ActivationType::Hardswish
-                                             : settings.inner_activation == "swish" ? ActivationType::Swish
-                                                                                    : ActivationType::ReLU;
-                        options.gate = settings.gate == "hardsigmoid" ? ActivationType::Hardsigmoid : ActivationType::Sigmoid;
-                        options.use_bias = settings.use_bias;
-                        model.Add<SqueezeExcitationModule>(static_cast<size_t>(channels), settings.squeeze, options);
-                        CYXWIZ_BUILDER_INFO("  [{}] SqueezeExcitation(channels={}, squeeze={}, activation={}, gate={}, bias={})",
-                                            i, channels, settings.squeeze, settings.inner_activation, settings.gate,
-                                            settings.use_bias);
+                        const SqueezeExcitationBuild build = squeeze_excitation(static_cast<size_t>(channels));
+                        model.Add<SqueezeExcitationModule>(static_cast<size_t>(channels), build.settings.squeeze,
+                                                           build.options);
                         break;
                     }
                     default:
@@ -1868,6 +1907,9 @@ bool BuildSequential(
             case gui::NodeType::JaccardLoss:
             case gui::NodeType::PreferencePairLoss:
             case gui::NodeType::CoxLoss:
+            case gui::NodeType::SISDRLoss:
+            case gui::NodeType::MultiResolutionStftLoss:
+            case gui::NodeType::AngularMarginLoss:
             // Optimizers
             case gui::NodeType::SGD:
             case gui::NodeType::Adam:
@@ -1911,6 +1953,35 @@ bool BuildSequential(
                 }
                 CYXWIZ_BUILDER_INFO("  [{}] {} -> [N,{}]", i,
                                     model.GetModule(model.Size() - 1)->GetName(), current_input_size);
+                break;
+            }
+
+            // Attentive statistics pooling (TOFIX251 251.21e): each channel's
+            // mean and std over the row's own steps, weighed by its attention.
+            case gui::NodeType::AttentivePool: {
+                const AttentivePoolSettings settings = ResolveAttentivePool(layer_cfg.parameters);
+                const size_t channels = SequenceInputFeatures(layer_cfg, current_input_size);
+                add_length_reader(i, std::make_unique<AttentivePoolModule>(
+                                         channels, settings.attention_size, settings.context,
+                                         SequenceTimeAxis::BatchFirst, kSequencePoolStdEpsilon));
+                current_input_size = 2 * channels;
+                CYXWIZ_BUILDER_INFO("  [{}] AttentivePool(channels={}, attention={}, context={}) -> [N,{}]", i, channels,
+                                    settings.attention_size, settings.context, current_input_size);
+                break;
+            }
+
+            // The classes are the compile's: counted from the Train part, or typed.
+            case gui::NodeType::CosineDense: {
+                const CosineDenseSettings settings = ResolveCosineDense(layer_cfg.parameters);
+                if (layer_cfg.units < 1)
+                    throw std::runtime_error("Cosine Dense at index " + std::to_string(i) +
+                                             " has no number of classes: the Train classes are not counted yet");
+                const size_t classes = static_cast<size_t>(layer_cfg.units);
+                if (describe) described = "CosineDense";
+                else model.Add<CosineDenseModule>(current_input_size, classes, settings.scale);
+                CYXWIZ_BUILDER_INFO("  [{}] CosineDense({} -> {}, scale={})", i, current_input_size, classes,
+                                    settings.scale);
+                current_input_size = classes;
                 break;
             }
 
@@ -2163,6 +2234,9 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
             break;
         // One mean over the batch's events (Breslow ties): no reduction to choose.
         case gui::NodeType::CoxLoss:
+        // The mean over the clips, each counting once.
+        case gui::NodeType::SISDRLoss:
+        case gui::NodeType::MultiResolutionStftLoss:
             out.reduction = Reduction::Mean;
             break;
         // One mean over the pairs; beta scales the margin inside the sigmoid.
@@ -2202,6 +2276,11 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
         case gui::NodeType::CosineEmbeddingLoss:
             out.margin = ResolveLossFloatParam(
                 config, "margin", 0.0f, -1.0f, "Cosine Embedding margin");
+            break;
+        // The scale is the Cosine Dense's, which the compiler wrote here.
+        case gui::NodeType::AngularMarginLoss:
+            out.reduction = Reduction::Mean;
+            out.margin = ResolveAngularMargin(config.loss_params).margin;
             break;
         default:
             break;
@@ -2331,11 +2410,42 @@ std::unique_ptr<Loss> BuildLossFromConfigImpl(const TrainingConfiguration& confi
                 contrastive ? StackedPairLoss::Kind::Contrastive : StackedPairLoss::Kind::CosineEmbedding,
                 margin, config.metric_mining);
         }
+        case gui::NodeType::AngularMarginLoss: {
+            const auto scale = config.loss_params.find(kMarginScaleParameter);
+            if (scale == config.loss_params.end())
+                throw std::runtime_error("Angular Margin Loss has no scale: it takes the scale of the Cosine Dense "
+                                         "before it");
+            const float value = std::stof(scale->second);
+            // Built with the whole margin; a training run sets each epoch's
+            // (AngularMarginInEpoch), and validation reads the whole one.
+            CYXWIZ_BUILDER_INFO("TrainingExecutor: Using Angular Margin loss (margin={}, scale={})",
+                                resolved.margin.value(), value);
+            return std::make_unique<AngularMarginLoss>(value, resolved.margin.value(), Reduction::Mean);
+        }
         case gui::NodeType::CoxLoss:
             // Breslow's partial likelihood over the batch, mean over its
             // events, on the device (time + event targets, [B, 2]).
             CYXWIZ_BUILDER_INFO("TrainingExecutor: Using Cox loss (Breslow ties, mean over the batch's events)");
             return std::make_unique<CoxLoss>();
+        case gui::NodeType::SISDRLoss: {
+            bool zero_mean = false;
+            if (const std::string error = ReadSiSdrLoss(config.loss_params, zero_mean); !error.empty())
+                throw std::invalid_argument("SI-SDR Loss: " + error);
+            CYXWIZ_BUILDER_INFO("TrainingExecutor: Using SI-SDR loss (each clip's mean {}, mean over the clips)",
+                                zero_mean ? "removed first" : "kept");
+            return std::make_unique<SISDRLoss>(zero_mean);
+        }
+        case gui::NodeType::MultiResolutionStftLoss: {
+            StftLossSettings settings;
+            const int sample_rate = config.audio_preprocessing.spec.sample_rate;
+            std::string error = ReadStftLoss(config.loss_params, settings);
+            if (error.empty()) error = StftLossRefusal(settings, sample_rate);
+            if (!error.empty()) throw std::invalid_argument("Multi-Resolution STFT Loss: " + error);
+            CYXWIZ_BUILDER_INFO("TrainingExecutor: Using multi-resolution STFT loss (weights {} and {}). {}",
+                                settings.options.convergence_weight, settings.options.magnitude_weight,
+                                StftLossRateNote(settings, sample_rate));
+            return std::make_unique<MultiResolutionStftLoss>(StftLossResolutions(settings, sample_rate), settings.options);
+        }
         case gui::NodeType::PluginCustom: {
             // An extension loss (TOFIX125 P7): its factory builds the loss,
             // guarded so its result is checked and errors name the node.
@@ -2622,6 +2732,53 @@ QuietModelBuildScope::~QuietModelBuildScope() {
     g_quiet_build_log = previous_;
 }
 
+namespace {
+
+// Where each node's modules end; a node without one (a Dropout of 0) ends
+// where the layer before it did.
+std::map<int, size_t> NodeEnds(const std::vector<BuiltModuleProvenance>& provenance) {
+    std::map<int, size_t> ends;
+    size_t modules = 0;
+    for (const auto& entry : provenance) {
+        if (entry.module_index) modules = *entry.module_index + 1;
+        ends[entry.node_id] = modules;
+    }
+    return ends;
+}
+
+// The same, of the layer stack `config` builds; empty when it cannot be built.
+std::map<int, size_t> NodeEndsOf(const TrainingConfiguration& config) {
+    const QuietModelBuildScope quiet;
+    std::vector<BuiltModuleProvenance> provenance;
+    std::string error;
+    const bool built = VisitModelLayers(
+        config, std::vector<bool>(config.layers.size(), false),
+        [&provenance](const SequentialModel&, const std::vector<BuiltModuleProvenance>& layer) {
+            provenance.insert(provenance.end(), layer.begin(), layer.end());
+        },
+        error);
+    if (!built) {
+        spdlog::error("ModelBuilder: the layers of the model could not be counted: {}", error);
+        return {};
+    }
+    return NodeEnds(provenance);
+}
+
+}  // namespace
+
+void GiveNodeEnds(IExecutableModel& model, const TrainingConfiguration& config) {
+    auto* chain = dynamic_cast<SequentialExecutableModel*>(&model);
+    if (!chain || chain->HasNodeEnds() || config.embedding_node_id < 0) return;
+    chain->SetNodeEnds(NodeEndsOf(config));  // empty: the forward that stops after a layer refuses
+}
+
+std::optional<size_t> ModulesUpToEmbedding(const TrainingConfiguration& config) {
+    if (config.embedding_node_id < 0 || config.RunsOnGraphRuntime()) return std::nullopt;
+    const auto ends = NodeEndsOf(config);
+    const auto end = ends.find(config.embedding_node_id);
+    return end == ends.end() || end->second == 0 ? std::nullopt : std::optional(end->second);
+}
+
 BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
     if (config.RunsOnGraphRuntime()) {
         return BuildGraphExecutableFromConfig(config, labels);
@@ -2635,8 +2792,9 @@ BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& conf
         return out;
     }
 
-    out.model = std::make_unique<SequentialExecutableModel>(
-        std::move(sequential.model));
+    auto model = std::make_unique<SequentialExecutableModel>(std::move(sequential.model));
+    model->SetNodeEnds(NodeEnds(sequential.module_provenance));
+    out.model = std::move(model);
     RouteSequenceLengths(*out.model, config);
     out.loss = std::move(sequential.loss);
     out.optimizer = std::move(sequential.optimizer);

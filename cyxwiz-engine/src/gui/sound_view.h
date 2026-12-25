@@ -1,9 +1,9 @@
 #pragma once
 
 // A sound on screen: Play / Stop with where it is, its waveform with the
-// playhead, and its Mel as a picture. The Speak window and the Asset Browser's
-// clip preview draw with it. The pictures are made once per sound, width and
-// theme, not per frame.
+// playhead, and its Mel as a picture. The windows that run a sound model and
+// the Asset Browser's clip preview draw with it. The pictures are made once per
+// sound, width and theme, not per frame.
 
 #include "../core/audio_player.h"
 #include "../core/sound_presentation.h"
@@ -27,12 +27,18 @@ public:
     void SoundChanged() { fitted_.low.clear(); }
     void MelChanged() { mel_stale_ = true; }
 
-    // The Play / Stop button, "0.50 / 0.80 s" after it, and under them why the
-    // sound could not be played. `id` names the sound to the player.
-    static void PlayRow(AudioPlayer& player, const std::string& id,
-                        const std::shared_ptr<const std::vector<float>>& samples, int sample_rate);
+    using Samples = std::shared_ptr<const std::vector<float>>;
+    // Play, or Stop while it plays. `id` names the sound to the player.
+    // `icon_only`: its icon alone, for a row of a list of recordings.
+    static void PlayButton(AudioPlayer& player, const std::string& id, const Samples& samples, int sample_rate,
+                           bool icon_only = false);
+    // "0.50 / 0.80 s", where the sound is, and under it why it could not be played.
+    static void PlayTime(const AudioPlayer& player, const std::string& id, const Samples& samples, int sample_rate);
+    // The two on one line.
+    static void PlayRow(AudioPlayer& player, const std::string& id, const Samples& samples, int sample_rate);
     // Scaled to its peak. `position`: the playhead, in seconds; below 0: none.
-    void Waveform(const WaveformPeaks& peaks, double length, double position, float height);
+    // `times`: a line of them under it; a row of a list has its length instead.
+    void Waveform(const WaveformPeaks& peaks, double length, double position, float height, bool times = true);
     void MelImage(const MelPicture& mel, float height);
 
 private:

@@ -258,6 +258,7 @@ class ScriptedGraphModel final : public cyxwiz::IExecutableModel {
 public:
     cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { ++forwards; return module.Forward(input); }
     cyxwiz::Tensor Backward(const cyxwiz::Tensor& grad_output) override { return grad_output; }
+    void StopAfterNode(std::optional<int>) override {}
     void SetTraining(bool) override {}
     std::map<std::string, cyxwiz::Tensor> GetParameters() override { return {}; }
     std::vector<cyxwiz::ModelStateEntry> GetState() override { return {}; }

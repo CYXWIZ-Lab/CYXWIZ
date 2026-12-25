@@ -20,6 +20,7 @@ struct Input {
     bool stratified = true;
     int seed = 42;
     bool shuffle{true};  // the Data Split's own Shuffle; off, the images are cut in file order
+    bool whole_classes = false;  // the parts are made of whole classes
 };
 
 struct PartCard {

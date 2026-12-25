@@ -113,6 +113,19 @@ TEST_CASE("Kaldi Filterbank, Chroma and Voice Activity prepare the batch as a Me
     }
 }
 
+TEST_CASE("Attentive Pool and Cosine Dense are layers and Angular Margin Loss a loss of the training graph",
+          "[pipeline_runtime_capabilities][audio]") {
+    for (const auto type : {gui::NodeType::AttentivePool, gui::NodeType::CosineDense, gui::NodeType::AngularMarginLoss}) {
+        CAPTURE(static_cast<int>(type));
+        const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
+        REQUIRE(support.mode == cyxwiz::PipelineTrainingBackendSupportMode::Allowed);
+        REQUIRE(support.compile_supported);
+        REQUIRE(support.training_supported);
+        REQUIRE_FALSE(cyxwiz::IsPipelineUnsupportedSequentialModelLayer(type));
+    }
+    REQUIRE(cyxwiz::IsPipelineSupportedTrainingRoleNode(gui::NodeType::AngularMarginLoss));
+}
+
 TEST_CASE("Cross Attention is a supported trainable model layer",
           "[pipeline_runtime_capabilities][attention]") {
     const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(gui::NodeType::CrossAttention);

@@ -1,0 +1,63 @@
+{
+  "batch_size": 2,
+  "losses": [
+    {
+      "name": "head1",
+      "weight": 1.0
+    },
+    {
+      "name": "head2",
+      "weight": 0.5
+    }
+  ],
+  "model": "noise_removal",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "GRU"
+    },
+    {
+      "module": "layer1",
+      "node": "Bins"
+    },
+    {
+      "module": "layer2",
+      "node": "Cleaned sound"
+    }
+  ],
+  "rows": 40,
+  "sound_parts": {
+    "hop": 8,
+    "n_fft": 32,
+    "recordings": 8,
+    "sample_rate": 8000,
+    "samples": 320,
+    "shortest": 270,
+    "snr_db": 3.0,
+    "windows_ms": [
+      [
+        10,
+        2
+      ],
+      [
+        25,
+        5
+      ],
+      [
+        50,
+        10
+      ]
+    ]
+  },
+  "step_one": {
+    "gradient_tolerance": 0.0001,
+    "tolerance": 1e-05
+  },
+  "steps": 20,
+  "summary": "noise taken out of whole recordings at 8000 Hz (270 to 320 samples, padded to the batch's longest): the noisy sound's log spectrum (n_fft 32, hop 8, 17 frequencies) -> GRU 4 over each recording's own frames -> a per-frame head (17 units) -> Sigmoid, the mask an Apply Mask puts on the noisy sound's spectrum and turns back to sound; SI-SDR Loss, weight 1, and Multi-Resolution STFT Loss (10 / 25 / 50 ms), weight 0.5, both on that sound against the clean one, the mean over the recordings; Adam; 20 steps over 8 recordings",
+  "task": "several_losses",
+  "tolerance": {
+    "atol": 0.0001,
+    "rtol": 0.0001
+  }
+}

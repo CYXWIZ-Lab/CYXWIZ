@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <stdexcept>
+#include <string>
 
 namespace cyxwiz {
 
@@ -16,6 +17,7 @@ SequentialExecutableModel::SequentialExecutableModel(std::shared_ptr<SequentialM
 
 Tensor SequentialExecutableModel::Forward(const Tensor& input) {
     ReadSequenceLengthsFromInput(input);
+    if (stop_) return model_->ForwardModules(input, 0, *stop_);
     if (dense_chains_) {
         if (!layer_forward_observer_ && !layer_backward_observer_ && !history_) return dense_chains_->Forward(input);
         dense_chains_->NoteObserved();  // every layer below, where the observers see it
@@ -61,6 +63,7 @@ bool SequentialExecutableModel::SupportsSparseCsrInput() const {
 
 Tensor SequentialExecutableModel::ForwardSparseCsr(
     const LinearSparseCsrBatchView& input) {
+    if (stop_) return model_->ForwardSparseCsr(input, *stop_);
     if (dense_chains_) dense_chains_->NoteSparseBatch();
     return model_->ForwardSparseCsr(input);
 }
@@ -69,6 +72,15 @@ void SequentialExecutableModel::BackwardSparseCsr(
     const LinearSparseCsrBatchView& input,
     const Tensor& grad_output) {
     model_->BackwardSparseCsr(input, grad_output);
+}
+
+void SequentialExecutableModel::StopAfterNode(std::optional<int> node_id) {
+    stop_.reset();
+    if (!node_id) return;
+    const auto end = node_ends_.find(*node_id);
+    if (end == node_ends_.end())
+        throw std::invalid_argument("the model has no layer of node " + std::to_string(*node_id) + " to stop after");
+    stop_ = end->second;
 }
 
 void SequentialExecutableModel::SetTraining(bool training) {

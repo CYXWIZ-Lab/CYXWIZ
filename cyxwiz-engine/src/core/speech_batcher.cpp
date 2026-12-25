@@ -321,8 +321,7 @@ Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
 
     // The audio: the whole recordings' features (nothing drawn), Normalize.
     std::vector<int32_t> own_frames;
-    af::array features = reader_.Scale(reader_.ClipFeatures(rows, n, false, order_.AugmentationRound(), own_frames),
-                                       own_frames);
+    af::array features = reader_.Scale(reader_.ClipFeatures(rows, n, {}, own_frames), own_frames);
     features.eval();
     RefuseSpeechRowsWithoutSteps(*manifest_, rows, own_frames, "audio frames");
     const auto frames = static_cast<size_t>(features.dims(1));
@@ -331,7 +330,7 @@ Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
                             Tensor({n}, own_frames.data(), DataType::Int32)});
     if (pitch_) {
         std::vector<int32_t> pitch_frames;
-        const af::array hz = pitch_->ClipFeatures(rows, n, false, order_.AugmentationRound(), pitch_frames);
+        const af::array hz = pitch_->ClipFeatures(rows, n, {}, pitch_frames);
         // The same recordings on the same frames, padded by the same rule.
         if (pitch_frames != own_frames || static_cast<size_t>(hz.dims(1)) != frames)
             throw std::runtime_error("SpeechBatcher: the prepared pitch has other frames than the prepared audio");

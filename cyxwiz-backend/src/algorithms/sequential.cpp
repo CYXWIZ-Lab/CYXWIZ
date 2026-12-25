@@ -151,7 +151,7 @@ bool SequentialModel::SupportsSparseCsrInput() const {
 }
 
 Tensor SequentialModel::ForwardSparseCsr(
-    const LinearSparseCsrBatchView& input) {
+    const LinearSparseCsrBatchView& input, size_t end) {
     auto* first = modules_.empty()
         ? nullptr
         : dynamic_cast<LinearModule*>(modules_.front().get());
@@ -175,7 +175,7 @@ Tensor SequentialModel::ForwardSparseCsr(
             duration_ms);
     }
 
-    for (size_t index = 1; index < modules_.size(); ++index) {
+    for (size_t index = 1; index < (std::min)(end, modules_.size()); ++index) {
         auto& module = modules_[index];
         const auto input_shape = trace_layers
             ? current.Shape()
@@ -1078,6 +1078,29 @@ size_t LinearAttentionModule::BackwardWorkingElementsPerSample(const std::vector
     const size_t seq = SequenceLength(sample_input_shape), row = seq * embed_dim_;
     const size_t causal = causal_ ? 2 * row + 3 * num_heads_ * seq * seq : 0;
     return (std::max)(16 * row, causal) + num_heads_ * seq;
+}
+
+size_t AttentivePoolModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
+    // [length, channels]. The weights, and with the context the centred steps
+    // its statistics keep; the input again, which a padded or a time-first batch
+    // is copied for; the tanh's output; and the statistics of both.
+    const size_t steps = SequenceLength(sample_input_shape), row = ElementCount(sample_input_shape);
+    const size_t context = layer_->Context() ? 1 : 0;
+    return (2 + context) * row + steps * layer_->AttentionSize() + (2 + 3 * context) * layer_->Channels();
+}
+
+size_t AttentivePoolModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
+    // The parts of the input's gradient (through the statistics, through the
+    // scores and through the context) and the gradient of the scores; time
+    // first also their sum before it is turned. The gradient at the tanh, before
+    // and after its slope.
+    const size_t steps = SequenceLength(sample_input_shape), row = ElementCount(sample_input_shape);
+    const size_t rows = 3 + (layer_->Context() ? 1 : 0) + (layer_->Axis() == SequenceTimeAxis::TimeFirst ? 1 : 0);
+    return rows * row + 2 * steps * layer_->AttentionSize();
+}
+
+size_t CosineDenseModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
+    return 2 * ElementCount(sample_input_shape);
 }
 
 size_t DropoutModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {

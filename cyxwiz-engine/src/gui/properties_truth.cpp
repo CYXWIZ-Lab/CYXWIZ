@@ -8,6 +8,7 @@
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
 #include "../core/loss_node_types.h"
+#include "../core/noise_removal.h"
 #include "../core/audio_features.h"
 #include "../core/audio_input_presentation.h"
 #include "../core/paired_speech_text.h"
@@ -18,6 +19,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <set>
+#include <sstream>
 
 namespace gui::properties_truth {
 namespace {
@@ -1173,7 +1175,55 @@ bool IsLossNode(NodeType type) {
            type == NodeType::CoxLoss ||
            type == NodeType::SoftDiceLoss ||
            type == NodeType::TverskyLoss ||
-           type == NodeType::JaccardLoss;
+           type == NodeType::JaccardLoss ||
+           cyxwiz::IsSoundLossType(type);
+}
+
+// The two losses on a sound (TOFIX251 251.21d): the mean over the batch's
+// clips, no reduction to choose.
+void AddSoundLossTruth(NodeTruthReport& report, const MLNode& node) {
+    if (node.type == NodeType::SISDRLoss) {
+        bool zero_mean = false;
+        const std::string refusal = cyxwiz::ReadSiSdrLoss(node.parameters, zero_mean);
+        auto mean = ResolveStringProperty(node, "Remove each clip's mean first", cyxwiz::kZeroMeanParameter, "false",
+                                          TruthOwner::Runtime, true, false, false);
+        if (!refusal.empty()) {
+            mean.statuses.clear();
+            AddStatus(mean, TruthStatus::Unsupported);
+            mean.message = refusal;
+        } else {
+            mean.message = zero_mean ? "Each clip's mean is taken off prediction and target, over its own samples, before "
+                                       "they are compared."
+                                     : "Prediction and target are compared as they are.";
+        }
+        report.properties.push_back(std::move(mean));
+        return;
+    }
+    cyxwiz::StftLossSettings settings;
+    const std::string refusal = cyxwiz::ReadStftLoss(node.parameters, settings);
+    const cyxwiz::StftLossSettings defaults;
+    const auto add = [&](const std::string& label, const char* key, float value, const std::string& message) {
+        std::ostringstream text;
+        text << value;
+        auto property = ResolveFloatProperty(node, label, key, text.str(), TruthOwner::Runtime, true, false);
+        property.message = message;
+        if (refusal.rfind(key, 0) == 0) {
+            property.statuses.clear();
+            AddStatus(property, TruthStatus::Unsupported);
+            property.message = refusal;
+        }
+        report.properties.push_back(std::move(property));
+    };
+    add("Shape of the spectrum", "convergence_weight", defaults.options.convergence_weight,
+        "The weight of |S - E| / |S| at each resolution, S and E the magnitudes of the clean sound and the prediction.");
+    add("Log magnitude", "magnitude_weight", defaults.options.magnitude_weight,
+        "The weight of the mean |log S - log E| at each resolution.");
+    for (const auto& resolution : defaults.resolutions) {
+        add(std::string(resolution.name) + " window (ms)", resolution.window, resolution.window_ms,
+            "Rounded to whole samples at the recordings' rate; the FFT is the next power of two at or above it.");
+        add(std::string(resolution.name) + " hop (ms)", resolution.hop, resolution.hop_ms,
+            "Rounded to whole samples at the recordings' rate.");
+    }
 }
 
 void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
@@ -1206,6 +1256,11 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
             false,
             false,
             "Empty: the Data Loader's Initialize from checkpoint is the reference model."));
+        return;
+    }
+
+    if (cyxwiz::IsSoundLossType(node.type)) {
+        AddSoundLossTruth(report, node);
         return;
     }
 
@@ -2986,6 +3041,8 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::NLLLoss,
         NodeType::PreferencePairLoss,
         NodeType::CoxLoss,
+        NodeType::SISDRLoss,
+        NodeType::MultiResolutionStftLoss,
         NodeType::SoftDiceLoss,
         NodeType::TverskyLoss,
         NodeType::JaccardLoss,

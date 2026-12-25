@@ -105,6 +105,8 @@
 #include "data_studio/text_view.h"
 #include "panels/language_model_generation_panel.h"
 #include "panels/speak_panel.h"
+#include "panels/clean_panel.h"
+#include "panels/compare_panel.h"
 // Utilities panels (Phase 12)
 #include "panels/utilities_panel.h"
 #include "panels/cloud_browser.h"
@@ -166,6 +168,10 @@
 #include "../core/layer_view_presentation.h"
 #include "../core/runtime_log_store.h"
 #include "../core/training_executor.h"
+#include "../core/metric_learning_evaluation.h"
+#include "../core/metric_learning_inference_outputs.h"
+#include "../core/model_builder.h"
+#include "../core/training_checkpoint.h"
 #include "../core/training_manager.h"
 #include "../core/test_manager.h"
 #include "../core/active_model_use.h"
@@ -648,6 +654,8 @@ MainWindow::MainWindow()
     language_model_generation_panel_ =
         std::make_unique<cyxwiz::LanguageModelGenerationPanel>();
     speak_panel_ = std::make_unique<cyxwiz::SpeakPanel>(*audio_player_);
+    clean_panel_ = std::make_unique<cyxwiz::CleanPanel>(*audio_player_);
+    compare_panel_ = std::make_unique<cyxwiz::ComparePanel>(*audio_player_);
 
     // Tools > Utilities: one window with six tabs (TOFIX129 D12).
     utilities_panel_ = std::make_unique<cyxwiz::UtilitiesPanel>();
@@ -1682,6 +1690,13 @@ MainWindow::MainWindow()
     const std::weak_ptr<int> test_window_lifetime = test_callback_lifetime_;
     cyxwiz::TestManager::Instance().SetOnTestingEnd([this, test_window_lifetime](bool success, const cyxwiz::TestingMetrics& metrics) {
         if (test_window_lifetime.expired()) return;
+        // The whole test's threshold and scores go with the checkpoint tested,
+        // where a comparison of two new recordings reads them.
+        if (success && !metrics.partial && metrics.pair_scores && !test_checkpoint_.empty()) {
+            if (const std::string error = cyxwiz::WriteCheckpointPairScores(test_checkpoint_, *metrics.pair_scores);
+                !error.empty())
+                spdlog::warn("Run Test: the threshold and scores were not kept with the checkpoint: {}", error);
+        }
         if (success && !metrics.causal_lm_mode) {
             // The run's per-sample results as the "test_predictions" table, so
             // Results and the ROC / PR nodes can read them like any dataset;
@@ -2237,6 +2252,16 @@ MainWindow::MainWindow()
         }
     });
 
+    toolbar_->SetOpenCleanCallback([this]() {
+        if (!clean_panel_) return;
+        clean_panel_->Open();
+        ::gui::BringToFront(clean_panel_->GetName());
+    });
+    toolbar_->SetOpenCompareCallback([this]() {
+        if (!compare_panel_) return;
+        compare_panel_->Open();
+        ::gui::BringToFront(compare_panel_->GetName());
+    });
     toolbar_->SetOpenSpeakCallback([this]() {
         if (!speak_panel_) return;
         speak_panel_->Open();
@@ -2666,8 +2691,10 @@ MainWindow::~MainWindow() {
         training_mgr.WaitForTrainingStop();
     }
 
-    // It stops its job and waits for it.
+    // Each stops its job and waits for it.
     speak_panel_.reset();
+    clean_panel_.reset();
+    compare_panel_.reset();
 
     // Persist placement evidence gathered this session (covers compile-time
     // probe results even when no training ran).
@@ -3183,6 +3210,8 @@ void MainWindow::Render() {
     // Text: Language Model Generation
     TimedRender("language model generation", language_model_generation_panel_);
     TimedRender("speak", speak_panel_);
+    TimedRender("clean_recording", clean_panel_);
+    TimedRender("compare_voices", compare_panel_);
 
     // Tools > Utilities (TOFIX129 D12)
     TimedRender("utilities", utilities_panel_);
@@ -3744,6 +3773,8 @@ void MainWindow::SetDefaultPanelVisibility(bool force) {
     // Text: Language Model Generation
     if (language_model_generation_panel_) language_model_generation_panel_->SetVisible(false);
     if (speak_panel_) speak_panel_->SetVisible(false);
+    if (clean_panel_) clean_panel_->SetVisible(false);
+    if (compare_panel_) compare_panel_->SetVisible(false);
 
     // Tools > Utilities (TOFIX129 D12)
     if (utilities_panel_) utilities_panel_->SetVisible(false);
@@ -6414,6 +6445,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     const auto snapshot = tm.GetActiveModelSnapshot();
     const auto& active_model_info = *snapshot.info;
     test_model_serial_ = active_model_info.serial;  // kept with the test's rows
+    test_checkpoint_ = active_model_info.checkpoint_path;
     if (active_model_info.origin ==
             cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
         !active_model_info.graph_fingerprint.empty()) {
@@ -6497,6 +6529,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
             trained.test_ratio != config.test_ratio || trained.stratified != config.stratified ||
             trained.split_seed != config.split_seed ||
             trained.dataset_roles.policy.shuffle != config.dataset_roles.policy.shuffle ||
+            trained.dataset_roles.policy.whole_classes != config.dataset_roles.policy.whole_classes ||
             trained.image_excluded_files != config.image_excluded_files)
             spdlog::warn("Run Test: the Data Split changed since the model trained; testing the test part of the "
                          "split it trained with ({:.2f} / {:.2f} / {:.2f}, seed {})", trained.train_ratio, trained.val_ratio,
@@ -6507,6 +6540,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         config.stratified = trained.stratified;
         config.split_seed = trained.split_seed;
         config.dataset_roles.policy.shuffle = trained.dataset_roles.policy.shuffle;
+        config.dataset_roles.policy.whole_classes = trained.dataset_roles.policy.whole_classes;
         config.image_excluded_files = trained.image_excluded_files;
     }
     // The threshold / calibration kept with the model (Results > Test).
@@ -6548,6 +6582,11 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
             ShowOperationError("Cannot run test", "The graph changed since training (" + changed +
                                                       "). Train again, or load the matching checkpoint.");
             return;
+        }
+        if (config.pair_metrics && !cyxwiz::GivesTheModelsThreshold(trained_run->config, config)) {
+            spdlog::info("Run Test: the Pair Metrics node is not set as the model trained with it, so the test's "
+                         "threshold is not kept with the checkpoint");
+            test_checkpoint_.clear();
         }
     }
 
@@ -7131,7 +7170,7 @@ void MainWindow::LoadCheckpointForTesting() {
                 panel->SetVisible(true);
             }
             spdlog::info(
-                "LoadCheckpoint: active model is ready for Tools > Test");
+                "LoadCheckpoint: active model is ready for Train > Test");
         });
 }
 
@@ -7140,14 +7179,17 @@ void MainWindow::OpenModelExport(cyxwiz::ModelFormat requested_format) {
         const auto active = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot();
         if (active.model) {
             const auto& trained = *active.info;
+            cyxwiz::ExportOptions options;
+            if (trained.evaluation_config) {
+                options = cyxwiz::TrainingExportMetadata(*trained.evaluation_config);
+                if (const auto modules = cyxwiz::ModulesUpToEmbedding(*trained.evaluation_config))
+                    options.custom_metadata[cyxwiz::kEmbeddingModulesKey] = std::to_string(*modules);
+            }
             export_dialog_->SetModelData(
                 active.model, active.optimizer, active.metrics,
                 node_editor_ ? node_editor_->GetGraphJson() : std::string{},
                 node_editor_ ? cyxwiz::ModelGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks()) : 0,
-                trained.evaluation_config
-                    ? cyxwiz::TrainingExportMetadata(*trained.evaluation_config)
-                    : cyxwiz::ExportOptions{},
-                trained.model_device);
+                std::move(options), trained.model_device);
             spdlog::info("Loaded trained model into Export dialog");
         } else {
             export_dialog_->SetModelData(nullptr, nullptr, nullptr, {}, 0);

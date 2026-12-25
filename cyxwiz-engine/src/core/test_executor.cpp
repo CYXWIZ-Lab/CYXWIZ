@@ -2,6 +2,7 @@
 #include "execution_device_context.h"
 #include "run_execution_device.h"
 #include "sequence_length_readers.h"
+#include "class_part_counts.h"
 #include "metric_learning_evaluation.h"
 #include "metric_learning_sampling.h"
 #include "spatial_sequential_head.h"
@@ -127,7 +128,10 @@ void TestExecutor::SetModel(std::shared_ptr<IExecutableModel> model,
                             std::optional<ProcessDeviceSelection> model_device) {
     model_ = std::move(model);
     // A padded batch's lengths reach the layers that read them, as in training
-    if (model_) RouteSequenceLengths(*model_, config_);
+    if (model_) {
+        RouteSequenceLengths(*model_, config_);
+        GiveNodeEnds(*model_, config_);
+    }
     model_device_ = model_device;
     if (model_ && !model_device_) {
         if (const auto* current = Device::GetCurrentDevice()) {
@@ -157,6 +161,7 @@ bool TestExecutor::BuildModelFromConfig() {
 
     model_ = std::make_shared<SequentialExecutableModel>(std::move(built.model));
     RouteSequenceLengths(*model_, config_);
+    GiveNodeEnds(*model_, config_);
     return true;
 }
 
@@ -206,7 +211,8 @@ bool TestExecutor::Initialize(int /*batch_size*/) {
 
     // Classification-only detail structures. Continuous targets use
     // MAE/RMSE across every output value instead of class decisions.
-    if (regression_mode || UsesTimeToEventTargets(config_) || config_.sequence_batch.create_causal_lm_targets) {
+    if (regression_mode || MeasuredInsteadOfAccuracy(RunMeasureOf(config_)) ||
+        config_.sequence_batch.create_causal_lm_targets) {
         return true;
     }
 
@@ -372,17 +378,23 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     }
 
     // Setup metrics
-    // A time-to-event model is scored by its C-index, never by classes.
+    // A time-to-event model is scored by its C-index, a noise removal model by
+    // its SI-SDR gain and a model tested on classes it has no output for by its
+    // equal error rate, never by its class outputs.
+    const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config_);
     const bool time_to_event = UsesTimeToEventTargets(config_);
     const bool regression_mode = UsesContinuousTargetMetrics(config_);
-    const bool value_mode = regression_mode || time_to_event;
+    const bool value_mode = regression_mode || MeasuredInsteadOfAccuracy(measure);
     const std::string& source_dataset = role.source_dataset;
     const std::vector<size_t> kept_shape = UsesSpatialSequentialInput(config_) ? config_.input_shape : std::vector<size_t>{};
     const bool classifier_decision = !config_.decision.Empty() && !value_mode && config_.metric_sampling == MetricSampling::None;
     const std::string applied = classifier_decision ? DescribeModelDecision(config_.decision, {}) : std::string();
     const bool calibrated = classifier_decision && config_.decision.calibration != ModelDecision::Calibration::None;
-    UpdateMetrics([regression_mode, time_to_event, &source_dataset, &kept_shape, &applied, calibrated](TestingMetrics& m) {
+    UpdateMetrics([regression_mode, time_to_event, &measure, &source_dataset, &kept_shape, &applied,
+                   calibrated](TestingMetrics& m) {
         m.time_to_event_mode = time_to_event;
+        m.measure = measure;
+        m.test_measure = {};
         m.current_batch = 0;
         m.total_batches = 0;
         m.total_samples = 0;
@@ -412,6 +424,9 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         m.source_dataset = source_dataset;
         m.class_probabilities.clear();
         m.probability_classes = 0;
+        m.pair_metrics.reset();
+        m.retrieval_metrics.reset();
+        m.pair_scores.reset();
         m.roc.reset();
         m.pr.reset();
         m.curves_note.clear();
@@ -459,6 +474,17 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
 
     if (config_.metric_sampling != MetricSampling::None) {
         TestMetricLearning(*rows, batch_size);
+    } else if (MeasuresHeldOutClasses(measure)) {
+        // The Test classes are not in Train: the model has no output for them.
+        // They are compared by the measure alone.
+        TestRowMetrics(*rows, batch_size, batch_cb);
+        const ClassWords words = ClassWordsFor(OverRecordings(config_));
+        UpdateMetrics([&words](TestingMetrics& m) {
+            m.test_loss = std::numeric_limits<float>::quiet_NaN();
+            m.rows_note = std::string("The Test ") + words.many +
+                          " are not in Train: the model does not name them, so there is no loss, no accuracy and no "
+                          "result for each row.";
+        });
     } else {
         // The run's evaluation (training_pass.h): forward, the loss with its
         // weight and the metrics summed on the device; the sums read on the
@@ -527,27 +553,34 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 for (size_t i = 0; i < pass.Count(); ++i)
                     parts.push_back({objective_->At(i).label, objective_->At(i).weight, pass.Loss(i)});
                 parts_note = "The loss is the total of the graph's " + std::to_string(pass.Count()) +
-                             " losses, each times its weight; accuracy, MAE, RMSE and the per-row results are the "
-                             "first loss's ('" + objective_->At(0).label + "').";
+                             " losses, each times its weight" +
+                             (metrics.Sound() ? "."
+                                              : "; accuracy, MAE, RMSE and the per-row results are the first loss's ('" +
+                                                    objective_->At(0).label + "').");
             }
             const float accuracy = metrics.Accuracy();
             const float mae = metrics.Mae();
             const float rmse = metrics.Rmse();
             const uint64_t values = metrics.totals.regression_values;
+            // The C-index's own rows are kept too; any other measure is its value.
             std::optional<PassConcordance> concordance;
-            if (metrics.TimeToEvent())
+            std::optional<RunMeasureValue> measured;
+            if (metrics.TimeToEvent()) {
                 concordance = ReadPassConcordance(metrics, config_, batches.Batcher(), "TestExecutor::ReadTestConcordance",
                                                   "the test rows");
+                measured = MeasureValueOf(*concordance);
+            } else {
+                measured = ReadPassMeasure(pass, config_, batches.Batcher(), "TestExecutor::ReadTestMeasure",
+                                           "the test rows");
+            }
             UpdateMetrics([&](TestingMetrics& m) {
                 m.test_loss = loss;
                 m.loss_parts = parts;
                 m.loss_parts_note = parts_note;
+                if (measured) m.test_measure = std::move(*measured);
                 if (concordance) {
-                    m.test_c_index = static_cast<float>(concordance->result.index.value_or(-1.0));
-                    m.test_c_index_text = DescribeConcordance(concordance->result);
                     m.test_c_index_strata = concordance->result.strata;
                     m.test_events = concordance->result.events;
-                    m.c_index_note = concordance->note;
                     m.batches_without_event = concordance->batches_without_event;
                     // The rows the C-index read, in its order (the same batches as row_ids).
                     if (concordance->row_ids.size() == concordance->risks.size()) m.row_ids = concordance->row_ids;
@@ -561,6 +594,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 }
             });
         }
+        if ((config_.pair_metrics || config_.retrieval_metrics) && !ShouldStop()) TestRowMetrics(*rows, batch_size, {});
     }
 
     auto end_time = std::chrono::steady_clock::now();
@@ -597,9 +631,11 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     // Log results
     final_metrics = GetMetrics();
     spdlog::info("TestExecutor: Testing complete");
-    spdlog::info("  Loss: {:.4f}", final_metrics.test_loss);
-    if (final_metrics.time_to_event_mode) {
-        spdlog::info("  C-index: {}", final_metrics.test_c_index_text);
+    if (std::isfinite(final_metrics.test_loss)) spdlog::info("  Loss: {:.4f}", final_metrics.test_loss);
+    if (final_metrics.measure)
+        spdlog::info("  {}: {}", final_metrics.measure->name, MeasureTestWords(*final_metrics.measure, final_metrics.test_measure));
+    if (MeasuredInsteadOfAccuracy(final_metrics.measure)) {
+        // No accuracy, MAE or RMSE.
     } else if (final_metrics.regression_mode) {
         spdlog::info("  MAE: {:.4f}", final_metrics.test_mae);
         spdlog::info("  RMSE: {:.4f}", final_metrics.test_rmse);
@@ -691,9 +727,10 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
     // A graph that reads several inputs (TOFIX251 251.13, ruling Q6): the
     // pass's loss and accuracy only; its rows are counted, not kept.
     if (batch.HasFields()) {
-        UpdateMetrics([&batch](TestingMetrics& m) {
+        const bool sound = UsesSoundTargets(config_);
+        UpdateMetrics([&batch, sound](TestingMetrics& m) {
             m.total_samples += static_cast<int64_t>(batch.size);
-            m.rows_note = kTestRowsNotKept;
+            m.rows_note = sound ? kTestSoundsNotKept : kTestRowsNotKept;
         });
         return;
     }
@@ -838,6 +875,52 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
     }
 }
 
+MetricEvaluation TestExecutor::EvaluateTestRows(IBatcher& rows, int batch_size, bool nearest_neighbours,
+                                                const TestBatchCallback& batch_cb) {
+    MetricEvaluationSpec spec = MetricEvaluationSpecFor(config_);
+    spec.nearest_neighbours = nearest_neighbours;
+    spec.score_bins = kPairScoreSteps;
+    if (batch_limit_ > 0) {
+        spec.max_rows = std::min(spec.max_rows, static_cast<size_t>(batch_limit_) * static_cast<size_t>(batch_size));
+    }
+    const int total = GetMetrics().total_batches;
+    int batch_num = 0;
+    return EvaluateMetricLearning(
+        rows,
+        [&](const Batch& batch) {
+            Tensor embeddings = ForwardEmbeddings(*model_, config_, batch);
+            if (batch_cb) {
+                ++batch_num;
+                UpdateMetrics([batch_num](TestingMetrics& m) {
+                    m.current_batch = batch_num;
+                    m.status_message = "Testing batch " + std::to_string(batch_num) + "...";
+                });
+                batch_cb(batch_num, total, 0.0f);
+            }
+            return embeddings;
+        },
+        spec, [this] { return ShouldStop(); });
+}
+
+void TestExecutor::KeepRowMetrics(const MetricEvaluation& evaluation, TestingMetrics& m) const {
+    m.pair_metrics = evaluation.pair;
+    m.retrieval_metrics = evaluation.retrieval;
+    m.pair_scores = PairScoresOf(evaluation, config_);
+    if (m.measure && m.measure->key == kEqualErrorRateKey) m.test_measure = MeasureValueOf(evaluation, config_);
+    // A whole test compares the rows it can; a quick one says it is quick.
+    m.partial = m.partial || (evaluation.truncated && (batch_limit_ > 0 || m.metric_learning_mode));
+}
+
+void TestExecutor::TestRowMetrics(IBatcher& rows, int batch_size, const TestBatchCallback& batch_cb) {
+    const MetricEvaluation evaluation = EvaluateTestRows(rows, batch_size, /*nearest_neighbours=*/false, batch_cb);
+    const bool alone = MeasuresHeldOutClasses(GetMetrics().measure);
+    UpdateMetrics([&](TestingMetrics& m) {
+        KeepRowMetrics(evaluation, m);
+        if (alone) m.total_samples = static_cast<int64_t>(evaluation.rows);
+    });
+    spdlog::info("TestExecutor: {}", DescribeMetricEvaluation(evaluation));
+}
+
 void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
     // The loss over the builder's pairs / triplets, as training evaluates it
     // (training_pass.h): weighted by each batch's pairs / triplets, summed on
@@ -863,22 +946,14 @@ void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
     }
 
     // 1-NN classification + the Pair / Retrieval Metrics over the plain rows.
-    MetricEvaluationSpec spec = MetricEvaluationSpecFor(config_);
-    spec.nearest_neighbours = true;
-    if (batch_limit_ > 0) {
-        spec.max_rows = std::min(spec.max_rows, static_cast<size_t>(batch_limit_) * static_cast<size_t>(batch_size));
-    }
-    const MetricEvaluation evaluation =
-        EvaluateMetricLearning(rows, [this](const Batch& batch) { return ForwardRows(*model_, config_, batch); }, spec);
+    const MetricEvaluation evaluation = EvaluateTestRows(rows, batch_size, /*nearest_neighbours=*/true, {});
     int64_t max_class = 0;
     for (int64_t id : evaluation.class_ids) max_class = std::max(max_class, id);
     const int num_classes = static_cast<int>(max_class) + 1;
 
     UpdateMetrics([&](TestingMetrics& m) {
         m.metric_learning_mode = true;
-        m.pair_metrics = evaluation.pair;
-        m.retrieval_metrics = evaluation.retrieval;
-        m.partial = evaluation.truncated;
+        KeepRowMetrics(evaluation, m);
         m.test_loss = test_loss;
         m.current_batch = loss_batches;
         m.confusion_matrix.Resize(num_classes);

@@ -21,6 +21,7 @@ Backend header of the plugin SDK; [every header](../index.md).
 
 This header declares nothing of its own. It includes:
 
+- [`cyxwiz/losses/audio.h`](losses/audio.md)
 - [`cyxwiz/losses/classification.h`](losses/classification.md)
 - [`cyxwiz/losses/loss_base.h`](losses/loss_base.md)
 - [`cyxwiz/losses/metric_learning.h`](losses/metric_learning.md)

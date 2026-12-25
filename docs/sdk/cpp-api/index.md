@@ -52,6 +52,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/activation.h`](cyxwiz/activation.md) | Declares `Activation`, `ReLUActivation`, `LeakyReLUActivation`, `ELUActivation`, `GELUActivation`, `SwishActivation`, `SigmoidActivation`, `TanhActivation` and more. |
 | [`cyxwiz/api_export.h`](cyxwiz/api_export.md) | This header includes the CMake-generated export header and provides the CYXWIZ_API macro for backward compatibility |
 | [`cyxwiz/audio_dsp.h`](cyxwiz/audio_dsp.md) | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN, chroma, energy and spectral values per frame, band-limited... |
+| [`cyxwiz/audio_layers.h`](cyxwiz/audio_layers.md) | Layers that work on sound inside a network, on the DSP core (cyxwiz/audio_dsp.h). |
 | [`cyxwiz/audio_processing.h`](cyxwiz/audio_processing.md) | Declares `AudioData`, `AudioFileFacts`, `AudioFileHeader`, `AudioWriteResult`, `SpectrogramConfig`, `MelConfig`, `MFCCConfig`, `AudioFeatures` and more. |
 | [`cyxwiz/backend_fallback_reason.h`](cyxwiz/backend_fallback_reason.md) | Declares `BackendFallbackReason`, `BackendFallbackReasonName`. |
 | [`cyxwiz/calculus.h`](cyxwiz/calculus.md) | Integrals, derivatives and curvature of a typed formula. The formula is a cyxwiz::Expression; its points are evaluated on the selected ArrayFire device, many at a time (float64 where the device has it). |
@@ -80,7 +81,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/layer.h`](cyxwiz/layer.md) | Includes `cyxwiz/layers/attention.h`, `cyxwiz/layers/convolution.h`, `cyxwiz/layers/dense.h`, `cyxwiz/layers/dropout.h`, `cyxwiz/layers/embedding.h`, `cyxwiz/layers/flatten.h`, `cyxwiz/layers/layer_base.h`, `cyxwiz/layers/linear.h`, `cyxwiz/layers/normalization.h`, `cyxwiz/layers/pooling.h`, `cyxwiz/layers/recurrent.h`, `cyxwiz/layers/transformer.h`, `cyxwiz/layers/upsampling.h`. |
 | [`cyxwiz/learning_rate_range.h`](cyxwiz/learning_rate_range.md) | The learning rate range test (Smith, "Cyclical Learning Rates", 2017; fastai's lr_find): a model trains while the learning rate rises exponentially every optimizer step; the smoothed loss shows where training works and where it breaks. This header holds the test's rules, apart from... |
 | [`cyxwiz/linear_algebra.h`](cyxwiz/linear_algebra.md) | Declares `MatrixResult`, `ScalarResult`, `TensorResult`, `EigenResult`, `SVDResult`, `QRResult`, `CholeskyResult`, `CsrView` and more. |
-| [`cyxwiz/loss.h`](cyxwiz/loss.md) | Includes `cyxwiz/losses/classification.h`, `cyxwiz/losses/loss_base.h`, `cyxwiz/losses/metric_learning.h`, `cyxwiz/losses/probability.h`, `cyxwiz/losses/regression.h`. |
+| [`cyxwiz/loss.h`](cyxwiz/loss.md) | Includes `cyxwiz/losses/audio.h`, `cyxwiz/losses/classification.h`, `cyxwiz/losses/loss_base.h`, `cyxwiz/losses/metric_learning.h`, `cyxwiz/losses/probability.h`, `cyxwiz/losses/regression.h`. |
 | [`cyxwiz/memory_manager.h`](cyxwiz/memory_manager.md) | Declares `MemoryManager`. |
 | [`cyxwiz/model.h`](cyxwiz/model.md) | Declares `Model`. |
 | [`cyxwiz/model_cost.h`](cyxwiz/model_cost.md) | Multiply-adds of one sample through a layer, counted the way PyTorch's torch.utils.flop_counter counts FLOPs, halved (one multiply-add = two FLOPs): matrix products only; attention as its plain matrix products; recurrent layers by their weight matrices times the sequence length;... |
@@ -117,14 +118,15 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/layers/embedding.h`](cyxwiz/layers/embedding.md) | Declares `EmbeddingLayer`. |
 | [`cyxwiz/layers/flatten.h`](cyxwiz/layers/flatten.md) | Declares `FlattenLayer`. |
 | [`cyxwiz/layers/layer_base.h`](cyxwiz/layers/layer_base.md) | Declares `Layer`. |
-| [`cyxwiz/layers/linear.h`](cyxwiz/layers/linear.md) | Declares `LinearLayer`, `OrthogonalWeights`. |
+| [`cyxwiz/layers/linear.h`](cyxwiz/layers/linear.md) | Declares `LinearLayer`, `CosineDenseLayer`, `OrthogonalWeights`. |
 | [`cyxwiz/layers/linear_sparse_csr.h`](cyxwiz/layers/linear_sparse_csr.md) | Declares `LinearSparseCsrBatchView`. |
 | [`cyxwiz/layers/normalization.h`](cyxwiz/layers/normalization.md) | Declares `BatchNorm2DLayer`, `LayerNormLayer`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer`, `SequenceBatchNormLayer`. |
 | [`cyxwiz/layers/pooling.h`](cyxwiz/layers/pooling.md) | Declares `MaxPool2DLayer`, `AvgPool2DLayer`, `MaxPool1DLayer`, `AvgPool1DLayer`, `GlobalAvgPool2DLayer`, `GlobalMaxPool2DLayer`, `AdaptiveAvgPool2DLayer`, `SequencePoolLayer` and more. |
 | [`cyxwiz/layers/recurrent.h`](cyxwiz/layers/recurrent.md) | Declares `LSTMLayer`, `RNNLayer`, `GRULayer`. |
 | [`cyxwiz/layers/transformer.h`](cyxwiz/layers/transformer.md) | Declares `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` and more. |
 | [`cyxwiz/layers/upsampling.h`](cyxwiz/layers/upsampling.md) | Declares `Upsample2DLayer`, `PixelShuffleLayer`, `UpsampleMode`. |
-| [`cyxwiz/losses/classification.h`](cyxwiz/losses/classification.md) | Declares `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `SequenceTargetLogProb`, `SequenceTargetLogProbSums`, `ScaledTokenLogProbGradient`. |
+| [`cyxwiz/losses/audio.h`](cyxwiz/losses/audio.md) | Losses that compare a sound with the sound it should be. Predictions and targets are float32 clips, [batch, samples] or [batch, samples, 1] each; the gradient has the predictions' shape. Each clip gives one loss from its own samples, so a clip's loss is the one it gives alone, whatever its batch... |
+| [`cyxwiz/losses/classification.h`](cyxwiz/losses/classification.md) | Declares `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `AngularMarginLoss`, `SequenceTargetLogProb`, `SequenceTargetLogProbSums`, `ScaledTokenLogProbGradient`. |
 | [`cyxwiz/losses/loss_base.h`](cyxwiz/losses/loss_base.md) | Declares `Loss`, `LossType`, `Reduction`, `CreateLoss`. |
 | [`cyxwiz/losses/metric_learning.h`](cyxwiz/losses/metric_learning.md) | Declares `CosineEmbeddingLoss`, `TripletLossGradients`, `TripletLoss`, `ContrastiveLoss`, `DistanceType`. |
 | [`cyxwiz/losses/probability.h`](cyxwiz/losses/probability.md) | Declares `BCELoss`, `BCEWithLogitsLoss`, `KLDivLoss`, `SoftDiceLoss`, `TverskyLoss`, `JaccardLoss`. |

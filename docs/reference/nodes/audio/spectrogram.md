@@ -96,3 +96,4 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
+- `examples/cyxgraph/noise_removal/noise_removal.cyxgraph`: audio_noise_removal

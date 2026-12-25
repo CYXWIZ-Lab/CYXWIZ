@@ -40,6 +40,18 @@ struct BuiltModuleProvenance {
 // layout modules before its own), so N is not the layer's index.
 std::map<size_t, size_t> CompiledLayerOfModule(const std::vector<BuiltModuleProvenance>& provenance);
 
+// Gives a chain that is not told yet where each node's modules end (a model
+// loaded from a file, or handed over as a bare SequentialModel) what the
+// builder gives its own (SequentialExecutableModel::SetNodeEnds), when `config`
+// has a side node on a layer inside the graph (embedding_node_id). A graph
+// model knows its nodes.
+void GiveNodeEnds(IExecutableModel& model, const TrainingConfiguration& config);
+
+// The modules of the layer stack `config` builds up to the layer its side
+// nodes read; nullopt when that is the model's own output, or the graph is no
+// layer stack. For a saved model, which is served as its modules alone.
+std::optional<size_t> ModulesUpToEmbedding(const TrainingConfiguration& config);
+
 // Result of assembling a SequentialModel + Loss + Optimizer from a
 // compiled TrainingConfiguration. On failure, `model` is nullptr and the
 // builder has already logged the reason.

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-25
 related:
   - train-and-watch.md
   - checkpoints-and-early-stopping.md
@@ -92,8 +92,14 @@ Search and special kinds of training:
 - [Load recordings with their text](speech-data.md): a table of recordings
   and the text spoken in each (paired speech), checked row by row, and
   trained and tested through its Data Loader's named pins.
+- [Train a voice from real recordings](train-a-voice.md): a text to speech
+  model of one person's voice, from recordings and their text alone.
 - [Train on audio](audio.md): recordings in class folders or with a labels
   CSV.
+- [Remove noise from recordings](remove-noise.md): a model that cleans
+  recordings, trained from clean clips and a folder of noises.
+- [Tell people apart by voice](tell-people-apart-by-voice.md): a voice
+  embedding, whole people kept apart in the split, and the equal error rate.
 - [Train a time-to-event model](time-to-event.md): a time column and an event
   column, the Cox Loss and the C-index.
 - [Fit a classic Cox model](classic-cox-model.md): coefficients, hazard ratios

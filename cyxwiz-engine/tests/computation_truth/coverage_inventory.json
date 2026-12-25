@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 95,
+  "covered": 106,
   "gap": 30,
   "partial": 73
  },
@@ -194,6 +194,66 @@
    "gap": "no multi-step training trajectory vs PyTorch; small shapes, float32 only"
   },
   {
+   "component": "AngularMarginLoss",
+   "kind": "loss",
+   "header": "cyxwiz-backend/include/cyxwiz/losses/classification.h",
+   "status": "covered",
+   "checks": "F.cross_entropy of scale * cos with the true class at cos(theta + m), or cos(theta) - m sin(m) past pi - m, with autograd, float64: each row's loss, mean and sum with their gradients; a class won, a class lost to a near one, both sides of where the straight line starts, cosines of 1 and -1, ignored rows; margins 0.2, 0.3, 0.5 and 0; ids Int64 and Int32, [N] and [N, steps]; engine vs engine: margin 0 has CrossEntropyLoss's bits (mean and sum), a margin set later is one given at the start, a cosine rounded past 1 is finite; behind the attentive pool and Cosine Dense; scale, margin, ids and scores that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "margin/margin_0.2",
+      "margin/margin_0.5",
+      "margin/margin_0",
+      "margin/sequence",
+      "chain"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "ApplyMaskModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_layers.h",
+   "status": "covered",
+   "checks": "torch.istft(mask x torch.stft(sound)) and autograd in float64: output, the mask's gradient and the sound's for magnitude and complex masks on six STFT settings, each clip of a padded batch with NaN behind it (inputs and gradient) vs itself alone, a clip without a frame 0; a mask of ones gives the sound back; 1,100,000 samples across the blocks' edge; the lengths serve one forward; no gradient of the sound when none is wanted; settings that cannot come back refused at construction, wrong shapes refused by name; ten times torch's float32 rounding, at least 2e-6; the mask's gradient through it into both sound losses; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); level 2: 20 steps of a noise removal graph (GRU, a per-frame head, the mask, both losses) through TrainingExecutor vs PyTorch running the Engine's export, which is held to torch's own modules on each recording alone in float64",
+   "evidence": [
+    {
+     "test": "test_oracle_apply_mask",
+     "fixture": "apply_mask_pytorch.json",
+     "cases": [
+      "cases/hann_quarter_hop",
+      "cases/hann_short_window",
+      "cases/hamming_no_center",
+      "cases/odd",
+      "cases/constant",
+      "cases/replicate"
+     ]
+    },
+    {
+     "test": "test_oracle_sound_losses",
+     "fixture": "sound_losses_pytorch.json",
+     "cases": [
+      "chain/si_sdr_magnitude",
+      "chain/si_sdr_complex",
+      "chain/stft_magnitude",
+      "chain/stft_complex"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/noise_removal"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "ArrowDatasetBatcher",
    "kind": "batcher",
    "header": "cyxwiz-engine/src/core/dataset_batcher.h",
@@ -245,6 +305,54 @@
     }
    ],
    "gap": "the copy budget (uploads / copies per batch) is not measured: no upload counter exists"
+  },
+  {
+   "component": "AttentivePoolLayer",
+   "kind": "layer",
+   "header": "cyxwiz-backend/include/cyxwiz/layers/pooling.h",
+   "status": "covered",
+   "checks": "attentive statistics pooling (ECAPA-TDNN, equations 1 to 4) in torch with autograd, float64, each row alone: output, input gradient (0 behind a row's steps) and the gradients of W, b and V, that of k exactly 0; rows of a padded batch with NaN behind them, one of one step, one of none (0, no gradient), one whose steps are all the same; with and without the context, no lengths, one channel, one step, scores in the hundreds; batch first and time first; engine vs engine: lengths all T give the bits of no lengths (OpenCL within 1e-6), lengths serve one forward, slopes measured on 6 rows of 40 steps and 16 channels, weights made as Dense's, multiply-adds by torch's FLOP counter; behind it Cosine Dense and the margin loss, and frozen in a model; settings, shapes and lengths that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "attentive_pool/context_padded",
+      "attentive_pool/plain_padded",
+      "attentive_pool/context_unpadded",
+      "attentive_pool/one_channel",
+      "attentive_pool/one_step",
+      "attentive_pool/steep_scores",
+      "chain",
+      "cost"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "AttentivePoolModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "covered",
+   "checks": "attentive statistics pooling (ECAPA-TDNN, equations 1 to 4) in torch with autograd, float64, each row alone: output, input gradient (0 behind a row's steps) and the gradients of W, b and V, that of k exactly 0; rows of a padded batch with NaN behind them, one of one step, one of none (0, no gradient), one whose steps are all the same; with and without the context, no lengths, one channel, one step, scores in the hundreds; batch first and time first; engine vs engine: lengths all T give the bits of no lengths (OpenCL within 1e-6), lengths serve one forward, slopes measured on 6 rows of 40 steps and 16 channels, weights made as Dense's, multiply-adds by torch's FLOP counter; behind it Cosine Dense and the margin loss, and frozen in a model; settings, shapes and lengths that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "attentive_pool/context_padded",
+      "attentive_pool/plain_padded",
+      "attentive_pool/context_unpadded",
+      "attentive_pool/one_channel",
+      "attentive_pool/one_step",
+      "attentive_pool/steep_scores",
+      "chain",
+      "cost"
+     ]
+    }
+   ],
+   "gap": ""
   },
   {
    "component": "AudioDatasetBatcher",
@@ -782,6 +890,48 @@
      "fixture": "scheduler_node_pytorch.json",
      "cases": [
       "cases/cosine"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "CosineDenseLayer",
+   "kind": "layer",
+   "header": "cyxwiz-backend/include/cyxwiz/layers/linear.h",
+   "status": "covered",
+   "checks": "scale * F.linear(F.normalize(x, eps=1e-6), F.normalize(w, eps=1e-6)) with autograd, float64: output, input and weight gradients, row by row and class by class, for rows, a sequence, one class, a zero row, a row shorter than the floor and a zero class weight; one feature: the scale with a sign and no gradient; behind the attentive pool and in front of the margin loss; its weight made as Dense's; a scale of 0 or infinity and wrong shapes refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "cosine_dense/rows",
+      "cosine_dense/sequence",
+      "cosine_dense/one_class",
+      "cosine_dense/short_vectors",
+      "chain"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "CosineDenseModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "covered",
+   "checks": "scale * F.linear(F.normalize(x, eps=1e-6), F.normalize(w, eps=1e-6)) with autograd, float64: output, input and weight gradients, row by row and class by class, for rows, a sequence, one class, a zero row, a row shorter than the floor and a zero class weight; one feature: the scale with a sign and no gradient; behind the attentive pool and in front of the margin loss; its weight made as Dense's; a scale of 0 or infinity and wrong shapes refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "cosine_dense/rows",
+      "cosine_dense/sequence",
+      "cosine_dense/one_class",
+      "cosine_dense/short_vectors",
+      "chain"
      ]
     }
    ],
@@ -2307,6 +2457,36 @@
    "gap": "the module's options beyond padding (RoPE, ALiBi, QK-norm, GQA) have no PyTorch oracle of their own; its layer is checked in test_computation_truth_transformer_primitives"
   },
   {
+   "component": "MultiResolutionStftLoss",
+   "kind": "loss",
+   "header": "cyxwiz-backend/include/cyxwiz/losses/audio.h",
+   "status": "covered",
+   "checks": "the formula on torch.stft with autograd, float64: three small resolutions with both terms and each alone, each clip of a padded batch (NaN behind it, one without a frame at the largest resolution), their mean and sum; a silent target, a silent prediction, a prediction equal to the target; each default resolution at 8000 Hz; the gradient of a mask through Apply Mask; 40 clips in two groups; resolutions, weights and clips that cannot work refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); level 2: 20 steps of a noise removal graph beside SI-SDR through TrainingExecutor vs PyTorch running the Engine's export, whole recordings of different lengths",
+   "evidence": [
+    {
+     "test": "test_oracle_sound_losses",
+     "fixture": "sound_losses_pytorch.json",
+     "cases": [
+      "clips/stft",
+      "clips/stft_convergence",
+      "clips/stft_magnitude",
+      "edges/stft",
+      "default/stft",
+      "chain/stft_magnitude",
+      "chain/stft_complex"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/noise_removal"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "NAdamOptimizer",
    "kind": "optimizer",
    "header": "cyxwiz-backend/include/cyxwiz/optimizers/adam.h",
@@ -2903,6 +3083,34 @@
    "gap": ""
   },
   {
+   "component": "SISDRLoss",
+   "kind": "loss",
+   "header": "cyxwiz-backend/include/cyxwiz/losses/audio.h",
+   "status": "covered",
+   "checks": "the formula in torch with autograd, float64: each clip of a padded batch (NaN behind it), their mean and sum, with and without zero_mean; a silent target, a silent prediction, a prediction equal to the target; the same loss at a quarter and at eight times the level; the gradient of a mask through Apply Mask; an eps of 0 and wrong shapes refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); level 2: 20 steps of a noise removal graph through TrainingExecutor vs PyTorch running the Engine's export, whole recordings of different lengths",
+   "evidence": [
+    {
+     "test": "test_oracle_sound_losses",
+     "fixture": "sound_losses_pytorch.json",
+     "cases": [
+      "clips/si_sdr",
+      "clips/si_sdr_zero_mean",
+      "edges/si_sdr",
+      "chain/si_sdr_magnitude",
+      "chain/si_sdr_complex"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/noise_removal"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "SequenceBatchNormLayer",
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/normalization.h",
@@ -3068,6 +3276,24 @@
       "models/conv1d_residual",
       "models/conv1d_attention",
       "models/window_branches"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "SequenceSqueezeExcitationModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "covered",
+   "checks": "x * gate(linear(act(linear(mean of the row's own steps)))) in torch with autograd, float64, each row alone: output and input gradient (0 behind a row's steps, whatever the padded steps and their gradient hold), every weight's gradient; ReLU with Sigmoid, and Hardswish with Hardsigmoid without bias; a row of one step and one of none; batch first and time first; engine vs engine: without lengths the image module on a map of width 1, lengths all T give the bits of no lengths (OpenCL within 1e-6), lengths serve one forward, slopes measured on 6 rows of 40 steps; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_oracle_speaker_layers",
+     "fixture": "speaker_layers_pytorch.json",
+     "cases": [
+      "squeeze/sigmoid",
+      "squeeze/hard_no_bias"
      ]
     }
    ],
@@ -3906,7 +4132,7 @@
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
    "status": "covered",
-   "checks": "torch.istft of spectra that are no sound's STFT: Hann, Hamming and rectangular windows, win_length < n_fft, center on and off, n_fft 256, 400, 512, 257 (prime), 262 (2 x 131) and 375 (odd), no length, a shorter one, one in the last frame's tail and one past it; istft(stft(x)) gives x back; a hop above win_length, windows that add up to 0, a wrong shape and real values refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "torch.istft of spectra that are no sound's STFT: Hann, Hamming and rectangular windows, win_length < n_fft, center on and off, n_fft 256, 400, 512, 257 (prime), 262 (2 x 131) and 375 (odd), no length, a shorter one, one in the last frame's tail and one past it; istft(stft(x)) gives x back; a hop above win_length, windows that add up to 0, a wrong shape and real values refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); by own lengths: each clip of a padded batch vs torch.istft(length) of its own frames alone, 0 behind it; ValidateInverseStft refuses what InverseStft refuses for some clip length, no more, in the same words",
    "evidence": [
     {
      "test": "test_oracle_audio_synthesis",
@@ -3923,6 +4149,40 @@
       "istft/hann_375_odd",
       "istft/rectangular_no_center",
       "istft/hamming_no_center"
+     ]
+    },
+    {
+     "test": "test_oracle_apply_mask",
+     "fixture": "apply_mask_pytorch.json",
+     "cases": [
+      "cases/hann_quarter_hop",
+      "cases/hann_short_window",
+      "cases/hamming_no_center",
+      "cases/odd",
+      "cases/constant",
+      "cases/replicate"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::InverseStftAdjoint",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "through Apply Mask: torch.istft's autograd gradient of the mask and of the sound in float64 on six settings, each clip of a padded batch vs itself alone; <InverseStft(X), g> = <X, InverseStftAdjoint(g)> for n_fft 257, 262, 256 and 128, 2e-6; windows that add up to 0 refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_apply_mask",
+     "fixture": "apply_mask_pytorch.json",
+     "cases": [
+      "cases/hann_quarter_hop",
+      "cases/hann_short_window",
+      "cases/hamming_no_center",
+      "cases/odd",
+      "cases/constant",
+      "cases/replicate"
      ]
     }
    ],
@@ -4397,7 +4657,7 @@
    "kind": "dsp",
    "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
    "status": "covered",
-   "checks": "torch.stft(return_complex) on a 2-clip batch: windows, reflect / constant / replicate padding, center off, win_length < n_fft, n_fft 400 / 257 / 375, the reflect edge frames reported apart, 1e-5; refusals (win_length > n_fft, hop 0, a clip too short for reflect padding, integer samples); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "checks": "torch.stft(return_complex) on a 2-clip batch: windows, reflect / constant / replicate padding, center off, win_length < n_fft, n_fft 400 / 257 / 375, the reflect edge frames reported apart, 1e-5; refusals (win_length > n_fft, hop 0, a clip too short for reflect padding, integer samples); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); by own lengths: each clip of a padded batch with NaN behind it equals itself alone, 0 after its own frames, 2e-6",
    "evidence": [
     {
      "test": "test_oracle_audio_dsp",
@@ -4409,6 +4669,40 @@
       "cases/stft/rectangular_no_center",
       "cases/stft/hann_reflect_257_prime",
       "cases/stft/hann_replicate_375_odd"
+     ]
+    },
+    {
+     "test": "test_oracle_apply_mask",
+     "fixture": "apply_mask_pytorch.json",
+     "cases": [
+      "cases/hann_quarter_hop",
+      "cases/hann_short_window",
+      "cases/hamming_no_center",
+      "cases/odd",
+      "cases/constant",
+      "cases/replicate"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::StftAdjoint",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torch.stft's autograd gradient in float64 for a given spectrum gradient: reflect, constant and replicate padding, center off, win_length < n_fft, odd n_fft, each clip of a padded batch vs itself alone, a clip without a frame 0; <Stft(x), G> = <x, StftAdjoint(G)> for n_fft 257, 262, 256 and 128; ten times torch's float32 rounding, at least 2e-6; real values refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_apply_mask",
+     "fixture": "apply_mask_pytorch.json",
+     "cases": [
+      "cases/hann_quarter_hop",
+      "cases/hann_short_window",
+      "cases/hamming_no_center",
+      "cases/odd",
+      "cases/constant",
+      "cases/replicate"
      ]
     }
    ],

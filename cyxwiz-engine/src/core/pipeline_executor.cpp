@@ -5922,7 +5922,7 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         spdlog::warn("[Pipeline] the column '{}' is not in '{}': its partition is not stratified", strata_column, name);
     const SplitPartitionOptions split{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle,
                                       policy.seed, stratify, "[Pipeline] Train rows of '" + name + "'",
-                                      policy.continuous_target, policy.stratify_column};
+                                      policy.continuous_target, policy.stratify_column, policy.whole_classes};
     // A cross-validation fold marks by the fold plan; the split's test rows
     // are left out of the table.
     auto partitioned = policy.fold ? MarkFoldRows(dataset->GetArrowTable(), split, *policy.fold, split.log_context)

@@ -148,7 +148,7 @@ What a SequencePoolLayer gives per row and feature, over the row's steps.
 
 `class cyxwiz::SequencePoolLayer : public cyxwiz::Layer`
 
-Pools each row of a padded batch over its own steps only; without lengths every step is real. With lengths (SetSequenceLengths, kept for the next Forward and its Backward) row b reads steps 0 .. lengths[b] - 1. Mean: the sum of its steps divided by lengths[b]. Max: the largest of its steps (a padded step never wins, whatever it holds); the gradient goes to the first step holding it, as torch.max(dim), on every backend (the step is found as the smallest one equal to the maximum, not taken from the reduction). A NaN among a row's real steps makes its maximum NaN with the gradient at the first NaN step, as torch.max(dim); its mean and std are NaN, as torch's. Std: the population std over its steps with the epsilon inside the root, sqrt(sum((x - mean)^2) / lengths[b] + std_epsilon), as BatchNorm and LayerNorm; a one-step row gives sqrt(std_epsilon) and a gradient of 0. The padded steps are never read (NaN or Inf there change nothing) and get a gradient of exactly 0. A row whose length is 0 pools to 0 with no gradient (the batchers never give one). A batch whose lengths are all T gives what it gives without lengths, bit for bit. Output [N,F] rows ([N,2F] for MeanStd: the means, then the stds).
+Pools each row of a padded batch over its own steps only; without lengths every step is real. With lengths (SetSequenceLengths, kept for the next Forward and its Backward) row b reads steps 0 .. lengths[b] - 1. Mean: the sum of its steps divided by lengths[b]. Max: the largest of its steps (a padded step never wins, whatever it holds); the gradient goes to the first step holding it, as torch.max(dim), on every backend (the step is found as the smallest one equal to the maximum, not taken from the reduction). A NaN among a row's real steps makes its maximum NaN with the gradient at the first NaN step, as torch.max(dim); its mean and std are NaN, as torch's. Std: the population std over its steps with the epsilon inside the root, sqrt(sum((x - mean)^2) / lengths[b] + std_epsilon), as BatchNorm and LayerNorm; a one-step row gives sqrt(std_epsilon) and a gradient of 0. The padded steps are never read (NaN or Inf there change nothing) and get a gradient of exactly 0. A row whose length is 0 pools to 0 (its std to sqrt(std_epsilon)) with no gradient (the batchers never give one). A batch whose lengths are all T gives what it gives without lengths, bit for bit. Output [N,F] rows ([N,2F] for MeanStd: the means, then the stds).
 
 - `explicit SequencePoolLayer(SequencePoolStatistic statistic, SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst, float std_epsilon = 1e-5f)`
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Lengths for the next Forward (and its Backward); null: every step is real.
@@ -158,5 +158,29 @@ Pools each row of a padded batch over its own steps only; without lengths every 
 - `void SetParameters(const std::map<std::string, Tensor>&) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
 - `SequencePoolStatistic Statistic() const`
+- `SequenceTimeAxis Axis() const`
+- `float StdEpsilon() const`
+
+## AttentivePoolLayer
+
+`class cyxwiz::AttentivePoolLayer : public cyxwiz::Layer`
+
+Attentive statistics pooling with one weight per step and channel (ECAPA-TDNN, Desplanques et al. 2020, equations 1 to 4). For row n, step t, channel c: score e = V tanh(W h + b) + k weight a = softmax of e over the row's own steps, each channel alone mean m = sum over t of a x std s = sqrt(sum over t of a (x - m)^2 + std_epsilon) h is the step's C values; with `context` it is 3C wide: the step, then the plain mean and the plain std of the row's own steps (SequencePoolLayer's MeanStd, the same epsilon), the same for every step, so that a step is weighed against the whole recording. Input [N,T,C] (or [T,C,N]), output [N,2C]: the means, then the stds. The variance is summed from the centred steps, so it is never below 0 and needs no floor beyond the epsilon.
+
+With lengths (SetSequenceLengths, kept for the next Forward and its Backward) row n reads steps 0 .. lengths[n] - 1 only: the padded steps get a weight and a gradient of exactly 0 and are never read (NaN there changes nothing). A row of length 0 gives 0 and passes no gradient. Lengths that are all T give what no lengths give, bit for bit (OpenCL's compiler may round the two kernels apart). A row of one step has weight 1: its mean is the step and its std sqrt(std_epsilon).
+
+Parameters, made as LinearLayer makes its own: attention_weight [A, C or 3C] (W), attention_bias [A] (b), score_weight [C, A] (V), score_bias [C] (k). score_bias is in the paper's equation and does nothing: the same value added to every step of a channel leaves the softmax as it was. Its gradient is therefore given as exactly 0 rather than the rounding left by summing it, which an optimizer that divides by the gradient's size would step along.
+
+- `explicit AttentivePoolLayer(size_t channels, size_t attention_size = 128, bool context = true, SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst, float std_epsilon = 1e-5f)`: channels: C. attention_size: A, the width the scores are made from.
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Lengths for the next Forward (and its Backward); null: every step is real.
+- `Tensor Forward(const Tensor& input) override`
+- `Tensor Backward(const Tensor& grad_output) override`
+- `std::map<std::string, Tensor> GetParameters() override`
+- `void SetParameters(const std::map<std::string, Tensor>& params) override`: Takes the names it holds; throws std::invalid_argument for another shape.
+- `std::map<std::string, Tensor> GetGradients()`
+- `std::string GetName() const override`: Layer name for debugging/serialization.
+- `size_t Channels() const`
+- `size_t AttentionSize() const`
+- `bool Context() const`
 - `SequenceTimeAxis Axis() const`
 - `float StdEpsilon() const`

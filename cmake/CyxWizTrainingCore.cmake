@@ -127,6 +127,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/metric_learning_sampling.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_evaluation.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_metrics.cpp
+    ${_cyxwiz_engine_src}/core/pair_scores.cpp
     ${_cyxwiz_engine_src}/core/training_generation_preview.cpp
     ${_cyxwiz_engine_src}/core/training_generation_preview_settings.cpp
     ${_cyxwiz_engine_src}/core/generation_preview_presentation.cpp
@@ -153,6 +154,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/token_lengths.cpp
     ${_cyxwiz_engine_src}/core/label_vocabulary.cpp
     ${_cyxwiz_engine_src}/core/label_policy.cpp
+    ${_cyxwiz_engine_src}/core/class_part_counts.cpp
     ${_cyxwiz_engine_src}/core/role_transform.cpp
     ${_cyxwiz_engine_src}/core/model_builder.cpp
     ${_cyxwiz_engine_src}/core/model_memory_estimate.cpp
@@ -165,6 +167,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/stacked_metric_loss.cpp
     ${_cyxwiz_engine_src}/core/cox_loss.cpp
     ${_cyxwiz_engine_src}/core/concordance_index.cpp
+    ${_cyxwiz_engine_src}/core/run_measure.cpp
+    ${_cyxwiz_engine_src}/core/sound_gain.cpp
     ${_cyxwiz_engine_src}/core/cox_model.cpp
     ${_cyxwiz_engine_src}/core/concordance_collector.cpp
     ${_cyxwiz_engine_src}/core/time_to_event_target.cpp
@@ -204,11 +208,17 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/sequence_paths.cpp
     ${_cyxwiz_engine_src}/core/audio_features.cpp
     ${_cyxwiz_engine_src}/core/audio_normalize.cpp
+    ${_cyxwiz_engine_src}/core/noise_removal.cpp
+    ${_cyxwiz_engine_src}/core/noise_removal_compile.cpp
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp
     ${_cyxwiz_engine_src}/core/mel_to_audio_compile.cpp
     ${_cyxwiz_engine_src}/core/model_graph_compile.cpp
+    ${_cyxwiz_engine_src}/core/loaded_model.cpp
     ${_cyxwiz_engine_src}/core/speak_plan.cpp
     ${_cyxwiz_engine_src}/core/speak_model.cpp
+    ${_cyxwiz_engine_src}/core/sound_pieces.cpp
+    ${_cyxwiz_engine_src}/core/clean_model.cpp
+    ${_cyxwiz_engine_src}/core/voice_model.cpp
     ${_cyxwiz_engine_src}/core/fitted_step.cpp
     ${_cyxwiz_engine_src}/core/graph_node_factory.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_link.cpp

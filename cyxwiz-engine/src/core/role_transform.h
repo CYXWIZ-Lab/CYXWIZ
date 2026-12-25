@@ -115,6 +115,11 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
 RoleTransform ItemRoleTransform(const TrainingConfiguration& config, std::shared_ptr<const LabelPolicy> labels,
                                 const std::vector<std::string>& class_names, const std::string& data_kind);
 
+// An image or audio set's class names (by its own class number) in the order of
+// the run's class numbers: whole classes apart, the Train classes first
+// (LabelPolicy::item_classes); otherwise as they are.
+std::vector<std::string> RunClassNames(const LabelPolicy* labels, const std::vector<std::string>& class_names);
+
 // The targets of image or audio items whose classes are `classes`, in the
 // transform's form: int32 [N] class indices, one-hot rows [N, K] (a class
 // outside the K outputs refused), or float [N, 1] (each class's number, or

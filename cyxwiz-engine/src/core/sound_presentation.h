@@ -27,8 +27,8 @@ WaveformPeaks PeaksOf(const std::vector<float>& samples, size_t columns = kKeptP
 // The same waveform in at most `columns` columns.
 WaveformPeaks FitPeaks(const WaveformPeaks& peaks, size_t columns);
 
-// A Mel as a picture: values 0 (its lowest) to 1 (its highest), row by row,
-// the highest band on top.
+// A Mel, or a spectrum (sound_spectrum.h), as a picture: values 0 (its lowest)
+// to 1 (its highest), row by row, the highest band on top.
 struct MelPicture {
     size_t width = 0, height = 0;
     std::vector<float> values;

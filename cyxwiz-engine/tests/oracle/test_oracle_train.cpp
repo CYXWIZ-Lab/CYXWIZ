@@ -31,13 +31,16 @@
 // pitch (speech_pitch, 251.20b) 20, held to 1e-4 (their first
 // step to 1e-5); the aligner's durations, a target the model makes, are
 // held exactly at every step, and each search's closest decision is kept
-// past a score bound so rounding cannot pick another path.
+// past a score bound so rounding cannot pick another path. A model that takes
+// noise out of recordings (noise_removal, 251.21d) trains 20 steps on two
+// losses that compare sounds, held in the same way.
 //
 //   test_oracle_train                      compare with the committed fixture
 //   test_oracle_train --write-exports DIR  write each model's export and spec
 //                                          (then run the generator)
 #include "training_oracle_test.h"
 #include "train_oracle_support.h"
+#include "../noise_removal_graph_test_util.h"
 #include "../paired_speech_graph_test_util.h"
 #include "../../src/core/arrow_dataset.h"
 #include "../../src/core/code_export.h"
@@ -47,6 +50,7 @@
 #include "../../src/core/graph_compiler_dataset_hooks.h"
 #include "../../src/core/graph_node_factory.h"
 #include "../../src/core/loss_node_types.h"
+#include "../../src/core/noise_removal.h"
 #include "../../src/core/paired_speech_text.h"
 #include "../../src/core/sequence_batcher.h"
 #include "../../src/core/sequence_length_readers.h"
@@ -1117,6 +1121,59 @@ cyxwiz::test::paired_graph::Graph PitchTrainingGraph() {
     return a.g;
 }
 
+// Noise taken out of whole recordings (TOFIX251 251.21d): the graph of
+// noise_removal_graph_test_util.h at a small FFT, its loader's `clean` part the
+// targets of both losses. The batches hold the features scaled, so the graph
+// has no Normalize to fit. Its export takes the features and the noisy sound,
+// each with its lengths.
+const char* const kNoiseRemovalModel = "noise_removal";
+
+cyxwiz::test::paired_graph::Graph NoiseRemovalTrainingGraph() {
+    namespace noisy = cyxwiz::test::noise_graph;
+    noisy::NoiseRemoval n = noisy::NoiseRemovalGraph({}, {{"n_fft", "32"}, {"win_length", "32"}, {"hop_length", "8"}});
+    n.g.Node(n.gru).parameters["hidden_size"] = "4";
+    n.g.Node(n.head).parameters["units"] = "17";
+    noisy::Rewire(n.g, n.gru, 0, n.spectrogram);
+    noisy::Remove(n.g, n.scale);
+    return n.g;
+}
+
+// The recordings its Compile reads: whole ones of 270 to 320 samples at 8000 Hz.
+void InstallNoiseRemovalRecordings() { cyxwiz::test::noise_graph::InstallRecordings(320, 270); }
+
+// Its spec: the generator makes the recordings, the noise and the features.
+json NoiseRemovalSpec(const cyxwiz::test::paired_graph::Graph& g, const cyxwiz::GraphCodeExport& exported) {
+    json modules = json::array();
+    for (const auto& module : exported.modules)
+        for (const auto& node : g.nodes)
+            if (node.id == module.node_id) modules.push_back({{"node", node.name}, {"module", module.name}});
+    return {{"model", kNoiseRemovalModel},
+            {"summary",
+             "noise taken out of whole recordings at 8000 Hz (270 to 320 samples, padded to the batch's longest): the "
+             "noisy sound's log spectrum (n_fft 32, hop 8, 17 frequencies) -> GRU 4 over each recording's own frames -> "
+             "a per-frame head (17 units) -> Sigmoid, the mask an Apply Mask puts on the noisy sound's spectrum and "
+             "turns back to sound; SI-SDR Loss, weight 1, and Multi-Resolution STFT Loss (10 / 25 / 50 ms), weight 0.5, "
+             "both on that sound against the clean one, the mean over the recordings; Adam; 20 steps over 8 "
+             "recordings"},
+            {"modules", modules},
+            {"task", "several_losses"},
+            {"rows", 40},
+            {"batch_size", 2},
+            {"steps", 20},
+            {"tolerance", {{"atol", 1e-4}, {"rtol", 1e-4}}},
+            {"step_one", {{"tolerance", 1e-5}, {"gradient_tolerance", 1e-4}}},
+            {"sound_parts",
+             {{"recordings", 8},
+              {"shortest", 270},
+              {"samples", 320},
+              {"sample_rate", 8000},
+              {"snr_db", 3.0},
+              {"n_fft", 32},
+              {"hop", 8},
+              {"windows_ms", json::array({{10, 2}, {25, 5}, {50, 10}})}}},
+            {"losses", json::array({{{"name", "head1"}, {"weight", 1.0}}, {{"name", "head2"}, {"weight", 0.5}}})}};
+}
+
 // The generator's spec for the four (the rows are made there: the text with
 // no id twice in a row, the audio's features from templates of the
 // characters, each recording as many frames as its durations sum to, padded
@@ -1235,12 +1292,17 @@ void CheckNamedExport(const json& fixture, const std::string& name,
     // held by the training trajectory (step one within 1e-5), so the message
     // names only what this check compares.
     const bool loss_recorded = reference.contains("loss_max_abs");
+    // A model that gives sound: a gradient's distance over its parameter's
+    // largest value.
+    const bool relative = reference.contains("gradient_tolerance");
     Check(tolerance <= 1e-5 && reference.at("output_max_abs").get<double>() <= tolerance &&
-              reference.at("gradient_max_abs").get<double>() <= tolerance &&
+              (relative ? reference.at("gradient_max_relative").get<double>() <=
+                              (std::min)(1e-4, reference.at("gradient_tolerance").get<double>())
+                        : reference.at("gradient_max_abs").get<double>() <= tolerance) &&
               (!loss_recorded || reference.at("loss_max_abs").get<double>() <= tolerance),
           name + (loss_recorded ? ": the export's output, gradients and loss are torch's own model's within "
                                 : ": the export's output and gradients are torch's own model's within ") +
-              std::to_string(tolerance));
+              std::to_string(tolerance) + (relative ? " (the gradients within 0.0001 of their largest)" : ""));
 }
 
 int WriteExports(const fs::path& dir) {
@@ -1275,6 +1337,14 @@ int WriteExports(const fs::path& dir) {
             << SpeechPartsSpec(speech_name, speech_graph, speech_exported).dump(2) << "\n";
         std::cout << "wrote " << (dir / (speech_name + ".py")).string() << "\n";
     }
+    InstallNoiseRemovalRecordings();
+    const auto noisy = NoiseRemovalTrainingGraph();
+    const auto noisy_exported = NamedInputsExport(noisy);
+    const std::string noisy_name = kNoiseRemovalModel;
+    std::ofstream(dir / (noisy_name + ".py"), std::ios::binary) << noisy_exported.code;
+    std::ofstream(dir / (noisy_name + ".json"), std::ios::binary)
+        << NoiseRemovalSpec(noisy, noisy_exported).dump(2) << "\n";
+    std::cout << "wrote " << (dir / (noisy_name + ".py")).string() << "\n";
     return 0;
 }
 
@@ -1526,6 +1596,82 @@ private:
     bool ended_ = false;
 };
 
+// The sound_parts fixture's batches (noise_removal), as the audio batcher hands
+// them out: the noisy recordings' features [B, frames, bins], the noisy sounds
+// and the clean ones [B, samples, 1], each padded with 0 to the batch's longest
+// recording, with each one's own frames or samples; the recordings in order,
+// from the first again after the last, for the fixture's steps; Train only.
+class SoundPartsBatches final : public cyxwiz::IBatcher {
+public:
+    SoundPartsBatches(const json& c, size_t batch_size) : batch_size_(batch_size), steps_(c.at("steps").size()) {
+        for (const char* name : {cyxwiz::kSpeechAudioField, cyxwiz::kSoundPart, cyxwiz::kCleanPart}) {
+            const json& given = c.at("sound_parts").at(name);
+            Part part{name, given.at("shape").back().get<size_t>(), given.at("values").get<std::vector<float>>(),
+                      c.at("part_lengths").at(name).get<std::vector<int32_t>>(), {0}};
+            for (const int32_t length : part.lengths)
+                part.starts.push_back(part.starts.back() + static_cast<size_t>(length) * part.width);
+            parts_.push_back(std::move(part));
+        }
+    }
+
+    cyxwiz::Batch GetNextBatch() override {
+        cyxwiz::Batch batch;
+        if (next_ >= steps_) {
+            ended_ = true;
+            return batch;
+        }
+        const size_t recordings = parts_.front().lengths.size(), first = next_++ * batch_size_;
+        for (const Part& part : parts_) {
+            std::vector<int32_t> lengths;
+            for (size_t r = 0; r < batch_size_; ++r) lengths.push_back(part.lengths[(first + r) % recordings]);
+            const size_t longest = static_cast<size_t>(*std::max_element(lengths.begin(), lengths.end()));
+            std::vector<float> values(batch_size_ * longest * part.width, 0.0f);
+            for (size_t r = 0; r < batch_size_; ++r) {
+                const size_t row = (first + r) % recordings;
+                std::copy(part.values.begin() + part.starts[row], part.values.begin() + part.starts[row + 1],
+                          values.begin() + r * longest * part.width);
+            }
+            batch.fields.push_back(
+                {part.name,
+                 cyxwiz::Tensor(std::vector<size_t>{batch_size_, longest, part.width}, values.data(),
+                                cyxwiz::DataType::Float32),
+                 cyxwiz::Tensor(std::vector<size_t>{batch_size_}, lengths.data(), cyxwiz::DataType::Int32)});
+        }
+        for (size_t r = 0; r < batch_size_; ++r) batch.row_ids.push_back(static_cast<int64_t>((first + r) % recordings));
+        batch.size = batch_size_;
+        batch.last = next_ == steps_;
+        return batch;
+    }
+    void Reset() override {
+        next_ = 0;
+        ended_ = false;
+    }
+    bool IsEpochComplete() const override { return ended_; }
+    size_t GetNumBatches() const override { return steps_; }
+    size_t GetNumSamples() const override { return steps_ * batch_size_; }
+    bool HasPhase(cyxwiz::BatcherPhase phase) const override { return phase == cyxwiz::BatcherPhase::Train; }
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
+    void SetFlatten(bool) override {}
+
+private:
+    struct Part {
+        std::string name;
+        size_t width = 1;
+        std::vector<float> values;      // the recordings one after another
+        std::vector<int32_t> lengths;   // each one's frames or samples
+        std::vector<size_t> starts;     // where each begins in `values`
+    };
+    std::vector<Part> parts_;
+    size_t batch_size_ = 1, steps_ = 0, next_ = 0;
+    bool ended_ = false;
+};
+
+// The batches of a fixture whose batches hold parts by name.
+std::shared_ptr<cyxwiz::IBatcher> PartsBatches(const json& c, size_t batch_size) {
+    if (c.contains("sound_parts")) return std::make_shared<SoundPartsBatches>(c, batch_size);
+    return std::make_shared<SpeechPartsBatches>(c, batch_size);
+}
+
 std::vector<std::string> TagNames(const json& c) {
     std::vector<std::string> names;
     for (int k = 0; k < c.at("classes").get<int>(); ++k) names.push_back("tag" + std::to_string(k));
@@ -1534,8 +1680,8 @@ std::vector<std::string> TagNames(const json& c) {
 
 std::unique_ptr<cyxwiz::TrainingExecutor> MakeExecutor(const cyxwiz::TrainingConfiguration& config, const json& c,
                                                        int batch_size) {
-    if (c.contains("speech_parts")) {
-        auto parts = std::make_shared<SpeechPartsBatches>(c, static_cast<size_t>(batch_size));
+    if (c.contains("speech_parts") || c.contains("sound_parts")) {
+        auto parts = PartsBatches(c, static_cast<size_t>(batch_size));
         return std::make_unique<cyxwiz::TrainingExecutor>(
             config, cyxwiz::RunBatchers::RolesFrom([parts](const cyxwiz::TrainingConfiguration&, int) {
                 cyxwiz::RoleBatchers roles;
@@ -2093,8 +2239,9 @@ bool SameDurations(const cyxwiz::IExecutableModel& model, std::pair<int, int> al
 // (RunObjective, ObjectivePass; a made target read after the forward,
 // TrainingPassBatches::ReadMadeTargets): every output, each loss and every
 // parameter's gradient of the weighted backward, before clipping and the
-// optimizer, within the reference's tolerance (1e-5); with an aligner, the
-// durations it found exactly.
+// optimizer, within the reference's tolerance (1e-5; each gradient within its
+// gradient_tolerance of the parameter's largest where it has one: a loss in dB
+// has large ones); with an aligner, the durations it found exactly.
 void CheckSpeechPartsStepOne(const std::string& name, const cyxwiz::TrainingConfiguration& config, const json& c,
                              std::pair<int, int> aligner) {
     cyxwiz::test::PinTrainingDevice();
@@ -2109,8 +2256,8 @@ void CheckSpeechPartsStepOne(const std::string& name, const cyxwiz::TrainingConf
                                             report.Summary() + ")");
     if (!started) return;
     built.model->SetTraining(true);
-    SpeechPartsBatches batcher(c, static_cast<size_t>(config.batch_size));
-    cyxwiz::TrainingPassBatches batches(batcher, config);
+    const auto batcher = PartsBatches(c, static_cast<size_t>(config.batch_size));
+    cyxwiz::TrainingPassBatches batches(*batcher, config);
     cyxwiz::TrainingStepInput step;
     const size_t losses_count = c.at("losses").size();
     Check(batches.Next(step) && step.more_targets.size() + 1 == losses_count,
@@ -2155,7 +2302,13 @@ void CheckSpeechPartsStepOne(const std::string& name, const cyxwiz::TrainingConf
             worst.where = "step one: the model has no gradient " + key;
             continue;
         }
-        Compare(NumbersOf(it->second), wanted, tolerance, 0.0, "step one gradient " + key, worst);
+        double held_to = tolerance;
+        if (c.at("reference").contains("gradient_tolerance")) {
+            double largest = 0.0;
+            for (const float value : wanted) largest = (std::max)(largest, std::fabs(static_cast<double>(value)));
+            held_to = c.at("reference").at("gradient_tolerance").get<double>() * largest;
+        }
+        Compare(NumbersOf(it->second), wanted, held_to, 0.0, "step one gradient " + key, worst);
         ++compared;
     }
     Check(problem.empty() && compared == have.size() && compared > 0,
@@ -2311,6 +2464,10 @@ int main(int argc, char** argv) {
         CheckSpeechPartsTraining(fixture, kVoiceModel, VoiceTrainingGraph());
         CheckNamedExport(fixture, kPitchModel, PitchTrainingGraph());
         CheckSpeechPartsTraining(fixture, kPitchModel, PitchTrainingGraph());
+        // Last: the loaded recordings its Compile reads stand in for every audio set after them.
+        InstallNoiseRemovalRecordings();
+        CheckNamedExport(fixture, kNoiseRemovalModel, NoiseRemovalTrainingGraph());
+        CheckSpeechPartsTraining(fixture, kNoiseRemovalModel, NoiseRemovalTrainingGraph());
         const std::string device_problem = cyxwiz::test::TrainingDeviceProblem();
         Check(device_problem.empty(), "every run on the requested device: " + device_problem);
     } catch (const std::exception& e) {

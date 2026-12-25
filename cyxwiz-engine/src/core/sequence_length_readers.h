@@ -7,7 +7,8 @@
 // non-causal Multi-Head Attention, Transformer Encoder and non-causal Linear
 // Attention (2.5g: padded keys get no attention; a causal attention needs no
 // key mask, Q26), and a Global Avg / Max Pool that pools the steps (251.10a:
-// each row over its own steps, sequence_pool_layers.h), and Conv1D and Max /
+// each row over its own steps, sequence_pool_layers.h) or an Attentive Pool or a
+// Squeeze-Excitation on the steps (251.21e), and Conv1D and Max /
 // Avg Pool 1D with the global pool closing their section (251.10b: each reads
 // its rows' own steps after the windows before it), a Batch Norm inside
 // that section (251.10d: each channel over the rows' real steps), and in a
@@ -39,6 +40,7 @@
 #include "executable_model.h"
 #include "graph_compiler.h"
 #include "loss_node_types.h"
+#include "noise_removal.h"
 #include "paired_speech_text.h"
 #include "sequence_pool_layers.h"
 
@@ -69,20 +71,23 @@ inline bool BoolParameter(const std::map<std::string, std::string>& parameters, 
 // SequenceLengthReader module per such layer, in layer order): the recurrent
 // and attention layers, Conv1D and the 1-D pools, a Batch Norm on their steps
 // (SequenceBatchNormModule), a Flatten on sequence paths
-// (SequenceStepsFlattenModule), and the global pools built as
-// SequencePoolModule.
+// (SequenceStepsFlattenModule), a Squeeze-Excitation on steps
+// (SequenceSqueezeExcitationModule), the Attentive Pool, and the global pools
+// built as SequencePoolModule.
 inline bool TakesSequenceLengths(const TrainingConfiguration& config, size_t index) {
     const gui::NodeType type = config.layers[index].type;
     return type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN ||
            type == gui::NodeType::MultiHeadAttention || type == gui::NodeType::TransformerEncoder ||
            type == gui::NodeType::LinearAttention || spatial::IsSequenceWindowLayer(type) ||
            BuildsSequenceBatchNorm(config, index) || BuildsSequenceStepsFlatten(config, index) ||
-           BuildsSequencePoolModule(config, index);
+           spatial::SqueezesSequenceSteps(type, config.layers[index].input_shape) ||
+           EndsStepsByPooling(config, index);
 }
 
 // Layer `index` reads the lengths when the padded steps reach it: a
-// non-causal attention, a recurrent layer, Conv1D and the 1-D pools, a global
-// pool over the steps or closing the Conv1D section.
+// non-causal attention, a recurrent layer, Conv1D and the 1-D pools, a
+// Squeeze-Excitation on steps, a global pool over the steps or closing the
+// Conv1D section, an Attentive Pool.
 inline bool ReadsSequenceLengths(const TrainingConfiguration& config, size_t index) {
     const auto& layer = config.layers[index];
     if (layer.type == gui::NodeType::MultiHeadAttention || layer.type == gui::NodeType::LinearAttention)
@@ -136,10 +141,14 @@ inline std::vector<std::vector<size_t>> FieldsReachingLayers(const TrainingConfi
         if (!IsPaddedInputField(config.fields[f])) continue;
         auto padded = PaddedRowsReaching(config, config.fields[f].pin_id);
         // A Duration Average (TOFIX251 251.20b) gives one value per character
-        // again: the text's rows go on from its output pin.
-        if (config.fields[f].name == kSpeechTextField)
+        // again: the text's rows go on from its output pin. So do the sound's
+        // from an Apply Mask's (251.21d), which gives the same samples.
+        const std::string& part = config.fields[f].name;
+        if (part == kSpeechTextField || part == kSoundPart)
             for (const CompiledGraphNode& node : config.graph_plan.nodes) {
-                if (node.type != gui::NodeType::DurationAverage || node.output_pin_ids.empty()) continue;
+                const auto maker =
+                    part == kSoundPart ? gui::NodeType::ApplyMask : gui::NodeType::DurationAverage;
+                if (node.type != maker || node.output_pin_ids.empty()) continue;
                 const auto after = PaddedRowsReaching(config, node.output_pin_ids.front());
                 for (size_t i = 0; i < padded.size(); ++i) padded[i] = padded[i] || after[i];
             }
@@ -279,7 +288,15 @@ inline std::vector<SequenceLengthsClash> SequenceLengthsClashes(const TrainingCo
     return clashes;
 }
 
-// A Global Avg / Max Pool over a sequence's steps, or the first Conv1D or 1-D
+// The steps of a path began at a part whose rows all have one length: there
+// is no padding among them, though another part of the batch has some.
+inline bool StepsHaveOneLength(const TrainingConfiguration& config, const SequencePath& path) {
+    return std::any_of(config.fields.begin(), config.fields.end(), [&](const CompiledFieldPin& field) {
+        return path.origin == field.pin_id && field.role == FieldRole::Input && !field.lengths_padded;
+    });
+}
+
+// A Global Avg / Max Pool or an Attentive Pool over a sequence's steps, or the first Conv1D or 1-D
 // pool on another layer's steps, in a run whose batches carry each row's
 // length, that the lengths do not reach: the layer where they stopped (the
 // nearest one before it that they reached and could not pass), or the layer
@@ -291,11 +308,13 @@ inline std::optional<size_t> SequenceLengthsStop(const TrainingConfiguration& co
     if (spatial::IsSequenceWindowLayer(config.layers[index].type)) {
         const SequencePath path = ResolveSequencePaths(config).inputs[index];
         if (!path.steps || !path.origin || path.conv_steps) return std::nullopt;
-    } else if (!PoolsSequenceSteps(config, index)) {
+    } else if (!PoolsSequenceSteps(config, index) &&
+               config.layers[index].type != gui::NodeType::AttentivePool) {
         return std::nullopt;
     }
     std::vector<bool> padded;
     if (config.HasFields()) {
+        if (StepsHaveOneLength(config, ResolveSequencePaths(config).inputs[index])) return std::nullopt;
         const auto reaching = DomainsReachingLayers(config);
         for (const auto& domains : reaching) padded.push_back(!domains.empty());
     } else {
@@ -457,7 +476,7 @@ void AddPartLengthsRoutes(const TrainingConfiguration& config, gui::NodeType typ
 // part's (its Frames: Compile's A3 holds that they come from the audio pin).
 // Its Durations make no lengths of their own: the layers after it read the
 // text's. A Duration Average (251.20b) reads the text's in Speak, where only
-// its Predicted is given.
+// its Predicted is given. An Apply Mask (251.21d) reads its sound's.
 template <class ModuleAt>
 void AddSlotSequenceLengthsRoutes(const TrainingConfiguration& config, size_t module_count, ModuleAt module_at,
                                   std::vector<SequenceLengthsRoute>& routed) {
@@ -469,6 +488,9 @@ void AddSlotSequenceLengthsRoutes(const TrainingConfiguration& config, size_t mo
     AddPartLengthsRoutes<DurationAverageModule>(config, gui::NodeType::DurationAverage, "Duration Average",
                                                 {{kSpeechTextField, DurationAverageModule::kTokenLengthsSlot}},
                                                 module_count, module_at, routed);
+    AddPartLengthsRoutes<ApplyMaskModule>(config, gui::NodeType::ApplyMask, "Apply Mask",
+                                          {{kSoundPart, ApplyMaskModule::kSoundLengthsSlot}}, module_count, module_at,
+                                          routed);
 }
 
 // Routes the run's lengths to the modules of the layers that read them, each
@@ -496,9 +518,9 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
 // from its pad id, every other part's are given beside it. A padded part as
 // the target of a loss that reads each row's length (TOFIX251 251.14) is
 // named in padded_targets, for every loss of the run (251.15). The layers
-// that read a part's lengths on a slot (TOFIX251 251.16 / 251.16a / 251.20b: a
-// Length Regulator and a Duration Average their text's, a Monotonic Alignment
-// its text's and its audio's, as
+// that read a part's lengths on a slot (TOFIX251 251.16 / 251.16a / 251.20b /
+// 251.21d: a Length Regulator and a Duration Average their text's, a Monotonic
+// Alignment its text's and its audio's, an Apply Mask its sound's, as
 // AddMadeSequenceLengthsRoutes / AddSlotSequenceLengthsRoutes route them)
 // are that part's slot_reader_nodes, and each Length Regulator's made lengths
 // with the readers only they reach are in made_lengths (design tofix251_s16
@@ -531,7 +553,8 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
                 const bool aligner = config.layers[i].type == gui::NodeType::MonotonicAlignment;
                 const bool text_slot = aligner || MakesSequenceLengths(config, i) ||
                                        config.layers[i].type == gui::NodeType::DurationAverage;
-                if ((text_slot && field.name == kSpeechTextField) || (aligner && field.name == kSpeechAudioField))
+                if ((text_slot && field.name == kSpeechTextField) || (aligner && field.name == kSpeechAudioField) ||
+                    (config.layers[i].type == gui::NodeType::ApplyMask && field.name == kSoundPart))
                     named.slot_reader_nodes.push_back(config.layers[i].node_id);
             }
             if (field.name == kSpeechTextField) named.pad_id = kSpeechTextPadId;

@@ -110,6 +110,7 @@ Tensor MakeLabels(const TrainingConfiguration& config, uint32_t seed) {
         case gui::NodeType::CrossEntropyLoss:
         case gui::NodeType::FocalLoss:
         case gui::NodeType::NLLLoss:
+        case gui::NodeType::AngularMarginLoss:
         case gui::NodeType::PreferencePairLoss:
             return MakeInt64Random({1}, 0,
                                    static_cast<int64_t>(num_classes),

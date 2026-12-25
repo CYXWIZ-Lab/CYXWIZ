@@ -85,6 +85,10 @@ void KpiCard(const char* id, const char* label, const ImVec4& dot, const char* v
 // running past the edge. One item (a group), so hover and click see all of it.
 void TextWrapAnywhere(const std::string& text, const ImVec4& colour);
 
+// `text` as it fits in `width`: too long, its middle gives way to an ellipsis
+// (the names of a folder's files often differ at their ends).
+std::string FitInMiddle(const std::string& text, float width);
+
 // Shown after the usual delay, also over disabled items, wrapped at 420 px.
 void Tooltip(const char* text);
 // A muted "(?)" that shows `text` on hover.
@@ -144,6 +148,8 @@ struct NumberFieldOptions {
     float width = 80.0f;          // the field, without the buttons
     const char* hint = nullptr;   // hover text before the range
 };
+// A NaN is a number nobody has given yet: the field is empty, and its buttons
+// start from 0.
 bool NumberField(const char* id, double* value, const NumberFieldOptions& options = {});
 bool NumberField(const char* id, float* value, const NumberFieldOptions& options = {});
 bool NumberField(const char* id, int* value, int min, int max, int step = 0, float width = 60.0f, const char* hint = nullptr);

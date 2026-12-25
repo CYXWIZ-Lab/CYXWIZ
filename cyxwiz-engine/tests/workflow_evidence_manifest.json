@@ -79,6 +79,27 @@
       "validation_level": "automated_contract"
     },
     {
+      "id": "audio_text_to_speech_real_voice",
+      "path": "examples/cyxgraph/speech/real_voice.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a text to speech model of one real voice from recordings and their text alone: the durations are found while it trains, and it speaks with the pitch it predicts.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_speaker_verification",
+      "path": "examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a model that tells people apart by voice, judged by the equal error rate over people it never heard.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_noise_removal",
+      "path": "examples/cyxgraph/noise_removal/noise_removal.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a small model that takes noise out of recordings, from clean voices and a folder of noises, then clean recordings with it.",
+      "validation_level": "automated_contract"
+    },
+    {
       "id": "audio_mel_spectrogram_features",
       "path": "examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph",
       "workflow_lane": "audio",

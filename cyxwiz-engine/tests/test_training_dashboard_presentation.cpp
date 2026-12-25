@@ -81,6 +81,13 @@ const td::Card* Find(const std::vector<td::Card>& cards, const std::string& id) 
 }  // namespace
 
 int main() {
+    // Before the first figure: a run under way is never told to press Train.
+    Check(td::EmptyWordsOf(false).hint.find("Press Train") != std::string::npos, "no run: how to start one");
+    const auto waiting = td::EmptyWordsOf(true);
+    Check((waiting.title + waiting.hint + waiting.note).find("Press Train") == std::string::npos,
+          "a run under way is not told to press Train");
+    Check(waiting.note.find("prepared") != std::string::npos, "a run under way says what it waits for");
+
     // Completed: the epoch-10 values, not the last batch window.
     td::RunFacts done = Run(10, 0);
     // The run's last batch window (0.2322 on the old card) after the epoch end.
@@ -111,6 +118,14 @@ int main() {
     Check(time && time->label == "Total time" && time->value == "2.2s" && time->line2 == "10 of 10 epochs, 0.22s each",
           "total time keeps a tenth: " + (time ? time->value + " / " + time->line2 : ""));
     Check(cards.size() == 5, "five cards");
+    // A change too small for the card's figures is none, neither good nor bad.
+    td::RunFacts still = done;
+    still.val_accuracy.y.back() = still.val_accuracy.y[still.val_accuracy.y.size() - 2] - 0.001;
+    cards = td::BuildCards(still);
+    vacc = Find(cards, "##kpi_val_acc");
+    Check(vacc && vacc->change == "no change since epoch 9" && vacc->direction == 0 &&
+              vacc->change_tone == td::Tone::Plain,
+          "a change below 0.01 points: " + (vacc ? vacc->change : ""));
 
     // Training: epoch 6, batch 10 of 12.
     td::RunFacts running = Run(5, 10);
@@ -382,15 +397,15 @@ int main() {
     // A time-to-event run (Cox Loss): the held-out test's C-index, no
     // accuracy in the test line, the active model or the cards.
     td::HeaderFacts tte = h;
-    tte.time_to_event = true;
-    tte.test_c_index_text = "0.718 (A 0.733, B 0.703)";
+    tte.measure = std::make_shared<const cyxwiz::RunMeasure>(cyxwiz::CIndexMeasure());
+    tte.test_measure.text = "0.718 (A 0.733, B 0.703)";
     tte.test_loss = 4.4761;  // a Cox loss: about the log of the risk sets' size
     tte.checkpoint_val_loss = 4.3125;
     head = td::BuildHeader(done, tte);
     Check(head.test == "Held-out test: C-index 0.718 (A 0.733, B 0.703), loss 4.4761" &&
               head.active_model_detail == "(validation loss 4.3125)",
           "time to event: " + head.test + " " + head.active_model_detail);
-    tte.test_c_index_text.clear();
+    tte.test_measure.text.clear();
     head = td::BuildHeader(done, tte);
     Check(head.test == "Held-out test: C-index (no comparable pair), loss 4.4761", "time to event, no pair: " + head.test);
     {
@@ -401,7 +416,8 @@ int main() {
         Check(Find(td::BuildCards(plain_run), "##kpi_acc") != nullptr,
               "before an epoch finishes a run shows its Accuracy card");
         td::RunFacts tte_run = plain_run;
-        tte_run.time_to_event = td::RunFacts::TimeToEvent{};
+        tte_run.measure = td::RunFacts::Measure{};
+        tte_run.measure->what = tte.measure;
         Check(Find(td::BuildCards(tte_run), "##kpi_acc") == nullptr,
               "a time-to-event run shows no Accuracy card, even before an epoch finishes");
     }
@@ -659,6 +675,8 @@ int main() {
           "two losses: the loss card's line");
     Check(td::LossColour(0) == 1 && td::LossColour(4) == 0 && td::LossColour(5) == 1, "loss colours cycle after five");
     Check(td::LossScopeWords(td::LossScope::EveryRow) == "over every row", "a table's loss: over every row");
+    Check(td::LossScopeWords(td::LossScope::OwnSamples) == "over each clip's own samples",
+          "a sound's loss: over each clip's own samples");
 
     if (g_failures) {
         std::printf("%d training dashboard checks failed\n", g_failures);

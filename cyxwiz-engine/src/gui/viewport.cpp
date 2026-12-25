@@ -676,15 +676,15 @@ void Viewport::Render() {
                     ImGui::TableSetupColumn("Validation");
                     ImGui::TableHeadersRow();
 
-                    if (training.train_loss >= 0.0) {
+                    if (training.train_loss) {
                         ImGui::TableNextRow();
                         ImGui::TableNextColumn();
                         ImGui::TextUnformatted("Loss");
                         ImGui::TableNextColumn();
-                        ImGui::Text("%.6f", training.train_loss);
+                        ImGui::Text("%.6f", *training.train_loss);
                         ImGui::TableNextColumn();
-                        if (training.val_loss >= 0.0) {
-                            ImGui::Text("%.6f", training.val_loss);
+                        if (training.val_loss) {
+                            ImGui::Text("%.6f", *training.val_loss);
                         } else {
                             ImGui::TextDisabled("--");
                         }

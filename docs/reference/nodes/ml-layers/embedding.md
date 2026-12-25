@@ -96,6 +96,7 @@ Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
 - `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
+- `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
 - `examples/cyxgraph/NER/ner_bilstm_sequence_tagger.cyxgraph`: text_ner_sequence_tagger
 - `examples/cyxgraph/task50_gpt_generation_controls/causal_lm_decoder_generation_experiment.cyxgraph`: causal_language_generation
 - `examples/cyxgraph/task51_bert_encoder_contracts/bert_sequence_classifier_contract.cyxgraph`: Task 51 BERT Sequence Classifier Contract

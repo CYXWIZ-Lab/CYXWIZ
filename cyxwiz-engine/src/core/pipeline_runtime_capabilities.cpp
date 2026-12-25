@@ -493,6 +493,11 @@ GetPipelineFailClosedRuntimeCapabilities() {
          gui::NodeType::PreferencePairLoss, std::nullopt, false},
         {"CoxLoss", "CoxLoss is a training loss node; PipelineExecutor loss execution is not implemented",
          gui::NodeType::CoxLoss, std::nullopt, false},
+        {"SISDRLoss", "SISDRLoss is a training loss node; PipelineExecutor loss execution is not implemented",
+         gui::NodeType::SISDRLoss, std::nullopt, false},
+        {"MultiResolutionStftLoss",
+         "MultiResolutionStftLoss is a training loss node; PipelineExecutor loss execution is not implemented",
+         gui::NodeType::MultiResolutionStftLoss, std::nullopt, false},
         {"SGD", "SGD is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
          gui::NodeType::SGD, std::nullopt, false},
         {"Adam", "Adam is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
@@ -1262,6 +1267,10 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::GlobalAvgPool, PipelineTrainingSupportRole::ModelLayer,
          "compiled as the ArrayFire global average pool that ends a spatial or Conv1D section with [N,C] rows, "
          "or pools a sequence's steps reading each row's length (mean, or mean + std: [N,2C])"},
+        {gui::NodeType::AttentivePool, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a trainable ArrayFire attentive pool over a sequence's steps reading each row's length: [N,2C]"},
+        {gui::NodeType::CosineDense, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a trainable ArrayFire layer: scale x cosine between each row and each class"},
         {gui::NodeType::AvgPool2D, PipelineTrainingSupportRole::ModelLayer,
          "compiled as an ArrayFire pooling layer"},
         {gui::NodeType::ConvTranspose2D, PipelineTrainingSupportRole::ModelLayer,
@@ -1275,7 +1284,8 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::InstanceNorm, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable instance-normalisation layer"},
         {gui::NodeType::SqueezeExcitation, PipelineTrainingSupportRole::ModelLayer,
-         "compiled as a trainable Squeeze-Excitation layer"},
+         "compiled as a trainable Squeeze-Excitation layer on a feature map, or on a sequence's steps reading each "
+         "row's length"},
         {gui::NodeType::LayerNorm, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable CPU-backed transformer normalization layer"},
         {gui::NodeType::CrossAttention, PipelineTrainingSupportRole::ModelLayer,
@@ -1289,6 +1299,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::DurationAverage, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a four-input layer without weights or gradient (Values, Weights, Durations, Predicted) in the "
          "graph runtime: it gives each character's average"},
+        {gui::NodeType::ApplyMask, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a two-input layer without weights (Mask, Sound) in the graph runtime: it gives the sound with "
+         "the mask on its spectrum"},
         {gui::NodeType::MultiHeadAttention, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable CPU-backed self-attention layer"},
         {gui::NodeType::LinearAttention, PipelineTrainingSupportRole::ModelLayer,
@@ -1437,6 +1450,11 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         // event column as the target.
         {gui::NodeType::CoxLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration over the batch's time and event targets"},
+        // Noise removal (TOFIX251 251.21d): the clean clips are the targets.
+        {gui::NodeType::SISDRLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over the clean clips"},
+        {gui::NodeType::MultiResolutionStftLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over the clean clips"},
         // Metric learning (TOFIX140 A5): the loss splits the stacked
         // [anchors; positives; negatives] embeddings of one model pass.
         {gui::NodeType::TripletLoss, PipelineTrainingSupportRole::Loss,
@@ -1445,6 +1463,8 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled into training loss configuration over the stacked pair embeddings"},
         {gui::NodeType::CosineEmbeddingLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration over the stacked pair embeddings"},
+        {gui::NodeType::AngularMarginLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over a Cosine Dense's output, with its scale"},
 
         {gui::NodeType::SGD, PipelineTrainingSupportRole::Optimizer,
          "compiled into training optimizer configuration"},

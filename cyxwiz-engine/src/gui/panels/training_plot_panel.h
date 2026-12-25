@@ -11,6 +11,7 @@
 #include "../../core/missing_values_presentation.h"
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <map>
 #include <memory>
@@ -37,8 +38,8 @@ struct TrainingStatusSnapshot {
     int total_epochs = 0;
     int current_batch = 0;
     int total_batches = 0;
-    double train_loss = -1.0;
-    double val_loss = -1.0;
+    std::optional<double> train_loss;  // none yet (a loss in dB is below 0)
+    std::optional<double> val_loss;
     double train_accuracy = -1.0;
     double val_accuracy = -1.0;
     float preparation_progress = 0.0f;
@@ -72,13 +73,16 @@ public:
     // callbacks (epoch - 1 + batch/total_batches), making the loss curve draw
     // smoothly during a long epoch instead of waiting for epoch boundaries.
     // Integer values still work — callers passing int are implicitly promoted.
-    void AddLossPoint(double epoch, double train_loss, double val_loss = -1.0);
+    // A validation loss of NaN: no validation at this point (a loss may be
+    // below 0).
+    void AddLossPoint(double epoch, double train_loss,
+                      double val_loss = std::numeric_limits<double>::quiet_NaN());
     void AddAccuracyPoint(double epoch, double train_acc, double val_acc = -1.0);
     // A finished epoch: the train value over the whole epoch (what the cards'
     // "best" reads) and its validation value. The train curve itself is the
     // per-batch points (each the mean since the previous point); the epoch
     // value is drawn only when that epoch had no batch point.
-    void AddEpochLoss(int epoch, double train_loss, double val_loss = -1.0);
+    void AddEpochLoss(int epoch, double train_loss, double val_loss = std::numeric_limits<double>::quiet_NaN());
     void AddEpochAccuracy(int epoch, double train_acc, double val_acc = -1.0);
     void AddCustomMetric(const std::string& metric_name, int epoch, double value);
     // A graph with several losses (TOFIX251 251.15): each loss's label, weight
@@ -131,12 +135,17 @@ public:
 
     // Configuration
     void ShowAccuracyPlot(bool show) { show_accuracy_plot_ = show; }
-    // A time-to-event run's C-index cards (TOFIX269 269.1); nullopt for any
-    // other run. The curves go through AddCustomMetric.
-    void SetTimeToEventFacts(std::optional<training_dashboard::RunFacts::TimeToEvent> facts) {
+    // The run's own measure (run_measure.h): its cards, its curves' chart and
+    // what stands in place of accuracy; nullopt for a run without one. The
+    // curves go through AddMeasurePoint.
+    void SetMeasureFacts(std::optional<training_dashboard::RunFacts::Measure> facts) {
         std::lock_guard<std::mutex> lock(data_mutex_);
         ++data_version_;
-        time_to_event_ = std::move(facts);
+        measure_ = std::move(facts);
+    }
+    // An epoch's value on the measure's training or validation curve.
+    void AddMeasurePoint(const RunMeasure& measure, bool validation, int epoch, double value) {
+        AddCustomMetric((validation ? "Val " : "Train ") + measure.name, epoch, value * measure.scale);
     }
     void ShowCustomMetrics(bool show) { show_custom_metrics_ = show; }
 
@@ -325,7 +334,10 @@ private:
         bool shown = true;          // its chip
     };
     std::vector<LossPart> loss_parts_;
-    std::optional<training_dashboard::RunFacts::TimeToEvent> time_to_event_;
+    std::optional<training_dashboard::RunFacts::Measure> measure_;
+    // The measure whose curves have a chart of their own ("SI-SDR gain
+    // (dB)"): it names one, and the run has no other custom metric.
+    const RunMeasure* MeasureChart() const;
     bool total_shown_ = true;  // the Total chip
     bool each_loss_default_ = true;  // Preferences: each loss's chip starts shown
     std::vector<std::string> LossLabels() const;
@@ -458,7 +470,8 @@ private:
     bool has_test_metrics_ = false;
     float test_loss_ = 0.0f;
     float test_accuracy_ = 0.0f;
-    std::string test_c_index_text_;  // a time-to-event run's held-out test C-index, in words
+    std::shared_ptr<const RunMeasure> run_measure_;  // the finished run's own measure
+    RunMeasureValue test_measure_;                   // and its held-out test value
     float test_mae_ = 0.0f;
     bool test_preference_ = false;  // the held-out test's margin and reward accuracy apply
     float test_margin_ = 0.0f;

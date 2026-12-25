@@ -24,6 +24,7 @@ struct ParquetRowSplit {
     std::vector<uint8_t> bucket;        // per row, file order
     std::vector<int64_t> group_offset;  // first row of each row group
     std::array<size_t, 3> counts{};     // rows per split
+    std::array<uint64_t, 3> classes{};  // whole classes apart: classes per split
 };
 
 // ratios: train, validation, test. The rows split by the shared rule
@@ -33,12 +34,15 @@ struct ParquetRowSplit {
 // class, one to give each row a split from what its class still needs.
 // `quantile_bins`: a continuous target, stratified by its quantile bins
 // (split_partitioning.h QuantileBins; one more pass reads the bin edges), as
-// in memory. Null with `error` set when the column cannot be read.
+// in memory. `whole_classes`: each class of `stratify_column` whole in one
+// split (AssignGroupParts), as in memory. Null with `error` set when the
+// column cannot be read, or the classes are fewer than the splits asked for.
 std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedDataset& dataset,
                                                             const std::string& stratify_column,
                                                             const std::array<double, 3>& ratios,
                                                             bool shuffle, uint32_t seed,
-                                                            std::string& error, bool quantile_bins = false);
+                                                            std::string& error, bool quantile_bins = false,
+                                                            bool whole_classes = false);
 
 // The split of a file the pipeline run marked: each row's partition as its
 // "__partition__" column holds it (split_partitioning.h; the steps before the

@@ -1,6 +1,8 @@
 #include "model_summary_presentation.h"
 
+#include "noise_removal.h"
 #include "spatial_layer_shapes.h"
+#include "speaker_layers.h"
 #include "transformer_configuration_policy.h"
 
 #include <algorithm>
@@ -65,7 +67,10 @@ bool IsZeroCostLayer(gui::NodeType type) {
         case gui::NodeType::LengthRegulator:
         case gui::NodeType::MonotonicAlignment:
         case gui::NodeType::DurationAverage:
+        case gui::NodeType::ApplyMask:
         case gui::NodeType::SqueezeExcitation:
+        case gui::NodeType::AttentivePool:
+        case gui::NodeType::CosineDense:
         case gui::NodeType::PluginCustom:
             return false;
         default:
@@ -121,6 +126,7 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
     try {
         switch (layer.type) {
             case gui::NodeType::Dense:
+            case gui::NodeType::CosineDense:
             case gui::NodeType::TimeDistributed:
                 cost.kind = LayerCostKind::Dense;
                 break;
@@ -203,6 +209,14 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
             case gui::NodeType::DurationAverage:
                 return NotCounted("Depends on the recordings' frames, which the compile does not record: frames x "
                                   "characters, twice (the sum and the weights).");
+            case gui::NodeType::ApplyMask: {
+                ApplyMaskSettings settings;
+                if (!ReadApplyMask(layer.parameters, settings).empty() || layer.input_shape.size() != 2)
+                    return NotCounted("its frames are not known yet");
+                return NotCounted("Fourier transforms, which are no multiply-adds of weights: " +
+                                  Count(static_cast<long long>(layer.input_shape[0])) + " frames of " +
+                                  std::to_string(settings.frames.n_fft) + " samples, there and back.");
+            }
             case gui::NodeType::PluginCustom:
                 return NotCounted("An extension node: its cost is its own code's.");
             case gui::NodeType::SqueezeExcitation: {
@@ -210,6 +224,13 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 if (channels == 0) return NotCounted("its input has no channels yet");
                 cost.kind = LayerCostKind::SqueezeExcitation;
                 cost.hidden = static_cast<long long>(spatial::ResolveSqueezeExcitation(channels, layer.parameters).squeeze);
+                break;
+            }
+            case gui::NodeType::AttentivePool: {
+                const AttentivePoolSettings settings = ResolveAttentivePool(layer.parameters);
+                cost.kind = LayerCostKind::AttentivePool;
+                cost.hidden = static_cast<long long>(settings.attention_size);
+                cost.context = settings.context;
                 break;
             }
             default:

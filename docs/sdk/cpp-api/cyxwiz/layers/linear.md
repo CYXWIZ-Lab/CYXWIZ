@@ -99,6 +99,32 @@ Input: [batch_size, in_features] or [in_features] Output: [batch_size, out_featu
 - `size_t GetOutFeatures() const`
 - `bool HasBias() const`
 
+## CosineDenseLayer
+
+`class cyxwiz::CosineDenseLayer : public cyxwiz::Layer`
+
+Dense layer that scores by angle: output c = scale \* cos(x, w_c)
+
+Rows and class weights are divided by their lengths before the product, so an output says how near a row points to a class, from -scale to scale, and not how long either is: the classifier of the margin losses (AngularMarginLoss takes its output as it is) and of face and speaker embeddings. No bias. The scale is a setting, not a weight: cosines alone, between -1 and 1, cannot make a softmax sure of one class among many.
+
+Length rule: v / max(|v|, kNormFloor), which is torch.nn.functional.normalize(v, eps=1e-6), for the rows and for the class weights. A zero vector gives 0 for every class; below the floor the gradient is that of v / kNormFloor. torch's own default, 1e-12, is not used: a zero row's gradient would be 1e12 times the others', which is finite and still ends the training.
+
+Parameter: weight [classes, in_features], made as LinearLayer's.
+
+Input: [batch, in_features] or [batch, steps, in_features] Output: the same with `classes` as its last size
+
+- `static constexpr float kNormFloor = 1e-6f`: The shortest length a vector is divided by.
+- `CosineDenseLayer(size_t in_features, size_t classes, float scale = 30.0f)`: Throws std::invalid_argument for a scale that is not a finite value above 0.
+- `Tensor Forward(const Tensor& input) override`
+- `Tensor Backward(const Tensor& grad_output) override`
+- `std::map<std::string, Tensor> GetParameters() override`
+- `void SetParameters(const std::map<std::string, Tensor>& params) override`: Throws std::invalid_argument for a weight of another shape.
+- `std::map<std::string, Tensor> GetGradients()`
+- `std::string GetName() const override`: Layer name for debugging/serialization.
+- `size_t InFeatures() const`
+- `size_t Classes() const`
+- `float Scale() const`
+
 ## Functions
 
 In `cyxwiz`:

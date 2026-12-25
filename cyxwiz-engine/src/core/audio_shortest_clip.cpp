@@ -102,7 +102,7 @@ std::optional<ShortClipRefusal> RefuseShortestClip(const TrainingConfiguration& 
             windows[window].layer, "'" + layer.name + "' leaves the shortest recording of " + set + " no step: it is " +
                    ClipSecondsText(lengths.shortest, lengths.sample_rate, false) + " (" + std::to_string(input) + " " +
                    word + "), and " +
-                   (config.HasFields() ? "each recording" : "with Whole clip on the Data Input each clip") +
+                   (config.HasFields() && !UsesSoundTargets(config) ? "each recording" : "with Whole clip on the Data Input each clip") +
                    " keeps its own " + word + " through the " +
                    (RunsOnSequencePaths(config) ? "layers before it" : "Conv1D section") + ", so '" + layer.name + "' gets " + std::to_string(before) +
                    (before == 1 ? " step" : " steps") + " of it, too few for its window. Use a smaller kernel, "

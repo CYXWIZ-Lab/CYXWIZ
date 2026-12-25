@@ -728,7 +728,7 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         metrics.current_epoch = epoch;
         metrics.loss = train_loss;
         metrics.accuracy = train_acc;
-        if (val_loss >= 0.0f) metrics.custom_metrics["val_loss"] = val_loss;
+        if (cyxwiz::EpochValidated(val_loss)) metrics.custom_metrics["val_loss"] = val_loss;
         if (val_acc >= 0.0f) metrics.custom_metrics["val_accuracy"] = val_acc;
         metrics.time_elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now() - state->start_time)

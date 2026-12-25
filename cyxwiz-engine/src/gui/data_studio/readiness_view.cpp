@@ -255,6 +255,7 @@ void ReadinessView::RenderImages(const studio::SplitSet& set) {
     input.stratified = config->stratified;
     input.seed = config->split_seed;
     input.shuffle = config->dataset_roles.policy.shuffle;
+    input.whole_classes = config->dataset_roles.policy.whole_classes;
     const image_split::View v = image_split::Build(input);
     ImGui::SameLine(0.0f, 10.0f);
     ImGui::TextColored(t.text_dim, "%s", v.subtitle.c_str());

@@ -33,6 +33,11 @@ struct TrainedMelOutput {
 };
 std::vector<TrainedMelOutput> TrainedMelOutputs(const TrainingConfiguration& config);
 
+// Why a run without recordings and their text cannot speak.
+inline constexpr const char* kNotTrainedOnSpeech =
+    "it was not trained on speech. Speak needs a model trained on recordings with their text (a paired speech Data "
+    "Input)";
+
 // The Speak part of `config`, a compiled speech graph. Throws
 // std::runtime_error with what to change when the graph cannot speak.
 SpeakPlan BuildSpeakPlan(const TrainingConfiguration& config);

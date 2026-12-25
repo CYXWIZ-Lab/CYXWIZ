@@ -60,6 +60,19 @@ inline constexpr dim_t kBlockValues = dim_t{1} << 22;
 af::array InFrameBlocks(const af::array& signals, dim_t frames, dim_t size, dim_t hop,
                         const std::function<af::array(const af::array&)>& measure);
 
+// `run` on the clips 0 .. clips - 1 in groups, each given as the seq of its
+// clips: as many as hold kBlockValues together when one holds `values`, one at
+// least. What a batch needs beside its input and output then stays bounded.
+void InClipBlocks(dim_t clips, dim_t values, const std::function<void(const af::seq&)>& run);
+
+// Frames (size, frames, clips) added up `hop` samples apart: (size + hop
+// (frames - 1), clips).
+af::array OverlapAdd(const af::array& framed, dim_t hop);
+
+// What InverseStft divides by, the squared windows added up, counts as 0 below
+// this (torch.istft's bound).
+inline constexpr float kSmallestEnvelope = 1e-11f;
+
 // `rows` samples of each clip from its sample -before on, the clip mirrored at
 // its own two ends, sample 0 and own[c] - 1 (own: (1, clips) s32): what a batch
 // holds after a clip's own samples is never read. `edge_twice` repeats the edge
@@ -74,8 +87,9 @@ af::array KeepOwn(const af::array& clips, const af::array& own);
 // FrameCount of each clip's own samples: (1, clips) s32 from (1, clips) s32.
 af::array OwnFrames(const af::array& own, const AudioFeatureSpec& spec);
 
-// Whether a frame is one of its clip's own: b8 (rows, frames, clips).
-af::array OwnFrameMask(const af::array& own_frames, dim_t rows, dim_t frames);
+// Whether a frame is one of its clip's own: b8 (rows, frames, clips), for the
+// frames from `first` on.
+af::array OwnFrameMask(const af::array& own_frames, dim_t rows, dim_t frames, dim_t first = 0);
 
 // (samples, clips) -> (n_fft, frames, clips), a frame every `hop` samples.
 // Where the hop divides n_fft, a frame is n_fft / hop whole blocks of the

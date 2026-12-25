@@ -676,6 +676,54 @@ Parameter-free SequentialModel adapter for SequencePoolLayer: pools a sequence o
 
 - `std::string GetName() const override`: Get module name for debugging.
 
+## AttentivePoolModule
+
+`class cyxwiz::AttentivePoolModule : public cyxwiz::Module, public cyxwiz::WindowedSequenceLengthReader`
+
+SequentialModel adapter for AttentivePoolLayer: a sequence [N,T,C] (time first: [T,C,N]) to [N,2C] rows, each channel's mean and std over the row's steps, weighted by a small attention layer of its own (attentive statistics pooling, the pooling of ECAPA-TDNN). `context`: a step is weighed against the row's plain mean and std too. Lengths as SequencePoolModule. Parameters: attention_weight [A, C or 3C], attention_bias [A], score_weight [C, A], score_bias [C].
+
+- `explicit AttentivePoolModule(size_t channels, size_t attention_size = 128, bool context = true, SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst, float std_epsilon = 1e-5f)`
+
+- `Tensor Forward(const Tensor& input) override`: Forward pass.
+
+  Parameters:
+
+  - `input`: Input tensor
+
+  Returns: Output tensor
+
+- `Tensor Backward(const Tensor& grad_output) override`: Backward pass.
+
+  Parameters:
+
+  - `grad_output`: Gradient from next layer
+
+  Returns: Gradient w.r.t input
+
+- `std::map<std::string, Tensor> GetParameters() override`: Get trainable parameters.
+
+  Returns: Map of parameter name -> tensor (empty if no parameters)
+
+- `void SetParameters(const std::map<std::string, Tensor>& params) override`: Set trainable parameters.
+
+  Parameters:
+
+  - `params`: Map of parameter name -> tensor
+
+- `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
+
+  Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `bool HasParameters() const override`: Check if module has trainable parameters.
+
+- `std::string GetName() const override`: Get module name for debugging.
+
+- `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
+
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
+
 ## AdaptiveAvgPool2DModule
 
 `class cyxwiz::AdaptiveAvgPool2DModule : public cyxwiz::Module`
@@ -756,6 +804,54 @@ Wrapper for LinearLayer.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
+## CosineDenseModule
+
+`class cyxwiz::CosineDenseModule : public cyxwiz::Module`
+
+SequentialModel adapter for CosineDenseLayer: [N,D] or [N,T,D] to scale \* cos(x, w_c) for each class c, no bias. AngularMarginLoss takes the output as it is, with the same scale. Parameter: weight [classes, D].
+
+- `CosineDenseModule(size_t in_features, size_t classes, float scale = 30.0f)`
+
+- `Tensor Forward(const Tensor& input) override`: Forward pass.
+
+  Parameters:
+
+  - `input`: Input tensor
+
+  Returns: Output tensor
+
+- `Tensor Backward(const Tensor& grad_output) override`: Backward pass.
+
+  Parameters:
+
+  - `grad_output`: Gradient from next layer
+
+  Returns: Gradient w.r.t input
+
+- `std::map<std::string, Tensor> GetParameters() override`: Get trainable parameters.
+
+  Returns: Map of parameter name -> tensor (empty if no parameters)
+
+- `void SetParameters(const std::map<std::string, Tensor>& params) override`: Set trainable parameters.
+
+  Parameters:
+
+  - `params`: Map of parameter name -> tensor
+
+- `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
+
+  Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `bool HasParameters() const override`: Check if module has trainable parameters.
+
+- `std::string GetName() const override`: Get module name for debugging.
+
+- `float Scale() const`
+
+- `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes: a Dense layer's.
+
+- `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: Backward holds the unit rows and their gradient.
+
 ## SqueezeExcitationOptions
 
 `struct cyxwiz::SqueezeExcitationOptions`
@@ -811,6 +907,34 @@ Squeeze-and-Excitation on `[H,W,C,N]` (torchvision.ops.SqueezeExcitation): each 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
 - `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: Backward holds the gate laid over the map and two products of the map's size.
+
+## SequenceSqueezeExcitationModule
+
+`class cyxwiz::SequenceSqueezeExcitationModule : public cyxwiz::SqueezeExcitationModule, public cyxwiz::WindowedSequenceLengthReader`
+
+Squeeze-and-Excitation over time: SqueezeExcitationModule's gate on a sequence [N,T,C] (time first: a 1-D convolution's [T,C,N]). The squeeze is each channel's mean over the row's steps, and every step of the row is multiplied by the row's one value per channel. Reads a padded batch's lengths as SequencePoolModule does: the mean is over the row's own steps, and the padded steps are never read, give 0 and get a gradient of exactly 0. Parameters, options and their defaults are the image module's.
+
+A module of its own, not lengths on the image one: the model gives the batch's lengths to every module that is a SequenceLengthReader, and an image has none to read.
+
+- `SequenceSqueezeExcitationModule(size_t channels, size_t squeeze_channels, SqueezeExcitationOptions options = {}, SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst)`
+
+- `Tensor Forward(const Tensor& input) override`: Forward pass.
+
+  Parameters:
+
+  - `input`: Input tensor
+
+  Returns: Output tensor
+
+- `Tensor Backward(const Tensor& grad_output) override`: Backward pass.
+
+  Parameters:
+
+  - `grad_output`: Gradient from next layer
+
+  Returns: Gradient w.r.t input
+
+- `std::string GetName() const override`: Get module name for debugging.
 
 ## TimeDistributedDenseModule
 
@@ -2704,7 +2828,7 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
 
 - `void ResetIncrementalState()`
 
-- `Tensor ForwardSparseCsr(const LinearSparseCsrBatchView& input)`: Execute a CSR input through a Linear first module, then continue dense.
+- `Tensor ForwardSparseCsr(const LinearSparseCsrBatchView& input, size_t end = static_cast<size_t>(-1))`: Execute a CSR input through a Linear first module, then continue dense (`end`: the modules before it only, as ForwardModules).
 
 - `Tensor Backward(const Tensor& grad_output)`: Backward pass through all layers (reverse order)
 

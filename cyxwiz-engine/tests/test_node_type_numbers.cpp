@@ -422,9 +422,15 @@ static_assert(Number(NodeType::DurationAverage) == 401);
 static_assert(Number(NodeType::KaldiFilterbank) == 402);
 static_assert(Number(NodeType::Chroma) == 403);
 static_assert(Number(NodeType::VoiceActivity) == 404);
+static_assert(Number(NodeType::ApplyMask) == 405);
+static_assert(Number(NodeType::SISDRLoss) == 406);
+static_assert(Number(NodeType::MultiResolutionStftLoss) == 407);
+static_assert(Number(NodeType::AttentivePool) == 408);
+static_assert(Number(NodeType::CosineDense) == 409);
+static_assert(Number(NodeType::AngularMarginLoss) == 410);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 405);
+static_assert(Number(NodeType::Unknown) == 411);
 
 }  // namespace
 

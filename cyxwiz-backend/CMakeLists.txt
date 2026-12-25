@@ -149,6 +149,7 @@ set(BACKEND_SOURCES
     src/algorithms/loss.cpp
     src/algorithms/losses/loss_utils.cpp
     src/algorithms/losses/regression_losses.cpp
+    src/algorithms/losses/audio_losses.cpp
     src/algorithms/losses/probability_losses.cpp
     src/algorithms/losses/classification_losses.cpp
     src/algorithms/losses/metric_learning_losses.cpp
@@ -160,6 +161,7 @@ set(BACKEND_SOURCES
     src/algorithms/layers/dropout.cpp
     src/algorithms/layers/pooling.cpp
     src/algorithms/layers/pooling1d.cpp
+    src/algorithms/layers/attentive_pool.cpp
     src/algorithms/layers/batch_norm.cpp
     src/algorithms/layers/embedding.cpp
     src/algorithms/layers/normalization.cpp
@@ -174,6 +176,7 @@ set(BACKEND_SOURCES
     src/algorithms/layers/pixel_shuffle.cpp
     src/algorithms/layers/dense.cpp
     src/algorithms/layers/linear.cpp
+    src/algorithms/layers/cosine_dense.cpp
     src/algorithms/layers/multi_head_attention.cpp
     src/algorithms/layers/multi_head_attention_arrayfire.cpp
     src/algorithms/layers/transformer_layers.cpp
@@ -200,6 +203,7 @@ set(BACKEND_SOURCES
     src/algorithms/sequential/attention_modules.cpp
     src/algorithms/sequential/length_alignment_modules.cpp
     src/algorithms/sequential/volume_modules.cpp
+    src/algorithms/sequential/audio_modules.cpp
     src/algorithms/image/image_augmentation.cpp
     src/algorithms/image/image_quality.cpp
     src/algorithms/sequential/transformer_modules.cpp
@@ -280,6 +284,7 @@ set(BACKEND_SOURCES
     src/algorithms/audio_measures.cpp
     src/algorithms/audio_resample.cpp
     src/algorithms/audio_room.cpp
+    src/algorithms/audio_stft_gradient.cpp
     src/algorithms/audio_synthesis.cpp
     src/algorithms/audio_pitch.cpp
     src/algorithms/utilities.cpp
@@ -328,6 +333,7 @@ set(BACKEND_HEADERS
     include/cyxwiz/losses/metric_learning.h
     include/cyxwiz/losses/probability.h
     include/cyxwiz/losses/regression.h
+    include/cyxwiz/losses/audio.h
     include/cyxwiz/activation.h
     include/cyxwiz/layer.h
     include/cyxwiz/model.h
@@ -363,6 +369,7 @@ set(BACKEND_HEADERS
     include/cyxwiz/linear_algebra.h
     include/cyxwiz/signal_processing.h
     include/cyxwiz/audio_dsp.h
+    include/cyxwiz/audio_layers.h
     include/cyxwiz/calculus.h
     include/cyxwiz/calibration.h
     include/cyxwiz/learning_rate_range.h

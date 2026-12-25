@@ -77,3 +77,9 @@ Normalizes each sample independently.
 
 - Use in Transformers and RNNs.
 - Works with batch size 1 unlike BatchNorm.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice

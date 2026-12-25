@@ -62,6 +62,8 @@ struct CompiledFieldPin {
     // The node with that pin; -1: the field node. A Pitch node's parts leave
     // by its own pins (TOFIX251 251.20b).
     int node_id = -1;
+    // One row, when Compile knows it (the longest of padded rows); else empty.
+    std::vector<size_t> sample_shape;
 
     bool operator==(const CompiledFieldPin&) const = default;
 };

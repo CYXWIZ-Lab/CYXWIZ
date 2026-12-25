@@ -33,6 +33,7 @@ constexpr int kMaxRate = 384000;
 struct Sound {
     std::shared_ptr<const std::vector<float>> samples;
     int rate = 0;
+    size_t first = 0;     // the sample it starts at
     uint64_t number = 0;  // of the Play that asked for it
 };
 
@@ -88,6 +89,7 @@ public:
         sound_ = sound;
         feed_.samples = sound_.samples->data();
         feed_.count = sound_.samples->size();
+        feed_.next.store(sound_.first, std::memory_order_relaxed);
         ma_device_config config = ma_device_config_init(ma_device_type_playback);
         config.playback.format = ma_format_f32;
         config.playback.channels = 1;
@@ -181,23 +183,27 @@ AudioPlayer::~AudioPlayer() {
     if (impl_->thread.joinable()) impl_->thread.join();
 }
 
-bool AudioPlayer::Play(std::shared_ptr<const std::vector<float>> samples, int sample_rate, const std::string& id) {
+bool AudioPlayer::Play(std::shared_ptr<const std::vector<float>> samples, int sample_rate, const std::string& id,
+                       double from) {
     std::string refused;
+    size_t first = 0;
     if (!samples || samples->empty()) {
         refused = "There is no sound to play.";
     } else if (sample_rate < kMinRate || sample_rate > kMaxRate) {
         refused = "A sound at " + std::to_string(sample_rate) + " Hz cannot be played: the rate must be from " +
                   std::to_string(kMinRate) + " to " + std::to_string(kMaxRate) + " Hz.";
+    } else if (from > 0.0 && from * sample_rate < static_cast<double>(samples->size())) {
+        first = static_cast<size_t>(from * sample_rate);
     }
     {
         std::lock_guard lock(impl_->mutex);
         ++impl_->number;
         impl_->id = id;
         impl_->error = refused;
-        impl_->position = 0.0;
+        impl_->position = refused.empty() ? static_cast<double>(first) / sample_rate : 0.0;
         impl_->playing = refused.empty();
         impl_->asked.reset();
-        if (refused.empty()) impl_->asked = Sound{std::move(samples), sample_rate, impl_->number};
+        if (refused.empty()) impl_->asked = Sound{std::move(samples), sample_rate, first, impl_->number};
     }
     impl_->changed.notify_all();
     if (refused.empty() && !impl_->thread.joinable()) impl_->thread = std::thread([this] { impl_->Run(); });
