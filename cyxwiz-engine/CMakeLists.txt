@@ -261,6 +261,8 @@ set(ENGINE_SOURCES
     src/core/audio_player.cpp  # the one place miniaudio is compiled
     src/core/clip_preview.cpp
     src/core/sound_presentation.cpp
+    src/core/model_window_presentation.cpp
+    src/core/model_window_session.cpp
     src/core/speak_presentation.cpp
     src/core/speak_session.cpp
     src/core/asset_tree.cpp
@@ -799,6 +801,7 @@ set(ENGINE_SOURCES
     src/gui/panels/model_panel_boundary.cpp
     src/gui/model_images.cpp
     src/gui/clip_view.cpp
+    src/gui/model_window.cpp
     src/gui/sound_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp

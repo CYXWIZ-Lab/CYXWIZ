@@ -14,4 +14,8 @@ namespace cyxwiz {
 // error). False with the reason.
 bool CompileModelGraph(const std::string& graph_json, TrainingConfiguration& config, std::string& error_message);
 
+// The stored graph without the names of its datasets: a set loaded under the
+// same name in this Engine is another run's, and Compile would read it.
+std::string WithoutDatasetNames(const std::string& graph_json);
+
 }  // namespace cyxwiz

@@ -84,4 +84,13 @@ bool CompileModelGraph(const std::string& graph_json, TrainingConfiguration& con
     }
 }
 
+std::string WithoutDatasetNames(const std::string& graph_json) {
+    auto document = nlohmann::json::parse(graph_json, nullptr, false);
+    if (!document.is_object() || !document.contains("nodes") || !document["nodes"].is_array()) return graph_json;
+    for (auto& node : document["nodes"])
+        if (node.is_object() && node.contains("parameters") && node["parameters"].is_object())
+            node["parameters"].erase("dataset_name");
+    return document.dump();
+}
+
 }  // namespace cyxwiz

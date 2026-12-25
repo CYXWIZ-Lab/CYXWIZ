@@ -1,8 +1,9 @@
 // What the Speak window and a recording's preview say and draw (TOFIX251
 // 251.19): waveform columns, Mel pictures, times and levels
 // (sound_presentation.h); a recording's facts, its first minute, its header
-// and its two Mels against the DSP core (clip_preview.h); the Speak window's
-// words in every state (speak_presentation.h). Runs on the device
+// and its two Mels against the DSP core (clip_preview.h); what every window
+// that runs a model says (model_window_presentation.h) and the Speak window's
+// own words (speak_presentation.h). Runs on the device
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
 #include "audio_file_test_util.h"
@@ -11,6 +12,7 @@
 
 #include "../src/core/audio_features.h"
 #include "../src/core/clip_preview.h"
+#include "../src/core/model_window_presentation.h"
 #include "../src/core/sound_presentation.h"
 #include "../src/core/speak_presentation.h"
 
@@ -29,6 +31,7 @@
 namespace fs = std::filesystem;
 namespace paired = cyxwiz::test::paired_graph;
 namespace speak = cyxwiz::speak;
+namespace model_window = cyxwiz::model_window;
 namespace clip = cyxwiz::clip;
 using namespace cyxwiz;
 using T = ::gui::NodeType;
@@ -184,6 +187,15 @@ void TestRecordings(const fs::path& root) {
           "one sample more: the first 60 s, and it says so");
     Same(cut.length, "1:00.0 \xC2\xB7 60,001 samples");
 
+    std::puts("by its header alone");
+    Same(clip::ReadRecording(file).facts, "0.80 s \xC2\xB7 8000 Hz");
+    test::WriteAudio(root / "stereo.wav", test::kWav, 8000, std::vector<float>(2 * 21040, 0.1f), 2);
+    const clip::Recording stereo = clip::ReadRecording(root / "stereo.wav");
+    Check(stereo.error.empty() && stereo.name == "stereo.wav" && stereo.header.channels == 2 &&
+              stereo.header.frames == 21040 && stereo.Seconds() == 2.63,
+          "two channels are one length");
+    Same(stereo.facts, "2.63 s \xC2\xB7 8000 Hz \xC2\xB7 stereo");
+
     std::puts("files that are not recordings");
     std::ofstream(root / "text.wav") << "not a sound";
     Check(Has(clip::ReadSound(root / "text.wav").error, "Cannot read the recording") &&
@@ -193,6 +205,11 @@ void TestRecordings(const fs::path& root) {
     Check(Has(clip::ReadSound(root / "song.m4a").error, "does not read M4A files. It reads WAV"),
           clip::ReadSound(root / "song.m4a").error);
     Check(!clip::ReadSound(root / "gone.wav").error.empty(), clip::ReadSound(root / "gone.wav").error);
+    for (const char* name : {"text.wav", "song.m4a", "gone.wav"}) {
+        const clip::Recording none = clip::ReadRecording(root / name);
+        Check(none.name == name && none.facts.empty() && none.error == clip::ReadSound(root / name).error,
+              std::string(name) + ": its header alone says the same");
+    }
 
     std::puts("its Mel");
     const auto finer = clip::FinerSpec(8000);
@@ -260,10 +277,10 @@ SpeakModel::Facts SomeFacts() {
     return facts;
 }
 
-void TestSpeakWords() {
-    std::puts("the Speak window: the model");
+void TestModelWindowWords() {
+    std::puts("a window that runs a model: which one");
     const auto name = [](const char* path) {
-        const auto n = speak::NameOf(fs::path(path));
+        const auto n = model_window::NameOf(fs::path(path));
         return n.name + " / " + n.kind;
     };
     Same(name("checkpoints/tiny_tts/best-0012"), "tiny_tts / best checkpoint, epoch 12");
@@ -271,13 +288,73 @@ void TestSpeakWords() {
     Same(name("checkpoints/tiny_tts/resume-0003-0040"), "tiny_tts / checkpoint, epoch 3");
     Same(name("checkpoints/tiny_tts"), "tiny_tts / ");
     Same(name("best-of-all"), "best-of-all / ");
+    Same(model_window::LoadedLine({"", "8000 Hz", {}, {"one", "two"}}), "8000 Hz \xC2\xB7 loaded, 2 checks passed");
+    Same(model_window::LoadedLine({"", "8000 Hz", {}, {"one"}}), "8000 Hz \xC2\xB7 loaded, 1 check passed");
+    Same(model_window::WaitingLine("runs/tiny_tts/best-0012", "Training is using the device"),
+         "tiny_tts loads when the device is free: Training is using the device.");
+    Same(model_window::WaitingLine("runs/tiny_tts", ""), "tiny_tts loads when the device is free.");
+
+    std::puts("a window that runs a model: its job");
+    using State = ModelWindowSession::State;
+    const auto blocker = [](const State& now, const char* input = "", const char* busy = "") {
+        return model_window::RunBlocker(now, "a speech model", input, busy, "generate");
+    };
+    State now;
+    Same(blocker(now), "Load a speech model first");
+    now.job = Job::Loading;
+    Same(blocker(now), "The model is loading");
+    now.stage = "Compiling its graph";
+    now.step = 1;
+    now.steps = 3;
+    Check(model_window::StageOf(now).text == "Compiling its graph" &&
+              std::abs(model_window::StageOf(now).fraction - 1.0f / 3.0f) < 1e-6f,
+          "a load's steps are its bar, not its words");
+    now = {};
+    now.loaded = true;
+    Same(blocker(now), "");
+    Same(blocker(now, "Type the text to speak", "Train is running on the model"), "Type the text to speak");
+    Same(blocker(now, "", "Train is running on the model"), "Train is running on the model; generate when it ends");
+    now.job = Job::Running;
+    Same(blocker(now), "Already working");
+    Same(model_window::StageOf(now).text, "Starting");
+    now.stage = "Turning the Mel into sound";
+    now.step = 8;
+    now.steps = 32;
+    Check(model_window::StageOf(now).text == "Turning the Mel into sound, 8 of 32" &&
+              model_window::StageOf(now).fraction == 0.25f,
+          model_window::StageOf(now).text);
+    now.stage = "Making the Mel";
+    now.step = 0;
+    now.steps = 1;
+    Same(model_window::StageOf(now).text, "Making the Mel");
+    now.stopping = true;
+    Check(blocker(now) == "Stopping" && model_window::StageOf(now).text == "Stopping", "Stopping");
+    now.stopping = false;
+    now.job = Job::None;
+    Check(model_window::StageOf(now).text.empty(), "no job, no stage");
+
+    std::puts("a window that runs a model: Save WAV");
+    AudioWriteResult written;
+    written.valid = true;
+    Same(model_window::SavedText(written, fs::path("out") / "speech.wav"), "Saved speech.wav");
+    written.clipped = 2;
+    Same(model_window::SavedText(written, "speech.wav"),
+         "Saved speech.wav \xC2\xB7 2 samples beyond full scale, written at full scale");
+}
+
+void TestSpeakWords() {
+    std::puts("the Speak window: the model");
     auto facts = SomeFacts();
-    Same(speak::FactsLine(facts),
+    facts.checkpoint = "runs/tiny_tts/best-0012";
+    Same(speak::Describe(facts, "CPU").line,
          "40 mel bins \xC2\xB7 hop 64 \xC2\xB7 8000 Hz \xC2\xB7 4 characters \xC2\xB7 2 speakers");
     facts.speakers.clear();
-    Same(speak::FactsLine(facts), "40 mel bins \xC2\xB7 hop 64 \xC2\xB7 8000 Hz \xC2\xB7 4 characters");
+    const auto described = speak::Describe(facts, "CPU");
+    Same(model_window::LoadedLine(described),
+         "40 mel bins \xC2\xB7 hop 64 \xC2\xB7 8000 Hz \xC2\xB7 4 characters \xC2\xB7 loaded, 2 checks passed");
+    Check(described.checkpoint == facts.checkpoint, "and its folder");
     std::string characters;
-    for (const auto& fact : speak::Details(facts, "CPU"))
+    for (const auto& fact : described.details)
         if (fact.key == "Characters") characters = fact.value;
     Same(characters, "space, a, c, t");
 
@@ -301,31 +378,11 @@ void TestSpeakWords() {
     SpeakSession::Status now;
     const auto good = check("a cat");
     Same(speak::GenerateBlocker(now, good, ""), "Load a speech model first");
-    now.job = Job::Loading;
-    Same(speak::GenerateBlocker(now, good, ""), "The model is loading");
-    now.job = Job::None;
-    now.facts = std::make_shared<const SpeakModel::Facts>(facts);
+    now.loaded = true;
     Same(speak::GenerateBlocker(now, good, ""), "");
     Same(speak::GenerateBlocker(now, check(""), ""), "Type the text to speak");
     Same(speak::GenerateBlocker(now, good, "Train is running on the model"),
          "Train is running on the model; generate when it ends");
-    now.job = Job::Speaking;
-    Same(speak::GenerateBlocker(now, good, ""), "Already working");
-    Same(speak::StageOf(now).text, "Starting");
-    now.stage = "Turning the Mel into sound";
-    now.step = 8;
-    now.steps = 32;
-    Check(speak::StageOf(now).text == "Turning the Mel into sound, 8 of 32" && speak::StageOf(now).fraction == 0.25f,
-          speak::StageOf(now).text);
-    now.stage = "Making the Mel";
-    now.step = 0;
-    now.steps = 1;
-    Same(speak::StageOf(now).text, "Making the Mel");
-    now.stopping = true;
-    Check(speak::GenerateBlocker(now, good, "") == "Stopping" && speak::StageOf(now).text == "Stopping", "Stopping");
-    now.stopping = false;
-    now.job = Job::None;
-    Check(speak::StageOf(now).text.empty(), "no job, no stage");
 
     std::puts("the Speak window: the result");
     SpokenAudio spoken;
@@ -339,12 +396,6 @@ void TestSpeakWords() {
          "a cat\xE2\x80\x9D \xC2\xB7 ann \xC2\xB7 0.80 s \xC2\xB7 101 frames");
     Same(speak::ResultLine(spoken, ""), "\xE2\x80\x9C" "a cat\xE2\x80\x9D \xC2\xB7 0.80 s \xC2\xB7 101 frames");
     Same(speak::MelCaption(spoken, audio::FeatureScale::Decibel), "40 bins \xC3\x97 101 frames \xC2\xB7 dB");
-    AudioWriteResult written;
-    written.valid = true;
-    Same(speak::SavedText(written, fs::path("out") / "speech.wav"), "Saved speech.wav");
-    written.clipped = 2;
-    Same(speak::SavedText(written, "speech.wav"),
-         "Saved speech.wav \xC2\xB7 2 samples beyond full scale, written at full scale");
 }
 
 }  // namespace
@@ -359,6 +410,7 @@ int main() {
         TestMelPicture();
         TestWords();
         TestRecordings(root);
+        TestModelWindowWords();
         TestSpeakWords();
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
