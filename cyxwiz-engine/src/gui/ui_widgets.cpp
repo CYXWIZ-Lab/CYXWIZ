@@ -171,7 +171,7 @@ void KeyValueTable(const char* id, const std::vector<KeyValue>& rows, int pairs_
     if (shown.empty()) return;
 
     const int pairs = std::clamp(pairs_per_line, 1, 2);
-    const ImGuiTableFlags flags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersOuter |
+    const ImGuiTableFlags flags = ImGuiTableFlags_SizingStretchProp |
                                   ImGuiTableFlags_PadOuterX | ImGuiTableFlags_NoSavedSettings;
     if (!ImGui::BeginTable(id, pairs * 2, flags)) return;
     for (int p = 0; p < pairs; ++p) {
