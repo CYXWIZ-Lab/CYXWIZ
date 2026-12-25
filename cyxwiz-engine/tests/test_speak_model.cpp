@@ -310,7 +310,7 @@ ByHand WorkOut(const Stored& stored, const std::string& text, int speaker, doubl
             x[d] += w.at("Pitch conv.bias").at(d);
             for (size_t k = 0; k < 3; ++k)  // [filters, 1, 3]; nothing before the first and after the last
                 if (i + k >= 1 && i + k - 1 < pitch.size())
-                    x[d] += static_cast<double>(w.at("Pitch conv.weight").at(d * 3 + k)) * pitch[i + k - 1];
+                    x[d] += static_cast<double>(w.at("Pitch conv.weights").at(d * 3 + k)) * pitch[i + k - 1];
         }
         for (int32_t f = 0; f < out.frames[i]; ++f)
             for (size_t b = 0; b < kBins; ++b)
