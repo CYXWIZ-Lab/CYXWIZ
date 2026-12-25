@@ -76,6 +76,7 @@ private:
     void DrawEditor();
     void DrawRunning();
     void DrawResults();
+    void Open(size_t condition);
     void DrawOpened();
     void DrawTable(bool can_open);
     void Load(Choice& into);
@@ -105,6 +106,8 @@ private:
     std::shared_ptr<Job> job_;  // the last evaluation; its worker holds it too
     bool show_job_ = false;     // the results, not the set-up
     std::optional<size_t> opened_;
+    cyxwiz::rl_evaluate::Opened open_;       // its episodes, made when it is opened
+    std::vector<std::string> widest_ended_;  // by player: the widest text of its Ended column
     size_t shown_parts_ = ~size_t{0};  // what results_ was built from
     cyxwiz::rl_evaluate::Results results_;
     std::vector<std::vector<cyxwiz::rl::EvaluatedCondition>> parts_;

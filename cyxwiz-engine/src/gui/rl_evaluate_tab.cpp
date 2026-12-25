@@ -383,9 +383,8 @@ void RLEvaluateTab::DrawSetUp(bool training) {
     const std::string why = busy ? "A training is running. Evaluate when it has ended." : checked_.problem;
     if (ui::PrimaryButton("Evaluate", why.empty(), why.c_str())) Start();
     if (why.empty()) ui::Tooltip("Plays every condition with each player. It runs in the background and can be stopped");
-    const auto spec = Spec();
-    const size_t policies = compare_.policy ? 2 : 1;
-    const std::string size = ev::SizeText(drafts_.size(), episodes_, policies, spec.players.size() - policies);
+    const std::string size = ev::SizeText(drafts_.size(), episodes_, compare_.policy ? 2 : 1,
+                                          static_cast<size_t>(no_action_) + static_cast<size_t>(random_actions_));
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     ui::TextWrapAnywhere(size, t.text_dim);
@@ -665,7 +664,7 @@ void RLEvaluateTab::DrawTable(bool can_open) {
             if (can_open) {
                 if (ui::InlineLink(row.condition.c_str())) {
                     for (size_t c = 0; c < conditions.size(); ++c)
-                        if (conditions[c].name == row.condition) opened_ = c;
+                        if (conditions[c].name == row.condition) Open(c);
                     note_.clear();  // where a report went belongs to the results
                 }
                 ui::Tooltip("Shows its episodes, start by start");
@@ -744,10 +743,25 @@ void RLEvaluateTab::DrawResults() {
     if (!note_.empty()) ui::TextWrapAnywhere(note_, note_failed_ ? t.error : t.success);
 }
 
+// The evaluation has ended, so what is made here stays as it is until another condition is opened
+void RLEvaluateTab::Open(size_t condition) {
+    opened_ = condition;
+    open_ = ev::OpenCondition(job_->info, job_->record.spec, job_->record.goals, parts_, condition);
+    widest_ended_.assign(job_->record.spec.players.size(), "Ended");
+    for (size_t p = 0; p < widest_ended_.size(); ++p) {
+        float width = ImGui::CalcTextSize(widest_ended_[p].c_str()).x;
+        for (const auto& start : open_.starts)
+            if (const float w = ImGui::CalcTextSize(start[p].ended.c_str()).x; w > width) {
+                width = w;
+                widest_ended_[p] = start[p].ended;
+            }
+    }
+}
+
 void RLEvaluateTab::DrawOpened() {
     const ui::Tokens& t = ui::CurrentTokens();
     const auto& spec = job_->record.spec;
-    const auto open = ev::OpenCondition(job_->info, spec, job_->record.goals, parts_, *opened_);
+    const auto& open = open_;
     bool back = false;
     std::optional<int> watch;
     ui::BeginCard("##evaluate_opened");
@@ -764,26 +778,32 @@ void RLEvaluateTab::DrawOpened() {
     }
     const int columns = 1 + 2 * static_cast<int>(spec.players.size());
     if (BeginWideTable("##evaluate_starts", columns, open.starts.size(), 110.0f + 190.0f * static_cast<float>(spec.players.size()))) {
-        ImGui::TableSetupColumn("Start");
+        // Only the rows in sight are drawn, so the widths come from the widest text of all of them
+        const auto watch_label = [](size_t start) { return ICON_FA_PLAY " Watch " + std::to_string(start); };
+        ImGui::TableSetupColumn("Start", 0, ImGui::CalcTextSize(watch_label(open.starts.size()).c_str()).x);
         for (size_t p = 0; p < spec.players.size(); ++p) {
             NumberColumn(spec.players[p].name, "return" + std::to_string(p));
-            ImGui::TableSetupColumn(("Ended###how" + std::to_string(p)).c_str());
+            ImGui::TableSetupColumn(("Ended###how" + std::to_string(p)).c_str(), 0,
+                                    ImGui::CalcTextSize(widest_ended_[p].c_str()).x);
         }
         ImGui::TableHeadersRow();
-        for (size_t i = 0; i < open.starts.size(); ++i) {
-            ImGui::PushID(static_cast<int>(i));
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            if (ui::InlineLink((ICON_FA_PLAY " Watch " + std::to_string(i + 1)).c_str())) watch = static_cast<int>(i);
-            ui::Tooltip("Plays this exact start again and again, with the policy it is compared with as a ghost");
-            for (const auto& cell : open.starts[i]) {
+        ImGuiListClipper rows;
+        rows.Begin(static_cast<int>(open.starts.size()));
+        while (rows.Step())
+            for (int i = rows.DisplayStart; i < rows.DisplayEnd; ++i) {
+                ImGui::PushID(i);
+                ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                if (cell.done) RightText(cell.total_return, t.text);
-                ImGui::TableNextColumn();
-                if (cell.done) ImGui::TextColored(cell.tone == ev::Tone::Plain ? t.text : Colour(cell.tone), "%s", cell.ended.c_str());
+                if (ui::InlineLink(watch_label(static_cast<size_t>(i) + 1).c_str())) watch = i;
+                ui::Tooltip("Plays this exact start again and again, with the policy it is compared with as a ghost");
+                for (const auto& cell : open.starts[static_cast<size_t>(i)]) {
+                    ImGui::TableNextColumn();
+                    if (cell.done) RightText(cell.total_return, t.text);
+                    ImGui::TableNextColumn();
+                    if (cell.done) ImGui::TextColored(cell.tone == ev::Tone::Plain ? t.text : Colour(cell.tone), "%s", cell.ended.c_str());
+                }
+                ImGui::PopID();
             }
-            ImGui::PopID();
-        }
         ImGui::EndTable();
     }
     if (!note_.empty()) ui::TextWrapAnywhere(note_, note_failed_ ? t.error : t.success);
