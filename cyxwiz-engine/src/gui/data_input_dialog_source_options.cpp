@@ -16,6 +16,7 @@
 #include "../core/data_input_presentation.h"
 #include "../core/arrow_dataset.h"
 #include "../core/data_registry.h"
+#include "../core/graph_topology_utils.h"
 #include "../core/image_index.h"
 #include "../core/label_column_resolver.h"
 #include "../core/normalize_statistics.h"
@@ -110,7 +111,13 @@ void DataInputDialog::SetSource(const std::string& path) {
                 break;
             case data_input::FolderKind::Audio:
                 file_category_ = FileCategory::Audio;
-                if (folder_scan_.class_names.empty()) audio_layout_ = AudioLayout::FlatWithCSV;
+                // A flat folder: noises or rooms have no labels to ask for.
+                if (folder_scan_.class_names.empty())
+                    audio_layout_ = node_editor_ && node_ &&
+                                            cyxwiz::RecordingsInputIds(node_editor_->GetNodes(), node_editor_->GetLinks())
+                                                .count(node_->id)
+                                        ? AudioLayout::NoLabels
+                                        : AudioLayout::FlatWithCSV;
                 break;
             case data_input::FolderKind::Text:
                 file_category_ = FileCategory::Text;
@@ -702,11 +709,18 @@ void DataInputDialog::RenderImageClassNames() {
 void DataInputDialog::RenderAudioLoading() {
     const auto& t = cyxwiz::ui::CurrentTokens();
     FieldLabel("Labels from");
-    static const char* kFrom[] = {"Class folders", "Flat folder + labels CSV"};
-    int from = audio_layout_ == AudioLayout::FlatWithCSV ? 1 : 0;
-    if (cyxwiz::ui::SegmentedControl("##audio_labels_from", kFrom, 2, &from)) {
-        audio_layout_ = from == 1 ? AudioLayout::FlatWithCSV : AudioLayout::ClassSubdirs;
+    static const char* kFrom[] = {"Class folders", "Flat folder + labels CSV", "No labels"};  // AudioLayout's order
+    int from = static_cast<int>(audio_layout_);
+    if (cyxwiz::ui::SegmentedControl("##audio_labels_from", kFrom, 3, &from)) {
+        audio_layout_ = static_cast<AudioLayout>(from);
         has_changes_ = true;
+    }
+    if (audio_layout_ == AudioLayout::NoLabels) {
+        ImGui::SetCursorPosX(kLabelWidth);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.text_dim, "Every recording in the folder and the folders inside it: for the Noise and Rooms "
+                                       "pins of an Audio Augmentation.");
+        ImGui::PopTextWrapPos();
     }
     if (audio_layout_ == AudioLayout::FlatWithCSV) {
         FieldLabel("Labels CSV");

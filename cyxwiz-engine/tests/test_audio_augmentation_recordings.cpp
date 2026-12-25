@@ -546,6 +546,28 @@ void TestCompile(const fs::path& root) {
     Wire(same, cyxwiz::kNoisePin, kDataset, "Noise recordings");
     refused(same, "Noise recordings", "holds the same recordings as 'Data Input', the run's clips");
 
+    // Loaded with No labels: what the pins read, and no clips of a run.
+    {
+        auto& registry = cyxwiz::DataRegistry::Instance();
+        const auto labeled = registry.CopyAudioDatasetEntry(kNoises);
+        Entry unlabeled;
+        unlabeled.folder_path = labeled->folder_path;
+        unlabeled.labeled_subdirs = false;
+        unlabeled.target_sr = labeled->target_sr;
+        cyxwiz::LoadAudioManifest(unlabeled);
+        registry.RegisterAudioDataset("unlabeled_noises", unlabeled);
+        Graph reads = Augmented();
+        Wire(reads, cyxwiz::kNoisePin, "unlabeled_noises", "Noise recordings");
+        const auto compiled = Compile(reads);
+        Check(compiled.is_valid && compiled.audio_preprocessing.augmentation.noise_dataset == "unlabeled_noises" &&
+                  unlabeled.manifest->rows.size() == labeled->manifest->rows.size(),
+              "recordings without labels on the Noise pin: " + ErrorsOf(compiled));
+        Graph clips = Augmented();
+        clips.Node(Named(clips, "Data Input")).parameters["dataset_name"] = "unlabeled_noises";
+        refused(clips, "Data Input", "was loaded with No labels, which is for the Noise and Rooms pins");
+        registry.UnregisterAudioDataset("unlabeled_noises");
+    }
+
     Graph two = Augmented();
     Wire(two, cyxwiz::kRoomsPin, kRooms, "Room recordings");
     Wire(two, cyxwiz::kRoomsPin, kNoises, "More rooms");

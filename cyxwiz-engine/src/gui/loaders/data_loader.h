@@ -149,7 +149,9 @@ struct ApplyContext {
     // audio_labeled_subdirs == false → flat folder + audio_labels_csv
     //   with audio_filename_col / audio_label_col (empty = auto-detect
     //   by header name). Only loading settings: the features come from
-    //   the graph's Spectrogram / MelSpectrogram / MFCC node.
+    //   the graph's feature node.
+    // audio_unlabeled == true → every recording under the folder, no labels
+    //   (audio_labeled_subdirs false, the CSV not read).
     std::string audio_labels_csv;
     std::string audio_filename_col;
     std::string audio_label_col;
@@ -166,6 +168,7 @@ struct ApplyContext {
     cyxwiz::AudioDurationsCount audio_durations_count;
     bool audio_lowercase = true;
     bool audio_labeled_subdirs = true;
+    bool audio_unlabeled = false;
     int audio_target_sr = 16000;
     float audio_max_duration = 5.0f;  // the length cap of Head, Centre and Random
     cyxwiz::AudioClipMode audio_clip_mode = cyxwiz::AudioClipMode::Head;

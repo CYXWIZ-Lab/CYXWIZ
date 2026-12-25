@@ -19,6 +19,7 @@ namespace {
 std::string LoadedText(const cyxwiz::DataRegistry::AudioDatasetEntry& entry) {
     const size_t left_out = entry.manifest ? entry.manifest->rows.size() - entry.num_samples : 0;
     std::string text = entry.paired ? std::to_string(entry.num_samples) + " recordings with text"
+                       : entry.Unlabeled() ? std::to_string(entry.num_samples) + " audio files, no labels"
                                     : std::to_string(entry.num_samples) + " audio files, " +
                                           std::to_string(entry.num_classes) + " classes";
     if (left_out > 0) text += "; " + std::to_string(left_out) + " more cannot be used and " + (left_out == 1 ? "is" : "are") + " left out";
@@ -38,9 +39,9 @@ bool AudioLoader::ValidateApplyContext(const ApplyContext& ctx,
         return false;
     }
     // Flat layout requires a labels CSV — cheap UI-thread precheck.
-    if (!ctx.audio_paired && !ctx.audio_labeled_subdirs && ctx.audio_labels_csv.empty()) {
-        err = "Flat folder layout requires a Labels CSV - "
-              "pick one or switch to 'Class subdirectories'";
+    if (!ctx.audio_paired && !ctx.audio_labeled_subdirs && !ctx.audio_unlabeled && ctx.audio_labels_csv.empty()) {
+        err = "A flat folder needs a labels CSV: choose one, or set Labels from to Class folders. "
+              "Noise or room recordings need none: set it to No labels";
         return false;
     }
     return true;
@@ -59,7 +60,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
     cyxwiz::DataRegistry::AudioDatasetEntry entry;
     entry.folder_path     = cyxwiz::PathFromText(ctx.source_path);
     entry.labeled_subdirs = ctx.audio_labeled_subdirs;
-    if (!ctx.audio_labeled_subdirs) {
+    if (!ctx.audio_labeled_subdirs && !ctx.audio_unlabeled) {
         entry.csv_path     = cyxwiz::PathFromText(ctx.audio_labels_csv);
         entry.filename_col = ctx.audio_filename_col;
         entry.label_col    = ctx.audio_label_col;
@@ -193,7 +194,7 @@ cyxwiz::PreprocessingDomain AudioLoader::Domain(
 
 std::vector<ParamSchema> AudioLoader::NodeParams() const {
     return {
-        {"audio_layout",        "0",     "0=ClassSubdirs, 1=FlatWithCSV"},
+        {"audio_layout",        "0",     "0=ClassSubdirs, 1=FlatWithCSV, 2=NoLabels"},
         {"audio_labels_csv",    "",      "Labels CSV path (FlatWithCSV)"},
         {"audio_filename_col",  "",      "Filename column (auto-detect if empty)"},
         {"audio_label_col",     "",      "Label column (auto-detect if empty)"},

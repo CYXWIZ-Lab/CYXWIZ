@@ -49,6 +49,10 @@ class names can use any language's letters.
    - **Flat folder + labels CSV**: a CSV with a column of file names and a
      column of labels. See [Name files in a labels
      CSV](#name-files-in-a-labels-csv).
+   - **No labels**: every recording in the folder and the folders inside it.
+     Choose it for the noise and room recordings of an **Audio Augmentation**
+     (see [Add recorded noise](#add-recorded-noise)); a run's own clips need
+     labels.
 4. Set **Sample rate**. A clip recorded at another rate is resampled to it
    on the training device; sound above half the new rate is removed, not
    folded back into lower pitches.
@@ -497,10 +501,9 @@ The Console says once where the augmentation ran ("Train clips augmented on
 A model that will hear a street, a fan or a kitchen learns more from those
 sounds than from Gaussian noise. Give it a folder of them:
 
-1. Put the noise recordings in a folder inside another folder, such as
-   `noises/street/` and `noises/fan/`, and add a second **Data Input** set to
-   the outer folder (`noises`) with **Labels from** at **Class folders**. The
-   folders' names are not used.
+1. Add a second **Data Input**, set it to the folder of noises, and set
+   **Labels from** to **No labels**. Recordings in folders inside it are read
+   too.
 2. Connect its output straight to the **Noise** pin of the **Audio
    Augmentation**, with no Data Split and no Data Loader between: the noises
    are no rows of the run.

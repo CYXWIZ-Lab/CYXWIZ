@@ -7955,6 +7955,15 @@ TrainingConfiguration GraphCompiler::Compile(
                      augmentation->name, errors::Compiler::InvalidParameter);
     }
 
+    if (const auto clips = GraphAudioClipsOf(config.dataset_name); clips && clips->unlabeled) {
+        const gui::MLNode* input = FindTrainingDataInput(nodes, links);
+        const std::string name = input ? input->name : config.dataset_name;
+        AddIssue(config, IssueLevel::Error,
+                 "'" + name + "' was loaded with No labels, which is for the Noise and Rooms pins of an Audio Augmentation, "
+                 "and the run reads it as its clips: open it and set Labels from to Class folders or a labels CSV",
+                 input ? input->id : -1, name, errors::Compiler::InvalidConnectivity);
+    }
+
     // The masks set features to 0 after Normalize: the mean when a per-clip or
     // per-bin Normalize centres them. Without one, 0 is a loud value for dB,
     // log and MFCC features (0 dB is a power of 1), so a mask paints a band

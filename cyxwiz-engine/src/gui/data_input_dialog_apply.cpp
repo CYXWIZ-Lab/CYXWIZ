@@ -616,6 +616,7 @@ void DataInputDialog::ApplyToNode() {
         ctx.audio_label_col        = audio_label_col_;
         ctx.audio_group_col        = audio_group_col_;
         ctx.audio_labeled_subdirs  = (audio_layout_ == AudioLayout::ClassSubdirs);
+        ctx.audio_unlabeled        = (audio_layout_ == AudioLayout::NoLabels);
         ctx.audio_target_sr        = sample_rate_;
         ctx.audio_max_duration     = duration_sec_;
         ctx.audio_clip_mode        = clip_mode_;
