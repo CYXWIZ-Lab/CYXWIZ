@@ -455,8 +455,6 @@ void TestSteps(const Entry& entry, const Entry& noises, const Entry& rooms) {
             return Read(from.GetNextBatch()).values;
         };
         Check(SameBits(validation(*batcher), validation(*plain)), name + ": Validation clips are unchanged");
-        plain->SetPhase(cyxwiz::BatcherPhase::Train);
-        plain->BeginEpoch(kEpochSeed);
     }
     // A batcher whose recordings were not read says so.
     Graph g = AugmentedWaveform(kAlways);

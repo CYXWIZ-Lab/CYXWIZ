@@ -47,6 +47,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace cyxwiz::test::audio_graph;
