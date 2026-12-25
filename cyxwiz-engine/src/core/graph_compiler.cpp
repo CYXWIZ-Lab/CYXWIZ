@@ -7466,7 +7466,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 }
                 if (current_shape.size() != 3) {
                     AddIssue(config, IssueLevel::Error,
-                             node->name + " needs an image-shaped input [H, W, C]; it has " +
+                             node->name + " needs an image-shaped input [H, W, C]" +
+                                 (node->type == gui::NodeType::SqueezeExcitation ? " or a sequence [steps, channels]" : "") +
+                                 "; it has " +
                                  (current_shape.empty() ? std::string("no shape yet")
                                                         : "[" + ShapeListText(current_shape) + "]"),
                              node->id, node->name, errors::Compiler::TensorShapeMismatch);
