@@ -357,15 +357,17 @@ bool WriteWav(const fs::path& path, const SpokenAudio& spoken) {
 
 fs::path this_program;
 
-// This program again: --speak <run> <text> <speaker> <wav>. It knows nothing
+// This program again: --speak <run> <text> <speaker> <wav> [semitones]. It knows nothing
 // but the folder.
-int SpeakInChild(char** argv) {
+int SpeakInChild(int argc, char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_speak_model --speak")) return 1;
     cyxwiz::SetGraphCompilerDatasetHooks({});
     cyxwiz::SetGraphDatasetCatalog({});
     try {
         const auto model = SpeakModel::Load(fs::path(argv[2]));
-        return WriteWav(argv[5], model->Speak(argv[3], argv[4])) ? 0 : 1;
+        SpeakOptions options;
+        if (argc > 6) options.pitch_semitones = std::stof(argv[6]);
+        return WriteWav(argv[5], model->Speak(argv[3], argv[4], options)) ? 0 : 1;
     } catch (const std::exception& e) {
         std::printf("the fresh process did not speak: %s\n", e.what());
         return 1;
@@ -1021,7 +1023,7 @@ void TimeSpeaking(const fs::path& root) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 6 && std::string(argv[1]) == "--speak") return SpeakInChild(argv);
+    if ((argc == 6 || argc == 7) && std::string(argv[1]) == "--speak") return SpeakInChild(argc, argv);
     if (!cyxwiz::test::BeginTrainingOracleTest("test_speak_model")) return 1;
     this_program = fs::absolute(argv[0]);
 #ifdef _WIN32
