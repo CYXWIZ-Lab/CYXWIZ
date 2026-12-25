@@ -410,6 +410,9 @@ public:
     struct AudioDatasetEntry {
         std::filesystem::path folder_path;
         bool labeled_subdirs = true;     // false = labels from csv_path, or none (Unlabeled)
+        // Not empty: these recordings alone, wherever they are, in this order,
+        // without labels (a model that hears a few files); nothing is listed.
+        std::vector<std::filesystem::path> files;
 
         // FlatWithCSV mode: when csv_path is non-empty, the dataset reads
         // labels from this CSV file instead of folder structure. The two

@@ -2705,11 +2705,8 @@ std::map<int, size_t> NodeEnds(const std::vector<BuiltModuleProvenance>& provena
     return ends;
 }
 
-}  // namespace
-
-void GiveNodeEnds(IExecutableModel& model, const TrainingConfiguration& config) {
-    auto* chain = dynamic_cast<SequentialExecutableModel*>(&model);
-    if (!chain || chain->HasNodeEnds() || config.embedding_node_id < 0) return;
+// The same, of the layer stack `config` builds; empty when it cannot be built.
+std::map<int, size_t> NodeEndsOf(const TrainingConfiguration& config) {
     const QuietModelBuildScope quiet;
     std::vector<BuiltModuleProvenance> provenance;
     std::string error;
@@ -2721,9 +2718,24 @@ void GiveNodeEnds(IExecutableModel& model, const TrainingConfiguration& config) 
         error);
     if (!built) {
         spdlog::error("ModelBuilder: the layers of the model could not be counted: {}", error);
-        return;  // the forward that stops after a layer refuses
+        return {};
     }
-    chain->SetNodeEnds(NodeEnds(provenance));
+    return NodeEnds(provenance);
+}
+
+}  // namespace
+
+void GiveNodeEnds(IExecutableModel& model, const TrainingConfiguration& config) {
+    auto* chain = dynamic_cast<SequentialExecutableModel*>(&model);
+    if (!chain || chain->HasNodeEnds() || config.embedding_node_id < 0) return;
+    chain->SetNodeEnds(NodeEndsOf(config));  // empty: the forward that stops after a layer refuses
+}
+
+std::optional<size_t> ModulesUpToEmbedding(const TrainingConfiguration& config) {
+    if (config.embedding_node_id < 0 || config.RunsOnGraphRuntime()) return std::nullopt;
+    const auto ends = NodeEndsOf(config);
+    const auto end = ends.find(config.embedding_node_id);
+    return end == ends.end() || end->second == 0 ? std::nullopt : std::optional(end->second);
 }
 
 BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {

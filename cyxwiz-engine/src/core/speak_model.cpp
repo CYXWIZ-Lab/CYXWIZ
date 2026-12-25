@@ -41,17 +41,6 @@ std::string NumberText(double value) {
     return text.str();
 }
 
-// The stored graph without the names of its datasets: a set loaded under the
-// same name in this Engine is another run's, and Compile would read it.
-std::string WithoutDatasetNames(const std::string& graph_json) {
-    auto document = nlohmann::json::parse(graph_json, nullptr, false);
-    if (!document.is_object() || !document.contains("nodes") || !document["nodes"].is_array()) return graph_json;
-    for (auto& node : document["nodes"])
-        if (node.is_object() && node.contains("parameters") && node["parameters"].is_object())
-            node["parameters"].erase("dataset_name");
-    return document.dump();
-}
-
 // The samples `frames` frames of `spec` come back as (audio::InverseStft).
 int64_t SamplesOf(const audio::AudioFeatureSpec& spec, int64_t frames) {
     return spec.n_fft - (spec.center ? 2 * (spec.n_fft / 2) : 0) + spec.HopLength() * (frames - 1);

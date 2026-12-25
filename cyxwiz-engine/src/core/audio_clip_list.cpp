@@ -616,10 +616,20 @@ PairedSpeechHead ReadPairedSpeechHead(const std::filesystem::path& path, char de
 }
 
 AudioClipList ListAudioClips(const DataRegistry::AudioDatasetEntry& entry) {
+    AudioClipList list;
+    if (!entry.files.empty()) {
+        list.class_names = {"audio"};
+        for (const fs::path& file : entry.files) {
+            std::error_code missing;
+            if (!fs::is_regular_file(file, missing))
+                throw std::runtime_error("no recording at '" + PathText(file) + "'");
+            list.clips.push_back(ClipOf({}, fs::absolute(file), 0));
+        }
+        return list;
+    }
     const fs::path& folder = entry.folder_path;
     std::error_code ec;
     if (!fs::is_directory(folder, ec)) throw std::runtime_error("no audio folder at '" + PathText(folder) + "'");
-    AudioClipList list;
     if (entry.paired) {
         ListPairedRows(entry, list);
     } else if (!entry.csv_path.empty()) {

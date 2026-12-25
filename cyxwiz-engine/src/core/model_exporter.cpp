@@ -3,6 +3,7 @@
 #include "training_executor.h"
 #include "node_executors/tree_model_artifact.h"
 #include "graph_model.h"
+#include "model_graph_compile.h"
 #include "guarded_extension_module.h"
 #include <spdlog/spdlog.h>
 #include <chrono>
@@ -825,7 +826,7 @@ ExportResult ModelExporter::WriteCyxModel(
     bool layer_stack,
     const Optimizer* optimizer,
     const TrainingMetrics* training_metrics,
-    const std::string& graph_json,
+    const std::string& source_graph_json,
     const std::string& output_path,
     const ExportOptions& options,
     ProgressCallback progress_cb
@@ -836,6 +837,7 @@ ExportResult ModelExporter::WriteCyxModel(
     if (progress_cb) progress_cb(0, 6, "Preparing model data...");
 
     try {
+        const std::string graph_json = WithCountedClasses(source_graph_json, options.counted_classes);
         ExportOptions resolved_options = options;
         if (resolved_options.include_tokenizer_assets &&
             resolved_options.text_tokenizer_vocab_data.empty() &&

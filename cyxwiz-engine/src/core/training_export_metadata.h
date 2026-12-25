@@ -32,6 +32,8 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
         config.input_shape.push_back(static_cast<int64_t>(dim));
     }
     options.trained_config = std::move(config);
+    for (const CompiledLayer& layer : source.layers)
+        if (layer.type == gui::NodeType::CosineDense) options.counted_classes = static_cast<size_t>(std::max(0, layer.units));
     const auto& sequence = source.sequence_batch;
     options.text_tokenizer_config_json = sequence.tokenizer_config_json;
     options.text_tokenizer_vocab_data = sequence.tokenizer_vocabulary_artifact;

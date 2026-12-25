@@ -152,6 +152,7 @@ std::string DescribeMetricEvaluation(const MetricEvaluation& evaluation) {
                             evaluation.pair->cosine ? "cosine" : "distance", evaluation.pair->positive_distance_mean,
                             evaluation.pair->negative_distance_mean);
     }
+    if (!text.empty() && (evaluation.verification || !evaluation.verification_note.empty())) text += ", ";
     if (evaluation.verification) {
         text += fmt::format("equal error rate {:.4f} (threshold {:.4f}, {} pairs; detection cost {:.4f})",
                             evaluation.verification->equal_error_rate, evaluation.verification->threshold,

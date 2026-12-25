@@ -47,6 +47,11 @@ std::map<size_t, size_t> CompiledLayerOfModule(const std::vector<BuiltModuleProv
 // model knows its nodes.
 void GiveNodeEnds(IExecutableModel& model, const TrainingConfiguration& config);
 
+// The modules of the layer stack `config` builds up to the layer its side
+// nodes read; nullopt when that is the model's own output, or the graph is no
+// layer stack. For a saved model, which is served as its modules alone.
+std::optional<size_t> ModulesUpToEmbedding(const TrainingConfiguration& config);
+
 // Result of assembling a SequentialModel + Loss + Optimizer from a
 // compiled TrainingConfiguration. On failure, `model` is nullptr and the
 // builder has already logged the reason.

@@ -166,6 +166,8 @@
 #include "../core/layer_view_presentation.h"
 #include "../core/runtime_log_store.h"
 #include "../core/training_executor.h"
+#include "../core/metric_learning_inference_outputs.h"
+#include "../core/model_builder.h"
 #include "../core/training_checkpoint.h"
 #include "../core/training_manager.h"
 #include "../core/test_manager.h"
@@ -7151,14 +7153,17 @@ void MainWindow::OpenModelExport(cyxwiz::ModelFormat requested_format) {
         const auto active = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot();
         if (active.model) {
             const auto& trained = *active.info;
+            cyxwiz::ExportOptions options;
+            if (trained.evaluation_config) {
+                options = cyxwiz::TrainingExportMetadata(*trained.evaluation_config);
+                if (const auto modules = cyxwiz::ModulesUpToEmbedding(*trained.evaluation_config))
+                    options.custom_metadata[cyxwiz::kEmbeddingModulesKey] = std::to_string(*modules);
+            }
             export_dialog_->SetModelData(
                 active.model, active.optimizer, active.metrics,
                 node_editor_ ? node_editor_->GetGraphJson() : std::string{},
                 node_editor_ ? cyxwiz::ModelGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks()) : 0,
-                trained.evaluation_config
-                    ? cyxwiz::TrainingExportMetadata(*trained.evaluation_config)
-                    : cyxwiz::ExportOptions{},
-                trained.model_device);
+                std::move(options), trained.model_device);
             spdlog::info("Loaded trained model into Export dialog");
         } else {
             export_dialog_->SetModelData(nullptr, nullptr, nullptr, {}, 0);
