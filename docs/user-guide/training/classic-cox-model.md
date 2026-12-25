@@ -38,7 +38,9 @@ For a network that learns its own features, see
 1. Add a **Cox Model** node (Analytics) after the **Data Input**, as any data
    step. With a **Data Split** after it, the node fits on the Split's Train
    rows and scores the Validation and Test rows too; without one, it fits on
-   every row.
+   every row. With the Split's **Stratified** on, each part keeps the
+   table's share of events by the Cox Model's **Event column** (the Split's
+   own Event column when it names one).
 2. In **Properties**, set **Time column** (`duration`) and **Event column**
    (`event`).
 3. Optional: set **Feature columns** (`x1,x2,x3`). Empty uses every number

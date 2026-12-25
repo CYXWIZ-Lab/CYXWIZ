@@ -26,6 +26,7 @@
 #include "../src/core/graph_document.h"
 #include "../src/core/node_executors/training_evaluation_operator.h"
 #include "../src/core/split_partitioning.h"
+#include "../src/core/training_input_preparation.h"
 
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
@@ -524,6 +525,19 @@ int main() {
             same = n.runs[k].val.c_index && o.runs[k].val.c_index && std::abs(*n.runs[k].val.c_index - *o.runs[k].val.c_index) < 1e-12;
         Check(same && cyxwiz::FittedModelStepOf(with_node.nodes, with_node.links).has_value(),
               "with a Cross-Validation node in the graph: the same folds and scores" + (n.error.empty() ? "" : ": " + n.error));
+    }
+
+    std::cout << "A Cox Model graph's stratified Data Split\n";
+    {
+        // Stratified: by the Cox Model's event column (owner D7), as a Cox
+        // Loss graph is by its event column; the Data Input names none here.
+        auto graph = StepsGraph("cox_rows", {CoxStep("x1,x2,x3", 0.1)}, {{"stratified", "true"}, {"seed", "42"}});
+        graph["nodes"][0]["parameters"].erase("event_column");
+        const auto document = Parse(graph);
+        const auto policy = cyxwiz::TrainingSplitPolicyOf(document.nodes, document.links);
+        Check(policy && policy->stratified && policy->stratify_column == "event" && !policy->continuous_target,
+              "a Cox Model graph's stratified Data Split keeps each part's share of events (the Cox Model's event column)" +
+                  (policy ? " (stratified by '" + policy->stratify_column + "')" : std::string()));
     }
 
     // ---- Refusals, in words ----

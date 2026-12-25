@@ -7,7 +7,6 @@
 #include "data_registry.h"
 #include "graph_topology_utils.h"
 #include "label_policy.h"
-#include "loss_node_types.h"
 #include "normalize_from_training.h"
 #include "prepared_data_cache.h"
 #include "run_resolver.h"
@@ -756,18 +755,7 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
 std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>& nodes,
                                                  const std::vector<gui::NodeLink>& links) {
     // A graph that trains (a loss) refits its Cox Model per fold as it trains.
-    if (!training_input::FindTrainingSplit(nodes)) return std::nullopt;
-    for (const auto& node : nodes) {
-        if (IsBuiltInLossNodeType(node.type)) return std::nullopt;
-        for (const auto& pin : node.outputs)
-            if (pin.type == gui::PinType::Loss) return std::nullopt;
-    }
-    const int feeder = TrainingInputFeeder(nodes, links);
-    if (feeder < 0) return std::nullopt;
-    const auto before = CollectAncestorNodeIds(feeder, links);  // the feeder too
-    std::vector<const gui::MLNode*> models;
-    for (const auto& node : nodes)
-        if (node.type == gui::NodeType::CoxModel && before.count(node.id)) models.push_back(&node);
+    const std::vector<const gui::MLNode*> models = training_input::FittedCoxModels(nodes, links);
     if (models.empty()) return std::nullopt;
     const auto param = [](const gui::MLNode& node, const char* key) {
         const auto it = node.parameters.find(key);
