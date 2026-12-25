@@ -630,8 +630,9 @@ speakers normalized each on their own while the **speaker** pin is not wired.
 
 A graph with these two nodes trains, evaluates and resumes, and
 [Speak](#hear-the-model-speak) runs it: there is no recording to measure, so
-each character gets the pitch the pitch head predicts for it. **Code** refuses
-it by name.
+each character gets the pitch the pitch head predicts for it. **Code** exports
+it to PyTorch only, and the script does not measure pitch: see
+[Export the graph's code](#export-the-graphs-code).
 
 ### Name the Mel to hear
 
@@ -780,9 +781,21 @@ aligned_durations_lengths, 'mean')`. TensorFlow, Keras and PyCyxWiz refuse
 either node by name, and PyTorch refuses them in a graph that is not on a
 Data Loader's named pins.
 
-No framework's export writes the
-[recordings' pitch](#give-the-model-the-recordings-pitch) yet: a graph with a
-Pitch or a Duration Average node is refused by name.
+A graph that reads the
+[recordings' pitch](#give-the-model-the-recordings-pitch) takes two more
+arguments after the parts, `forward(self, text, audio, pitch, voiced,
+audio_lengths=None)`, each `[batch, frames, 1]` on the audio's frames. The
+script does not measure them, as it does not make a Mel: give it what the
+Engine's Pitch node gives. That is, the logarithm of the pitch less the mean
+and divided by the spread of the Train recordings' voiced frames (each
+speaker's own with `per_speaker`), 0 where a frame has no pitch, and `voiced`
+1 or 0. Another pitch tracker gives other values, and a model trained on them
+is another model. A **Duration Average** is written as a `DurationAverage`
+module with the Engine's arithmetic and no gradient: `x = self.layer6(pitch,
+voiced, v9, v20, text_lengths)`. The forward returns its values last, and the
+loop trains the pitch head on them by the text's lengths (`average_pitch`,
+`average_pitch_lengths`). TensorFlow, Keras and PyCyxWiz refuse both nodes by
+name, and PyTorch refuses a graph whose only loss is the pitch head's.
 
 ## Where else it shows
 

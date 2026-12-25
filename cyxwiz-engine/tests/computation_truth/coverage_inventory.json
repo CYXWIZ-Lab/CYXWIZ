@@ -1035,7 +1035,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "covered",
-   "checks": "one value per frame averaged over each token's frames vs float64 slices in PyTorch within 2e-6, 9 cases: padding on both axes with NaN in the frames no token owns, voiced (0 and 1) and any weights, a token without a weighted frame, a row whose weights are all 0, tokens of 0, 1 and hundreds of frames, a row cut at the frames, repeat_interleave undone; engine vs engine: the Length Regulator's frames average to its input, Predicted passes through exactly with the shift on real tokens only and 0 on a padded one, Values read over Predicted, no gradient for any input, a prediction that is not finite refused on a real token and not read on a padded one, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a voice model that reads the recordings' pitch per character, 20 steps vs PyTorch's own modules on each recording alone: each character's average (the pitch loss's target), the four losses and every parameter; then the Mel it speaks with its own predicted pitch, as it is and shifted, within 1e-5",
+   "checks": "one value per frame averaged over each token's frames vs float64 slices in PyTorch within 2e-6, 9 cases: padding on both axes with NaN in the frames no token owns, voiced (0 and 1) and any weights, a token without a weighted frame, a row whose weights are all 0, tokens of 0, 1 and hundreds of frames, a row cut at the frames, repeat_interleave undone; engine vs engine: the Length Regulator's frames average to its input, Predicted passes through exactly with the shift on real tokens only and 0 on a padded one, Values read over Predicted, no gradient for any input, a prediction that is not finite refused on a real token and not read on a padded one, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a voice model that reads the recordings' pitch per character, 20 steps vs PyTorch's own modules on each recording alone: each character's average (the pitch loss's target), the four losses and every parameter; then the Mel it speaks with its own predicted pitch, as it is and shifted, within 1e-5; and 20 steps of the pitch graph through TrainingExecutor vs PyTorch running the Engine's export, its DurationAverage module held to each character's mean taken a value at a time",
    "evidence": [
     {
      "test": "test_computation_truth_duration_average",
@@ -1065,6 +1065,13 @@
       "spoken/4 semitones up",
       "spoken/7 semitones down",
       "spoken/an octave up, a speaker without a pitch of their own"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/speech_pitch"
      ]
     }
    ],

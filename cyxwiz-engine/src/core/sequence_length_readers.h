@@ -496,8 +496,9 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
 // from its pad id, every other part's are given beside it. A padded part as
 // the target of a loss that reads each row's length (TOFIX251 251.14) is
 // named in padded_targets, for every loss of the run (251.15). The layers
-// that read a part's lengths on a slot (TOFIX251 251.16 / 251.16a: a Length
-// Regulator its text's, a Monotonic Alignment its text's and its audio's, as
+// that read a part's lengths on a slot (TOFIX251 251.16 / 251.16a / 251.20b: a
+// Length Regulator and a Duration Average their text's, a Monotonic Alignment
+// its text's and its audio's, as
 // AddMadeSequenceLengthsRoutes / AddSlotSequenceLengthsRoutes route them)
 // are that part's slot_reader_nodes, and each Length Regulator's made lengths
 // with the readers only they reach are in made_lengths (design tofix251_s16
@@ -528,7 +529,8 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
                 if (input[i] == f) named.packed_layer_nodes.push_back(config.layers[i].node_id);
             for (size_t i = 0; i < config.layers.size(); ++i) {
                 const bool aligner = config.layers[i].type == gui::NodeType::MonotonicAlignment;
-                const bool text_slot = aligner || MakesSequenceLengths(config, i);
+                const bool text_slot = aligner || MakesSequenceLengths(config, i) ||
+                                       config.layers[i].type == gui::NodeType::DurationAverage;
                 if ((text_slot && field.name == kSpeechTextField) || (aligner && field.name == kSpeechAudioField))
                     named.slot_reader_nodes.push_back(config.layers[i].node_id);
             }

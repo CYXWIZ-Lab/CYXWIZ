@@ -169,6 +169,11 @@ writes), so the export is tested too:
   float64 against torch's own modules run on each recording alone (the outputs
   on the real characters and frames, every gradient, the found durations
   exactly).
+- `speech_pitch`: the aligner's graph with the recordings' pitch averaged per
+  character (TOFIX251 251.20b), 20 steps held to 1e-4 and its first step to
+  1e-5. `pitch` and `voiced` are made here, a value per frame, some characters
+  without a voiced one. The generator holds the export against torch's own
+  modules and each character's mean taken a value at a time.
 
 After changing a zoo model or the export:
 

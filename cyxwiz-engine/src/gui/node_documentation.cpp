@@ -924,6 +924,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Wire both outputs to one Duration Average: no other layer may read them",
             "With several speakers, wire the Data Loader's speaker pin too, or choose Whole set",
             "If the log's usual pitch looks wrong for a voice, check the range first",
+            "The PyTorch code takes pitch and voiced as two inputs of its forward: it does not measure them",
             "One Pitch node per graph"
         },
         "Audio"
