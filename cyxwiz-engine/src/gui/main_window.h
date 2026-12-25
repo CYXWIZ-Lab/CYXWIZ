@@ -463,8 +463,10 @@ private:
     bool data_items_after_loads_ = false;  // a debugger view waits for the loads
     std::optional<DebugRunAfterLoads> debug_run_after_loads_;
     // The names of the Data Inputs loading for the graph (started here when
-    // none are), empty when its data is loaded.
-    std::string StartDataInputLoads(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    // none are), empty when its data is loaded. `readers`: the nodes whose
+    // inputs the run reads (empty: the Data Loaders).
+    std::string StartDataInputLoads(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                    const std::vector<int>& readers = {});
     // Train on a graph whose Training Dataset path has pipeline-run steps
     // (SQL, Text Clean ...): run them first, then train on the result.
     bool StartTrainingPipelineRun(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);

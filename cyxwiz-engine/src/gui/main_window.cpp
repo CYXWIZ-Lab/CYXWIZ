@@ -3758,12 +3758,13 @@ void MainWindow::SetDefaultPanelVisibility(bool force) {
     spdlog::debug("Default panel visibility set - showing only core panels");
 }
 
-std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                            const std::vector<int>& readers) {
     if (!data_input_loads_.empty()) return data_input_loads_names_;
     if (!node_editor_) return {};
-    const auto ids = cyxwiz::CollectDataInputsToLoad(nodes, links, [](const std::string& name) {
-        return cyxwiz::loaders::GetByRegisteredDataset(name) != nullptr;
-    });
+    const auto ids = cyxwiz::CollectDataInputsToLoad(
+        nodes, links, [](const std::string& name) { return cyxwiz::loaders::GetByRegisteredDataset(name) != nullptr; },
+        readers);
     std::string names;
     for (const int id : ids) {
         MLNode* node = node_editor_->GetNodeForConfiguration(id);
@@ -4353,8 +4354,12 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         return;
     }
     // A reopened project keeps each Data Input's settings, not its loaded
-    // data: load what training needs first, then train.
-    if (const std::string loading = StartDataInputLoads(nodes, links); !loading.empty()) {
+    // data: load what training needs first, then train. A cross-validation
+    // that trains nothing reads its Data Split's rows, not a Data Loader's.
+    std::vector<int> readers;
+    if (marked && marked->without_training)
+        if (const MLNode* split = cyxwiz::training_input::FindTrainingSplit(nodes)) readers.push_back(split->id);
+    if (const std::string loading = StartDataInputLoads(nodes, links, readers); !loading.empty()) {
         train_after_loads_ = true;
         // A cross-validation that trains nothing leaves the Training
         // Dashboard as it is (the last run's figures): its own view says the

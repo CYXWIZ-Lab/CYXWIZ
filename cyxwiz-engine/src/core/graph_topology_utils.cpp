@@ -148,13 +148,13 @@ std::string Parameter(const gui::MLNode& node, const char* key) {
 std::vector<int> CollectDataInputsToLoad(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
-    const std::function<bool(const std::string& dataset_name)>& is_loaded) {
+    const std::function<bool(const std::string& dataset_name)>& is_loaded,
+    std::vector<int> readers) {
 
-    // What training reads: the Data Loaders, and the Data Split (a graph that
-    // trains nothing is cross-validated from its Data Split's rows).
-    std::vector<int> readers;
-    for (const auto& node : nodes)
-        if (node.type == gui::NodeType::DataLoader || node.type == gui::NodeType::DataSplit) readers.push_back(node.id);
+    // What the run reads: the given nodes, else training's Data Loaders.
+    if (readers.empty())
+        for (const auto& node : nodes)
+            if (node.type == gui::NodeType::DataLoader) readers.push_back(node.id);
     if (readers.empty()) return {};
     const auto feeding = CollectAncestorsOf(readers, BuildIncomingNodeMap(links));
     std::vector<int> ids;

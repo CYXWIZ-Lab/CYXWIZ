@@ -119,14 +119,36 @@ int main() {
     Check(cyxwiz::CollectDataInputsToLoad(nodes, links, none_loaded).empty(), "only file sources");
     nodes[2].parameters.clear();
     Check(cyxwiz::CollectDataInputsToLoad(nodes, links, none_loaded).empty(), "an unset node is left to the compiler");
-    // A graph that trains nothing (rows -> Cox Model -> Data Split) is
-    // cross-validated from its Data Split's rows: its Data Input loads too.
-    const std::vector<gui::MLNode> fitted = {Node(1, gui::NodeType::DataInput, "rows"), Node(2, gui::NodeType::CoxModel, "model"),
-                                             Node(3, gui::NodeType::DataSplit, "split")};
-    std::vector<gui::MLNode> fitted_nodes = fitted;
-    fitted_nodes[0].parameters = {{"source_type", "file"}, {"file_path", "rows.csv"}};
-    Check(cyxwiz::CollectDataInputsToLoad(fitted_nodes, {Link(1, 1, 2), Link(2, 2, 3)}, none_loaded) == std::vector<int>{1},
-          "the Data Input feeding a Data Split with no Data Loader loads");
+    // A network graph with a classic branch off the Data Loader's path (Data
+    // Input B -> Data Split -> Random Forest): Train reads the Loader's input
+    // only, so B does not load, and a missing B file never blocks Train.
+    using gui::NodeType;
+    std::vector<gui::MLNode> branch = {Node(1, NodeType::DataInput, "A"),         Node(2, NodeType::DataSplit, "split"),
+                                       Node(3, NodeType::DataLoader, "loader"),   Node(4, NodeType::Dense, "model"),
+                                       Node(5, NodeType::CrossEntropyLoss, "loss"), Node(6, NodeType::DataInput, "B"),
+                                       Node(7, NodeType::DataSplit, "B split"),
+                                       Node(8, NodeType::RandomForestClassifier, "forest")};
+    branch[0].parameters = {{"source_type", "file"}, {"file_path", "a.csv"}};
+    branch[5].parameters = {{"source_type", "file"}, {"file_path", "b.csv"}};
+    const std::vector<gui::NodeLink> branch_links = {Link(1, 1, 2), Link(2, 2, 3), Link(3, 3, 4),
+                                                     Link(4, 4, 5), Link(5, 6, 7), Link(6, 7, 8)};
+    Check(cyxwiz::CollectDataInputsToLoad(branch, branch_links, none_loaded) == std::vector<int>{1},
+          "a Data Input off the Data Loader's path does not load (a classic branch beside the network)");
+    // A classic graph alone (no Data Loader): Train refuses it at compile, so
+    // nothing loads before.
+    const std::vector<gui::MLNode> classic = {branch[5], branch[6], branch[7]};
+    Check(cyxwiz::CollectDataInputsToLoad(classic, {Link(5, 6, 7), Link(6, 7, 8)}, none_loaded).empty(),
+          "a classic graph with no Data Loader loads nothing before the compile gate");
+    // A cross-validation of a graph that trains nothing (rows -> Cox Model ->
+    // Data Split) reads its Data Split: given as the reader, its input loads.
+    std::vector<gui::MLNode> fitted = {Node(1, NodeType::DataInput, "rows"), Node(2, NodeType::CoxModel, "model"),
+                                       Node(3, NodeType::DataSplit, "split")};
+    fitted[0].parameters = {{"source_type", "file"}, {"file_path", "rows.csv"}};
+    const std::vector<gui::NodeLink> fitted_links = {Link(1, 1, 2), Link(2, 2, 3)};
+    Check(cyxwiz::CollectDataInputsToLoad(fitted, fitted_links, none_loaded).empty(),
+          "a graph that trains nothing loads nothing for Train (no Data Loader)");
+    Check(cyxwiz::CollectDataInputsToLoad(fitted, fitted_links, none_loaded, {3}) == std::vector<int>{1},
+          "its Data Split as the reader: the Data Input feeding it loads");
 
     std::cout << "Graph topology utils passed\n";
     return 0;
