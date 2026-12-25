@@ -38,8 +38,8 @@ struct ExportNamedInput {
     std::string name;
     int pin_id = -1;  // the Data Loader's output pin, or a Pitch node's
     std::optional<int64_t> pad_id;
-    std::vector<int> packed_layer_nodes;
-    std::vector<int> slot_reader_nodes;
+    std::vector<int> packed_layer_nodes{};
+    std::vector<int> slot_reader_nodes{};
 };
 
 // Lengths a layer makes (TOFIX251 251.16, design tofix251_s16 section 28): a

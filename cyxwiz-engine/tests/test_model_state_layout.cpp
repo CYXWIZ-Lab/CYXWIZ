@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -42,7 +43,7 @@ std::shared_ptr<cyxwiz::SequentialModel> BuildModel(bool freeze_last, size_t hid
     return model;
 }
 
-const StateSegment& Segment(const ModelStateLayout& layout, const std::string& name) {
+const StateSegment& Segment(const ModelStateLayout& layout, std::string_view name) {
     for (const StateSegment& segment : layout.segments) {
         if (segment.name == name) return segment;
     }
