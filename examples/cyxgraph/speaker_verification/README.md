@@ -17,7 +17,7 @@ Data Input -> Data Split (whole classes) -> Data Loader -> Audio Augmentation
                          +--> Pair Metrics (every pair, cosine)
 ```
 
-@PARAMETERS@ parameters. The layers after **Voice** name the people in Train
+317,656 parameters. The layers after **Voice** name the people in Train
 and are needed for the training only.
 
 ## The data
@@ -34,10 +34,9 @@ python examples/datasets/make_librispeech_voices.py
 They go to `examples/datasets/librispeech_voices`, where the graph looks. In
 an installed Engine, run it from the folder that holds `examples`.
 
-The **Data Split** keeps whole people apart: @PEOPLE_TRAIN@ in Train,
-@PEOPLE_VAL@ in Validation and @PEOPLE_TEST@ in Test. No clip of a Test person
-is ever trained on, so the figures below are about people the model never
-heard.
+The **Data Split** keeps whole people apart: 40 in Train, 7 in Validation and
+7 in Test. No clip of a Test person is ever trained on, so the figures below
+are about people the model never heard.
 
 Fewer than 100 people is little, and Compile says so: published models learn
 from thousands. Take this one as a start, not as a model to rely on.
@@ -47,15 +46,16 @@ from thousands. Take this one as a start, not as a model to rely on.
 1. Run the script above.
 2. Open the graph (**File > Open**, or the Asset Browser).
 3. Load the recordings: double-click **Voices** and select **OK**.
-4. Select **Train** (F5). It runs up to 30 epochs of @BATCHES@ batches, and
-   stops early after 10 epochs without a lower equal error rate. Each epoch
-   hears another three seconds of every long clip.
+4. Select **Train** (F5). It runs up to 30 epochs of 58 batches, and stops
+   early after 10 epochs without a lower equal error rate. Each epoch hears
+   another three seconds of every long clip.
 5. Open **Tools > Compare Voices**. It loads the model just trained, with the
    threshold of its Test.
 6. **Add...** a clip or more of one Test person under **Voice 1**, **Choose...**
    another clip under **Voice 2**, and select **Compare**.
 
-The people in Test with the graph's seed: @TEST_PEOPLE@.
+The people in Test with the graph's seed: 1088, 1867, 2416, 5338,
+5694, 7367 and 8297.
 
 ## What to expect
 
@@ -65,17 +65,19 @@ perfect, 50 % is chance.
 
 | Seeds of the Data Loader (model and batches) | Equal error rate in Test | Threshold | Best epoch |
 | --- | --- | --- | --- |
-| 7, the graph's own | @EER_7@ | @THRESHOLD_7@ | @EPOCH_7@ |
-| @SEEDS@ | @EER_RANGE@ | @THRESHOLD_RANGE@ | @EPOCH_RANGE@ |
+| 7, the graph's own | 4.0 % | 0.59 | 11 |
+| 1, 2, 3 and 4 | 4.6 %, 9.7 %, 6.3 % and 5.4 % | 0.56 to 0.58 | 6 to 14 |
 
 | | Time for an epoch | Memory of the card |
 | --- | --- | --- |
-| NVIDIA GTX 1050 Ti, 4 GB | @TIME_GPU@ | @MEMORY_GPU@ |
-| Processor | @TIME_CPU@ | |
+| NVIDIA GTX 1050 Ti, 4 GB | 6 s | about 2 GB |
+| Six-core processor | about 6 minutes | |
+
+Train it on a graphics card: on a processor the whole training takes hours.
 
 The Test part has few people, so one who sounds like another moves the rate a
-lot. Another **Seed** of the Data Split tests other people:
-@EER_OTHER_SPLITS@.
+lot. Another **Seed** of the Data Split tests other people: seeds 1, 2 and 3
+gave 10.1 %, 6.4 % and 4.0 %.
 
 ## Limits
 
