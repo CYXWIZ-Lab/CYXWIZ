@@ -121,6 +121,27 @@
       "validation_level": "automated_contract"
     },
     {
+      "id": "audio_pcen_frame_values",
+      "path": "examples/cyxgraph/audio/test_12_pcen_frame_values.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train on a pre-emphasised PCEN mel spectrogram with loudness, zero crossings and spectral centroid beside its bands.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_voice_activity",
+      "path": "examples/cyxgraph/audio/test_13_voice_activity.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train on recordings whose silence a Voice Activity node takes out before the features.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_noise_and_rooms",
+      "path": "examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train on clips put in recorded rooms and among recorded noises from two Data Inputs of their own.",
+      "validation_level": "automated_contract"
+    },
+    {
       "id": "audio_drone_sound_detector",
       "path": "examples/cyxgraph/drone_sound_detector.cyxgraph",
       "workflow_lane": "audio",

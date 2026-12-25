@@ -260,6 +260,9 @@ With **Whole clip**, the lengths the Data Input and Compile show are those
 before the silence is out. When a trimmed recording is too short for the
 model's Conv1D or pool, the run says so before its first batch.
 
+The example `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph` trains
+on whole spoken digits without the quiet at their ends.
+
 A paired speech set can use the node when its durations are found by a
 **Monotonic Alignment**; durations read from a column count the whole
 recordings, so they refuse it.
@@ -372,6 +375,9 @@ They are librosa's. The line under the boxes says what the model then reads:
 
 A model that Speak runs, or a **Mel to Audio** node, needs the plain Mel:
 extra values, deltas, PCEN and Pre-emphasis are refused there by name.
+
+The example `examples/cyxgraph/audio/test_12_pcen_frame_values.cyxgraph`
+trains on 40 mel bands with Pre-emphasis and PCEN and three of these values.
 
 ### Match a model trained with Kaldi
 
@@ -547,6 +553,9 @@ closer to the truth.
 Both kinds of recordings are prepared once, as the clips are (see [Prepared
 once](#prepared-once-read-by-every-run)). They are read by training only, and
 a run's checkpoint records which files they were.
+
+The example `examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph` trains
+on spoken digits this way, with seven noises and four rooms that a script made.
 
 ## Name files in a labels CSV
 
