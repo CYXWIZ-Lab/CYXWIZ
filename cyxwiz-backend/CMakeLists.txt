@@ -161,6 +161,7 @@ set(BACKEND_SOURCES
     src/algorithms/layers/dropout.cpp
     src/algorithms/layers/pooling.cpp
     src/algorithms/layers/pooling1d.cpp
+    src/algorithms/layers/attentive_pool.cpp
     src/algorithms/layers/batch_norm.cpp
     src/algorithms/layers/embedding.cpp
     src/algorithms/layers/normalization.cpp

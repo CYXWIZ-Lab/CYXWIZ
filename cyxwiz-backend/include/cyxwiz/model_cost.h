@@ -34,7 +34,8 @@ enum class LayerCostKind {
     Attention,        // multi-head self-attention
     TransformerBlock, // self-attention + feed-forward
     LinearAttention,
-    SqueezeExcitation // the gate's two small dense layers on the pooled channels (hidden = squeeze width)
+    SqueezeExcitation, // the gate's two small dense layers on the pooled channels (hidden = squeeze width)
+    AttentivePool      // the two dense layers that score each step (hidden = attention width)
 };
 
 // One layer, for one sample. Shapes in CyxWiz's layout: [features],
@@ -44,13 +45,14 @@ struct CYXWIZ_API LayerCostInput {
     std::vector<size_t> input, output;
     long long kernel = 0;            // convolutions: the (square / cubic) kernel side
     long long groups = 1;            // Conv1D: channel groups (each output reads C / groups inputs)
-    long long hidden = 0;            // recurrent: hidden size; squeeze-excitation: squeeze width
+    long long hidden = 0;            // recurrent: hidden size; squeeze-excitation: squeeze width; attentive pool: attention width
     long long stacked = 1;           // recurrent: layers stacked in this one; transformer block: passes (repeat)
     bool bidirectional = false;      // recurrent
     long long heads = 1;             // attention
     long long kv_heads = 0;          // attention: key / value heads (0 = heads)
     long long feedforward = 0;       // transformer block: feed-forward width
     bool gated = false;              // transformer block: a gated (3-matrix) feed-forward
+    bool context = false;            // attentive pool: each step is read with the row's mean and std (3 x the width)
 };
 
 struct CYXWIZ_API LayerCost {

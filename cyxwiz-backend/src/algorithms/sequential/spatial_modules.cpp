@@ -474,6 +474,20 @@ Tensor SequencePoolModule::Backward(const Tensor& grad_output) {
     return layer_->Backward(grad_output);
 }
 
+AttentivePoolModule::AttentivePoolModule(size_t channels, size_t attention_size, bool context, SequenceTimeAxis axis,
+                                         float std_epsilon)
+    : layer_(std::make_unique<AttentivePoolLayer>(channels, attention_size, context, axis, std_epsilon)) {}
+
+// The lengths as SequencePoolModule's.
+Tensor AttentivePoolModule::Forward(const Tensor& input) {
+    layer_->SetSequenceLengths(TakeSequenceLengths());
+    return layer_->Forward(input);
+}
+
+Tensor AttentivePoolModule::Backward(const Tensor& grad_output) {
+    return layer_->Backward(grad_output);
+}
+
 AdaptiveAvgPool2DModule::AdaptiveAvgPool2DModule(int out_h, int out_w)
     : layer_(std::make_unique<AdaptiveAvgPool2DLayer>(out_h, out_w)),
       out_h_(out_h),

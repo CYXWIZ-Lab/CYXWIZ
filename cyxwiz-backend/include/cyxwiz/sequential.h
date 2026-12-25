@@ -601,6 +601,37 @@ private:
 };
 
 /**
+ * @brief SequentialModel adapter for AttentivePoolLayer: a sequence [N,T,C]
+ * (time first: [T,C,N]) to [N,2C] rows, each channel's mean and std over the
+ * row's steps, weighted by a small attention layer of its own (attentive
+ * statistics pooling, the pooling of ECAPA-TDNN). `context`: a step is weighed
+ * against the row's plain mean and std too. Lengths as SequencePoolModule.
+ * Parameters: attention_weight [A, C or 3C], attention_bias [A], score_weight
+ * [C, A], score_bias [C].
+ */
+class CYXWIZ_API AttentivePoolModule : public Module, public WindowedSequenceLengthReader {
+public:
+    explicit AttentivePoolModule(size_t channels, size_t attention_size = 128, bool context = true,
+                                 SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst, float std_epsilon = 1e-5f);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override { return layer_->GetParameters(); }
+    void SetParameters(const std::map<std::string, Tensor>& params) override { layer_->SetParameters(params); }
+    std::map<std::string, Tensor> GetGradients() override { return layer_->GetGradients(); }
+    bool HasParameters() const override { return true; }
+    std::string GetName() const override { return layer_->GetName(); }
+    // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
+    // sample's input and output shapes.
+    LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
+    size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+
+private:
+    std::unique_ptr<AttentivePoolLayer> layer_;
+};
+
+/**
  * @brief Parameter-free SequentialModel adapter for AdaptiveAvgPool2DLayer:
  * [H,W,C,N] -> [out_h,out_w,C,N] (torch AdaptiveAvgPool2d).
  */

@@ -281,4 +281,77 @@ private:
     bool has_forward_ = false;
 };
 
+// ============================================================================
+// AttentivePool Layer - weighted statistics over time, the weights learned
+// ============================================================================
+
+// Attentive statistics pooling with one weight per step and channel (ECAPA-TDNN,
+// Desplanques et al. 2020, equations 1 to 4). For row n, step t, channel c:
+//     score   e = V tanh(W h + b) + k
+//     weight  a = softmax of e over the row's own steps, each channel alone
+//     mean    m = sum over t of a x
+//     std     s = sqrt(sum over t of a (x - m)^2 + std_epsilon)
+// h is the step's C values; with `context` it is 3C wide: the step, then the
+// plain mean and the plain std of the row's own steps (SequencePoolLayer's
+// MeanStd, the same epsilon), the same for every step, so that a step is
+// weighed against the whole recording. Input [N,T,C] (or [T,C,N]), output
+// [N,2C]: the means, then the stds. The variance is summed from the centred
+// steps, so it is never below 0 and needs no floor beyond the epsilon.
+//
+// With lengths (SetSequenceLengths, kept for the next Forward and its Backward)
+// row n reads steps 0 .. lengths[n] - 1 only: the padded steps get a weight and
+// a gradient of exactly 0 and are never read (NaN there changes nothing). A row
+// of length 0 gives 0 and passes no gradient. Lengths that are all T give what
+// no lengths give, bit for bit (OpenCL's compiler may round the two kernels
+// apart). A row of one step has weight 1: its mean is the step and its std
+// sqrt(std_epsilon).
+//
+// Parameters, made as LinearLayer makes its own: attention_weight [A, C or 3C]
+// (W), attention_bias [A] (b), score_weight [C, A] (V), score_bias [C] (k).
+// score_bias is in the paper's equation and does nothing: the same value added
+// to every step of a channel leaves the softmax as it was. Its gradient is
+// therefore given as exactly 0 rather than the rounding left by summing it,
+// which an optimizer that divides by the gradient's size would step along.
+class CYXWIZ_API AttentivePoolLayer : public Layer {
+public:
+    // channels: C. attention_size: A, the width the scores are made from.
+    explicit AttentivePoolLayer(size_t channels, size_t attention_size = 128, bool context = true,
+                                SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst, float std_epsilon = 1e-5f);
+
+    // Lengths for the next Forward (and its Backward); null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override;
+    // Takes the names it holds; throws std::invalid_argument for another shape.
+    void SetParameters(const std::map<std::string, Tensor>& params) override;
+    std::map<std::string, Tensor> GetGradients();
+    std::string GetName() const override;
+
+    size_t Channels() const { return channels_; }
+    size_t AttentionSize() const { return attention_size_; }
+    bool Context() const { return context_ != nullptr; }
+    SequenceTimeAxis Axis() const { return axis_; }
+    float StdEpsilon() const { return std_epsilon_; }
+
+private:
+    size_t channels_;
+    size_t attention_size_;
+    SequenceTimeAxis axis_;
+    float std_epsilon_;
+    std::unique_ptr<SequencePoolLayer> context_;  // the row's plain mean and std (null: no context)
+    std::shared_ptr<const SequenceLengths> lengths_;
+    Tensor attention_weight_, attention_bias_, score_weight_, score_bias_;
+    Tensor attention_weight_grad_, attention_bias_grad_, score_weight_grad_, score_bias_grad_;
+    // What the last Forward kept for its Backward (the lengths above too).
+    std::vector<size_t> input_shape_;
+    Tensor steps_;          // [N,T,C]: the input, 0 at the pads
+    Tensor hidden_;         // [N,T,A]: tanh(W h + b)
+    Tensor weights_;        // [N,T,C]: a, 0 at the pads
+    Tensor context_stats_;  // [N,2C]: the plain means and stds (context)
+    Tensor mean_, std_;     // [N,C]: m and s
+    bool has_forward_ = false;
+};
+
 } // namespace cyxwiz

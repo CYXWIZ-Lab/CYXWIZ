@@ -1080,6 +1080,25 @@ size_t LinearAttentionModule::BackwardWorkingElementsPerSample(const std::vector
     return (std::max)(16 * row, causal) + num_heads_ * seq;
 }
 
+size_t AttentivePoolModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
+    // [length, channels]. The weights, and with the context the centred steps
+    // its statistics keep; the input again, which a padded or a time-first batch
+    // is copied for; the tanh's output; and the statistics of both.
+    const size_t steps = SequenceLength(sample_input_shape), row = ElementCount(sample_input_shape);
+    const size_t context = layer_->Context() ? 1 : 0;
+    return (2 + context) * row + steps * layer_->AttentionSize() + (2 + 3 * context) * layer_->Channels();
+}
+
+size_t AttentivePoolModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
+    // The parts of the input's gradient (through the statistics, through the
+    // scores and through the context) and the gradient of the scores; time
+    // first also their sum before it is turned. The gradient at the tanh, before
+    // and after its slope.
+    const size_t steps = SequenceLength(sample_input_shape), row = ElementCount(sample_input_shape);
+    const size_t rows = 3 + (layer_->Context() ? 1 : 0) + (layer_->Axis() == SequenceTimeAxis::TimeFirst ? 1 : 0);
+    return rows * row + 2 * steps * layer_->AttentionSize();
+}
+
 size_t DropoutModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     return p_ > 0.0f ? ElementCount(sample_input_shape) : 0;  // the mask
 }
