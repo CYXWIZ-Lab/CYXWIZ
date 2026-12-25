@@ -581,6 +581,7 @@ void RLEvaluateTab::DrawEditor() {
         Label(setting.label.c_str());
         ui::Tooltip(setting.description.c_str());
         if (EnvironmentSettingField(setting, it->second)) checked_ = {};
+        ui::NextInRow("As trained", ui::ButtonSize::Small, true);
         if (ui::LinkButton("As trained")) reset = setting.key;
         ui::Tooltip("Takes this setting out of the condition: the policy's own value is used");
         ImGui::PopID();

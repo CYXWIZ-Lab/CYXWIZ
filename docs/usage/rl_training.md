@@ -559,6 +559,13 @@ and you decide. A first seed that a policy was trained with is refused too.
 Start 1 of a condition is the same start for every policy, so a difference
 comes from the policies and not from luck.
 
+Compare evaluations with the same number of episodes. The episodes of a
+condition are played together, and up to 8 at a time the network's results are
+rounded a little differently from 9 or more. In a task with contacts, such as a
+walking robot, that is enough for one start to end in another way: with
+5 episodes and with 10, start 3 can have a different return. **Watch** plays as
+many copies as the evaluation did, so it shows the episode in the table.
+
 - **While it runs**, finished conditions appear in the table. **Stop** keeps
   them. Starting a training run stops an evaluation.
 - **Results** gives the mean return of the seen and the held-out conditions,
