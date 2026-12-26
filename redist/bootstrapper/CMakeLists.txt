@@ -349,7 +349,20 @@ endif()
 if(CYXWIZ_BUILD_TESTS)
     enable_testing()
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
-    find_program(CYXWIZ_OPENSSL_EXECUTABLE openssl REQUIRED)
+    # One test signs its bundle with the openssl program. Git for Windows
+    # brings it, in folders that are not on the PATH.
+    set(_cyxwiz_openssl_folders)
+    if(WIN32)
+        find_package(Git QUIET)
+        if(GIT_EXECUTABLE)
+            get_filename_component(_cyxwiz_git_root "${GIT_EXECUTABLE}" DIRECTORY)
+            get_filename_component(_cyxwiz_git_root "${_cyxwiz_git_root}" DIRECTORY)
+            foreach(folder ucrt64 mingw64 usr)
+                list(APPEND _cyxwiz_openssl_folders "${_cyxwiz_git_root}/${folder}/bin")
+            endforeach()
+        endif()
+    endif()
+    find_program(CYXWIZ_OPENSSL_EXECUTABLE openssl PATHS ${_cyxwiz_openssl_folders})
     add_executable(generate_installer_metadata_fixture
         generate_installer_metadata_fixture.cpp
     )
@@ -581,16 +594,21 @@ if(CYXWIZ_BUILD_TESTS)
         CXX_STANDARD 20
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
-    add_test(
-        NAME installer_setup_signed_bundle_contract
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_SOURCE_DIR}/redist/tests/test_installer_setup.py"
-            --setup $<TARGET_FILE:cyxwiz-setup>
-            --child $<TARGET_FILE:test_installer_setup_child>
-            --platform "${_cyxwiz_setup_platform}"
-            --architecture "${_cyxwiz_setup_architecture}"
-            --openssl "${CYXWIZ_OPENSSL_EXECUTABLE}"
-    )
+    if(CYXWIZ_OPENSSL_EXECUTABLE)
+        add_test(
+            NAME installer_setup_signed_bundle_contract
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/redist/tests/test_installer_setup.py"
+                --setup $<TARGET_FILE:cyxwiz-setup>
+                --child $<TARGET_FILE:test_installer_setup_child>
+                --platform "${_cyxwiz_setup_platform}"
+                --architecture "${_cyxwiz_setup_architecture}"
+                --openssl "${CYXWIZ_OPENSSL_EXECUTABLE}"
+        )
+    else()
+        message(WARNING "openssl not found: the test installer_setup_signed_bundle_contract is left out. "
+            "The Engine builds without it; install openssl or set CYXWIZ_OPENSSL_EXECUTABLE to run the test.")
+    endif()
 
     set(_cyxwiz_setup_saved_trust_json
         "${CYXWIZ_SETUP_EMBEDDED_TRUST_JSON}")
