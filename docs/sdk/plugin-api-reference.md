@@ -602,8 +602,9 @@ An exception one of your functions throws becomes the reason the Engine shows
 
 All text is UTF-8. A description with other bytes in it is refused, and the
 reason names the place (*environments[0].name is not UTF-8*): save your source
-files as UTF-8 and build them with `/utf-8` in Visual C++. In a reason or a log
-line such a byte becomes the replacement character.
+files as UTF-8. Visual C++ must be told so with `/utf-8`, which
+`cyxwiz_plugin_folder` sets for the plugin. In a reason or a log line such a
+byte becomes the replacement character.
 
 The Engine calls the functions of these four interfaces from any thread, several
 at once, and while batches step on others: a preview starts beside a training.
@@ -616,7 +617,8 @@ frozen: it does not change within plugin API 1. The function can be called again
 in the same loaded library, also before an earlier start is closed, so keep what
 belongs to a start behind its `self` and not in a static variable. A whole
 plugin in C is `cyxwiz-engine/tests/environment_plugin_c.c` in the Engine's
-repository.
+repository. The file checks its own layout when it is compiled, which needs
+C11 (`/std:c11` in Visual C++) or C++11.
 
 ### `IEnvironmentProvider` (environments for reinforcement learning)
 

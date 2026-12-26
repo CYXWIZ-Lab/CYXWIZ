@@ -211,7 +211,7 @@ cyxwiz_plugin_folder(my_nodes)
 | `cmake_minimum_required(VERSION 3.20)` | Also turns on the CMake behaviour (policy CMP0091) that lets `cyxwiz_plugin_folder` choose the Visual C++ runtime. Without it a Debug build is refused |
 | `if(NOT TARGET CyxWiz::PluginSDK)` | The same file builds inside the CyxWiz source tree, where the target already exists |
 | `CyxWiz::PluginSDK` | The headers, the backend's import library, and C++20 |
-| `cyxwiz_plugin_folder(my_nodes)` | Makes `build/my_nodes/` a plugin folder (below) and builds every configuration with the release Visual C++ runtime, which the Engine uses |
+| `cyxwiz_plugin_folder(my_nodes)` | Makes `build/my_nodes/` a plugin folder (below) and builds every configuration with the release Visual C++ runtime, which the Engine uses. In Visual C++ it also reads your sources as UTF-8 (`/utf-8`): the text a plugin gives the Engine is UTF-8 |
 
 The result is the plugin folder `my_nodes/build/my_nodes/`:
 
