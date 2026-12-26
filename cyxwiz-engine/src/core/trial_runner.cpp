@@ -1,4 +1,5 @@
 #include "trial_runner.h"
+#include "process_id.h"
 
 #include <spdlog/spdlog.h>
 
@@ -7,12 +8,6 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
-
-#ifdef _WIN32
-#include <process.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace cyxwiz {
 
@@ -139,13 +134,7 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
     static std::atomic<uint64_t> next{0};
     const std::filesystem::path scratch =
         std::filesystem::temp_directory_path() / "cyxwiz_trials" /
-        (std::to_string(
-#ifdef _WIN32
-             _getpid()
-#else
-             getpid()
-#endif
-         ) + "_" + std::to_string(++next));
+        (std::to_string(ThisProcessId()) + "_" + std::to_string(++next));
     struct RemoveAfter {
         std::filesystem::path path;
         ~RemoveAfter() {

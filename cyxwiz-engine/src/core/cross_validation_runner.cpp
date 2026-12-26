@@ -10,6 +10,7 @@
 #include "node_executors/tree_classification_utils.h"
 #include "normalize_from_training.h"
 #include "prepared_data_cache.h"
+#include "process_id.h"
 #include "run_resolver.h"
 #include "split_partitioning.h"
 #include "test_dataset_selection.h"
@@ -236,11 +237,14 @@ struct RemoveAfter {
     }
 };
 
-// A new folder for one run's fold files ("<prefix><n>" under the temp
-// folder's cyxwiz_cross_validation), for a RemoveAfter.
+// A new folder for one run's fold files ("<prefix><process id>_<n>" under
+// the temp folder's cyxwiz_cross_validation), for a RemoveAfter. The process
+// id keeps two Engines that cross-validate at once out of each other's
+// folders (the count alone starts at 1 in each), as the trials' folders do.
 std::filesystem::path NewFoldsScratch(const std::string& prefix) {
     static std::atomic<uint64_t> next{0};
-    return std::filesystem::temp_directory_path() / "cyxwiz_cross_validation" / (prefix + std::to_string(++next));
+    return std::filesystem::temp_directory_path() / "cyxwiz_cross_validation" /
+           (prefix + std::to_string(ThisProcessId()) + "_" + std::to_string(++next));
 }
 
 // A fold's table: the steps before the Data Split run again with the marks
