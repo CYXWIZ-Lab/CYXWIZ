@@ -4356,10 +4356,12 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
     }
     // A reopened project keeps each Data Input's settings, not its loaded
     // data: load what training needs first, then train. A cross-validation
-    // that trains nothing reads its Data Split's rows, not a Data Loader's.
+    // that trains nothing reads its Data Split's training rows (the node
+    // that feeds them), not a Data Loader's: a Test input on the Split is
+    // read by no fold, so it neither loads nor blocks the run.
     std::vector<int> readers;
     if (marked && marked->without_training)
-        if (const MLNode* split = cyxwiz::training_input::FindTrainingSplit(nodes)) readers.push_back(split->id);
+        if (const int feeder = cyxwiz::TrainingInputFeeder(nodes, links); feeder >= 0) readers.push_back(feeder);
     if (const std::string loading = StartDataInputLoads(nodes, links, readers); !loading.empty()) {
         train_after_loads_ = true;
         // A cross-validation that trains nothing leaves the Training

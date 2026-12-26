@@ -140,15 +140,21 @@ int main() {
     Check(cyxwiz::CollectDataInputsToLoad(classic, {Link(5, 6, 7), Link(6, 7, 8)}, none_loaded).empty(),
           "a classic graph with no Data Loader loads nothing before the compile gate");
     // A cross-validation of a graph that trains nothing (rows -> Cox Model ->
-    // Data Split) reads its Data Split: given as the reader, its input loads.
+    // Data Split) reads the Data Split's training rows: given their feeder
+    // (the Cox Model) as the reader, its input loads. A Test input on the
+    // Split (T) is read by no fold: it does not load, so a missing Test file
+    // never blocks the folds (the Split as the reader would load it too).
     std::vector<gui::MLNode> fitted = {Node(1, NodeType::DataInput, "rows"), Node(2, NodeType::CoxModel, "model"),
-                                       Node(3, NodeType::DataSplit, "split")};
+                                       Node(3, NodeType::DataSplit, "split"), Node(4, NodeType::DataInput, "T")};
     fitted[0].parameters = {{"source_type", "file"}, {"file_path", "rows.csv"}};
-    const std::vector<gui::NodeLink> fitted_links = {Link(1, 1, 2), Link(2, 2, 3)};
+    fitted[3].parameters = {{"source_type", "file"}, {"file_path", "t.csv"}};
+    const std::vector<gui::NodeLink> fitted_links = {Link(1, 1, 2), Link(2, 2, 3), Link(3, 4, 3)};
     Check(cyxwiz::CollectDataInputsToLoad(fitted, fitted_links, none_loaded).empty(),
           "a graph that trains nothing loads nothing for Train (no Data Loader)");
-    Check(cyxwiz::CollectDataInputsToLoad(fitted, fitted_links, none_loaded, {3}) == std::vector<int>{1},
-          "its Data Split as the reader: the Data Input feeding it loads");
+    Check(cyxwiz::CollectDataInputsToLoad(fitted, fitted_links, none_loaded, {2}) == std::vector<int>{1},
+          "the feeder of its training rows as the reader: the Data Input feeding it loads, not the Test input");
+    Check(cyxwiz::CollectDataInputsToLoad(fitted, fitted_links, none_loaded, {3}) == std::vector<int>({1, 4}),
+          "the Data Split as the reader would load the Test input too");
 
     std::cout << "Graph topology utils passed\n";
     return 0;
