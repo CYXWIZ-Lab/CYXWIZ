@@ -81,6 +81,14 @@ af::array Bluestein(const af::array& signal) {
     return af::moddims(out, signal.dims());
 }
 
+// On oneAPI (ArrayFire 3.10.0, Intel Iris Xe) a real transform queued while
+// other work still ran came out as garbage for its whole batch, in about one
+// run of four, or ended in a page fault on the card. Started on an empty queue
+// it never did.
+void WaitBeforeTransform() {
+    if (af::getActiveBackend() == AF_BACKEND_ONEAPI) af::sync();
+}
+
 }  // namespace
 
 bool NativeFftLength(dim_t length) {
@@ -88,6 +96,7 @@ bool NativeFftLength(dim_t length) {
 }
 
 af::array DeviceFft(const af::array& signal) {
+    WaitBeforeTransform();
     if (NativeFftLength(signal.dims(0))) return af::fft(signal);
     return Bluestein(signal);
 }
@@ -97,12 +106,16 @@ af::array DeviceRfft(const af::array& signals) {
     // columns of a batch touch each other: a silent frame came out with 1e-7
     // to 1e-6 of the frame beside it, which the logarithm of a mel energy turns
     // into a large value. The complex transform keeps each column apart.
-    if (af::getActiveBackend() != AF_BACKEND_OPENCL && signals.dims(0) % 2 == 0) return af::fftR2C<1>(signals);
+    if (af::getActiveBackend() != AF_BACKEND_OPENCL && signals.dims(0) % 2 == 0) {
+        WaitBeforeTransform();
+        return af::fftR2C<1>(signals);
+    }
     const double last_bin = static_cast<double>(signals.dims(0) / 2);
     return DeviceFft(signals)(af::seq(0, last_bin), af::span, af::span, af::span);
 }
 
 af::array DeviceIfftNorm(const af::array& spectrum, double scale) {
+    WaitBeforeTransform();
     if (NativeFftLength(spectrum.dims(0))) return af::ifftNorm(spectrum, scale);
     // ifft(X) = conj(fft(conj(X))), then the caller's scale.
     return af::conjg(Bluestein(af::conjg(spectrum))) * scale;
@@ -122,12 +135,14 @@ af::array DeviceIrfft(const af::array& bins, dim_t length) {
 }
 
 af::array DeviceFft2(const af::array& image) {
+    WaitBeforeTransform();
     if (NativeFftLength(image.dims(0)) && NativeFftLength(image.dims(1))) return af::fft2(image);
     // Along the columns, then along the rows.
     return af::transpose(DeviceFft(af::transpose(DeviceFft(image))));
 }
 
 af::array DeviceIfft2Norm(const af::array& spectrum, double scale) {
+    WaitBeforeTransform();
     if (NativeFftLength(spectrum.dims(0)) && NativeFftLength(spectrum.dims(1)))
         return af::ifft2Norm(spectrum, scale);
     return af::conjg(DeviceFft2(af::conjg(spectrum))) * scale;
