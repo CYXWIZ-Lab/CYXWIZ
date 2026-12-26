@@ -5967,11 +5967,14 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         // reason. With none, the rows go on unmarked (training splits the
         // steps' table itself).
         if (const auto learner = learning_step_after_.find(input_node); learner != learning_step_after_.end()) {
+            // The way out at the Data Split: parts of whole classes need a
+            // class in every row whatever Stratified says.
+            const char* const at_the_split = policy.whole_classes ? "set the Data Split's Parts are made of to Rows"
+                                                                  : "turn the Data Split's Stratified off";
             ReportError("'" + name + "' cannot be marked into Train, Validation and Test rows (" +
                         partitioned.status().message() + "), and '" + learner->second +
                         "' after it learns from the Train rows: it would learn from every row, the Validation and "
-                        "Test rows too. Fix that column in the data the Data Input reads, or turn the Data Split's "
-                        "Stratified off");
+                        "Test rows too. Fix that column in the data the Data Input reads, or " + at_the_split);
             return {};
         }
         spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): no step after it learns from the Train rows, so "

@@ -44,8 +44,10 @@ Rows are not marked in:
   learns from the Train rows, the run then stops and says why (*'rows'
   cannot be marked into Train, Validation and Test rows (...), and 'Scale'
   after it learns from the Train rows...*): fix that column in the data the
-  Data Input reads, or turn the Split's Stratified off. With no such step
-  the rows go on unmarked.
+  Data Input reads, or turn the Split's Stratified off. A Split whose
+  **Parts are made of** is Whole classes needs a class in every row; there
+  the way out is to set it to Rows. With no such step the rows go on
+  unmarked.
 
 An empty label (or a missing event in a time-to-event graph) does not stop
 the split: the Data Input's rows without one are a group of their own, so a

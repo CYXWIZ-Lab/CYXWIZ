@@ -897,6 +897,19 @@ void CheckSplitThatCannotBeMade() {
     Check(!ran && error.find("'word'") != std::string::npos && error.find("'Scale'") != std::string::npos &&
               error.find("Stratified") != std::string::npos,
           "a split that cannot be made stops a run whose step learns from the Train rows, with the reason: " + error);
+    // Parts of whole classes need a class in every row: the same stop, and
+    // the way out it names is the Data Split's Parts are made of (Stratified
+    // has no say there).
+    {
+        nlohmann::json whole = nlohmann::json::parse(pipeline("y", false, {scale}));
+        whole["training_split"]["whole_classes"] = true;
+        PipelineExecutor classes;
+        const bool went = classes.ExecutePipeline(whole.dump());
+        const std::string why = classes.GetLastError();
+        Check(!went && why.find("a class in every row") != std::string::npos && why.find("'Scale'") != std::string::npos &&
+                  why.find("Parts are made of to Rows") != std::string::npos && why.find("Stratified") == std::string::npos,
+              "a split of whole classes that cannot be made names the Data Split's Parts are made of: " + why);
+    }
     PipelineExecutor filtering;
     nlohmann::json keep_all = drop;
     keep_all["parameters"]["condition"] = "a IS NOT EMPTY";
