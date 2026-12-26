@@ -2,6 +2,7 @@
 // CYXWIZ_TEST_PYTHON names a Python executable, every script is also
 // compiled by it.
 #include "../src/core/plot_script.h"
+#include "shell_command_test_util.h"
 
 #include <cmath>
 #include <cstdio>
@@ -26,9 +27,9 @@ void Compiles(const std::string& script, const std::string& what) {
     if (!python) return;
     const auto file = std::filesystem::temp_directory_path() / "cyxwiz_plot_script_test.py";
     std::ofstream(file, std::ios::binary) << script;
-    const std::string cmd = std::string("\"\"") + python + "\" -c \"import sys; compile(open(sys.argv[1], encoding='utf-8').read(), 'x', 'exec')\" \"" +
-                            file.string() + "\"\"";
-    Check(std::system(cmd.c_str()) == 0, what + ": Python could not compile the script");
+    const std::string cmd = std::string("\"") + python + "\" -c \"import sys; compile(open(sys.argv[1], encoding='utf-8').read(), 'x', 'exec')\" \"" +
+                            file.string() + "\"";
+    Check(cyxwiz::test::RunShellCommand(cmd) == 0, what + ": Python could not compile the script");
     std::filesystem::remove(file);
 }
 }  // namespace

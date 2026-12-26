@@ -299,7 +299,8 @@ int main() {
                 node["parameters"]["cloud_file_id"] = "2f1c7f8e";
             }
         }
-        const auto files = cyxwiz::DataInputFiles(g.dump(), "D:/projects/demo");
+        const auto files = cyxwiz::DataInputFiles(
+            g.dump(), (std::filesystem::current_path().root_path() / "projects" / "demo").string());
         Check(files.size() == 1 && files.count(kTrain) == 1, "one file for the one input with a path");
         const std::string resolved = files.count(kTrain) ? files.at(kTrain) : std::string();
         Check(Contains(resolved, "projects") && Contains(resolved, "demo") && Contains(resolved, "tokens.parquet") &&

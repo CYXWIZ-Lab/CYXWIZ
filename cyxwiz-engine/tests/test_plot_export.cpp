@@ -3,6 +3,7 @@
 // CYXWIZ_TEST_PYTHON names a Python, each SVG is parsed as XML by it.
 #include "../src/core/plot/plot_export.h"
 #include "../src/core/plot/plot_prepare.h"
+#include "shell_command_test_util.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -39,9 +40,9 @@ void ParsesAsXml(const std::string& svg, const std::string& what) {
     if (!python) return;
     const auto file = std::filesystem::temp_directory_path() / "cyxwiz_plot_export_test.svg";
     std::ofstream(file, std::ios::binary) << svg;
-    const std::string cmd = std::string("\"\"") + python +
-                            "\" -c \"import sys, xml.etree.ElementTree as E; E.parse(sys.argv[1])\" \"" + file.string() + "\"\"";
-    Check(std::system(cmd.c_str()) == 0, what + ": the SVG is not well-formed XML");
+    const std::string cmd = std::string("\"") + python +
+                            "\" -c \"import sys, xml.etree.ElementTree as E; E.parse(sys.argv[1])\" \"" + file.string() + "\"";
+    Check(cyxwiz::test::RunShellCommand(cmd) == 0, what + ": the SVG is not well-formed XML");
     std::filesystem::remove(file);
 }
 

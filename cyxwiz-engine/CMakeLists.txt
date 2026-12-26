@@ -1563,7 +1563,7 @@ if(TARGET pycyxwiz)
                     $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:cyxwiz-engine>)
         # The samples compute through pycyxwiz on the test device switch's
         # device: a GPU test (cmake/CyxWizTestDeviceSwitch.cmake).
-        set_tests_properties(extension_docs_samples PROPERTIES LABELS gpu)
+        set_tests_properties(extension_docs_samples PROPERTIES LABELS gpu SKIP_RETURN_CODE 77)
     endif()
 endif()
 
@@ -1638,7 +1638,6 @@ add_test(NAME test_plugin_programs COMMAND test_plugin_programs)
 # ===== Test: Sandbox Timeout =====
 # Starts its own interpreter on the Python the build uses.
 if(CYXWIZ_HAS_PYTHON AND Python3_EXECUTABLE)
-get_filename_component(_cyxwiz_sandbox_test_python_home "${Python3_EXECUTABLE}" DIRECTORY)
 add_executable(test_sandbox_timeout
     tests/test_sandbox_timeout.cpp
     src/scripting/python_sandbox.cpp
@@ -1662,7 +1661,7 @@ if(WIN32)
     target_link_libraries(test_sandbox_timeout PRIVATE psapi)
 endif()
 target_compile_definitions(test_sandbox_timeout PRIVATE
-    CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_sandbox_test_python_home}")
+    CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}")
 
 # Set output directory
 set_target_properties(test_sandbox_timeout PROPERTIES
@@ -10333,7 +10332,6 @@ add_test(NAME python_node_provider COMMAND test_python_node_provider)
 # Python nodes train through their bundle's factory (TOFIX125 P4 step 4.3).
 # Starts its own interpreter: the Python the build uses, pycyxwiz as built.
 if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
-    get_filename_component(_cyxwiz_test_python_home "${Python3_EXECUTABLE}" DIRECTORY)
     add_executable(test_python_node_training
         tests/test_python_node_training.cpp
     )
@@ -10343,7 +10341,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_compile_definitions(test_python_node_training PRIVATE
         CYXWIZ_HAS_PYTHON
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}"
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}"
         CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:test_python_node_training>"
         CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
     add_dependencies(test_python_node_training pycyxwiz activation_nodes)
@@ -10361,7 +10359,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_compile_definitions(test_python_task_terms PRIVATE
         CYXWIZ_HAS_PYTHON
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}"
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}"
         CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:test_python_task_terms>"
         CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
     if(MSVC)
@@ -10379,7 +10377,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_compile_definitions(test_python_builtin_layers PRIVATE
         CYXWIZ_HAS_PYTHON
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}"
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}"
         CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:test_python_builtin_layers>"
         CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
     add_dependencies(test_python_builtin_layers pycyxwiz)
@@ -10394,7 +10392,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_link_libraries(test_python_environment_switch PRIVATE pybind11::embed)
     target_compile_definitions(test_python_environment_switch PRIVATE
         CYXWIZ_HAS_PYTHON
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}")
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}")
     add_test(NAME python_environment_switch COMMAND test_python_environment_switch)
 
     # An installed Engine's Python and the Pythons it starts keep bytecode in
@@ -10403,7 +10401,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_link_libraries(test_python_pycache_prefix PRIVATE pybind11::embed)
     target_compile_definitions(test_python_pycache_prefix PRIVATE
         CYXWIZ_HAS_PYTHON
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}")
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}")
     add_test(NAME python_pycache_prefix COMMAND test_python_pycache_prefix)
 
     # Cost of a Python node against the C++ plugin's (Part C9). Not a test.
@@ -10416,7 +10414,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_compile_definitions(bench_python_node_cost PRIVATE
         CYXWIZ_HAS_PYTHON
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}"
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}"
         CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:bench_python_node_cost>"
         CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
     add_dependencies(bench_python_node_cost pycyxwiz activation_nodes)

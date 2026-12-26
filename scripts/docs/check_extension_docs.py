@@ -25,8 +25,9 @@ reference pages are checked by generate_extension_reference.py --check):
   docs/usage/README.md and the root README.md.
 
 Exit code 0 when everything holds; otherwise each problem is printed with its
-page and line.
+page and line. 77 (skipped) when this Python has no numpy, which the samples use.
 """
+import importlib.util
 import io
 import os
 import re
@@ -180,6 +181,10 @@ def main():
     if not args:
         print(__doc__)
         return 2
+    if importlib.util.find_spec("numpy") is None:
+        print("skipped: the Python samples need numpy, which {} does not have "
+              "(use a virtual environment with numpy)".format(sys.executable))
+        return 77
     folder = os.path.abspath(args[0])
     pc = reference.import_pycyxwiz(folder, os.path.abspath(args[1]) if len(args) > 1 else folder)
     sdk_stamp = "Checked against plugin API {} and pycyxwiz {}.".format(reference.plugin_api_version(),

@@ -247,6 +247,15 @@ if(CYXWIZ_ENABLE_PYTHON)
 
     if(Python3_FOUND)
         message(STATUS "Python ${Python3_VERSION} found at ${Python3_EXECUTABLE}")
+        # The PYTHONHOME of this Python, for the tests that start their own
+        # interpreter: the folder its standard library belongs to. On Windows
+        # the interpreter's; elsewhere the library is in <home>/lib/python3.x
+        # and the interpreter may be in another folder (vcpkg: tools/python3).
+        if(WIN32)
+            get_filename_component(CYXWIZ_TEST_PYTHON_HOME "${Python3_EXECUTABLE}" DIRECTORY)
+        else()
+            get_filename_component(CYXWIZ_TEST_PYTHON_HOME "${Python3_STDLIB}/../.." ABSOLUTE)
+        endif()
         set(PYBIND11_PYTHON_VERSION ${Python3_VERSION})
         set(PYBIND11_FINDPYTHON ON)
     endif()

@@ -44,7 +44,8 @@ int main() {
     namespace fs = std::filesystem;
     Same(ResolvedGraph("cyxgraph/model.cyxgraph", "D:/work/b"), (fs::path("D:/work/b") / "cyxgraph/model.cyxgraph").lexically_normal().string(),
          "resolved: under the root");
-    Same(ResolvedGraph("D:/elsewhere/model.cyxgraph", "D:/work/b"), fs::path("D:/elsewhere/model.cyxgraph").lexically_normal().string(),
+    const fs::path elsewhere = fs::current_path().root_path() / "elsewhere" / "model.cyxgraph";  // "D:/..." is absolute only on Windows
+    Same(ResolvedGraph(elsewhere.string(), "D:/work/b"), elsewhere.lexically_normal().string(),
          "resolved: absolute stays");
     Same(ResolvedGraph("", "D:/work/b"), "", "resolved: none");
 
