@@ -752,12 +752,15 @@ On 2026-11-09 with the tuned settings (SB3 recorded on MuJoCo 4.0.1, 2026-12-09)
 |---|---|---|
 | CartPole-v1, mean return 475 | 69,376 steps (test_ppo_trainer); 88,320 from the graph (test_rl_graph_training) | 3 seeds: 59,648 / 64,256 / 72,192 |
 | InvertedPendulum-v5, mean return 950 | 122,880 steps | 10 seeds: 9 reach it, from 116,736 to 196,608 steps (median 120,832) |
-| HalfCheetah-v5, final mean return after 1,000,000 steps (2026-11-11, seeds 1-3, CUDA, MuJoCo 3.17.0) | 4,675.9 / 5,087.8 / 3,787.0 | 3 seeds: 5,115.6 / 4,834.9 / 4,812.0 (on MuJoCo 3.17.0: 2,973.2 / 4,651.1 / 4,660.6) |
+| HalfCheetah-v5, final mean return after 1,000,000 steps (2026-12-26, seeds 1-3, CUDA, MuJoCo 4.0.1) | 4,828.5 / 5,045.5 / 5,215.7 | 3 seeds: 5,115.6 / 4,834.9 / 4,812.0 |
 
-The Engine's HalfCheetah runs above were made on MuJoCo 3.17.0 and are not yet
-repeated on 4.0.1. Against SB3's 4.0.1 runs the gate's bar is 3,936.7 (80 % of
-their mean, 4,920.8), and seed 3's 3,787.0 lies below it; the seeds' mean,
-4,516.9, is also below SB3's lowest seed, 4,812.0.
+The gate passes HalfCheetah: every seed must reach 3,936.7 (80 % of the mean of
+SB3's three, 4,920.8) and the mean of the Engine's seeds, 5,029.9, must reach
+SB3's lowest, 4,812.0. A run took 10 to 16 minutes on a GTX 1050 Ti.
+
+On MuJoCo 3.17.0 (2026-11-11) the Engine gave 4,675.9 / 5,087.8 / 3,787.0 and
+SB3 2,973.2 / 4,651.1 / 4,660.6. MuJoCo 4.0.1 changes this robot's motion, so
+runs of the two versions cannot be compared.
 
 SAC, 2026-11-18/19, seeds 1-3 on CUDA (a GTX 1050 Ti, `cyxwiz-rl-stability-gate --sac`):
 
