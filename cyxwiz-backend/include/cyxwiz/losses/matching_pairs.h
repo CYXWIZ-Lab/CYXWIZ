@@ -36,9 +36,9 @@ enum class MatchingPairsForm {
  *
  * The loss of row i, j running over the rows that are not left out:
  *
- *   Softmax: the mean of log(sum_j exp S(i,j)) - S(i,i) and
- *            log(sum_j exp S(j,i)) - S(i,i)
- *   Sigmoid: -log sigmoid(S(i,i)) - sum over j not i of log sigmoid(-S(i,j))
+ * - Softmax: the mean of log(sum_j exp S(i,j)) - S(i,i) and
+ *   log(sum_j exp S(j,i)) - S(i,i)
+ * - Sigmoid: -log sigmoid(S(i,i)) - sum over j not i of log sigmoid(-S(i,j))
  *
  * Reduction: Mean is the mean over the rows, Sum their sum, None each row's
  * loss, [N]. A model that guesses has a Softmax loss of ln N. A batch of one

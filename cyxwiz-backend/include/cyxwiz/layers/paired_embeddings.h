@@ -22,8 +22,8 @@ namespace cyxwiz {
  * [N, 2, K], for each row its two sides P and Q, made so that P Q' is the
  * finished score of every row of A with every row of B:
  *
- *   Softmax: K = D,     P = scale u,         Q = v,       score = scale cos
- *   Sigmoid: K = D + 1, P = [scale u, bias], Q = [v, 1],  score = scale cos + bias
+ * - Softmax: K = D, P = scale u, Q = v; the score is scale cos
+ * - Sigmoid: K = D + 1, P = [scale u, bias], Q = [v, 1]; it is scale cos + bias
  *
  * Parameters, each [1]: log_scale, the logarithm of the scale, and for the
  * Sigmoid form bias. SetParameters holds the scale at kMostScale: every

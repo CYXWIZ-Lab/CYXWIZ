@@ -266,6 +266,11 @@
    "generator": "reference/generate_linear_attention_fixtures.py",
    "generator_sha256": "2658e68e59764434d6f35c82c1ce806dcdd91d8d33abfd549d4eb5f162771bde"
   },
+  "matching_pairs_pytorch.json": {
+   "fixture_sha256": "a315d88de451c827980cb57cf899709bf0dea5ac4d4facf8813ba6fd0439a861",
+   "generator": "reference/generate_matching_pairs_fixtures.py",
+   "generator_sha256": "6466a6cf220d4f1d8960ff27a8feba86adff497afa52cb67af001b98ab6a3c75"
+  },
   "metric_graph_pytorch.json": {
    "fixture_sha256": "21ebfe9470feb0cd0c53910828602c2c748d2b586690526e5d169d98a06220b5",
    "generator": "reference/generate_metric_graph_fixtures.py",

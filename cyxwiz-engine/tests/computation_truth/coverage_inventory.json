@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 106,
+  "covered": 108,
   "gap": 30,
   "partial": 73
  },
@@ -2207,6 +2207,42 @@
    "gap": ""
   },
   {
+   "component": "MatchingPairsLoss",
+   "kind": "loss",
+   "header": "cyxwiz-backend/include/cyxwiz/losses/matching_pairs.h",
+   "status": "covered",
+   "checks": "F.cross_entropy over the rows and over the columns, and F.logsigmoid, with autograd, float64: each row's loss, their mean and sum, and the gradient, alone and through Paired Embeddings; two and three rows of the same item, only one item, one row, scores of exactly 100 and -100 (won, tied and lost); engine vs engine: the same item from Int32 and Int64, [N], [N, 1] and [N, T], ids one apart past 32 bits, rows of another length, what is behind a row not read, more numbers than are compared at once; a guess costs ln N; no copy to the host; wrong shapes, types and lengths refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl)",
+   "evidence": [
+    {
+     "test": "test_oracle_matching_pairs",
+     "fixture": "matching_pairs_pytorch.json",
+     "cases": [
+      "softmax/cases/plain",
+      "softmax/cases/repeated",
+      "softmax/cases/batch",
+      "softmax/cases/all_same",
+      "softmax/cases/one_row",
+      "softmax/cases/zero_vector",
+      "softmax/cases/zero_partner",
+      "softmax/cases/below_floor",
+      "softmax/cases/scores_100",
+      "softmax/cases/scale_100",
+      "sigmoid/cases/plain",
+      "sigmoid/cases/repeated",
+      "sigmoid/cases/batch",
+      "sigmoid/cases/all_same",
+      "sigmoid/cases/one_row",
+      "sigmoid/cases/zero_vector",
+      "sigmoid/cases/zero_partner",
+      "sigmoid/cases/below_floor",
+      "sigmoid/cases/scores_100",
+      "sigmoid/cases/scale_100"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "MaxPool1DLayer",
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/pooling.h",
@@ -2595,6 +2631,46 @@
      "cases": [
       "cases/prelu_shared",
       "cases/prelu_per_feature"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "PairedEmbeddings",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/layers/paired_embeddings.h",
+   "status": "covered",
+   "checks": "exp(s) F.normalize(a, eps=1e-6) and F.normalize(b, eps=1e-6) with autograd, float64, for the Softmax and the Sigmoid form: the output, the gradients of both inputs, of log_scale and of bias, with a zero row and a row shorter than the floor on either side and a scale of 100; log_scale given above ln 100 and four steps of SGD, against torch's clamp_, once held at the bound and once going down from it; engine vs engine: a scale that is not a number stays one, the weights' names and which are never decayed, a slope measured by moving inputs and weights, no copy to the host; inputs, weights and start values that cannot work refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl)",
+   "evidence": [
+    {
+     "test": "test_oracle_matching_pairs",
+     "fixture": "matching_pairs_pytorch.json",
+     "cases": [
+      "softmax/cases/plain",
+      "softmax/cases/repeated",
+      "softmax/cases/batch",
+      "softmax/cases/all_same",
+      "softmax/cases/one_row",
+      "softmax/cases/zero_vector",
+      "softmax/cases/zero_partner",
+      "softmax/cases/below_floor",
+      "softmax/cases/scores_100",
+      "softmax/cases/scale_100",
+      "sigmoid/cases/plain",
+      "sigmoid/cases/repeated",
+      "sigmoid/cases/batch",
+      "sigmoid/cases/all_same",
+      "sigmoid/cases/one_row",
+      "sigmoid/cases/zero_vector",
+      "sigmoid/cases/zero_partner",
+      "sigmoid/cases/below_floor",
+      "sigmoid/cases/scores_100",
+      "sigmoid/cases/scale_100",
+      "softmax/steps/wants_larger",
+      "softmax/steps/wants_smaller",
+      "sigmoid/steps/wants_larger",
+      "sigmoid/steps/wants_smaller"
      ]
     }
    ],

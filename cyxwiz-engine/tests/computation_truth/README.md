@@ -521,6 +521,18 @@ The PyTorch export writes these layers and the loss as classes of its own.
 text from `core/code_export.cpp` and runs it on the same cases: run it after a change
 to either.
 
+`test_oracle_matching_pairs` (ctest `oracle_oracle_matching_pairs_<device>`)
+checks `PairedEmbeddings` and `MatchingPairsLoss`, for two encoders that learn
+which of their rows belong together, against torch's `normalize`, `cross_entropy`
+and `logsigmoid`, float64, with autograd (`fixtures/matching_pairs_pytorch.json`,
+`reference/generate_matching_pairs_fixtures.py`), in the Softmax and the Sigmoid
+form: the output, each row's loss, and the gradients of both inputs, the scale
+and the bias, with rows of the same item, one row, only one item, rows of zeros
+and shorter than the floor, and scores of 100 and -100; and the scale held at 100
+over steps of SGD. Then which rows are the same item (exactly, by their numbers
+and their length), a slope measured by moving the inputs and the weights, and
+that a step copies nothing to the host.
+
 `test_oracle_pair_verification` (ctest
 `oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`
 (`core/metric_learning_metrics.h`): every pair of rows compared, the equal error
@@ -530,7 +542,7 @@ from the definition (`fixtures/pair_verification_numpy.json`,
 scores, classes apart and reversed, one pair, a zero row, and 4096 rows (8.4 M
 pairs).
 
-The fixtures of the mask, the sound losses and the speaker layers record how far
+The fixtures of the mask, the sound losses, the speaker layers and the matching pairs record how far
 torch's own float32 result is from its float64 one, and a case may be ten times
 that off. It is widest for the STFT loss's gradient (6e-4): the logarithm divides
 by the magnitude, so a bin that is nearly 0 carries its rounding, enlarged, into
@@ -593,9 +605,10 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_apply_mask_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_sound_loss_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_layer_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_matching_pairs_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_pair_verification_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_graph_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json apply_mask_pytorch.json sound_losses_pytorch.json speaker_layers_pytorch.json pair_verification_numpy.json speaker_graph_pytorch.json
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json apply_mask_pytorch.json sound_losses_pytorch.json speaker_layers_pytorch.json matching_pairs_pytorch.json pair_verification_numpy.json speaker_graph_pytorch.json
 ```
 
 `generate_audio_measures_fixtures.py` needs librosa: a venv of its own with

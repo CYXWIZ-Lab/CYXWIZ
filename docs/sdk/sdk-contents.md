@@ -121,6 +121,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/layers/linear.h` |  | `LinearLayer`, `CosineDenseLayer` |
 | `cyxwiz/layers/linear_sparse_csr.h` |  | `LinearSparseCsrBatchView` |
 | `cyxwiz/layers/normalization.h` |  | `BatchNorm2DLayer`, `LayerNormLayer`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer`, `SequenceBatchNormLayer` |
+| `cyxwiz/layers/paired_embeddings.h` |  | `PairedEmbeddings` |
 | `cyxwiz/layers/pooling.h` |  | `MaxPool2DLayer`, `AvgPool2DLayer`, `MaxPool1DLayer`, `AvgPool1DLayer`, `GlobalAvgPool2DLayer`, `GlobalMaxPool2DLayer`, `AdaptiveAvgPool2DLayer`, `SequencePoolLayer`, `AttentivePoolLayer`, `SequencePoolStatistic` |
 | `cyxwiz/layers/recurrent.h` |  | `LSTMLayer`, `RNNLayer`, `GRULayer` |
 | `cyxwiz/layers/transformer.h` |  | `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` |
@@ -128,6 +129,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/losses/audio.h` | Losses that compare a sound with the sound it should be. Predictions and targets are float32 clips, [batch, samples] or [batch, samples, 1] each; the gradient has the predictions' shape. Each clip gives one loss from its own samples, so a clip's loss is the one it gives alone, whatever its batch... | `SISDRLoss`, `StftResolution`, `MultiResolutionStftOptions`, `MultiResolutionStftLoss` |
 | `cyxwiz/losses/classification.h` |  | `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `AngularMarginLoss`, `SequenceTargetLogProb` |
 | `cyxwiz/losses/loss_base.h` |  | `Loss`, `LossType`, `Reduction` |
+| `cyxwiz/losses/matching_pairs.h` |  | `MatchingPairsLoss`, `MatchingPairsForm` |
 | `cyxwiz/losses/metric_learning.h` |  | `CosineEmbeddingLoss`, `TripletLossGradients`, `TripletLoss`, `ContrastiveLoss`, `DistanceType` |
 | `cyxwiz/losses/probability.h` |  | `BCELoss`, `BCEWithLogitsLoss`, `KLDivLoss`, `SoftDiceLoss`, `TverskyLoss`, `JaccardLoss` |
 | `cyxwiz/losses/regression.h` |  | `RegressionLoss`, `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss` |
