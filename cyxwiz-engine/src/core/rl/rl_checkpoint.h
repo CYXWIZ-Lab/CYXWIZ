@@ -136,6 +136,8 @@ void MarkRunEnded(const std::filesystem::path& run_folder, const std::string& st
 void ClearRunEnded(const std::filesystem::path& run_folder);
 // The file the process that trains the run holds while it does
 std::filesystem::path RunLockFile(const std::filesystem::path& run_folder);
+// The graph a checkpoint holds, as it was saved: a .cyxgraph file to read or open
+std::filesystem::path RunCheckpointGraphFile(const std::filesystem::path& checkpoint_folder);
 
 // Writes checkpoints on its own thread, one at a time, and prunes after each.
 class RunCheckpointWriter {

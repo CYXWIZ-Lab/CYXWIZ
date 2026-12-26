@@ -816,6 +816,7 @@ void ClearRunEnded(const fs::path& run_folder) {
 }
 
 fs::path RunLockFile(const fs::path& run_folder) { return run_folder / kLockFile; }
+fs::path RunCheckpointGraphFile(const fs::path& checkpoint_folder) { return checkpoint_folder / kGraphPath; }
 
 RunCheckpointWriter::RunCheckpointWriter(CheckpointedRun run, int keep)
     : run_(std::move(run)), keep_(std::max(1, keep)), worker_([this] { Work(); }) {}

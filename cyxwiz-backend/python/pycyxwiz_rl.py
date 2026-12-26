@@ -1,4 +1,4 @@
-"""Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. load_graph(file) trains a graph with the Engine's own learners, load_policy(file) plays what one learned, and evaluate(policies, conditions) compares policies on the same starts. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md."""
+"""Plugin environments for reinforcement learning as Gymnasium environments: load_plugin(folder), environments(), Env(id, **settings) (a gymnasium.Env) and VectorEnv(id, num_envs, **settings) (a gymnasium VectorEnv with same-step autoreset). Stable-Baselines3, CleanRL or your own code then train on exactly the physics the Engine trains on. load_graph(file) trains a graph with the Engine's own learners (train(checkpoints=folder) keeps the run on disk, resume(folder) goes on with it and runs(folder) lists what a folder holds), load_policy(file) plays what one learned, and evaluate(policies, conditions) compares policies on the same starts. Needs numpy, gymnasium 1.1 or newer (same-step autoreset) and the _cyxwiz_envs module built with the Engine; see docs/usage/rl_environments.md."""
 
 # Compiled into pycyxwiz and installed as the submodule pycyxwiz.rl when
 # pycyxwiz is imported.
@@ -6,7 +6,7 @@
 import importlib as _importlib
 
 __all__ = ["load_plugin", "environments", "Env", "VectorEnv", "load_graph", "load_policy",
-           "suggested_conditions", "evaluate"]
+           "suggested_conditions", "evaluate", "resume", "runs"]
 
 _classes = {}
 
@@ -72,8 +72,49 @@ def load_graph(file, changes=None):
     pause(), resume(), stop(), state, message, device and, after its end,
     policy(). Load the plugin of the graph's environment first. Not for a
     script inside the Engine, which trains with Train.
+
+    train(checkpoints=folder) keeps the run on disk: it makes a folder of its
+    own in `folder` (run.folder) and writes a checkpoint there as the learner
+    node's Checkpoints settings say (every 5 minutes, at a stop and at the
+    end; the newest 2 are kept), and save_now() asks for one at the next
+    update. run.saved says what the last one holds, run.best which update had
+    the highest mean return over 100 episodes. A run whose best policy is not
+    its last plays both on the same starts when it ends (run.compared);
+    policy() then gives the one it kept, and keep("best") or keep("last")
+    chooses. train(resume=run_folder) goes on with a run with this graph;
+    see resume().
     """
     return _native().Graph(file, changes or {})
+
+
+def resume(folder, changes=None):
+    """Goes on with a training run from its checkpoints and returns the Run.
+
+    folder: the run's own folder (run.folder, or "folder" of an entry of
+    runs()), or one checkpoint in it; a run's folder gives its newest
+    checkpoint that can be used. The graph is the one the checkpoint holds.
+    changes ({node name: {parameter: value}}) may raise the total steps, which
+    is how a run is made longer, and change the return it stops at and the
+    report interval; a run that would differ in anything else is refused with
+    what differs. run.resumed says where it started; its copies start new
+    episodes unless the environment can save its own state
+    (resumed["same_copies"]). Iterating the run gives the updates its
+    checkpoint held first, then the new ones. Load the environment's plugin
+    first.
+    """
+    return _native().resume(folder, changes or {})
+
+
+def runs(folder):
+    """The training runs a checkpoints folder holds, the one saved last first.
+
+    Each is a dict by the run's newest checkpoint: folder (the run's own, for
+    resume()), checkpoint, learner, environment, update, steps, total_steps,
+    mean_return, best_update, best_mean_return, saved_utc, seconds,
+    same_copies, ended ("finished", "stopped" or "failed"; None when it was cut
+    off or trains now) and training (a process trains it now).
+    """
+    return _native().runs(folder)
 
 
 def load_policy(file):

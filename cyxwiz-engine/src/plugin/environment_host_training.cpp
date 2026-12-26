@@ -11,6 +11,7 @@
 #include "../core/machine_compute_preference.h"
 #include "../core/rl/evaluation_report.h"
 #include "../core/rl/registry_environment_lookup.h"
+#include "../core/rl/rl_checkpoint.h"
 #include "../core/rl/rl_training_run.h"
 #include "../core/rl/trained_policy.h"
 #include "../core/rl_evaluate_presentation.h"
@@ -175,6 +176,20 @@ void ApplyChanges(std::vector<gui::MLNode>& nodes, const py::dict& changes) {
 // A mean over no episodes yet is None
 py::object Mean(float value) { return std::isnan(value) ? py::object(py::none()) : py::object(py::float_(value)); }
 
+// A folder Python gave, or none for None
+std::filesystem::path FolderOrNone(const py::object& value, const char* name) {
+    if (value.is_none()) return {};
+    try {
+        return value.cast<std::filesystem::path>();
+    } catch (const py::cast_error&) {
+        throw std::invalid_argument(std::string(name) + " takes a folder's path or None.");
+    }
+}
+
+py::object TextOrNone(const std::filesystem::path& path) {
+    return path.empty() ? py::object(py::none()) : py::object(py::str(rl_python::PathText(path)));
+}
+
 // What PPO's updates and the other learners' reports both have
 template <typename Metrics>
 void CommonNumbers(py::dict& d, const Metrics& m) {
@@ -299,13 +314,15 @@ private:
 
 class Run {
 public:
-    Run(std::shared_ptr<const RLTrainingConfiguration> config, const std::string& graph_json)
+    // storage: where the run keeps its checkpoints, and what it goes on from
+    Run(std::shared_ptr<const RLTrainingConfiguration> config, const std::string& graph_json,
+        const rl::RLTrainingRun::Storage& storage)
         : algorithm_(config->algorithm), run_(std::make_shared<rl::RLTrainingRun>()) {
         std::string error;
         bool started = false;
         {
             py::gil_scoped_release release;
-            started = run_->Start(std::move(config), graph_json, error);
+            started = run_->Start(std::move(config), graph_json, storage, error);
         }
         if (!started) throw std::runtime_error(error);
         started_runs.erase(std::remove_if(started_runs.begin(), started_runs.end(),
@@ -393,6 +410,92 @@ public:
         return Policy(std::move(policy));
     }
 
+    // ---- What the run keeps of itself
+
+    // Its own folder in the checkpoints folder; None when it writes none
+    py::object Folder() const { return TextOrNone(run_->SavedSoFar().run_folder); }
+    // Its last checkpoint; None when the run writes none
+    py::object Saved() const {
+        const auto saved = run_->SavedSoFar();
+        if (!saved.on) return py::none();
+        py::dict d;
+        d["checkpoint"] = TextOrNone(saved.folder);
+        d["update"] = saved.update;
+        d["steps"] = saved.steps;
+        d["saved_utc"] = saved.saved_utc;
+        d["error"] = saved.error;
+        return d;
+    }
+    void SaveNow() {
+        if (!run_->SavedSoFar().on)
+            throw std::runtime_error("The run writes no checkpoints: start it with train(checkpoints=folder).");
+        run_->SaveNow();
+    }
+    // The policy of the highest mean return over 100 episodes so far; None before there is one
+    py::object Best() const {
+        const auto best = run_->BestSoFar();
+        if (best.update == 0) return py::none();
+        py::dict d;
+        d["update"] = best.update;
+        d["steps"] = best.steps;
+        d["mean_return"] = Mean(best.mean_return);
+        return d;
+    }
+    // Where a run that goes on started from; None for a new run
+    py::object ResumedFrom() const {
+        const auto from = run_->Resumed();
+        if (!from.resumed) return py::none();
+        py::dict d;
+        d["update"] = from.update;
+        d["steps"] = from.steps;
+        d["same_copies"] = from.same_copies;
+        d["note"] = from.note;
+        return d;
+    }
+    // The run's end, when its best policy is not its last one: both played on the same starts
+    py::object Compared() const {
+        using State = rl::RLTrainingRun::BestOrLast::State;
+        const auto compared = run_->Compared();
+        if (compared.state == State::None) return py::none();
+        const auto played = [](const rl::RLTrainingRun::Played& p) {
+            py::dict d;
+            d["update"] = p.update;
+            d["steps"] = p.steps;
+            d["mean_return"] = p.mean;
+            d["lowest"] = p.lowest;
+            d["quarter"] = p.quarter;
+            d["median"] = p.median;
+            d["three_quarters"] = p.three_quarters;
+            d["highest"] = p.highest;
+            return d;
+        };
+        py::dict d;
+        d["state"] = compared.state == State::Playing   ? "playing"
+                     : compared.state == State::Done    ? "done"
+                     : compared.state == State::Skipped ? "skipped"
+                                                        : "failed";
+        d["episodes_played"] = compared.played;
+        d["episodes"] = compared.total;
+        d["keeps"] = compared.keeps_best ? "best" : "last";
+        if (compared.state == State::Done) {
+            d["best"] = played(compared.best);
+            d["last"] = played(compared.last);
+            d["starts"] = compared.difference.starts;
+            d["difference"] = compared.difference.mean;  // the last one's return less the best one's
+            d["within_chance"] = compared.within_chance;
+        }
+        if (compared.state == State::Failed) d["message"] = compared.message;
+        return d;
+    }
+    void SkipComparison() { run_->SkipComparison(); }
+    // Which policy policy() gives: "best" or "last"
+    void Keep(const std::string& which) {
+        if (which != "best" && which != "last") throw std::invalid_argument("keep takes \"best\" or \"last\".");
+        if (run_->Active()) throw std::runtime_error("The run is still training: wait for its end, or stop it, first.");
+        if (!run_->KeepBest(which == "best") && which == "best")
+            throw std::runtime_error("The run kept no best policy apart from its last one.");
+    }
+
 private:
     // Whether it still trains. Once it does not, its worker has ended too: the
     // copies, the device and the one run at a time are free for the next.
@@ -463,9 +566,14 @@ public:
         if (!config_) throw std::runtime_error("The graph does not train a policy: " + first_error_);
         return *config_;
     }
-    std::unique_ptr<Run> Train() const {
+    std::unique_ptr<Run> Start(const rl::RLTrainingRun::Storage& storage) const {
         if (!valid_) throw std::runtime_error("The graph cannot train: " + first_error_);
-        return std::make_unique<Run>(config_, text_);
+        return std::make_unique<Run>(config_, text_, storage);
+    }
+    // checkpoints: the folder the run makes its own folder in. resume: a run's
+    // folder, or one checkpoint, that the run goes on from.
+    std::unique_ptr<Run> Train(const py::object& checkpoints, const py::object& resume) const {
+        return Start({FolderOrNone(checkpoints, "checkpoints"), FolderOrNone(resume, "resume")});
     }
 
 private:
@@ -475,6 +583,50 @@ private:
     std::shared_ptr<const RLTrainingConfiguration> config_;
     bool valid_ = false;
 };
+
+// A run goes on from its folder, or from one checkpoint, with the graph the checkpoint holds
+std::unique_ptr<Run> ResumeRun(const std::filesystem::path& folder, const py::dict& changes) {
+    std::vector<rl::RunCheckpointInfo> candidates;
+    {
+        py::gil_scoped_release release;
+        candidates = rl::ResumeCandidates(folder);
+    }
+    if (candidates.empty())
+        throw std::runtime_error(rl_python::PathText(folder) + " holds no checkpoint of a training run.");
+    const Graph graph(rl::RunCheckpointGraphFile(candidates.front().folder), changes);
+    return graph.Start({{}, folder});
+}
+
+// The runs a checkpoints folder holds, each by its newest checkpoint; the run saved last comes first
+py::list CheckpointedRuns(const std::filesystem::path& folder) {
+    std::vector<rl::RunCheckpointInfo> runs;
+    {
+        py::gil_scoped_release release;
+        runs = rl::ListCheckpointedRuns(folder);
+    }
+    py::list out;
+    for (const auto& run : runs) {
+        py::dict d;
+        d["folder"] = TextOrNone(run.folder.parent_path());
+        d["checkpoint"] = TextOrNone(run.folder);
+        d["learner"] = run.learner;
+        d["environment"] = run.environment;
+        d["update"] = run.update;
+        d["steps"] = run.steps;
+        d["total_steps"] = run.total_steps;
+        d["mean_return"] = Mean(run.mean_return);
+        d["best_update"] = run.best_update == 0 ? py::object(py::none()) : py::object(py::int_(run.best_update));
+        d["best_mean_return"] = Mean(run.best_mean_return);
+        d["saved_utc"] = run.saved_utc;
+        d["seconds"] = run.seconds;
+        d["same_copies"] = run.same_copies;
+        // How it ended; None: it was cut off, or a process trains it now
+        d["ended"] = run.ended.empty() ? py::object(py::none()) : py::object(py::str(run.ended));
+        d["training"] = run.training;
+        out.append(d);
+    }
+    return out;
+}
 
 // Conditions the policy's environment suggests, as rl.evaluate takes them
 py::list SuggestedConditions(const Policy& policy) {
@@ -628,7 +780,25 @@ void BindHostTraining(py::module_& m) {
         .def("resume", &Run::Resume)
         .def("stop", &Run::Stop, "Ask it to end after the current update; it keeps its policy")
         .def("wait", &Run::Wait, "Return its last state once it has ended; raises when it failed")
-        .def("policy", &Run::Trained, "The policy of an ended run")
+        .def("policy", &Run::Trained, "The policy of an ended run: its last one, or its best one when that was kept")
+        .def_property_readonly("folder", &Run::Folder, "The run's own folder of checkpoints, or None when it writes none")
+        .def_property_readonly("saved", &Run::Saved,
+                               "Its last checkpoint: checkpoint (None before the first), update, steps, saved_utc and "
+                               "error (why the last one was not written); None when the run writes none")
+        .def("save_now", &Run::SaveNow, "Write a checkpoint at the next update, whatever the interval")
+        .def_property_readonly("best", &Run::Best,
+                               "The best policy so far (the highest mean return over 100 episodes): update, steps, "
+                               "mean_return; None before there is one")
+        .def_property_readonly("resumed", &Run::ResumedFrom,
+                               "Where a run that goes on started: update, steps, same_copies (False: the copies "
+                               "started new episodes) and note; None for a new run")
+        .def_property_readonly("compared", &Run::Compared,
+                               "The end of a run whose best policy is not its last: both played on the same starts. "
+                               "state (playing, done, skipped, failed), keeps (best or last) and, when done, best, "
+                               "last, starts, difference (the last one's return less the best one's) and "
+                               "within_chance; None when nothing was compared")
+        .def("skip_comparison", &Run::SkipComparison, "End the comparison of best and last; the last policy is kept")
+        .def("keep", &Run::Keep, py::arg("which"), "Which policy policy() gives after the run: \"best\" or \"last\"")
         .def("__iter__", [](py::object self) { return self; })
         .def("__next__", &Run::Next);
 
@@ -636,8 +806,12 @@ void BindHostTraining(py::module_& m) {
     graph.def(py::init<const std::filesystem::path&, const py::dict&>(), py::arg("file"), py::arg("changes") = py::dict())
         .def_property_readonly("valid", &Graph::Valid, "Whether it can train")
         .def_property_readonly("problems", &Graph::Problems, "What Compile says: level, node and message of each")
-        .def("train", &Graph::Train, "Start training and return the Run");
+        .def("train", &Graph::Train, py::arg("checkpoints") = py::none(), py::arg("resume") = py::none(),
+             "Start training and return the Run. checkpoints: a folder the run writes its checkpoints into, in a "
+             "folder of its own. resume: a run's folder, or one checkpoint, that this run goes on from");
     BindConfiguration(graph);
+    m.def("resume", &ResumeRun, py::arg("folder"), py::arg("changes") = py::dict());
+    m.def("runs", &CheckpointedRuns, py::arg("folder"));
 }
 
 }  // namespace cyxwiz::plugin

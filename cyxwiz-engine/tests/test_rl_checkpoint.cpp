@@ -454,6 +454,10 @@ void CheckPpo(const fs::path& root) {
                              "copies.bin", "graph.cyxgraph"})
         Check(fs::is_regular_file(folder / file), std::string("it holds ") + file);
     Check(!fs::exists(folder / "replay"), "PPO has no replay buffer to save");
+    // The graph it holds is the run's own, as saved: what a run that goes on from the folder alone reads
+    Check(rl::RunCheckpointGraphFile(folder) == folder / "graph.cyxgraph" &&
+              ReadAll(rl::RunCheckpointGraphFile(folder)) == run.graph_json,
+          "its graph file holds the run's graph as saved");
     Check(UpdatesIn(folder / "model/policy.cyxmodel") == 5 && UpdatesIn(folder / "best/policy.cyxmodel") == 3,
           "the policy's file holds the run so far, the best policy's the run up to it");
 

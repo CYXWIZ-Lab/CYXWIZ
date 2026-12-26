@@ -717,6 +717,58 @@ An update holds `update`, `steps`, `episodes`, `mean_return` and `mean_length`
 `approx_kl` and others for PPO; `critic_loss`, `mean_q`, `buffer_size` and
 others for SAC, TD3 and DQN.
 
+**Checkpoints.** `graph.train(checkpoints="runs")` keeps the run on disk. The
+run makes a folder of its own in `runs` and writes a checkpoint there as the
+learner node's **Checkpoints** settings say: every 5 minutes, at a stop and at
+the end, and the newest 2 are kept. A checkpoint holds the policy, the
+optimizers, the statistics, the replay buffer of SAC, TD3 and DQN, and the
+graph. A run that was stopped, cut off or failed goes on from its folder:
+
+```python
+from pycyxwiz import rl
+
+graph = rl.load_graph("ppo_cartpole.cyxgraph")
+run = graph.train(checkpoints="runs")
+run.wait()
+print(run.folder, run.saved["steps"])
+
+# Later, also in another process: the runs the folder holds, the newest first
+for found in rl.runs("runs"):
+    print(found["folder"], found["steps"], found["ended"])
+
+# Go on with the newest for more steps; the graph is the one its checkpoint holds
+run = rl.resume(rl.runs("runs")[0]["folder"], {"PPO": {"total_timesteps": 400000}})
+print(run.resumed["steps"], run.resumed["same_copies"])
+```
+
+| `run.` | What it does |
+|---|---|
+| `folder` | the run's own folder, for `rl.resume`; `None` when it writes no checkpoints |
+| `saved` | the last checkpoint: `checkpoint` (its folder, `None` before the first), `update`, `steps`, `saved_utc`, and `error` when the last one could not be written |
+| `save_now()` | writes a checkpoint at the next update, whatever the interval |
+| `best` | the update with the highest mean return over 100 episodes so far: `update`, `steps`, `mean_return`; `None` before 100 episodes ended |
+| `resumed` | where a run that goes on started: `update`, `steps`, `same_copies` and `note`; `None` for a new run |
+| `compared` | the end of a run whose best policy is not its last one: `state`, `keeps` (`best` or `last`) and, when done, `best`, `last`, `starts`, `difference` and `within_chance` |
+| `skip_comparison()` | ends that comparison; the last policy is kept |
+| `keep("best")`, `keep("last")` | which policy `policy()` gives, after the run |
+
+`rl.resume(folder, changes)` takes a run's folder or one checkpoint in it.
+`changes` may raise the total steps, which is how a run is made longer, and
+change the return to stop at and the report interval. A run that would differ
+in anything else is refused, and the message names what differs.
+`graph.train(resume=folder)` does the same with a graph you loaded. The run
+goes on with the same networks, optimizers, statistics, replay buffer and
+random numbers. Its copies start new episodes, unless the environment can save
+its own state: `resumed["same_copies"]` says which. Iterating a run that goes
+on gives the updates its checkpoint held first, then the new ones: the record
+of the run as it is now, without the updates that were lost after its last
+checkpoint.
+
+When a run ends by itself and its best policy is not its last one, both play
+the same starts without exploration, and the run keeps the better one. A
+difference within chance keeps the last one, which has trained longer.
+`run.compared` holds both results, and `policy()` gives the one kept.
+
 **The policy.** `rl.load_policy(file)` loads a saved one. `policy.act(observations)`
 takes one observation or a row for each copy and gives the best actions;
 `best=False, seed=1` samples them. `rl.Env(policy.environment, policy.settings)`
@@ -754,7 +806,8 @@ A template you open in the Engine also takes the node defaults you saved
 there; the script uses the template's own values. A saved graph is the same in
 both.
 
-Runnable example: `examples/python/train_rl_graph.py`.
+Runnable examples: `examples/python/train_rl_graph.py`, and
+`examples/python/resume_rl_run.py` for a run that is stopped and goes on.
 
 ## Code Gen
 
