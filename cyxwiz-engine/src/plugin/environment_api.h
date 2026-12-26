@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0
- * Part of the CyxWiz plugin SDK (see cmake/sdk/NOTICE).
- *
- * How the Engine and a plugin's environments talk to each other. FROZEN: this
+ * Part of the CyxWiz plugin SDK (see cmake/sdk/NOTICE). */
+/* How the Engine and a plugin's environments talk to each other. FROZEN: this
  * is version 1, and nothing in it changes. A plugin built with it keeps
  * loading in every later Engine of plugin API 1, whatever compiler or C++
- * library either was built with.
- *
- * In C++, do not write against this file: derive from IEnvironmentProvider
+ * library either was built with. */
+
+/* In C++, do not write against this file: derive from IEnvironmentProvider
  * and include plugin/environment_plugin.h, which does all of it. This file is
  * for that header, for the Engine, and for other languages.
  *
@@ -43,12 +42,15 @@ extern "C" {
 
 #define CYXWIZ_ENVIRONMENT_API_VERSION 1
 
-/* What a call came to. Another value is read as CYXWIZ_REFUSED. */
-#define CYXWIZ_DONE 1       /* done; the text, if any, is the answer */
-#define CYXWIZ_REFUSED 0    /* not done; the text says why, for people */
-#define CYXWIZ_UNKNOWN (-1) /* not a question this side knows, or an optional part it does not offer; no text */
+/** What a call came to: done. The text, if any, is the answer. */
+#define CYXWIZ_DONE 1
+/** What a call came to: not done. The text says why, for people. Any value that is none of these three is read as
+ * this one. */
+#define CYXWIZ_REFUSED 0
+/** What a call came to: not a question this side knows, or an optional part it does not offer. No text. */
+#define CYXWIZ_UNKNOWN (-1)
 
-/* Where a function puts its text. It calls write(to, text, size) once or
+/** Where a function puts its text. It calls write(to, text, size) once or
  * several times and the pieces are joined; `size` is in bytes, and no
  * terminating zero is needed. The receiver copies during the call, so no
  * memory ever has to be freed by the other side. */
@@ -57,131 +59,136 @@ typedef struct CyxwizText {
     void (*write)(void* to, const char* text, uint64_t size);
 } CyxwizText;
 
-/* One step of every copy. Buffers are the caller's, flat and row-major, one
+/** One step of every copy. Buffers are the caller's, flat and row-major, one
  * row for each copy. */
 typedef struct CyxwizEnvironmentStep {
-    uint64_t size;             /* bytes of this struct the caller has: all of these, or more in a later Engine */
-    const float* actions;      /* [count x action_size]; a choice is its index */
-    float* observations;       /* [count x observation_size]; of an ended copy: its next episode's first */
-    float* rewards;            /* [count] */
-    uint8_t* terminated;       /* [count] 1: the episode reached a terminal state */
-    uint8_t* truncated;        /* [count] 1: it was cut (step limit), and was not terminated */
-    float* final_observations; /* [count x observation_size]; ended copies only: what they ended on */
-    float* reward_terms;       /* [count x reward_terms]; null: not wanted, or the environment names none */
-    int32_t* ended_by;         /* [count] of a terminated copy its ending's index, else -1; null: as above */
+    uint64_t size;             /**< bytes of this struct the caller has: all of these, or more in a later Engine */
+    const float* actions;      /**< [count x action_size]; a choice is its index */
+    float* observations;       /**< [count x observation_size]; of an ended copy: its next episode's first */
+    float* rewards;            /**< [count] */
+    uint8_t* terminated;       /**< [count] 1: the episode reached a terminal state */
+    uint8_t* truncated;        /**< [count] 1: it was cut (step limit), and was not terminated */
+    float* final_observations; /**< [count x observation_size]; ended copies only: what they ended on */
+    float* reward_terms;       /**< [count x reward_terms]; null: not wanted, or the environment names none */
+    int32_t* ended_by;         /**< [count] of a terminated copy its ending's index, else -1; null: as above */
 } CyxwizEnvironmentStep;
 
-/* Copies of one environment, from `create` to `release`. One thread at a time
+/** Copies of one environment, from `create` to `release`. One thread at a time
  * calls it. No function is null: what it does not do returns CYXWIZ_UNKNOWN
  * (`extension`: null). */
 typedef struct CyxwizEnvironmentBatch {
-    uint64_t size; /* bytes of this struct the plugin has */
+    uint64_t size; /**< bytes of this struct the plugin has */
     void* self;
     int32_t count;
     int32_t observation_size;
     int32_t action_size;
-    int32_t reward_terms; /* how many a step writes for each copy; 0: none are named */
-    int32_t endings;      /* the largest index `ended_by` can have, plus one; 0: none are named */
-    int32_t reserved;     /* 0 */
+    int32_t reward_terms; /**< how many a step writes for each copy; 0: none are named */
+    int32_t endings;      /**< the largest index `ended_by` can have, plus one; 0: none are named */
+    int32_t reserved;     /**< 0 */
 
-    /* Starts every copy. Copy i's randomness comes from (seed, i) alone.
+    /** Starts every copy. Copy i's randomness comes from (seed, i) alone.
      * `observations` is [count x observation_size]. */
     int32_t (*reset)(void* self, uint64_t seed, float* observations, const CyxwizText* text);
 
-    /* One action for each copy, one step of each copy. A copy whose episode
+    /** One action for each copy, one step of each copy. A copy whose episode
      * ends starts its next one in the same call. */
     int32_t (*step)(void* self, const CyxwizEnvironmentStep* step, const CyxwizText* text);
 
-    /* After a step: ends the episode of each copy with which[i] != 0 that went
+    /** After a step: ends the episode of each copy with which[i] != 0 that went
      * on in it, and writes the first observation of its next one; the other
      * rows are left. CYXWIZ_UNKNOWN: it cannot ("restarts_copies" is false). */
     int32_t (*restart)(void* self, const uint8_t* which, float* observations, const CyxwizText* text);
 
-    /* After a reset or a step: the quantities the question "select_quantities"
+    /** After a reset or a step: the quantities the question "select_quantities"
      * chose. `values` is [count x width] now; `final_values` (or null) is what
      * the copies that ended in the last step ended on, other rows left. */
     int32_t (*read_quantities)(void* self, float* values, float* final_values, const CyxwizText* text);
 
-    /* Between steps. `with` is a JSON object. Every question is optional.
-     *   "select_quantities"  {"names": [...]}  once, before the first reset
-     *                        -> {"width": numbers for each copy}
-     *   "stats"              {}  -> {"stats": [{"label", "value", "note"}]}
-     *   "show"               {"copy": i}  shows copy i in the plugin's view
-     *                        from now on; -1 stops
-     *   "show_ghost"         {"copy": i, "name": "..."}  shows it see-through
-     *                        beside the shown one; -1 stops
-     *   "label"              {"subtitle", "status", "rows": [["name", "value"]],
-     *                        "watch_only"}  how the view names the shown copy */
+    /** Between steps. `with` is a JSON object. Every question is optional.
+     *
+     * - "select_quantities", with {"names": [...]}, once, before the first
+     *   reset. Answer: {"width": numbers for each copy}.
+     * - "stats", with {}. Answer: {"stats": [{"label", "value", "note"}]}.
+     * - "show", with {"copy": i}: shows copy i in the plugin's view from now
+     *   on; -1 stops.
+     * - "show_ghost", with {"copy": i, "name": "..."}: shows it see-through
+     *   beside the shown one; -1 stops.
+     * - "label", with {"subtitle", "status", "rows": [["name", "value"]],
+     *   "watch_only"}: how the view names the shown copy. */
     int32_t (*ask)(void* self, const char* question, const char* with, const CyxwizText* text);
 
-    /* A set of functions added later, by name: a struct that starts with its
+    /** A set of functions added later, by name: a struct that starts with its
      * size as a uint64_t and lives as long as the batch. Null: not offered. */
     const void* (*extension)(void* self, const char* name);
 
-    /* Ends it, once; nothing of it is used after. */
+    /** Ends it, once; nothing of it is used after. */
     void (*release)(void* self);
 } CyxwizEnvironmentBatch;
 
-/* What a plugin offers. It lives, unchanged, until `close`. No function is null. */
+/** What a plugin offers. It lives, unchanged, until `close`. No function is null. */
 typedef struct CyxwizEnvironmentApi {
-    uint32_t version; /* CYXWIZ_ENVIRONMENT_API_VERSION */
-    uint32_t size;    /* bytes of this struct the plugin has */
+    uint32_t version; /**< CYXWIZ_ENVIRONMENT_API_VERSION */
+    uint32_t size;    /**< bytes of this struct the plugin has */
     void* self;
 
-    /* `with` is a JSON object. "settings" below maps a setting's key to its
+    /** `with` is a JSON object. "settings" below maps a setting's key to its
      * value as text; one that is missing is at its default.
-     *   "environments"  {}  -> {"environments": [an environment, ...]}
-     *   "describe"      {"environment": id, "settings": {}}  -> an environment,
-     *                   as these settings make it
-     * Optional:
-     *   "rules"         as "describe"  -> its rules in words
-     *   "evaluation"    as "describe"  -> how to test a policy
-     *   "coverage"      {"environment": id, "trained": {}, "played": {}}
-     *                   -> {"covered": bool, "trained_on": "..."}
-     *   "tasks"         {}  -> what the plugin's tasks are made of
-     *   "task_models"   {}  -> {"models": [{"reference", "label"}]}
-     *   "check_task"    {"task": "..."}  -> the task checked against its model
-     *   "write_task_file"  {"task": "...", "path": "..."}
-     *   "read_task_file"   {"path": "..."}  -> {"task": "..."}
+     *
+     * - "environments", with {}. Answer: {"environments": [an environment, ...]}.
+     * - "describe", with {"environment": id, "settings": {}}. Answer: an
+     *   environment, as these settings make it.
+     *
+     * These are optional:
+     *
+     * - "rules", with the same as "describe". Answer: its rules in words.
+     * - "evaluation", with the same. Answer: how to test a policy.
+     * - "coverage", with {"environment": id, "trained": {}, "played": {}}.
+     *   Answer: {"covered": bool, "trained_on": "..."}.
+     * - "tasks", with {}. Answer: what the plugin's tasks are made of.
+     * - "task_models", with {}. Answer: {"models": [{"reference", "label"}]}.
+     * - "check_task", with {"task": "..."}. Answer: the task checked against
+     *   its model.
+     * - "write_task_file", with {"task": "...", "path": "..."}.
+     * - "read_task_file", with {"path": "..."}. Answer: {"task": "..."}.
+     *
      * Threads: the Engine asks from its main thread and from the thread an
      * evaluation runs on, possibly both at once and while batches step on
      * others; the task questions come from its main thread only. */
     int32_t (*ask)(void* self, const char* question, const char* with, const CyxwizText* text);
 
-    /* {"environment": id, "settings": {}, "count": copies}. Done: *batch is the
+    /** {"environment": id, "settings": {}, "count": copies}. Done: *batch is the
      * copies. A setting it cannot use is refused, not ignored. */
     int32_t (*create)(void* self, const char* with, const CyxwizEnvironmentBatch** batch, const CyxwizText* text);
 
-    /* As a batch's, living until `close`. */
+    /** As a batch's, living until `close`. */
     const void* (*extension)(void* self, const char* name);
 
-    /* Ends it, once: every batch is released, and nothing calls it any more.
+    /** Ends it, once: every batch is released, and nothing calls it any more.
      * Not called for a plugin that is an IPlugin, which the Engine destroys. */
     void (*close)(void* self);
 } CyxwizEnvironmentApi;
 
-/* What the Engine gives a plugin that is only environments. It and its text
+/** What the Engine gives a plugin that is only environments. It and its text
  * live as long as the plugin's library is loaded. */
 typedef struct CyxwizEnvironmentHost {
-    uint64_t size;          /* bytes of this struct the Engine has */
+    uint64_t size;          /**< bytes of this struct the Engine has */
     void* self;
-    const char* plugin_api; /* the plugin API it provides, "1.9.0" */
-    const char* folder;     /* the plugin's own folder, UTF-8: its models are there, not beside the running
-                               library, which is a copy */
-    /* A line in the Engine's log: 0 debug, 1 information, 2 warning, 3 error. From any thread. */
+    const char* plugin_api; /**< the plugin API it provides, "1.9.0" */
+    const char* folder;     /**< the plugin's own folder, UTF-8: its models are there, not beside the running
+                                 library, which is a copy */
+    /** A line in the Engine's log: 0 debug, 1 information, 2 warning, 3 error. From any thread. */
     void (*log)(void* self, int32_t level, const char* text);
     const void* (*extension)(void* self, const char* name);
 } CyxwizEnvironmentHost;
 
-/* The two ways the Engine gets it.
- *
- * A plugin that is only environments exports this one function and nothing
- * else, so this file is all the Engine and the plugin have to agree on. Null:
- * it cannot start; it has logged why. */
+/** The name of the one function a plugin that is only environments exports, a
+ * CyxwizEnvironmentPluginFunction. It exports nothing else, so this file is
+ * all the Engine and the plugin have to agree on. */
 #define CYXWIZ_ENVIRONMENT_PLUGIN_SYMBOL "CyxwizEnvironmentPlugin1"
+/** Gives what the plugin offers. Null: it cannot start; it has logged why. */
 typedef const CyxwizEnvironmentApi* (*CyxwizEnvironmentPluginFunction)(const CyxwizEnvironmentHost* host);
 
-/* A plugin that also has panels or nodes (an IPlugin) answers its
+/** A plugin that also has panels or nodes (an IPlugin) answers its
  * QueryInterface for this name with a const CyxwizEnvironmentApi*. */
 #define CYXWIZ_ENVIRONMENT_API_NAME "cyxwiz.environment.1"
 

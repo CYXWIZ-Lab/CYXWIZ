@@ -6,7 +6,7 @@
 // IEnvironmentProvider (and, optional, IEnvironmentRulesProvider,
 // IEnvironmentEvaluationProvider, ITaskProvider): this file makes of it the
 // functions the Engine calls (plugin/environment_api.h).
-//
+
 // A plugin that is only environments:
 //
 //     class Ovens final : public cyxwiz::plugin::IEnvironmentProvider { ... };

@@ -6,7 +6,7 @@
 // UTF-8 JSON. The Keys functions below are its one definition, for the plugin
 // that writes a description and the Engine that reads it. A C++ plugin does
 // not need them: plugin/environment_plugin.h does the writing.
-//
+
 // The keys only ever grow: none is removed, renamed or given another meaning.
 // Reading leaves what a missing or null key stands for at the member's default
 // and skips keys it does not know. A word for a kind that the reader does not

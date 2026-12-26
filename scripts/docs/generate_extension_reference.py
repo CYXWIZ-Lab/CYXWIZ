@@ -512,7 +512,7 @@ def header_summary(text):
     lines = []
     for line in text.splitlines():
         s = line.strip()
-        if s.startswith("#pragma") or s.startswith("// SPDX") or "Part of the CyxWiz plugin SDK" in s:
+        if s.startswith("#pragma") or s.startswith(("// SPDX", "/* SPDX")) or "Part of the CyxWiz plugin SDK" in s:
             continue
         if s.startswith("//"):
             lines.append(s.lstrip("/").strip())
@@ -529,7 +529,7 @@ def header_summary(text):
 
 def declared_types(text):
     code = strip_comments(text)
-    names = re.findall(r"^\s*(?:class|struct)\s+(?:CYXWIZ_\w+\s+)?(\w+)\s*(?:final\s*)?[:{]", code, flags=re.M)
+    names = re.findall(r"^\s*(?:typedef\s+)?(?:class|struct)\s+(?:CYXWIZ_\w+\s+)?(\w+)\s*(?:final\s*)?[:{]", code, flags=re.M)
     names += re.findall(r"^\s*enum\s+class\s+(\w+)", code, flags=re.M)
     seen = []
     for n in names:

@@ -89,8 +89,17 @@ envs = rl.VectorEnv("HalfCheetah-v5", 16, ctrl_cost_weight=0.05)  # a gymnasium 
   named part of it (a number for `Env`, one per copy for `VectorEnv`). When an
   ending of the task ended the episode, `info["ended_by"]` is its name; for
   `VectorEnv` a name for each copy, marked in `info["_ended_by"]`.
+- An action that is one choice is a `Discrete` space, several choices are a
+  `MultiDiscrete` one, and numbers are a `Box`. An environment that takes
+  numbers and choices in one action is refused.
+- Numbers only a value network may see (a plugin marks them, such as the
+  friction of the ground) are not in the observation. They are in
+  `info["value_only"]` at a reset and a step. `VectorEnv` has those of an ended
+  copy's last observation in `info["final_value_only"]`, marked in
+  `info["_final_value_only"]`.
 - `env.environment_info` describes the environment with its settings:
-  `"reward_terms"`, `"endings"` and `"quantities"` (what it can measure, with
+  `"observation"` (its groups of numbers with name, size and unit), `"actions"`
+  (name, unit and range, or the choices), `"reward_terms"`, `"endings"` and `"quantities"` (what it can measure, with
   each size and unit) beside the sizes and the settings.
 - Terms written in Python for a task are the Engine's: this module runs the
   plugin's own.
