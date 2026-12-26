@@ -1,8 +1,12 @@
 /* A plugin that is only environments, in C: plugin/environment_api.h is all it
  * shares with the Engine. A cart on a rail is pushed back to the middle. */
+#ifdef _MSC_VER
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "plugin/environment_api.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,7 +19,7 @@
 #define LIMIT 50
 
 static const CyxwizEnvironmentHost* engine;
-static int batches; /* that still run */
+static int batches; /* that are not released */
 
 typedef struct Rail {
     CyxwizEnvironmentBatch functions;
@@ -140,9 +144,16 @@ static int32_t create(void* self, const char* with, const CyxwizEnvironmentBatch
     return CYXWIZ_DONE;
 }
 
+/* Writes "closed" and the batches left, none, into its folder */
 static void close_all(void* self) {
+    char path[1024];
+    FILE* file;
     (void)self;
-    engine->log(engine->self, 1, batches ? "closed with batches" : "closed");
+    snprintf(path, sizeof(path), "%s/closed.txt", engine->folder);
+    file = fopen(path, "w");
+    if (!file) return;
+    fprintf(file, "closed %d", batches);
+    fclose(file);
 }
 
 static const CyxwizEnvironmentApi functions = {

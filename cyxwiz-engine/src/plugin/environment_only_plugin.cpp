@@ -1,12 +1,12 @@
 #include "environment_only_plugin.h"
 
 #include "plugin_context.h"
+#include "security/safe_execute.h"
 
 #include <spdlog/spdlog.h>
 
 #include <string>
 #include <string_view>
-#include <utility>
 
 namespace cyxwiz::plugin {
 
@@ -17,21 +17,26 @@ std::string Utf8(const std::filesystem::path& path) {
     return std::string(text.begin(), text.end());
 }
 
-// The manager destroys it with the library, so after the last batch: what
-// the plugin was given (host_) is there for all of its code
+// Started once, and closed with its library: the manager destroys it when the
+// last batch and the last call from another thread have let go of the library
+// (EnvironmentClient holds it), so `close` never meets either of them. A user
+// who disables the plugin and enables it again finds it as it was.
 class EnvironmentOnlyPlugin final : public IPlugin {
 public:
     EnvironmentOnlyPlugin(const PluginManifest& manifest, CyxwizEnvironmentPluginFunction start)
         : manifest_(manifest), start_(start), folder_(Utf8(manifest.plugin_dir)) {}
+    ~EnvironmentOnlyPlugin() override {
+        if (!api_ || api_->version != CYXWIZ_ENVIRONMENT_API_VERSION || !api_->close) return;
+        security::SafeExecute(manifest_.id, "close", [this] { api_->close(api_->self); });
+    }
 
     bool OnLoad(PluginContext&) override {
-        Close();  // started before, then disabled
-        api_ = start_(&host_);
+        if (!api_) api_ = start_(&host_);
         return api_ != nullptr;
     }
     bool OnInitialize(PluginContext&) override { return true; }
     void OnShutdown(PluginContext&) override {}
-    void OnUnload(PluginContext&) override { Close(); }
+    void OnUnload(PluginContext&) override {}
 
     const PluginManifest& GetManifest() const override { return manifest_; }
     PluginPermissionFlags GetRequiredPermissions() const override { return manifest_.permissions; }
@@ -43,10 +48,6 @@ public:
     }
 
 private:
-    void Close() {
-        const auto* api = std::exchange(api_, nullptr);
-        if (api && api->version == CYXWIZ_ENVIRONMENT_API_VERSION && api->close) api->close(api->self);
-    }
     static void Log(void* self, int32_t level, const char* line) {
         static constexpr spdlog::level::level_enum kLevels[] = {spdlog::level::debug, spdlog::level::info,
                                                                 spdlog::level::warn, spdlog::level::err};

@@ -412,6 +412,7 @@ void CheckWrongPlugins() {
 
 fs::path PluginFolder(const std::string& name, const fs::path& library, const std::string& permissions) {
     const fs::path folder = fs::temp_directory_path() / "cyxwiz_test_plugin_environment_api" / name;
+    fs::remove_all(folder);
     fs::create_directories(folder);
     fs::copy_file(library, folder / library.filename(), fs::copy_options::overwrite_existing);
     const json file = {{"library", library.filename().string()}};
@@ -483,7 +484,8 @@ void CheckEnvironmentOnlyPlugins() {
         return std::pair(started, plugin);
     };
     {
-        const auto [started, plugin] = start("rail", PluginFolder("rail", C_PLUGIN, R"(["Training"])"));
+        const fs::path folder = PluginFolder("rail", C_PLUGIN, R"(["Training"])");
+        const auto [started, plugin] = start("rail", folder);
         Check(started && plugin && plugin->skipped_nodes.empty(), "a plugin written in C starts, with no fingerprint asked");
         CheckTask("com.test.rail:Rail-v0");
         std::string error;
@@ -494,6 +496,11 @@ void CheckEnvironmentOnlyPlugins() {
         float places[3] = {9.0f, 9.0f, 9.0f};
         Check(batch && batch->Reset(3, places, error) && places[0] <= 0.5f && places[2] >= -0.5f,
               "copies that still run keep its library: " + error);
+        Check(!fs::exists(folder / "closed.txt"), "it is not closed while copies of it run");
+        batch.reset();
+        std::string closed;
+        std::getline(std::ifstream(folder / "closed.txt"), closed);
+        Check(closed == "closed 0", "it is closed after the last of them is released: '" + closed + "'");
     }
     const fs::path folder = PluginFolder("lights", CPP_PLUGIN, R"(["Training"])");
     {

@@ -3,9 +3,9 @@
 // Plugin environments for reinforcement learning (plugin/environment_api.h),
 // and the Engine's own (builtin/classic_control_environments, provider id
 // "cyxwiz.builtin", registered when the registry is first used).
-// Keyed by "<plugin id>:<environment id>". A batch the
-// Engine creates keeps its plugin's library loaded until the batch goes, so a
-// training run survives the plugin being disabled under it.
+// Keyed by "<plugin id>:<environment id>". A batch the Engine creates keeps
+// its plugin's library loaded until the batch goes, so a training run survives
+// the plugin being disabled under it.
 
 #include "../../core/rl/engine_terms.h"
 #include "../environment_client.h"
@@ -54,12 +54,13 @@ public:
     // says why).
     bool ShowCopyAsGhost(int copy, const std::string& name, std::string& error);
 
-    // Named quantities (PluginEnvironmentInfo::quantities, plugin API 1.7).
-    // Once, before the first Reset: the quantities ReadQuantities gives, in
-    // this order (a task's Python terms select theirs when the batch is made). False with the reason: a name the environment does not
-    // list, one given twice, a second selection, one after a Reset, more
-    // than kMaxQuantityNumbers numbers per copy, or a plugin that refuses or
-    // makes a selection of another width than its description's sizes give.
+    // Named quantities (PluginEnvironmentInfo::quantities). Once, before the
+    // first Reset: the quantities ReadQuantities gives, in this order (a
+    // task's Python terms select theirs when the batch is made). False with
+    // the reason: a name the environment does not list, one given twice, a
+    // second selection, one after a Reset, more than kMaxQuantityNumbers
+    // numbers per copy, or a plugin that refuses or makes a selection of
+    // another width than its description's sizes give.
     static constexpr int kMaxQuantityNumbers = 1 << 20;
     bool SelectQuantities(const std::vector<std::string>& names, std::string& error);
     // Numbers per copy of the selection (0 without one), and each selected
@@ -72,18 +73,17 @@ public:
     // writes nothing and is true. False before the first Reset.
     bool ReadQuantities(float* values, float* final_values, std::string& error);
 
-    // PluginEnvironmentInfo::restarts_copies (plugin API 1.7): ends the
-    // episode of each copy with which[i] != 0 after a Step it went on in, and
-    // writes its next one's first observation, in a batch without Python
-    // terms (with them, Step does it for the copies their endings end).
-    // False with the reason.
+    // PluginEnvironmentInfo::restarts_copies: ends the episode of each copy
+    // with which[i] != 0 after a Step it went on in, and writes its next one's
+    // first observation, in a batch without Python terms (with them, Step does
+    // it for the copies their endings end). False with the reason.
     bool RestartCopies(const uint8_t* which, float* observations, std::string& error);
 
 private:
     friend class PluginEnvironmentRegistry;
     EnvironmentBatch();
     // One call into the plugin. False with the reason: the plugin's own
-    // words, or that it did not `what` ("step ").
+    // words, or that it did not `what` ("step").
     template <class Call> bool Run(const char* what, Call&& call, std::string& error);
     template <class With> PluginReply Ask(const char* question, const With& with, std::string& words) const;
     bool Show(const char* question, const text::BatchQuestion& with, std::string& error);

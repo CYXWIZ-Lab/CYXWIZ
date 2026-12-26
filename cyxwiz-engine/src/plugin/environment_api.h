@@ -72,8 +72,8 @@ typedef struct CyxwizEnvironmentStep {
 } CyxwizEnvironmentStep;
 
 /* Copies of one environment, from `create` to `release`. One thread at a time
- * calls it. It may outlive the CyxwizEnvironmentApi it came from. No function
- * is null: what it does not do returns CYXWIZ_UNKNOWN (`extension`: null). */
+ * calls it. No function is null: what it does not do returns CYXWIZ_UNKNOWN
+ * (`extension`: null). */
 typedef struct CyxwizEnvironmentBatch {
     uint64_t size; /* bytes of this struct the plugin has */
     void* self;
@@ -155,9 +155,8 @@ typedef struct CyxwizEnvironmentApi {
     /* As a batch's, living until `close`. */
     const void* (*extension)(void* self, const char* name);
 
-    /* Ends it, once, when no other call to it runs. Batches may still run: the
-     * library stays loaded for them. A plugin that is an IPlugin lives until
-     * the Engine destroys it, and has nothing to do here. */
+    /* Ends it, once: every batch is released, and nothing calls it any more.
+     * Not called for a plugin that is an IPlugin, which the Engine destroys. */
     void (*close)(void* self);
 } CyxwizEnvironmentApi;
 

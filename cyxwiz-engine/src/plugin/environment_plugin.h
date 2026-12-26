@@ -216,7 +216,7 @@ public:
     }
 
 protected:
-    // The Engine is done with it
+    // The Engine is done with it: no batch and no call is left
     virtual void Closed() {}
 
 private:
