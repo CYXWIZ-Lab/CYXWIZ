@@ -43,6 +43,13 @@
 //
 // It never touches TrainingManager: the trained model in use, the Training
 // Dashboard's runs and the checkpoints stay as they are.
+//
+// Train on all rows (TOFIX272 272.4) comes after a finished cross-validation:
+// the graph trains once, through Train, on the pool the folds used (its
+// training and validation rows together, no validation part) and keeps its
+// test rows for Test. MarkAllRows, UseAllRows and PrepareAllRowsSteps give
+// that launch its table and settings; a graph that trains nothing fits its
+// Cox Model once on the pool instead (FitFittedModelOnAllRows).
 
 #include "concordance_index.h"
 #include "graph_compiler.h"
@@ -190,6 +197,14 @@ struct CrossValidationOutcome {
     int64_t rows = 0;                      // rows used (the table less the graph's test rows)
     int64_t events = 0;                    // time to event: the events among them
     int64_t test_rows_left_out = 0;
+    // The graph's test rows are a separate Test input on its Data Split that
+    // test_rows_left_out does not count (no data step joined them to the
+    // table); test_input_rows: its rows when it is in memory (0 unknown).
+    bool test_input = false;
+    int64_t test_input_rows = 0;
+    // A time series: its own split cuts it in time order (Train on all rows
+    // does not apply).
+    bool time_series = false;
     int folds = 0;
     int repeats = 1;
     bool validation_part = false;          // each fold carved a validation part
@@ -199,6 +214,12 @@ struct CrossValidationOutcome {
     bool fitted = false;
     std::vector<CrossValidationRun> runs;  // repeat by repeat, fold order; a learning curve share by share
     double seconds = 0.0;
+    // What each training was given (a graph that trains): the graph's
+    // epochs and batch size, and its optimizer with its learning rate
+    // ("Adam 0.005"). Train on all rows' card shows them.
+    int graph_epochs = 0;
+    int batch_size = 0;
+    std::string optimizer;
 };
 
 // The graph as it was launched, captured on the UI thread: each fold runs its
@@ -283,6 +304,80 @@ std::vector<OutcomeColumn> OutcomeColumns(const CrossValidationOutcome& outcome)
 // The outcome as a table of OutcomeColumns. Published when a run finishes;
 // the Cross-Validation / Learning Curves node's second pin.
 std::shared_ptr<arrow::Table> CrossValidationTable(const CrossValidationOutcome& outcome);
+
+// The table a Train on all rows trains from, one name per launch
+// ("train_on_all_rows_3"): in the registry while its model may be the one in
+// use (Run Test reads its marks), so a later launch never replaces the table
+// an earlier model is tested on.
+inline constexpr const char* kAllRowsTablePrefix = "train_on_all_rows";
+inline std::string AllRowsTableName(uint64_t launch) {
+    return std::string(kAllRowsTablePrefix) + "_" + std::to_string(launch);
+}
+
+// Why Train on all rows does not apply to a time series (the runner's
+// refusals and the view's disabled button).
+inline constexpr const char* kAllRowsTimeSeriesRefusal =
+    "a time series is cut in time order by its own split, and training on all rows marks the rows by the shared split "
+    "rule: train it with Train";
+
+// A prepared table marked for Train on all rows: every row the graph's split
+// puts in Train or Validation marked 0, its test rows 2. A table the pipeline
+// run marked keeps its marks (its validation rows join Train); any other is
+// marked first by the shared split rule, as training would mark it, so its
+// test rows are those Test scores. Refused in words: a time series (cut in
+// time order by its own split) and a table not in memory.
+struct AllRowsTable {
+    std::shared_ptr<arrow::Table> table;
+    int64_t train_rows = 0;
+    int64_t test_rows = 0;
+    std::string error;  // why there is no table ("" when there is)
+};
+AllRowsTable MarkAllRows(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
+                         const std::string& label_column);
+
+// The graph's configuration for Train on all rows: `epochs` epochs, no early
+// stopping and no best-epoch restore (there is no validation part to pick
+// one). The split's shares stay the graph's, so Run Test reads the same
+// test rows and compares the same settings.
+void UseAllRows(TrainingConfiguration& config, int epochs);
+
+// The graph's data steps before its Data Split run again with the pool
+// marked Train (a TrainingSplitPolicy with all_rows), so the steps that learn
+// from the Train rows (a mean, a scale, a vocabulary, a Cox Model) learn from
+// every row the folds used, never from a test row. No prepared-data cache
+// and no file in the project; the table is registered as `table_name` (the
+// launch's canvas table; the caller releases it when the launch stops). For
+// a graph whose Train prepares its table with data steps; refused in words
+// before any step runs for a time series, and when those steps make no table
+// in memory. Blocking: run it on a task.
+struct AllRowsSteps {
+    bool cancelled = false;
+    std::string error;  // why there is no table ("" when there is)
+    int64_t rows = 0;   // the steps' table's rows (train and test)
+};
+AllRowsSteps PrepareAllRowsSteps(const TrainingConfiguration& config, const CrossValidationGraph& graph,
+                                 const std::string& label_column, const std::string& table_name,
+                                 const std::function<bool()>& should_cancel = {});
+
+// A fitted-model graph (FittedModelStepOf) after its cross-validation: its
+// data steps run once with the pool marked Train, so the Cox Model fits every
+// row the folds used, and the graph's test rows are scored by the C-index of
+// the risk it gives them (inside each group of `strata_column`, "" none).
+// Nothing is kept: the fit's files go with its scratch folder. Blocking.
+struct AllRowsFit {
+    bool ok = false;
+    bool cancelled = false;
+    std::string error;
+    int64_t rows = 0, events = 0;            // the pool the Cox Model fitted
+    int64_t test_rows = 0, test_events = 0;  // the graph's test rows, scored
+    std::optional<double> test_c_index;      // none without test rows
+    std::string test_c_index_text;           // DescribeConcordance
+    std::vector<StratumConcordance> strata;
+    std::string note;  // the columns the fit left out ("" none)
+    std::shared_ptr<arrow::Table> table;  // the steps' table (tests: the risk of every row)
+};
+AllRowsFit FitFittedModelOnAllRows(const CrossValidationGraph& graph, const std::string& strata_column,
+                                   const std::function<bool()>& should_cancel = {});
 
 // Mean and (sample) standard deviation of one score over the runs at `share`.
 struct ScoreSummary {
