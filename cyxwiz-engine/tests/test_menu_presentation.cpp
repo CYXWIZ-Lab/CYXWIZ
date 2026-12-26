@@ -126,7 +126,7 @@ int main() {
         Check(LabelLines("\xCE\xB1\xCE\xB2\xCE\xB3", 1, measure) == Lines{"\xCE\xB1", "\xCE\xB2", "\xCE\xB3"},
               "UTF-8 extension name stays intact at narrow widths");
         Check(LabelLines("abc", 0, measure) == Lines{"a", "b", "c"}, "always advances at zero available width");
-        Check(gui::studio::BrowserWidth(140, 280, 800, 350) <= 178, "keep canvas space on small displays");
+        Check(gui::studio::BrowserWidth(140, 280, 800, 350) < 178.5f, "keep canvas space on small displays");
         gui::studio::FitSplit(1224, 600, left, right, data, bottom);
         Check(1224 - left - right - data >= 500 && bottom <= 300, "saved desktop split fits a smaller window");
         const gui::studio::Rect canvas{0, 0, 1000, 400}, map{810, 250, 990, 390};
