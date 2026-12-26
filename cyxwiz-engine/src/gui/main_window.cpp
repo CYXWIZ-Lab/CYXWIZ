@@ -4009,18 +4009,30 @@ std::optional<MainWindow::FoldsNode> MainWindow::FindFoldsNode(bool learning_cur
 
 std::string MainWindow::AddFoldsNode(bool learning_curve, const cyxwiz::CrossValidationSettings& settings) {
     if (!node_editor_) return "No graph is open.";
-    std::vector<const MLNode*> inputs;
-    for (const auto& n : node_editor_->GetNodes())
-        if (n.type == NodeType::DataInput) inputs.push_back(&n);
-    if (inputs.size() != 1)
-        return inputs.empty() ? "The graph has no Data Input to put it after."
-                              : "The graph has several Data Inputs: add the node from the palette after the one it trains from.";
+    const auto& nodes = node_editor_->GetNodes();
+    const auto& links = node_editor_->GetLinks();
+    // After the Data Input the training rows come from, as the folds read it
+    // (a Test input on the Data Split is not it); a graph with no training
+    // rows yet: after its only Data Input.
+    const char* const several =
+        "The graph has several Data Inputs: add the node from the palette after the one it trains from.";
+    const MLNode* input = nullptr;
+    if (std::string error; !cyxwiz::OneTrainingSource(nodes, links, cyxwiz::TrainingInputFeeder(nodes, links), input, error))
+        return several;
+    if (!input) {
+        for (const auto& n : nodes) {
+            if (n.type != NodeType::DataInput) continue;
+            if (input) return several;
+            input = &n;
+        }
+    }
+    if (!input) return "The graph has no Data Input to put it after.";
     const char* name = learning_curve ? "Learning Curves" : "Cross-Validation";
-    node_editor_->RequestStepAfter(inputs.front()->id, learning_curve ? NodeType::LearningCurvesNode : NodeType::CrossValidationNode,
-                                   name,
+    const std::string after = input->name;  // the request may move the nodes
+    node_editor_->RequestStepAfter(input->id, learning_curve ? NodeType::LearningCurvesNode : NodeType::CrossValidationNode, name,
                                    cyxwiz::TrainingEvaluationOperator::ParametersFromSettings(
                                        learning_curve, settings, cyxwiz::TrainingEvaluationOperator::DefaultResultsTable(learning_curve)));
-    return std::string("Added a ") + name + " node after \"" + inputs.front()->name +
+    return std::string("Added a ") + name + " node after \"" + after +
            "\": the graph keeps these settings, and Run uses them from now on.";
 }
 

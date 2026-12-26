@@ -197,7 +197,9 @@ Loss and accuracy per epoch of one run stay in the
 
 The **Cross-Validation** and **Learning Curves** nodes (Analytics) keep the
 settings in the graph, on the data path the way Data Split is. **Add to the
-graph** in the view puts one after the Data Input. Data passes through them
+graph** in the view puts one after the Data Input the training rows come
+from (a Test input on the Data Split is not it; when the training rows read
+several Data Inputs, add the node from the palette). Data passes through them
 unchanged, so Train trains as usual. When the graph has one, **Run** (and
 **Train > Evaluate**) uses its settings, and the view says so.
 
