@@ -26,7 +26,8 @@ public:
     EnvironmentOnlyPlugin(const PluginManifest& manifest, CyxwizEnvironmentPluginFunction start)
         : manifest_(manifest), start_(start), folder_(Utf8(manifest.plugin_dir)) {}
     ~EnvironmentOnlyPlugin() override {
-        if (!api_ || api_->version != CYXWIZ_ENVIRONMENT_API_VERSION || !api_->close) return;
+        if (!api_ || api_->version != CYXWIZ_ENVIRONMENT_API_VERSION || api_->size < sizeof(CyxwizEnvironmentApi) || !api_->close)
+            return;
         security::SafeExecute(manifest_.id, "close", [this] { api_->close(api_->self); });
     }
 
