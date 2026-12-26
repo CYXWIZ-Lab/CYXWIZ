@@ -106,7 +106,9 @@ leaves the project's prepared data as it is.
   the Cox Model's **Event column**. When a data step makes that column (a
   **Rename Columns** before the Cox Model), the folds keep the shares of the
   Data Input's own **Event column**; when the Data Input names none, the
-  folds are not stratified.
+  folds are not stratified. The settings line from a Cross-Validation node
+  says which (*event shares kept by the Data Input's 'status' (the data
+  steps make 'event')*, or *event shares not kept*).
 - **Strata column** is the setting's alone (there is no Cox Loss to take one
   from): **None** gives one C-index per fold.
 - A fold too small for its events is refused as above (*Too few events for

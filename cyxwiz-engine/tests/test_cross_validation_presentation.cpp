@@ -471,6 +471,18 @@ void CheckTimeToEvent() {
     Check(fitted_line.find("validation part") == std::string::npos && fitted_line.find("strata variant") != std::string::npos &&
               fitted_line.find("event shares kept") != std::string::npos,
           "the node's line has no validation part for a fitted graph: " + fitted_line);
+    // The event a data step makes: the line says whose shares the folds keep,
+    // or that they keep none, and why.
+    GraphTarget renamed = fitted;
+    renamed.fold_events_column = "status";
+    const std::string renamed_line = NodeSettingsLine("Cross-Validation", by_strata, renamed, false);
+    Check(renamed_line.find("event shares kept by the Data Input's 'status' (the data steps make 'event')") != std::string::npos,
+          "the folds keep the Data Input's own event column's shares: " + renamed_line);
+    renamed.fold_events_column = "";
+    const std::string unstratified_line = NodeSettingsLine("Cross-Validation", by_strata, renamed, false);
+    Check(unstratified_line.find("event shares not kept (the data steps make 'event'") != std::string::npos &&
+              unstratified_line.find("event shares kept") == std::string::npos,
+          "the folds keep no event shares when the steps make the event: " + unstratified_line);
 
     // The folds' fits that left a column out: one note line naming them.
     CrossValidationOutcome left;

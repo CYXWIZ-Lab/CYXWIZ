@@ -4045,6 +4045,7 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
     const auto dataset = dataset_name.empty() ? nullptr : cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
     const auto table = dataset ? dataset->GetArrowTable() : nullptr;
     if (!table || event_column.empty()) return target;
+    if (target.fitted) target.fold_events_column = cyxwiz::FittedFoldEventsColumn(*table, *target.fitted, *input);
     if (folds_event_count_.dataset != dataset_name || folds_event_count_.table.lock() != table ||
         folds_event_count_.event_column != event_column) {
         folds_event_count_ = {dataset_name, table, event_column, -1, {}};

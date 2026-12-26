@@ -171,6 +171,11 @@ struct GraphTarget {
     std::vector<std::string> columns;   // the training table's columns (strata choices)
     std::optional<int64_t> events;      // events among the rows the folds would use
     std::optional<FittedModelStep> fitted;  // the Cox Model the folds fit, for a graph that trains nothing
+    // For a graph that trains nothing: the column the folds keep the event
+    // shares of, read from the Data Input's table (FittedFoldEventsColumn);
+    // "" when the data steps make the event and the Data Input names none.
+    // Unset while the table is not loaded.
+    std::optional<std::string> fold_events_column;
 };
 GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
 

@@ -709,6 +709,23 @@ std::string FoldSettingsBlocker(const GraphTarget& target, const CrossValidation
     return TooFewEventsReason(settings.folds, *target.events / settings.folds);
 }
 
+namespace {
+
+// The settings line's words on a time-to-event graph's event shares: kept;
+// kept by the Data Input's own event column (the data steps make the Cox
+// Model's); or not kept (the steps make it and the Data Input names none).
+std::string EventSharesWords(const GraphTarget& target) {
+    if (!target.fitted || !target.fold_events_column || *target.fold_events_column == target.fitted->event_column)
+        return ", event shares kept";
+    if (target.fold_events_column->empty())
+        return ", event shares not kept (the data steps make '" + target.fitted->event_column +
+               "', and the Data Input names no event column of its own)";
+    return ", event shares kept by the Data Input's '" + *target.fold_events_column + "' (the data steps make '" +
+           target.fitted->event_column + "')";
+}
+
+}  // namespace
+
 std::string NodeSettingsLine(const std::string& node_name, const CrossValidationSettings& s, const GraphTarget& target,
                              bool learning_curve) {
     std::string line = "From the graph's node \"" + node_name + "\": " + std::to_string(s.folds) + " folds";
@@ -718,7 +735,7 @@ std::string NodeSettingsLine(const std::string& node_name, const CrossValidation
         const bool time_to_event = target.kind == CrossValidationTarget::TimeToEvent;
         if (s.repeats > 1) line += " \xC3\x97 " + std::to_string(s.repeats) + " repeats";
         if (s.stratified && target.kind != CrossValidationTarget::Numbers)
-            line += time_to_event ? ", event shares kept" : ", class shares kept";
+            line += time_to_event ? EventSharesWords(target) : ", class shares kept";
         // A fitted model has no epochs to pick: no validation part.
         if (!target.fitted && UsesValidationPart(s.validation_part, target.kind))
             line += ", validation part " + Fixed(target.validation_share * 100.0, 0) + "% of the training rows";
