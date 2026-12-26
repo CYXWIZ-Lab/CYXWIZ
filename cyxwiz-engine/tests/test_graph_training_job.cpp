@@ -4,6 +4,7 @@
 #include "oracle/training_oracle_test.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/data_budget.h"
+#include "../src/core/debug_run_paths.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_job_memory_probe.h"
 #include "../src/core/graph_training_job.h"
@@ -151,6 +152,8 @@ int main() {
     std::error_code ec;
     fs::remove_all(work, ec);
     fs::create_directories(work);
+    // Its own run files: another test that trains at the same time writes the shared ones
+    const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_root(work / "debug_runs");
     const fs::path parquet = work / "tokens.parquet";
     const fs::path validation = work / "validation.parquet";
     if (!WriteTokenWindows(root, parquet, 0, 8) || !WriteTokenWindows(root, validation, 8, 2)) {
