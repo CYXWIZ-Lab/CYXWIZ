@@ -17,7 +17,7 @@
 // feed the model and another loss's targets); an extension loss or a
 // metric-learning loss beside another; a loss that does not reach the
 // optimizer; a loss linked to the optimizer that the Data Input does not
-// reach; gradient accumulation (ruling Q7, naming the losses and the
+// reach; a second optimizer; a target made by a node of the model; gradient accumulation (ruling Q7, naming the losses and the
 // setting); token batches; losses on the labels read two ways
 // or at two widths; a weight that is not a number above 0; a last op a loss
 // applies itself, which a model with several heads cannot leave out; a
@@ -469,6 +469,27 @@ void CheckOptimizerAndDataInput() {
           "a loss the Data Input does not reach is refused, not left out: " + ErrorsOf(unreached));
 }
 
+// (8b) A run steps one optimizer: a second one on a training loss is refused,
+// a spare one that no loss reaches is not.
+void CheckOneOptimizer() {
+    std::cout << "one optimizer a run\n";
+    const std::string words = "'Second Adam' is a second optimizer on this graph's losses, and a run steps one "
+                              "('Adam'): remove 'Second Adam', and link every loss to 'Adam'";
+    Table both = TwoHeads();
+    both.nodes.push_back(AdamNode(21, "Second Adam"));
+    const auto spare = CompileTable(both);
+    Check(!spare.HasErrors(), "a spare optimizer that no loss reaches compiles: " + ErrorsOf(spare));
+    for (const auto& link : std::vector<gui::NodeLink>(both.links))
+        if (link.from_node == 11) both.Link(11, link.from_pin, 21, 2101);
+    const auto one_loss = CompileTable(both);
+    Check(ErrorNode(one_loss, words) == "Second Adam", "a second optimizer on one loss is refused: " + ErrorsOf(one_loss));
+    for (const auto& link : std::vector<gui::NodeLink>(both.links))
+        if (link.to_node == 20 && link.from_node != 11) both.Link(link.from_node, link.from_pin, 21, 2101);
+    const auto every_loss = CompileTable(both);
+    Check(CountErrors(every_loss, "is a second optimizer on this graph's losses") == 1,
+          "two optimizers, each on both losses, refused once: " + ErrorsOf(every_loss));
+}
+
 // (9) Gradient accumulation with several losses (ruling Q7): the losses and
 // the setting named.
 void CheckGradientAccumulation() {
@@ -665,6 +686,29 @@ void CheckPaddedTargetSecondLoss() {
           "refused on that loss: " + ErrorsOf(config));
 }
 
+// (15b) A target made by a node of the model, a second encoder's output, is
+// no target a run can give: refused by both names, through a step or not.
+void CheckTargetFromTheModel() {
+    std::cout << "a loss whose target is a second encoder\n";
+    Install();
+    Graph g = cyxwiz::test::paired_graph::DurationsGraph({});
+    Check(!Compile(g).HasErrors(), "the durations as the target compile: " + ErrorsOf(Compile(g)));
+    const int loss = g.loss;
+    const int targets = g.Node(loss).inputs[1].id;
+    g.links.erase(std::remove_if(g.links.begin(), g.links.end(),
+                                 [targets](const gui::NodeLink& link) { return link.to_pin == targets; }),
+                  g.links.end());
+    const int embedding = g.Add(T::Embedding, "Second encoder", {{"num_embeddings", "64"}, {"embedding_dim", "8"}});
+    const int head = g.Add(T::TimeDistributed, "Second head", {{"units", "1"}});
+    g.Field("text", embedding);
+    g.Link(embedding, head);
+    g.Link(head, loss, 0, 1);
+    const auto config = Compile(g);
+    Check(ErrorNode(config, "'Loss' takes its Targets from 'Second head', a node of the model, which a run cannot give "
+                            "it as a target. Wire them from the Data Loader's pins") == "Loss",
+          "refused: " + ErrorsOf(config));
+}
+
 }  // namespace
 
 int main() {
@@ -677,6 +721,7 @@ int main() {
     CheckExtensionLoss();
     CheckMetricLearningLoss();
     CheckOptimizerAndDataInput();
+    CheckOneOptimizer();
     CheckGradientAccumulation();
     CheckTokenBatches();
     CheckLabelsOneWay();
@@ -684,6 +729,7 @@ int main() {
     CheckSecondDataInput();
     CheckSpeechTwoHeads();
     CheckCopyRule();
+    CheckTargetFromTheModel();
     CheckPaddedTargetSecondLoss();
     std::cout << (failures == 0 ? "PASS" : "FAIL (" + std::to_string(failures) + ")") << "\n";
     return failures == 0 ? 0 : 1;

@@ -4044,6 +4044,27 @@ void ValidateLossesOnDataInput(const std::vector<gui::MLNode>& nodes, const std:
     }
 }
 
+// Training steps one optimizer (TOFIX222): another that a training loss is
+// linked to would be left out without a word. One that no loss reaches is a
+// spare on the canvas and stays allowed.
+void ValidateOneOptimizer(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                          const std::vector<const gui::MLNode*>& loss_nodes, const gui::MLNode* optimizer_node,
+                          TrainingConfiguration& config) {
+    if (!optimizer_node) return;
+    std::unordered_set<int> after_losses;
+    for (const gui::MLNode* loss : loss_nodes) after_losses.merge(CollectReachableNodeIds(loss->id, links));
+    for (const auto& node : nodes) {
+        if (node.id == optimizer_node->id || !IsSupportedOptimizerNodeType(node.type) ||
+            after_losses.count(node.id) == 0)
+            continue;
+        AddIssue(config, IssueLevel::Error,
+                 "'" + node.name + "' is a second optimizer on this graph's losses, and a run steps one ('" +
+                     optimizer_node->name + "'): remove '" + node.name + "', and link every loss to '" +
+                     optimizer_node->name + "'",
+                 node.id, node.name, errors::Compiler::UnsupportedTrainingNode);
+    }
+}
+
 // A paired speech set's parts leave by its Data Loader (TOFIX251 251.13b):
 // a Data Loader whose pins do not fit its source is refused by name, on the
 // Data Loader. The editor keeps a wired Data Loader's pins when a link or the
@@ -7722,6 +7743,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     LabelLosses(loss_nodes, config);
     ValidateSeveralLosses(nodes, links, loss_nodes, optimizer_node, UsesContinuousTargetMetrics(config), config);
     ValidateLossesOnDataInput(nodes, links, dataset_node, loss_nodes, optimizer_node, config);
+    ValidateOneOptimizer(nodes, links, loss_nodes, optimizer_node, config);
     // The class settings of a loss after the first, on its own node (the
     // first's are checked below with the run's classes).
     for (size_t i = 1; i < loss_nodes.size(); ++i) {
@@ -12000,7 +12022,38 @@ void GraphCompiler::BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, c
             else if (from->type == gui::NodeType::DurationAverage)
                 loss.target_made_by = {from->id, link.from_pin, kSpeechPitchField};
         }
-        if (!loss.target_made_by) continue;
+        if (!loss.target_made_by) {
+            // Any other node of the model behind the targets (a second
+            // encoder's output) is no target a run can give the loss
+            // (TOFIX222): with a set of named parts nothing else says so.
+            const gui::MLNode* maker = nullptr;
+            if (config.HasFields() && loss.target_part.empty() && !IsMetricLearningLossType(loss_node->type)) {
+                std::queue<int> pins;
+                std::unordered_set<int> seen;
+                pins.push(targets->id);
+                while (!pins.empty() && !maker) {
+                    const int pin = pins.front();
+                    pins.pop();
+                    for (const auto& link : links) {
+                        if (link.to_pin != pin || !seen.insert(link.from_node).second) continue;
+                        const gui::MLNode* from = FindNodeById(link.from_node, nodes);
+                        if (!from) continue;
+                        if (IsModelNode(*from)) {
+                            maker = from;
+                            break;
+                        }
+                        for (const auto& input : from->inputs) pins.push(input.id);
+                    }
+                }
+            }
+            if (maker)
+                AddIssue(config, IssueLevel::Error,
+                         "'" + loss_node->name + "' takes its Targets from '" + maker->name +
+                             "', a node of the model, which a run cannot give it as a target. Wire them from the Data "
+                             "Loader's pins, a Monotonic Alignment's Durations or a Duration Average",
+                         loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
+            continue;
+        }
         const std::string& part = loss.target_made_by.part;
         // Made targets are padded with 0 after each row's characters
         // (251.16a commit 3): the loss reads each row's length, as one on the

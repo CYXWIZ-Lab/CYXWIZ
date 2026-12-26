@@ -1479,7 +1479,8 @@ private:
     // CompiledLoss::target_made_by, target_padded (0
     // after each row's characters); a loss that does not read each row's
     // length (LossReadsTargetLengths) is refused, as one whose prediction is
-    // made from that node too (it would learn to copy its target).
+    // made from that node too (it would learn to copy its target). On a set
+    // of named parts, a target made by any other node of the model is refused.
     void BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                              TrainingConfiguration& config) const;
 
