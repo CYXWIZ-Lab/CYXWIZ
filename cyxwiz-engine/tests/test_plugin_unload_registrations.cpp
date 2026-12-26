@@ -761,7 +761,8 @@ void CheckEnvironmentRules() {
     // A plugin that fails or is wrong: its rules are left out and the reason kept
     const auto problem = [&](Answer answer, const std::string& says) {
         words.answer = answer;
-        Check(environments.DescribeRules(line, {}, rules, error) && !rules.described && rules.rules.rules.empty() &&
+        const bool found = environments.DescribeRules(line, {}, rules, error);
+        Check(found && !rules.described && rules.rules.rules.empty() &&
                   rules.info.ObservationSize() == 1 && rules.problem.find(says) != std::string::npos,
               "expected '" + says + "', got '" + rules.problem + "' " + error);
     };
@@ -772,7 +773,7 @@ void CheckEnvironmentRules() {
     problem(Answer::Overflow, "wrongly: its observation rules cover 4294967297 numbers");
     problem(Answer::Nameless, "wrongly: a rule has no name");
     problem(Answer::Empty, "'left the line' covers no numbers");
-    problem(Answer::Unknown, "'Middle' is of no kind the Engine knows");
+    problem(Answer::Unknown, "rules[0].kind is '', a kind this side does not know");
 
     environments.RemoveByPlugin("com.example.rules");
     environments.RemoveByPlugin("com.example.old");
