@@ -24,6 +24,8 @@ namespace pb = cyxcloud::datastream;
 
 inline constexpr int64_t kDay = 24 * 3600;
 inline constexpr int64_t kMb = 1024 * 1024;
+inline constexpr int kPublicRows = 500;     // the longest public list
+inline constexpr int kPublicDatasets = 100;  // of one account
 
 struct Dataset {
     std::string id, name, owner, description, license, source_path, username;
@@ -34,6 +36,7 @@ struct Dataset {
     pb::TrustLevel trust = pb::TRUST_SELF;
     bool is_public = false, removed = false;
     int64_t undo_until = 0;
+    int64_t published = 0;  // the newest has the highest number
     std::map<std::string, pb::DatasetShareInfo> shares;  // by the account's id
     std::vector<pb::DatasetFileInfo> paths;
 };
@@ -55,24 +58,24 @@ public:
     // The next call of this name waits until Release; the ones after it do not.
     void Hold(const std::string& name) {
         std::lock_guard<std::mutex> lock(mutex_);
-        held_ = name;
-        waiting_ = false;
+        held_.push_back(name);
     }
-    bool Waiting() {
+    // How many calls wait.
+    int Waiting() {
         std::lock_guard<std::mutex> lock(mutex_);
         return waiting_;
     }
     void Release() {
         std::lock_guard<std::mutex> lock(mutex_);
         held_.clear();
-        waiting_ = false;
+        waiting_ = 0;
+        ++released_;
         changed_.notify_all();
     }
     // The next call of this name is refused with these words.
     void Refuse(const std::string& name, grpc::StatusCode code, const std::string& words) {
         std::lock_guard<std::mutex> lock(mutex_);
-        refused_ = name;
-        refusal_ = {code, words};
+        refusals_[name] = {code, words};
     }
     std::string LastToken() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -81,6 +84,7 @@ public:
     pb::SetDatasetVisibilityRequest last_publish;
     pb::ShareDatasetRequest last_share;
     std::vector<std::string> reports;
+    std::vector<std::string> public_searches;  // of every ListPublicDatasets, as it came in
     bool last_verify_full = false;
 
     grpc::Status ListDatasets(grpc::ServerContext* context, const pb::ListDatasetsRequest* request,
@@ -121,13 +125,24 @@ public:
         return grpc::Status::OK;
     }
 
-    grpc::Status ListPublicDatasets(grpc::ServerContext* context, const pb::ListPublicDatasetsRequest*,
+    // Searches every public dataset, and answers the newest rows without a
+    // word about the rest. An older gateway looks at the names only and
+    // answers them all.
+    grpc::Status ListPublicDatasets(grpc::ServerContext* context, const pb::ListPublicDatasetsRequest* request,
                                     pb::ListPublicDatasetsResponse* response) override {
         std::unique_lock<std::mutex> lock(mutex_);
         std::string who;
+        public_searches.push_back(request->name_filter());
         if (auto status = Enter(context, "ListPublicDatasets", lock, who); !status.ok()) return status;
-        for (const Dataset& d : datasets) {
-            if (!d.is_public) continue;
+        const std::string part = Lower(request->name_filter());
+        const auto holds = [&part](const std::string& text) { return Lower(text).find(part) != std::string::npos; };
+        std::vector<Dataset> found;
+        for (const Dataset& d : datasets)
+            if (d.is_public && (holds(d.name) || (!older && (holds(d.description) || holds(d.username))))) found.push_back(d);
+        std::stable_sort(found.begin(), found.end(),
+                         [](const Dataset& a, const Dataset& b) { return a.published > b.published; });
+        for (const Dataset& d : found) {
+            if (!older && response->datasets_size() == kPublicRows) break;
             auto& row = *response->add_datasets();
             row.set_id(d.id);
             row.set_name(d.name);
@@ -186,6 +201,7 @@ public:
         if (auto status = Enter(context, "ShareDataset", lock, who); !status.ok()) return status;
         Dataset* d = Own(request->dataset_id(), who);
         if (!d) return NotFound();
+        if (HasControl(request->label())) return {grpc::StatusCode::INVALID_ARGUMENT, "This label cannot be used."};
         last_share = *request;
         pb::DatasetShareInfo share;
         share.set_share_id("share-" + request->share_with_user_id());
@@ -208,15 +224,25 @@ public:
         if (!d) return NotFound();
         if (request->make_public()) {
             last_publish = *request;
-            if (request->description().empty())
+            const std::string description = OnOneLine(request->description());
+            if (description.empty() || Characters(description) > 500 || HasControl(description))
                 return {grpc::StatusCode::INVALID_ARGUMENT, "Write a description of 1 to 500 characters."};
             if (request->license().empty()) return {grpc::StatusCode::INVALID_ARGUMENT, "Choose a license."};
             if (!request->rights_confirmed())
                 return {grpc::StatusCode::INVALID_ARGUMENT, "Confirm that you have the right to share this data."};
+            if (d->is_public) return {grpc::StatusCode::FAILED_PRECONDITION, "This data is already public."};
+            int64_t newest = 0, own = 0;
+            for (const Dataset& other : datasets) {
+                newest = std::max(newest, other.published);
+                own += other.is_public && other.owner == who;
+            }
+            if (own >= kPublicDatasets)
+                return {grpc::StatusCode::FAILED_PRECONDITION, "An account can have 100 public datasets."};
             d->is_public = true;
-            d->description = request->description();
+            d->description = description;
             d->license = request->license();
             d->username = who;
+            d->published = newest + 1;
             d->undo_until = std::time(nullptr) + kDay;
         } else {
             if (d->undo_until <= std::time(nullptr))
@@ -262,7 +288,12 @@ public:
         std::unique_lock<std::mutex> lock(mutex_);
         std::string who;
         if (auto status = Enter(context, "ReportDataset", lock, who); !status.ok()) return status;
-        if (!Find(request->dataset_id())) return NotFound();
+        const Dataset* d = Find(request->dataset_id());
+        if (!d || (d->owner != who && !d->shares.count(who) && !d->is_public)) return NotFound();
+        if (!d->is_public) return {grpc::StatusCode::FAILED_PRECONDITION, "Only public data can be reported."};
+        const std::string reason = OnOneLine(request->reason());
+        if (Characters(reason) > 500 || HasControl(reason))
+            return {grpc::StatusCode::INVALID_ARGUMENT, "Write a reason of at most 500 characters."};
         reports.push_back(who + ":" + request->dataset_id());
         response->set_success(true);
         return grpc::Status::OK;
@@ -270,6 +301,29 @@ public:
 
 private:
     static grpc::Status NotFound() { return {grpc::StatusCode::NOT_FOUND, "This dataset does not exist."}; }
+
+    // The rules for text. A description or a reason may come with line breaks
+    // and tabs, which become spaces; every other control character is refused.
+    static std::string OnOneLine(std::string text) {
+        for (char& c : text)
+            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        return text;
+    }
+    static bool HasControl(const std::string& text) {
+        return std::any_of(text.begin(), text.end(), [](unsigned char c) { return c < 0x20 || c == 0x7F; });
+    }
+    static int64_t Characters(const std::string& text) {
+        return std::count_if(text.begin(), text.end(), [](unsigned char c) { return (c & 0xC0) != 0x80; });
+    }
+    // Also the letters with accents of western Europe, as a database does.
+    static std::string Lower(std::string text) {
+        for (size_t i = 0; i < text.size(); ++i) {
+            const auto c = static_cast<unsigned char>(text[i]);
+            const bool accented = i > 0 && static_cast<unsigned char>(text[i - 1]) == 0xC3 && c >= 0x80 && c < 0x9F;
+            if ((c >= 'A' && c <= 'Z') || accented) text[i] = static_cast<char>(c + 0x20);
+        }
+        return text;
+    }
 
     grpc::Status Enter(grpc::ServerContext* context, const std::string& name, std::unique_lock<std::mutex>& lock,
                        std::string& who) {
@@ -280,19 +334,22 @@ private:
         const std::string prefix = "Bearer token-";
         if (last_token_.rfind(prefix, 0) != 0) return {grpc::StatusCode::UNAUTHENTICATED, "Sign in first."};
         who = last_token_.substr(prefix.size(), last_token_.find('-', prefix.size()) - prefix.size());
-        if (held_ == name) {
-            held_.clear();
-            waiting_ = true;
-            while (waiting_ && !context->IsCancelled())
+        if (const auto held = std::find(held_.begin(), held_.end(), name); held != held_.end()) {
+            held_.erase(held);
+            ++waiting_;
+            const int round = released_;
+            while (round == released_ && !context->IsCancelled())
                 changed_.wait_for(lock, std::chrono::milliseconds(5));
             if (context->IsCancelled()) {
+                if (round == released_) --waiting_;
                 ++cancelled;
                 return grpc::Status::CANCELLED;
             }
         }
-        if (refused_ == name) {
-            refused_.clear();
-            return refusal_;
+        if (const auto refusal = refusals_.find(name); refusal != refusals_.end()) {
+            const grpc::Status status = refusal->second;
+            refusals_.erase(refusal);
+            return status;
         }
         return grpc::Status::OK;
     }
@@ -331,9 +388,10 @@ private:
 
     std::mutex mutex_;
     std::condition_variable changed_;
-    std::string held_, refused_, last_token_;
-    grpc::Status refusal_;
-    bool waiting_ = false;
+    std::vector<std::string> held_;
+    int waiting_ = 0, released_ = 0;
+    std::map<std::string, grpc::Status> refusals_;
+    std::string last_token_;
 };
 
 inline pb::DatasetFileInfo File(const std::string& id, const std::string& path, int64_t bytes) {

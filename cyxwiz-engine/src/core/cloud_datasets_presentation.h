@@ -83,6 +83,9 @@ struct Filter {
 std::vector<size_t> Pick(std::span<const network::CloudDatasetInfo> datasets, const Filter& filter);
 // The account has more datasets than the screen lists; empty: it lists them all.
 std::string CutListText(size_t listed, size_t left_out);
+// The gateway ends the public list at 500 rows and does not say whether there
+// are more; empty: these are all that match `search`.
+std::string CutPublicText(size_t listed, const std::string& search);
 
 // View details
 std::vector<Fact> DetailFacts(const network::CloudDatasetInfo& dataset, int64_t now);
@@ -123,6 +126,8 @@ struct PublicRow {
 };
 // `own_username` is the signed-in account's; `owned`: it is in their own list.
 PublicRow MakePublicRow(const network::PublicDatasetInfo& dataset, const std::string& own_username, bool owned);
+// The rows with `text` in the name, the description or the publisher. Only for
+// the time until the gateway, which looks at every public dataset, answers.
 std::vector<size_t> PickPublic(std::span<const network::PublicDatasetInfo> datasets, const std::string& text);
 // http or https and nothing a shell could read as more than an address: the
 // address comes from other people.
@@ -138,6 +143,9 @@ struct ListState {
     network::CloudResult last;
     size_t total = 0;
     size_t shown = 0;        // after the search and the filters
+    // Public Datasets, where the gateway searches
+    bool searched = false;   // there is a search
+    bool answered = true;    // the rows are the gateway's answer to it
 };
 struct Message {
     std::string title;
@@ -184,6 +192,9 @@ AccessView MakeAccess(const network::CloudDatasetInfo& dataset, const AccessForm
 std::vector<std::string> Permissions(const AccessForm& form);
 // The form's text as it is sent: without blanks around it.
 std::string Trimmed(const std::string& text);
+// What the description is counted and sent as: on one line, like the gateway
+// keeps it.
+std::string Description(const AccessForm& form);
 
 struct ShareRow {
     std::string id;

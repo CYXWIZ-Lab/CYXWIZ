@@ -1,5 +1,6 @@
 #include "datastream_client.h"
 #include "common/server_address.h"
+#include "../core/one_line_text.h"
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -9,6 +10,8 @@
 
 namespace network {
 namespace {
+
+using cyxwiz::OneLineText;
 // Avoid touching the owner's thread handle from an early or concurrent callback.
 thread_local DataStreamClient* batch_worker = nullptr;
 
@@ -35,11 +38,6 @@ void CallCanceller::Cancel() {
     std::lock_guard<std::mutex> lock(mutex_);
     cancelled_ = true;
     for (grpc::ClientContext* call : running_) call->TryCancel();
-}
-
-bool CallCanceller::Cancelled() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return cancelled_;
 }
 
 // Helper: format bytes as human-readable
@@ -152,7 +150,7 @@ void DataStreamClient::AddAuthMetadata(grpc::ClientContext& context) {
 
 void DataStreamClient::SetLastError(std::string text) {
     std::lock_guard<std::mutex> lock(mutex_);
-    last_error_ = std::move(text);
+    last_error_ = OneLineText(text);
 }
 
 template <typename Request, typename Response>
@@ -187,7 +185,7 @@ CloudResult DataStreamClient::Call(const char* name, Limit limit,
     // Out of time, or the connection was lost: the change may have arrived.
     const CloudProblem problem = ProblemOf(status.error_code());
     const bool unsure = limit.change && problem == CloudProblem::Unreachable;
-    return {unsure ? CloudProblem::MayBeDone : problem, status.error_message()};
+    return {unsure ? CloudProblem::MayBeDone : problem, OneLineText(status.error_message())};
 }
 
 TrustLevel DataStreamClient::ConvertTrustLevel(cyxcloud::datastream::TrustLevel proto) {
@@ -201,12 +199,15 @@ TrustLevel DataStreamClient::ConvertTrustLevel(cyxcloud::datastream::TrustLevel 
     }
 }
 
+// What people typed goes to the screen, the log and the project: these
+// conversions make one line of it, whatever the server let through.
+
 CloudDatasetInfo DataStreamClient::ConvertDatasetInfo(const cyxcloud::datastream::DatasetInfo& proto) {
     CloudDatasetInfo info;
-    info.id = proto.id();
-    info.name = proto.name();
+    info.id = OneLineText(proto.id());
+    info.name = OneLineText(proto.name());
     info.owner_id = proto.owner_id();
-    info.description = proto.description();
+    info.description = OneLineText(proto.description());
     info.total_size_bytes = proto.total_size_bytes();
     info.file_count = proto.file_count();
     info.trust_level = ConvertTrustLevel(proto.trust_level());
@@ -215,12 +216,12 @@ CloudDatasetInfo DataStreamClient::ConvertDatasetInfo(const cyxcloud::datastream
     info.updated_at = proto.updated_at();
     info.schema_json = proto.schema_json();
     info.visibility = proto.visibility();
-    info.license = proto.license();
+    info.license = OneLineText(proto.license());
     info.undo_until = proto.undo_until();
-    info.published_by = proto.published_by();
+    info.published_by = OneLineText(proto.published_by());
     info.share_count = proto.share_count();
     info.owned = proto.owned();
-    info.source_path = proto.source_path();
+    info.source_path = OneLineText(proto.source_path());
 
     if (!proto.content_hash().empty()) {
         info.content_hash.assign(proto.content_hash().begin(), proto.content_hash().end());
@@ -231,8 +232,8 @@ CloudDatasetInfo DataStreamClient::ConvertDatasetInfo(const cyxcloud::datastream
 
 CloudFileInfo DataStreamClient::ConvertFileInfo(const cyxcloud::datastream::DatasetFileInfo& proto) {
     CloudFileInfo info;
-    info.id = proto.id();
-    info.path = proto.path_in_dataset();
+    info.id = OneLineText(proto.id());
+    info.path = OneLineText(proto.path_in_dataset());
     info.size_bytes = proto.size_bytes();
     info.file_index = proto.file_index();
 
@@ -245,21 +246,21 @@ CloudFileInfo DataStreamClient::ConvertFileInfo(const cyxcloud::datastream::Data
 
 PublicDatasetInfo DataStreamClient::ConvertPublicDatasetInfo(const cyxcloud::datastream::PublicDatasetInfo& proto) {
     PublicDatasetInfo info;
-    info.id = proto.id();
-    info.name = proto.name();
-    info.version = proto.version();
-    info.official_url = proto.official_url();
-    info.paper_url = proto.paper_url();
-    info.license = proto.license();
+    info.id = OneLineText(proto.id());
+    info.name = OneLineText(proto.name());
+    info.version = OneLineText(proto.version());
+    info.official_url = OneLineText(proto.official_url());
+    info.paper_url = OneLineText(proto.paper_url());
+    info.license = OneLineText(proto.license());
     info.cached = proto.cached();
-    info.cached_dataset_id = proto.cached_dataset_id();
-    info.description = proto.description();
+    info.cached_dataset_id = OneLineText(proto.cached_dataset_id());
+    info.description = OneLineText(proto.description());
     info.total_size_bytes = proto.total_size_bytes();
     info.file_count = proto.file_count();
-    info.published_by = proto.published_by();
+    info.published_by = OneLineText(proto.published_by());
 
     for (const auto& v : proto.verified_by()) {
-        info.verified_by.push_back(v);
+        info.verified_by.push_back(OneLineText(v));
     }
 
     return info;
@@ -400,7 +401,7 @@ CloudResult DataStreamClient::DeleteDataset(const std::string& dataset_id, bool&
     if (!result) return result;
     if (!response.success()) {
         SetLastError(response.error());
-        return {CloudProblem::Refused, response.error()};
+        return {CloudProblem::Refused, OneLineText(response.error())};
     }
     out_still_public = response.still_public();
     return result;
@@ -466,7 +467,8 @@ CloudResult DataStreamClient::ListDatasetShares(const std::string& dataset_id, s
     out_shares.clear();
     out_shares.reserve(response.shares_size());
     for (const auto& s : response.shares()) {
-        out_shares.push_back({s.share_id(), s.label(), {s.permissions().begin(), s.permissions().end()}, s.created_at()});
+        out_shares.push_back({s.share_id(), OneLineText(s.label()), {s.permissions().begin(), s.permissions().end()},
+                              s.created_at()});
     }
     return result;
 }
@@ -638,10 +640,10 @@ CloudResult DataStreamClient::VerifyDataset(const std::string& dataset_id,
     out_result.manifest_valid = response.manifest_valid();
     out_result.all_files_valid = response.all_files_valid();
     out_result.computed_trust_level = ConvertTrustLevel(response.computed_trust_level());
-    out_result.message = response.message();
+    out_result.message = OneLineText(response.message());
 
     if (response.has_public_match()) {
-        out_result.public_match_name = response.public_match().name();
+        out_result.public_match_name = OneLineText(response.public_match().name());
         out_result.public_match_confidence = response.public_match().confidence();
     }
     return result;
@@ -857,7 +859,7 @@ void DataStreamClient::StreamingThread(const std::string& dataset_id,
 
     if (!status.ok()) {
         if (on_error) {
-            on_error(status.error_message());
+            on_error(OneLineText(status.error_message()));
         }
     } else if (on_complete) {
         on_complete(total_batches_.load());

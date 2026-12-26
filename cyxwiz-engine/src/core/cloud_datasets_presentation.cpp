@@ -1,6 +1,7 @@
 #include "cloud_datasets_presentation.h"
 
 #include "cloud_dataset_file_format.h"
+#include "one_line_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -21,6 +22,7 @@ using network::TrustLevel;
 namespace {
 
 constexpr int64_t kHour = 3600;
+constexpr size_t kPublicRows = 500;  // the gateway's longest public list
 constexpr const char* kLicenses[] = {"CC0", "CC BY 4.0", "CC BY-NC 4.0", "MIT"};
 
 std::string Lower(std::string text) {
@@ -261,6 +263,13 @@ std::string CutListText(size_t listed, size_t left_out) {
            " datasets are listed here. The search and the filters look at these only.";
 }
 
+std::string CutPublicText(size_t listed, const std::string& search) {
+    if (listed < kPublicRows) return {};
+    const std::string newest = "The newest " + Thousands(static_cast<int64_t>(listed));
+    return search.empty() ? newest + " public datasets are listed here, and there may be more. The search finds the rest."
+                          : newest + " matches are listed here, and there may be more. A longer search finds the rest.";
+}
+
 std::vector<Fact> DetailFacts(const CloudDatasetInfo& dataset, int64_t now) {
     std::vector<Fact> facts;
     AddFact(facts, "Description", dataset.description);
@@ -369,20 +378,20 @@ std::optional<Message> InsteadOfRows(const ListState& state) {
     if (!state.connected)
         return Message{"CyxCloud is not connected",
                        "Check the server address in Preferences > Servers, then try again.", false, true};
-    if (state.total == 0) {
+    if (state.shown > 0) return std::nullopt;
+    if (state.total == 0 || !state.answered) {
         if (!state.last) return Message{"The list could not be loaded", Sentence(state.last), false, true};
         if (!state.loaded) return Message{"Loading datasets...", {}, false, false};
-        if (state.is_public)
-            return Message{"No public datasets yet",
-                           "What people make public appears here for everyone with an account.", false, false};
-        return Message{"No datasets yet", "Upload a folder with the command: cyxcloud dataset put", false, false};
+        if (!state.answered) return Message{"Searching all public datasets...", {}, false, false};
     }
-    if (state.shown == 0)
-        return Message{"No dataset matches",
-                       state.is_public ? "Clear the search to see them all."
-                                       : "Clear the search, choose Any trust level or tick Show shared.",
-                       false, false};
-    return std::nullopt;
+    if (state.is_public && state.searched)
+        return Message{"No dataset matches", "Clear the search to see the list again.", false, false};
+    if (state.is_public)
+        return Message{"No public datasets yet",
+                       "What people make public appears here for everyone with an account.", false, false};
+    if (state.total == 0)
+        return Message{"No datasets yet", "Upload a folder with the command: cyxcloud dataset put", false, false};
+    return Message{"No dataset matches", "Clear the search, choose Any trust level or tick Show shared.", false, false};
 }
 
 // ---- Who can see <name>?
@@ -424,7 +433,7 @@ AccessView MakeAccess(const CloudDatasetInfo& dataset, const AccessForm& form, s
         }
         case Who::Everyone: {
             view.step = SaveStep::Publish;
-            const size_t length = Characters(Trimmed(form.about));
+            const size_t length = Characters(Description(form));
             if (length == 0) view.blocked_reason = "Say what it is, for other people.";
             else if (length > kMaxDescription)
                 view.blocked_reason = "Shorten the text: it has " + std::to_string(length) + " of at most " +
@@ -437,6 +446,8 @@ AccessView MakeAccess(const CloudDatasetInfo& dataset, const AccessForm& form, s
     view.can_save = view.blocked_reason.empty();
     return view;
 }
+
+std::string Description(const AccessForm& form) { return Trimmed(OneLineText(form.about)); }
 
 std::vector<std::string> Permissions(const AccessForm& form) {
     std::vector<std::string> permissions;

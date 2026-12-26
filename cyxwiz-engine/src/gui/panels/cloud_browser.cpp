@@ -11,8 +11,6 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
-#include <future>
-#include <thread>
 #include <utility>
 
 namespace gui {
@@ -23,6 +21,7 @@ namespace {
 
 constexpr int kPage = 100;       // the gateway's own page size
 constexpr size_t kMaxRows = 5000;
+constexpr auto kTypingPause = std::chrono::milliseconds(300);
 
 }  // namespace
 
@@ -82,6 +81,7 @@ void CloudBrowserPanel::Update() {
         if (mine_result_.problem == network::CloudProblem::SignIn) RefreshMine();
         if (public_result_.problem == network::CloudProblem::SignIn) RefreshPublic();
     }
+    AskPublic();
 }
 
 void CloudBrowserPanel::Connect() {
@@ -120,7 +120,10 @@ void CloudBrowserPanel::Forget() {
     storage_ = {};
     mine_result_ = public_result_ = {};
     mine_loaded_ = public_loaded_ = false;
-    mine_number_ = public_number_ = listings_->load();
+    mine_number_ = listings_->load();
+    public_asked_.clear();
+    public_answered_.clear();
+    public_due_ = public_running_ = false;
     rows_changed_ = true;
     selected_id_.clear();
     reported_.clear();
@@ -146,6 +149,7 @@ void CloudBrowserPanel::Start(Job job) {
                 spdlog::error("Cloud Browser: {}", e.what());
                 apply = [this] {
                     dialog_.busy = false;
+                    public_running_ = false;
                     Say(view::Sentence({network::CloudProblem::Other, {}}), true);
                 };
             }
@@ -179,32 +183,27 @@ CloudBrowserPanel::MineAnswer CloudBrowserPanel::FetchMine(const Cloud& cloud) {
     return answer;
 }
 
-CloudBrowserPanel::PublicAnswer CloudBrowserPanel::FetchPublic(const Cloud& cloud) {
-    PublicAnswer answer;
-    answer.number = ++*cloud.listings;
-    answer.result = cloud.client->ListPublicDatasets(answer.datasets, {}, cloud.reads.get());
-    return answer;
-}
-
-// A lookup that has started cannot be ended, but waiting for it can.
-cyxwiz::auth::UserLookup CloudBrowserPanel::FindUser(const Cloud& cloud, const std::string& email) {
-    std::packaged_task<cyxwiz::auth::UserLookup()> lookup([find = cloud.find_user, email] { return find(email); });
-    auto answer = lookup.get_future();
-    std::thread(std::move(lookup)).detach();
-    while (answer.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready)
-        if (cloud.reads->Cancelled()) return {};
-    return answer.get();
-}
-
 void CloudBrowserPanel::RefreshMine() {
     Start([this](const Cloud& cloud) -> Apply {
         return [this, answer = FetchMine(cloud)]() mutable { Take(std::move(answer)); };
     });
 }
 
-void CloudBrowserPanel::RefreshPublic() {
-    Start([this](const Cloud& cloud) -> Apply {
-        return [this, answer = FetchPublic(cloud)]() mutable { Take(std::move(answer)); };
+void CloudBrowserPanel::AskPublic() {
+    const auto now = std::chrono::steady_clock::now();
+    if (std::string text = view::Trimmed(search_); text != typed_) {
+        typed_ = std::move(text);
+        typed_at_ = now;
+    }
+    const bool search = visible_ && public_tab_ && typed_ != public_asked_ && now - typed_at_ >= kTypingPause;
+    if (!connected_ || public_running_ || !(public_due_ || search)) return;
+    public_due_ = false;
+    public_running_ = true;
+    public_asked_ = typed_;
+    Start([this, text = typed_](const Cloud& cloud) -> Apply {
+        PublicAnswer answer;
+        answer.result = cloud.client->ListPublicDatasets(answer.datasets, text, cloud.reads.get());
+        return [this, answer = std::move(answer)]() mutable { Take(std::move(answer)); };
     });
 }
 
@@ -228,15 +227,21 @@ void CloudBrowserPanel::Take(MineAnswer answer) {
 }
 
 void CloudBrowserPanel::Take(PublicAnswer answer) {
-    if (answer.number <= public_number_) return;
-    public_number_ = answer.number;
+    public_running_ = false;
+    if (public_loaded_ && public_answered_ == typed_ && public_asked_ != typed_) {
+        // The search was taken back meanwhile, and the rows for what is typed now are still here.
+        public_asked_ = public_answered_;
+        return;
+    }
     public_result_ = std::move(answer.result);
     if (!public_result_) {
-        if (!public_.empty())
+        // What was said about a change stays; a search is what the user does now.
+        if (!public_.empty() && (notice_.empty() || public_asked_ != public_answered_))
             Say("The public datasets could not be refreshed. " + view::Sentence(public_result_), true);
         return;
     }
     public_ = std::move(answer.datasets);
+    public_answered_ = public_asked_;
     public_loaded_ = true;
     rows_changed_ = true;
 }
@@ -272,7 +277,7 @@ void CloudBrowserPanel::DialogClosed() {
 
 void CloudBrowserPanel::Finish(uint64_t dialog, Outcome outcome) {
     if (outcome.mine) Take(std::move(*outcome.mine));
-    if (outcome.publics) Take(std::move(*outcome.publics));
+    if (outcome.public_too) RefreshPublic();
     const bool open = IsOpen(dialog);
     if (open) dialog_.busy = false;
     if (open && outcome.shares) dialog_.shares = std::move(*outcome.shares);
@@ -357,7 +362,7 @@ void CloudBrowserPanel::AskWhoCanSee(const network::CloudDatasetInfo& dataset) {
         if (result) result = cloud.client->ListDatasetShares(id, shares, cloud.reads.get());
         if (!result) return [this, result] { Say(view::Sentence(result), true); };
         if (std::string changed = view::StillPublicNotice(now); !changed.empty()) {
-            Outcome outcome{std::move(changed), {}, FetchMine(cloud), FetchPublic(cloud), {}};
+            Outcome outcome{std::move(changed), {}, FetchMine(cloud), true, {}};
             return [this, outcome = std::move(outcome)]() mutable { Finish(0, std::move(outcome)); };
         }
         return [this, now = std::move(now), shares = std::move(shares)]() mutable {
@@ -398,7 +403,8 @@ void CloudBrowserPanel::SaveWhoCanSee() {
                 break;
             }
             case view::SaveStep::Share: {
-                const cyxwiz::auth::UserLookup person = FindUser(cloud, email);
+                // Cannot be cancelled, but gives up by itself; the share after it can.
+                const cyxwiz::auth::UserLookup person = cloud.find_user(email);
                 outcome.error = view::LookupSentence(person.status, person.error);
                 if (outcome.error.empty())
                     outcome.error =
@@ -407,7 +413,7 @@ void CloudBrowserPanel::SaveWhoCanSee() {
             }
             case view::SaveStep::Publish: {
                 network::CloudDatasetInfo now;
-                const auto result = cloud.client->PublishDataset(id, view::Trimmed(form.about), form.license,
+                const auto result = cloud.client->PublishDataset(id, view::Description(form), form.license,
                                                                  form.rights, now, changes);
                 outcome.error = view::Sentence(result);
                 if (result) outcome.notice = view::PublishedNotice(now, std::time(nullptr));
@@ -419,7 +425,7 @@ void CloudBrowserPanel::SaveWhoCanSee() {
         std::vector<network::DatasetShare> left;
         if (!outcome.error.empty() && cloud.client->ListDatasetShares(id, left, reads)) outcome.shares = std::move(left);
         outcome.mine = FetchMine(cloud);
-        if (step != view::SaveStep::Share) outcome.publics = FetchPublic(cloud);
+        outcome.public_too = step != view::SaveStep::Share;
         return [this, serial, outcome = std::move(outcome)]() mutable { Finish(serial, std::move(outcome)); };
     });
 }
@@ -457,7 +463,7 @@ void CloudBrowserPanel::MakePrivateAgain(const network::CloudDatasetInfo& datase
         outcome.error = view::Sentence(result);
         if (result) outcome.notice = view::PrivateAgainNotice(now);
         outcome.mine = FetchMine(cloud);
-        outcome.publics = FetchPublic(cloud);
+        outcome.public_too = true;
         return [this, outcome = std::move(outcome)]() mutable { Finish(0, std::move(outcome)); };
     });
 }
@@ -488,7 +494,7 @@ void CloudBrowserPanel::Remove() {
         outcome.error = view::Sentence(result);
         outcome.notice = view::RemovedNotice(dataset, still_public);
         outcome.mine = FetchMine(cloud);
-        outcome.publics = FetchPublic(cloud);
+        outcome.public_too = true;
         return [this, outcome = std::move(outcome)]() mutable { Finish(0, std::move(outcome)); };
     });
 }
@@ -515,6 +521,8 @@ view::ListState CloudBrowserPanel::StateOf(bool is_public) const {
     state.last = is_public ? public_result_ : mine_result_;
     state.total = is_public ? public_.size() : mine_.size();
     state.shown = is_public ? public_rows_.size() : mine_rows_.size();
+    state.searched = !typed_.empty();
+    state.answered = !is_public || public_answered_ == typed_;
     return state;
 }
 

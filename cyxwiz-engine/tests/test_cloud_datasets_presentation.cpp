@@ -3,6 +3,7 @@
 // one plain sentence.
 #include "core/cloud_dataset_file_format.h"
 #include "core/cloud_datasets_presentation.h"
+#include "core/one_line_text.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -258,6 +259,12 @@ void CheckDialog() {
     form.about.clear();
     for (size_t i = 0; i < kMaxDescription; ++i) form.about += "\xC3\xA9";  // 1000 bytes, 500 characters
     Check(publish().can_save, "characters are counted, not bytes");
+    // What is counted is what is sent: on one line, without blanks around it.
+    form.about = "\x1b\n" + std::string(249, 'a') + "\r\n" + std::string(249, 'b') + "\t\v";
+    Check(publish().can_save, "500 characters fit, however they were typed");
+    Same(Description(form), std::string(249, 'a') + "  " + std::string(249, 'b'));
+    form.about = "\v\x1b";
+    Same(publish().blocked_reason, "Say what it is, for other people.");
     Check(Licenses().size() == 4, "four licenses");
 
     // A shared dataset opens on its people; Only me ends every share.
@@ -382,10 +389,36 @@ void CheckMessages() {
     Same(InsteadOfRows(state)->title, "No datasets yet");
     state.is_public = true;
     Same(InsteadOfRows(state)->title, "No public datasets yet");
-    state.total = 2;
-    Same(InsteadOfRows(state)->title, "No dataset matches");
+    // The gateway searches the public ones. Until it has answered, the rows are
+    // those of the last search, and none among them says nothing about the rest.
+    state.searched = true;
+    message = InsteadOfRows(state);
+    Same(message->title, "No dataset matches");
+    Same(message->hint, "Clear the search to see the list again.");
+    state.answered = false;
+    for (const size_t total : {0, 2}) {
+        state.total = total;
+        Same(InsteadOfRows(state)->title, "Searching all public datasets...");
+    }
+    state.last = {CloudProblem::Unreachable, {}};
+    Same(InsteadOfRows(state)->title, "The list could not be loaded");
+    Check(InsteadOfRows(state)->offer_retry, "a failed search can be tried again");
     state.shown = 1;
     Check(!InsteadOfRows(state), "rows: the table");
+    state = {.signed_in = true, .connected = true, .loaded = true, .total = 2, .searched = true};
+    Same(InsteadOfRows(state)->title, "No dataset matches");
+    Check(InsteadOfRows(state)->hint.find("Any trust level") != std::string::npos, "one's own list has filters too");
+
+    Same(CutPublicText(499, ""), "");
+    Same(CutPublicText(500, ""),
+         "The newest 500 public datasets are listed here, and there may be more. The search finds the rest.");
+    Same(CutPublicText(500, "leaf"),
+         "The newest 500 matches are listed here, and there may be more. A longer search finds the rest.");
+}
+
+void CheckOneLine() {
+    Same(cyxwiz::OneLineText("a\nb\tc\x1b[2Jd\x7f" "e\xC2\x9B" "f"), "a b c [2Jd e f");
+    Same(cyxwiz::OneLineText("\xC3\x96lpumpe \xC2\xB7 \xE2\x82\xAC 5\xC2"), "\xC3\x96lpumpe \xC2\xB7 \xE2\x82\xAC 5\xC2");
 }
 
 void CheckSentences() {
@@ -496,6 +529,7 @@ int main() {
     CheckRemovalFromDrive();
     CheckPublicRows();
     CheckMessages();
+    CheckOneLine();
     CheckSentences();
     CheckNotices();
     CheckFilePaths();

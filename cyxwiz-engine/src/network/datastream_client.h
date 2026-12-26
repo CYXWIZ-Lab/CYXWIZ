@@ -47,7 +47,6 @@ using UploadProgressCallback = std::function<void(int64_t bytes_sent, int64_t to
 class CallCanceller {
 public:
     void Cancel();
-    bool Cancelled();
 
 private:
     friend class DataStreamClient;

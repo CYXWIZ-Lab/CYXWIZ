@@ -82,7 +82,8 @@ void DataInputDialog::RefreshCloudDatasets() {
     const std::string node_datasets[] = {cloud_remembered_.dataset_id, cloud_selected_dataset_};
     std::thread([client, task, node_datasets] {
         std::vector<network::CloudDatasetInfo> datasets;
-        const bool ok = static_cast<bool>(client->ListDatasets(datasets, 100, 0, /*include_shared=*/true));
+        const auto listed = client->ListDatasets(datasets, 100, 0, /*include_shared=*/true);
+        const bool ok = static_cast<bool>(listed);
         std::string missing_id, missing;
         for (const std::string& id : node_datasets) {
             const auto is_it = [&id](const network::CloudDatasetInfo& d) { return d.id == id; };
@@ -103,7 +104,7 @@ void DataInputDialog::RefreshCloudDatasets() {
             task->missing_id = std::move(missing_id);
             task->missing = std::move(missing);
         } else {
-            task->error = client->GetLastError();
+            task->error = cyxwiz::cloud_datasets_view::Sentence(listed);
         }
         task->ok = ok;
         task->done = true;
@@ -122,7 +123,8 @@ void DataInputDialog::RefreshCloudFiles(const std::string& dataset_id) {
     std::thread([client, task, dataset_id] {
         network::CloudDatasetInfo info;
         std::vector<network::CloudFileInfo> files;
-        const bool ok = static_cast<bool>(client->GetDatasetInfo(dataset_id, info, files));
+        const auto found = client->GetDatasetInfo(dataset_id, info, files);
+        const bool ok = static_cast<bool>(found);
         std::lock_guard<std::mutex> lock(task->mutex);
         if (ok) {
             for (const auto& f : files) {
@@ -133,7 +135,7 @@ void DataInputDialog::RefreshCloudFiles(const std::string& dataset_id) {
                 task->files.push_back(std::move(in));
             }
         } else {
-            task->error = client->GetLastError();
+            task->error = cyxwiz::cloud_datasets_view::Sentence(found);
         }
         task->ok = ok;
         task->done = true;
@@ -184,7 +186,7 @@ void DataInputDialog::PollCloudLists() {
                     cloud_files_ = std::move(task->files);
                     cloud_files_error_.clear();
                 } else {
-                    cloud_files_error_ = task->error.empty() ? "File request failed." : task->error;
+                    cloud_files_error_ = task->error;
                 }
             }
         }

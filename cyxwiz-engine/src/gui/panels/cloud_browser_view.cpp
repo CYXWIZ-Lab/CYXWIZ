@@ -120,14 +120,13 @@ bool BeginRows(const char* id, std::initializer_list<TableColumn> columns, float
 
 // `text` in one line of the cell; all of it on hover when it does not fit.
 void OneLine(const std::string& text, const ImVec4& colour, float width = 0.0f) {
-    const std::string line = text.substr(0, text.find_first_of("\r\n"));
     if (width <= 0.0f) width = ImGui::GetContentRegionAvail().x;
-    std::string shown = line;
-    if (ImGui::CalcTextSize(line.c_str()).x > width) {
-        const char* rest = line.c_str();
+    std::string shown = text;
+    if (ImGui::CalcTextSize(text.c_str()).x > width) {
+        const char* rest = text.c_str();
         ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), std::max(1.0f, width - ImGui::CalcTextSize("...").x), 0.0f,
-                                        line.c_str(), nullptr, &rest);
-        shown = line.substr(0, static_cast<size_t>(rest - line.c_str())) + "...";
+                                        text.c_str(), nullptr, &rest);
+        shown = text.substr(0, static_cast<size_t>(rest - text.c_str())) + "...";
     }
     ImGui::TextColored(colour, "%s", shown.c_str());
     if (shown != text) ui::Tooltip(text.c_str());
@@ -216,7 +215,7 @@ void CloudBrowserPanel::Render() {
         if (std::exchange(rows_changed_, false)) {
             filter_.text = search_;
             mine_rows_ = view::Pick(mine_, filter_);
-            public_rows_ = view::PickPublic(public_, search_);
+            public_rows_ = view::PickPublic(public_, public_answered_ == typed_ ? std::string() : typed_);
             public_details_ = std::any_of(public_rows_.begin(), public_rows_.end(), [this](size_t i) {
                 const view::PublicRow row = view::MakePublicRow(public_[i], account_.username, false);
                 return !row.facts.empty() || !row.links.empty();
@@ -229,8 +228,9 @@ void CloudBrowserPanel::Render() {
                 public_tab_ = is_public;
                 if (account_.signed_in && connected_) DrawToolbar(is_public);
                 ImGui::Spacing();
-                if (const std::string cut = view::CutListText(mine_.size(), mine_left_out_); !is_public && !cut.empty())
-                    ui::NoticeLine(cut, ui::CurrentTokens().warning);
+                const std::string cut = is_public ? view::CutPublicText(public_.size(), public_answered_)
+                                                  : view::CutListText(mine_.size(), mine_left_out_);
+                if (!cut.empty()) ui::NoticeLine(cut, ui::CurrentTokens().warning);
                 if (const auto message = view::InsteadOfRows(StateOf(is_public))) DrawInstead(*message);
                 else if (is_public) DrawPublic();
                 else DrawMine();

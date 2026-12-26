@@ -68,10 +68,11 @@ dataset can be listed, read and streamed by every signed-in account.
 
 | Call | What it does |
 | --- | --- |
-| `SetDatasetVisibility` | `make_public = true` publishes; it needs a `description` of 1 to 500 characters, a `license` (`CC0`, `CC BY 4.0`, `CC BY-NC 4.0` or `MIT`) and `rights_confirmed`. `make_public = false` makes it private again, within 24 hours |
+| `SetDatasetVisibility` | `make_public = true` publishes; it needs a `description` of 1 to 500 characters, a `license` (`CC0`, `CC BY 4.0`, `CC BY-NC 4.0` or `MIT`) and `rights_confirmed`. A dataset that is already public is refused and keeps its description and license. `make_public = false` makes it private again, within 24 hours |
+| `ListPublicDatasets` | The newest public datasets, at most 500. The answer does not say whether there are more: 500 rows mean that there may be. `name_filter` searches all public datasets, in the name, the description and the publisher's username |
 | `ShareDataset` | Shares with one account id. `permissions`: `read`, `stream`; none means both. `label` is what the owner typed (an email address) |
 | `ListDatasetShares`, `RemoveDatasetShare` | The people a dataset is shared with, for its owner only, and ending one share |
-| `ReportDataset` | Reports a dataset to the administrators, with an optional `reason` of up to 500 characters |
+| `ReportDataset` | Reports a public dataset to the administrators, with an optional `reason` of up to 500 characters. A private dataset cannot be reported |
 | `DeleteDataset` | Private, or public for less than 24 hours: erased from every storage node. Public for longer: it leaves the owner's list, stays public and still counts towards the owner's storage (`still_public = true`) |
 
 - `DatasetInfo` carries `visibility` (`private` or `public`), `license`,
@@ -82,10 +83,15 @@ dataset can be listed, read and streamed by every signed-in account.
   Drive. Deleting such a dataset leaves the files in Drive.
 - `ListDatasetsResponse` carries what the account stores and may store:
   `storage_used_bytes` and `storage_limit_bytes` (0: no limit).
+- An account can have 1,000 datasets, and 100 of them can be public. Whoever
+  runs the gateway can set other limits. An account's own list is never cut.
+- Names, descriptions, labels, reasons and file paths hold no control
+  characters. Line breaks and tabs in a description or a reason become
+  spaces before the characters are counted; anything else is refused.
 - A refusal says why in one sentence: `INVALID_ARGUMENT` (something is
-  missing), `FAILED_PRECONDITION` (the 24 hours are over, or the files are
-  encrypted with the owner's own key), `NOT_FOUND`, `ALREADY_EXISTS` (the
-  name is in use).
+  missing or not allowed), `FAILED_PRECONDITION` (the 24 hours are over, the
+  data is already public, or the files are encrypted with the owner's own
+  key), `NOT_FOUND`, `ALREADY_EXISTS` (the name is in use).
 - A gateway from before these calls answers `UNIMPLEMENTED` and leaves
   `visibility` empty.
 - A file's path inside a dataset starts with the first folder or the file

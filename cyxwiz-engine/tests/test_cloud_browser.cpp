@@ -8,6 +8,7 @@
 #include "core/async_task_manager.h"
 #include "core/cloud_connection.h"
 #include "core/cloud_dataset_file_format.h"
+#include "core/one_line_text.h"
 #include "core/user_folders.h"
 #include "gui/node_config_dialog.h"
 #include "gui/node_editor.h"
@@ -72,6 +73,8 @@ struct CloudBrowserTestAccess {
     void Report(const std::string& id, const std::string& name) { p.Report(id, name); }
     void EndReads() { p.EndReads(); }
     void Close() { p.CloseDialog(); }
+    // The public rows are the gateway's answer to what is in the search field.
+    bool Answered() const { return p.public_answered_ == view::Trimmed(p.search_); }
     void Search(const char* text) {
         std::snprintf(p.search_, sizeof(p.search_), "%s", text);
         p.rows_changed_ = true;
@@ -155,6 +158,8 @@ struct Accounts {
             if (last_lookup == "slow@example.com") {
                 asked_slow = true;
                 while (!answer_slow) std::this_thread::sleep_for(1ms);
+                res.set_content(R"({"id":"slow","username":"slow"})", "application/json");
+                return;
             }
             if (last_lookup == "page@example.com") {  // not the account server, but it answers
                 res.set_content("<html>Welcome</html>", "text/html");
@@ -296,6 +301,167 @@ void PublicList(gui::CloudBrowserPanel& panel) {
     Check(Has(Drawn(panel), "factory-valves"), "back on My Datasets");
 }
 
+// The gateway answers the newest 500 public datasets, and searches them all.
+void PublicSearch(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
+    Access a{panel};
+    const auto before = gateway.service.With([](auto& g) {
+        const auto all = g.datasets;
+        for (int i = 0; i < 600; ++i) {
+            cloud_fixture::Dataset d;
+            d.id = "pub-" + std::to_string(i);
+            d.name = i == 0 ? "\xC3\x96lpumpe" : "set-" + std::to_string(i);
+            d.owner = d.username = "cyxwiz";
+            d.is_public = true;
+            d.published = 1 + i;
+            g.datasets.push_back(d);
+        }
+        return all;
+    });
+    const auto asked = [&] { return gateway.service.With([](auto& g) { return g.public_searches; }); };
+    const auto answered = [&](const std::string& what) {
+        Check(Until(panel, [&] { return a.Answered() && a.Idle(); }), "answered in time: " + what);
+    };
+    const auto wait = [&](std::chrono::milliseconds time) {
+        const auto start = std::chrono::steady_clock::now();
+        Until(panel, [&] { return std::chrono::steady_clock::now() - start > time; });
+    };
+    a.Refresh();
+    Settle(panel, "a long public list");
+    ShowTab(1);
+    std::string text = Drawn(panel);
+    Check(a.Public().size() == 500 && a.Public()[0].name == "set-599", "the newest 500");
+    Check(Has(text, "The newest 500 public datasets are listed here, and there may be more."), "and the screen says so: " + text);
+
+    // Typing asks nothing, and then once. Until the answer nobody says that there is no such data.
+    const size_t first = asked().size();
+    for (const char* typed : {"T", "TEST", " TEST MOTOR"}) {
+        a.Search(typed);
+        a.Update();
+    }
+    Check(asked().size() == first, "nothing is sent while the user types");
+    text = Drawn(panel);
+    Check(Has(text, "Searching all public datasets...") && !Has(text, "No dataset matches"), "it is still searching: " + text);
+    answered("a search in the descriptions");
+    Check(asked().size() == first + 1 && asked().back() == "TEST MOTOR", "one call, with all that was typed");
+    text = Drawn(panel);
+    Check(a.Public().size() == 1 && Has(text, "bearing-vibration") && !Has(text, "may be more"),
+          "a row that was not among the 500 is found: " + text);
+
+    // One call at a time, and the last search wins.
+    gateway.service.Hold("ListPublicDatasets");
+    a.Search("set-1");
+    Check(Until(panel, [&] { return gateway.service.Waiting() == 1; }), "a slow search");
+    a.Search("TEST MOTOR");  // taken back
+    a.Update();
+    gateway.service.Release();
+    wait(500ms);
+    Check(a.Public().size() == 1 && asked().size() == first + 2, "the rows for this search are still there, and stay");
+    gateway.service.Hold("ListPublicDatasets");
+    a.Search("set-1");
+    Check(Until(panel, [&] { return gateway.service.Waiting() == 1; }), "a slow search");
+    a.Search("set-59");
+    wait(500ms);
+    Check(asked().size() == first + 3, "the next one waits until it is answered");
+    gateway.service.Release();
+    answered("the next search");
+    Check(asked().size() == first + 4 && asked().back() == "set-59", "then it is sent");
+    Check(a.Public().size() == 11 && a.Public().back().name == "set-59", "and its rows are the ones on the screen");
+
+    a.Search("nothing-like-it");
+    answered("a search without a match");
+    text = Drawn(panel);
+    Check(Has(text, "No dataset matches") && Has(text, "Clear the search to see the list again."), "no match says so: " + text);
+    a.Search("\xC3\xB6LPUMPE");  // the gateway knows more letters than this screen
+    answered("a search with an accent");
+    Check(Has(Drawn(panel), "lpumpe"), "what the gateway found is shown");
+    a.Search("set-");
+    answered("a search with many matches");
+    Check(Has(Drawn(panel), "The newest 500 matches are listed here, and there may be more."), "a long answer says so too");
+
+    // A search that fails says so, and is not repeated by itself.
+    gateway.service.Refuse("ListPublicDatasets", grpc::StatusCode::UNAVAILABLE, "Socket closed");
+    a.Search("leaf");
+    const size_t failing = asked().size();
+    Check(Until(panel, [&] { return asked().size() > failing && a.Idle(); }), "a search without an answer");
+    wait(500ms);
+    Check(asked().size() == failing + 1, "it is asked once");
+    text = Drawn(panel);
+    Check(Has(text, "The list could not be loaded") && Has(text, "Try again") && !Has(text, "No dataset matches"),
+          "nobody knows whether there is a match: " + text);
+    a.Refresh();
+    answered("the same search again");
+    Check(Has(Drawn(panel), "No dataset matches"), "now it is known");
+
+    // One's own list is whole, so its search is not the gateway's.
+    ShowTab(0);
+    Drawn(panel);
+    const size_t other = asked().size();
+    a.Search("motor");
+    wait(500ms);
+    Check(asked().size() == other, "a search in My Datasets asks nothing");
+    ShowTab(1);
+    Drawn(panel);
+    answered("the search of the other tab");
+    Check(a.Public().size() == 1, "the tab asks when it is opened");
+    // A change keeps the search.
+    a.Refresh();
+    Settle(panel, "refresh");
+    Check(a.Public().size() == 1 && asked().back() == "motor", "a refresh keeps the search");
+    a.Search("");
+    answered("the whole list");
+    Check(a.Public().size() == 500, "clearing the search shows the list again");
+    ShowTab(0);
+    Drawn(panel);
+    gateway.service.With([&](auto& g) { g.datasets = before; });
+    a.Refresh();
+    Settle(panel, "refresh");
+}
+
+// What other people typed is one line of text, whatever the gateway let through.
+void TextOfOthers(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
+    Access a{panel};
+    const std::string sent = "a\nb\tc\x1b[2Jd\x7f" "e\xC2\x9B" "f", clean = "a b c [2Jd e f";
+    const auto before = gateway.service.With([&](auto& g) {
+        const auto all = g.datasets;
+        for (auto& d : g.datasets) d.name = d.description = d.license = d.username = sent;
+        g.datasets[0].source_path = g.datasets[0].paths[2].mutable_path_in_dataset()->assign(sent + ".parquet");
+        g.datasets[1].shares["ben"].set_label(sent);
+        g.datasets[4].verified_by = sent;
+        return all;
+    });
+    a.Refresh();
+    Settle(panel, "refresh");
+    Check(a.Mine().size() == 5 && a.Public().size() == 2, "the lists arrive");
+    for (const auto& d : a.Mine()) {
+        Same(d.name, clean, "a name");
+        Same(d.description, clean, "a description");
+    }
+    for (const auto& d : a.Public()) {
+        for (const std::string& text : {d.name, d.description, d.license, d.published_by}) Same(text, clean, "public data");
+        if (d.id == "bearing") Same(d.verified_by.at(0), clean, "who verified it");
+    }
+    Check(!Has(Drawn(panel), "\x1b"), "the screen has no control characters");
+    a.Details("valves");
+    Settle(panel, "details");
+    Same(a.Dialog().dataset.source_path, clean + ".parquet", "the path in Drive");
+    Same(a.Dialog().files.at(2).path, clean + ".parquet", "a file's path");
+    a.Close();
+    Closed(panel);
+    a.AskWho("leaves");
+    Settle(panel, "ask who can see it");
+    Same(a.Dialog().shares.at(0).label, clean, "a share's label");
+    a.Close();
+    Closed(panel);
+    gateway.service.Refuse("GetDatasetInfo", grpc::StatusCode::NOT_FOUND, sent);
+    a.Use("valves", clean);
+    Settle(panel, "a refusal");
+    Same(a.Notice(), clean + ".", "the server's sentence");
+    Same(cyxwiz::cloud::Client()->GetLastError(), "GetDatasetInfo failed: " + clean, "and in the log");
+    gateway.service.With([&](auto& g) { g.datasets = before; });
+    a.Refresh();
+    Settle(panel, "refresh");
+}
+
 void Publishing(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
     Access a{panel};
     a.AskWho("valves");
@@ -305,7 +471,7 @@ void Publishing(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
     const int before = gateway.service.calls;
     a.Save();
     Check(gateway.service.calls == before && a.Open(Kind::Access), "nothing is sent before the form is complete");
-    a.Dialog().form.about = "  Readings from a valve.  ";
+    a.Dialog().form.about = " \n Readings from\na\tvalve.\r\n ";
     a.Dialog().form.license = "CC BY 4.0";
     a.Dialog().form.rights = true;
 
@@ -336,6 +502,24 @@ void Publishing(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
     Same(a.Notice(), "factory-valves is private again.", "after the undo");
     Same(a.Who("valves"), "Only you", "the row after the undo");
     Check(a.Public().size() == 2, "the public list lost it");
+
+    // An account can have 100 public datasets.
+    const auto datasets = gateway.service.With([](auto& g) {
+        const auto all = g.datasets;
+        g.datasets.insert(g.datasets.end(), 99, all[2]);
+        return all;
+    });
+    a.AskWho("valves");
+    Settle(panel, "ask who can see it");
+    a.Dialog().form = {view::Who::Everyone, "", true, true, "Readings from a valve.", "MIT", true};
+    a.Save();
+    Settle(panel, "one public dataset too many");
+    Same(a.Dialog().error, "An account can have 100 public datasets.", "the server's limit");
+    a.Close();
+    Closed(panel);
+    gateway.service.With([&](auto& g) { g.datasets = datasets; });
+    a.Refresh();
+    Settle(panel, "refresh");
 
     a.MakePrivate("words");  // an old row on the screen: the server decides
     Settle(panel, "undo too late");
@@ -452,6 +636,20 @@ void ChangedElsewhere(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& pa
         a.Close();
         Closed(panel);
     }
+    // Made public from here and there: what the other one wrote stays.
+    publish(-1);
+    a.Refresh();
+    Settle(panel, "refresh");
+    a.AskWho("valves");
+    Settle(panel, "ask who can see it");
+    a.Dialog().form = {view::Who::Everyone, "", true, true, "Written here.", "CC0", true};
+    publish(std::time(nullptr) + 3600);
+    a.Save();
+    Settle(panel, "publishing what is public");
+    Same(a.Dialog().error, "This data is already public.", "nothing is changed without a word");
+    Same(a.Find("valves")->license, "MIT", "the row has what is true");
+    a.Close();
+    Closed(panel);
     publish(-1);
     a.Refresh();
     Settle(panel, "refresh");
@@ -547,6 +745,7 @@ void LateAnswers(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) 
     Closed(panel);
 
     cut("DeleteDataset");
+    cut("ListPublicDatasets");  // the lists that are asked for after it do not hide what it says
     a.AskRemove("valves");
     Settle(panel, "ask to delete");
     a.Remove();
@@ -614,6 +813,10 @@ void ApplyInDataInput(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& pa
     Check(!input.View().can_apply, "data that is gone cannot be applied");
     Same(input.View().datasets_hint, "The dataset of this Data Input is not available. This dataset does not exist.", "and it says why");
     // Another one is chosen and applied: what was wrong with the first is past.
+    gateway.service.Refuse("GetDatasetInfo", grpc::StatusCode::FAILED_PRECONDITION, "This dataset is being deleted.");
+    input.Choose("valves", "f3");
+    Check(Until(panel, [&] { return input.Listed(); }), "a refusal arrives");
+    Same(input.View().files_hint, "Could not list files: This dataset is being deleted.", "the server's sentence for the files");
     input.Choose("valves", "f3");
     Check(Until(panel, [&] { return input.Listed(); }), "the files of another dataset arrive");
     Check(Has(input.View().datasets_hint, "is not available"), "until Apply the Data Input still uses the first");
@@ -621,6 +824,10 @@ void ApplyInDataInput(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& pa
     Same(node.parameters["cloud_dataset_id"], "valves", "another dataset is applied");
     Check(!Has(input.View().datasets_hint, "is not available"), "nothing is missing now: " + input.View().datasets_hint);
     gateway.service.With([](auto& g) { g.datasets[4].is_public = true; });
+    gateway.service.Refuse("ListDatasets", grpc::StatusCode::UNAVAILABLE, "Socket closed");
+    list(input);
+    Same(input.View().datasets_hint, "Could not list datasets: CyxCloud did not answer. Check your connection and try again.",
+         "a sentence for the list too");
 
     // An own dataset that is not on the list's first page.
     gateway.service.With([](auto& g) { AddOwn(g, 120); });
@@ -690,6 +897,10 @@ void Reporting(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
     Settle(panel, "a report");
     Same(a.Notice(), "Thank you. CYXWIZ will look at bearing-vibration.", "after a report");
     gateway.service.With([](auto& g) { Check(g.reports == std::vector<std::string>{"ana:bearing"}, "reported once"); });
+    // Its owner made it private after the list was loaded.
+    a.Report("pumps", "pump-sounds");
+    Settle(panel, "a report of private data");
+    Same(a.Notice(), "Only public data can be reported.", "the server decides");
 }
 
 void Removing(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
@@ -987,30 +1198,21 @@ void ClosingEndsQuestions(Accounts& accounts) {
     a.Gateway(gateway.address);
     accounts.SignIn("ana");
     Settle(*panel, "the lists");
-    a.AskWho("valves");
-    Settle(*panel, "ask who can see it");
-    a.Dialog().form.who = view::Who::OnePerson;
-    a.Dialog().form.email = "slow@example.com";
-    a.Save();
     gateway.service.Hold("ListDatasets");
-    a.RefreshMine();
-    Check(Until(*panel, [&] { return gateway.service.Waiting() && accounts.asked_slow; }),
-          "CyxCloud and the account server are both being asked");
+    gateway.service.Hold("ListPublicDatasets");
+    a.Refresh();
+    Check(Until(*panel, [&] { return gateway.service.Waiting() == 2; }), "both lists are on their way");
     const auto start = std::chrono::steady_clock::now();
     a.EndReads();
     const auto tasks = cyxwiz::AsyncTaskManager::Instance().Shutdown(5s);
     Check(tasks.drained && std::chrono::steady_clock::now() - start < 1s, "closing the Engine waits for neither");
-    panel.reset();
-    accounts.answer_slow = true;
-    gateway.service.Release();
-    std::this_thread::sleep_for(100ms);  // the lookup nobody waits for ends
 }
 
 // What was asked for just before is still done, with all its steps.
 void ClosingFinishesChanges(Accounts& accounts) {
     struct Change {
         const char* what;
-        const char* held;  // the call that is on its way when the Engine closes
+        const char* held;  // the call that is on its way when the Engine closes; none: the account's lookup
         std::function<void(Access&)> ask;
         std::function<bool(cloud_fixture::Gateway&)> done;
     };
@@ -1034,6 +1236,12 @@ void ClosingFinishesChanges(Accounts& accounts) {
              a.Save();
          },
          [](auto& g) { return g.datasets[0].shares.count("ben") == 1; }},
+        {"Share, while the account is looked up", "",
+         [](Access& a) {
+             a.Dialog().form.email = "slow@example.com";
+             a.Save();
+         },
+         [](auto& g) { return g.datasets[0].shares.count("slow") == 1; }},
         {"Make public", "SetDatasetVisibility",
          [](Access& a) {
              a.Dialog().form = {view::Who::Everyone, "", true, true, "Readings from a valve.", "MIT", true};
@@ -1045,6 +1253,8 @@ void ClosingFinishesChanges(Accounts& accounts) {
     };
     accounts.SignIn("ana");
     for (const Change& change : changes) {
+        accounts.asked_slow = false;
+        accounts.answer_slow = false;
         cloud_fixture::Server gateway;
         gateway.service.With([](auto& g) {
             g.datasets.resize(2);
@@ -1062,11 +1272,13 @@ void ClosingFinishesChanges(Accounts& accounts) {
         Settle(*panel, "ask who can see it");
         gateway.service.Hold(change.held);
         change.ask(a);
-        Check(Until(*panel, [&] { return gateway.service.Waiting(); }), std::string("on its way: ") + change.what);
+        Check(Until(*panel, [&] { return gateway.service.Waiting() || accounts.asked_slow; }),
+              std::string("on its way: ") + change.what);
         a.EndReads();
         std::thread server([&] {
             std::this_thread::sleep_for(100ms);
             gateway.service.Release();
+            accounts.answer_slow = true;
         });
         const auto tasks = cyxwiz::AsyncTaskManager::Instance().Shutdown(5s);
         server.join();
@@ -1074,25 +1286,38 @@ void ClosingFinishesChanges(Accounts& accounts) {
         Check(gateway.service.With(change.done), std::string("it is done: ") + change.what);
     }
 
-    // A server that does not answer holds the Engine for no longer than that.
+    // Servers that do not answer hold the Engine for no longer than that: the
+    // time is for everything that is on its way together.
+    accounts.asked_slow = false;
+    accounts.answer_slow = false;
     cloud_fixture::Server gateway;
     auto panel = std::make_unique<gui::CloudBrowserPanel>();
     Access a{*panel};
     a.Gateway(gateway.address);
     Settle(*panel, "the lists");
-    a.AskRemove("valves");
-    Settle(*panel, "ask to delete");
-    gateway.service.Hold("DeleteDataset");
+    for (const char* call : {"DeleteDataset", "SetDatasetVisibility", "ReportDataset"}) gateway.service.Hold(call);
+    a.Dialog().dataset = *a.Find("notes");
     a.Remove();
-    Check(Until(*panel, [&] { return gateway.service.Waiting(); }), "a deletion is on its way");
+    a.MakePrivate("words");
+    a.Report("bearing", "bearing-vibration");
+    a.AskWho("valves");
+    Check(Until(*panel, [&] { return a.Open(Kind::Access); }), "ask who can see it");
+    a.Dialog().form.who = view::Who::OnePerson;
+    a.Dialog().form.email = "slow@example.com";
+    a.Save();
+    Check(Until(*panel, [&] { return gateway.service.Waiting() == 3 && accounts.asked_slow; }), "four changes are on their way");
     const auto start = std::chrono::steady_clock::now();
     a.EndReads();
-    const auto tasks = cyxwiz::AsyncTaskManager::Instance().Shutdown(300ms);
+    const auto tasks = cyxwiz::AsyncTaskManager::Instance().Shutdown(1s);
     panel.reset();
-    Check(!tasks.drained && std::chrono::steady_clock::now() - start < 2s, "closing ends in time");
-    while (gateway.service.cancelled == 0 && std::chrono::steady_clock::now() - start < 5s) std::this_thread::sleep_for(1ms);
-    Check(gateway.service.cancelled == 1, "and the call goes with the panel");
-    std::this_thread::sleep_for(50ms);  // its worker ends
+    const auto took = std::chrono::steady_clock::now() - start;
+    Check(!tasks.drained && tasks.unfinished_tasks.size() == 4, "none of them was given up early");
+    Check(took >= 1s && took < 2s, "one second for the four of them");
+    while (gateway.service.cancelled < 3 && std::chrono::steady_clock::now() - start < 5s) std::this_thread::sleep_for(1ms);
+    Check(gateway.service.cancelled == 3, "and the calls go with the panel");
+    accounts.answer_slow = true;
+    std::this_thread::sleep_for(200ms);  // the lookup nobody waits for ends
+    Check(gateway.service.With([](auto& g) { return g.datasets[0].shares.empty(); }), "and nothing is shared after that");
 }
 
 }  // namespace
@@ -1109,6 +1334,8 @@ int main() {
             Access{panel}.Gateway(gateway.address);
             SignInFirst(accounts, gateway, panel);
             PublicList(panel);
+            PublicSearch(gateway, panel);
+            TextOfOthers(gateway, panel);
             Publishing(gateway, panel);
             Sharing(accounts, gateway, panel);
             ChangedElsewhere(gateway, panel);
@@ -1128,6 +1355,6 @@ int main() {
     }
     ImNodes::DestroyContext();
     ImGui::DestroyContext();
-    std::cout << "cloud browser: all checks passed\n";
-    return 0;
+    std::cout << "cloud browser: all checks passed" << std::endl;
+    std::_Exit(0);  // like the Engine: a worker that was given up may still be ending
 }

@@ -5,6 +5,7 @@
 #include "../../network/cloud_dataset_types.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -93,21 +94,18 @@ private:
         network::CloudStorage storage;
     };
     struct PublicAnswer {
-        uint64_t number = 0;
         network::CloudResult result;
         std::vector<network::PublicDatasetInfo> datasets;
     };
-    // How a change ended, with the lists as they are after it.
+    // How a change ended, with the account's list as it is after it.
     struct Outcome {
         std::string error;   // empty: it worked
         std::string notice;
         std::optional<MineAnswer> mine;
-        std::optional<PublicAnswer> publics;
+        bool public_too = false;  // the public list may have changed
         std::optional<std::vector<network::DatasetShare>> shares;  // for the dialog, when it stays open
     };
     static MineAnswer FetchMine(const Cloud& cloud);
-    static PublicAnswer FetchPublic(const Cloud& cloud);
-    static cyxwiz::auth::UserLookup FindUser(const Cloud& cloud, const std::string& email);
 
     enum class DialogKind { None, Details, Verify, Access, Removal };
     struct Dialog {
@@ -137,7 +135,11 @@ private:
     void Start(Job job);
 
     void RefreshMine();
-    void RefreshPublic();
+    void RefreshPublic() { public_due_ = true; }
+    // Every frame: sends the public list's next call, a refresh at once and a
+    // search after a pause in the typing. One at a time, so an answer is never
+    // older than the one before it.
+    void AskPublic();
     void Take(MineAnswer answer);
     void Take(PublicAnswer answer);
 
@@ -205,7 +207,16 @@ private:
     network::CloudStorage storage_;
     network::CloudResult mine_result_, public_result_;
     bool mine_loaded_ = false, public_loaded_ = false;
-    uint64_t mine_number_ = 0, public_number_ = 0;
+    uint64_t mine_number_ = 0;
+
+    // The search is the same text for both tabs; the gateway does it for
+    // public_, which may be a part of all public datasets.
+    std::string typed_;  // the search field's text, without blanks around it
+    std::chrono::steady_clock::time_point typed_at_;
+    std::string public_asked_;     // the search of the last call
+    std::string public_answered_;  // the search that public_ is the answer to
+    bool public_due_ = false;
+    bool public_running_ = false;
 
     // The rows to draw, as positions in the lists; worked out when a list,
     // the search or a filter changes.

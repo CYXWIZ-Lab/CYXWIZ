@@ -49,8 +49,9 @@ your own upload, **Signed**, **Verified** and **Attested** were checked, and
 **Unknown source** is data from another account that nobody has checked. Use
 that only when you trust the account that uploaded it.
 
-- Search looks at names and descriptions. The trust list shows one trust
-  level at a time. Clear **Show shared** to see only your own datasets.
+- In **My Datasets** the search looks at names and descriptions. The trust
+  list shows one trust level at a time. Clear **Show shared** to see only
+  your own datasets.
 - The list holds up to 5,000 datasets. With more, a line above it says how
   many are left out; search and filters do not look at those.
 - Click a column title to sort; click it again to turn the order around, and
@@ -82,7 +83,8 @@ does not take back what they have already downloaded.
 
 1. In **My Datasets**, select **Actions > Who can see it...** on the row.
 2. Select **Everyone with an account**.
-3. Under **What is it?**, describe the data in 1 to 500 characters.
+3. Under **What is it?**, describe the data in 1 to 500 characters. Line
+   breaks and tabs become spaces.
 4. Choose a **License**: CC0, CC BY 4.0, CC BY-NC 4.0 or MIT.
 5. Tick the box that you have the right to share the data and that it holds
    no private details about people.
@@ -90,7 +92,8 @@ does not take back what they have already downloaded.
 
 Other people see the name, description, license, size and your username,
 never your email address. Data encrypted with your own key cannot be made
-public, because nobody else could read it.
+public, because nobody else could read it. An account can have 100 public
+datasets, unless your server sets another limit.
 
 **You have 24 hours to undo it**: select **Actions > Make private again**.
 After that the data stays public, and you cannot take it down. CyxCloud's
@@ -118,6 +121,11 @@ license and who shared it. **Use for training** works as for your own data.
 **Details** appears when somebody verified the data or when it has an
 official page or a paper.
 
+The list shows the newest 500. A line above it says so, because there may be
+more. The search finds the rest: CyxCloud looks for your text in the name,
+the description and the username of every public dataset, shortly after you
+stop typing.
+
 **Report** tells CYXWIZ that a dataset should not be public, for example
 because it shows private details about people. One click sends it.
 
@@ -137,6 +145,10 @@ connection, then select **Refresh**.
 (published, shared, deleted), and the answer did not arrive in time or the
 connection was lost. Select **Refresh** and look at the row before you try
 again.
+
+**This data is already public**: it was made public from somewhere else while
+the window was open. Nothing changed: it keeps the description and the
+license it was given there.
 
 **<name> is public. To take it back, choose Actions > Make private again**:
 the dataset was made public from somewhere else, such as the website, while
