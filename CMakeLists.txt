@@ -579,6 +579,8 @@ if(CYXWIZ_BUILD_ENGINE)
     add_subdirectory(plugins/examples/image_nodes)
     add_subdirectory(plugins/examples/activation_nodes)
     add_subdirectory(plugins/examples/data_formats)
+    # A plugin that is only an environment for reinforcement learning, in the SDK as the one before it
+    add_subdirectory(plugins/examples/motor_environment)
     # A plugin with a panel, also built from the installed SDK by scripts/sdk/check_plugin_sdk.sh
     add_subdirectory(plugins/examples/panel_example)
     # A plugin that brings a program and starts it, built from the SDK the same way

@@ -553,10 +553,15 @@ the Engine: descriptions cross as text and steps as plain numbers.
 **A plugin that is only environments** has one line instead of
 `CYXWIZ_PLUGIN_ENTRY`, and no `IPlugin`:
 
-<!-- excerpt: cyxwiz-engine/tests/environment_plugin_cpp.cpp -->
+<!-- excerpt: plugins/examples/motor_environment/motor_environment.cpp -->
 ```cpp
-CYXWIZ_ENVIRONMENT_PLUGIN(LightsPlugin)
+CYXWIZ_ENVIRONMENT_PLUGIN(MotorPlugin)
 ```
+
+The line is from a whole plugin of this kind, a motor that turns a load to an
+angle: `plugins/examples/motor_environment` (in the SDK
+`examples/plugins/motor-environment`, also built, ready to Install). Its build
+links `CyxWiz::EnvironmentSDK`, which is headers only.
 
 - The class derives from `IEnvironmentProvider`. Its constructor takes nothing,
   or an `EnvironmentHost`: `Folder()` is your plugin's folder, and `LogDebug`,

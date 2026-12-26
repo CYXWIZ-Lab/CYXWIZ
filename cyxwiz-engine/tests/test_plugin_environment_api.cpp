@@ -109,7 +109,7 @@ void CheckKeys() {
     BothWays("the list of environments", text::EnvironmentList{{info}},
              (std::string("{\"environments\":[") + line + "]}").c_str());
     // Each one's size, as far as the compiler tells: a member added to it
-    static_assert(sizeof(PluginEnvironmentInfo) == 5 * sizeof(std::string) + 6 * sizeof(std::vector<int>) + 24,
+    static_assert(sizeof(PluginEnvironmentInfo) == 6 * sizeof(std::string) + 6 * sizeof(std::vector<int>) + 24,
                   "a member was added to PluginEnvironmentInfo: give it a key, and its value above");
 
     PluginEnvironmentRules rules{"Physics", "Source", {}};

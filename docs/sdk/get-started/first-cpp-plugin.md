@@ -100,10 +100,11 @@ The SDK folder holds:
 | `include/cyxwiz/` | The backend headers: `cyxwiz::Tensor`, `cyxwiz::Module`, the built-in layers |
 | `lib/` | The library your plugin links: `cyxwiz-backend.lib` on Windows, `libcyxwiz-backend.so` on Linux, `libcyxwiz-backend.dylib` on macOS. At run time your plugin uses the Engine's own copy. (The 1.0.7 Linux and macOS SDKs lack it: there, add `-DCYXWIZ_SDK_BACKEND_LIBRARY="$sdk/../libcyxwiz-backend.so"` (`.dylib` on macOS) to the first `cmake` line of section 2) |
 | `include/imgui/`, `lib/imgui.lib` (`libimgui.a` on Linux and macOS) | The Engine's own Dear ImGui, for plugins with panels: the target `CyxWiz::PluginImGui`. Its MIT licence is in `licenses/imgui-LICENSE.txt` |
-| `lib/cmake/CyxWizSDK/` | The CMake package: `find_package(CyxWizSDK)`, the targets `CyxWiz::PluginSDK` and `CyxWiz::PluginImGui`, the function `cyxwiz_plugin_folder()` |
+| `lib/cmake/CyxWizSDK/` | The CMake package: `find_package(CyxWizSDK)`, the targets `CyxWiz::PluginSDK`, `CyxWiz::PluginImGui` and `CyxWiz::EnvironmentSDK`, the function `cyxwiz_plugin_folder()` |
 | `template/` | My Nodes: a plugin with one trainable node, Bent Identity, that builds as delivered |
 | `examples/python-nodes/` | Python example nodes ([python-nodes.md](../guides/python-nodes.md)) |
 | `examples/plugins/data-formats/` | A data plugin: an ARFF format for Data Input and an analytic for Explore > Plugins, as source and ready to Install in `built/` ([Data plugins](../guides/data-plugins.md)) |
+| `examples/plugins/motor-environment/` | A plugin that is only an environment for reinforcement learning, as source and ready to Install in `built/` ([Environments in a plugin](../plugin-api-reference.md#environments-in-a-plugin-api-19)) |
 | `LICENSE`, `NOTICE` | The Apache License 2.0, which covers every file of the SDK except Dear ImGui (MIT, `licenses/imgui-LICENSE.txt`) |
 
 Every header is listed in [sdk-contents.md](../sdk-contents.md). The SDK has

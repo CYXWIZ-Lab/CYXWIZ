@@ -10187,6 +10187,11 @@ add_test(NAME plugin_check_open
                  -DPLUGIN=${CMAKE_SOURCE_DIR}/plugins/examples/data_formats
                  -DWORK=${CMAKE_CURRENT_BINARY_DIR}/plugin_check_open
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_check_open.cmake)
+# The example that is only an environment keeps every rule the check holds one to
+add_test(NAME plugin_check_environment
+         COMMAND cyxwiz-plugin-check --scratch ${CMAKE_SOURCE_DIR}/plugins/examples/motor_environment)
+set_tests_properties(plugin_check_environment PROPERTIES
+    PASS_REGULAR_EXPRESSION "ok   environment MotorTurn-v0 .*all plugins pass" FAIL_REGULAR_EXPRESSION "  FAIL |  note ")
 
 # ===== Test: trainable extension nodes train in a real graph (TOFIX125 P2) =====
 add_executable(test_extension_training tests/test_extension_training.cpp)

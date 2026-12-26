@@ -322,6 +322,7 @@ jobs:
           cyxwiz-cli
           pycyxwiz
           data_formats
+          motor_environment
 
       # The SDK and Python library pages against the built pycyxwiz and SDK
       # headers, and their Python samples run. numpy goes into a virtual
@@ -761,6 +762,7 @@ jobs:
           cyxwiz-cli
           pycyxwiz
           data_formats
+          motor_environment
 
       - name: Normalize ArrayFire redistribution input
         run: |
