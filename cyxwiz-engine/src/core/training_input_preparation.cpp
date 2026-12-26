@@ -72,9 +72,14 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         policy.stratify_column = last_source ? EventColumnOf(*last_source, split) : EventColumnOf(*split, nullptr);
     } else if (const auto models = FittedCoxModels(nodes, links); !models.empty()) {
         // A graph that trains nothing, its Cox Model fitted by the steps: by
-        // the Cox Model's event column (the Data Split's wins), as a Cox Loss
-        // graph is by its event column (owner D7; TOFIX272 272.3).
-        policy.stratify_column = EventColumnOf(*models.front(), split);
+        // the Data Split's own Event column when it names one; else by its
+        // own Label Column when it names one (a classifier after the Split
+        // reads that label); else by the Cox Model's event column, as a Cox
+        // Loss graph is by its event column (owner D7; TOFIX272 272.3).
+        if (const std::string split_event = EventColumnOf(*split, nullptr); !split_event.empty())
+            policy.stratify_column = split_event;
+        else if (param(*split, "label_column").empty())
+            policy.stratify_column = EventColumnOf(*models.front(), nullptr);
     }
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2

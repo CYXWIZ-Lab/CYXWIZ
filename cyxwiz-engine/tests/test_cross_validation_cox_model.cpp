@@ -16,6 +16,9 @@
 //    the Cox Model, the Data Split stratified: the rows are still marked (a
 //    missing event is a stratum of its own), the Cox Model fits the Train
 //    rows only and the folds plan and run.
+//  - A Data Split that names its own Label Column (a classifier after it)
+//    is stratified by that label, not the Cox Model's event; its own Event
+//    column, when set, by that column.
 //  - The committed example graph: the graph's test rows stay out, no
 //    validation part, no epochs, the published table and CSV hold no
 //    best-epoch, validation-part, epoch or accuracy columns, repeats draw new
@@ -644,6 +647,30 @@ int main() {
         Check(policy && policy->stratified && policy->stratify_column == "event" && !policy->continuous_target,
               "a Cox Model graph's stratified Data Split keeps each part's share of events (the Cox Model's event column)" +
                   (policy ? " (stratified by '" + policy->stratify_column + "')" : std::string()));
+    }
+    std::cout << "A Cox Model graph whose Data Split names its own label\n";
+    {
+        // rows -> Cox Model -> Data Split (Label Column 'group') -> Random
+        // Forest: the Split's own label decides its strata, not the Cox
+        // Model's event; the Split's own Event column, when it names one,
+        // still keeps the event shares.
+        auto graph = StepsGraph("cox_rows", {CoxStep("x1,x2,x3", 0.1)},
+                                {{"stratified", "true"}, {"seed", "42"}, {"label_column", "group"}});
+        graph["nodes"].push_back({{"id", 10}, {"type", static_cast<int>(gui::NodeType::RandomForestClassifier)},
+                                  {"name", "Forest"}, {"parameters", {{"label_column", "group"}}}});
+        graph["links"].push_back({{"id", 20}, {"from_node", 3}, {"from_pin", 103}, {"from_pin_index", 0}, {"to_node", 10},
+                                  {"to_pin", 210}, {"to_pin_index", 0}, {"link_type", 0}});
+        const auto by_label = Parse(graph);
+        const auto policy = cyxwiz::TrainingSplitPolicyOf(by_label.nodes, by_label.links);
+        Check(policy && policy->stratified && policy->stratify_column.empty() && policy->label_column == "group",
+              "the Data Split's own Label Column keeps the class shares" +
+                  (policy ? " (stratified by '" + (policy->stratify_column.empty() ? policy->label_column : policy->stratify_column) + "')"
+                          : std::string()));
+        graph["nodes"][2]["parameters"]["event_column"] = "event";
+        const auto by_event = Parse(graph);
+        const auto event_policy = cyxwiz::TrainingSplitPolicyOf(by_event.nodes, by_event.links);
+        Check(event_policy && event_policy->stratify_column == "event",
+              "the Data Split's own Event column keeps the event shares, over its label");
     }
     std::cout << "Missing events dropped or filled before the Cox Model, Data Split stratified\n";
     {

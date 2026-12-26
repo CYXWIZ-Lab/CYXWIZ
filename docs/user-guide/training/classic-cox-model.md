@@ -39,8 +39,10 @@ For a network that learns its own features, see
    step. With a **Data Split** after it, the node fits on the Split's Train
    rows and scores the Validation and Test rows too; without one, it fits on
    every row. With the Split's **Stratified** on, each part keeps the
-   table's share of events by the Cox Model's **Event column** (the Split's
-   own Event column when it names one). Rows with no event value are a
+   table's share of events by the Cox Model's **Event column**: by the
+   Split's own Event column when it names one, and by the classes of the
+   Split's own **Label Column** when it names one instead (a classifier
+   after the Split reads that label). Rows with no event value are a
    group of their own in that split, so a **Row Filter** (*event IS NOT
    EMPTY*) or a **Missing Value** step after the Data Input can drop or fill
    them; the Cox Model refuses Train rows with no event.
