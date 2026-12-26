@@ -4673,8 +4673,9 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
     struct LaunchEnd {
         MainWindow* window;
         const bool& waiting;
+        std::string why = "Not started: Train's checks stopped it (the compile report says why).";
         ~LaunchEnd() {
-            if (!waiting) window->EndTrainLaunch("Not started: Train's checks stopped it (the compile report says why).");
+            if (!waiting) window->EndTrainLaunch(why);
         }
     } launch_end{this, launch_waiting};
     // The all-rows launch's data steps are running: only their own end goes
@@ -4690,13 +4691,24 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         spdlog::warn("Train: {}; cancel or stop it first", LaunchBlocker());
         return;
     }
+    // A launch that waited (its data loaded, its data steps ran) and is
+    // refused here has no compile report to say why and no worker to end
+    // the Training Dashboard's wait: both get the reason.
+    const auto refused = [&](const std::string& why) {
+        launch_end.why = "Not started: " + why + ".";
+        if (LaunchShowsOnDashboard() && training_plot_panel_ && training_plot_panel_->IsPreparing() &&
+            !cyxwiz::TrainingManager::Instance().IsTrainingActive())
+            training_plot_panel_->SetPreparationFailed(launch_end.why);
+    };
     if (test_preparation_task_ || cyxwiz::TestManager::Instance().IsTestingActive()) {
         spdlog::warn("Train: wait for Run Test preparation/evaluation or cancel it first");
+        refused("a test is running");
         return;
     }
     // One training at a time, whatever its kind: a PPO run holds the device
     if (node_editor_ && node_editor_->IsRLTrainingActive()) {
         spdlog::warn("Train: a PPO run is training; stop it first");
+        refused("a PPO run is training");
         return;
     }
     // A reopened project keeps each Data Input's settings, not its loaded
@@ -6768,6 +6780,12 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
     }
     if (const auto busy = cyxwiz::ActiveModelBusy(false, false); !busy.empty()) {
         ShowOperationError("Cannot run test", busy + ". Wait for it to finish.");
+        return;
+    }
+    // A launch that waits for its data or its data steps comes back to
+    // Train's checks, which refuse it while a test runs: the test waits.
+    if (marked_launch_ || all_rows_task_ || train_after_loads_ || training_pipeline_run_) {
+        ShowOperationError("Cannot run test", LaunchBlocker() + ". Wait for it to finish.");
         return;
     }
     auto model = training.GetActiveModel();
