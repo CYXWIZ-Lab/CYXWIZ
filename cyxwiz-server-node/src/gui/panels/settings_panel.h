@@ -26,7 +26,8 @@ private:
     std::string TellDaemon(const core::NodeConfig& before, bool restart_needed);
     void TestRemoteConnection();
 
-    core::NodeConfig config_;
+    core::NodeConfig config_;  // as edited here
+    core::NodeConfig loaded_;  // as it was when config_ was read: what differs was changed here
     bool config_loaded_ = false;
     bool config_changed_ = false;
     std::string save_note_;  // where Save wrote, and when the daemon uses it

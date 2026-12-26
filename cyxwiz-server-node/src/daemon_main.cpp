@@ -757,9 +757,14 @@ int main(int argc, char** argv) {
         // Create deployment manager
         auto deployment_manager = std::make_shared<cyxwiz::servernode::DeploymentManager>(node_id);
 
+        // The P2P service: Engines' jobs, and the one check of every job
+        auto p2p_service = std::make_unique<cyxwiz::server_node::JobExecutionServiceImpl>();
+        p2p_service->Initialize(job_executor, daemon_config.central_server,
+                              node_id, daemon_config.p2p_secret);
+
         // Create NodeServiceImpl
         auto node_service = std::make_unique<cyxwiz::servernode::NodeServiceImpl>(
-            job_executor.get(),
+            [&p2p_service](const cyxwiz::protocol::JobConfig& job) { return p2p_service->StartAssignedJob(job); },
             node_id
         );
 
@@ -787,11 +792,6 @@ int main(int argc, char** argv) {
                          "network.p2p_address; none it assigns will arrive at {}",
                          expected, daemon_config.node_service_address);
         }
-
-        // Create P2P JobExecutionService
-        auto p2p_service = std::make_unique<cyxwiz::server_node::JobExecutionServiceImpl>();
-        p2p_service->Initialize(job_executor, daemon_config.central_server,
-                              node_id, daemon_config.p2p_secret);
 
         if (!p2p_service->StartServer(daemon_config.p2p_address)) {
             spdlog::error("Failed to start P2P JobExecutionService");

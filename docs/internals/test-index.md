@@ -775,7 +775,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_daemon_client_reconnect` | The GUI's daemon client finds its daemon again after the daemon restarts, and finds a daemon that starts after the GUI. | yes |
 | `test_group_worker` | A group worker against a coordinator that follows a script. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
-| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 21 more | yes |
+| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 26 more | yes |
 | `test_lent_devices` | What the owner lends decides which path a job trains on: only a checked path, only on a lent device, with the memory the owner gives. | yes |
 | `test_node_job_route` | The route a node trains on comes from what the process chose, on any thread. | yes |
 | `test_node_open_ports` | Model deployment, inference and the HTTP API check no caller, so a node nobody configured, and the config file that ships with it, open them to this machine only. | yes |

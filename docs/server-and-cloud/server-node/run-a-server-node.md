@@ -146,6 +146,16 @@ that one, whichever is asked for.
 5. The node reports each job's result and the end of the reservation to the
    central server.
 
+**When the connection is lost**, the job stops with a checkpoint and the
+reservation keeps its place on the node until its end. The Engine connects
+again with the same reservation and sends the job again, and it goes on from
+that batch; it can also send another job. Whatever it sends takes over from
+the earlier run, which never stands in its way.
+
+**When the node is stopped** (Ctrl+C), a running
+job stops with a checkpoint too, and the Engine shows "The node was stopped".
+The node does not end the reservation: the central server ends it at its time.
+
 A Parquet file larger than a quarter of the node's data budget stays on
 disk and is read one row group at a time, as in the Engine. See
 [Data bigger than memory](../../concepts/data-bigger-than-memory.md).

@@ -417,6 +417,7 @@ if(CYXWIZ_BUILD_TESTS)
     src/cloud_dataset_fetcher.cpp
         src/node_client.cpp
         src/node_doctor.cpp
+        src/node_service.cpp
         src/auth/p2p_jwt_validator.cpp
         ${SHARED_CORE_SOURCES}
     )

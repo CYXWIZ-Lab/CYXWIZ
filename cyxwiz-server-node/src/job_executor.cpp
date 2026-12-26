@@ -49,14 +49,14 @@ JobExecutor::~JobExecutor() {
         CancelJob(job_id);
     }
 
-    // Wait for all threads to finish
+    // Wait for all threads to finish. Not under the lock: a job takes it to end.
+    std::vector<std::thread> workers;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        for (auto& pair : active_jobs_) {
-            if (pair.second->worker_thread.joinable()) {
-                pair.second->worker_thread.join();
-            }
-        }
+        for (auto& pair : active_jobs_) workers.push_back(std::move(pair.second->worker_thread));
+    }
+    for (auto& worker : workers) {
+        if (worker.joinable()) worker.join();
     }
 
     spdlog::info("JobExecutor shutdown complete");
@@ -365,14 +365,13 @@ size_t JobExecutor::GetActiveJobCount() const {
     return active_jobs_.size();
 }
 
-std::vector<std::string> JobExecutor::GetActiveJobIds() const {
+std::vector<std::pair<std::string, std::uint64_t>> JobExecutor::ActiveJobMemory() const {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
-    std::vector<std::string> ids;
-    ids.reserve(active_jobs_.size());
-    for (const auto& pair : active_jobs_) {
-        ids.push_back(pair.first);
+    std::vector<std::pair<std::string, std::uint64_t>> jobs;
+    for (const auto& [id, state] : active_jobs_) {
+        jobs.emplace_back(id, static_cast<std::uint64_t>(std::max<std::int64_t>(0, state->config.estimated_memory())));
     }
-    return ids;
+    return jobs;
 }
 
 void JobExecutor::SetProgressCallback(ProgressCallback callback) {

@@ -23,6 +23,9 @@ void SettingsPanel::Render() {
         daemon_address_[sizeof(daemon_address_) - 1] = '\0';
         config_loaded_ = true;
     }
+    // Until something is changed here, what is saved now: the server can also be
+    // chosen on the sign-in screen.
+    if (!config_changed_) config_ = loaded_ = GetBackend().GetConfig();
 
     ImGui::PushFont(ImGui::GetIO().Fonts->Fonts[2]);
     ImGui::Text("%s Settings", ICON_FA_GEAR);
@@ -95,7 +98,6 @@ void SettingsPanel::Render() {
         }
         ImGui::SameLine();
         if (ui::SecondaryButton(ICON_FA_ROTATE_LEFT " Discard")) {
-            config_ = GetBackend().GetConfig();
             config_changed_ = false;
         }
     }
@@ -113,7 +115,7 @@ void SettingsPanel::SaveChanges() {
                                        ca_first, config_.server_ca_file.find_last_not_of(" \t") - ca_first + 1);
     const bool server_changed = ServerSettingsChanged();
     // The CA only changes how the same server is checked: no sign-out.
-    const core::NodeConfig before = GetBackend().GetConfig();
+    const core::NodeConfig before = loaded_;
     const bool ca_changed = config_.server_ca_file != before.server_ca_file;
     const bool port_changed = config_.http_api_port != before.http_api_port || config_.enable_tls != before.enable_tls;
     auto& auth = auth::AuthManager::Instance();
@@ -134,7 +136,6 @@ void SettingsPanel::SaveChanges() {
                                                                                   : config_.cyxwiz_server);
         }
         save_note_ += TellDaemon(before, server_changed || ca_changed || port_changed);
-        config_ = GetBackend().GetConfig();  // with what another program saved meanwhile
     } else {
         save_note_ = "Not saved: " + path + " could not be written.";
     }

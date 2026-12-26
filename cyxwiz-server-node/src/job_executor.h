@@ -104,8 +104,8 @@ public:
     // Get active job count
     size_t GetActiveJobCount() const;
 
-    // Get list of active job IDs
-    std::vector<std::string> GetActiveJobIds() const;
+    // Each running job's id and the memory its Engine measured for it (0: not known).
+    std::vector<std::pair<std::string, std::uint64_t>> ActiveJobMemory() const;
 
     // Set progress callback
     void SetProgressCallback(ProgressCallback callback);

@@ -53,15 +53,16 @@ train only on a device that you lend, from the moment you press **Apply**:
   for a path that fails the training test of `--benchmark`: the check can
   pass on a driver that then crashes in training.
 - **Memory.** A job that needs more of the card's memory than you lend is
-  refused before it starts, and the Engine shows why. Jobs that run together
-  share the amount. It is a check before the start: a job that turns out to
-  need more than it said is not stopped.
+  refused before it starts, and the Engine shows why. Jobs share the amount
+  from the moment the node takes them, also while their data still arrives. It
+  is a check before the start: a job that turns out to need more than it said
+  is not stopped.
 - **Cores.** The Engine shows the number to whoever chooses a node. A job is
   not held to it.
 
 Press **Apply** again after a change: the central server then shows the new
-devices. A job that is running goes on where it is; the next one follows the
-change. To stop lending, press **Disconnect**. The daemon forgets the choice
+devices. A job that is running goes on where it is; one that has not started
+yet, and the next ones, follow the change. To stop lending, press **Disconnect**. The daemon forgets the choice
 when it stops: press **Apply** after a restart.
 
 ## Settings tabs

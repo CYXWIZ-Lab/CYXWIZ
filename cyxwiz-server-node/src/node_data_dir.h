@@ -40,14 +40,24 @@ inline std::filesystem::path NodeUserDir() {
 #endif
 }
 
+// A job's name as a folder's.
+inline std::string NodeJobFolder(const std::string& job_id) {
+    std::string folder;
+    for (const char c : job_id) folder.push_back(std::isalnum(static_cast<unsigned char>(c)) ? c : '_');
+    return folder.empty() ? "job" : folder;
+}
+
+// The dataset files a remote job fetched. Removed when the job finishes.
+inline std::filesystem::path NodeJobDataDir(const std::string& job_id) {
+    return NodeDataRoot() / "jobs" / NodeJobFolder(job_id);
+}
+
 // A job's resume checkpoints (TOFIX118 P4e-3): kept apart from its fetched
 // datasets so they survive the job's cleanup; removed once the job succeeds.
 // A job re-sent with the same id (node restart, Engine reconnect) resumes
 // from them.
 inline std::filesystem::path NodeJobCheckpointDir(const std::string& job_id) {
-    std::string folder;
-    for (const char c : job_id) folder.push_back(std::isalnum(static_cast<unsigned char>(c)) ? c : '_');
-    return NodeDataRoot() / "checkpoints" / (folder.empty() ? std::string("job") : folder);
+    return NodeDataRoot() / "checkpoints" / NodeJobFolder(job_id);
 }
 
 }  // namespace cyxwiz::servernode

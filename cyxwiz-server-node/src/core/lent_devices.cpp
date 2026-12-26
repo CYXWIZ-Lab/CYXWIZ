@@ -5,6 +5,7 @@
 #include <cctype>
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace cyxwiz::servernode::core {
 
@@ -33,7 +34,9 @@ bool OnProcessor(const Record& route, const std::vector<OfferedDevice>& offered)
 }
 
 // The offered card behind each of one backend's paths to a card; -1: not known.
-std::vector<int> CardsOf(const std::vector<const Record*>& paths, const std::vector<OfferedDevice>& offered) {
+// `named`: cards some backend calls by their name.
+std::vector<int> CardsOf(const std::vector<const Record*>& paths, const std::vector<OfferedDevice>& offered,
+                         const std::set<std::string>& named) {
     std::vector<int> cards(paths.size(), -1);
     std::vector<bool> taken(offered.size(), false);
     for (size_t p = 0; p < paths.size(); ++p) {
@@ -45,7 +48,9 @@ std::vector<int> CardsOf(const std::vector<const Record*>& paths, const std::vec
         }
     }
     // Some drivers name a card by its chip ("gfx1032"): one path and one card
-    // left over belong together.
+    // left over belong together. Not a card that another backend names: then the
+    // path is another card's, which an older window left out of its list. CUDA
+    // always gives the name.
     int path = -1, card = -1, paths_left = 0, cards_left = 0;
     for (size_t p = 0; p < paths.size(); ++p) {
         if (cards[p] < 0) path = static_cast<int>(p), ++paths_left;
@@ -53,7 +58,10 @@ std::vector<int> CardsOf(const std::vector<const Record*>& paths, const std::vec
     for (size_t d = 0; d < offered.size(); ++d) {
         if (offered[d].gpu && !taken[d]) card = static_cast<int>(d), ++cards_left;
     }
-    if (paths_left == 1 && cards_left == 1) cards[path] = card;
+    if (paths_left == 1 && cards_left == 1 && paths[path]->type != cyxwiz::DeviceType::CUDA &&
+        !named.count(NameKey(offered[card].name))) {
+        cards[path] = card;
+    }
     return cards;
 }
 
@@ -100,9 +108,11 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const s
     // Each path's device
     std::map<const Record*, int> device_of;
     std::map<cyxwiz::DeviceType, std::vector<const Record*>> card_paths;
+    std::set<std::string> named;
     for (const auto& route : routes) {
         if (!OnProcessor(route, offered)) {
             card_paths[route.type].push_back(&route);
+            named.insert(NameKey(route.display_name));
             continue;
         }
         for (size_t d = 0; d < offered.size(); ++d) {
@@ -112,7 +122,7 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const s
     for (auto& [type, paths] : card_paths) {
         std::sort(paths.begin(), paths.end(),
                   [](const Record* a, const Record* b) { return a->device_id < b->device_id; });
-        const auto cards = CardsOf(paths, offered);
+        const auto cards = CardsOf(paths, offered, named);
         for (size_t p = 0; p < paths.size(); ++p) {
             if (cards[p] >= 0) device_of.emplace(paths[p], cards[p]);
         }

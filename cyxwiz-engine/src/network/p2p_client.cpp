@@ -408,11 +408,13 @@ void P2PClient::StreamingThreadFunc(const std::string& job_id) {
                 error_callback_(message, is_fatal);
             }
 
+            dataset_files_.UnregisterJob(update.job_id());
             if (is_fatal) {
-                dataset_files_.UnregisterJob(update.job_id());
                 StopTrainingStream();
                 break;
             }
+            // The job failed or was refused; the reservation goes on and takes another
+            waiting_for_new_job_ = true;
         }
         else if (update.has_log()) {
             const auto& log = update.log();
