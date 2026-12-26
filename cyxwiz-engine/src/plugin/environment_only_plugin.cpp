@@ -1,5 +1,6 @@
 #include "environment_only_plugin.h"
 
+#include "environment_client.h"
 #include "plugin_context.h"
 #include "security/safe_execute.h"
 
@@ -53,7 +54,9 @@ private:
         static constexpr spdlog::level::level_enum kLevels[] = {spdlog::level::debug, spdlog::level::info,
                                                                 spdlog::level::warn, spdlog::level::err};
         const auto& id = static_cast<EnvironmentOnlyPlugin*>(self)->manifest_.id;
-        spdlog::log(kLevels[level < 0 ? 0 : level > 3 ? 3 : level], "[Plugin:{}] {}", id, line ? line : "");
+        std::string said = line ? line : "";
+        MakeUtf8(said);
+        spdlog::log(kLevels[level < 0 ? 0 : level > 3 ? 3 : level], "[Plugin:{}] {}", id, said);
     }
     static const void* Extension(void*, const char*) { return nullptr; }
 

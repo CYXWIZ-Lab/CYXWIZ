@@ -287,8 +287,11 @@ public:
     bool CompareWithTraining(const std::string&, const Settings& trained, const Settings& played,
                              PluginTrainingCoverage& coverage, std::string&) override {
         const Task before(trained), now(played);
-        coverage.covered = now.load_min <= before.load_max && now.load_max >= before.load_min;
-        coverage.trained_on = "loads of " + Text(before.load_min) + " to " + Text(before.load_max);
+        // Past the training's step limit is time it never met
+        coverage.covered = now.load_min <= before.load_max && now.load_max >= before.load_min &&
+                           now.max_steps <= before.max_steps;
+        coverage.trained_on = "loads of " + Text(before.load_min) + " to " + Text(before.load_max) + ", " +
+                              std::to_string(before.max_steps) + " steps";
         return true;
     }
 };

@@ -598,13 +598,25 @@ private:
 Such a plugin still has a build fingerprint, for its panels and nodes.
 
 An exception one of your functions throws becomes the reason the Engine shows
-(*Say 0 (left) or 1 (right).*), so throw words a user can act on. Text is
-UTF-8; bytes that are not reach the Engine as the replacement character.
+(*Say 0 (left) or 1 (right).*), so throw words a user can act on.
+
+All text is UTF-8. A description with other bytes in it is refused, and the
+reason names the place (*environments[0].name is not UTF-8*): save your source
+files as UTF-8 and build them with `/utf-8` in Visual C++. In a reason or a log
+line such a byte becomes the replacement character.
+
+The Engine calls the functions of these four interfaces from any thread, several
+at once, and while batches step on others: a preview starts beside a training.
+Guard what your functions share. Only the functions of `ITaskProvider` come one
+at a time.
 
 **Another language** exports the C function `CyxwizEnvironmentPlugin1` of
 `plugin/environment_api.h`. That file says what each function does and is
-frozen: it does not change within plugin API 1. A whole plugin in C is
-`cyxwiz-engine/tests/environment_plugin_c.c` in the Engine's repository.
+frozen: it does not change within plugin API 1. The function can be called again
+in the same loaded library, also before an earlier start is closed, so keep what
+belongs to a start behind its `self` and not in a static variable. A whole
+plugin in C is `cyxwiz-engine/tests/environment_plugin_c.c` in the Engine's
+repository.
 
 ### `IEnvironmentProvider` (environments for reinforcement learning)
 
@@ -615,7 +627,7 @@ The MuJoCo plugin offers its tasks this way. Needs `Training`.
 
 | Member | Contract |
 |---|---|
-| `std::vector<PluginEnvironmentInfo> GetEnvironments()` | Asked once when the plugin starts. Each: `id` (unique in your plugin), `name`, `description`, `category`, `observation` and `actions` ([below](#what-a-copy-observes-and-does)), `max_episode_steps` (0 = no limit), `step_seconds` (simulated time of one step), `view_panel_id` (your panel that shows a copy, see `ShowCopy`; empty: none), `settings` (below) and, optional since API 1.7, `reward_terms` and `endings` (see "Reward terms and endings" below) and `task_setting` (an environment whose task is built in the graph, see `ITaskProvider`). An environment that observes nothing or takes no action is not added (the log says why) |
+| `std::vector<PluginEnvironmentInfo> GetEnvironments()` | Asked once when the plugin starts. Each: `id` (unique in your plugin), `name`, `description`, `category`, `observation` and `actions` ([below](#what-a-copy-observes-and-does)), `max_episode_steps` (0 = no limit), `step_seconds` (simulated time of one step), `view_panel_id` (your panel that shows a copy, see `ShowCopy`; empty: none), `settings` (below) and, optional since API 1.7, `reward_terms` and `endings` (see "Reward terms and endings" below) and `task_setting` (an environment whose task is built in the graph, see `ITaskProvider`). An environment that observes nothing or takes no action is not added, nor one that names two groups, actions, settings, reward terms, endings or quantities the same (the log says why) |
 | `bool DescribeEnvironment(const std::string& id, const std::map<std::string, std::string>& settings, PluginEnvironmentInfo& info, std::string& error)` | Optional (default: the environment as `GetEnvironments` lists it). The environment as these settings make it, when what it observes follows them (the MuJoCo plugin's Look ahead adds 10 values). The Engine asks while it draws the Environment node and before it creates copies, so answer from what you already know (no file loading). False with `error` for settings you cannot use |
 | `PluginEnvironmentCreateResult CreateEnvironments(const std::string& id, const std::map<std::string, std::string>& settings, int count)` | `count` copies of environment `id`. Settings you are not given keep their defaults; a value you cannot use is an error (`{nullptr, "why and what to do"}`), never a silent default. The batch must report the count and sizes `DescribeEnvironment` gives for these settings, or the Engine releases it and refuses it |
 
@@ -636,7 +648,7 @@ the other they are a copy's row of `observations`.
 | `PluginEnvironmentAction` field | Meaning |
 |---|---|
 | `name`, `unit` | "Left hip", "N m". Both may be empty |
-| `low`, `high` | The range of a number. Infinite (the default): no limit on that side |
+| `low`, `high` | The range of a number, `low` not above `high`. Infinite (the default): no limit on that side |
 | `choices` | 0 (the default): a number. 2 or more: a choice of that many; a step then gets the choice's index, from 0 |
 | `choice_names` | None, or one for each choice ("left", "right") |
 
@@ -653,7 +665,7 @@ Every value travels as text.
 
 | Field | Meaning |
 |---|---|
-| `kind` | `Number` (default): a typed number field, kept within `min` .. `max` when `min < max`, with `unit` after the value ("m/s", "%"). `Flag`: a checkbox, "1" or "0". `Choice`: one of `options` as a segmented control, its `value`. `Choices`: any of `options` as chips, their values joined by "," (empty: none) |
+| `kind` | `Number` (default): a typed number field, kept within `min` .. `max` (infinite, the default: no limit on that side), with `unit` after the value ("m/s", "%"). `Flag`: a checkbox, "1" or "0". `Choice`: one of `options` as a segmented control, its `value`. `Choices`: any of `options` as chips, their values joined by "," (empty: none) |
 | `options` | For `Choice` and `Choices`: `{value, label}` pairs, in the order shown |
 | `section` | Settings with the same section are drawn together under it as a heading, after the main ones (empty) |
 
@@ -859,8 +871,8 @@ plugin" for the rest.
   or sizes that do not add up are left out as a whole. The tab says which
   plugin gave them and what is wrong, and shows the description instead. The
   environment still trains.
-- **Threads.** Called from the Engine's main thread, one call at a time,
-  possibly while a run steps your environments on other threads. The Engine asks
+- **Threads.** Called from any thread, possibly several at once and while a run
+  steps your environments. The Engine asks
   when the environment, its settings or the loaded plugins change, when the tab
   is opened and when a run starts, not every frame. It copies the words during
   the call.
@@ -915,9 +927,8 @@ equal to the training's, and no ending is called the goal.
   endings is left out as a whole, with the plugin's name and the reason.
 - **Python terms.** The Engine does not pass a task's Python terms to you, and
   their endings cannot be goals.
-- **Threads.** Called from the Engine's main thread and from the thread an
-  evaluation runs on, possibly both at once and while a run steps your
-  environments. Answer from what you already know.
+- **Threads.** Called from any thread, possibly several at once and while a run
+  steps your environments. Answer from what you already know.
 
 <!-- not compiled: a sketch; a whole provider is ClassicControl in cyxwiz-engine/src/plugin/builtin/classic_control_environments.cpp -->
 ```cpp
@@ -1041,8 +1052,8 @@ fail with the reason, which the graph shows on the node.
 
 #### Threads
 
-The Engine calls every `ITaskProvider` function from its main thread, one call
-at a time. It can call them while a training run steps your environments on
+The Engine calls the `ITaskProvider` functions one at a time, not always from
+the same thread. It can call them while a training run steps your environments on
 other threads: guard what the two share. An exception one of these functions
 throws is caught and shown to the user with its own words.
 

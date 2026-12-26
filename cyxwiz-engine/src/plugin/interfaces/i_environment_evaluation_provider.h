@@ -16,10 +16,9 @@
 // is: it lives until OnShutdown, and the Engine keeps the library loaded while
 // it calls. The Engine copies the answer during the call and keeps nothing else.
 //
-// Threads. The Engine calls it from its main thread and from the thread an
-// evaluation runs on, possibly both at once and while a training run steps the
-// plugin's environments: answer from what you already know, without a long
-// file read, and guard what the calls share.
+// Threads. It may be called from any thread, several at once, and while a
+// training run steps the plugin's environments: answer from what you already
+// know, without a long file read, and guard what the calls share.
 
 #include "i_environment_provider.h"
 

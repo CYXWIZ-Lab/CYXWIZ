@@ -16,6 +16,23 @@ void PluginWords::Write(void* to, const char* text, uint64_t size) noexcept {
     }
 }
 
+void MakeUtf8(std::string& text) {
+    std::string out;
+    size_t kept = 0;  // `out` has the text up to here
+    for (size_t at = 0; at < text.size();) {
+        if (const size_t size = text::Utf8Size(text, at)) {
+            at += size;
+            continue;
+        }
+        out.append(text, kept, at - kept);
+        out += "\xEF\xBF\xBD";
+        kept = ++at;
+    }
+    if (kept == 0) return;
+    out.append(text, kept);
+    text = std::move(out);
+}
+
 std::string EnvironmentClient::Problem() const {
     if (!api_) return "It gives none.";
     if (api_->version != CYXWIZ_ENVIRONMENT_API_VERSION)

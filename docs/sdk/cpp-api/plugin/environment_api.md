@@ -66,13 +66,13 @@ Copies of one environment, from `create` to `release`. One thread at a time call
 
 - `int32_t endings`: the largest index `ended_by` can have, plus one; 0: none are named
 
-- `int32_t reserved`: 0
+- `int32_t reserved`: 0; copies with another value are refused
 
 - `int32_t (*reset)(void* self, uint64_t seed, float* observations, const CyxwizText* text)`: Starts every copy. Copy i's randomness comes from (seed, i) alone. `observations` is [count x observation_size].
 
 - `int32_t (*step)(void* self, const CyxwizEnvironmentStep* step, const CyxwizText* text)`: One action for each copy, one step of each copy. A copy whose episode ends starts its next one in the same call.
 
-- `int32_t (*restart)(void* self, const uint8_t* which, float* observations, const CyxwizText* text)`: After a step: ends the episode of each copy with which[i] != 0 that went on in it, and writes the first observation of its next one; the other rows are left. CYXWIZ_UNKNOWN: it cannot ("restarts_copies" is false).
+- `int32_t (*restart)(void* self, const uint8_t* which, float* observations, const CyxwizText* text)`: After a step, at most once: ends the episode of each copy with which[i] != 0 that went on in it, and writes the first observation of its next one; the other rows are left. CYXWIZ_UNKNOWN: it cannot ("restarts_copies" is false).
 
 - `int32_t (*read_quantities)(void* self, float* values, float* final_values, const CyxwizText* text)`: After a reset or a step: the quantities the question "select_quantities" chose. `values` is [count x width] now; `final_values` (or null) is what the copies that ended in the last step ended on, other rows left.
 
@@ -86,7 +86,7 @@ Copies of one environment, from `create` to `release`. One thread at a time call
 
 - `const void* (*extension)(void* self, const char* name)`: A set of functions added later, by name: a struct that starts with its size as a uint64_t and lives as long as the batch. Null: not offered.
 
-- `void (*release)(void* self)`: Ends it, once; nothing of it is used after.
+- `void (*release)(void* self)`: Ends it, once, on any thread; nothing of it is used after.
 
 ## CyxwizEnvironmentApi
 
@@ -116,19 +116,19 @@ What a plugin offers. It lives, unchanged, until `close`. No function is null.
   - "write_task_file", with {"task": "...", "path": "..."}.
   - "read_task_file", with {"path": "..."}. Answer: {"task": "..."}.
 
-  Threads: the Engine asks from its main thread and from the thread an evaluation runs on, possibly both at once and while batches step on others; the task questions come from its main thread only.
+  Threads: `ask`, `create` and `extension` are called from any thread, several at once, and while batches step on others. Only the task questions (the last five) come one at a time.
 
 - `int32_t (*create)(void* self, const char* with, const CyxwizEnvironmentBatch** batch, const CyxwizText* text)`: {"environment": id, "settings": {}, "count": copies}. Done: \*batch is the copies. A setting it cannot use is refused, not ignored.
 
 - `const void* (*extension)(void* self, const char* name)`: As a batch's, living until `close`.
 
-- `void (*close)(void* self)`: Ends it, once: every batch is released, and nothing calls it any more. Not called for a plugin that is an IPlugin, which the Engine destroys.
+- `void (*close)(void* self)`: Ends it, once, on any thread: every batch is released, and nothing calls it any more. Not called for a plugin that is an IPlugin, which the Engine destroys.
 
 ## CyxwizEnvironmentHost
 
 `struct CyxwizEnvironmentHost`
 
-What the Engine gives a plugin that is only environments. It and its text live as long as the plugin's library is loaded.
+What the Engine gives a plugin that is only environments. It and its text live until `close` returns, or until the start below has returned null: what the library still does after that, as it is unloaded, must not use them.
 
 - `uint64_t size`: bytes of this struct the Engine has
 - `void* self`
@@ -139,7 +139,7 @@ What the Engine gives a plugin that is only environments. It and its text live a
 
 ## Type aliases
 
-- `typedef const CyxwizEnvironmentApi* (* CyxwizEnvironmentPluginFunction)(const CyxwizEnvironmentHost* host)`: Gives what the plugin offers. Null: it cannot start; it has logged why.
+- `typedef const CyxwizEnvironmentApi* (* CyxwizEnvironmentPluginFunction)(const CyxwizEnvironmentHost* host)`: Starts the plugin and gives what it offers. Null: it cannot start; it has logged why. It may be called again in the same loaded library, also before the `close` of an earlier start (whose last copies still run): what belongs to a start is kept behind its `self`, not in a static variable.
 
 ## Macros
 

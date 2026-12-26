@@ -48,6 +48,10 @@ private:
     bool too_many_ = false;
 };
 
+// Each byte that is not UTF-8 becomes the replacement character: a reason in
+// the PC's code page reaches the screen, the log and Python all the same
+void MakeUtf8(std::string& text);
+
 // Runs `call(const CyxwizText*)` in the plugin, crash-isolated. `words`: what
 // it said, or how it crashed.
 template <class Call>
@@ -64,6 +68,7 @@ PluginReply CallPlugin(const std::string& plugin_id, const char* operation, Call
         return PluginReply::Refused;
     }
     words = std::move(said.text);
+    if (result != CYXWIZ_DONE) MakeUtf8(words);
     return result == CYXWIZ_DONE ? PluginReply::Done : result == CYXWIZ_UNKNOWN ? PluginReply::NotOffered : PluginReply::Refused;
 }
 

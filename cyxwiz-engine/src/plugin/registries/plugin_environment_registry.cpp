@@ -7,12 +7,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <set>
+#include <string_view>
 
 namespace cyxwiz::plugin {
 
 namespace {
+
+// The first name that is there twice; empty when each is there once. No name is no repetition.
+template <class T, class Name> std::string Twice(const std::vector<T>& list, Name name) {
+    std::set<std::string_view> seen;
+    for (const auto& one : list)
+        if (const std::string& its = std::invoke(name, one); !its.empty() && !seen.insert(its).second) return its;
+    return {};
+}
 
 // What makes what it observes or is told to do unusable; empty when nothing
 std::string SpacesProblem(const PluginEnvironmentInfo& info) {
@@ -27,13 +37,18 @@ std::string SpacesProblem(const PluginEnvironmentInfo& info) {
         value_only = value_only || !group.policy_sees;
         observed += group.size;
     }
+    if (const auto name = Twice(info.observation, &PluginObservationGroup::name); !name.empty())
+        return "two observation groups are named '" + name + "'";
     if (!info.observation.front().policy_sees) return "its policy sees nothing";
     if (observed > std::numeric_limits<int>::max()) return "it observes more numbers than can be counted";
     if (info.actions.empty()) return "it takes no action";
+    if (const auto name = Twice(info.actions, &PluginEnvironmentAction::name); !name.empty())
+        return "two actions are named '" + name + "'";
     for (size_t i = 0; i < info.actions.size(); ++i) {
         const auto& action = info.actions[i];
         const std::string which = action.name.empty() ? "action " + std::to_string(i) : "the action '" + action.name + "'";
         if (action.choices != 0 && action.choices < 2) return which + " needs 2 or more choices";
+        if (action.low > action.high) return which + " has its low limit above its high one";
         if (!action.choice_names.empty() && action.choice_names.size() != static_cast<size_t>(action.choices))
             return which + " names " + std::to_string(action.choice_names.size()) + " of its " +
                    std::to_string(action.choices) + " choices";
@@ -45,17 +60,27 @@ std::string SpacesProblem(const PluginEnvironmentInfo& info) {
 // an environment whose task comes from the graph has no task yet, and so no sizes.
 std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
     if (info.id.empty()) return "it has no id";
+    if (info.max_episode_steps < 0) return "its episode limit is below 0";
+    if (info.step_seconds < 0.0) return "its step takes less than 0 s";
+    for (const auto& setting : info.settings) {
+        if (setting.key.empty()) return "a setting has no key";
+        if (setting.min > setting.max) return "the setting '" + setting.key + "' has its min above its max";
+    }
+    if (const auto key = Twice(info.settings, &PluginEnvironmentSetting::key); !key.empty())
+        return "two settings have the key '" + key + "'";
     for (const auto& term : info.reward_terms)
         if (term.name.empty()) return "a reward term has no name";
+    if (const auto name = Twice(info.reward_terms, &PluginEnvironmentRewardTerm::name); !name.empty())
+        return "two reward terms are named '" + name + "'";
     for (const auto& ending : info.endings)
         if (ending.empty()) return "an ending has no name";
-    for (size_t i = 0; i < info.quantities.size(); ++i) {
-        const auto& q = info.quantities[i];
+    if (const auto name = Twice(info.endings, std::identity{}); !name.empty()) return "two endings are named '" + name + "'";
+    for (const auto& q : info.quantities) {
         if (q.name.empty()) return "a quantity has no name";
         if (q.size < 1) return "the quantity '" + q.name + "' has no numbers (its size must be 1 or more)";
-        for (size_t j = 0; j < i; ++j)
-            if (info.quantities[j].name == q.name) return "two quantities are named '" + q.name + "'";
     }
+    if (const auto name = Twice(info.quantities, &PluginEnvironmentQuantity::name); !name.empty())
+        return "two quantities are named '" + name + "'";
     if (listed && !info.task_setting.empty()) return {};
     return SpacesProblem(info);
 }
@@ -564,6 +589,10 @@ std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::s
     if (made->count != count || made->observation_size != info.ObservationSize() || made->action_size != info.ActionSize()) {
         error = who + " made " + info.name +
                 " copies that do not match the environment it describes (count, observation or action size).";
+        return nullptr;
+    }
+    if (made->reserved != 0) {
+        error = who + " made " + info.name + " copies with a number in `reserved`, which must be 0. The plugin is at fault.";
         return nullptr;
     }
     // A Step writes this many reward terms per copy into a buffer sized from the description

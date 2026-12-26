@@ -34,7 +34,7 @@ The functions of one batch.
 
 `class cyxwiz::plugin::EnvironmentHost`
 
-What the Engine gives a plugin that is only environments. Keep a copy.
+What the Engine gives a plugin that is only environments. Keep a copy in your object: it works for as long as that object lives.
 
 - `explicit EnvironmentHost(const CyxwizEnvironmentHost* host)`
 - `std::filesystem::path Folder() const`: The plugin's own folder (plugin.json's). Read your files from here, not from beside the running library: that one is a copy.

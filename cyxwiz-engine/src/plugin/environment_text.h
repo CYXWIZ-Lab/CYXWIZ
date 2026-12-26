@@ -372,6 +372,23 @@ private:
 
 // ---------------------------------------------------------------- reading
 
+// Bytes of the UTF-8 character at `at` in the text, 0 when there is none
+inline size_t Utf8Size(std::string_view text, size_t at) {
+    const auto byte = [&](size_t i) {
+        return at + i < text.size() ? static_cast<unsigned char>(text[at + i]) : static_cast<unsigned char>(0);
+    };
+    if (at >= text.size()) return 0;
+    const unsigned char first = byte(0), second = byte(1);
+    if (first < 0x80) return 1;
+    const size_t size = first >= 0xC2 && first <= 0xDF ? 2 : (first & 0xF0) == 0xE0 ? 3 : first >= 0xF0 && first <= 0xF4 ? 4 : 0;
+    for (size_t i = 1; i < size; ++i)
+        if ((byte(i) & 0xC0) != 0x80) return 0;
+    if ((first == 0xE0 && second < 0xA0) || (first == 0xED && second > 0x9F) ||  // too long, a surrogate
+        (first == 0xF0 && second < 0x90) || (first == 0xF4 && second > 0x8F))    // too long, past the last one
+        return 0;
+    return size;
+}
+
 // Reads one JSON value into what Keys describes, in one pass.
 class Reader {
 public:
@@ -460,6 +477,8 @@ private:
     void Value(float& out) {
         double value = 0.0;
         Value(value);
+        if (Ok() && std::abs(value) > static_cast<double>(std::numeric_limits<float>::max()))
+            Fail("is a number too large or too small to hold");
         if (Ok()) out = static_cast<float>(value);
     }
     void Value(int& out) {
@@ -637,7 +656,7 @@ private:
                 out += static_cast<char>(byte);
                 ++at_;
             } else {
-                const size_t size = Utf8Size();
+                const size_t size = Utf8Size(text_, at_);
                 if (size == 0) {
                     Fail("is not UTF-8");
                     return;
@@ -647,21 +666,6 @@ private:
             }
         }
         NotJson();
-    }
-    // Bytes of the character that starts here, 0 when it is not UTF-8
-    size_t Utf8Size() const {
-        const auto byte = [this](size_t i) {
-            return at_ + i < text_.size() ? static_cast<unsigned char>(text_[at_ + i]) : static_cast<unsigned char>(0);
-        };
-        const unsigned char first = byte(0);
-        const size_t size = first >= 0xC2 && first <= 0xDF ? 2 : (first & 0xF0) == 0xE0 ? 3 : first >= 0xF0 && first <= 0xF4 ? 4 : 0;
-        for (size_t i = 1; i < size; ++i)
-            if ((byte(i) & 0xC0) != 0x80) return 0;
-        const unsigned char second = byte(1);
-        if ((first == 0xE0 && second < 0xA0) || (first == 0xED && second > 0x9F) ||  // too long, a surrogate
-            (first == 0xF0 && second < 0x90) || (first == 0xF4 && second > 0x8F))    // too long, past the last one
-            return 0;
-        return size;
     }
     bool Escape(std::string& out) {
         const char c = Peek();

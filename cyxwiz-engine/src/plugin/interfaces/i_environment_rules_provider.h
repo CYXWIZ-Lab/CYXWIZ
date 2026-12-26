@@ -17,9 +17,9 @@
 // is: it lives until OnShutdown, and the Engine keeps the library loaded while
 // it calls. The Engine copies the words during the call and keeps nothing else.
 //
-// Threads. The Engine calls it from its main thread, one call at a time, and
-// may call it while a training run steps the plugin's environments on other
-// threads: what the two share is the plugin's to guard. The Engine asks when
+// Threads. It may be called from any thread, several at once, and while a
+// training run steps the plugin's environments: what the calls share is the
+// plugin's to guard. The Engine asks when
 // the user looks at an environment's rules, when the environment or its
 // settings change, and when a run starts, never every frame: answer from what
 // you already know, without a long file read.

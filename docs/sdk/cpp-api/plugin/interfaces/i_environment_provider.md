@@ -25,7 +25,7 @@ Plugin SDK header; [every header](../../index.md).
 
 `enum class cyxwiz::plugin::PluginSettingKind`
 
-How the Engine draws a setting on the Environment node. Every value travels as text: Number a typed number ("5", "0.1"), kept within [min, max] when min &lt; max Flag "1" on, "0" off (a checkbox) Choice one option's value (a segmented control) Choices option values joined by "," ("rough,slopes"; empty: none), as chips
+How the Engine draws a setting on the Environment node. Every value travels as text: Number a typed number ("5", "0.1"), kept within [min, max] Flag "1" on, "0" off (a checkbox) Choice one option's value (a segmented control) Choices option values joined by "," ("rough,slopes"; empty: none), as chips
 
 - `Number`
 - `Flag`
@@ -52,8 +52,8 @@ A setting the environment takes, as a graph node parameter would be.
 - `PluginSettingKind kind = PluginSettingKind::Number`
 - `std::vector<PluginSettingOption> options {}`: Choice and Choices.
 - `std::string section {}`: drawn under this heading with the others of it; empty: the main list
-- `double min = 0.0`: Number: the range a typed value is kept in, when min &lt; max.
-- `double max = 0.0`
+- `double min = -std::numeric_limits<double>::infinity()`: Number: the range a typed value is kept in. Infinite (the default): no limit on that side; the same number twice: no range
+- `double max = std::numeric_limits<double>::infinity()`
 - `std::string unit {}`: Number: shown after the value ("m/s", "%")
 
 ## PluginEnvironmentStat
@@ -216,6 +216,10 @@ Copies of one environment. It is the plugin's object but stands alone: it must n
 ## IEnvironmentProvider
 
 `class cyxwiz::plugin::IEnvironmentProvider`
+
+What a plugin offers to train in.
+
+Threads. Each function may be called from any thread, several at once, and while batches step on others (a preview starts beside a training, an evaluation beside both): guard what the calls share.
 
 - `virtual ~IEnvironmentProvider() = default`
 - `virtual std::vector<PluginEnvironmentInfo> GetEnvironments() = 0`

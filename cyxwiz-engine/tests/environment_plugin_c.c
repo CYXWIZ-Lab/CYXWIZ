@@ -18,11 +18,26 @@
 
 #define LIMIT 50
 
-static const CyxwizEnvironmentHost* engine;
-static int batches; /* that are not released */
+/* A number several threads change: copies are made and released on any */
+#ifdef _MSC_VER
+#include <intrin.h>
+typedef volatile long Counter;
+#define ADD(counter, by) _InterlockedExchangeAdd(&(counter), (by))
+#else
+typedef int Counter;
+#define ADD(counter, by) __atomic_fetch_add(&(counter), (by), __ATOMIC_SEQ_CST)
+#endif
+
+/* One start of the plugin. The next may come before this one is closed, so nothing of it is static. */
+typedef struct Plugin {
+    CyxwizEnvironmentApi functions;
+    const CyxwizEnvironmentHost* engine;
+    Counter batches; /* that are not released */
+} Plugin;
 
 typedef struct Rail {
     CyxwizEnvironmentBatch functions;
+    Plugin* plugin;
     uint64_t seed;
     float* place;
     int* steps;
@@ -98,11 +113,11 @@ static const void* extension(void* self, const char* name) {
 }
 static void release(void* self) {
     Rail* rail = (Rail*)self;
+    ADD(rail->plugin->batches, -1);
     free(rail->place);
     free(rail->steps);
     free(rail->episodes);
     free(rail);
-    --batches;
 }
 
 /* A later key ("colour") is one the Engine of today does not know */
@@ -129,7 +144,6 @@ static int32_t create(void* self, const char* with, const CyxwizEnvironmentBatch
     const char* count = strstr(with, "\"count\":");
     const int copies = count ? atoi(count + 8) : 0;
     Rail* rail = copies > 0 ? (Rail*)calloc(1, sizeof(Rail)) : NULL;
-    (void)self;
     if (!rail) {
         say(text, "How many copies?");
         return CYXWIZ_REFUSED;
@@ -139,28 +153,32 @@ static int32_t create(void* self, const char* with, const CyxwizEnvironmentBatch
     rail->place = (float*)calloc((size_t)copies, sizeof(float));
     rail->steps = (int*)calloc((size_t)copies, sizeof(int));
     rail->episodes = (int*)calloc((size_t)copies, sizeof(int));
-    ++batches;
+    rail->plugin = (Plugin*)self;
+    ADD(rail->plugin->batches, 1);
     *batch = &rail->functions;
     return CYXWIZ_DONE;
 }
 
 /* Writes "closed" and the batches left, none, into its folder */
 static void close_all(void* self) {
+    Plugin* plugin = (Plugin*)self;
     char path[1024];
     FILE* file;
-    (void)self;
-    snprintf(path, sizeof(path), "%s/closed.txt", engine->folder);
+    snprintf(path, sizeof(path), "%s/closed.txt", plugin->engine->folder);
     file = fopen(path, "w");
-    if (!file) return;
-    fprintf(file, "closed %d", batches);
-    fclose(file);
+    if (file) {
+        fprintf(file, "closed %d", (int)plugin->batches);
+        fclose(file);
+    }
+    free(plugin);
 }
 
-static const CyxwizEnvironmentApi functions = {
-    CYXWIZ_ENVIRONMENT_API_VERSION, sizeof(CyxwizEnvironmentApi), NULL, ask, create, extension, close_all};
-
 EXPORT const CyxwizEnvironmentApi* CyxwizEnvironmentPlugin1(const CyxwizEnvironmentHost* host) {
-    engine = host;
+    Plugin* plugin = (Plugin*)calloc(1, sizeof(Plugin));
+    if (!plugin) return NULL;
+    plugin->functions = (CyxwizEnvironmentApi){CYXWIZ_ENVIRONMENT_API_VERSION, sizeof(CyxwizEnvironmentApi), plugin, ask,
+                                               create, extension, close_all};
+    plugin->engine = host;
     host->log(host->self, 1, host->folder);
-    return &functions;
+    return &plugin->functions;
 }

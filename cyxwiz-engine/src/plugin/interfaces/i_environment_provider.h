@@ -29,7 +29,7 @@ namespace cyxwiz::plugin {
 
 // How the Engine draws a setting on the Environment node.
 // Every value travels as text:
-//   Number   a typed number ("5", "0.1"), kept within [min, max] when min < max
+//   Number   a typed number ("5", "0.1"), kept within [min, max]
 //   Flag     "1" on, "0" off (a checkbox)
 //   Choice   one option's value (a segmented control)
 //   Choices  option values joined by "," ("rough,slopes"; empty: none), as chips
@@ -49,8 +49,10 @@ struct PluginEnvironmentSetting {
     PluginSettingKind kind = PluginSettingKind::Number;
     std::vector<PluginSettingOption> options{};  // Choice and Choices
     std::string section{};      // drawn under this heading with the others of it; empty: the main list
-    double min = 0.0;           // Number: the range a typed value is kept in, when min < max
-    double max = 0.0;
+    // Number: the range a typed value is kept in. Infinite (the default): no limit on that side; the
+    // same number twice: no range
+    double min = -std::numeric_limits<double>::infinity();
+    double max = std::numeric_limits<double>::infinity();
     std::string unit{};         // Number: shown after the value ("m/s", "%")
 };
 
@@ -333,6 +335,11 @@ struct PluginEnvironmentCreateResult {
     std::string error;
 };
 
+// What a plugin offers to train in.
+//
+// Threads. Each function may be called from any thread, several at once, and
+// while batches step on others (a preview starts beside a training, an
+// evaluation beside both): guard what the calls share.
 class IEnvironmentProvider {
 public:
     virtual ~IEnvironmentProvider() = default;

@@ -62,8 +62,8 @@
 // the PC's code page). What the Engine cannot write as UTF-8 reaches the
 // plugin as the replacement character.
 //
-// Threads. The Engine calls every ITaskProvider function from its main
-// thread, one call at a time, and may call them while a training run steps
+// Threads. The Engine calls the ITaskProvider functions one at a time, not
+// always from the same thread, and may call them while a training run steps
 // the plugin's environments on other threads: what the two share is the
 // plugin's to guard. The environment's own functions take the task as its
 // setting and follow IEnvironmentProvider's rules.

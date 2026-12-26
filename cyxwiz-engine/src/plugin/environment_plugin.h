@@ -26,7 +26,9 @@
 // This file, and the classes and structs it takes, are the plugin's side
 // only: nothing of them crosses to the Engine, and later SDKs may change
 // them. An exception one of your functions throws becomes the reason the
-// Engine shows.
+// Engine shows. (Changing one of them: give it an inline namespace of its own.
+// Where a system joins functions of one name, those of a plugin built with the
+// old layout must not meet the Engine's.)
 
 #include "environment_api.h"
 #include "environment_text.h"
@@ -169,7 +171,8 @@ private:
 
 }  // namespace door
 
-// What the Engine gives a plugin that is only environments. Keep a copy.
+// What the Engine gives a plugin that is only environments. Keep a copy in
+// your object: it works for as long as that object lives.
 class CYXWIZ_OWN_COPY EnvironmentHost {
 public:
     explicit EnvironmentHost(const CyxwizEnvironmentHost* host) : host_(host) {}

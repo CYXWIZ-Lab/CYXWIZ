@@ -18,9 +18,12 @@
  *
  *   Steps are plain numbers in the caller's memory (CyxwizEnvironmentStep).
  *
+ * All text is UTF-8, both ways: also a reason, a line for the log, a path. An
+ * answer that is not is refused.
+ *
  * How it grows without changing:
  *   - a new question to `ask`; who does not know it returns CYXWIZ_UNKNOWN;
- *   - a new key in a description;
+ *   - a new key in a description, or beside the keys named with a question;
  *   - a new field at the end of CyxwizEnvironmentStep, whose `size` says how
  *     much of it the caller has;
  *   - a new set of functions, by name, from `extension`.
@@ -84,7 +87,7 @@ typedef struct CyxwizEnvironmentBatch {
     int32_t action_size;
     int32_t reward_terms; /**< how many a step writes for each copy; 0: none are named */
     int32_t endings;      /**< the largest index `ended_by` can have, plus one; 0: none are named */
-    int32_t reserved;     /**< 0 */
+    int32_t reserved;     /**< 0; copies with another value are refused */
 
     /** Starts every copy. Copy i's randomness comes from (seed, i) alone.
      * `observations` is [count x observation_size]. */
@@ -94,9 +97,10 @@ typedef struct CyxwizEnvironmentBatch {
      * ends starts its next one in the same call. */
     int32_t (*step)(void* self, const CyxwizEnvironmentStep* step, const CyxwizText* text);
 
-    /** After a step: ends the episode of each copy with which[i] != 0 that went
-     * on in it, and writes the first observation of its next one; the other
-     * rows are left. CYXWIZ_UNKNOWN: it cannot ("restarts_copies" is false). */
+    /** After a step, at most once: ends the episode of each copy with
+     * which[i] != 0 that went on in it, and writes the first observation of its
+     * next one; the other rows are left. CYXWIZ_UNKNOWN: it cannot
+     * ("restarts_copies" is false). */
     int32_t (*restart)(void* self, const uint8_t* which, float* observations, const CyxwizText* text);
 
     /** After a reset or a step: the quantities the question "select_quantities"
@@ -121,7 +125,7 @@ typedef struct CyxwizEnvironmentBatch {
      * size as a uint64_t and lives as long as the batch. Null: not offered. */
     const void* (*extension)(void* self, const char* name);
 
-    /** Ends it, once; nothing of it is used after. */
+    /** Ends it, once, on any thread; nothing of it is used after. */
     void (*release)(void* self);
 } CyxwizEnvironmentBatch;
 
@@ -151,9 +155,9 @@ typedef struct CyxwizEnvironmentApi {
      * - "write_task_file", with {"task": "...", "path": "..."}.
      * - "read_task_file", with {"path": "..."}. Answer: {"task": "..."}.
      *
-     * Threads: the Engine asks from its main thread and from the thread an
-     * evaluation runs on, possibly both at once and while batches step on
-     * others; the task questions come from its main thread only. */
+     * Threads: `ask`, `create` and `extension` are called from any thread,
+     * several at once, and while batches step on others. Only the task
+     * questions (the last five) come one at a time. */
     int32_t (*ask)(void* self, const char* question, const char* with, const CyxwizText* text);
 
     /** {"environment": id, "settings": {}, "count": copies}. Done: *batch is the
@@ -163,13 +167,15 @@ typedef struct CyxwizEnvironmentApi {
     /** As a batch's, living until `close`. */
     const void* (*extension)(void* self, const char* name);
 
-    /** Ends it, once: every batch is released, and nothing calls it any more.
+    /** Ends it, once, on any thread: every batch is released, and nothing calls
+     * it any more.
      * Not called for a plugin that is an IPlugin, which the Engine destroys. */
     void (*close)(void* self);
 } CyxwizEnvironmentApi;
 
 /** What the Engine gives a plugin that is only environments. It and its text
- * live as long as the plugin's library is loaded. */
+ * live until `close` returns, or until the start below has returned null: what
+ * the library still does after that, as it is unloaded, must not use them. */
 typedef struct CyxwizEnvironmentHost {
     uint64_t size;          /**< bytes of this struct the Engine has */
     void* self;
@@ -185,7 +191,10 @@ typedef struct CyxwizEnvironmentHost {
  * CyxwizEnvironmentPluginFunction. It exports nothing else, so this file is
  * all the Engine and the plugin have to agree on. */
 #define CYXWIZ_ENVIRONMENT_PLUGIN_SYMBOL "CyxwizEnvironmentPlugin1"
-/** Gives what the plugin offers. Null: it cannot start; it has logged why. */
+/** Starts the plugin and gives what it offers. Null: it cannot start; it has
+ * logged why. It may be called again in the same loaded library, also before
+ * the `close` of an earlier start (whose last copies still run): what belongs
+ * to a start is kept behind its `self`, not in a static variable. */
 typedef const CyxwizEnvironmentApi* (*CyxwizEnvironmentPluginFunction)(const CyxwizEnvironmentHost* host);
 
 /** A plugin that also has panels or nodes (an IPlugin) answers its

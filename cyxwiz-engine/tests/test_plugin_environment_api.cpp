@@ -175,6 +175,53 @@ void CheckKeys() {
     BothWays("a question to a batch", text::BatchQuestion{{"x", "y"}, 2, "Best"}, R"({"names":["x","y"],"copy":2,"name":"Best"})");
 }
 
+// What a key that is not there stands for. Plugins leave keys out, so these are as frozen as the keys:
+// changing the C++ struct's own default must not change what an old plugin says.
+template <class T> void Default(const char* what, const char* expected) {
+    T read;
+    std::string error;
+    Check(text::Reader::Read("{}", read, error), std::string(what) + " without keys is not read: " + error);
+    Check(json::parse(text::Writer::Text(read), nullptr, false) == json::parse(expected),
+          std::string(what) + " without keys is " + text::Writer::Text(read));
+}
+
+void CheckDefaults() {
+    Default<text::EnvironmentList>("a list of environments", R"({"environments":[]})");
+    Default<text::TaskModels>("a list of task models", R"({"models":[]})");
+    Default<text::Stats>("a list of numbers", R"({"stats":[]})");
+    Default<text::Selected>("a selection", R"({"width":0})");
+    Default<text::Question>("a question", R"({"environment":"","settings":{},"trained":{},"played":{},"count":0,"task":"","path":""})");
+    Default<text::BatchQuestion>("a question to a batch", R"({"names":[],"copy":-1,"name":""})");
+    Default<PluginSettingOption>("an option", R"({"value":"","label":""})");
+    // null: no limit
+    Default<PluginEnvironmentSetting>("a setting", R"({"key":"","label":"","default":"","description":"","kind":"number",
+        "options":[],"section":"","min":null,"max":null,"unit":""})");
+    Default<PluginEnvironmentStat>("a number", R"({"label":"","value":"","note":""})");
+    Default<PluginShownCopyLabel>("a label", R"({"subtitle":"","status":"","rows":[],"watch_only":false})");
+    Default<PluginEnvironmentRewardTerm>("a reward term", R"({"name":"","note":""})");
+    Default<PluginEnvironmentQuantity>("a quantity", R"({"name":"","label":"","group":"","description":"","size":1,"unit":""})");
+    Default<PluginObservationGroup>("a group", R"({"name":"","size":1,"unit":"","policy_sees":true})");
+    Default<PluginEnvironmentAction>("an action",
+                                     R"({"name":"","unit":"","low":null,"high":null,"choices":0,"choice_names":[]})");
+    Default<PluginEnvironmentInfo>("an environment", R"({"id":"","name":"","description":"","category":"","observation":[],
+        "actions":[],"max_episode_steps":0,"step_seconds":0,"view_panel":"","settings":[],"reward_terms":[],"endings":[],
+        "task_setting":"","quantities":[],"restarts_copies":false})");
+    Default<PluginEnvironmentRule>("a rule", R"({"kind":"start","name":"","text":"","unit":"","size":1})");
+    Default<PluginEnvironmentRules>("rules", R"({"physics":"","source":"","rules":[]})");
+    Default<PluginEvaluationCondition>("a condition", R"({"name":"","text":"","settings":{}})");
+    Default<PluginEnvironmentEvaluation>("an evaluation", R"({"conditions":[],"goals":[]})");
+    Default<PluginTrainingCoverage>("a coverage", R"({"covered":false,"trained_on":""})");
+    Default<PluginTaskParameter>("a parameter", R"({"key":"","label":"","description":"","kind":"number","part_kind":"",
+        "options":[],"count":0,"unit":"","required":false,"default":""})");
+    Default<PluginTaskTermKind>("a term kind", R"({"group":"observations","kind":"","label":"","description":"","parameters":[]})");
+    Default<PluginTaskDescription>("tasks", R"({"kinds":[],"fields":[],"file_extension":"","file_label":"","models_panel":""})");
+    Default<PluginTaskModel>("a task model", R"({"reference":"","label":""})");
+    Default<PluginTaskParts>("parts", R"({"kind":"","names":[],"note":""})");
+    Default<PluginTaskTermSummary>("a term's summary", R"({"note":"","value":"","detail":""})");
+    Default<PluginTaskCheck>("a checked task", R"({"fits":false,"message":"","group":-1,"term":-1,"key":"","terms":[],
+        "group_notes":[],"parts":[],"advice":""})");
+}
+
 void CheckReading() {
     const auto refused = [](const std::string& given, const std::string& reason) {
         text::EnvironmentList list;
@@ -191,6 +238,8 @@ void CheckReading() {
     refused(R"({"environments":[{"max_episode_steps":3e9}]})", "environments[0].max_episode_steps is not a whole number in range");
     refused(R"({"environments":[{"step_seconds":1e999}]})",
             "environments[0].step_seconds is a number too large or too small to hold");
+    refused(R"({"environments":[{"actions":[{"low":-1e39}]}]})",
+            "environments[0].actions[0].low is a number too large or too small to hold");
     refused(R"({"environments":[{"settings":[{"kind":"slider"}]}]})",
             "environments[0].settings[0].kind is 'slider', a kind this side does not know");
     refused("{\"environments\":[{\"name\":\"caf\xE9\"}]}", "environments[0].name is not UTF-8");
@@ -227,6 +276,9 @@ void CheckReading() {
     const auto open = info(R"({"actions":[{"low":-2}]})");
     Check(open.actions[0].low == -2.0f && open.actions[0].high == std::numeric_limits<float>::infinity(),
           "a limit that is not given is none");
+    const auto range = info(R"({"settings":[{"key":"slope","max":10},{"key":"load","min":1}]})").settings;
+    Check(range.size() == 2 && std::isinf(range[0].min) && range[0].max == 10.0 && range[1].min == 1.0 && std::isinf(range[1].max),
+          "a setting's range may have one side");
 }
 
 // Damaged text: nothing is accepted that is not JSON, and nothing breaks
@@ -328,6 +380,12 @@ void CheckWrongPlugins() {
     offered(&wrong.api, PluginReply::Refused, "No licence.");
     wrong.answer = [](const std::string&, const CyxwizText* say) { return Say(say, "Why 7?", 7); };
     offered(&wrong.api, PluginReply::Refused, "Why 7?");
+    // Its words in the PC's code page, as a system error in a Release's what() is
+    wrong.answer = [](const std::string&, const CyxwizText* say) {
+        return Say(say, "Acc\xE8s refus\xE9 \xC3\xA0 \xE2\x82", CYXWIZ_REFUSED);
+    };
+    offered(&wrong.api, PluginReply::Refused,
+            "Acc\xEF\xBF\xBDs refus\xEF\xBF\xBD \xC3\xA0 \xEF\xBF\xBD\xEF\xBF\xBD");
     wrong.answer = [](const std::string&, const CyxwizText*) { return CYXWIZ_UNKNOWN; };
     offered(&wrong.api, PluginReply::NotOffered, "");
     wrong.answer = [](const std::string&, const CyxwizText* say) {
@@ -383,6 +441,9 @@ void CheckWrongPlugins() {
     wrong.batch.reward_terms = 3;
     made("write 3 reward terms and 0 endings, but it describes 0 and 0");
     wrong.batch = good;
+    wrong.batch.reserved = 1;
+    made("with a number in `reserved`, which must be 0");
+    wrong.batch = good;
     std::string error;
     {
         auto batch = registry.Create(std::string(kId) + ":Line-v0", {}, 2, error);
@@ -404,7 +465,7 @@ void CheckWrongPlugins() {
                   error == "The plugin com.example.wrong did not restart copies of Line.",
               "nor started again: " + error);
     }
-    Check(wrong.released == 3, "and they are released once");
+    Check(wrong.released == 4, "and they are released once");
 
     // A description that cannot be: the reason, whatever the list said
     for (const auto& [spaces, words] : std::initializer_list<std::pair<const char*, const char*>>{
@@ -419,7 +480,18 @@ void CheckWrongPlugins() {
              {R"("observation":[{"name":"x"}])", "it takes no action"},
              {R"("observation":[{"name":"x"}],"actions":[{},{"choices":1}])", "action 1 needs 2 or more choices"},
              {R"("observation":[{"name":"x"}],"actions":[{"name":"gear","choices":3,"choice_names":["low"]}])",
-              "the action 'gear' names 1 of its 3 choices"}}) {
+              "the action 'gear' names 1 of its 3 choices"},
+             {R"("observation":[{"name":"x"}],"actions":[{"low":1,"high":-1}])", "action 0 has its low limit above its high one"},
+             {R"("observation":[{"name":"x"},{"name":"x"}],"actions":[{}])", "two observation groups are named 'x'"},
+             {R"("observation":[{"name":"x"}],"actions":[{"name":"hip"},{},{},{"name":"hip"}])", "two actions are named 'hip'"},
+             {R"("max_episode_steps":-1)", "its episode limit is below 0"},
+             {R"("step_seconds":-0.02)", "its step takes less than 0 s"},
+             {R"("settings":[{"label":"Slope"}])", "a setting has no key"},
+             {R"("settings":[{"key":"slope","min":2,"max":1}])", "the setting 'slope' has its min above its max"},
+             {R"("settings":[{"key":"slope"},{"key":"slope"}])", "two settings have the key 'slope'"},
+             {R"("reward_terms":[{"name":"forward"},{"name":"forward"}])", "two reward terms are named 'forward'"},
+             {R"("endings":["fell","fell"])", "two endings are named 'fell'"},
+             {R"("quantities":[{"name":"speed"},{"name":"speed"}])", "two quantities are named 'speed'"}}) {
         wrong.answer = [&, given = std::string(R"({"id":"Line-v0","name":"Line",)") + spaces + "}"](
                            const std::string& question, const CyxwizText* say) {
             return question == "describe" ? Say(say, given) : listed(question, say);
@@ -544,10 +616,21 @@ void CheckEnvironmentOnlyPlugins() {
         Check(batch && batch->Reset(3, places, error) && places[0] <= 0.5f && places[2] >= -0.5f,
               "copies that still run keep its library: " + error);
         Check(!fs::exists(folder / "closed.txt"), "it is not closed while copies of it run");
+        // Started again while the library of the first start is still held: the same one, on Windows
+        const auto [again, second] = start("rail", folder);
+        Check(again && second, "it starts again before the first start is closed");
+        const auto closed = [&] {
+            std::string said;
+            std::getline(std::ifstream(folder / "closed.txt"), said);
+            return said;
+        };
         batch.reset();
-        std::string closed;
-        std::getline(std::ifstream(folder / "closed.txt"), closed);
-        Check(closed == "closed 0", "it is closed after the last of them is released: '" + closed + "'");
+        Check(closed() == "closed 0", "it is closed after the last of them is released: '" + closed() + "'");
+        fs::remove(folder / "closed.txt");
+        CheckTask("com.test.rail:Rail-v0");
+        Check(!fs::exists(folder / "closed.txt"), "closing the first start leaves the second as it was");
+        manager.UnloadPlugin("com.test.rail");
+        Check(closed() == "closed 0", "and the second is closed on its own: '" + closed() + "'");
     }
     const fs::path folder = PluginFolder("lights", CPP_PLUGIN, R"(["Training"])");
     {
@@ -624,6 +707,7 @@ void CheckMixedPlugin() {
 
 int main() {
     CheckKeys();
+    CheckDefaults();
     CheckReading();
     CheckDamagedText();
     CheckWrongPlugins();

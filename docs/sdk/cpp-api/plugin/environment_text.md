@@ -93,6 +93,7 @@ In `cyxwiz::plugin::text`:
 - `constexpr std::array<const char*, 6> Words(PluginRuleKind)`
 - `constexpr std::array<const char*, 5> Words(PluginTaskGroup)`
 - `constexpr std::array<const char*, 7> Words(PluginTaskParameterKind)`
+- `size_t Utf8Size(std::string_view text, size_t at)`: Bytes of the UTF-8 character at `at` in the text, 0 when there is none.
 
 ## Macros
 
