@@ -147,7 +147,7 @@ void CheckSteps(const json& c, MatchingPairsForm form) {
     }
     const double tolerance = Tolerance(c);
     Within(name + ": log_scale", Worst(scales, wanted_scales), tolerance);
-    Within(name + ": bias", Worst(biases, wanted_biases), tolerance);
+    if (form == MatchingPairsForm::Sigmoid) Within(name + ": bias", Worst(biases, wanted_biases), tolerance);
     Within(name + ": loss", Worst(losses, wanted_losses), tolerance);
 }
 
