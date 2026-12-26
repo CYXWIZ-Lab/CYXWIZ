@@ -29,6 +29,8 @@ those batches: 18 of epoch 1 and 2 of epoch 2.
 Rounding alone moves some values far: no start of 16 held over the steps. So the
 loop also runs from nudged starts, and the most each value moved is written
 beside it (rounding_nudge.py); the test gives that much room to those values only.
+One start in six still makes a jump that none of the 32 made, so the test also
+lets 2% of the values be out after steps 10 and 20.
 
 Written: fixtures/<name>/init.pth (the starting weights), step1.pth,
 step10.pth and step20.pth (every parameter after those steps), noise.pth (1
