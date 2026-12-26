@@ -776,7 +776,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_daemon_service` | The daemon's own answers to the window, the terminal and the commands, asked through the client they use. | yes |
 | `test_group_worker` | A group worker against a coordinator that follows a script. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
-| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 33 more | yes |
+| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 34 more | yes |
 | `test_lent_devices` | What the owner lends decides which path a job trains on: only a checked path, only on a lent device, with the memory the owner gives. | yes |
 | `test_node_job_route` | The route a node trains on comes from what the process chose, on any thread. | yes |
 | `test_node_jobs` | The node's list of jobs: where each one is, why it ended, and its file. | yes |

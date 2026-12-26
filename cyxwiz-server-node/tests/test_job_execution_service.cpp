@@ -5,6 +5,7 @@
 #include <thread>
 #include <fstream>
 #include <chrono>
+#include <ctime>
 #include <condition_variable>
 #include <functional>
 #include <jwt-cpp/jwt.h>
@@ -1286,6 +1287,14 @@ TEST_CASE("Every job counts from the moment it is accepted, whoever sends it", "
     }
 }
 
+TEST_CASE("A job with a very long id is refused", "[p2p][job]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files;
+    auto config = FreshRemoteJob("long_id", 2, files);
+    config.set_job_id(std::string(129, 'x'));
+    CHECK(SendJobAs(test, config).find("longer than 128 characters") != std::string::npos);
+}
+
 TEST_CASE("The node stops while a job trains", "[p2p][service]") {
     FakeCentral central;
     JobExecutionServiceTest test;
@@ -1426,10 +1435,16 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     REQUIRE(test.stub->SendJob(&job_ctx, job_req, &job_resp).ok());
     REQUIRE(job_resp.accepted());
 
+    // Its owner sees until when the machine is taken
+    const auto reserved_for = test.service->ReservedUntil() - static_cast<std::int64_t>(std::time(nullptr));
+    CHECK(reserved_for > 0);
+    CHECK(reserved_for <= 4);
+
     const auto start = std::chrono::steady_clock::now();
     grpc::Status status;
     const auto updates = RunAsEngine(test, job_id, remote, status);
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    CHECK(test.service->ReservedUntil() == 0);
 
     bool reservation_ended = false;
     bool completed = false;
