@@ -177,7 +177,7 @@ chmod +x setup.sh build.sh
 ./build.sh --engine -j 4
 ```
 
-The first build compiles the libraries through vcpkg, among them gRPC, ONNX Runtime and llama.cpp. On a four-core Windows laptop with 24 GB of memory it took 4 hours with `-j 4`: 3.4 hours for the 153 libraries, the rest for the Engine. It needs about 25 GB of free disk space. Later builds reuse the libraries.
+The first build compiles the libraries through vcpkg, among them gRPC, ONNX Runtime and llama.cpp. On a four-core Windows laptop with 24 GB of memory it took 4 hours with `-j 4`: 3.4 hours for the 153 libraries, the rest for the Engine. It needs about 25 GB of free disk space. On a two-core Linux laptop from 2011 with 8 GB of memory, slowed down to keep it cool, it took 8.5 hours: 6 hours for the 194 libraries, the rest for the Engine; on Linux it takes about 6 GB. Later builds reuse the libraries.
 
 `-j 4` leaves a small computer usable while it builds. With 8 or more cores and 32 GB of memory or more, a higher number is faster.
 
@@ -221,7 +221,7 @@ cmake --build build/windows-release --config Release --parallel 4
 ctest --test-dir build/windows-release -C Release --output-on-failure
 ```
 
-On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`.
+On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. On Linux, when ArrayFire is not in a system folder, the tests need its `lib` folder as the Engine does: `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib ctest --test-dir build/linux-release -R CyxWizCoreTests --output-on-failure`.
 
 Tests prove only the paths and device placements they exercise. Hardware acceleration is shown by runtime placement evidence and verified device routes, not by a GPU preference in the interface.
 

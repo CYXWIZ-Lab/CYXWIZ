@@ -10,7 +10,7 @@ CyxWiz is pre-release software. Signed alpha installers are published on the [Re
 - Ninja on Linux and macOS (the presets use it)
 - platform OpenGL/GLFW development libraries
 - ArrayFire 3.10.0 for the desktop Engine runtime (on Windows [this installer](https://arrayfire.gateway.scarf.sh/windows/3.10.0/ArrayFire.exe), not 3.10.1: see [Troubleshooting](#troubleshooting))
-- about 25 GB of free disk space, and several hours, for the first build with its vcpkg libraries
+- about 25 GB of free disk space (about 6 GB on Linux), and several hours, for the first build with its vcpkg libraries
 
 Python scripting is optional; CMake accepts Python 3.12 or 3.13 (3.12 is preferred).
 
