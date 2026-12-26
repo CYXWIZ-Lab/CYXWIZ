@@ -1,6 +1,6 @@
 /* A plugin that is only environments, in C: plugin/environment_api.h is all it
  * shares with the Engine. A cart on a rail is pushed back to the middle. */
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 #include "plugin/environment_api.h"
