@@ -917,8 +917,8 @@ struct EngineStream {
 bool Progress(const TrainingUpdate& update) { return update.has_progress(); }
 bool Ended(const TrainingUpdate& update) { return update.has_complete() || update.has_error(); }
 
-// A job that is still in its first epoch when a test stops it
-constexpr size_t kLongEpochs = 300;
+// A job that is still in its first epoch when a test stops it, on a fast machine too
+constexpr size_t kLongEpochs = 1500;
 
 // Written when the job stopped, inside an epoch; each epoch's end writes one too (batch 0)
 bool KeptACheckpoint(const std::string& job_id) {
