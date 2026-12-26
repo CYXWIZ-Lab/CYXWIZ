@@ -672,6 +672,10 @@ void TestOverBudget(const fs::path& root, const Entry& entry) {
         Check(!resident->SetOnDevice(), "on the CPU each batch is read from the file");
         return;  // the gathers from a resident set: TestGatherPreparedRows
     }
+    if (cyxwiz::ActiveDeviceMemoryBytes() == 0) {  // ArrayFire's oneAPI does not say
+        Check(!resident->SetOnDevice(), "a device of unknown memory keeps nothing: each batch is read from the file");
+        return;
+    }
     Check(resident->SetOnDevice(), "a set within the budget stays on the device");
     cyxwiz::SetDataBudgetBytes(64);  // under any set, on any backend's share of it
     const bool small = cyxwiz::ResidentDataBudgetBytes() < resident->PreparedSet()->TotalValues() * sizeof(float);
@@ -679,10 +683,6 @@ void TestOverBudget(const fs::path& root, const Entry& entry) {
     auto mapped = Batcher(entry, Mel());
     const std::vector<float> from_file = Pass(*mapped);
     cyxwiz::SetDataBudgetBytes(0);
-    if (cyxwiz::ActiveDeviceMemoryBytes() == 0 && af::getActiveBackend() != AF_BACKEND_CPU) {
-        Check(true, "the device's memory is not known here: nothing stays on it");
-        return;
-    }
     Check(!small || (!mapped->SetOnDevice() && log.Lines().Count("over the device budget") == 1),
           "over the budget it is read from the file");
     Check(from_file == on_device, "with the same batches");
