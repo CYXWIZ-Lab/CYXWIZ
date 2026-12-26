@@ -4478,7 +4478,7 @@ void MainWindow::StartAllRowsSteps(const std::vector<MLNode>& nodes, const std::
         },
         nullptr,
         [this, lifetime, steps, nodes, links, run_graph, table, fingerprint = config.graph_fingerprint](
-            bool, const std::string&) {
+            bool success, const std::string& error) {
             if (lifetime.expired()) return;
             all_rows_task_ = 0;
             // Only the launch the steps ran for goes on; one that stopped
@@ -4489,6 +4489,9 @@ void MainWindow::StartAllRowsSteps(const std::vector<MLNode>& nodes, const std::
             }
             // The graph it ran for must still be the one open, unchanged.
             std::string why = steps->error;
+            // A task cancelled before it ran, or as its last step ended,
+            // leaves no reason of its own and no table to train on.
+            if (why.empty() && !success) why = error.empty() ? "cancelled" : error;
             if (why.empty() && (OpenGraphIdentity() != run_graph || FoldsGraphFingerprint() != fingerprint))
                 why = "the graph changed while its data steps ran";
             if (!why.empty()) {
@@ -4515,10 +4518,16 @@ void MainWindow::StartAllRowsFit(std::weak_ptr<cyxwiz::FoldsView> view, std::vec
             if (!fit->ok && !fit->cancelled) task.MarkFailed(fit->error);
         },
         nullptr,
-        [this, lifetime, view = std::move(view), fit](bool, const std::string&) {
+        [this, lifetime, view = std::move(view), fit](bool success, const std::string& error) {
             if (lifetime.expired()) return;
             all_rows_task_ = 0;
             all_rows_fitting_ = false;
+            // A task cancelled before it ran leaves an empty result: a
+            // cancelled fit, not a failed one with no reason.
+            if (!success && !fit->ok && fit->error.empty()) {
+                fit->cancelled = error.empty();
+                fit->error = error;
+            }
             if (const auto v = view.lock()) v->AllRowsFitted(*fit);
         },
         lifetime);
