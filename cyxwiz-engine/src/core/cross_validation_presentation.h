@@ -191,4 +191,81 @@ std::string FoldSettingsBlocker(const GraphTarget& target, const CrossValidation
 std::string NodeSettingsLine(const std::string& node_name, const CrossValidationSettings& settings, const GraphTarget& target,
                              bool learning_curve);
 
+// Train on all rows (TOFIX272 272.4, approved mockup): after a finished
+// cross-validation of the open graph, the graph trains once on the rows the
+// folds used (no validation part) and keeps its test rows for Test; a graph
+// that trains nothing fits its Cox Model once on them instead.
+
+// What the card's Train (or Fit) asks for: the epochs (a graph that trains),
+// and the strata column a fitted graph's test rows are scored inside (the
+// run's, "" none).
+struct AllRowsRequest {
+    int epochs = 1;
+    std::string strata_column;
+};
+
+// The epochs it starts from: the median best epoch of the trainings that
+// picked one (a validation part), else the graph's epochs.
+struct AllRowsEpochs {
+    int epochs = 1;
+    bool measured = false;  // from the best epochs
+    int low = 0, high = 0;  // their range
+    int runs = 0;           // the trainings that picked one
+};
+AllRowsEpochs AllRowsEpochsOf(const CrossValidationOutcome& outcome);
+
+// The card the button opens: its words, and the Epochs field's start.
+struct AllRowsCard {
+    bool fitted = false;      // a graph that trains nothing: no Epochs or settings rows
+    std::string button;       // "Train on all rows...", "Fit on all rows..."
+    std::string button_hint;  // the button's hover
+    std::string title;        // "Train on all rows", "Fit on all rows"
+    std::string paragraph;
+    int epochs = 1;           // the Epochs field's start (trained graphs)
+    std::string epochs_note;  // muted, after the Epochs field
+    std::string rows;         // "1,275 · no validation part · test rows 225 kept out"
+    std::string settings;     // "from the graph (batch 1050, Adam 0.005, selected device)"
+    std::string warning;      // what it changes (warning tone)
+    std::string action;       // "Train", "Fit"
+    std::string action_hint;  // the action button's hover
+    // The facts table's keys, the Epochs field's hover, the line while it
+    // starts or fits (beside Cancel), and the buttons after it.
+    std::string epochs_key, rows_key, settings_key;
+    std::string epochs_hint;
+    std::string busy;            // "Starting the training...", "Fitting on all rows..."
+    std::string cancel, close;   // "Cancel", "Close"
+    std::string open_dashboard;  // "Open Training Dashboard" (trained graphs)
+    std::string unavailable;     // when nothing takes the press
+};
+AllRowsCard BuildAllRowsCard(const CrossValidationOutcome& outcome);
+
+// The line once the training really started, with the launch's own rows
+// (`train_rows` marked Train, `test_rows` marked Test in its table):
+// "Training on all rows started: 1,275 rows, 74 epochs. Watch it in the
+// Training Dashboard; Test scores it on the 225 test rows when it ends."
+std::string AllRowsStartedLine(const CrossValidationOutcome& outcome, int64_t train_rows, int64_t test_rows,
+                               int epochs);
+
+// The line once a fit on all rows ended: the pool, and its C-index on the
+// graph's test rows (or why there is none, or why it failed).
+struct AllRowsFitLine {
+    std::string text;
+    bool failed = false;
+};
+AllRowsFitLine AllRowsFittedLine(const AllRowsFit& fit);
+
+// True when the open graph (`now`) is neither the graph the run trained
+// (`run`) nor that graph with the node Add to the graph put in since
+// (`run_with_node`, "" when it added none): the node hands the rows on as
+// they are, so the run still stands for the graph with it. A run whose graph
+// is unknown ("") never counts as changed.
+bool GraphChangedSinceRun(const std::string& now, const std::string& run, const std::string& run_with_node);
+
+// Why the button cannot start, or "": a time series (it does not apply),
+// then the graph changed since the run (`graph_changed`), then Train's own
+// blocker (`launch_blocker`: Train, a run, a search or an all-rows launch
+// going), then a fit on all rows that is running.
+std::string AllRowsBlocker(const CrossValidationOutcome& outcome, bool graph_changed, const std::string& launch_blocker,
+                           bool fitting);
+
 }  // namespace cyxwiz::folds_view
