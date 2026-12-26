@@ -233,6 +233,66 @@ JobConfig FreshRemoteJob(const std::string& job_id, int epochs, RemoteGraphJob& 
     return config;
 }
 
+// The central server, as far as a job's end reaches it.
+class FakeCentral final : public NodeService::Service {
+public:
+    // "job <id> done", "job <id> failed" and "reservation <id> over", in the order they came
+    std::vector<std::string> Reports() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return reports_;
+    }
+
+    FakeCentral() {
+        grpc::ServerBuilder builder;
+        builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port_);
+        builder.RegisterService(this);
+        builder.RegisterService(&reservations_);
+        server_ = builder.BuildAndStart();
+    }
+    ~FakeCentral() { server_->Shutdown(std::chrono::system_clock::now()); }
+
+    std::shared_ptr<cyxwiz::servernode::NodeClient> RegisteredNode() {
+        auto node = std::make_shared<cyxwiz::servernode::NodeClient>("127.0.0.1:" + std::to_string(port_), "test_node");
+        REQUIRE(node->SignIn(GenerateTestJwt("owner")));
+        REQUIRE(node->Register());
+        return node;
+    }
+
+    grpc::Status RegisterNode(grpc::ServerContext*, const RegisterNodeRequest*, RegisterNodeResponse* response) override {
+        response->set_status(STATUS_SUCCESS);
+        response->set_node_id("test_node");
+        return grpc::Status::OK;
+    }
+
+private:
+    struct Reservations final : JobReservationService::Service {
+        explicit Reservations(FakeCentral& central) : central(central) {}
+        grpc::Status ReportJobCompleteFromNode(grpc::ServerContext*, const ReportJobCompleteFromNodeRequest* request,
+                                               ReportJobCompleteFromNodeResponse* response) override {
+            central.Add("job " + request->job_id() + (request->success() ? " done" : " failed"));
+            response->set_status(STATUS_SUCCESS);
+            return grpc::Status::OK;
+        }
+        grpc::Status ReportReservationEndFromNode(grpc::ServerContext*, const ReportReservationEndFromNodeRequest* request,
+                                                  ReportReservationEndFromNodeResponse* response) override {
+            central.Add("reservation " + request->reservation_id() + " over");
+            response->set_status(STATUS_SUCCESS);
+            return grpc::Status::OK;
+        }
+        FakeCentral& central;
+    };
+    void Add(std::string report) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        reports_.push_back(std::move(report));
+    }
+
+    std::mutex mutex_;
+    std::vector<std::string> reports_;
+    Reservations reservations_{*this};
+    int port_ = 0;
+    std::unique_ptr<grpc::Server> server_;
+};
+
 // ========== Test Cases ==========
 
 TEST_CASE("JobExecutionService - Server Startup", "[p2p][service]") {
@@ -699,7 +759,9 @@ TEST_CASE("JobExecutionService - StreamTrainingMetrics", "[p2p][streaming]") {
 }
 
 TEST_CASE("Two jobs that run together each report to their own Engine", "[p2p][concurrent]") {
+    FakeCentral central;
     JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
     RestoreJobLimits restore;
     cyxwiz::servernode::SetJobLimits(true, 2);
 
@@ -734,10 +796,15 @@ TEST_CASE("Two jobs that run together each report to their own Engine", "[p2p][c
         // The long one may stop early, once it no longer improves
         CHECK((i == 0 ? last_epoch > jobs[1].second : last_epoch == jobs[1].second));
     }
+    // The central server hears of each once; the short one ended first
+    CHECK(central.Reports() == std::vector<std::string>{"job together_short done", "reservation together_short over",
+                                                        "job together_long done", "reservation together_long over"});
 }
 
 TEST_CASE("A job sent again takes over from its earlier stream", "[p2p][resume]") {
+    FakeCentral central;
     JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
     RemoteGraphJob files;
     const auto config = FreshRemoteJob("sent_again", 200, files);
     REQUIRE(SendJobAs(test, config) == "");
@@ -767,18 +834,14 @@ TEST_CASE("A job sent again takes over from its earlier stream", "[p2p][resume]"
     while (first->Read(&update)) first_reported_an_end = first_reported_an_end || update.has_complete();
     CHECK_FALSE(first->Finish().ok());
     CHECK_FALSE(first_reported_an_end);
-    const auto kept = cyxwiz::FindRunCheckpoint(cyxwiz::servernode::NodeJobCheckpointDir("sent_again"),
-                                                cyxwiz::RunCheckpoint::LatestResume);
-    const bool kept_a_checkpoint = kept && kept->filename().string().find("resume-0001") == std::string::npos;
 
     grpc::Status status;
     const auto updates = RunAsEngine(test, "sent_again", files, status);
-    int first_epoch = 0;
-    for (const auto& u : updates) {
-        if (first_epoch == 0 && u.has_progress()) first_epoch = u.progress().current_epoch();
-    }
-    CHECK(first_epoch >= 1);
-    CHECK((first_epoch > 1 || !kept_a_checkpoint));  // it goes on, it does not start over
+    // It goes on from what the first run trained, on data it fetched again; a
+    // fresh start would report the first batch of the first epoch
+    const auto progress = std::find_if(updates.begin(), updates.end(), [](const auto& u) { return u.has_progress(); });
+    REQUIRE(progress != updates.end());
+    CHECK((progress->progress().current_epoch() > 1 || progress->progress().current_batch() > 1));
     INFO(status.error_message());
     CHECK(status.ok());
     REQUIRE_FALSE(updates.empty());
@@ -787,6 +850,8 @@ TEST_CASE("A job sent again takes over from its earlier stream", "[p2p][resume]"
     INFO(end->error().error_message());
     REQUIRE(end->has_complete());
     CHECK(end->complete().success());
+    // Nothing of the first run reached the central server
+    CHECK(central.Reports() == std::vector<std::string>{"job sent_again done", "reservation sent_again over"});
 }
 
 TEST_CASE("The next job of a reservation obeys what the owner says now", "[p2p][reservation]") {
