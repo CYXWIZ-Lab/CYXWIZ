@@ -357,6 +357,7 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
 }
 
 std::string JobExecutionServiceImpl::StartAssignedJob(const cyxwiz::protocol::JobConfig& config) {
+    CleanupStaleJobs();
     std::lock_guard<std::mutex> lock(jobs_mutex_);
     if (const auto refusal = RefusalNow(config, "", Moment::Accept)) return refusal.Text();
     if (!job_executor_ || !job_executor_->ExecuteJobAsync(config)) return "This job already runs on this node.";
@@ -630,6 +631,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     std::atomic<bool> engine_disconnected{false};
     std::mutex new_job_mutex;
     std::condition_variable new_job_cv;
+    bool stop_next = false;  // a Stop for the job in pending_job_config; guarded by new_job_mutex
     cyxwiz::protocol::JobConfig pending_job_config;
 
     // The reservation's end (TOFIX118 gap 6): woken by an extension or by the
@@ -655,7 +657,13 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 }
                 spdlog::info("Job {} {}", job_id, command.pause() ? "paused" : "resumed");
             } else if (command.has_stop()) {
-                session->should_stop = true;
+                {
+                    // After the next job was sent, it is that one's too, also
+                    // while the node still ends the one before
+                    std::lock_guard<std::mutex> lock(new_job_mutex);
+                    session->should_stop = true;
+                    stop_next = new_job_received;
+                }
                 cancel_fetch();
                 // Not before it runs: a run of this id may still be the earlier
                 // one, which keeps its checkpoint. Its start looks at should_stop.
@@ -685,6 +693,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                     std::lock_guard<std::mutex> lock(new_job_mutex);
                     pending_job_config = command.new_job_config();
                     new_job_received = true;
+                    stop_next = false;
                 }
                 new_job_cv.notify_one();
             }
@@ -1287,7 +1296,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 if (!taken_over && !refusal) {
                     session->job_config = pending_job_config;
                     session->waiting_for_new_job = false;
-                    session->should_stop = false;  // of the job before
+                    session->should_stop = stop_next;
                 }
             }
             if (taken_over) break;

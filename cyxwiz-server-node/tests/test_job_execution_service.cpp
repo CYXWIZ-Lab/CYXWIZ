@@ -145,7 +145,7 @@ struct RemoteGraphJob {
     network::DatasetFileServer files;
 };
 
-void PrepareRemoteGraphJob(RemoteGraphJob& job, JobConfig& config, int epochs) {
+void PrepareRemoteGraphJob(RemoteGraphJob& job, JobConfig& config, int epochs, size_t copies = 1) {
     namespace fs = std::filesystem;
     const fs::path root = CYXWIZ_SOURCE_ROOT;
     job.work = fs::temp_directory_path() / ("cyxwiz_p2p_" + config.job_id());
@@ -153,7 +153,7 @@ void PrepareRemoteGraphJob(RemoteGraphJob& job, JobConfig& config, int epochs) {
     fs::remove_all(job.work, ec);
     fs::create_directories(job.work);
     const fs::path parquet = job.work / "tokens.parquet";
-    REQUIRE(cyxwiz::test::WriteTokenWindows(root, parquet, 0, 8));
+    REQUIRE(cyxwiz::test::WriteTokenWindows(root, parquet, 0, 8, copies));
     cyxwiz::test::InstallQualifiedRouteSnapshot();
     job.dataset = cyxwiz::ArrowDataset::FromParquet(parquet.string(), "tiny_causal_lm_tokens");
     cyxwiz::GraphDatasetCatalog catalog;
@@ -226,14 +226,14 @@ std::string SendJobAs(JobExecutionServiceTest& test, const JobConfig& config, st
     return response.accepted() ? "" : response.rejection_reason();
 }
 
-JobConfig FreshRemoteJob(const std::string& job_id, int epochs, RemoteGraphJob& job) {
+JobConfig FreshRemoteJob(const std::string& job_id, int epochs, RemoteGraphJob& job, size_t copies = 1) {
     std::error_code ec;
     std::filesystem::remove_all(cyxwiz::servernode::NodeJobCheckpointDir(job_id), ec);
     JobConfig config;
     config.set_job_id(job_id);
     config.set_job_type(JOB_TYPE_TRAINING);
     config.set_batch_size(32);
-    PrepareRemoteGraphJob(job, config, epochs);
+    PrepareRemoteGraphJob(job, config, epochs, copies);
     return config;
 }
 
@@ -241,6 +241,8 @@ JobConfig FreshRemoteJob(const std::string& job_id, int epochs, RemoteGraphJob& 
 class FakeCentral final : public NodeService::Service {
 public:
     // "job <id> done", "job <id> failed" and "reservation <id> over", in the order they came
+    std::atomic<int> slow_ms{0};  // before it answers that a job is done
+
     std::vector<std::string> Reports() {
         std::lock_guard<std::mutex> lock(mutex_);
         return reports_;
@@ -273,6 +275,7 @@ private:
         explicit Reservations(FakeCentral& central) : central(central) {}
         grpc::Status ReportJobCompleteFromNode(grpc::ServerContext*, const ReportJobCompleteFromNodeRequest* request,
                                                ReportJobCompleteFromNodeResponse* response) override {
+            std::this_thread::sleep_for(std::chrono::milliseconds(central.slow_ms.load()));
             central.Add("job " + request->job_id() + (request->success() ? " done" : " failed"));
             response->set_status(STATUS_SUCCESS);
             return grpc::Status::OK;
@@ -914,9 +917,16 @@ struct EngineStream {
 bool Progress(const TrainingUpdate& update) { return update.has_progress(); }
 bool Ended(const TrainingUpdate& update) { return update.has_complete() || update.has_error(); }
 
+// A job that is still in its first epoch when a test stops it
+constexpr size_t kLongEpochs = 300;
+
+// Written when the job stopped, inside an epoch; each epoch's end writes one too (batch 0)
 bool KeptACheckpoint(const std::string& job_id) {
-    return cyxwiz::FindRunCheckpoint(cyxwiz::servernode::NodeJobCheckpointDir(job_id),
-                                     cyxwiz::RunCheckpoint::LatestResume).has_value();
+    const auto last = cyxwiz::FindRunCheckpoint(cyxwiz::servernode::NodeJobCheckpointDir(job_id),
+                                                cyxwiz::RunCheckpoint::LatestResume);
+    if (!last) return false;
+    const std::string name = std::filesystem::path(*last).filename().string();  // resume-<epoch>-<batch>
+    return std::stoi(name.substr(name.rfind('-') + 1)) > 0;
 }
 
 }  // namespace
@@ -1009,7 +1019,7 @@ TEST_CASE("A job sent again while its data arrives", "[p2p][resume]") {
 TEST_CASE("Stop counts while a job waits for its earlier run", "[p2p][resume]") {
     JobExecutionServiceTest test;
     RemoteGraphJob files;
-    const auto config = FreshRemoteJob("stop_early", 500, files);
+    const auto config = FreshRemoteJob("stop_early", 500, files, kLongEpochs);
     REQUIRE(SendJobAs(test, config) == "");
     EngineStream first(test, "stop_early");
     REQUIRE(first.Until(files, Progress));
@@ -1022,6 +1032,25 @@ TEST_CASE("Stop counts while a job waits for its earlier run", "[p2p][resume]") 
     REQUIRE(again.update.has_complete());
     CHECK_FALSE(again.update.complete().success());
     CHECK(KeptACheckpoint("stop_early"));  // the Stop is not the earlier run's
+}
+
+TEST_CASE("Stop counts for a job that was sent early", "[p2p][resume]") {
+    // The Engine sends the next job as soon as one has ended; the node still reports that one
+    FakeCentral central;
+    central.slow_ms = 1500;
+    JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
+    RemoteGraphJob first_files, next_files;
+    const auto next = FreshRemoteJob("next_early", 500, next_files, kLongEpochs);
+    REQUIRE(SendJobAs(test, FreshRemoteJob("ends_first", 2, first_files)) == "");
+    EngineStream engine(test, "ends_first");
+    REQUIRE(engine.Until(first_files, Ended));
+    REQUIRE(engine.SendNext(next));
+    REQUIRE(engine.Stop());
+    REQUIRE(engine.Until(next_files, Ended));
+    CHECK(engine.update.job_id() == "next_early");
+    REQUIRE(engine.update.has_complete());
+    CHECK_FALSE(engine.update.complete().success());
 }
 
 TEST_CASE("A job follows what the owner lends when its data has arrived", "[p2p][job]") {
@@ -1054,7 +1083,7 @@ TEST_CASE("A job follows what the owner lends when its data has arrived", "[p2p]
 TEST_CASE("A job whose Engine is gone keeps a checkpoint", "[p2p][resume]") {
     JobExecutionServiceTest test;
     RemoteGraphJob files;
-    REQUIRE(SendJobAs(test, FreshRemoteJob("engine_gone", 500, files)) == "");
+    REQUIRE(SendJobAs(test, FreshRemoteJob("engine_gone", 500, files, kLongEpochs)) == "");
     EngineStream engine(test, "engine_gone");
     REQUIRE(engine.Until(files, Progress));
     engine.context.TryCancel();
@@ -1119,7 +1148,7 @@ TEST_CASE("The node stops while a job trains", "[p2p][service]") {
     JobExecutionServiceTest test;
     test.service->SetNodeClient(central.RegisteredNode());
     RemoteGraphJob files;
-    REQUIRE(SendJobAs(test, FreshRemoteJob("node_stops", 500, files)) == "");
+    REQUIRE(SendJobAs(test, FreshRemoteJob("node_stops", 500, files, kLongEpochs)) == "");
     EngineStream engine(test, "node_stops");
     REQUIRE(engine.Until(files, Progress));
 
@@ -1136,7 +1165,7 @@ TEST_CASE("The node stops while a job trains", "[p2p][service]") {
 
 TEST_CASE("A node's jobs end with it", "[job_executor]") {
     RemoteGraphJob files;
-    auto config = FreshRemoteJob("ends_with_it", 500, files);
+    auto config = FreshRemoteJob("ends_with_it", 500, files, kLongEpochs);
     config.set_dataset_uri("file://" + (files.work / "tokens.parquet").generic_string());
     std::atomic<bool> training{false};
     {
