@@ -103,8 +103,10 @@ public:
     // An off-policy run's reports (SAC's, TD3's or DQN's) since the last call (UI thread)
     std::vector<OffPolicyUpdateMetrics> TakeOffPolicyReports();
 
-    // The policy of the last finished or stopped run, or of a PPO run that
-    // ended on a NaN or infinite gradient (its last good update); null
+    // The policy of the last finished or stopped run, or of one that failed
+    // with sound networks: a PPO run that ended on a NaN or infinite gradient
+    // (its last good update), a SAC, TD3 or DQN run that ended on a number of
+    // the environment's that is not finite (as before that step). Null
     // otherwise. The run's last policy, or its best one when that is kept
     // (Compared, KeepBest).
     std::shared_ptr<TrainedPolicy> Trained() const;

@@ -176,7 +176,8 @@ public:
     //   as at a Stop, but without its copies (one of them holds that number:
     //   a run that goes on from there starts new episodes), and
     //   EndedOnEnvironmentNumber is true: the networks are sound, and as the
-    //   last report says.
+    //   last report says. A reset that gives one (the run's first, or the one
+    //   a run goes on with) ends the run before a step, with nothing to keep.
     // - one of the learner's: in its actions (looked at before the
     //   environment gets them) or in its weights (read once per report,
     //   before the report is given). The run ends without another report, so

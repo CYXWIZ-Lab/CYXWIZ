@@ -742,30 +742,50 @@ void CheckWhenItWrites(const fs::path& root) {
                   runs[0].steps == 104 && !runs[0].training && run.SavedSoFar().steps == 104,
               "a SAC run that ends on a reward that is not finite keeps its policy as it was before that step, on disk "
               "too, and its folder says it failed: " + run.Message());
+        // A run that goes on from it starts new episodes, with a reset. A reset whose numbers are not
+        // finite ends that run before a step, and the folder stays as it was
+        storage.resume = run.SavedSoFar().run_folder;
+        {
+            g_script = {};
+            g_script.stretch = [](int, int step) { return step == 0 ? std::numeric_limits<float>::infinity() : 1.0f; };
+            Run bad_start;
+            const bool ended = Ends(bad_start, sac, storage, Run::State::Failed, "the run that goes on ends at its reset");
+            const auto after = ListCheckpointedRuns(storage.checkpoints);
+            std::string listed;
+            for (const auto& r : after)
+                listed += " [" + r.ended + ", update " + std::to_string(r.update) + ", " + std::to_string(r.steps) + " steps]";
+            Check(ended && Has(bad_start.Message(), "Lane: copy 0's observation[") &&
+                      Has(bad_start.Message(), " at the reset the run goes on with") && !bad_start.Trained() &&
+                      after.size() == 1 && after[0].update == 4 && after[0].steps == 104,
+                  "a run that goes on with new episodes ends at a reset whose numbers are not finite, and leaves the "
+                  "folder as it was: " + bad_start.Message() + listed);
+        }
         g_script = {};
         Run goes_on;
-        storage.resume = run.SavedSoFar().run_folder;
         const bool finished = Ends(goes_on, sac, storage, Run::State::Finished, "a run goes on from it to its end");
         const Run::ResumedFrom from = goes_on.Resumed();
         Check(finished && from.resumed && from.steps == 104 && !from.same_copies && Reports(goes_on.Trained()) > 4,
               "and a run goes on from that step to its end, with new episodes " + from.note);
     }
     // ---- A TD3 run whose learning rate blows its weights up, once it learns (after its first report),
-    // ends without a second one and leaves no policy of its own: its folder holds what it wrote at the first
-    {
+    // ends without a second one and leaves no policy of its own. Its folder holds what it wrote at its
+    // first report; a run that wrote at none leaves no folder (nothing is written from such weights).
+    for (const bool writes : {true, false}) {
         g_script = {};
         Graph td3 = OffPolicyGraph(NodeType::TD3);
         td3.config->td3.learning_rate = 1e30f;
-        td3.config->keeping.save_every_seconds = 1e-6;  // a checkpoint at every report it can write
+        if (writes) td3.config->keeping.save_every_seconds = 1e-6;  // a checkpoint at every report it can write
         Run run;
-        const Run::Storage storage{root / "weights", {}};
+        const Run::Storage storage{root / (writes ? "weights" : "weights-unsaved"), {}};
         const bool failed = Ends(run, td3, storage, Run::State::Failed, "the run ends on its weights");
         const auto runs = ListCheckpointedRuns(storage.checkpoints);
-        Check(failed && Has(run.Message(), "The networks became NaN/inf after report 1 (") && !run.Trained() &&
-                  runs.size() == 1 && runs[0].ended == "failed" && runs[0].update == 1 && runs[0].steps == 30 &&
-                  run.SavedSoFar().steps == 30,
-              "a TD3 run whose weights are no longer finite ends without another report: nothing after its last one is "
-              "kept, in memory or on disk: " + run.Message());
+        const bool kept = writes ? runs.size() == 1 && runs[0].ended == "failed" && runs[0].update == 1 &&
+                                       runs[0].steps == 30 && run.SavedSoFar().steps == 30
+                                 : runs.empty() && run.SavedSoFar().steps == 0;
+        Check(failed && Has(run.Message(), "The networks became NaN/inf after report 1 (") && !run.Trained() && kept,
+              std::string("a TD3 run whose weights are no longer finite ends without another report: nothing after its "
+                          "last one is kept, in memory or on disk (") +
+                  (writes ? "a checkpoint at each report" : "no checkpoint at a report") + "): " + run.Message());
     }
     // ---- A SAC run whose observations become too large for its networks, finite as they are, after it
     // has learned and reported twice: its weights blow up, and it ends without a third report. It wrote

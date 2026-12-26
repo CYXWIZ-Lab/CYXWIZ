@@ -285,6 +285,14 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                 return false;
             }
             if (!ContinueCopies(environment_, *continue_, random, *normalizer_, term_log, copies, error)) return false;
+            // New episodes come from a reset, whose numbers nobody has looked
+            // at (saved copies were looked at before they were noted)
+            if (const std::string bad = BadStepNumber(raw_obs.data(), nullptr, nullptr, nullptr, nullptr, n, obs_size);
+                !bad.empty()) {
+                error = info.name + ": " + bad +
+                        " at the reset the run goes on with (a simulation that is not stable gives such numbers).";
+                return false;
+            }
             metrics.report = continue_->updates;
             metrics.timesteps = continue_->timesteps;
             metrics.updates = continue_->gradient_steps;
