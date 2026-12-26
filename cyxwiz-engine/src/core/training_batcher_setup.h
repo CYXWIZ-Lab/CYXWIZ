@@ -24,6 +24,7 @@ class ArrowDataset;
 class ParquetBackedDataset;
 class SparseFeatureDataset;
 struct RoleBatchers;
+struct SplitPartitionOptions;
 
 struct TrainingBatcherSet {
     TrainingBatcherSet() = default;
@@ -114,6 +115,14 @@ struct ResolvedTabularDatasets {
     std::shared_ptr<const SparseFeatureDataset> dev_sparse;
     std::shared_ptr<const SparseFeatureDataset> test_sparse;
 };
+
+// The shared split rule's options for an unmarked table of `config`, as the
+// Arrow training batchers mark it: the graph's shares, shuffle and seed,
+// stratified by the label (a continuous one by its quantile bins) or by a
+// time-to-event target's event column. Train on all rows marks a table by it
+// so its test rows are the ones training would read.
+SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, const std::string& label_column,
+                                         const char* log_context);
 
 // The model's inputs by name, in training order: the feature columns the
 // Arrow and Parquet training batchers of `config` read from `schema`

@@ -5891,12 +5891,27 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     auto& registry = DataRegistry::Instance();
     const auto dataset = registry.GetArrowDataset(name);
     if (!dataset || !dataset->GetArrowTable()) {
+        // Train on all rows keeps the graph's test rows out of what its steps
+        // learn, so it needs the rows in memory to mark them.
+        if (split_policy_->all_rows) {
+            ReportError("Training on all rows needs the rows of '" + name +
+                        "' in memory to keep the graph's test rows out of what the data steps learn, and they are "
+                        "kept on disk");
+            return {};
+        }
         // A table kept on disk is not partitioned yet: its steps fit on every row.
         spdlog::warn("[Pipeline] '{}' is on disk: the steps after it learn from every row, not the Train rows only",
                      name);
         return name;
     }
     const auto& policy = *split_policy_;
+    // Train on all rows has no validation part: a separate Validation input
+    // would have nowhere to go.
+    if (policy.all_rows && policy.validation_input >= 0) {
+        ReportError("Training on all rows trains on the training and validation rows together, and this Data Split "
+                    "takes a separate Validation input: remove that input to train on all rows");
+        return {};
+    }
     // A cross-validation fold carves its own validation part from the
     // training rows; a separate Validation input has no place in it.
     if (policy.fold && policy.validation_input >= 0) {
@@ -5962,19 +5977,27 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
             ReportError(partitioned.status().message());
             return {};
         }
+        // The way out at the Data Split: parts of whole classes need a class
+        // in every row whatever Stratified says.
+        const char* const at_the_split = policy.whole_classes ? "set the Data Split's Parts are made of to Rows"
+                                                              : "turn the Data Split's Stratified off";
         // A step after it that learns from the Train rows would learn from
         // every row, the Validation and Test rows too: the run stops with the
         // reason. With none, the rows go on unmarked (training splits the
         // steps' table itself).
         if (const auto learner = learning_step_after_.find(input_node); learner != learning_step_after_.end()) {
-            // The way out at the Data Split: parts of whole classes need a
-            // class in every row whatever Stratified says.
-            const char* const at_the_split = policy.whole_classes ? "set the Data Split's Parts are made of to Rows"
-                                                                  : "turn the Data Split's Stratified off";
             ReportError("'" + name + "' cannot be marked into Train, Validation and Test rows (" +
                         partitioned.status().message() + "), and '" + learner->second +
                         "' after it learns from the Train rows: it would learn from every row, the Validation and "
                         "Test rows too. Fix that column in the data the Data Input reads, or " + at_the_split);
+            return {};
+        }
+        // Train on all rows keeps the graph's test rows by these marks: no
+        // marks, no test rows to keep out.
+        if (policy.all_rows) {
+            ReportError("Training on all rows marks the rows of '" + name +
+                        "' into training and test rows, and they cannot be marked (" + partitioned.status().message() +
+                        "). Fix that column in the data the Data Input reads, or " + at_the_split);
             return {};
         }
         spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): no step after it learns from the Train rows, so "
@@ -5983,6 +6006,16 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         return name;
     }
     std::shared_ptr<arrow::Table> rows = partitioned.ValueOrDie();
+    // Train on all rows: the split's validation rows train with its training
+    // rows, so the steps learn from the whole pool; its test rows stay out.
+    if (policy.all_rows && !policy.fold) {
+        auto pooled = JoinValidationToTrain(rows);
+        if (!pooled.ok()) {
+            ReportError(pooled.status().message());
+            return {};
+        }
+        rows = pooled.ValueOrDie();
+    }
     // The supplied Validation / Test rows (TOFIX178 S0-g4): the steps after
     // the training input transform them as they transform its rows.
     for (const auto& supplied : supplied_inputs) {

@@ -918,6 +918,25 @@ void CheckSplitThatCannotBeMade() {
     const auto unmarked = table_of(filtering, 2);
     Check(unmarked && unmarked->num_rows() == 20 && unmarked->schema()->GetFieldIndex(kSplitPartitionColumn) < 0,
           "and its 20 rows are not marked (training splits them itself)");
+    // Training on all rows keeps the graph's test rows out by these marks:
+    // with no marks it stops, with or without a step that learns, and names
+    // the way out at the Data Split.
+    for (const bool whole_classes : {false, true}) {
+        nlohmann::json all =
+            nlohmann::json::parse(whole_classes ? pipeline("y", false, {keep_all}) : pipeline("word", true, {keep_all}));
+        all["training_split"]["all_rows"] = true;
+        if (whole_classes) all["training_split"]["whole_classes"] = true;
+        PipelineExecutor every_row;
+        const bool went = every_row.ExecutePipeline(all.dump());
+        const std::string why = every_row.GetLastError();
+        const bool way_out = whole_classes ? why.find("Parts are made of to Rows") != std::string::npos &&
+                                                 why.find("Stratified") == std::string::npos
+                                           : why.find("turn the Data Split's Stratified off") != std::string::npos;
+        Check(!went && why.find("Training on all rows marks the rows") != std::string::npos &&
+                  why.find("cannot be marked") != std::string::npos && way_out,
+              std::string("training on all rows stops when its rows cannot be marked") +
+                  (whole_classes ? " (whole classes)" : " (stratified)") + ": " + why);
+    }
     fs::remove_all(dir, ec);
 }
 
