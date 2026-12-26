@@ -1257,6 +1257,7 @@ add_library(cyxwiz-rl-run STATIC
     src/gui/graph_file.cpp
     src/core/rl/rl_training_run.cpp
     src/core/rl/trained_policy.cpp
+    src/core/rl/rl_checkpoint.cpp  # a run's checkpoints: written while it trains, opened to go on
     src/core/rl/policy_evaluation.cpp  # plays policies on chosen conditions, each on the same starts
     src/core/rl/evaluation_report.cpp  # an evaluation as JSON and CSV
     src/core/rl_playback_presentation.cpp
@@ -8766,6 +8767,18 @@ if(WIN32)
     target_compile_definitions(test_rl_run_progress PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 add_test(NAME rl_run_progress COMMAND test_rl_run_progress)
+
+# ===== Test: a run's checkpoints: its plan compared, its progress and replay buffer written and read back,
+# a broken or half-written folder refused, the writer thread (TOFIX262 RL-3) =====
+add_executable(test_rl_checkpoint
+    tests/test_rl_checkpoint.cpp
+)
+target_link_libraries(test_rl_checkpoint PRIVATE cyxwiz-rl-run)
+target_include_directories(test_rl_checkpoint PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+if(WIN32)
+    target_compile_definitions(test_rl_checkpoint PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_test(NAME rl_checkpoint COMMAND test_rl_checkpoint)
 
 # ===== Test: the SAC trainer: replay buffer, three SB3 gradient steps, a small task (TOFIX216 S3) =====
 set(CYXWIZ_SAC_STEP_FIXTURE

@@ -143,6 +143,9 @@ std::string ToString(CheckpointPayloadKind kind) {
         case CheckpointPayloadKind::DatasetManifest: return "dataset_manifest";
         case CheckpointPayloadKind::PreparationManifest: return "preparation_manifest";
         case CheckpointPayloadKind::Tokenizer: return "tokenizer";
+        case CheckpointPayloadKind::RLRunState: return "rl_run_state";
+        case CheckpointPayloadKind::ReplayBuffer: return "replay_buffer";
+        case CheckpointPayloadKind::EnvironmentState: return "environment_state";
     }
     return "unknown";
 }
@@ -158,6 +161,9 @@ std::optional<CheckpointPayloadKind> CheckpointPayloadKindFromString(
     if (value == "dataset_manifest") return CheckpointPayloadKind::DatasetManifest;
     if (value == "preparation_manifest") return CheckpointPayloadKind::PreparationManifest;
     if (value == "tokenizer") return CheckpointPayloadKind::Tokenizer;
+    if (value == "rl_run_state") return CheckpointPayloadKind::RLRunState;
+    if (value == "replay_buffer") return CheckpointPayloadKind::ReplayBuffer;
+    if (value == "environment_state") return CheckpointPayloadKind::EnvironmentState;
     return std::nullopt;
 }
 
