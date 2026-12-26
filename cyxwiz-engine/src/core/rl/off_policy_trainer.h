@@ -133,6 +133,11 @@ public:
     // The losses averaged over the gradient steps since the last report into
     // metrics (left as they are when there were none), then starts again
     virtual void Report(OffPolicyUpdateMetrics& metrics) = 0;
+    // Every tensor it trains: its networks' parameters, their targets' and
+    // its own loose ones. The loop reads them once per report, before the
+    // report is given, so that no report, checkpoint or kept policy holds a
+    // NaN or an infinity.
+    virtual std::vector<Tensor> Weights() const = 0;
     // Its own counts, for a run that goes on later
     virtual LearnerCounters Counters() const { return {}; }
     virtual void RestoreCounters(const LearnerCounters& /*counters*/) {}
@@ -164,9 +169,22 @@ public:
 
     // Runs to total_timesteps, the target return, or a Stop. False with the
     // reason on an environment or device failure (the replay buffer not
-    // fitting included). Call CheckOffPolicySetup first.
+    // fitting included), and on a number that is NaN or infinite:
+    // - one the environment gave (an observation, a reward, what a copy ended
+    //   on). That step is not counted: nothing of it reaches the replay
+    //   buffer, the statistics or the networks. The run reports where it is,
+    //   as at a Stop, but without its copies (one of them holds that number:
+    //   a run that goes on from there starts new episodes), and
+    //   EndedOnEnvironmentNumber is true: the networks are sound, and as the
+    //   last report says.
+    // - one of the learner's: in its actions (looked at before the
+    //   environment gets them) or in its weights (read once per report,
+    //   before the report is given). The run ends without another report, so
+    //   nothing that follows its last one is kept.
+    // Call CheckOffPolicySetup first.
     bool Run(OffPolicyLearner& learner, const std::function<void(const OffPolicyUpdateMetrics&)>& on_report,
              std::string& error);
+    bool EndedOnEnvironmentNumber() const { return ended_on_environment_number_; }
     // Before Run: a run that goes on where `progress` left it, with the
     // observation statistics of `normalizer`. replay: puts its transitions
     // back into the buffer, which is empty.
@@ -199,6 +217,7 @@ private:
     ReplayFill continue_replay_;                         // the same
     bool keep_progress_ = false;
     std::optional<RunProgress> progress_;
+    bool ended_on_environment_number_ = false;
     std::atomic<bool> stop_{false};
     std::atomic<bool> paused_{false};
 };
@@ -224,6 +243,8 @@ void CopyParameters(IExecutableModel& from, IExecutableModel& to);
 void PolyakUpdate(IExecutableModel& network, IExecutableModel& target, float tau);
 // The first value of a device tensor
 float FirstValue(const Tensor& t);
+// The parameters of every one of the networks (OffPolicyLearner::Weights)
+std::vector<Tensor> NetworkWeights(const NamedNetworks& networks);
 
 // One Adam step for each of several networks (or loose tensors, as SAC's log
 // entropy weight): in one launch when the device's provider steps Adam
@@ -257,7 +278,8 @@ public:
 
     // Runs to total_timesteps, the target return, or a Stop. False with the
     // reason on an environment or device failure (the replay buffer not
-    // fitting included).
+    // fitting included), and on a number that is NaN or infinite
+    // (OffPolicyLoop::Run says what is left then).
     bool Train(const std::function<void(const OffPolicyUpdateMetrics&)>& on_report, std::string& error) {
         error.clear();
         if (!CheckSetup(error)) return false;

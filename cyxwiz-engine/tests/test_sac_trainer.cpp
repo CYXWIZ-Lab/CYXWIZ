@@ -30,10 +30,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -401,6 +403,66 @@ void CheckRefusals() {
     Check(Host(Tensor::Ones({3}))[2] == 1.0f, "the device still computes after the refusal");
 }
 
+// ------------------------------------------------------- numbers that are not finite
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// A learner's Weights hold every one of its networks: a NaN put into a
+// parameter of each, in turn, is counted among them
+template <class Learner>
+void CheckWeightsHoldEveryNetwork(Learner& learner, const std::string& name) {
+    Check(rl::NonFiniteCount(learner.Weights()) == 0.0f, name + "'s new weights are finite");
+    for (const auto& [network_name, network] : learner.Networks().Named()) {
+        const auto parameters = network->GetParameters();
+        auto spoiled = parameters;
+        Tensor& first = spoiled.begin()->second;
+        std::vector<float> values = Host(first);
+        values[0] = std::numeric_limits<float>::quiet_NaN();
+        first = Tensor(first.Shape(), values.data());
+        network->SetParameters(spoiled);
+        Check(rl::NonFiniteCount(learner.Weights()) == 1.0f, name + "'s weights hold its " + network_name + " network");
+        network->SetParameters(parameters);
+    }
+    Check(rl::NonFiniteCount(learner.Weights()) == 0.0f, name + "'s weights are finite again");
+}
+
+// A learner's weights that are not finite end its run before the environment gets an action of them
+void CheckNumbersThatAreNotFinite() {
+    // ---- SAC's own weights: its five networks and the log of its entropy weight
+    {
+        rl::SacLearner learner(Networks(2, 1, 8, 1), 2, 1, ReachConfig(), 1);
+        CheckWeightsHoldEveryNetwork(learner, "SAC");
+        const Tensor log_ent_coef = learner.LogEntCoef();
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        learner.SetLogEntCoef(Tensor({1}, &nan));
+        Check(rl::NonFiniteCount(learner.Weights()) == 1.0f, "SAC's weights hold the log of its entropy weight");
+        learner.SetLogEntCoef(log_ent_coef);
+    }
+    // ---- A learning rate that blows the weights up, once the run learns (after its first report): it
+    // ends without a second one, and Reach is never asked for a step with an action that is not a number
+    {
+        auto not_finite = std::make_shared<int>(0);
+        rl::TrainingEnvironment env = Reach(1);
+        env.step = [step = env.step, not_finite](const float* actions, const plugin::PluginEnvironmentStepBuffers& out,
+                                                 std::string& error) {
+            if (!std::isfinite(actions[0])) ++*not_finite;
+            return step(actions, out, error);
+        };
+        rl::SacConfig wild = ReachConfig();
+        wild.learning_rate = 1e30f;
+        SeedCurrentArrayFireRandomEngine(5);
+        rl::SacTrainer trainer(std::move(env), Networks(2, 1, 32, 2), wild);
+        std::vector<int64_t> reports;
+        std::string error;
+        const bool ok = trainer.Train([&](const rl::OffPolicyUpdateMetrics& m) { reports.push_back(m.timesteps); }, error);
+        Check(!ok && !trainer.Loop().EndedOnEnvironmentNumber() && Has(error, "The networks became NaN/inf after report 1 (") &&
+                  reports == std::vector<int64_t>{500} && *not_finite == 0,
+              "a SAC run whose weights blow up ends without another report, and its environment gets no action that is "
+              "not a number (" + std::to_string(reports.size()) + " reports, " + std::to_string(*not_finite) + " such actions): " +
+                  error);
+    }
+}
+
 // ------------------------------------------------------- InvertedPendulum
 
 rl::TrainingEnvironment Adapt(std::shared_ptr<EnvironmentBatch> batch) {
@@ -513,6 +575,7 @@ int main(int argc, char** argv) {
         CheckSb3Steps(argv[0]);
         CheckRefusals();
         CheckAdamRefusedBeforeDispatch();
+        CheckNumbersThatAreNotFinite();
         CheckReach();
         if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));
     } catch (const std::exception& e) {

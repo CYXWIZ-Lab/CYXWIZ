@@ -14,6 +14,7 @@
 #include <cyxwiz/neural_provider_dispatch.h>
 #include <cyxwiz/rl/ppo.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -55,6 +56,14 @@ inline uint64_t LayerSeed(uint64_t run_seed, int64_t step) {
 
 // A draw's bits as a uniform value in [0, 1): its top 53 bits, a double's precision
 inline double UniformFromBits(uint64_t bits) { return static_cast<double>(bits >> 11) * (1.0 / 9007199254740992.0); }
+
+// How many elements of the tensors are NaN or infinite, counted on the device: one read
+float NonFiniteCount(const std::vector<Tensor>& tensors);
+
+// The first of `count` host values that is NaN or infinite; `count` when all
+// are finite. What an environment gives and what a learner asks of it, each
+// step: one pass without a branch when all are finite.
+size_t FirstNonFinite(const float* values, size_t count);
 
 // How a learner's networks compute, and why when that is not a provider.
 struct NetworkRoute {

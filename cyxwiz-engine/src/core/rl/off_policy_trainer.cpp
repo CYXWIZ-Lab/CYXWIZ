@@ -60,6 +60,37 @@ ReplayNormalization PrepareNormalization(const VecNormalize& normalizer) {
             af::array(1, static_cast<dim_t>(width), scale.data()), s.clip_observations};
 }
 
+// A row's first value that is NaN or infinite, as "<what>[2] is not a number"
+// (a row of one value: "<what> is infinite"); empty: all are finite
+std::string BadNumber(const float* row, size_t width, const char* what) {
+    const size_t k = FirstNonFinite(row, width);
+    if (k == width) return {};
+    return std::string(what) + (width > 1 ? "[" + std::to_string(k) + "]" : std::string()) +
+           (std::isnan(row[k]) ? " is not a number" : " is infinite");
+}
+
+// The first number of a step that is NaN or infinite, as "copy 3's reward is
+// not a number": the rewards, the observations and, of the copies whose
+// episode ended, what they ended on. A reset gives observations alone (the
+// others null). Empty: all are finite.
+std::string BadStepNumber(const float* observations, const float* rewards, const uint8_t* terminated,
+                          const uint8_t* truncated, const float* final_observations, size_t n, size_t obs_size) {
+    const auto of_copy = [](size_t i, const std::string& bad) { return "copy " + std::to_string(i) + "'s " + bad; };
+    if (rewards)
+        if (const size_t i = FirstNonFinite(rewards, n); i < n) return of_copy(i, BadNumber(rewards + i, 1, "reward"));
+    if (const size_t k = FirstNonFinite(observations, n * obs_size); k < n * obs_size) {
+        const size_t i = k / obs_size;
+        return of_copy(i, BadNumber(observations + i * obs_size, obs_size, "observation"));
+    }
+    if (!final_observations) return {};
+    for (size_t i = 0; i < n; ++i) {
+        if (!terminated[i] && !truncated[i]) continue;  // only an ended copy's row was written
+        const std::string bad = BadNumber(final_observations + i * obs_size, obs_size, "final observation");
+        if (!bad.empty()) return of_copy(i, bad);
+    }
+    return {};
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- shared pieces
@@ -110,6 +141,13 @@ void PolyakUpdate(IExecutableModel& network, IExecutableModel& target, float tau
 }
 
 float FirstValue(const Tensor& t) { return Host(t).at(0); }
+
+std::vector<Tensor> NetworkWeights(const NamedNetworks& networks) {
+    std::vector<Tensor> weights;
+    for (const auto& [name, network] : networks)
+        for (const auto& [key, tensor] : network->GetParameters()) weights.push_back(tensor);
+    return weights;
+}
 
 void StepOffPolicyOptimizers(const std::vector<OffPolicyUpdate>& updates, AdamRoute& adam, const char* learner,
                               size_t planned_tensors, float max_grad_norm) {
@@ -183,6 +221,7 @@ void OffPolicyLoop::ContinueFrom(RunProgress progress, std::unique_ptr<VecNormal
 bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(const OffPolicyUpdateMetrics&)>& on_report,
                         std::string& error) {
     error.clear();
+    ended_on_environment_number_ = false;
     const auto& info = environment_.info;
     const auto& s = settings_;
     const size_t n = static_cast<size_t>(environment_.count);
@@ -261,11 +300,36 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             continue_replay_ = nullptr;
         } else {
             if (!environment_.reset(s.seed, obs.data(), error)) return false;
+            if (const std::string bad = BadStepNumber(obs.data(), nullptr, nullptr, nullptr, nullptr, n, obs_size);
+                !bad.empty()) {
+                error = info.name + ": " + bad +
+                        " at the start of the run (a simulation that is not stable gives such numbers).";
+                return false;
+            }
             raw_obs = obs;
             normalizer_->Reset(obs.data());
         }
         auto report_start = std::chrono::steady_clock::now();
-        const auto report = [&]() {
+        // Why a run ends whose networks hold a NaN or an infinity; `seen`: where it showed
+        const auto networks_not_finite = [&metrics](const std::string& seen) {
+            const bool reported = metrics.report > 0;
+            return "The networks became NaN/inf " +
+                   (reported ? "after report " + std::to_string(metrics.report) : std::string("before the first report")) +
+                   " (" + seen + "): the run ends without " + (reported ? "another report" : "a report") +
+                   " (a learning rate too high, or rewards or observations too large).";
+        };
+        // False, with the reason: the learner's weights hold a NaN or an
+        // infinity, and the run ends without this report. They are read once
+        // per report, not after each gradient step (no read per step): with
+        // Adam a gradient that is not finite always leaves a weight that is
+        // not. Checkpoints, the best policy and previews are taken from
+        // reports, so none of them holds such numbers.
+        // with_copies: the copies are noted for a run that goes on later
+        const auto report = [&](bool with_copies = true) {
+            if (learned_since_report && NonFiniteCount(learner.Weights()) > 0.0f) {
+                error = networks_not_finite("seen in the weights at gradient step " + std::to_string(metrics.updates));
+                return false;
+            }
             // A Stop's report comes early: a run that goes on reports again
             // when it would have without the Stop
             const int64_t due = last_report;
@@ -317,10 +381,11 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                 p.last_report = on_time ? last_report : due;
                 p.next_gradient_step = next_gradient_step;
                 p.learner = learner.Counters();
-                p.copies = NoteCopies(environment_, *normalizer_, term_log, copies, algorithm_.c_str());
+                if (with_copies) p.copies = NoteCopies(environment_, *normalizer_, term_log, copies, algorithm_.c_str());
                 progress_ = std::move(p);
             }
             if (on_report) on_report(metrics);
+            return true;
         };
         // A training call from its gradient step `from` on
         const auto learn = [&](int from) {
@@ -366,12 +431,40 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             if (actions.size() != n * act_size)
                 throw std::runtime_error("the learner gave " + std::to_string(actions.size()) + " action values for " +
                                          std::to_string(n * act_size));
+            // The learner's own numbers, before the environment gets them: an
+            // action that is not finite comes from weights that are not
+            if (const size_t bad = FirstNonFinite(actions.data(), actions.size()); bad < actions.size()) {
+                const size_t copy = bad / act_size;
+                error = networks_not_finite("copy " + std::to_string(copy) + "'s " +
+                                            BadNumber(actions.data() + copy * act_size, act_size, "action") + " after " +
+                                            std::to_string(metrics.timesteps) + " steps");
+                return false;
+            }
             for (size_t i = 0; i < n * act_size; ++i) {  // [-1, 1] to the environment's bounds; a choice as it is
                 const size_t j = i % act_size;
                 env_actions[i] = discrete ? actions[i]
                                           : low[j] + 0.5f * (actions[i] + 1.0f) * (high[j] - low[j]);
             }
             if (!environment_.step(env_actions.data(), out, error)) return false;
+            // The environment's numbers, before they count: a NaN or an
+            // infinity among them ends the run with this step left out of the
+            // replay buffer, the statistics and the episodes
+            if (const std::string bad = BadStepNumber(obs.data(), rewards.data(), terminated.data(), truncated.data(),
+                                                      final_obs.data(), n, obs_size);
+                !bad.empty()) {
+                // Where the run is, as a Stop reports it, but without the
+                // copies: one of them holds that number
+                if (metrics.timesteps > last_report || learned_since_report) {
+                    if (!report(false)) return false;
+                } else if (progress_) {
+                    progress_->copies.reset();
+                }
+                error = info.name + ": " + bad + " after " + std::to_string(metrics.timesteps) +
+                        " steps. The run ends there, with the networks as they were before that step (a simulation that is"
+                        " not stable gives such numbers).";
+                ended_on_environment_number_ = true;
+                return false;
+            }
             term_log.Step(terminated.data(), truncated.data());
 
             // ---- The transitions, raw: an ended copy's next observation is its final one
@@ -403,14 +496,14 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             // ---- Report
             const bool last = metrics.timesteps >= s.total_timesteps;
             if (!last && metrics.timesteps - last_report < s.report_every) continue;
-            report();
+            if (!report()) return false;
             if (metrics.reached_target) break;
         }
         // A Stop reports where it stopped, so the run's last numbers say so; and
         // so does a run that only ended a training call a Stop had cut (it
         // went on at its last step, or was stopped again): what it reports
         // last is where its networks are
-        if ((stop_ && metrics.timesteps > last_report) || learned_since_report) report();
+        if (((stop_ && metrics.timesteps > last_report) || learned_since_report) && !report()) return false;
     } catch (const std::exception& e) {
         error = algorithm_ + " training failed: " + e.what();
         return false;

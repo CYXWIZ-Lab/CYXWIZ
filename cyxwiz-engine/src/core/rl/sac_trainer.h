@@ -71,6 +71,8 @@ public:
     Tensor Explore(const Tensor& observations, const NextSeed& next_seed) override;
     void Learn(const ReplayBuffer::Batch& batch, int gradient_step, const NextSeed& next_seed) override;
     void Report(OffPolicyUpdateMetrics& metrics) override;
+    // The five networks' parameters and the log of the entropy weight
+    std::vector<Tensor> Weights() const override;
 
     // One gradient step on a replay batch (actions in [-1, 1]); noise_pi and
     // noise_next [B, A] are the actor's draws on the batch's observations and

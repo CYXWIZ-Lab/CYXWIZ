@@ -1043,14 +1043,27 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
         }
         EndTraining();
         EndRawWatch(*batch, raw_shown);
-        if (ok) {
-            CloseComputeRecord();
-            if (!history.empty()) KeepAtEnd(keep(history.back()));
-        }
+        if (ok) CloseComputeRecord();
+        // A run that ended on a number of the environment's that is not finite
+        // reported where it is first, with sound networks: its last checkpoint
+        // holds them, as that of a run that trained to its end or was stopped
+        if ((ok || trainer.Loop().EndedOnEnvironmentNumber()) && !history.empty()) KeepAtEnd(keep(history.back()));
         return ok;
     };
-    // A run stopped before its first gradient step has no policy (a Stop reports where it stopped)
-    const auto learned = [&history]() { return !history.empty() && history.back().updates > 0; };
+    // The policy stays for playback and Save. A run stopped before its first
+    // gradient step has none (a Stop reports where it stopped); one that
+    // failed leaves its own only when its networks are sound: it ended on a
+    // number of the environment's.
+    const auto leaves_policy = [&history](bool ok, const OffPolicyLoop& loop) {
+        return (ok || loop.EndedOnEnvironmentNumber()) && !history.empty() && history.back().updates > 0;
+    };
+    // The networks a run leaves; `error` keeps the reason a failed run ended with
+    const auto take = [&error, learner](auto& trainer, auto& state, bool ok) {
+        std::string why;
+        if (trainer.TakeTrained(state, ok ? error : why)) return true;
+        if (!ok) spdlog::warn("{}: the networks are not kept: {}", learner, why);
+        return false;
+    };
     if (c.algorithm == RLAlgorithm::DQN) {
         DqnNetworks networks;
         std::optional<DqnTrainedState> saved;
@@ -1061,12 +1074,12 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
             return false;
         }
         DqnTrainer trainer(std::move(env), std::move(networks), c.dqn);
-        if (!train(trainer, saved)) return false;
-        if (!learned()) return true;
+        const bool ok = train(trainer, saved);
+        if (!leaves_policy(ok, trainer.Loop())) return ok;
         DqnTrainedState state;
-        if (!trainer.TakeTrained(state, error)) return false;
+        if (!take(trainer, state, ok)) return false;
         trained = MakeDqnTrainedPolicy(c, graph_json_, std::move(state), std::move(history));
-        return true;
+        return ok;
     }
     if (c.algorithm == RLAlgorithm::TD3) {
         Td3Networks networks;
@@ -1078,12 +1091,12 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
             return false;
         }
         Td3Trainer trainer(std::move(env), std::move(networks), c.td3);
-        if (!train(trainer, saved)) return false;
-        if (!learned()) return true;
+        const bool ok = train(trainer, saved);
+        if (!leaves_policy(ok, trainer.Loop())) return ok;
         Td3TrainedState state;
-        if (!trainer.TakeTrained(state, error)) return false;
+        if (!take(trainer, state, ok)) return false;
         trained = MakeTd3TrainedPolicy(c, graph_json_, std::move(state), std::move(history));
-        return true;
+        return ok;
     }
     SacNetworks networks;
     std::optional<SacTrainedState> saved;
@@ -1094,12 +1107,12 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
         return false;
     }
     SacTrainer trainer(std::move(env), std::move(networks), c.sac);
-    if (!train(trainer, saved)) return false;
-    if (!learned()) return true;
+    const bool ok = train(trainer, saved);
+    if (!leaves_policy(ok, trainer.Loop())) return ok;
     SacTrainedState state;
-    if (!trainer.TakeTrained(state, error)) return false;
+    if (!take(trainer, state, ok)) return false;
     trained = MakeSacTrainedPolicy(c, graph_json_, std::move(state), std::move(history));
-    return true;
+    return ok;
 }
 
 void RLTrainingRun::Run() {
@@ -1238,8 +1251,10 @@ void RLTrainingRun::Run() {
             }
         }
         if (!ok) {
-            // A failed run keeps a policy only when it ended on a non-finite
-            // gradient (its last good update), and with it the best one it had
+            // A failed run keeps a policy only when its networks are sound: PPO's
+            // ended on a non-finite gradient (its last good update), SAC's, TD3's
+            // or DQN's on a number of the environment's that is not finite. With
+            // it, the best one it had
             if (trained) {
                 std::shared_ptr<TrainedPolicy> best = BestToPlay(*trained);
                 std::lock_guard<std::mutex> lock(mutex_);

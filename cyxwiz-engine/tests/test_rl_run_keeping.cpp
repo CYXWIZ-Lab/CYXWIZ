@@ -73,6 +73,8 @@ struct Script {
     // How much the action adds to that (0: the pay is the script's alone)
     std::function<float(int batch)> action_part = [](int) { return 0.1f; };
     std::function<void(int batch, int step)> before_step{};
+    // What a batch's observations are multiplied by after its step (0: at its reset); none: by 1
+    std::function<float(int batch, int step)> stretch{};
     int fails_batch = 0, fails_at = 0;  // a batch's step that fails; 0: none
     bool no_lanes = false;              // no batch can be made
     int batches = 0;
@@ -131,8 +133,9 @@ public:
 
 private:
     void Observe(size_t i, float* observations) const {
-        observations[2 * i] = static_cast<float>(left_[i]) / 6.0f;
-        observations[2 * i + 1] = static_cast<float>(length_[i]) / 6.0f;
+        const float stretch = g_script.stretch ? g_script.stretch(number_, step_) : 1.0f;
+        observations[2 * i] = stretch * static_cast<float>(left_[i]) / 6.0f;
+        observations[2 * i + 1] = stretch * static_cast<float>(length_[i]) / 6.0f;
     }
 
     const int number_;
@@ -720,6 +723,64 @@ void CheckWhenItWrites(const fs::path& root) {
         Check(run.BestSoFar().update == 6 && runs.size() == 1 && runs[0].best_update == 6 && run.KeepBest(true) &&
                   Reports(run.Trained()) == 6 && run.KeepBest(false) && Reports(run.Trained()) == 8,
               "and the best policy it had, to take");
+    }
+    // ---- A SAC run whose environment pays a reward that is not finite ends there with its networks as
+    // they were before that step: its policy stays, its folder holds it, and a run goes on from it
+    {
+        g_script = {};
+        // The 53rd step of its two lanes, after 104 steps: it reported at 30, 60 and 90, and reports where it ended
+        g_script.pay = [](int batch, int step, int) {
+            return batch == 1 && step == 53 ? std::numeric_limits<float>::infinity() : 1.0f;
+        };
+        const Graph sac = OffPolicyGraph(NodeType::SAC);
+        Run run;
+        Run::Storage storage{root / "bad-reward", {}};
+        const bool failed = Ends(run, sac, storage, Run::State::Failed, "the run ends on that reward");
+        const auto runs = ListCheckpointedRuns(storage.checkpoints);
+        Check(failed && Has(run.Message(), "Lane: copy 0's reward is infinite after 104 steps") &&
+                  Reports(run.Trained()) == 4 && runs.size() == 1 && runs[0].ended == "failed" && runs[0].update == 4 &&
+                  runs[0].steps == 104 && !runs[0].training && run.SavedSoFar().steps == 104,
+              "a SAC run that ends on a reward that is not finite keeps its policy as it was before that step, on disk "
+              "too, and its folder says it failed: " + run.Message());
+        g_script = {};
+        Run goes_on;
+        storage.resume = run.SavedSoFar().run_folder;
+        const bool finished = Ends(goes_on, sac, storage, Run::State::Finished, "a run goes on from it to its end");
+        const Run::ResumedFrom from = goes_on.Resumed();
+        Check(finished && from.resumed && from.steps == 104 && !from.same_copies && Reports(goes_on.Trained()) > 4,
+              "and a run goes on from that step to its end, with new episodes " + from.note);
+    }
+    // ---- A TD3 run whose learning rate blows its weights up, once it learns (after its first report),
+    // ends without a second one and leaves no policy of its own: its folder holds what it wrote at the first
+    {
+        g_script = {};
+        Graph td3 = OffPolicyGraph(NodeType::TD3);
+        td3.config->td3.learning_rate = 1e30f;
+        td3.config->keeping.save_every_seconds = 1e-6;  // a checkpoint at every report it can write
+        Run run;
+        const Run::Storage storage{root / "weights", {}};
+        const bool failed = Ends(run, td3, storage, Run::State::Failed, "the run ends on its weights");
+        const auto runs = ListCheckpointedRuns(storage.checkpoints);
+        Check(failed && Has(run.Message(), "The networks became NaN/inf after report 1 (") && !run.Trained() &&
+                  runs.size() == 1 && runs[0].ended == "failed" && runs[0].update == 1 && runs[0].steps == 30 &&
+                  run.SavedSoFar().steps == 30,
+              "a TD3 run whose weights are no longer finite ends without another report: nothing after its last one is "
+              "kept, in memory or on disk: " + run.Message());
+    }
+    // ---- A SAC run whose observations become too large for its networks, finite as they are, after it
+    // has learned and reported twice: its weights blow up, and it ends without a third report. It wrote
+    // at no report, so nothing of it is on disk; and the networks it has are not left as a policy.
+    {
+        g_script = {};
+        g_script.stretch = [](int batch, int step) { return batch == 1 && step > 30 ? 1e30f : 1.0f; };
+        const Graph sac = OffPolicyGraph(NodeType::SAC);
+        Run run;
+        const Run::Storage storage{root / "too-large", {}};
+        const bool failed = Ends(run, sac, storage, Run::State::Failed, "the run ends on its weights");
+        Check(failed && Has(run.Message(), "The networks became NaN/inf after report 2 (") && !run.Trained() &&
+                  ListCheckpointedRuns(storage.checkpoints).empty() && run.SavedSoFar().steps == 0,
+              "a SAC run whose weights are no longer finite after reports with gradient steps leaves no policy of "
+              "its own and writes nothing at its end: " + run.Message());
     }
     // ---- A pause is not time trained
     {

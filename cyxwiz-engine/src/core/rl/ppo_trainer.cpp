@@ -51,17 +51,6 @@ float ExplainedVariance(const std::vector<float>& values, const std::vector<floa
     return var_y == 0.0 ? std::numeric_limits<float>::quiet_NaN() : static_cast<float>(1.0 - variance(residual) / var_y);
 }
 
-// How many elements of the tensors are NaN or infinite, counted on the device: one read
-float NonFiniteCount(const std::vector<Tensor>& tensors) {
-    af::array count = af::constant(0.0f, 1);
-    for (const Tensor& t : tensors) {
-        if (t.NumElements() == 0) continue;
-        const af::array a = af::flat(t.GetSemanticArray());
-        count = count + af::count(af::isNaN(a) || af::isInf(a)).as(f32);
-    }
-    return Host(Tensor::FromSemanticArray(count, {1})).at(0);
-}
-
 std::map<std::string, Tensor> Clones(const std::map<std::string, Tensor>& tensors) {
     std::map<std::string, Tensor> out;
     for (const auto& [name, tensor] : tensors) out[name] = tensor.Clone();

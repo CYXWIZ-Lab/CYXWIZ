@@ -68,6 +68,7 @@ public:
     Tensor Warmup(const Tensor& actions, const NextSeed& next_seed) override;
     void Learn(const ReplayBuffer::Batch& batch, int gradient_step, const NextSeed& next_seed) override;
     void Report(OffPolicyUpdateMetrics& metrics) override;
+    std::vector<Tensor> Weights() const override { return NetworkWeights(networks_.Named()); }
     const NetworkRoute& Route() const override { return network_route_; }
     const AdamRoute& Adam() const override { return adam_; }
 

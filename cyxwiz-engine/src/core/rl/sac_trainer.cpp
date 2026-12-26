@@ -326,6 +326,12 @@ void SacLearner::Report(OffPolicyUpdateMetrics& metrics) {
     since_report_ = 0;
 }
 
+std::vector<Tensor> SacLearner::Weights() const {
+    std::vector<Tensor> weights = NetworkWeights(networks_.Named());
+    weights.push_back(log_ent_coef_);
+    return weights;
+}
+
 // ---------------------------------------------------------------- SacTrainer
 
 SacTrainer::SacTrainer(TrainingEnvironment environment, SacNetworks networks, SacConfig config)

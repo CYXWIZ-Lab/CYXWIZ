@@ -243,6 +243,27 @@ update keeps a copy of both networks' parameters and the Adam state (about
 three times the parameters' memory on the training device) and of the
 statistics until the update ends.
 
+A SAC, TD3 or DQN run ends on such numbers too, and says whose they were:
+
+- **A number the environment gave**: an observation, a reward or the
+  observation a copy ended on that is NaN or infinite, as a simulation that
+  is not stable gives. The log and the dashboard say which copy got it and
+  when, as in *Lane: copy 0's reward is infinite after 104 steps*. That step
+  is not counted: nothing of it reaches the replay buffer, the observation
+  statistics or the networks. The policy as it was before that step is kept,
+  so you can play or save it, and the run's last checkpoint holds it. A run
+  that goes on from that checkpoint starts new episodes.
+- **A number of the networks' own**: a weight that became NaN or infinite,
+  from a learning rate too high, or from rewards or observations too large
+  for the networks. The message is *The networks became NaN/inf after
+  report N*, with where it showed. The weights are read once per report,
+  before the report is given, and the learner's actions are looked at
+  before the environment gets them, so the environment never steps with an
+  action that is not a number. The run ends without another report, and
+  nothing after report N is kept: it leaves no policy of its own, and
+  its checkpoints and the best policy saved in them are from report N or
+  before.
+
 ## Where it trains
 
 PPO, SAC, TD3 and DQN train on the device chosen in **Preferences > Devices**, the same choice
