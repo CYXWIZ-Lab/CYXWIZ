@@ -562,12 +562,12 @@
   "tiny_tts_pitch_pytorch.json": {
    "fixture_sha256": "53240d9ee36124a992f1c4b4c5d8497cea45551202c64ae223116cd2fcd8c27e",
    "generator": "reference/generate_tiny_tts_fixtures.py",
-   "generator_sha256": "5516fd3441239b86f5061fca8a131d7faca240b5313e4977962ef6d1fe1e0ce3"
+   "generator_sha256": "b3a5819f87adc8d81cbcb3d0bae11222d2e10a094488aeae84f64f04e5d56853"
   },
   "tiny_tts_pytorch.json": {
    "fixture_sha256": "40e247b0ba19583fd8804cd6fe63cacf544f6abbde453cd27db2ce7c04a10af1",
    "generator": "reference/generate_tiny_tts_fixtures.py",
-   "generator_sha256": "5516fd3441239b86f5061fca8a131d7faca240b5313e4977962ef6d1fe1e0ce3"
+   "generator_sha256": "b3a5819f87adc8d81cbcb3d0bae11222d2e10a094488aeae84f64f04e5d56853"
   },
   "train_trajectory_pytorch.json": {
    "fixture_sha256": "6b31c5834f4fb98aa078c0f73acbed3b7f9b94567d9c90f1fddef1f0999f9de7",

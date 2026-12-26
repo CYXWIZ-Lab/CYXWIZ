@@ -8,7 +8,7 @@ The Server Node is the worker-side CyxWiz application. This directory builds two
 ## Responsibilities
 
 - report local hardware and runtime capability;
-- host job, deployment, file, terminal, and node services;
+- host job, deployment, file, and node services;
 - execute supported local worker jobs through shared backend contracts;
 - expose metrics, status, and task lifecycle;
 - connect to an external orchestrator through `cyxwiz-protocol`.

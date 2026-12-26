@@ -9,6 +9,10 @@ Last updated: 2026-12-26.
 
 ## GPU runtimes
 
+- **oneAPI: training can give wrong results or stop** (Intel Iris Xe, oneAPI, ArrayFire 3.10.0).
+  A longer run can stop with "Internal error:998", and a calculation can give wrong values without an
+  error. Verify can still pass. Train on OpenCL, which the Engine recommends on Intel GPUs, or on the
+  CPU.
 - **ArrayFire oneAPI: indexed min / max along rows return wrong results** (Intel GPUs, oneAPI,
   ArrayFire 3.10.0). No effect in CyxWiz. In your own ArrayFire code on oneAPI, reduce along dim 0
   instead of dim 1. Upstream: arrayfire/arrayfire#3732.

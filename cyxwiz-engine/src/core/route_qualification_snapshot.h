@@ -26,6 +26,15 @@ inline constexpr int kRouteQualificationOperationCount =
 #undef CYXWIZ_ROUTE_OPERATION
     ;
 
+// Whether the Engine suggests this backend for training. Longer runs on
+// ArrayFire's oneAPI can give wrong results or stop (docs/known-issues.md),
+// which Verify's short checks do not see, so no suggestion names it.
+inline constexpr bool SuggestedForTraining(DeviceType type) {
+    return type != DeviceType::ONEAPI;
+}
+inline constexpr const char* kOneApiLeftOut =
+    "oneAPI is left out: longer training runs on it can give wrong results.";
+
 inline const char* RouteQualificationEvidenceLabel(
     std::string_view matrix_id) {
     if (matrix_id.empty()) return "Not available";

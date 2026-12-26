@@ -260,6 +260,8 @@ public:
     bool Restart(std::string& error);
 
     // Resource Allocation & Central Server Connection
+    // Hand the owner's new sign-in to the node, so a running node goes on under it.
+    bool SignIn(const std::string& jwt_token);
     SetAllocationsResult SetAllocations(const std::vector<DeviceAllocationInfo>& allocations,
                                          const std::string& jwt_token,
                                          bool connect_to_central);
