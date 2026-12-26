@@ -358,6 +358,18 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
                 std::clamp(config["training_defaults"].value("audio_length_seconds", 5.0),
                            TrainingDefaultsConfig::kMinAudioLengthSeconds,
                            TrainingDefaultsConfig::kMaxAudioLengthSeconds);
+            training_defaults_.rl_save_every_minutes =
+                std::clamp(config["training_defaults"].value("rl_save_every_minutes",
+                                                             rl_keeping::kDefaultSaveEveryMinutes),
+                           0, rl_keeping::kMaxSaveEveryMinutes);
+            training_defaults_.rl_keep_resume_checkpoints =
+                std::clamp(config["training_defaults"].value("rl_keep_resume_checkpoints", rl_keeping::kDefaultKeep),
+                           0, rl_keeping::kMaxKeep);
+            training_defaults_.rl_compare_best_last =
+                config["training_defaults"].value("rl_compare_best_last", rl_keeping::kDefaultCompare);
+            training_defaults_.rl_compare_starts =
+                std::clamp(config["training_defaults"].value("rl_compare_starts", rl_keeping::kDefaultCompareStarts),
+                           rl_keeping::kMinCompareStarts, rl_keeping::kMaxCompareStarts);
         }
 
         studio_debugger_ = StudioDebuggerConfig{};
@@ -725,7 +737,11 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
             {"frozen_batchnorm_keeps_statistics", training_defaults_.frozen_batchnorm_keeps_statistics},
             {"keep_resume_checkpoints", training_defaults_.keep_resume_checkpoints},
             {"audio_clip_mode", training_defaults_.audio_clip_mode},
-            {"audio_length_seconds", training_defaults_.audio_length_seconds}
+            {"audio_length_seconds", training_defaults_.audio_length_seconds},
+            {"rl_save_every_minutes", training_defaults_.rl_save_every_minutes},
+            {"rl_keep_resume_checkpoints", training_defaults_.rl_keep_resume_checkpoints},
+            {"rl_compare_best_last", training_defaults_.rl_compare_best_last},
+            {"rl_compare_starts", training_defaults_.rl_compare_starts}
         };
         config["studio"] = {{"auto_save_at_start", studio_.auto_save_at_start},
                             {"minimap", studio_.minimap},

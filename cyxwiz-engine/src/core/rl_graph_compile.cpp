@@ -686,6 +686,40 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
                   ppo, errors::Compiler::InvalidParameter);
     }
 
+    // ---- What the run keeps of itself: the learner's Checkpoints settings
+    // (rl/run_keeping.h), the same on every learner
+    if (learner) {
+        namespace keeping = rl_keeping;
+        const auto whole = [&](const char* key, int fallback, int& out) {
+            if (!number(key, std::to_string(fallback).c_str(), v)) return false;
+            out = static_cast<int>(count(v, 1e9));
+            return true;
+        };
+        int minutes = 0, keep = 0, starts = 0;
+        if (whole(keeping::kSaveEveryMinutes, keeping::kDefaultSaveEveryMinutes, minutes)) {
+            if (minutes < 0 || minutes > keeping::kMaxSaveEveryMinutes)
+                error("Save every must be from 0 to " + std::to_string(keeping::kMaxSaveEveryMinutes) + " minutes",
+                      learner, errors::Compiler::InvalidParameter);
+            else rl->keeping.save_every_seconds = 60.0 * minutes;
+        }
+        if (whole(keeping::kKeep, keeping::kDefaultKeep, keep)) {
+            if (keep < 0 || keep > keeping::kMaxKeep)
+                error("Keep resume checkpoints must be from 0 to " + std::to_string(keeping::kMaxKeep), learner,
+                      errors::Compiler::InvalidParameter);
+            else rl->keeping.keep = keep;
+        }
+        // Off: the last policy is kept, and the starts are not read
+        if (Param(*learner, keeping::kCompare, keeping::kDefaultCompare ? "true" : "false") != "true") {
+            rl->keeping.compare_starts = 0;
+        } else if (whole(keeping::kCompareStarts, keeping::kDefaultCompareStarts, starts)) {
+            if (starts < keeping::kMinCompareStarts || starts > keeping::kMaxCompareStarts)
+                error("Best and last are compared on " + std::to_string(keeping::kMinCompareStarts) + " to " +
+                          std::to_string(keeping::kMaxCompareStarts) + " starts",
+                      learner, errors::Compiler::InvalidParameter);
+            else rl->keeping.compare_starts = starts;
+        }
+    }
+
     // ---- Every RL node takes part
     for (const auto& n : nodes) {
         if (gui::TaskNodeGroup(n.type) >= 0) {

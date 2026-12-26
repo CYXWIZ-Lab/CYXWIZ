@@ -12,6 +12,7 @@
 #include "rl/sac_config.h"
 #include "rl/td3_config.h"
 #include "rl/dqn_config.h"
+#include "rl/run_keeping.h"
 #include "../plugin/interfaces/i_environment_provider.h"
 
 #include <functional>
@@ -33,19 +34,6 @@ bool UsesTwinQ(RLAlgorithm algorithm);
 // Whether the learner learns from a replay buffer and reports by environment
 // steps (SAC, TD3, DQN) rather than by rollouts (PPO)
 bool IsOffPolicy(RLAlgorithm algorithm);
-
-// What a run keeps of itself while it trains, and how it chooses its policy at
-// its end (the learner node's Checkpoints settings). Not part of what the run
-// was compiled as: a run that goes on may change them.
-struct RLRunKeeping {
-    // A resume checkpoint this often, in seconds; 0: only at a Stop and at the end
-    double save_every_seconds = 300.0;
-    // The newest resume checkpoints kept; 0: none is written
-    int keep = 2;
-    // At the end, the best policy and the last one are played on this many
-    // starts, and the better one is kept; 0: the last one is kept
-    int compare_starts = 100;
-};
 
 struct RLTrainingConfiguration {
     RLAlgorithm algorithm = RLAlgorithm::PPO;
@@ -73,7 +61,7 @@ struct RLTrainingConfiguration {
     rl::Td3Config td3;
     rl::DqnConfig dqn;
 
-    RLRunKeeping keeping;
+    RLRunKeeping keeping;  // the learner's Checkpoints settings (rl/run_keeping.h)
 
     int environment_node_id = -1;
     int policy_head_node_id = -1;

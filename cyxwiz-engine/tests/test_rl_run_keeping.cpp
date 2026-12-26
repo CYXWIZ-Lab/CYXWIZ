@@ -15,6 +15,7 @@
 #include "../src/core/rl/rl_training_run.h"
 #include "../src/core/rl/trained_policy.h"
 #include "../src/core/rl_graph_compile.h"
+#include "../src/core/rl_graph_presentation.h"
 #include "../src/plugin/environment_plugin.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
 #include "algorithms/arrayfire_backend_utils.h"
@@ -233,11 +234,22 @@ Graph PpoGraph(int total_steps = 1280, int batch_size = 64) {
 }
 
 // SAC, TD3 or DQN on 2 lanes: 240 steps, learning after 40, a report every 30
-// and a replay buffer of 150, which has gone round after 150
+// and a replay buffer of 150, which has gone round after 150. TD3's networks
+// have a Layer Norm each, whose scale and shift are trained, saved and kept
+// in the target copies as a layer's weights are.
 Graph OffPolicyGraph(NodeType learner, bool normalize = false) {
     rl_graph_test::Ids id;
     const bool dqn = learner == NodeType::DQN;
     auto g = dqn ? rl_graph_test::DqnPattern(id, 16) : rl_graph_test::Pattern(id, 16, NodeType::ReLU, learner);
+    if (learner == NodeType::TD3) {
+        const int policy_norm = g.Add(NodeType::LayerNorm, "Policy Norm"), q_norm = g.Add(NodeType::LayerNorm, "Q Norm");
+        g.Unlink(id.p1, id.pa1);
+        g.Link(id.p1, policy_norm);
+        g.Link(policy_norm, id.pa1);
+        g.Unlink(id.v1, id.va1);
+        g.Link(id.v1, q_norm);
+        g.Link(q_norm, id.va1);
+    }
     g.At(id.env).parameters["environment"] = dqn ? kLaneChoice : kLane;
     g.At(id.env).parameters["copies"] = "2";
     auto& node = g.At(id.ppo).parameters;
@@ -537,6 +549,25 @@ void CheckGoesOn(const std::string& name, const Graph& g, int stop_at, int64_t s
         Check(false, name + ": the trainer continued in memory trains: " + e.what());
     }
     if (!trained || !expected) return;
+    // What its node counts for the disk (rl_graph_presentation.h) is what the
+    // learner built: every number its policy file holds, and two moments of
+    // each number an optimizer steps (Adam's state; its step counts beside
+    // them are one number for each tensor)
+    {
+        const rl_graph::NetworkNumbers counted = rl_graph::LearnerNetworkNumbers(*g.config);
+        PolicySnapshot copy;
+        std::string why;
+        uint64_t moments = 0;
+        for (const auto& [key, state] : trained->optimizers)
+            for (const auto& [tensor_name, tensor] : state.tensors)
+                if (tensor_name.rfind("first_moment/", 0) == 0 || tensor_name.rfind("second_moment/", 0) == 0)
+                    moments += tensor.NumElements();
+        const bool copied = SnapshotTrainedPolicy(*trained, copy, why);
+        Check(copied && static_cast<uint64_t>(copy.parameters) == counted.saved && moments == 2 * counted.trained,
+              name + ": the numbers its node counts for the disk are the ones it built: " +
+                  std::to_string(copy.parameters) + " saved against " + std::to_string(counted.saved) + ", " +
+                  std::to_string(moments) + " moments against twice " + std::to_string(counted.trained) + " " + why);
+    }
     const std::string numbers = NumbersDiffer(*trained, *expected);
     Check(numbers.empty(), name + ": it ends with the weights, optimizers and statistics of a trainer continued in memory " + numbers);
     const std::string reports = ReportsDiffer(*trained, *expected);

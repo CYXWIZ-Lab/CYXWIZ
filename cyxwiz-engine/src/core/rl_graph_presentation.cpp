@@ -1,6 +1,7 @@
 #include "rl_graph_presentation.h"
 
 #include "rl_graph_compile.h"
+#include "rl/replay_buffer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -140,11 +141,18 @@ std::string ExplorationScheduleText(float initial_eps, float final_eps, float fr
     return "random " + Percent(initial_eps) + " of the time at first, down to " + Percent(final_eps) + " after " + over;
 }
 
-std::string ReplayMemoryText(uint64_t bytes) {
-    const double mb = static_cast<double>(bytes) / 1e6;  // decimal, as device memory is sold
-    if (mb >= 1000.0) return "about " + Number(std::round(mb / 100.0) / 10.0) + " GB";
-    return "about " + Number(std::max(1.0, std::round(mb))) + " MB";
+namespace {
+
+// "168 MB", "1.7 GB"; 1 MB at least
+std::string SizeText(uint64_t bytes) {
+    const double mb = static_cast<double>(bytes) / 1e6;  // decimal, as device memory and disks are sold
+    if (mb >= 1000.0) return Number(std::round(mb / 100.0) / 10.0) + " GB";
+    return Number(std::max(1.0, std::round(mb))) + " MB";
 }
+
+}  // namespace
+
+std::string ReplayMemoryText(uint64_t bytes) { return "about " + SizeText(bytes); }
 
 ReplayFit ReplayFitText(uint64_t bytes, const std::string& device_name, uint64_t device_bytes) {
     ReplayFit fit;
@@ -152,10 +160,8 @@ ReplayFit ReplayFitText(uint64_t bytes, const std::string& device_name, uint64_t
         fit.text = ReplayMemoryText(bytes) + " on the training device";
         return fit;
     }
-    // The device's size in the same words, without "about"
-    const std::string size = ReplayMemoryText(device_bytes).substr(6);
     const std::string device = (device_name.empty() ? std::string("the training device") : "the " + device_name) +
-                               "'s " + size;
+                               "'s " + SizeText(device_bytes);
     const double share = static_cast<double>(bytes) / static_cast<double>(device_bytes);
     if (share > 1.0) {
         fit.text = ReplayMemoryText(bytes) + ", more than " + device;
@@ -171,6 +177,127 @@ ReplayFit ReplayFitText(uint64_t bytes, const std::string& device_name, uint64_t
 
 std::string AutoTargetEntropyText(size_t actions) {
     return "-" + std::to_string(actions) + " (minus the " + Plural(static_cast<int>(actions), "action", "actions") + ")";
+}
+
+namespace {
+
+// The numbers of a network: the graph's layers from `inputs` values, then the
+// head's output layer of `outputs`. A Dense holds a weight for each input of
+// each unit and a bias for each unit, a Layer Norm a scale and a shift for
+// each value; activations and Dropout hold none.
+uint64_t ChainNumbers(const std::vector<CompiledLayer>& hidden, uint64_t inputs, uint64_t outputs) {
+    uint64_t numbers = 0, width = inputs;
+    for (const CompiledLayer& layer : hidden) {
+        if (layer.type == gui::NodeType::Dense) {
+            const uint64_t units = static_cast<uint64_t>(std::max(layer.units, 0));
+            numbers += width * units + units;
+            width = units;
+        } else if (layer.type == gui::NodeType::LayerNorm) {
+            numbers += 2 * width;
+        }
+    }
+    return numbers + width * outputs + outputs;
+}
+
+// One checkpoint's files beside the networks' numbers, the run's reports and
+// the replay buffer: the graph (in each policy file and on its own) and where
+// the run is. Measured at 50 to 160 kB from the smallest to the largest example
+// graph; a round figure, which only shows for small networks.
+constexpr uint64_t kCheckpointOtherBytes = 100'000;
+// One report (PPO's update, an off-policy learner's every report_every steps)
+// as a policy file holds it: measured at 565 to 614 bytes
+constexpr uint64_t kReportBytes = 600;
+
+// The reports a run makes from its first step to its last
+uint64_t RunReports(const RLTrainingConfiguration& config) {
+    const auto parts = [](int64_t steps, int64_t in_each) {
+        const int64_t each = std::max<int64_t>(in_each, 1);
+        return steps < 1 ? uint64_t{0} : static_cast<uint64_t>((steps + each - 1) / each);
+    };
+    switch (config.algorithm) {
+        case RLAlgorithm::PPO:
+            return parts(config.ppo.total_timesteps,
+                         static_cast<int64_t>(std::max(config.ppo.n_steps, 1)) * std::max(config.copies, 1));
+        case RLAlgorithm::SAC: return parts(config.sac.total_timesteps, config.sac.report_every);
+        case RLAlgorithm::TD3: return parts(config.td3.total_timesteps, config.td3.report_every);
+        case RLAlgorithm::DQN: return parts(config.dqn.total_timesteps, config.dqn.report_every);
+    }
+    return 0;
+}
+
+}  // namespace
+
+NetworkNumbers LearnerNetworkNumbers(const RLTrainingConfiguration& config) {
+    const uint64_t observation = config.observation_size, outputs = config.policy_outputs;
+    NetworkNumbers n;
+    switch (config.algorithm) {
+        case RLAlgorithm::PPO: {
+            // The policy, a continuous one's log standard deviation, the value network
+            const uint64_t log_std = config.environment.OneChoice() ? 0 : outputs;
+            n.trained = ChainNumbers(config.policy_layers, observation, outputs) + log_std +
+                        ChainNumbers(config.value_layers, observation, 1);
+            n.saved = n.trained;
+            break;
+        }
+        case RLAlgorithm::SAC: {
+            // The policy gives a mean and a log standard deviation for each action; the twin Q
+            // networks take the action beside the observation; their targets; the entropy weight
+            const uint64_t q = ChainNumbers(config.q_layers, observation + outputs, 1);
+            n.trained = ChainNumbers(config.policy_layers, observation, 2 * outputs) + 2 * q + 1;
+            n.saved = n.trained + 2 * q;
+            break;
+        }
+        case RLAlgorithm::TD3: {
+            // The policy and the twin Q networks, each with its target
+            const uint64_t q = ChainNumbers(config.q_layers, observation + outputs, 1);
+            n.trained = ChainNumbers(config.policy_layers, observation, outputs) + 2 * q;
+            n.saved = 2 * n.trained;
+            break;
+        }
+        case RLAlgorithm::DQN:
+            // The Q network gives a value for each choice; its target
+            n.trained = ChainNumbers(config.q_layers, observation, outputs);
+            n.saved = 2 * n.trained;
+            break;
+    }
+    return n;
+}
+
+RunDisk RunDiskFor(const RLTrainingConfiguration& config) {
+    RunDisk disk;
+    disk.keep = std::max(config.keeping.keep, 0);
+    const NetworkNumbers n = LearnerNetworkNumbers(config);
+    // The last policy with its optimizers (two moments of each trained number) and the best one
+    // without, each with the run's reports: all of them by the run's end, which is the most
+    const uint64_t policies =
+        (2 * n.saved + 2 * n.trained) * sizeof(float) + 2 * RunReports(config) * kReportBytes + kCheckpointOtherBytes;
+    uint64_t replay = 0;
+    if (IsOffPolicy(config.algorithm)) {
+        const int64_t capacity = config.algorithm == RLAlgorithm::SAC   ? config.sac.buffer_size
+                                 : config.algorithm == RLAlgorithm::TD3 ? config.td3.buffer_size
+                                                                        : config.dqn.buffer_size;
+        const int64_t steps = config.algorithm == RLAlgorithm::SAC   ? config.sac.total_timesteps
+                              : config.algorithm == RLAlgorithm::TD3 ? config.td3.total_timesteps
+                                                                     : config.dqn.total_timesteps;
+        // As the replay buffer is made (DQN's one choice is one value)
+        const size_t observation = static_cast<size_t>(std::max(config.environment.ObservationSize(), 0));
+        const size_t action = static_cast<size_t>(std::max(config.environment.ActionSize(), 0));
+        // A run shorter than its buffer never fills it
+        const int64_t in_one = std::clamp<int64_t>(steps, 0, std::max<int64_t>(capacity, 0));
+        const int64_t in_all = std::clamp<int64_t>(steps, 0, std::max<int64_t>(capacity, 0) * disk.keep);
+        disk.replay_each = rl::ReplayBuffer::BytesFor(in_one, observation, action);
+        replay = rl::ReplayBuffer::BytesFor(in_all, observation, action);
+    }
+    disk.total = static_cast<uint64_t>(disk.keep) * policies + replay;
+    return disk;
+}
+
+std::string RunDiskText(const RunDisk& disk) {
+    if (disk.keep <= 0) return "No checkpoint is written: a run that is cut off cannot go on.";
+    const std::string total = "About " + SizeText(disk.total) + " on disk for this run";
+    if (disk.replay_each == 0) return total + ".";
+    return total + ": the replay buffer is saved too, " + SizeText(disk.replay_each) +
+           " each time. Only its new part is written after the first.";
 }
 
 std::map<std::string, std::string> StoredSettings(const std::map<std::string, std::string>& parameters) {

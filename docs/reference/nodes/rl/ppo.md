@@ -61,6 +61,10 @@ Stable-Baselines3's PPO: collects steps per copy from every copy, estimates adva
 | Update | Normalise advantages | `normalize_advantage` | On / off | `true` |   | The run | Normalise the advantages of each minibatch (normalize_advantage) |
 | Normalise | Observations | `normalize_observations` | On / off | `false` |   | The run | Running mean and variance of the observations, as VecNormalize (norm_obs) |
 | Normalise | Rewards | `normalize_rewards` | On / off | `false` |   | The run | Rewards scaled by the running deviation of the return, as VecNormalize (norm_reward) |
+| Checkpoints | Save every (minutes) | `save_every_minutes` | Integer | `5` | `0-1440` | The run | Minutes between two checkpoints of the run. One is written while the run trains, between two updates, without holding it up; a run that is cut off goes on from the last one. 0: only at Stop and at the run's end. |
+| Checkpoints | Keep resume checkpoints | `keep_resume_checkpoints` | Integer | `2` | `0-100` | The run | Checkpoints kept in the run's folder: the newest this many stay. Each holds the policy, the optimizers, the statistics and where the run is. 0: none is written, and a run that is cut off cannot go on. |
+| Checkpoints | Compare best and last | `compare_best_last` | On / off | `true` |   | The run | When a run ends by itself and the policy of its highest mean return over 100 episodes is not its last one, both play the same starts without exploration and the better one is kept. A difference within chance keeps the last one, which has trained longer. Off, or a run that is stopped: the last policy is kept. |
+| Checkpoints | Compared on (starts) | `compare_starts` | Integer | `100` | `10-1000` | The run | Starts each of the two policies plays in that comparison. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

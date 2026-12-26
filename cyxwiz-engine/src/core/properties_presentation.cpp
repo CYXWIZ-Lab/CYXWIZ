@@ -8,6 +8,8 @@
 #include "graph_topology_utils.h"
 #include "noise_removal.h"
 #include "prepared_audio_set.h"
+#include "rl_graph_compile.h"
+#include "rl_graph_presentation.h"
 #include "speaker_presentation.h"
 #include "../gui/node_editor.h"
 #include "../gui/properties_parameter_rules.h"
@@ -277,6 +279,18 @@ void AddVoiceActivityResult(const Inputs& in, const gui::MLNode& node, View& vie
     view.groups.push_back(std::move(result));
 }
 
+// A learner (PPO, SAC, TD3, DQN) says under its Checkpoints settings what they
+// take on disk, once the graph compiles (the networks' and the replay
+// buffer's sizes come from the compile).
+void AddRunDiskNote(const Inputs& in, const gui::MLNode& node, View& view) {
+    if (!IsRLLearnerNode(node.type) || !in.compiled || !in.compiled->config || !in.compiled->config->rl) return;
+    const RLTrainingConfiguration& rl = *in.compiled->config->rl;
+    SettingGroup* group = GroupNamed(view, "Checkpoints");
+    if (rl.learner_node_id != node.id || !group) return;
+    group->notes.push_back(
+        {rl_graph::RunDiskText(rl_graph::RunDiskFor(rl)), GroupNote::Tone::Muted, group->rows.size()});
+}
+
 // The lines under the settings of the Data Split, Cosine Dense, Angular
 // Margin Loss and Pair Metrics (speaker_presentation.h), each under its row.
 void AddSpeakerNotes(const Inputs& in, const gui::MLNode& node, View& view) {
@@ -472,6 +486,7 @@ View Build(const Inputs& in) {
         AddMaskKindNote(in, node, v);
         AddStftResolutionNotes(in, node, v);
         AddSpeakerNotes(in, node, v);
+        AddRunDiskNote(in, node, v);
         // Every setting hidden: the dialog has them, when the node has one (a
         // Policy Head under SAC keeps none and has none)
         if (v.groups.empty() && in.has_dialog) v.settings_note = "Configure this node from its dialog.";

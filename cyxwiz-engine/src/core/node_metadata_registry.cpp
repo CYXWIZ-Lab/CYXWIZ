@@ -11,6 +11,7 @@
 #include "pipeline_runtime_capabilities.h"
 #include "training_parameter_contract.h"
 #include "simulation_runtime_capabilities.h"
+#include "rl/run_keeping.h"
 #include "../gui/icons.h"
 #include <algorithm>
 #include <cctype>
@@ -6014,6 +6015,34 @@ ParameterDefinition NormalizeObservationsParameter() {
             "Normalise"};
 }
 
+// What a run keeps of itself (TOFIX262 RL-3, rl/run_keeping.h): the same four
+// settings on every learner. replay: the learner has a replay buffer, which
+// its checkpoints hold too.
+std::vector<ParameterDefinition> RunKeepingParameters(bool replay) {
+    namespace keeping = rl_keeping;
+    const auto up_to = [](int least, int most) { return std::to_string(least) + "-" + std::to_string(most); };
+    return {{keeping::kSaveEveryMinutes, "int", std::to_string(keeping::kDefaultSaveEveryMinutes),
+             "Minutes between two checkpoints of the run. One is written while the run trains, between two updates, "
+             "without holding it up; a run that is cut off goes on from the last one. 0: only at Stop and at the "
+             "run's end",
+             {}, up_to(0, keeping::kMaxSaveEveryMinutes), "Save every (minutes)", "Checkpoints"},
+            {keeping::kKeep, "int", std::to_string(keeping::kDefaultKeep),
+             std::string("Checkpoints kept in the run's folder: the newest this many stay. Each holds the policy, "
+                         "the optimizers, the statistics") +
+                 (replay ? ", where the run is and the replay buffer" : " and where the run is") +
+                 ". 0: none is written, and a run that is cut off cannot go on",
+             {}, up_to(0, keeping::kMaxKeep), "Keep resume checkpoints", "Checkpoints"},
+            {keeping::kCompare, "bool", keeping::kDefaultCompare ? "true" : "false",
+             "When a run ends by itself and the policy of its highest mean return over 100 episodes is not its last "
+             "one, both play the same starts without exploration and the better one is kept. A difference within "
+             "chance keeps the last one, which has trained longer. Off, or a run that is stopped: the last policy is "
+             "kept",
+             {}, "", "Compare best and last", "Checkpoints"},
+            {keeping::kCompareStarts, "int", std::to_string(keeping::kDefaultCompareStarts),
+             "Starts each of the two policies plays in that comparison", {},
+             up_to(keeping::kMinCompareStarts, keeping::kMaxCompareStarts), "Compared on (starts)", "Checkpoints"}};
+}
+
 // The parts, in order, as one list
 std::vector<ParameterDefinition> Joined(std::initializer_list<std::vector<ParameterDefinition>> parts) {
     std::vector<ParameterDefinition> out;
@@ -6170,7 +6199,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
          {"Value", PinType::Tensor, true, "From the Value Head."}},
         {{"Trained policy", PinType::Parameters, true, "The trained policy and value networks."}},
-        {{"total_timesteps", "int", "100000", "Environment steps to train for, over all copies (total_timesteps)", {},
+        Joined({{{"total_timesteps", "int", "100000", "Environment steps to train for, over all copies (total_timesteps)", {},
           "1-1000000000", "Total steps", "Run", true},
          {"stop_at_return", "bool", "false", "Stop early once the last 100 episodes average the target", {}, "",
           "Stop at a mean return", "Run"},
@@ -6204,6 +6233,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
          {"normalize_rewards", "bool", "false",
           "Rewards scaled by the running deviation of the return, as VecNormalize (norm_reward)", {}, "", "Rewards",
           "Normalise"}},
+                RunKeepingParameters(false)}),
         NodeImplementationStatus::Implemented});
 
     // TOFIX216: a SAC graph is Environment -> ordinary layers -> Policy Head /
@@ -6260,7 +6290,8 @@ void NodeMetadataRegistry::InitializeRLNodes() {
                  {"target_entropy", "float", "-1",
                   "The entropy the learned weight aims for, when typed (target_entropy)", {}, "", "Target",
                   "Exploration (entropy)"},
-                 NormalizeObservationsParameter()}}),
+                 NormalizeObservationsParameter()},
+                RunKeepingParameters(true)}),
         NodeImplementationStatus::Implemented});
 
     // TOFIX216 TD3: the same graph shape as SAC's, a deterministic actor,
@@ -6303,7 +6334,8 @@ void NodeMetadataRegistry::InitializeRLNodes() {
                   "", "Noise", "Target smoothing"},
                  {"target_noise_clip", "float", "0.5", "That noise clipped to plus or minus this (target_noise_clip)",
                   {}, "", "Clipped at", "Target smoothing"},
-                 NormalizeObservationsParameter()}}),
+                 NormalizeObservationsParameter()},
+                RunKeepingParameters(true)}),
         NodeImplementationStatus::Implemented});
 
     // TOFIX216 DQN: a Q Head and the Environment, no Policy Head (the policy is
@@ -6345,7 +6377,8 @@ void NodeMetadataRegistry::InitializeRLNodes() {
                  {"exploration_fraction", "float", "0.1",
                   "Share of the run over which the random choices fall from Start to End (exploration_fraction)", {},
                   "0-1", "Over", "Exploration (epsilon)"},
-                 NormalizeObservationsParameter()}}),
+                 NormalizeObservationsParameter()},
+                RunKeepingParameters(true)}),
         NodeImplementationStatus::Implemented});
 }
 

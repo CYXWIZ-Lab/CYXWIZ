@@ -14,6 +14,10 @@
 #include <string>
 #include <vector>
 
+namespace cyxwiz {
+struct RLTrainingConfiguration;  // rl_graph_compile.h
+}
+
 namespace cyxwiz::rl_graph {
 
 inline constexpr const char* kSettingPrefix = "setting.";  // Environment node: plugin settings
@@ -79,6 +83,34 @@ struct ReplayFit {
 ReplayFit ReplayFitText(uint64_t bytes, const std::string& device_name, uint64_t device_bytes);
 // SAC's automatic target entropy, as "-6 (minus the 6 actions)"
 std::string AutoTargetEntropyText(size_t actions);
+
+// The numbers a learner's networks hold, from the compiled graph: `saved` is
+// what a policy file writes of them (the target networks too, PPO's log
+// standard deviation, SAC's entropy weight), `trained` the part an optimizer
+// steps, which keeps two moments of each number beside it
+struct NetworkNumbers {
+    uint64_t saved = 0;
+    uint64_t trained = 0;
+};
+NetworkNumbers LearnerNetworkNumbers(const RLTrainingConfiguration& config);
+
+// What a run's checkpoints take on disk, from the learner's Checkpoints
+// settings: each one holds the last policy with its optimizers, the best one
+// without, the run's reports in both (all of them by its end), and for SAC,
+// TD3 and DQN the replay buffer as full as the run can make it. The kept ones
+// share the transitions they have in common, so together they hold no more
+// than the run's total steps.
+struct RunDisk {
+    int keep = 0;              // checkpoints kept; 0: none is written
+    uint64_t replay_each = 0;  // the replay buffer in one checkpoint; 0: the learner has none (PPO)
+    uint64_t total = 0;        // the kept checkpoints together
+};
+RunDisk RunDiskFor(const RLTrainingConfiguration& config);
+// "About 1 MB on disk for this run."; with a replay buffer "About 340 MB on
+// disk for this run: the replay buffer is saved too, 168 MB each time. Only
+// its new part is written after the first."; with none kept, that none is
+// written
+std::string RunDiskText(const RunDisk& disk);
 
 // The environment's plugin settings as the node stores them ("setting.<key>"),
 // empty values left out
