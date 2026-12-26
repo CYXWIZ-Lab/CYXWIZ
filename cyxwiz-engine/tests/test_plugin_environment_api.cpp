@@ -636,6 +636,42 @@ void CheckTrains(const std::string& key) {
           "PPO learns it: from " + std::to_string(first) + " to " + std::to_string(last) + " of 25. " + error);
 }
 
+// A plugin of tasks alone, through the C++ classes
+struct TasksAlone final : ITaskProvider {
+    PluginTaskDescription DescribeTasks() override { return {}; }
+    std::vector<PluginTaskModel> GetTaskModels() override { return {}; }
+    PluginTaskCheck CheckTask(const std::string&) override { return {}; }
+    bool WriteTaskFile(const std::string&, const std::string&, std::string&) override { return false; }
+    bool ReadTaskFile(const std::string&, std::string&, std::string&) override { return false; }
+};
+
+// It has no environments, says so to each question about them, and still answers about its tasks
+void CheckTasksAlone() {
+    TasksAlone tasks;
+    PluginEnvironments plugin(nullptr, nullptr, nullptr, &tasks);
+    const std::string id = "com.example.tasks";
+    auto& registry = PluginEnvironmentRegistry::Instance();
+    const size_t before = registry.GetCount();
+    const auto offer = registry.Register(id, plugin.Api(), nullptr);
+    Check(offer.reply == PluginReply::NotOffered && offer.listed == 0 && registry.GetCount() == before,
+          "a plugin of tasks alone offers no environments: " + offer.words);
+    const EnvironmentClient client(id, plugin.Api(), nullptr);
+    text::Question asked;
+    asked.environment = "Line-v0";
+    asked.count = 1;
+    PluginReply reply = PluginReply::Done;
+    std::string words;
+    const bool none = client.Create(asked, reply, words) == nullptr;
+    Check(none && reply == PluginReply::Refused && words == "This plugin has no environments.",
+          "it makes none, and says so: " + words);
+    PluginEnvironmentInfo info;
+    reply = client.Ask("describe", asked, info, words);
+    Check(reply == PluginReply::NotOffered, "it describes none: " + words);
+    PluginTaskDescription described;
+    reply = client.Ask("tasks", {}, described, words);
+    Check(reply == PluginReply::Done, "it still answers about its tasks: " + words);
+}
+
 void CheckEnvironmentOnlyPlugins() {
     auto& manager = PluginManager::Instance();
     auto& registry = PluginEnvironmentRegistry::Instance();
@@ -754,6 +790,7 @@ int main() {
     CheckReading();
     CheckDamagedText();
     CheckWrongPlugins();
+    CheckTasksAlone();
     CheckEnvironmentOnlyPlugins();
     CheckMixedPlugin();
     std::error_code ignored;

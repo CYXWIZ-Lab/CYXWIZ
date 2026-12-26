@@ -234,8 +234,9 @@ private:
     static int32_t Create(void* self, const char* with, const CyxwizEnvironmentBatch** batch, const CyxwizText* words) {
         return door::Run(words, [&] {
             return door::Read<text::Question>(with, words, [&](const text::Question& q) {
-                const auto made =
-                    static_cast<PluginEnvironments*>(self)->environments_->CreateEnvironments(q.environment, q.settings, q.count);
+                IEnvironmentProvider* environments = static_cast<PluginEnvironments*>(self)->environments_;
+                if (!environments) return door::Refuse(words, "This plugin has no environments.");
+                const auto made = environments->CreateEnvironments(q.environment, q.settings, q.count);
                 return made.batch ? door::Batch::Make(made.batch, batch) : door::Refuse(words, made.error);
             });
         });
@@ -249,7 +250,9 @@ private:
     }
 
     int32_t Reply(std::string_view question, const char* with, const CyxwizText* words) {
-        if (question == "environments") return door::Answer(words, text::EnvironmentList{environments_->GetEnvironments()});
+        if (question == "environments")
+            return environments_ ? door::Answer(words, text::EnvironmentList{environments_->GetEnvironments()})
+                                 : CYXWIZ_UNKNOWN;
         if (question == "tasks") return tasks_ ? door::Answer(words, tasks_->DescribeTasks()) : CYXWIZ_UNKNOWN;
         if (question == "task_models")
             return tasks_ ? door::Answer(words, text::TaskModels{tasks_->GetTaskModels()}) : CYXWIZ_UNKNOWN;
@@ -259,7 +262,7 @@ private:
                 std::string why;
                 return call(answer, why) ? door::Answer(words, answer) : door::Refuse(words, why);
             };
-            if (question == "describe")
+            if (question == "describe" && environments_)
                 return fill(PluginEnvironmentInfo{}, [&](auto& info, auto& why) {
                     if (!environments_->DescribeEnvironment(q.environment, q.settings, info, why)) return false;
                     why = text::UnwritableLimits(info);
