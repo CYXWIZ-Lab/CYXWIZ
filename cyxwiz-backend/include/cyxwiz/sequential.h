@@ -215,6 +215,11 @@ public:
     // with the weights.
     virtual std::vector<std::string> GetStateNames() const { return {}; }
 
+    // The names among GetParameters() that weight decay must leave alone,
+    // whatever the training's settings: single values with a meaning of their
+    // own, such as a learned scale, which a pull towards 0 would change.
+    virtual std::vector<std::string> GetNoDecayNames() const { return {}; }
+
     // For memory estimates: the elements the module keeps from one training
     // step to the next beyond its output, per sample of sample_input_shape (no
     // batch axis): what its forward caches for the backward pass, such as

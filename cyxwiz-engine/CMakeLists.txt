@@ -9165,6 +9165,21 @@ target_compile_definitions(test_oracle_speaker_layers PRIVATE
     CYXWIZ_SPEAKER_LAYERS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/speaker_layers_pytorch.json")
 set_target_properties(test_oracle_speaker_layers PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: two encoders that learn matching pairs (TOFIX222) =====
+# PairedEmbeddings (cyxwiz/layers/paired_embeddings.h) and MatchingPairsLoss
+# (cyxwiz/losses/matching_pairs.h), fixtures/matching_pairs_pytorch.json
+# (reference/generate_matching_pairs_fixtures.py, run from the oracle venv).
+# The backend's src folder: the observer of copies to the host.
+add_executable(test_oracle_matching_pairs
+    tests/oracle/test_oracle_matching_pairs.cpp
+)
+target_include_directories(test_oracle_matching_pairs PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_link_libraries(test_oracle_matching_pairs PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_matching_pairs PRIVATE
+    CYXWIZ_MATCHING_PAIRS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/matching_pairs_pytorch.json")
+set_target_properties(test_oracle_matching_pairs PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Oracle: every pair of rows compared (TOFIX251 251.21e) =====
 # ComputePairVerification (core/metric_learning_metrics.h): equal error rate,
 # threshold and detection cost, fixtures/pair_verification_numpy.json
@@ -10522,6 +10537,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_apply_mask
     test_oracle_sound_losses
     test_oracle_speaker_layers
+    test_oracle_matching_pairs
     test_oracle_pair_verification
     test_oracle_audio_pitch
     test_oracle_audio_pitch_digits

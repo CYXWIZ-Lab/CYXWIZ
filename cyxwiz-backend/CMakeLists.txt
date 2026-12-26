@@ -158,6 +158,7 @@ set(BACKEND_SOURCES
     src/algorithms/losses/probability_losses.cpp
     src/algorithms/losses/classification_losses.cpp
     src/algorithms/losses/metric_learning_losses.cpp
+    src/algorithms/losses/matching_pairs_loss.cpp
     src/algorithms/activation.cpp
     src/algorithms/layer.cpp
     src/algorithms/layers/layer_arrayfire_utils.cpp
@@ -182,6 +183,7 @@ set(BACKEND_SOURCES
     src/algorithms/layers/dense.cpp
     src/algorithms/layers/linear.cpp
     src/algorithms/layers/cosine_dense.cpp
+    src/algorithms/layers/paired_embeddings.cpp
     src/algorithms/layers/multi_head_attention.cpp
     src/algorithms/layers/multi_head_attention_arrayfire.cpp
     src/algorithms/layers/transformer_layers.cpp
@@ -335,6 +337,7 @@ set(BACKEND_HEADERS
     include/cyxwiz/loss.h
     include/cyxwiz/losses/classification.h
     include/cyxwiz/losses/loss_base.h
+    include/cyxwiz/losses/matching_pairs.h
     include/cyxwiz/losses/metric_learning.h
     include/cyxwiz/losses/probability.h
     include/cyxwiz/losses/regression.h
@@ -358,6 +361,7 @@ set(BACKEND_HEADERS
     include/cyxwiz/layers/transformer.h
     include/cyxwiz/layers/upsampling.h
     include/cyxwiz/layers/linear.h
+    include/cyxwiz/layers/paired_embeddings.h
     include/cyxwiz/layers/linear_sparse_csr.h
     include/cyxwiz/activations/relu.h
     include/cyxwiz/activations/sigmoid.h
