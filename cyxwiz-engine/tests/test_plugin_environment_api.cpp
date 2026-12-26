@@ -434,9 +434,15 @@ void CheckWrongPlugins() {
 
 // ---------------------------------------------------------------- libraries that are only environments
 
+// This run's own: two source trees may be tested at once
+const fs::path& TestFolder() {
+    static const fs::path folder =
+        fs::temp_directory_path() / ("cyxwiz_test_plugin_environment_api_" + std::to_string(std::random_device{}()));
+    return folder;
+}
+
 fs::path PluginFolder(const std::string& name, const fs::path& library, const std::string& permissions) {
-    const fs::path folder = fs::temp_directory_path() / "cyxwiz_test_plugin_environment_api" / name;
-    fs::remove_all(folder);
+    const fs::path folder = TestFolder() / name;
     fs::create_directories(folder);
     fs::copy_file(library, folder / library.filename(), fs::copy_options::overwrite_existing);
     const json file = {{"library", library.filename().string()}};
@@ -624,7 +630,7 @@ int main() {
     CheckEnvironmentOnlyPlugins();
     CheckMixedPlugin();
     std::error_code ignored;
-    fs::remove_all(fs::temp_directory_path() / "cyxwiz_test_plugin_environment_api", ignored);
+    fs::remove_all(TestFolder(), ignored);
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;
