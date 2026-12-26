@@ -4,9 +4,12 @@
 #include "gui/ui_widgets.h"
 #include "auth/auth_manager.h"
 #include "core/config_manager.h"
+#include "core/grpc_listen.h"
+#include "ipc/daemon_client.h"
 #include "common/server_address.h"
 #include <spdlog/spdlog.h>
 #include <imgui.h>
+#include <algorithm>
 #include <thread>
 #include <cstring>
 
@@ -29,7 +32,7 @@ void SettingsPanel::Render() {
 
     if (ImGui::BeginTabBar("SettingsTabs")) {
         if (ImGui::BeginTabItem("General")) {
-            ImGui::Text("Node Name");
+            ImGui::Text("Node Name (empty: CyxWiz-Node- and the start of its id)");
             char name_buf[256];
             strncpy(name_buf, config_.node_name.c_str(), sizeof(name_buf));
             if (ImGui::InputText("##NodeName", name_buf, sizeof(name_buf))) {
@@ -37,7 +40,7 @@ void SettingsPanel::Render() {
                 config_changed_ = true;
             }
 
-            ImGui::Text("Region");
+            ImGui::Text("Region (what the node list shows; empty: unknown)");
             char region_buf[64];
             strncpy(region_buf, config_.region.c_str(), sizeof(region_buf));
             if (ImGui::InputText("##Region", region_buf, sizeof(region_buf))) {
@@ -59,26 +62,12 @@ void SettingsPanel::Render() {
         }
 
         if (ImGui::BeginTabItem("Training")) {
-            if (ImGui::Checkbox("Enable Training", &config_.training_enabled)) {
+            if (ImGui::Checkbox("Take training jobs", &config_.training_enabled)) {
                 config_changed_ = true;
             }
 
-            if (ImGui::InputInt("Max Concurrent Jobs", &config_.max_concurrent_jobs)) {
-                config_changed_ = true;
-            }
-
-            if (ImGui::SliderFloat("GPU Allocation", &config_.gpu_allocation, 0.0f, 1.0f, "%.0f%%")) {
-                config_changed_ = true;
-            }
-            ImGui::EndTabItem();
-        }
-
-        if (ImGui::BeginTabItem("API")) {
-            if (ImGui::Checkbox("Require Authentication", &config_.api_require_auth)) {
-                config_changed_ = true;
-            }
-
-            if (ImGui::InputInt("Default Rate Limit", &config_.api_default_rate_limit)) {
+            if (ImGui::InputInt("Jobs at once", &config_.max_concurrent_jobs)) {
+                config_.max_concurrent_jobs = std::max(1, config_.max_concurrent_jobs);
                 config_changed_ = true;
             }
             ImGui::EndTabItem();
@@ -124,7 +113,9 @@ void SettingsPanel::SaveChanges() {
                                        ca_first, config_.server_ca_file.find_last_not_of(" \t") - ca_first + 1);
     const bool server_changed = ServerSettingsChanged();
     // The CA only changes how the same server is checked: no sign-out.
-    const bool ca_changed = config_.server_ca_file != GetBackend().GetConfig().server_ca_file;
+    const auto& saved = GetBackend().GetConfig();
+    const bool ca_changed = config_.server_ca_file != saved.server_ca_file;
+    const bool port_changed = config_.http_api_port != saved.http_api_port || config_.enable_tls != saved.enable_tls;
     auto& auth = auth::AuthManager::Instance();
     // A sign-in belongs to the server that issued it.
     if (server_changed && auth.IsAuthenticated()) auth.Logout();
@@ -141,11 +132,34 @@ void SettingsPanel::SaveChanges() {
             spdlog::info("CyxWiz server set to {}", config_.cyxwiz_server.empty() ? "none (separate addresses)"
                                                                                   : config_.cyxwiz_server);
         }
-        if (server_changed || ca_changed) save_note_ += " The daemon uses the new server settings after it restarts.";
+        save_note_ += TellDaemon(server_changed || ca_changed || port_changed);
     } else {
         save_note_ = "Not saved: " + path + " could not be written.";
     }
     config_changed_ = false;
+}
+
+// The daemon on this machine takes over the job settings at once; the rest waits
+// for its next start. Returns what to add to the note.
+std::string SettingsPanel::TellDaemon(bool restart_needed) {
+    auto* daemon = GetDaemonClient();
+    ipc::NodeConfig running;
+    if (!daemon || !daemon->IsConnected() || !core::OnlyThisMachine(daemon->GetAddress()) ||
+        !daemon->GetConfig(running)) {
+        return " The daemon uses the new settings after it restarts.";
+    }
+    running.node_name = config_.node_name;
+    running.region = config_.region;
+    running.central_server_address = config_.central_server;
+    running.training_enabled = config_.training_enabled;
+    running.max_concurrent_jobs = config_.max_concurrent_jobs;
+    bool restart_required = false;
+    std::string error;
+    if (!daemon->SetConfig(running, restart_required, error)) {
+        return " The daemon did not take the new settings over (" + error + "); restart it.";
+    }
+    return restart_needed || restart_required ? " The daemon uses all of the new settings after it restarts."
+                                              : " The daemon uses them now.";
 }
 
 void SettingsPanel::RenderRemoteConnectionTab() {

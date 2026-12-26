@@ -1,5 +1,6 @@
 #include "job_execution_service.h"
 #include "node_group_state.h"
+#include "job_limits.h"
 #include "core/grpc_listen.h"
 #include "node_data_dir.h"
 #include "node_job_timing.h"
@@ -22,6 +23,7 @@
 #include <fstream>
 #include <filesystem>
 #include <queue>
+#include <set>
 #include <condition_variable>
 #include "node.grpc.pb.h"
 
@@ -258,6 +260,36 @@ cyxwiz::AdmissionFacts JobExecutionServiceImpl::GatherAdmissionFacts(
     return facts;
 }
 
+// Why the owner's settings keep this node from taking job `job_id` of
+// `reservation_id` now; empty when they do not. A reservation keeps its place
+// between two of its jobs, so a finished job counts too until its reservation
+// ends. A job sent again takes its own place.
+std::string JobExecutionServiceImpl::OwnerLimitRefusal(const std::string& job_id,
+                                                       const std::string& reservation_id) const {
+    const auto& limits = cyxwiz::servernode::JobLimits();
+    if (!limits.takes_jobs) return cyxwiz::servernode::kNodeTakesNoJobsRefusal;
+
+    std::size_t busy = 0;
+    std::set<std::string> with_a_job;
+    std::set<std::string> between_jobs;
+    for (const auto& [id, session] : active_jobs_) {
+        if (id == job_id) continue;
+        if (session->waiting_for_new_job) {
+            between_jobs.insert(session->reservation_id);
+        } else {
+            ++busy;
+            with_a_job.insert(session->reservation_id);
+        }
+    }
+    for (const auto& reservation : between_jobs) {
+        if (reservation != reservation_id && !with_a_job.count(reservation)) ++busy;
+    }
+    const auto most = static_cast<std::size_t>(limits.max_concurrent_jobs.load());
+    if (busy < most) return {};
+    return fmt::format("Node at capacity: it takes {} job{} at once and has {}. Try again when one ends.", most,
+                       most == 1 ? "" : "s", busy);
+}
+
 grpc::Status JobExecutionServiceImpl::SendJob(
     grpc::ServerContext* context,
     const cyxwiz::protocol::SendJobRequest* request,
@@ -299,16 +331,19 @@ grpc::Status JobExecutionServiceImpl::SendJob(
         return grpc::Status::OK;
     }
 
-    // Check if we have too many active jobs (simple capacity check)
+    const auto refuse_by_limit = [&](const std::string& refusal) {
+        spdlog::warn("SendJob refused job {}: {}", request->job_id(), refusal);
+        response->set_status(cyxwiz::protocol::STATUS_ERROR);
+        response->set_accepted(false);
+        response->set_rejection_reason(refusal);
+        return grpc::Status::OK;
+    };
+    std::string limit;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        if (active_jobs_.size() >= 10) {  // Max 10 concurrent jobs
-            response->set_status(cyxwiz::protocol::STATUS_ERROR);
-            response->set_accepted(false);
-            response->set_rejection_reason("Node at capacity");
-            return grpc::Status::OK;
-        }
+        limit = OwnerLimitRefusal(request->job_id(), connection.reservation_id);
     }
+    if (!limit.empty()) return refuse_by_limit(limit);
 
     // Admission (TOFIX118 P4b): refuse what this node cannot run before
     // accepting it - an unverified compute route, or a job whose measured
@@ -347,24 +382,31 @@ grpc::Status JobExecutionServiceImpl::SendJob(
                  connection.reservation_expires - UnixNow());
 
     // Save dataset if provided inline
+    std::string saved_dataset;
     if (!request->initial_dataset().empty()) {
-        std::string dataset_path = SaveDatasetToFile(request->job_id(),
-                                                     request->initial_dataset());
-        if (dataset_path.empty()) {
+        saved_dataset = SaveDatasetToFile(request->job_id(), request->initial_dataset());
+        if (saved_dataset.empty()) {
             response->set_status(cyxwiz::protocol::STATUS_ERROR);
             response->set_accepted(false);
             response->set_rejection_reason("Failed to save dataset");
             return grpc::Status::OK;
         }
-        session->job_config.set_dataset_uri("file://" + dataset_path);
+        session->job_config.set_dataset_uri("file://" + saved_dataset);
     } else if (!request->dataset_uri().empty()) {
         session->job_config.set_dataset_uri(request->dataset_uri());
     }
 
-    // Store job session
+    // The job takes its place. Asked again here: another job may have taken the
+    // last one since the first look.
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        active_jobs_[request->job_id()] = std::move(session);
+        limit = OwnerLimitRefusal(request->job_id(), connection.reservation_id);
+        if (limit.empty()) active_jobs_[request->job_id()] = std::move(session);
+    }
+    if (!limit.empty()) {
+        std::error_code ec;
+        if (!saved_dataset.empty()) std::filesystem::remove(saved_dataset, ec);
+        return refuse_by_limit(limit);
     }
 
     // Update StateManager so GUI can see this job
@@ -1952,6 +1994,12 @@ grpc::Status JobExecutionServiceImpl::StartNewJob(
 
     spdlog::info("StartNewJob requested for reservation {}, job {}",
                 request->reservation_id(), request->job_id());
+
+    if (!cyxwiz::servernode::JobLimits().takes_jobs) {
+        response->set_accepted(false);
+        response->set_message(cyxwiz::servernode::kNodeTakesNoJobsRefusal);
+        return grpc::Status::OK;
+    }
 
     // Refuse while another job of this reservation still runs
     {

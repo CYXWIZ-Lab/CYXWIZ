@@ -9,6 +9,7 @@
 #include <jwt-cpp/traits/nlohmann-json/traits.h>
 
 #include "../src/job_execution_service.h"
+#include "../src/job_limits.h"
 #include "../src/job_executor.h"
 #include "../src/remote_dataset_fetcher.h"
 #include "../src/cloud_dataset_fetcher.h"
@@ -34,6 +35,7 @@
 #include "reservation.grpc.pb.h"
 #include "node.grpc.pb.h"
 #include <catch2/catch_approx.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 using namespace cyxwiz::server_node;
 using namespace cyxwiz::protocol;
@@ -300,6 +302,67 @@ TEST_CASE("JobExecutionService - ConnectToNode", "[p2p][connect]") {
         REQUIRE(caps.supported_optimizers_size() > 0);
         REQUIRE(caps.supports_checkpointing());
     }
+}
+
+struct RestoreJobLimits {
+    ~RestoreJobLimits() { cyxwiz::servernode::SetJobLimits(true, 2); }
+};
+
+TEST_CASE("The owner's limits decide which jobs a node takes", "[p2p][job]") {
+    JobExecutionServiceTest test;
+    RestoreJobLimits restore;
+
+    // Connects as the holder of `job_id`'s reservation and sends that job.
+    const auto send = [&](const std::string& job_id) {
+        ConnectRequest connect;
+        connect.set_job_id(job_id);
+        connect.set_auth_token(GenerateTestJwt(job_id));
+        ConnectResponse connected;
+        grpc::ClientContext connect_context;
+        SetRpcDeadline(connect_context);
+        REQUIRE(test.stub->ConnectToNode(&connect_context, connect, &connected).ok());
+
+        SendJobRequest request;
+        request.set_job_id(job_id);
+        request.mutable_config()->set_job_id(job_id);
+        request.mutable_config()->set_job_type(JOB_TYPE_TRAINING);
+        request.mutable_config()->set_epochs(1);
+        request.mutable_config()->set_batch_size(1);
+        request.mutable_config()->set_model_definition("{}");
+        SendJobResponse response;
+        grpc::ClientContext context;
+        SetRpcDeadline(context);
+        REQUIRE(test.stub->SendJob(&context, request, &response).ok());
+        return response;
+    };
+
+    cyxwiz::servernode::SetJobLimits(true, 1);
+    CHECK(send("limit_a").accepted());
+    const auto full = send("limit_b");
+    CHECK_FALSE(full.accepted());
+    CHECK(full.rejection_reason() == "Node at capacity: it takes 1 job at once and has 1. Try again when one ends.");
+    // An Engine that lost the connection sends its job again
+    CHECK(send("limit_a").accepted());
+
+    // The owner allows one more while the node runs
+    cyxwiz::servernode::SetJobLimits(true, 2);
+    CHECK(send("limit_b").accepted());
+    CHECK_FALSE(send("limit_c").accepted());
+
+    cyxwiz::servernode::SetJobLimits(false, 5);
+    const auto closed = send("limit_c");
+    CHECK_FALSE(closed.accepted());
+    CHECK(closed.rejection_reason() == cyxwiz::servernode::kNodeTakesNoJobsRefusal);
+
+    StartNewJobRequest next;
+    next.set_reservation_id("limit_a");
+    next.set_job_id("limit_a2");
+    StartNewJobResponse started;
+    grpc::ClientContext context;
+    SetRpcDeadline(context);
+    REQUIRE(test.stub->StartNewJob(&context, next, &started).ok());
+    CHECK_FALSE(started.accepted());
+    CHECK(started.message() == cyxwiz::servernode::kNodeTakesNoJobsRefusal);
 }
 
 TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
@@ -765,8 +828,12 @@ TEST_CASE("JobExecutionService - DownloadWeights", "[p2p][download]") {
 
 TEST_CASE("JobExecutionService - Multiple Concurrent Jobs", "[p2p][concurrent]") {
     JobExecutionServiceTest test;
+    RestoreJobLimits restore;
 
-    const int num_jobs = 3;
+    // Six Engines at the same moment: exactly as many get in as the owner allows
+    const int num_jobs = 6;
+    const int allowed = GENERATE(6, 2);
+    cyxwiz::servernode::SetJobLimits(true, allowed);
     std::vector<std::thread> job_threads;
     std::atomic<int> completed_jobs{0};
 
@@ -809,7 +876,7 @@ TEST_CASE("JobExecutionService - Multiple Concurrent Jobs", "[p2p][concurrent]")
         thread.join();
     }
 
-    REQUIRE(completed_jobs == num_jobs);
+    REQUIRE(completed_jobs == allowed);
 }
 
 // ===== JobExecutor: local jobs train through the shared core (TOFIX118 P2) =====

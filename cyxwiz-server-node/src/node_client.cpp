@@ -3,6 +3,7 @@
 #include "core/jwt_expiry.h"
 #include "node_client.h"
 #include "core/backend_manager.h"
+#include "core/grpc_listen.h"
 #include <cyxwiz/cyxwiz.h>
 #include <spdlog/spdlog.h>
 #include <chrono>
@@ -59,7 +60,8 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
 
     // Basic identification
     info.set_node_id(node_id);
-    info.set_name("CyxWiz-Node-" + node_id.substr(0, 8));
+    const auto& settings = core::BackendManager::Instance().GetConfig();
+    info.set_name(settings.node_name.empty() ? "CyxWiz-Node-" + node_id.substr(0, 8) : settings.node_name);
 
     auto* version = info.mutable_version();
     // Parse version string (e.g., "0.1.0") or use defaults
@@ -82,10 +84,8 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
 
     // Network
     info.set_ip_address(GetLocalIPAddress());
-    auto& backend = cyxwiz::servernode::core::BackendManager::Instance();
-    int p2p_port = backend.IsInitialized() ? backend.GetConfig().p2p_port : 50052;
-    info.set_port(p2p_port);
-    info.set_region("unknown");  // TODO: Detect geographic region
+    info.set_port(core::PortOf(settings.p2p_address));
+    info.set_region(settings.region.empty() ? "unknown" : settings.region);
 
     // Performance: measured training capability (TOFIX118 P3)
     HardwareDetector::FillMeasuredCapability(&info);

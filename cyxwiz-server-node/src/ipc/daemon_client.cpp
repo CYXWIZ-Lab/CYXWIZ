@@ -898,8 +898,8 @@ bool DaemonClient::GetConfig(NodeConfig& config) {
     config.node_name = response.node_name();
     config.central_server_address = response.central_server_address();
     config.max_concurrent_jobs = response.max_concurrent_jobs();
-    config.default_gpu_layers = response.default_gpu_layers();
-    config.default_context_size = response.default_context_size();
+    config.region = response.region();
+    config.training_enabled = response.training_enabled();
     config.log_level = response.log_level();
 
     config.model_directories.clear();
@@ -923,8 +923,8 @@ bool DaemonClient::SetConfig(const NodeConfig& config, bool& restart_required, s
     request.set_node_name(config.node_name);
     request.set_central_server_address(config.central_server_address);
     request.set_max_concurrent_jobs(config.max_concurrent_jobs);
-    request.set_default_gpu_layers(config.default_gpu_layers);
-    request.set_default_context_size(config.default_context_size);
+    request.set_region(config.region);
+    request.set_training_enabled(config.training_enabled);
     request.set_log_level(config.log_level);
 
     for (const auto& dir : config.model_directories) {

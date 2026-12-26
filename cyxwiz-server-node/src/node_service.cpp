@@ -1,5 +1,6 @@
 #include "node_service.h"
 #include "node_group_state.h"
+#include "job_limits.h"
 #include <spdlog/spdlog.h>
 
 namespace cyxwiz {
@@ -33,6 +34,15 @@ grpc::Status NodeServiceImpl::AssignJob(
         auto* error = response->mutable_error();
         error->set_code(409);  // Conflict
         error->set_message(kNodeInGroupRefusal);
+        return grpc::Status::OK;
+    }
+
+    if (!JobLimits().takes_jobs) {
+        response->set_status(protocol::STATUS_FAILED);
+        response->set_accepted(false);
+        auto* error = response->mutable_error();
+        error->set_code(409);  // Conflict
+        error->set_message(kNodeTakesNoJobsRefusal);
         return grpc::Status::OK;
     }
 

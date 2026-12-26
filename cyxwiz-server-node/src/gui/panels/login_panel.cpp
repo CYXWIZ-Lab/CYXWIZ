@@ -361,11 +361,7 @@ void LoginPanel::UseServer(const std::string& address) {
         saved = backend.UpdateConfig(config);
     } else {
         core::ConfigManager manager;
-        manager.Load(core::ConfigManager::FindConfigFile());
-        auto config = manager.GetConfig();
-        config.cyxwiz_server = address;
-        manager.SetConfig(config);
-        saved = manager.Save();
+        saved = manager.Update([&](core::NodeConfig& config) { config.cyxwiz_server = address; });
     }
     if (saved) {
         spdlog::info("CyxWiz server set to {}", address);

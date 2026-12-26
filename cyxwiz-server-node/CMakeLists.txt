@@ -84,6 +84,7 @@ set(IPC_CLIENT_SOURCES
 set(DAEMON_SOURCES
     src/daemon_main.cpp
     src/core/secret_file.cpp
+    src/core/node_log.cpp
     src/deployment_handler.cpp
     src/deployment_manager.cpp
     src/model_loader.cpp
@@ -587,6 +588,15 @@ if(CYXWIZ_BUILD_TESTS)
         Catch2::Catch2 Catch2::Catch2WithMain)
     target_compile_features(test_node_open_ports PRIVATE cxx_std_20)
     add_test(NAME test_node_open_ports COMMAND test_node_open_ports)
+
+    # Every setting of the node's file does what it says, and so does its log
+    add_executable(test_node_settings tests/test_node_settings.cpp src/core/config_manager.cpp src/core/node_log.cpp)
+    target_include_directories(test_node_settings PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_node_settings PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(test_node_settings PRIVATE cyxwiz-backend cyxwiz-protocol yaml-cpp::yaml-cpp spdlog::spdlog
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_settings PRIVATE cxx_std_20)
+    add_test(NAME test_node_settings COMMAND test_node_settings)
 
     # The P2P secret is read from a file kept to its owner
     add_executable(test_secret_file tests/test_secret_file.cpp src/core/secret_file.cpp)

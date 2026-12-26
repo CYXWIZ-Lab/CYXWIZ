@@ -6,11 +6,14 @@
 #include <daemon.grpc.pb.h>
 #include <daemon.pb.h>
 #include "job_executor.h"
+#include "job_limits.h"
 #include "deployment_manager.h"
 #include "node_client.h"
 #include "core/metrics_collector.h"
 #include "core/state_manager.h"
+#include "core/backend_manager.h"
 #include "core/config_manager.h"
+#include "core/node_log.h"
 #include "core/allocation_device_type.h"
 
 #include <cyxwiz/device.h>
@@ -510,8 +513,8 @@ grpc::Status DaemonServiceImpl::GetConfig(
     response->set_node_name(cfg.node_name);
     response->set_central_server_address(cfg.central_server);
     response->set_max_concurrent_jobs(cfg.max_concurrent_jobs);
-    response->set_default_gpu_layers(0);  // Not in NodeConfig, use default
-    response->set_default_context_size(2048);  // Not in NodeConfig, use default
+    response->set_region(cfg.region);
+    response->set_training_enabled(cfg.training_enabled);
     response->set_log_level(cfg.log_level);
 
     // models_directory is a single path, add it as the only directory
@@ -531,24 +534,39 @@ grpc::Status DaemonServiceImpl::SetConfig(
         return grpc::Status::OK;
     }
 
-    // Get current config and update fields from request
-    core::NodeConfig cfg = config_->GetConfig();
-    cfg.node_name = request->node_name();
-    cfg.central_server = request->central_server_address();
-    cfg.max_concurrent_jobs = request->max_concurrent_jobs();
-    // default_gpu_layers and default_context_size not in NodeConfig, ignore
-    cfg.log_level = request->log_level();
-
-    // Use first model directory if provided
-    if (request->model_directories_size() > 0) {
-        cfg.models_directory = request->model_directories(0);
+    if (request->max_concurrent_jobs() < 1) {
+        response->set_success(false);
+        response->set_error_message("The number of jobs at once must be 1 or more");
+        return grpc::Status::OK;
     }
 
-    config_->SetConfig(cfg);
-    config_->Save();
+    if (!core::SetNodeLogLevel(request->log_level())) {
+        response->set_success(false);
+        response->set_error_message("The log level is one of trace, debug, info, warn, error and off");
+        return grpc::Status::OK;
+    }
 
+    const bool saved = config_->Update([&](core::NodeConfig& cfg) {
+        cfg.node_name = request->node_name();
+        cfg.region = request->region();
+        cfg.central_server = request->central_server_address();
+        cfg.training_enabled = request->training_enabled();
+        cfg.max_concurrent_jobs = request->max_concurrent_jobs();
+        cfg.log_level = request->log_level();
+        if (request->model_directories_size() > 0) cfg.models_directory = request->model_directories(0);
+    });
+    if (!saved) {
+        response->set_success(false);
+        response->set_error_message("The settings file could not be written; see the node's log");
+        return grpc::Status::OK;
+    }
+    SetJobLimits(request->training_enabled(), request->max_concurrent_jobs());
+
+    // The name, the region and the server are the ones the daemon started with
+    const auto& running = core::BackendManager::Instance().GetConfig();
     response->set_success(true);
-    response->set_restart_required(false);
+    response->set_restart_required(running.node_name != request->node_name() || running.region != request->region() ||
+                                   running.central_server != request->central_server_address());
 
     return grpc::Status::OK;
 }
@@ -584,36 +602,41 @@ grpc::Status DaemonServiceImpl::GetEarnings(
 // Logs
 // ============================================================================
 
+static void Fill(cyxwiz::daemon::LogEntry* entry, const core::NodeLogLine& line) {
+    entry->set_timestamp(line.time);
+    entry->set_level(line.level);
+    entry->set_message(line.text);
+}
+
 grpc::Status DaemonServiceImpl::GetLogs(
     grpc::ServerContext* /*context*/,
     const GetLogsRequest* request,
     GetLogsResponse* response) {
 
-    std::lock_guard<std::mutex> lock(log_mutex_);
-
-    int limit = request->limit() > 0 ? request->limit() : 100;
-    int count = 0;
-
-    for (auto it = log_buffer_.rbegin(); it != log_buffer_.rend() && count < limit; ++it, ++count) {
-        auto* entry = response->add_entries();
-        entry->set_timestamp(it->first);
-        entry->set_message(it->second);
-        entry->set_level("INFO"); // TODO: Parse level from message
+    const std::size_t most = request->limit() > 0 ? request->limit() : 100;
+    for (const auto& line : core::NodeLogLines(0, most, request->level_filter())) {
+        if (line.time >= request->since_timestamp()) Fill(response->add_entries(), line);
     }
-
     return grpc::Status::OK;
 }
 
 grpc::Status DaemonServiceImpl::StreamLogs(
     grpc::ServerContext* context,
-    const StreamLogsRequest* /*request*/,
-    grpc::ServerWriter<cyxwiz::daemon::LogEntry>* /*writer*/) {
+    const StreamLogsRequest* request,
+    grpc::ServerWriter<cyxwiz::daemon::LogEntry>* writer) {
 
-    // TODO: Implement log streaming with spdlog sink
+    // From now on: the lines already there come from GetLogs
+    const auto newest = core::NodeLogLines(0, 1);
+    std::uint64_t sent = newest.empty() ? 0 : newest.back().number;
     while (!context->IsCancelled() && running_.load()) {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+        for (const auto& line : core::NodeLogLines(sent, 500, request->level_filter())) {
+            cyxwiz::daemon::LogEntry entry;
+            Fill(&entry, line);
+            if (!writer->Write(entry)) return grpc::Status::OK;
+            sent = line.number;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
-
     return grpc::Status::OK;
 }
 

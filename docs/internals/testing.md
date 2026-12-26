@@ -89,6 +89,7 @@ default). ctest runs them under these names:
 | ctest name | Program | What it checks |
 | --- | --- | --- |
 | `P2PServiceTests` | `test_job_execution_service` | The node's job service: remote jobs, their progress stream, and a reservation that ends on the node's own deadline when the Engine disconnects |
+| `test_node_settings` | `test_node_settings` | Every setting of a node's file is read, saved and used; one that the node does not know is named in the log. |
 | `SecurityTests` | `test_security` | API keys, rate limits, audit logging and TLS settings |
 | `test_cloud_dataset_fetcher` | same | Fetching a dataset file from CyxCloud through a fake gateway: only a whole, verified file is accepted |
 | `test_sign_in_presentation` | same | The sign-in screen's words and states |

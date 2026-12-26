@@ -209,6 +209,8 @@ private:
     };
 
     // Helper methods
+    // Call with jobs_mutex_ held.
+    std::string OwnerLimitRefusal(const std::string& job_id, const std::string& reservation_id) const;
     // The token's claims if it is valid for this job on this node.
     std::optional<cyxwiz::P2PAuthClaims> VerifyAuthToken(const std::string& token, const std::string& job_id);
     void CleanupJob(const std::string& job_id);
