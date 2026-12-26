@@ -199,6 +199,7 @@ private:
     // The rows to draw, as positions in the lists; worked out when a list,
     // the search or a filter changes.
     std::vector<size_t> mine_rows_, public_rows_;
+    bool public_details_ = false;  // one of the public rows has a Details button
     bool rows_changed_ = true;
 
     std::string selected_id_;

@@ -118,6 +118,10 @@ struct Accounts {
                 res.set_content(R"({"id":"ben","username":"ben"})", "application/json");
                 return;
             }
+            if (last_lookup == "page@example.com") {  // not the account server, but it answers
+                res.set_content("<html>Welcome</html>", "text/html");
+                return;
+            }
             res.status = last_lookup == "busy@example.com" ? 429 : 404;
             res.set_content(res.status == 429 ? R"({"error":"Too many searches. Wait an hour and try again."})"
                                               : R"({"error":"No CyxWiz account uses this email."})",
@@ -175,6 +179,12 @@ std::string Drawn(gui::CloudBrowserPanel& panel, float width = 1200.0f) {
     return g_drawn;
 }
 
+// 0: My Datasets, 1: Public Datasets. The panel's tab bar is the only one.
+void ShowTab(int index) {
+    ImGuiTabBar* tabs = ImGui::GetCurrentContext()->TabBars.GetByIndex(0);
+    ImGui::TabBarQueueFocus(tabs, &tabs->Tabs[index]);
+}
+
 // The dialog that was told to close takes ImGui's popup with it: one left
 // behind would keep every other window from being clicked.
 void Closed(gui::CloudBrowserPanel& panel) {
@@ -229,12 +239,30 @@ void SignInFirst(Accounts& accounts, cloud_fixture::Server& gateway, gui::CloudB
     a.Search("");
 }
 
+void PublicList(gui::CloudBrowserPanel& panel) {
+    Access a{panel};
+    ShowTab(1);
+    std::string text = Drawn(panel);
+    for (const char* word : {"Version", "License", "Shared by", "Size", "short-commands", "One-word voice commands",
+                             "You", "bearing-vibration", "cyxwiz", "CC BY 4.0", "640 MB", "Use for training", "Details",
+                             "Report"})
+        Check(Has(text, word), std::string("on the public tab: ") + word + "\n" + text);
+    Check(!Has(text, "Upload") && !Has(text, "Show shared") && !Has(text, "factory-valves"),
+          "only what belongs to public data: " + text);
+    Drawn(panel, 390.0f);
+    a.Search("VIBRATION");
+    text = Drawn(panel);
+    Check(Has(text, "bearing-vibration") && !Has(text, "short-commands"), "the search filters public data too");
+    a.Search("");
+    ShowTab(0);
+    Check(Has(Drawn(panel), "factory-valves"), "back on My Datasets");
+}
+
 void Publishing(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
     Access a{panel};
     a.AskWho("valves");
     a.Dialog().form.who = view::Who::Everyone;
-    const std::string text = Drawn(panel);
-    (void)text;
+    Drawn(panel);
     const int before = gateway.service.calls;
     a.Save();
     Check(gateway.service.calls == before && a.Open(Kind::Access), "nothing is sent before the form is complete");
@@ -289,6 +317,11 @@ void Sharing(Accounts& accounts, cloud_fixture::Server& gateway, gui::CloudBrows
     a.Save();
     Settle(panel, "too many searches");
     Same(a.Dialog().error, "Too many searches. Wait an hour and try again.", "the account server's limit");
+    a.Dialog().form.email = "page@example.com";
+    a.Save();
+    Settle(panel, "an answer that names nobody");
+    Same(a.Dialog().error, "The CyxWiz account server could not look up this email. Try again later.",
+         "an answer without an account shares with nobody");
     accounts.older = true;
     a.Save();
     Settle(panel, "an older account server");
@@ -615,6 +648,8 @@ void ServerChangesAndCloses(Accounts& accounts) {
     panel.reset();
     Check(std::chrono::steady_clock::now() - start < 1s, "closing does not wait for the server");
     Check(!cyxwiz::cloud::Client(), "the connection is no longer offered");
+    while (second.service.cancelled == 0 && std::chrono::steady_clock::now() - start < 5s) std::this_thread::sleep_for(1ms);
+    Check(second.service.cancelled == 1, "closing ends the call, so the Engine does not wait for it either");
     second.service.Release();
     std::this_thread::sleep_for(50ms);
     cyxwiz::AsyncTaskManager::Instance().ProcessCompletedCallbacks();  // reaches no closed panel
@@ -633,6 +668,7 @@ int main() {
             gui::CloudBrowserPanel panel;
             Access{panel}.Gateway(gateway.address);
             SignInFirst(accounts, gateway, panel);
+            PublicList(panel);
             Publishing(gateway, panel);
             Sharing(accounts, gateway, panel);
             UseAndDetails(gateway, panel);

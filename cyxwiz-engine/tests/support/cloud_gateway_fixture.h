@@ -27,6 +27,7 @@ inline constexpr int64_t kMb = 1024 * 1024;
 
 struct Dataset {
     std::string id, name, owner, description, license, source_path, username;
+    std::string verified_by, official_url;
     int64_t bytes = 0;
     int32_t files = 1;
     bool is_public = false, removed = false;
@@ -132,6 +133,8 @@ public:
             row.set_license(d.license);
             row.set_cached(true);
             row.set_cached_dataset_id(d.id);
+            if (!d.verified_by.empty()) row.add_verified_by(d.verified_by);
+            row.set_official_url(d.official_url);
             if (older) continue;
             row.set_description(d.description);
             row.set_total_size_bytes(d.bytes);
@@ -376,6 +379,8 @@ inline std::vector<Dataset> Examples() {
     all[3].shares["ana"] = share;
     all[4].id = "bearing";
     all[4].name = "bearing-vibration";
+    all[4].verified_by = "CYXWIZ";
+    all[4].official_url = "https://example.com/bearings";
     all[4].owner = "cyxwiz";
     all[4].username = "cyxwiz";
     all[4].description = "Readings from a test motor, healthy and worn.";

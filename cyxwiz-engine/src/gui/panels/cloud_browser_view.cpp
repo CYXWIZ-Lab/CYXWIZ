@@ -42,10 +42,9 @@ ImVec4 Colour(view::Tone tone) {
 
 float SmallWidth(const char* label) { return ui::ButtonWidth(label, ui::ButtonSize::Small); }
 
-// Text level with the buttons at the end of its row.
-void CentreInRow() {
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() +
-                         std::max(0.0f, (ui::ButtonHeight(ui::ButtonSize::Small) - ImGui::GetTextLineHeight()) * 0.5f));
+// An item of `height` in the middle of a row that is `row` high.
+void CentreInRow(float height, float row) {
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.0f, (row - height) * 0.5f));
 }
 
 // The room the header keeps for its sort arrow; the numbers under it end where
@@ -57,9 +56,9 @@ void AlignRight(const char* text) {
     if (room > 0.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room);
 }
 
-void CellText(int column, const view::Cell& cell, bool number = false) {
+void CellText(int column, const view::Cell& cell, float row, bool number = false) {
     ImGui::TableSetColumnIndex(column);
-    CentreInRow();
+    CentreInRow(ImGui::GetTextLineHeight(), row);
     if (number) AlignRight(cell.text.c_str());
     ImGui::TextColored(Colour(cell.tone), "%s", cell.text.c_str());
     ui::Tooltip(cell.help.c_str());
@@ -89,9 +88,13 @@ bool BeginRows(const char* id, std::initializer_list<TableColumn> columns, float
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_NoBordersInBody |
                                   (sortable ? ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate : 0);
     const float room = ImGui::GetContentRegionAvail().x;
-    if (!ImGui::BeginTable(id, static_cast<int>(columns.size()) + 1, flags, ImVec2(0.0f, 0.0f),
-                           needed > room ? needed : 0.0f))
-        return false;
+    // The columns stay resizable; the lines ImGui marks that with do not show.
+    for (const ImGuiCol line : {ImGuiCol_TableBorderStrong, ImGuiCol_TableBorderLight})
+        ImGui::PushStyleColor(line, ui::WithAlpha(ui::CurrentTokens().text, 0.0f));
+    const bool open = ImGui::BeginTable(id, static_cast<int>(columns.size()) + 1, flags, ImVec2(0.0f, 0.0f),
+                                        needed > room ? needed : 0.0f);
+    ImGui::PopStyleColor(2);
+    if (!open) return false;
     ImGui::TableSetupScrollFreeze(0, 1);
     size_t at = 0;
     for (const TableColumn& column : columns) {
@@ -146,7 +149,7 @@ bool Answer(const char* title, const std::string& hint, bool chosen) {
     if (chosen) draw->AddRectFilled(at, end, ImGui::GetColorU32(ui::WithAlpha(t.accent, 0.18f)), t.rounding_field);
     else if (hovered) draw->AddRectFilled(at, end, ImGui::GetColorU32(t.hover), t.rounding_field);
     const ImVec2 dot(at.x + 19.0f, at.y + t.space_md + ImGui::GetTextLineHeight() * 0.5f);
-    draw->AddCircleFilled(dot, 8.0f, ImGui::GetColorU32(chosen ? t.accent : t.bg_input));
+    draw->AddCircleFilled(dot, 8.0f, ImGui::GetColorU32(chosen ? t.accent : ui::WithAlpha(t.text_dim, 0.45f)));
     if (chosen) draw->AddCircleFilled(dot, 3.5f, ImGui::GetColorU32(t.on_accent));
     {
         ui::FontScope medium(ui::Font::Medium);
@@ -214,13 +217,18 @@ void CloudBrowserPanel::Render() {
             filter_.text = search_;
             mine_rows_ = view::Pick(mine_, filter_, std::time(nullptr));
             public_rows_ = view::PickPublic(public_, search_);
+            public_details_ = std::any_of(public_rows_.begin(), public_rows_.end(), [this](size_t i) {
+                const view::PublicRow row = view::MakePublicRow(public_[i], account_.username, false);
+                return !row.facts.empty() || !row.links.empty();
+            });
         }
-        if (ImGui::BeginTabBar("##CloudBrowserTabs")) {
+        if (ImGui::BeginTabBar("##CloudBrowserTabs", ImGuiTabBarFlags_DrawSelectedOverline)) {
             for (const bool is_public : {false, true}) {
                 if (!ImGui::BeginTabItem(is_public ? "Public Datasets" : "My Datasets")) continue;
                 if (public_tab_ != is_public) Say({});
                 public_tab_ = is_public;
                 if (account_.signed_in && connected_) DrawToolbar(is_public);
+                ImGui::Spacing();
                 if (const auto message = view::InsteadOfRows(StateOf(is_public))) DrawInstead(*message);
                 else if (is_public) DrawPublic();
                 else DrawMine();
@@ -286,9 +294,7 @@ void CloudBrowserPanel::DrawToolbar(bool is_public) {
 
     const std::string text = !notice_.empty() ? notice_ : running_ > 0 ? "Asking CyxCloud..." : "";
     if (text.empty()) return;
-    const bool beside = ui::SameLineRight(ImGui::CalcTextSize(text.c_str()).x);
-    if (beside) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ui::ButtonHeight(ui::ButtonSize::Regular) -
-                                                              ImGui::GetTextLineHeight()) * 0.5f);
+    ui::SameLineRight(ImGui::CalcTextSize(text.c_str()).x);
     ImGui::PushStyleColor(ImGuiCol_Text, notice_.empty() ? t.text_dim : notice_bad_ ? t.error : t.accent_text);
     ImGui::TextWrapped("%s", text.c_str());
     ImGui::PopStyleColor();
@@ -354,17 +360,17 @@ void CloudBrowserPanel::DrawMine() {
             }
             ImGui::OpenPopupOnItemClick("##menu", ImGuiPopupFlags_MouseButtonRight);
             ImGui::SetCursorPos(at);
-            CentreInRow();
+            CentreInRow(ImGui::GetTextLineHeight(), height);
             {
                 ui::FontScope medium(ui::Font::Medium);
                 OneLine(row.name, ui::CurrentTokens().text);
             }
             ui::Tooltip(row.about.c_str());
-            CellText(1, row.who);
-            CellText(2, row.trust);
-            CellText(3, {row.size, {}}, true);
-            CellText(4, {row.files, {}}, true);
-            CellText(5, {row.created, {}});
+            CellText(1, row.who, height);
+            CellText(2, row.trust, height);
+            CellText(3, {row.size, {}}, height, true);
+            CellText(4, {row.files, {}}, height, true);
+            CellText(5, {row.created, {}}, height);
 
             ImGui::TableSetColumnIndex(6);
             if (ui::SecondaryButton("Use")) UseForTraining(row.id, row.name);
@@ -413,12 +419,15 @@ void CloudBrowserPanel::DrawPublic() {
                     {"License", "CC BY-NC 4.0"},
                     {"Shared by", "a-longer-username"},
                     {"Size", "999 MB", true}},
-                   SmallWidth("Use for training") + gap + SmallWidth("Details") + gap + SmallWidth("Reported"), false))
+                   SmallWidth("Use for training") + gap + SmallWidth("Reported") +
+                       (public_details_ ? SmallWidth("Details") + gap : 0.0f),
+                   false))
         return;
     // Every row is two lines high, also without a description: the clipper needs one height.
-    const float height = std::max(ui::ButtonHeight(ui::ButtonSize::Small),
-                                  ImGui::GetTextLineHeightWithSpacing() + ImGui::GetTextLineHeight()) +
-                         ImGui::GetStyle().CellPadding.y * 2.0f;
+    const float button = ui::ButtonHeight(ui::ButtonSize::Small);
+    const float two_lines = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetTextLineHeight();
+    const float inside = std::max(button, two_lines);
+    const float height = inside + ImGui::GetStyle().CellPadding.y * 2.0f;
     ImGuiListClipper clipper;
     clipper.Begin(static_cast<int>(public_rows_.size()), height);
     while (clipper.Step()) {
@@ -430,17 +439,19 @@ void CloudBrowserPanel::DrawPublic() {
             ImGui::PushID(row.id.c_str());
 
             ImGui::TableSetColumnIndex(0);
+            CentreInRow(row.about.empty() ? ImGui::GetTextLineHeight() : two_lines, inside);
             {
                 ui::FontScope medium(ui::Font::Medium);
                 OneLine(row.name, t.text);
             }
             if (!row.about.empty()) OneLine(row.about, t.text_dim);
-            CellText(1, {row.version, {}});
-            CellText(2, {row.license, {}});
-            CellText(3, row.by);
-            CellText(4, row.size, true);
+            CellText(1, {row.version, {}}, inside);
+            CellText(2, {row.license, {}}, inside);
+            CellText(3, row.by, inside);
+            CellText(4, row.size, inside, true);
 
             ImGui::TableSetColumnIndex(5);
+            CentreInRow(button, inside);
             if (ui::SecondaryButton(row.use_label.c_str(), row.usable, row.use_help.c_str()))
                 UseForTraining(dataset.cached_dataset_id, row.name);
             if (row.usable) ui::Tooltip(row.use_help.c_str());
