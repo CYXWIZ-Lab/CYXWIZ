@@ -9,6 +9,7 @@
 #include "cyxwiz/losses/audio.h"
 
 #include "../audio_dsp_internal.h"
+#include "../shape_text.h"
 #include "loss_utils.h"
 
 #include <algorithm>
@@ -27,12 +28,6 @@ namespace {
 constexpr const char* kSISDRName = "SI-SDR Loss";
 constexpr const char* kStftName = "Multi-Resolution STFT Loss";
 constexpr double kDecibels = 4.3429448190325182765;  // 10 / ln 10
-
-std::string ShapeText(const std::vector<size_t>& shape) {
-    std::string text = "[";
-    for (size_t i = 0; i < shape.size(); ++i) text += (i ? ", " : "") + std::to_string(shape[i]);
-    return text + "]";
-}
 
 bool IsClips(const std::vector<size_t>& shape) {
     return (shape.size() == 2 || (shape.size() == 3 && shape[2] == 1)) && shape[0] > 0 && shape[1] > 0;

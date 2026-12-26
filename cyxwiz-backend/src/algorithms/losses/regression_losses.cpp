@@ -1,5 +1,6 @@
 #include "cyxwiz/losses/regression.h"
 #include "../arrayfire_backend_utils.h"
+#include "../shape_text.h"
 #include "loss_utils.h"
 
 #include <algorithm>
@@ -27,15 +28,6 @@ void ValidateHuberDelta(float delta) {
         throw std::invalid_argument(
             "HuberLoss delta must be finite and positive");
     }
-}
-
-std::string ShapeText(const std::vector<size_t>& shape) {
-    std::string text = "[";
-    for (size_t i = 0; i < shape.size(); ++i) {
-        if (i) text += ", ";
-        text += std::to_string(shape[i]);
-    }
-    return text + "]";
 }
 
 // The refusals of a masked loss (TOFIX251 251.14), each naming the loss and
