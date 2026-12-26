@@ -18,7 +18,8 @@
 //    rows only and the folds plan and run.
 //  - A Data Split that names its own Label Column (a classifier after it)
 //    is stratified by that label, not the Cox Model's event; its own Event
-//    column, when set, by that column.
+//    column, when set, by that column. A Label Column that is the Cox
+//    Model's time column is not a class label: by the event.
 //  - A Rename step makes the Cox Model's event from the source's 'status'
 //    (the Data Input's Event column): the graph's split and the folds keep
 //    the shares of 'status'.
@@ -674,6 +675,15 @@ int main() {
         const auto event_policy = cyxwiz::TrainingSplitPolicyOf(by_event.nodes, by_event.links);
         Check(event_policy && event_policy->stratify_column == "event",
               "the Data Split's own Event column keeps the event shares, over its label");
+        // The Cox Model's time column as the Split's label: one group per
+        // distinct time is no stratum, so by the Cox Model's event.
+        graph["nodes"][2]["parameters"].erase("event_column");
+        graph["nodes"][2]["parameters"]["label_column"] = "duration";
+        const auto by_time = Parse(graph);
+        const auto time_policy = cyxwiz::TrainingSplitPolicyOf(by_time.nodes, by_time.links);
+        Check(time_policy && time_policy->stratify_column == "event",
+              "a Data Split whose label is the Cox Model's time column keeps the event shares" +
+                  (time_policy ? " (stratified by '" + time_policy->stratify_column + "')" : std::string()));
     }
     std::cout << "Columns the steps rename: the Data Input's Event column keeps the shares\n";
     {
