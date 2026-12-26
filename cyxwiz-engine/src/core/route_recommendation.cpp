@@ -47,11 +47,7 @@ std::optional<DeviceType> SameDeviceAlternativeBackend(
                 failed_route.hardware_vendor_id == 0x10de) {
                 return DeviceType::CUDA;
             }
-            if (failed_route.kind == DeviceKind::GPU ||
-                failed_route.kind == DeviceKind::CPU) {
-                return DeviceType::ONEAPI;
-            }
-            return std::nullopt;
+            return std::nullopt;  // not oneAPI: SuggestedForTraining
         default:
             return std::nullopt;
     }
@@ -137,12 +133,17 @@ RecommendFastestVerifiedRoute(
     if (!qualification.has_value()) return std::nullopt;
 
     const RouteQualificationRecord* fastest = nullptr;
+    bool oneapi_left_out = false;
     for (const auto& route : qualification->routes) {
         if (!route.certified ||
             route.benchmark_id != kRoutePerformanceBenchmarkId ||
             route.benchmark_sample_count <= 0 ||
             route.benchmark_iterations_per_sample <= 0 ||
             !(route.benchmark_median_iteration_ms > 0.0)) {
+            continue;
+        }
+        if (!SuggestedForTraining(route.type)) {
+            oneapi_left_out = true;
             continue;
         }
         if (!fastest || route.benchmark_median_iteration_ms <
@@ -162,6 +163,7 @@ RecommendFastestVerifiedRoute(
         fastest->benchmark_iterations_per_sample;
     recommendation.median_iteration_ms =
         fastest->benchmark_median_iteration_ms;
+    recommendation.oneapi_left_out = oneapi_left_out;
     return recommendation;
 }
 

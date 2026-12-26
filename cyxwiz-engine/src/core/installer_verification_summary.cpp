@@ -183,19 +183,18 @@ InstallerVerificationSummary BuildInstallerVerificationSummary(
         summary.records.push_back(record);
     }
 
+    const auto compared = [](const InstallerRouteVerificationResult& route) {
+        return route.benchmark_available && SuggestedForTraining(route.type);
+    };
     summary.comparable_benchmark_count = static_cast<std::size_t>(
-        std::count_if(
-            summary.routes.begin(), summary.routes.end(),
-            [](const InstallerRouteVerificationResult& route) {
-                return route.benchmark_available;
-            }));
+        std::count_if(summary.routes.begin(), summary.routes.end(), compared));
     if (summary.comparable_benchmark_count >= 2) {
         const auto fastest = std::min_element(
             summary.routes.begin(), summary.routes.end(),
-            [](const InstallerRouteVerificationResult& left,
-               const InstallerRouteVerificationResult& right) {
-                if (!left.benchmark_available) return false;
-                if (!right.benchmark_available) return true;
+            [&](const InstallerRouteVerificationResult& left,
+                const InstallerRouteVerificationResult& right) {
+                if (!compared(left)) return false;
+                if (!compared(right)) return true;
                 return left.benchmark_median_iteration_ms <
                     right.benchmark_median_iteration_ms;
             });
@@ -213,6 +212,12 @@ InstallerVerificationSummary BuildInstallerVerificationSummary(
     } else {
         summary.performance_message =
             "No comparable performance benchmark is available yet.";
+    }
+    if (std::any_of(summary.routes.begin(), summary.routes.end(),
+                    [&](const InstallerRouteVerificationResult& route) {
+                        return route.benchmark_available && !compared(route);
+                    })) {
+        summary.performance_message += std::string(" ") + kOneApiLeftOut;
     }
 
     std::ostringstream headline;
