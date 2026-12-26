@@ -19,6 +19,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -345,6 +346,7 @@ void CheckDamagedText() {
 struct Wrong {
     std::function<int32_t(const std::string& question, const CyxwizText* say)> answer;
     CyxwizEnvironmentBatch batch{};
+    const CyxwizEnvironmentBatch* gives = nullptr;  // in place of `batch`, when set
     int released = 0;
     CyxwizEnvironmentApi api{CYXWIZ_ENVIRONMENT_API_VERSION, sizeof(CyxwizEnvironmentApi), this, &Ask, &Create, &Extension, &Close};
 
@@ -354,7 +356,8 @@ struct Wrong {
     static int32_t Create(void* self, const char*, const CyxwizEnvironmentBatch** batch, const CyxwizText* say) {
         auto& wrong = *static_cast<Wrong*>(self);
         const int32_t reply = wrong.answer("create", say);
-        if (reply == CYXWIZ_DONE && wrong.batch.size) *batch = &wrong.batch;
+        if (reply == CYXWIZ_DONE && wrong.gives) *batch = wrong.gives;
+        else if (reply == CYXWIZ_DONE && wrong.batch.size) *batch = &wrong.batch;
         return reply;
     }
     static const void* Extension(void*, const char*) { return nullptr; }
@@ -388,6 +391,9 @@ void CheckWrongPlugins() {
     api = wrong.api;
     api.create = nullptr;
     offered(&api, PluginReply::Refused, "Not all of their functions are there.");
+    // Functions that are nowhere are the plugin's failure, not the Engine's
+    offered(reinterpret_cast<const CyxwizEnvironmentApi*>(uintptr_t{8}), PluginReply::Refused,
+            "They cannot be read: Plugin 'com.example.wrong' crashed during the reading of its environment functions");
 
     wrong.answer = [](const std::string&, const CyxwizText* say) { return Say(say, R"({"environments":[{"id":7}]})"); };
     offered(&wrong.api, PluginReply::Refused,
@@ -446,13 +452,34 @@ void CheckWrongPlugins() {
     wrong.batch = good;
     wrong.batch.step = nullptr;
     made("copies without all of their functions");
+    Check(wrong.released == 1, "copies without a function are released all the same: their table has its release");
     wrong.batch = good;
     wrong.batch.size = 40;
     made("copies without all of their functions");
+    Check(wrong.released == 1, "a table too short to hold a release is left alone");
+    wrong.batch = good;
+    wrong.batch.release = nullptr;
+    made("copies without all of their functions");
+    Check(wrong.released == 1, "as one without it");
     wrong.batch = good;
     wrong.batch.observation_size = 2;
     made("do not match the environment it describes");
-    Check(wrong.released == 1, "copies that do not match are released");
+    Check(wrong.released == 2, "copies that do not match are released");
+    // A table that is nowhere is the plugin's failure, not the Engine's
+    wrong.gives = reinterpret_cast<const CyxwizEnvironmentBatch*>(uintptr_t{8});
+    made("crashed during create environments");
+    wrong.gives = nullptr;
+    // Copies made with more words than the Engine reads are not taken, and are given back
+    wrong.batch = good;
+    wrong.answer = [&](const std::string& question, const CyxwizText* say) -> int32_t {
+        if (question != "create") return listed(question, say);
+        const std::string much(size_t{1} << 20, ' ');
+        for (int i = 0; i < 80; ++i) Say(say, much);
+        return CYXWIZ_DONE;
+    };
+    made("says more than 64 MB at once");
+    Check(wrong.released == 3, "copies made with too many words are released");
+    wrong.answer = listed;
     wrong.batch = good;
     wrong.batch.reward_terms = 3;
     made("write 3 reward terms and 0 endings, but it describes 0 and 0");
@@ -481,7 +508,7 @@ void CheckWrongPlugins() {
                   error == "The plugin com.example.wrong did not restart copies of Line.",
               "nor started again: " + error);
     }
-    Check(wrong.released == 4, "and they are released once");
+    Check(wrong.released == 6, "and they are released once");
 
     // A description that cannot be: the reason, whatever the list said
     for (const auto& [spaces, words] : std::initializer_list<std::pair<const char*, const char*>>{

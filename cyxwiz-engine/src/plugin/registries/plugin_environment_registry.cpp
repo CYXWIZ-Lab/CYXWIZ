@@ -160,11 +160,7 @@ std::string EnvironmentStepProblem(int copies, int reward_terms, int endings, co
 
 EnvironmentBatch::EnvironmentBatch() = default;
 
-EnvironmentBatch::~EnvironmentBatch() {
-    if (!batch_) return;
-    const auto result = security::SafeExecute(plugin_id_, "ReleaseEnvironments", [this] { batch_->release(batch_->self); });
-    if (!result.success) spdlog::warn("Plugin {} failed to release its environments: {}", plugin_id_, result.error_message);
-}
+EnvironmentBatch::~EnvironmentBatch() { ReleaseEnvironmentBatch(plugin_id_, batch_); }
 
 template <class Call> bool EnvironmentBatch::Run(const char* what, Call&& call, std::string& error) {
     std::string words;
@@ -581,25 +577,38 @@ std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::s
         else error = words.empty() ? who + " could not create " + info.name + "." : words;
         return nullptr;
     }
-    if (made->size < sizeof(CyxwizEnvironmentBatch) || !made->reset || !made->step || !made->restart || !made->read_quantities ||
-        !made->ask || !made->extension || !made->release) {
+    // The table is the plugin's memory: it is read here once, where a pointer to nowhere is the plugin's
+    // failure and not the Engine's. One too short for this Engine is read no further than its size.
+    CyxwizEnvironmentBatch table{};
+    const auto read = security::SafeExecute(batch->plugin_id_, "create environments", [&] {
+        table.size = made->size;
+        if (table.size >= sizeof table) table = *made;
+    });
+    if (!read.success) {
+        error = who + " failed to create " + info.name + ": " + read.error_message;
+        return nullptr;
+    }
+    // Copies with a `release` are the handle's to give back from here on, whatever else is wrong with them
+    if (table.size >= sizeof table && table.release) batch->batch_ = made;
+    if (table.size < sizeof table || !table.reset || !table.step || !table.restart || !table.read_quantities || !table.ask ||
+        !table.extension || !table.release) {
         error = who + " made " + info.name + " copies without all of their functions. The plugin is at fault.";
         return nullptr;
     }
-    batch->batch_ = made;  // released by the handle from here on
-    if (made->count != count || made->observation_size != info.ObservationSize() || made->action_size != info.ActionSize()) {
+    if (table.count != count || table.observation_size != info.ObservationSize() || table.action_size != info.ActionSize()) {
         error = who + " made " + info.name +
                 " copies that do not match the environment it describes (count, observation or action size).";
         return nullptr;
     }
-    if (made->reserved != 0) {
+    if (table.reserved != 0) {
         error = who + " made " + info.name + " copies with a number in `reserved`, which must be 0. The plugin is at fault.";
         return nullptr;
     }
     // A Step writes this many reward terms per copy into a buffer sized from the description
-    if (made->reward_terms != static_cast<int>(info.reward_terms.size()) || made->endings != static_cast<int>(info.endings.size())) {
-        error = who + " made " + info.name + " copies that write " + std::to_string(made->reward_terms) +
-                " reward terms and " + std::to_string(made->endings) + " endings, but it describes " +
+    if (table.reward_terms != static_cast<int>(info.reward_terms.size()) ||
+        table.endings != static_cast<int>(info.endings.size())) {
+        error = who + " made " + info.name + " copies that write " + std::to_string(table.reward_terms) +
+                " reward terms and " + std::to_string(table.endings) + " endings, but it describes " +
                 std::to_string(info.reward_terms.size()) + " and " + std::to_string(info.endings.size()) +
                 ". Try again; if it stays, the plugin is at fault.";
         return nullptr;
