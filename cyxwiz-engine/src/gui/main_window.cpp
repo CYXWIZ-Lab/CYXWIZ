@@ -4162,7 +4162,10 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
     if (starting != SearchRunner::Architecture && nas_panel_ && nas_panel_->IsTraining())
         return "Architecture search versions are training";
     if (cyxwiz::TrainingManager::Instance().IsTrainingActive()) return "Train is running; run this when it has finished";
-    if (HasActiveGraphTrainingPreparation()) return "A training is being prepared";
+    // Train's own launch counts while its data loads or its data steps run:
+    // a run started now would take that wait for its own.
+    if (train_after_loads_ || training_pipeline_run_ || HasActiveGraphTrainingPreparation())
+        return "A training is being prepared";
     if (test_preparation_task_ || cyxwiz::TestManager::Instance().IsTestingActive()) return "A test is running";
     return "";
 }
