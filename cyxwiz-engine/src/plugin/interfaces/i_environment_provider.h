@@ -183,9 +183,13 @@ struct PluginEnvironmentInfo {
     // Whether an action is one choice and nothing else, and of how many
     bool OneChoice() const { return actions.size() == 1 && actions[0].choices > 0; }
     int ChoiceCount() const { return OneChoice() ? actions[0].choices : 0; }
-    // Each action's lowest and highest number
-    std::vector<float> ActionLow() const { return Limits(&PluginEnvironmentAction::low); }
-    std::vector<float> ActionHigh() const { return Limits(&PluginEnvironmentAction::high); }
+    // Each action's lowest and highest number; a choice's are its first and last
+    std::vector<float> ActionLow() const {
+        return Limits([](const PluginEnvironmentAction& a) { return a.choices > 0 ? 0.0f : a.low; });
+    }
+    std::vector<float> ActionHigh() const {
+        return Limits([](const PluginEnvironmentAction& a) { return a.choices > 0 ? static_cast<float>(a.choices - 1) : a.high; });
+    }
 
 private:
     int Observed(bool policy) const {
@@ -194,9 +198,10 @@ private:
             if (group.policy_sees || !policy) size += group.size;
         return static_cast<int>(std::min<int64_t>(size, std::numeric_limits<int>::max()));
     }
-    std::vector<float> Limits(float PluginEnvironmentAction::*limit) const {
-        std::vector<float> out(actions.size());
-        for (size_t i = 0; i < actions.size(); ++i) out[i] = actions[i].*limit;
+    template <class Limit> std::vector<float> Limits(Limit limit) const {
+        std::vector<float> out;
+        out.reserve(actions.size());
+        for (const auto& action : actions) out.push_back(limit(action));
         return out;
     }
 };

@@ -8,6 +8,7 @@
 #include "../src/plugin/registries/plugin_environment_registry.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -561,6 +562,60 @@ void CheckEndsAndBounds() {
     Check(rewards == std::vector<float>({1, 1, 1}), "an observation changes no reward");
 }
 
+// A term's numbers go after what the policy sees of the plugin's, before what only a value network
+// may see; the term itself is shown the plugin's row as the plugin wrote it
+void CheckValueOnlyStaysLast() {
+    Install({Seen(kLean, "Lean", 1)});
+    bool whole = true;
+    g_answer = [&](const EngineTerm&, const EngineTermStep& step, float* out, std::string&) {
+        whole = whole && step.observation_size == 3;
+        for (int c = 0; c < step.copies; ++c) *out++ = step.observations[c * 3] + step.observations[c * 3 + 2];
+        return true;
+    };
+    plugin::PluginEnvironmentInfo info;
+    info.observation = {{"State", 2}, {"Push", 1, "N", false}};
+    info.actions.resize(1);
+    info.quantities = {{"pole.angle", "", "", "", 1, ""}};
+    const plugin::PluginEnvironmentInfo plugins = info;
+    std::vector<EngineTerm> terms;
+    std::string error;
+    constexpr int copies = 2;
+    std::unique_ptr<rl::EngineTermRun> run;
+    if (rl::ReadEngineTerms(Terms({}, {Term(kLean, "lean", {{"angle", TaskValue::Text("pole.angle")}})}), terms, error) &&
+        rl::EngineTermRun::Describe(terms, info, error))
+        run = rl::EngineTermRun::Create(terms, info, plugins, copies, error);
+    if (!run) return Check(false, "a term beside a value-only group: " + error);
+    Check(info.observation.size() == 3 && info.observation[0].name == "State" && info.observation[1].name == "lean" &&
+              info.observation[1].policy_sees && info.observation[2].name == "Push" && info.PolicyObservationSize() == 3,
+          "the term is described between the two");
+    const auto read = [](float* values, float* final_values, std::string&) {
+        std::fill_n(values, copies, 0.0f);
+        if (final_values) std::fill_n(final_values, copies, 0.0f);
+        return true;
+    };
+    std::vector<float> rows(copies * 4), finals(copies * 4, -7.0f), rewards(copies);
+    std::vector<uint8_t> terminated(copies), truncated(copies);
+    bool ok = run->RunReset(
+        rows.data(),
+        [](float* out, std::string&) { return std::copy_n(std::array<float, 6>{1, 2, 30, 4, 5, 60}.data(), 6, out), true; },
+        read, error);
+    Check(ok && rows == std::vector<float>({1, 2, 31, 30, 4, 5, 64, 60}), "so are its numbers at a reset: " + error);
+    const std::vector<float> actions(copies);
+    ok = run->RunStep(
+        actions.data(), {rows.data(), rewards.data(), terminated.data(), truncated.data(), finals.data()},
+        [](const plugin::PluginEnvironmentStepBuffers& out, std::string&) {
+            std::copy_n(std::array<float, 6>{7, 8, 90, 1, 2, 30}.data(), 6, out.observations);
+            std::copy_n(std::array<float, 3>{4, 5, 60}.data(), 3, out.final_observations + 3);
+            out.terminated[1] = 1;
+            return true;
+        },
+        read, [](const uint8_t*, float*, std::string&) { return false; }, error);
+    Check(ok && rows == std::vector<float>({7, 8, 97, 90, 1, 2, 31, 30}) &&
+              finals == std::vector<float>({-7, -7, -7, -7, 4, 5, 64, 60}),
+          "and after a step, in the observation a copy ended on too: " + error);
+    Check(whole, "a term sees every number of the plugin's");
+}
+
 // What a term is shown of one step
 void CheckShown() {
     Install({Kind(kWatch, "Watch")});
@@ -922,6 +977,7 @@ int main() {
     CheckOnlyEngineRewards();
     CheckObservations();
     CheckEndsAndBounds();
+    CheckValueOnlyStaysLast();
     CheckEndings();
     CheckShown();
     CheckRewardRange();

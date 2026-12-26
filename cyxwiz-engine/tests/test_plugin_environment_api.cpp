@@ -405,6 +405,30 @@ void CheckWrongPlugins() {
               "nor started again: " + error);
     }
     Check(wrong.released == 3, "and they are released once");
+
+    // A description that cannot be: the reason, whatever the list said
+    for (const auto& [spaces, words] : std::initializer_list<std::pair<const char*, const char*>>{
+             {R"("actions":[{}])", "it observes nothing"},
+             {R"("observation":[{"name":""}],"actions":[{}])", "a group of its observation has no name"},
+             {R"("observation":[{"name":"x","size":0}],"actions":[{}])", "the observation group 'x' has no numbers"},
+             {R"("observation":[{"name":"push","policy_sees":false}],"actions":[{}])", "its policy sees nothing"},
+             {R"("observation":[{"name":"x"},{"name":"push","policy_sees":false},{"name":"y"}],"actions":[{}])",
+              "the observation group 'y' comes after one the policy does not see"},
+             {R"("observation":[{"name":"x","size":2147483647},{"name":"y"}],"actions":[{}])",
+              "it observes more numbers than can be counted"},
+             {R"("observation":[{"name":"x"}])", "it takes no action"},
+             {R"("observation":[{"name":"x"}],"actions":[{},{"choices":1}])", "action 1 needs 2 or more choices"},
+             {R"("observation":[{"name":"x"}],"actions":[{"name":"gear","choices":3,"choice_names":["low"]}])",
+              "the action 'gear' names 1 of its 3 choices"}}) {
+        wrong.answer = [&, given = std::string(R"({"id":"Line-v0","name":"Line",)") + spaces + "}"](
+                           const std::string& question, const CyxwizText* say) {
+            return question == "describe" ? Say(say, given) : listed(question, say);
+        };
+        PluginEnvironmentRegistry::Environment described;
+        const bool refused = !registry.Describe(std::string(kId) + ":Line-v0", {}, described, error);
+        Check(refused && error.find(std::string("described Line wrongly: ") + words) != std::string::npos,
+              std::string("expected '") + words + "', got '" + error + "'");
+    }
     registry.RemoveByPlugin(kId);
 }
 
@@ -442,13 +466,7 @@ std::unique_ptr<cyxwiz::IExecutableModel> Mlp(size_t in, size_t out, float outpu
     return executable;
 }
 
-// PPO finds which side the light is on: 25 of 25, where guessing gives 12.5
-void CheckTrains(const std::string& key) {
-    std::string error;
-    const std::shared_ptr<EnvironmentBatch> batch = PluginEnvironmentRegistry::Instance().Create(key, {}, 8, error);
-    Check(batch != nullptr, key + ": " + error);
-    if (!batch) return;
-    cyxwiz::SeedCurrentArrayFireRandomEngine(1);
+cyxwiz::rl::TrainingEnvironment Training(const std::shared_ptr<EnvironmentBatch>& batch) {
     cyxwiz::rl::TrainingEnvironment environment;
     environment.info = batch->Info();
     environment.count = batch->Count();
@@ -456,6 +474,29 @@ void CheckTrains(const std::string& key) {
     environment.step = [batch](const float* actions, const PluginEnvironmentStepBuffers& out, std::string& why) {
         return batch->Step(actions, out, why);
     };
+    return environment;
+}
+
+// What a learner would learn wrongly it refuses, before it trains
+void CheckNotLearned(const std::string& key, const std::string& words) {
+    std::string error;
+    const std::shared_ptr<EnvironmentBatch> batch = PluginEnvironmentRegistry::Instance().Create(key, {}, 2, error);
+    Check(batch != nullptr, key + ": " + error);
+    if (!batch) return;
+    const auto environment = Training(batch);
+    const auto observed = static_cast<size_t>(environment.info.ObservationSize());
+    cyxwiz::rl::PpoTrainer trainer(environment, Mlp(observed, 2, 0.01f), Mlp(observed, 1, 1.0f), {});
+    Check(!trainer.Train(nullptr, error) && error == words, "expected '" + words + "', got '" + error + "'");
+}
+
+// PPO finds which side the light is on: 25 of 25, where guessing gives 12.5
+void CheckTrains(const std::string& key) {
+    std::string error;
+    const std::shared_ptr<EnvironmentBatch> batch = PluginEnvironmentRegistry::Instance().Create(key, {}, 8, error);
+    Check(batch != nullptr, key + ": " + error);
+    if (!batch) return;
+    cyxwiz::SeedCurrentArrayFireRandomEngine(1);
+    const auto environment = Training(batch);
     cyxwiz::rl::PpoConfig config;
     config.n_steps = 128;
     config.batch_size = 64;
@@ -527,7 +568,18 @@ void CheckEnvironmentOnlyPlugins() {
         Check(batch && batch->Reset(1, light, error) && !batch->Step(third, out, error) && error == "Say 0 (left) or 1 (right).",
               "what its code throws is the reason: " + error);
         batch.reset();
-        if (time == 1) CheckTrains("com.test.lights:Lights-v0");
+        if (time == 1) {
+            CheckTrains("com.test.lights:Lights-v0");
+            // Several choices, and numbers beside a choice, are played as they are described
+            CheckTask("com.test.lights:Signals-v0");
+            CheckTask("com.test.lights:Dimmer-v0");
+            CheckNotLearned("com.test.lights:Signals-v0",
+                            "Signals gives observations that only a value network may see ('Answer'), which the "
+                            "Engine's learners do not use yet.");
+            CheckNotLearned("com.test.lights:Dimmer-v0",
+                            "Dimmer takes 2 actions a step with choices among them; the Engine's learners give one "
+                            "choice, or numbers.");
+        }
         manager.UnloadPlugin("com.test.lights");
     }
     {

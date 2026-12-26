@@ -4,14 +4,18 @@
 The module built with this Engine imports beside pycyxwiz and offers the
 Engine's own environment; a plugin made for a newer plugin API is refused with
 the module and the API it has; a module that is missing, made for another
-Python or broken each say so. Needs no numpy or gymnasium. Run with the Python pycyxwiz was built for:
+Python or broken each say so. A plugin of only environments describes groups of
+observations and several choices. Needs no numpy or gymnasium; with both it
+also checks the spaces and what a step gives. Run with the Python pycyxwiz was
+built for:
 
-    python test_python_rl_host.py <folder holding pycyxwiz> <folder holding _cyxwiz_envs>
+    python test_python_rl_host.py <folder holding pycyxwiz> <folder holding _cyxwiz_envs> <environment_plugin_cpp library>
 
 Exit code 0 when every check passes.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -30,7 +34,7 @@ rl = cyx.rl
 def refusal(call):
     try:
         call()
-    except (ImportError, RuntimeError) as error:
+    except (ImportError, RuntimeError, ValueError) as error:
         return str(error)
     return ""
 
@@ -53,6 +57,58 @@ with tempfile.TemporaryDirectory() as folder:
     said = refusal(lambda: rl.load_plugin(folder))
     check(newer in said and "plugin API " + api in said and _cyxwiz_envs.__file__ in said,
           "a newer plugin's refusal names both versions and the module: " + said)
+
+# ---- A plugin that is only environments (cyxwiz-engine/tests/environment_plugin_cpp.cpp)
+lights = tempfile.mkdtemp()  # this process holds the library in it until it ends
+library = os.path.basename(sys.argv[3])
+shutil.copy(sys.argv[3], lights)
+with open(os.path.join(lights, "lights.txt"), "w", encoding="utf-8") as f:
+    f.write("3")
+with open(os.path.join(lights, "plugin.json"), "w", encoding="utf-8") as f:
+    json.dump({"id": "test.lights", "name": "Lights", "version": "1.0.0", "api_version": api, "permissions": ["Training"],
+               "platforms": {p: {"library": library} for p in ("windows", "linux", "macos")}}, f)
+said = refusal(lambda: rl.load_plugin(lights))
+check(not said, "a plugin of only environments loads: " + said)
+offered = {e["id"]: e for e in rl.environments() if e["plugin_id"] == "test.lights"}
+check(sorted(offered) == ["Dimmer-v0", "Lights-v0", "Signals-v0"], "its environments are offered: %s" % sorted(offered))
+signals = offered["Signals-v0"]
+check([(g["name"], g["size"], g["policy_sees"]) for g in signals["observation"]] == [("Light", 1, True), ("Answer", 1, False)]
+      and signals["observation_size"] == 2 and signals["policy_observation_size"] == 1,
+      "groups of numbers, the last for a value network only: %s" % signals["observation"])
+check([(a["name"], a["choices"], a["choice_names"]) for a in signals["actions"]]
+      == [("Side", 2, ["left", "right"]), ("Colour", 3, [])] and not signals["discrete_actions"]
+      and signals["action_low"] == [0, 0] and signals["action_high"] == [1, 2], "two choices: %s" % signals["actions"])
+try:
+    import numpy as np
+    from gymnasium import spaces
+except ImportError:
+    np = None
+    print("no gymnasium here: the spaces and the steps are not checked")
+if np:
+    env = rl.Env("Signals-v0")
+    check(env.action_space == spaces.MultiDiscrete([2, 3]) and env.observation_space.shape == (1,),
+          "a space for two choices, and for what a policy sees: %s %s" % (env.action_space, env.observation_space))
+    obs, info = env.reset(seed=4)
+    total, ended, right = 0.0, False, obs.shape == (1,)
+    while not ended:
+        right = right and obs.shape == (1,) and info["value_only"][0] == (obs[0] > 0)
+        obs, reward, terminated, ended, info = env.step([int(info["value_only"][0]), 2])
+        total += reward
+    check(right and total == 3 and obs.shape == (1,) and info["value_only"][0] == (obs[0] > 0),
+          "the answer is beside the observation, to the last step: %s" % total)
+    obs, info = env.reset()
+    check(obs.shape == (1,) and info["value_only"][0] == (obs[0] > 0), "and at the next episode's start")
+    many = rl.VectorEnv("Signals-v0", 4)
+    obs, info = many.reset(seed=4)
+    for _ in range(3):
+        right = right and obs.shape == (4, 1) and (info["value_only"][:, 0] == (obs[:, 0] > 0)).all() and info["_value_only"].all()
+        obs, reward, terminated, truncated, info = many.step(np.stack([info["value_only"][:, 0], np.zeros(4)], axis=1))
+        right = right and (reward == 1).all()
+    check(right and truncated.all() and info["final_obs"].shape == (4, 1) and info["_final_value_only"].all()
+          and (info["final_value_only"][:, 0] == (info["final_obs"][:, 0] > 0)).all(),
+          "copies together too, and in the observation they ended on")
+    said = refusal(lambda: rl.Env("Dimmer-v0"))
+    check("Dimmer takes numbers and choices in one action" in said, "a number beside a choice is refused: " + said)
 
 # ---- A module that cannot be imported, each in a process of its own (an extension module loads once)
 CHILD = """

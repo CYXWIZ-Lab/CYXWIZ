@@ -10127,7 +10127,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
     if(Python3_EXECUTABLE)
         add_test(NAME pycyxwiz_python_rl_host
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_host.py
-                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs>)
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs> $<TARGET_FILE:environment_plugin_cpp>)
         set_tests_properties(pycyxwiz_python_rl_host PROPERTIES LABELS gpu)
         # A graph trained from Python gives the numbers of the Engine's own run
         add_executable(tool_rl_run_reference tests/tool_rl_run_reference.cpp)
@@ -10144,6 +10144,10 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         add_test(NAME classic_control_gymnasium
                  COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_classic_control_gymnasium.py
                          $<TARGET_FILE_DIR:_cyxwiz_envs>)
+        # With numpy and gymnasium it also checks the spaces and the steps
+        add_test(NAME pycyxwiz_python_rl_host_numpy
+                 COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_host.py
+                         $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:_cyxwiz_envs> $<TARGET_FILE:environment_plugin_cpp>)
         # With numpy it also checks what the trained policy does
         add_test(NAME pycyxwiz_python_rl_training_numpy
                  COMMAND ${CYXWIZ_RL_ORACLE_PYTHON} ${CMAKE_SOURCE_DIR}/cyxwiz-backend/python/tests/test_python_rl_training.py

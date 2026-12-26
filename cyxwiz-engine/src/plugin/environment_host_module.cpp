@@ -128,6 +128,7 @@ py::dict Describe(const PluginEnvironmentRegistry::Environment& environment) {
     d["description"] = info.description;
     d["category"] = info.category;
     d["observation_size"] = info.ObservationSize();
+    d["policy_observation_size"] = info.PolicyObservationSize();
     d["discrete_actions"] = info.OneChoice();
     d["action_size"] = info.ActionSize();
     d["action_count"] = info.ChoiceCount();
