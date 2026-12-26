@@ -17,9 +17,9 @@
 // feed the model and another loss's targets); an extension loss or a
 // metric-learning loss beside another; a loss that does not reach the
 // optimizer; a loss linked to the optimizer that the Data Input does not
-// reach; a second optimizer; a target made by a node of the model; gradient accumulation (ruling Q7, naming the losses and the
-// setting); token batches; losses on the labels read two ways
-// or at two widths; a weight that is not a number above 0; a last op a loss
+// reach; a second optimizer; a target made by a node of the model; gradient
+// accumulation (ruling Q7, naming the losses and the setting); token batches;
+// losses on the labels read two ways or at two widths; a weight that is not a number above 0; a last op a loss
 // applies itself, which a model with several heads cannot leave out; a
 // padded target into a loss that reads every position, on the second loss;
 // a second Data Input behind the second loss.
