@@ -54,7 +54,7 @@ void SectionHeader(const char* title, const char* subtitle) {
     ImGui::Spacing();
 }
 
-void BeginCard(const char* id, bool raised) {
+void BeginCard(const char* id, bool raised, float width) {
     const Tokens& t = CurrentTokens();
     ImGui::PushID(id);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, t.rounding_card);
@@ -68,7 +68,7 @@ void BeginCard(const char* id, bool raised) {
     // A card grows with its content and never scrolls: while it grows (a
     // fold opened, rows added) it neither flashes a scrollbar nor takes the
     // wheel from the window it sits in.
-    ImGui::BeginChild("##card", ImVec2(0.0f, 0.0f),
+    ImGui::BeginChild("##card", ImVec2(std::max(0.0f, width), 0.0f),
                       ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 }

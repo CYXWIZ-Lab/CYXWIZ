@@ -611,7 +611,8 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     std::filesystem::path project_root,
     std::string canvas_prepared_dataset,
     cyxwiz::PreparedDataKey prepared_data_key,
-    std::function<void(std::vector<MissingValuesBlock>)> on_missing_values) {
+    std::function<void(std::vector<MissingValuesBlock>)> on_missing_values,
+    std::function<void(bool started, const std::string& why)> on_launch_end) {
 
     GraphTrainingLaunchResult result;
 
@@ -775,9 +776,13 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
         preparation_node_editor_callback(true);
     }
 
+    // Set once the dispatch took the run: the completion's success also
+    // covers a launch that stopped at missing values.
+    auto launched = std::make_shared<std::atomic_bool>(false);
     auto launch_task = std::make_shared<cyxwiz::LambdaTask>(
         kGraphTrainingPreparationTaskName,
-        [steps = std::move(steps),
+        [launched,
+         steps = std::move(steps),
          run_start = std::move(run_start),
          config = std::move(config),
          &registry,
@@ -1055,6 +1060,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
             }
 
             task.ReportProgress(1.0f, "Training started");
+            launched->store(true);
             task.MarkCompleted("Training started", "started");
             PostPlotPanelUpdate(
                 plot_panel,
@@ -1063,7 +1069,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 });
         });
     launch_task->SetCompletionCallback(
-        [plot_panel, preparation_node_editor_callback](
+        [plot_panel, preparation_node_editor_callback, launched, on_launch_end = std::move(on_launch_end)](
             bool success,
             const std::string& error) {
             if (!success) {
@@ -1074,6 +1080,14 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 if (preparation_node_editor_callback) {
                     preparation_node_editor_callback(false);
                 }
+            }
+            if (!on_launch_end) return;
+            if (launched->load()) {
+                on_launch_end(true, std::string());
+            } else if (success) {
+                on_launch_end(false, std::string());  // stopped at missing values: on_missing_values said it
+            } else {
+                on_launch_end(false, error.empty() ? std::string("the training preparation was cancelled") : error);
             }
         });
     cyxwiz::AsyncTaskManager::Instance().Submit(launch_task);

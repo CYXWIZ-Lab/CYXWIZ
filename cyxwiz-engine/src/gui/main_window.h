@@ -238,8 +238,26 @@ private:
         // this runs instead of the compile gate and the dispatch, with the
         // canvas graph as it is then (a load names its dataset anew).
         std::function<void(const std::vector<MLNode>&, const std::vector<NodeLink>&)> without_training{};
+        // Train on all rows (TOFIX272 272.4): Train's own run (the Training
+        // Dashboard, the pins, the trained model in use) on the rows a
+        // cross-validation used. Its data steps run again with those rows
+        // as the Train rows (PrepareAllRowsSteps), never from the canvas's
+        // prepared table or the prepared-data cache, and nothing it
+        // prepares is kept there. With `without_training`: the fit of a
+        // graph that trains nothing on those rows (its Test input loads too).
+        bool all_rows = false;
+        std::string all_rows_table;  // the table this launch trains from (AllRowsTableName)
+        // Once the queued launch ended (the launcher's on_launch_end): the
+        // run started, or why not. Empty: the launch hears only the refusals
+        // before its dispatch (not_started).
+        std::function<void(bool started, const std::string& why)> launch_ended{};
     };
     std::optional<MarkedLaunch> marked_launch_;
+    // A Train press (toolbar, canvas, report, debugger, Resume) while a
+    // marked launch waits for its loads, its data steps or the memory
+    // question would be taken for that launch's own continuation: refused
+    // (and logged) until it started or stopped.
+    bool TrainPressRefused() const;
     // Train's launch ends here and does not come back: the picked resume
     // checkpoint is dropped (pending_resume_from_), and a marked launch
     // still waiting hears why it did not start.
@@ -304,6 +322,41 @@ private:
     // RunFittedModelCrossValidation with the launch's settings.
     using FoldsRun = std::function<cyxwiz::CrossValidationOutcome(const cyxwiz::CrossValidationCallbacks&)>;
     void StartFoldsTask(const FoldsLaunch& launch, FoldsRun run);
+    // The graph as the folds and the all-rows runs read it, with the
+    // project's folders.
+    cyxwiz::CrossValidationGraph FoldsGraphOf(std::vector<MLNode> nodes, std::vector<NodeLink> links) const;
+    // Results > Cross-validation's Train on all rows (TOFIX272 272.4), after a
+    // finished run of the open graph: a marked launch that trains through
+    // Train on the rows the folds used for `request.epochs` (no validation
+    // part, the graph's test rows kept for Test), or, for a graph that trains
+    // nothing, one fit of its Cox Model on them. "" when it was taken; the
+    // view hears later how it ended.
+    std::string StartTrainOnAllRows(std::shared_ptr<cyxwiz::FoldsView> view,
+                                    const cyxwiz::folds_view::AllRowsRequest& request);
+    // The all-rows launch's data steps (then Train goes on with their table),
+    // or the fit on all rows, on a task.
+    void StartAllRowsSteps(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                           const cyxwiz::TrainingConfiguration& config, const std::string& table);
+    void StartAllRowsFit(std::weak_ptr<cyxwiz::FoldsView> view, std::vector<MLNode> nodes, std::vector<NodeLink> links,
+                         std::string strata_column);
+    uint64_t all_rows_task_ = 0;
+    bool all_rows_fitting_ = false;  // the task is a fit, not the steps of a launch
+    uint64_t all_rows_launches_ = 0;  // numbers each launch's table
+    // A started launch's table is kept with the graph (folds_results_tables_);
+    // an earlier launch's goes then unless its model is the one in use. A
+    // launch that stopped takes its table out of the registry.
+    void KeepAllRowsTable(const std::string& table, const std::string& run_graph);
+    void ReleaseAllRowsTable(const std::string& table);
+    // The card's Cancel: the steps or the fit task, a launch still waiting,
+    // or its preparation.
+    void CancelAllRows();
+    void ShowTrainingDashboard();
+    // The open graph's model fingerprint (NodeEditor::ModelFingerprint), worked
+    // out again only after a change (ModelGraphHash moves with every edit, in
+    // every mode): the folds view compares it with the run's every frame.
+    std::string FoldsGraphFingerprint();
+    uint64_t folds_fingerprint_hash_ = 0, folds_fingerprint_generation_ = 0, folds_fingerprint_revision_ = 0;
+    std::string folds_fingerprint_;
     // Hyperparameter Search's trials and Architecture Search's versions: the
     // prepared data becomes a TrialSetup for the runner's panel.
     void StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> nodes, std::vector<NodeLink> links);
