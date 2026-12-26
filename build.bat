@@ -317,32 +317,17 @@ REM ============================================================================
 REM Helper function to calculate time difference
 REM ============================================================================
 :calculate_time
+REM %3 = the time from %1 to %2, two values of TIME ("17:05:09.41", " 8:05:09.41").
+REM 100 before each part keeps 08 and 09 from being read as octal numbers.
 setlocal
-set start=%~1
-set end=%~2
-
-REM Remove colons and decimals to get pure numbers
-set start=%start::=%
-set start=%start:.=%
-set start=%start: =0%
-
-set end=%end::=%
-set end=%end:.=%
-set end=%end: =0%
-
-REM Calculate difference in centiseconds
-set /a diff=%end%-%start%
-
-if %diff% LSS 0 set /a diff=%diff%+24000000
-
-REM Convert to seconds and minutes
-set /a seconds=%diff%/100
-set /a minutes=%seconds%/60
-set /a seconds=%seconds%%%60
-
-if %minutes% GTR 0 (
-    endlocal & set "%~3=%minutes% min %seconds% sec"
-) else (
-    endlocal & set "%~3=%seconds% sec"
-)
+set /a from=0, to=0
+for /f "tokens=1-3 delims=:., " %%a in ("%~1") do set /a "from=(100%%a %% 100)*3600 + (100%%b %% 100)*60 + 100%%c %% 100"
+for /f "tokens=1-3 delims=:., " %%a in ("%~2") do set /a "to=(100%%a %% 100)*3600 + (100%%b %% 100)*60 + 100%%c %% 100"
+set /a diff=to-from
+if %diff% LSS 0 set /a diff+=86400
+set /a hours=diff/3600, minutes=diff/60%%60, seconds=diff%%60
+set "text=%seconds% sec"
+if %diff% GEQ 60 set "text=%minutes% min %text%"
+if %hours% GTR 0 set "text=%hours% h %text%"
+endlocal & set "%~3=%text%"
 goto :eof
