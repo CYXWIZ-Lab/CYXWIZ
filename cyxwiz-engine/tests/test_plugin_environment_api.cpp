@@ -26,6 +26,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -281,6 +282,18 @@ void CheckReading() {
           "a setting's range may have one side");
 }
 
+// Whether nlohmann finds it to be JSON. It cannot tell for a text with a number too large for a double: JSON
+// allows one (under a key nobody knows it is skipped), and nlohmann stops there.
+std::optional<bool> IsJson(const std::string& given) {
+    try {
+        return !json::parse(given).is_discarded();
+    } catch (const json::out_of_range&) {
+        return std::nullopt;
+    } catch (const json::exception&) {
+        return false;
+    }
+}
+
 // Damaged text: nothing is accepted that is not JSON, and nothing breaks
 void CheckDamagedText() {
     PluginEnvironmentInfo info;
@@ -311,15 +324,18 @@ void CheckDamagedText() {
         }
         const bool read = text::Reader::Read(damaged, list, error);
         accepted += read;
-        if (read != error.empty() || (read && !json::accept(damaged))) {
+        const std::optional<bool> is_json = IsJson(damaged);
+        if (read != error.empty() || (read && is_json == false)) {
             Check(false, "damaged text is read, though it is not JSON: " + damaged);
             break;
         }
-        if (!read && error.find("not JSON") != std::string::npos && json::accept(damaged)) {
+        if (!read && error.find("not JSON") != std::string::npos && is_json == true) {
             Check(false, "JSON is refused as not JSON (" + error + "): " + damaged);
             break;
         }
     }
+    // The one that random damage finds seldom
+    Check(text::Reader::Read(R"({"later":1e506,"environments":[]})", list, error), "a number nobody asks for is skipped: " + error);
     Check(accepted > 1000, "some damage leaves it readable: " + std::to_string(accepted));
 }
 
