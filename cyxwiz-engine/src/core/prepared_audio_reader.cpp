@@ -450,18 +450,27 @@ AudioBinStatistics PreparedAudioReader::FitBinStatistics(const std::vector<size_
         const af::array centred =
             (x - af::tile(part_mean, 1, static_cast<unsigned>(x.dims(1)), static_cast<unsigned>(x.dims(2)))) * mask;
         const af::array part_squares = af::sum(af::sum(centred * centred, 2), 1);
-        std::vector<double> m(bins), s(bins);
-        MaterializeArrayFireToHost(part_mean.as(f64), m.data(), ArrayFireHostSyncCategory::MetricScalarReadback,
-                                   "PreparedAudioReader::FitBinStatistics", "arrayfire_aggregate_vector",
-                                   "bounded_metric_readback", "per-bin mean of a chunk of Train clips");
-        MaterializeArrayFireToHost(part_squares.as(f64), s.data(), ArrayFireHostSyncCategory::MetricScalarReadback,
-                                   "PreparedAudioReader::FitBinStatistics", "arrayfire_aggregate_vector",
-                                   "bounded_metric_readback", "per-bin sum of squared deviations of a chunk");
+        // Read in the device's precision: .as(f64) throws on a device without float64.
+        const af::array both = af::join(0, part_mean, part_squares);
+        std::vector<double> moments(2 * bins);
+        const auto read = [&](auto* values) {
+            MaterializeArrayFireToHost(both, values, ArrayFireHostSyncCategory::MetricScalarReadback,
+                                       "PreparedAudioReader::FitBinStatistics", "arrayfire_aggregate_vector",
+                                       "bounded_metric_readback",
+                                       "per-bin mean and sum of squared deviations of a chunk of Train clips");
+        };
+        if (type == f64) {
+            read(moments.data());
+        } else {
+            std::vector<float> narrow(moments.size());
+            read(narrow.data());
+            std::copy(narrow.begin(), narrow.end(), moments.begin());
+        }
         const double total = count + part;
         for (size_t b = 0; b < bins; ++b) {
-            const double delta = m[b] - mean[b];
+            const double delta = moments[b] - mean[b];
             mean[b] += delta * part / total;
-            squares[b] += s[b] + delta * delta * count * part / total;
+            squares[b] += moments[bins + b] + delta * delta * count * part / total;
         }
         count = total;
     }
