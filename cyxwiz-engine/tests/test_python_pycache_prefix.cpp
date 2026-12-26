@@ -55,12 +55,11 @@ int main() {
 #ifdef _WIN32
     _putenv_s("PYTHONHOME", CYXWIZ_TEST_PYTHONHOME);
     _putenv_s("PYTHONDONTWRITEBYTECODE", "");
-    const fs::path python = fs::path(CYXWIZ_TEST_PYTHONHOME) / "python.exe";
 #else
     setenv("PYTHONHOME", CYXWIZ_TEST_PYTHONHOME, 1);
     unsetenv("PYTHONDONTWRITEBYTECODE");
-    const fs::path python = fs::path(CYXWIZ_TEST_PYTHONHOME) / "python3";
 #endif
+    const fs::path python = CYXWIZ_TEST_PYTHON_EXECUTABLE;
     {
         cyxwiz::ScopedUserFoldersOverrideForTesting folders(work / "profile");
         const fs::path prefix = cyxwiz::PythonBytecodeDir();

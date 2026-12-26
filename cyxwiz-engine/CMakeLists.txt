@@ -10401,7 +10401,8 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_link_libraries(test_python_pycache_prefix PRIVATE pybind11::embed)
     target_compile_definitions(test_python_pycache_prefix PRIVATE
         CYXWIZ_HAS_PYTHON
-        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}")
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}"
+        CYXWIZ_TEST_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}")
     add_test(NAME python_pycache_prefix COMMAND test_python_pycache_prefix)
 
     # Cost of a Python node against the C++ plugin's (Part C9). Not a test.

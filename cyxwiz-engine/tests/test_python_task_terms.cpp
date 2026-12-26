@@ -22,6 +22,7 @@
 #include "../src/plugin/registries/plugin_environment_registry.h"
 #include "rl_graph_test_support.h"
 #include "route_qualification_test_fixture.h"
+#include "python_test_import_util.h"
 
 #include <pybind11/embed.h>
 
@@ -351,19 +352,7 @@ int main() {
 #endif
     py::scoped_interpreter interpreter;
     {
-        py::module_ sys = py::module_::import("sys");
-        py::module_ os = py::module_::import("os");
-        const std::string exe_dir = fs::path(CYXWIZ_TEST_EXE_DIR).string();
-        sys.attr("path").attr("insert")(0, exe_dir);
-        sys.attr("path").attr("insert")(0, fs::path(CYXWIZ_TEST_PYCYXWIZ_DIR).string());
-#ifdef _WIN32
-        for (const std::string& dir : {exe_dir, std::string(R"(C:\Program Files\ArrayFire\v3\lib)")})
-            if (fs::is_directory(dir)) os.attr("add_dll_directory")(dir);
-        if (const char* cuda = std::getenv("CUDA_PATH")) {
-            const std::string bin = (fs::path(cuda) / "bin").string();
-            if (fs::is_directory(bin)) os.attr("add_dll_directory")(bin);
-        }
-#endif
+        cyxwiz::test::AddBuiltPycyxwiz(CYXWIZ_TEST_EXE_DIR, CYXWIZ_TEST_PYCYXWIZ_DIR);
     }
     {
         py::gil_scoped_release released;  // as in the Engine: a run's thread takes the lock

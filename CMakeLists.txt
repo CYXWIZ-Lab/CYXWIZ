@@ -285,6 +285,13 @@ if(CYXWIZ_ENABLE_PYTHON)
     if(Python3_FOUND AND pybind11_FOUND)
         message(STATUS "pybind11 found - Python scripting enabled")
         set(CYXWIZ_HAS_PYTHON ON CACHE BOOL "Python available" FORCE)
+        # Linux with a static libpython (vcpkg's): Python's modules (csv, NumPy,
+        # pycyxwiz) take its symbols from the program, which hides them unless
+        # it is told to export them. A shared libpython gives them itself.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND Python3_LIBRARIES MATCHES "libpython[^;]*\\.a")
+            set_property(TARGET pybind11::embed APPEND PROPERTY INTERFACE_LINK_OPTIONS
+                "LINKER:--export-dynamic-symbol=Py*" "LINKER:--export-dynamic-symbol=_Py*")
+        endif()
     elseif(CYXWIZ_REQUIRE_PYTHON)
         message(FATAL_ERROR "Python 3.12 development files and pybind11 are required (CYXWIZ_REQUIRE_PYTHON=ON)")
     else()
