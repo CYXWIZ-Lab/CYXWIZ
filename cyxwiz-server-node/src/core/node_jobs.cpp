@@ -78,6 +78,18 @@ NodeJob FromJson(const nlohmann::json& json) {
     return job;
 }
 
+// The last epoch's loss, when its turn has come
+void AddToCurve(NodeJob& job) {
+    if (job.losses.empty()) job.losses_from = job.last.epoch;
+    if ((job.last.epoch - job.losses_from) % job.losses_step != 0) return;
+    job.losses.push_back(static_cast<float>(job.last.loss));
+    if (job.losses.size() > kCurvePoints) {
+        for (std::size_t i = 0; 2 * i < job.losses.size(); ++i) job.losses[i] = job.losses[2 * i];
+        job.losses.resize((job.losses.size() + 1) / 2);
+        job.losses_step *= 2;
+    }
+}
+
 std::string Line(const NodeJob& job) {
     // A reason can hold any bytes, for example of a file's name
     return ToJson(job).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
@@ -112,11 +124,13 @@ void NodeJobs::KeepHistoryIn(const std::filesystem::path& file) {
         }
     }
     in.close();
+    // They ended last, whenever their lines were written
+    std::stable_partition(known.begin(), known.end(), [](const NodeJob& j) { return HasEnded(j.phase); });
     for (auto& job : known) {
         if (HasEnded(job.phase)) continue;
         job.phase = JobPhase::Stopped;
         job.reason_code = kCancelled;
-        job.reason = "The node stopped without warning (a crash, or no power).";
+        job.reason = "The node ended without stopping this job: its window was closed, the machine went off, or it crashed.";
     }
     if (known.size() > kEndedKept) known.erase(known.begin(), known.end() - kEndedKept);
     for (auto& job : known) job.change = ++change_;
@@ -255,6 +269,16 @@ void NodeJobs::RunStarted(const std::string& id, const std::string& name, int ep
     AppendHistory(*job);
 }
 
+void NodeJobs::RunsOn(const std::string& id, const std::string& device, const std::string& path) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto* job = Current(id, true);
+    if (!job) return;
+    job->device = device;
+    job->path = path;
+    Touch(*job);
+    AppendHistory(*job);
+}
+
 void NodeJobs::RunChange(const std::string& id, const std::function<void(NodeJob&)>& change) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (auto* job = Current(id, true)) {
@@ -267,14 +291,12 @@ void NodeJobs::EpochDone(const std::string& id, const JobEpoch& epoch) {
     RunChange(id, [&](NodeJob& job) {
         if (epoch.epoch <= job.last.epoch) return;
         job.last = epoch;
-        if (job.losses.empty()) job.losses_from = epoch.epoch;
-        if ((epoch.epoch - job.losses_from) % job.losses_step != 0) return;
-        job.losses.push_back(static_cast<float>(epoch.loss));
-        if (job.losses.size() > kCurvePoints) {
-            for (std::size_t i = 0; 2 * i < job.losses.size(); ++i) job.losses[i] = job.losses[2 * i];
-            job.losses.resize((job.losses.size() + 1) / 2);
-            job.losses_step *= 2;
-        }
+        AddToCurve(job);
+        // For the case that the node ends without a word; a line a minute is enough
+        const auto now = std::chrono::steady_clock::now();
+        if (now - job.written < std::chrono::minutes(1) && job.written.time_since_epoch().count() != 0) return;
+        job.written = now;
+        AppendHistory(job);
     });
 }
 

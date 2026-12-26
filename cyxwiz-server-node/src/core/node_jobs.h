@@ -51,6 +51,7 @@ struct NodeJob {
     std::int64_t ended_at = 0;
     double data_seconds = 0.0;       // fetching its data
     std::uint64_t change = 0;        // grows with every change of any job
+    std::chrono::steady_clock::time_point written{};  // its last line in the history while it trains
 };
 
 class NodeJobs {
@@ -76,6 +77,7 @@ public:
     // Its run. A job that came again waits while its earlier run still ends:
     // what that one says is not about the new one, and is left out.
     void RunStarted(const std::string& id, const std::string& name, int epochs);
+    void RunsOn(const std::string& id, const std::string& device, const std::string& path);
     void RunChange(const std::string& id, const std::function<void(NodeJob&)>& change);
     void EpochDone(const std::string& id, const JobEpoch& epoch);  // its loss joins the curve
     void RunEnded(const std::string& id, JobPhase phase, const std::string& reason_code = {},

@@ -512,10 +512,7 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         const auto path = fmt::format("{} device {}", cyxwiz::ExecutionDeviceSelectionBackendName(route->type),
                                       route->device_id);
         const auto device = cyxwiz::Device(route->type, route->device_id).GetInfo().name;
-        core::JobsOfThisNode().RunChange(job_id, [&](core::NodeJob& job) {
-            job.path = path;
-            job.device = device;
-        });
+        core::JobsOfThisNode().RunsOn(job_id, device, path);
         const auto activation = cyxwiz::Device(route->type, route->device_id).ActivateExact(false);
         if (!activation.success) {
             refuse(cyxwiz::TrainingFailureKind::DeviceError,

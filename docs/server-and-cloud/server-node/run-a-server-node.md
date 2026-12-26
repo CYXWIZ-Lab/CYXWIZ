@@ -173,10 +173,11 @@ A job that did not finish says why: "The reservation ended.", "Its Engine
 stopped it.", "The connection to its Engine was lost.", "The node was stopped.",
 the reason it was refused, or the error of its training.
 
-The list survives a restart. A job that was there when the node crashed or lost
-its power says "The node stopped without warning". The list is the file
-`jobs.jsonl` in the node's user folder, beside its log; delete the file while
-the node is stopped to forget the old jobs.
+The list survives a restart. A job that was there when the node's window was
+closed, the machine went off or the node crashed says "The node ended without
+stopping this job". The list is the file `jobs.jsonl` in the node's user folder,
+beside its log; delete the file while the node is stopped to forget the old
+jobs.
 
 **Cancel** in the **Jobs** view stops a job at any point, also while it still
 fetches its data. A job that trained keeps a checkpoint, the reservation goes

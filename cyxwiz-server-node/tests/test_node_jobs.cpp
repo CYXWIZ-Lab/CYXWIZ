@@ -214,6 +214,8 @@ TEST_CASE("A job that its node cut off says so", "[node_jobs]") {
         Finished(jobs, "done");
         jobs.Add(Job("trained"));
         jobs.RunStarted("trained", "", 9);
+        jobs.RunsOn("trained", "a graphics card", "arrayfire_opencl device 0");
+        jobs.EpochDone("trained", Epoch(1, 0.75));
         jobs.Add(Job("sent again"));
         jobs.RunStarted("sent again", "", 9);
         jobs.Add(Job("sent again"));
@@ -228,10 +230,12 @@ TEST_CASE("A job that its node cut off says so", "[node_jobs]") {
         for (const char* id : {"trained", "sent again"}) {
             CHECK(jobs.Find(id)->phase == JobPhase::Stopped);
             CHECK(jobs.Find(id)->reason_code == "CANCELLED");
-            CHECK(jobs.Find(id)->reason.find("The node stopped without warning") == 0);
+            CHECK(jobs.Find(id)->reason.find("The node ended without stopping this job") == 0);
             CHECK(jobs.Find(id)->ended_at == 0);  // nobody knows
         }
         CHECK(jobs.Find("trained")->started_at > 0);
+        CHECK(jobs.Find("trained")->device == "a graphics card");
+        CHECK(jobs.Find("trained")->last.loss == 0.75);
 
         jobs.Add(Job("waits"));
         jobs.Add(Job("trains"));
@@ -242,7 +246,7 @@ TEST_CASE("A job that its node cut off says so", "[node_jobs]") {
     jobs.KeepHistoryIn(file.path);
     CHECK(jobs.List(true).size() == 5);
     for (const char* id : {"waits", "trains"}) CHECK(jobs.Find(id)->reason == "The node was stopped.");
-    CHECK(jobs.Find("trained")->reason.find("The node stopped without warning") == 0);
+    CHECK(jobs.Find("trained")->reason.find("The node ended without stopping this job") == 0);
 }
 
 TEST_CASE("Ended jobs survive a restart of the node", "[node_jobs]") {
@@ -287,6 +291,35 @@ TEST_CASE("Ended jobs survive a restart of the node", "[node_jobs]") {
     NodeJobs jobs;
     jobs.KeepHistoryIn(file.path);
     CHECK(jobs.Find("after the power failure"));  // not joined to the line that was cut off
+}
+
+TEST_CASE("A long job that its node cut off is still in the list", "[node_jobs]") {
+    HistoryFile file;
+    {
+        NodeJobs jobs;
+        jobs.KeepHistoryIn(file.path);
+        jobs.Add(Job("three days"));
+        jobs.RunStarted("three days", "", 1000);
+        for (int i = 0; i < 250; ++i) Finished(jobs, "short" + std::to_string(i));
+        // The power goes
+    }
+    NodeJobs jobs;
+    jobs.KeepHistoryIn(file.path);
+    CHECK(jobs.List(true).size() == 200);
+    REQUIRE(jobs.Find("three days"));
+    CHECK(jobs.Find("three days")->phase == JobPhase::Stopped);
+    Finished(jobs, "next");  // the short ones go first
+    CHECK(jobs.Find("three days"));
+}
+
+TEST_CASE("Epochs that end quickly do not fill the history file", "[node_jobs]") {
+    HistoryFile file;
+    NodeJobs jobs;
+    jobs.KeepHistoryIn(file.path);
+    jobs.RunStarted("fast", "", 500);
+    for (int epoch = 1; epoch <= 500; ++epoch) jobs.EpochDone("fast", Epoch(epoch, 1.0));
+    jobs.RunEnded("fast", JobPhase::Finished);
+    CHECK(file.Lines() <= 5);
 }
 
 TEST_CASE("The history file does not grow without end", "[node_jobs]") {
