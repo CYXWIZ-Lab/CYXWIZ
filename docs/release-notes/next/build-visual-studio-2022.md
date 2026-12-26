@@ -1,0 +1,5 @@
+kind: changed
+area: internals
+page: internals/build-from-source.md
+
+Building from source works with Visual Studio 2022 as well as 2026: `setup.bat`, `build.bat` and the Visual Studio presets take the newest one installed. `setup.bat` names the version it found, sees a Python 3.12 or 3.13 that only the `py` launcher knows, and stops when vcpkg could not be fetched. `-j N` limits the vcpkg libraries too, and a library's build files are removed once it is installed, so the first build needs much less disk space.

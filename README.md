@@ -128,8 +128,8 @@ Builds use CMake presets and vcpkg for dependencies; ArrayFire 3.10 is installed
 
 | | Windows | Linux | macOS |
 | --- | --- | --- | --- |
-| Compiler | Visual Studio 2026 with **Desktop development with C++** | GCC or Clang with C++20 (`build-essential`) | Xcode Command Line Tools |
-| Build tools | CMake 3.20+ (Visual Studio generator) | CMake 3.20+, Ninja | CMake 3.20+, Ninja |
+| Compiler | Visual Studio 2022 or 2026 with **Desktop development with C++** | GCC or Clang with C++20 (`build-essential`) | Xcode Command Line Tools |
+| Build tools | Git, CMake 3.20+ (4.2+ for Visual Studio 2026) | Git, CMake 3.20+, Ninja | Git, CMake 3.20+, Ninja |
 | ArrayFire 3.10 | [Windows installer](https://arrayfire.com/download/) | `ArrayFire.sh` installer, e.g. into `/opt` | `brew install arrayfire` |
 | Python (optional scripting) | 3.12 or 3.13 | 3.12 or 3.13 | 3.12 or 3.13 |
 
@@ -155,7 +155,7 @@ brew install arrayfire autoconf autoconf-archive automake bison cmake libtool ni
 
 ### Build
 
-**Windows** (from a *Developer Command Prompt for VS 18 2026*):
+**Windows** (from the *Developer Command Prompt* of your Visual Studio):
 
 ```powershell
 git clone https://github.com/CYXWIZ-Lab/CYXWIZ.git
@@ -174,7 +174,7 @@ chmod +x setup.sh build.sh
 ./build.sh --engine -j 8
 ```
 
-The first build compiles about 330 libraries through vcpkg, among them ONNX Runtime and llama.cpp, which takes hours (most of a day on a four-core laptop). Later builds reuse them.
+The first build compiles the libraries through vcpkg (about 330 on Linux, 150 on Windows), among them ONNX Runtime and llama.cpp, which takes hours (most of a day on a four-core laptop). Later builds reuse them.
 
 | Wrapper option | Effect |
 | --- | --- |
@@ -183,7 +183,7 @@ The first build compiles about 330 libraries through vcpkg, among them ONNX Runt
 | `--server-node` | Build only the Server Node (`cyxwiz-server-gui`, `cyxwiz-server-daemon`) |
 | `--build-dir PATH` | Use a custom or existing compatible build tree |
 | `--clean` | Delete the build tree first (only when a clean rebuild is needed) |
-| `-j N` | Parallel jobs; Windows defaults to 8, Linux/macOS auto-detect |
+| `-j N` | Parallel jobs, for the vcpkg libraries too; without it Windows uses 8 for CyxWiz, Linux/macOS auto-detect, and vcpkg uses every processor |
 | `-DNAME=VALUE` | Linux/macOS: pass a CMake setting through, for example `-DArrayFire_DIR=...` |
 
 With no component option, both the Engine and the Server Node are built. Wrapper builds use `build/<platform>-<configuration>`, for example `build/windows-release`. If CMake cannot find ArrayFire, pass `-DArrayFire_DIR=<ArrayFire>/cmake` (Windows) or the directory containing `ArrayFireConfig.cmake`, for example `./build.sh --engine -DArrayFire_DIR=$HOME/opt/ArrayFire-3.10.0/share/ArrayFire/cmake`.

@@ -57,7 +57,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --engine             Build only Engine component"
             echo "  --server-node        Build only Server Node component"
             echo "  --build-dir PATH     Use a compatible existing or custom build tree"
-            echo "  -j N                 Use N parallel jobs (default: auto-detect)"
+            echo "  -j N                 Use N parallel jobs, for the vcpkg libraries too (default: auto-detect)"
             echo "  -DNAME=VALUE         Pass a CMake cache entry through, e.g."
             echo "                       -DArrayFire_DIR=/opt/ArrayFire-3.10.0-Linux/share/ArrayFire/cmake"
             echo ""
@@ -102,6 +102,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         -j)
             PARALLEL_JOBS="$2"
+            export VCPKG_MAX_CONCURRENCY="${VCPKG_MAX_CONCURRENCY:-$2}"
             shift 2
             ;;
         -D*)

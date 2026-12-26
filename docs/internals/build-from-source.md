@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-26
 related:
   - code-layout.md
   - testing.md
@@ -22,10 +22,10 @@ short path through it.
 ## Before you start
 
 - Git and CMake 3.20 or newer (3.27 or newer to build the NVIDIA provider
-  module).
-- A C++20 compiler: Visual Studio 2026 with **Desktop development with C++**
-  on Windows, GCC or Clang on Linux, the Xcode Command Line Tools on macOS.
-  Linux and macOS also need Ninja.
+  module, 4.2 or newer with Visual Studio 2026).
+- A C++20 compiler: Visual Studio 2022 or 2026 with **Desktop development with
+  C++** on Windows, GCC or Clang on Linux, the Xcode Command Line Tools on
+  macOS. Linux and macOS also need Ninja.
 - **ArrayFire 3.10**, installed separately. Every build that includes the
   backend needs it; configure fails without it. Only the standalone
   installer build (`CYXWIZ_BUILD_INSTALLER_ONLY=ON`) works without it.
@@ -47,7 +47,7 @@ short path through it.
    ```
 
    On Linux and macOS run `chmod +x setup.sh build.sh && ./setup.sh`. On
-   Windows, work in a **Developer Command Prompt for VS 18 2026** so the
+   Windows, work in your Visual Studio's **Developer Command Prompt** so the
    presets find the compiler.
 
 2. Build with the wrapper script. It configures a preset and builds:

@@ -17,7 +17,6 @@
     {
       "name": "windows-debug",
       "inherits": "default",
-      "generator": "Visual Studio 18 2026",
       "displayName": "Windows Debug",
       "description": "Debug build for Windows",
       "cacheVariables": {
@@ -32,7 +31,6 @@
     {
       "name": "windows-release",
       "inherits": "default",
-      "generator": "Visual Studio 18 2026",
       "displayName": "Windows Release",
       "description": "Release build for Windows",
       "cacheVariables": {
@@ -156,7 +154,6 @@
         "gpu-providers"
       ],
       "binaryDir": "${sourceDir}/build-gpu-dev",
-      "generator": "Visual Studio 18 2026",
       "displayName": "GPU developer build (Windows)",
       "description": "Release build with every neural provider whose toolkit is present (CUDA Toolkit, OpenCL SDK, oneAPI DPC++): the build that matches the GPU packs. Use it for GPU tests, gates and benchmarks.",
       "cacheVariables": {

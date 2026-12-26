@@ -8,7 +8,7 @@ REM This script checks for required dependencies and sets up the build environme
 REM for the CyxWiz project on Windows.
 REM
 REM Requirements checked:
-REM   - Visual Studio 2026 (with C++ tools)
+REM   - Visual Studio 2022 or 2026 (with C++ tools)
 REM   - CMake 3.20+
 REM   - Python 3.12-3.13 (optional)
 REM   - vcpkg (will be cloned and bootstrapped if missing)
@@ -24,21 +24,26 @@ set ERROR_COUNT=0
 set WARNING_COUNT=0
 
 REM ============================================================================
-REM Check for Visual Studio 2026
+REM Check for Visual Studio 2022 or 2026 (versions 17 and 18)
 REM ============================================================================
-echo [1/4] Checking for Visual Studio 2026...
+echo [1/4] Checking for Visual Studio 2022 or 2026...
+set VS_MAJOR=0
+if defined VisualStudioVersion for /f "delims=." %%a in ("%VisualStudioVersion%") do set VS_MAJOR=%%a
 where cl.exe >nul 2>&1
 if %ERRORLEVEL% neq 0 (
-    echo [ERROR] Visual Studio 2026 not found in PATH
+    echo [ERROR] No Visual Studio C++ compiler in PATH
     echo.
-    echo Please install Visual Studio 2026 with C++ Desktop Development workload:
+    echo Please install Visual Studio 2022 or 2026 with the C++ Desktop Development workload:
     echo https://visualstudio.microsoft.com/downloads/
     echo.
-    echo After installation, run this script from "Developer Command Prompt for VS 18 2026"
+    echo After installation, run this script from its "Developer Command Prompt"
+    set /a ERROR_COUNT+=1
+) else if %VS_MAJOR% LSS 17 (
+    echo [ERROR] This is not a prompt of Visual Studio 2022 or 2026
+    echo Run this script from the "Developer Command Prompt" of one of them
     set /a ERROR_COUNT+=1
 ) else (
-    cl.exe 2>&1 | findstr /C:"Version" >nul
-    echo [OK] Visual Studio 2026 found
+    echo [OK] Visual Studio found: version %VisualStudioVersion%
 )
 echo.
 
@@ -70,6 +75,12 @@ if %ERRORLEVEL% neq 0 (
                 set /a ERROR_COUNT+=1
             )
         )
+        set "CMAKE_NUMBER=%%a"
+        if %%b LSS 10 (set "CMAKE_NUMBER=!CMAKE_NUMBER!0%%b") else (set "CMAKE_NUMBER=!CMAKE_NUMBER!%%b")
+        if %VS_MAJOR% GEQ 18 if !CMAKE_NUMBER! LSS 402 (
+            echo [ERROR] Visual Studio 2026 needs CMake 4.2 or later, found !CMAKE_VERSION!
+            set /a ERROR_COUNT+=1
+        )
     )
 )
 echo.
@@ -78,32 +89,21 @@ REM ============================================================================
 REM Check for Python 3.12-3.13 (optional)
 REM ============================================================================
 echo [3/4] Checking for Python 3.12-3.13 ^(optional^)...
-where python >nul 2>&1
-if %ERRORLEVEL% neq 0 (
-    echo [WARNING] Python not found in PATH
+REM The versions the root CMake configuration accepts: the Python in PATH, or one the "py" launcher knows
+set "PYTHON_VERSION="
+for %%c in ("python" "py -3.12" "py -3.13") do if not defined PYTHON_VERSION (
+    for /f "tokens=2" %%i in ('%%~c --version 2^>nul') do (
+        for /f "tokens=1,2 delims=." %%a in ("%%i") do if "%%a.%%b"=="3.12" (set "PYTHON_VERSION=%%i") else if "%%a.%%b"=="3.13" (set "PYTHON_VERSION=%%i")
+    )
+)
+if defined PYTHON_VERSION (
+    echo [OK] Python found: version !PYTHON_VERSION!
+) else (
+    echo [WARNING] Python 3.12 or 3.13 not found
     echo.
     echo Python is optional but recommended for scripting support.
     echo Download from: https://www.python.org/downloads/
     set /a WARNING_COUNT+=1
-) else (
-    for /f "tokens=2" %%i in ('python --version 2^>^&1') do set PYTHON_VERSION=%%i
-    echo [OK] Python found: version !PYTHON_VERSION!
-
-    REM Match the versions accepted by the root CMake configuration.
-    for /f "tokens=1,2 delims=." %%a in ("!PYTHON_VERSION!") do (
-        if %%a LSS 3 (
-            echo [WARNING] Python 3.12 or 3.13 is required for scripting; found !PYTHON_VERSION!
-            set /a WARNING_COUNT+=1
-        ) else if %%a EQU 3 (
-            if %%b LSS 12 (
-                echo [WARNING] Python 3.12 or 3.13 is required for scripting; found !PYTHON_VERSION!
-                set /a WARNING_COUNT+=1
-            ) else if %%b GTR 13 (
-                echo [WARNING] Python 3.12 or 3.13 is required for scripting; found !PYTHON_VERSION!
-                set /a WARNING_COUNT+=1
-            )
-        )
-    )
 )
 echo.
 
@@ -117,7 +117,7 @@ if exist "vcpkg\.git" (
 ) else (
     echo [INFO] Cloning vcpkg repository...
     git clone https://github.com/microsoft/vcpkg.git
-    if %ERRORLEVEL% neq 0 (
+    if !ERRORLEVEL! neq 0 (
         echo [ERROR] Failed to clone vcpkg repository
         echo.
         echo Make sure git is installed and accessible
@@ -132,7 +132,7 @@ if exist "vcpkg\vcpkg.exe" (
 ) else (
     echo [INFO] Bootstrapping vcpkg...
     call vcpkg\bootstrap-vcpkg.bat
-    if %ERRORLEVEL% neq 0 (
+    if !ERRORLEVEL! neq 0 (
         echo [ERROR] Failed to bootstrap vcpkg
         set /a ERROR_COUNT+=1
         goto :summary

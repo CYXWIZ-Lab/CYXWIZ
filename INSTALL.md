@@ -6,7 +6,7 @@ CyxWiz is pre-release software. Signed alpha installers are published on the [Re
 
 - Git
 - CMake 3.20 or newer
-- a C++20 compiler: Visual Studio 2026 with **Desktop development with C++** on Windows, GCC or Clang on Linux, Xcode Command Line Tools on macOS
+- a C++20 compiler: Visual Studio 2022 or 2026 with **Desktop development with C++** on Windows, GCC or Clang on Linux, Xcode Command Line Tools on macOS
 - Ninja on Linux and macOS (the presets use it)
 - platform OpenGL/GLFW development libraries
 - ArrayFire 3.10 for the desktop Engine runtime
@@ -95,7 +95,9 @@ brew install arrayfire autoconf autoconf-archive automake bison cmake libtool ni
 
 ### Windows
 
-Install Visual Studio 2026 with the C++ desktop workload and the ArrayFire 3.10 Windows installer. Run the build from a *Developer Command Prompt for VS 18 2026* so the presets find the toolchain.
+Install Git, Visual Studio 2022 or 2026 with the C++ desktop workload, and the ArrayFire 3.10 Windows installer. Visual Studio 2026 needs CMake 4.2 or later. Run the build from the *Developer Command Prompt* of your Visual Studio so the scripts find the toolchain. `build.bat` and the Visual Studio presets take the newest Visual Studio installed; to choose another, configure a new build tree yourself with `-G "Visual Studio 17 2022"`.
+
+Clone to an NTFS drive. On exFAT or FAT32, which many external drives use, Git refuses the repository (see [Troubleshooting](#troubleshooting)).
 
 ## Clone and set up
 
@@ -135,7 +137,7 @@ The root wrappers are the simplest build interface:
 | `--server-node` | Configure the Server Node and build `cyxwiz-server-gui` plus `cyxwiz-server-daemon` |
 | `--build-dir PATH` | Reuse a compatible CMake tree or choose a custom build directory |
 | `--clean` | Delete the wrapper build tree before configuring; only when a clean rebuild is necessary |
-| `-j N` | Up to `N` parallel jobs; Windows defaults to 8, Linux/macOS auto-detect |
+| `-j N` | Up to `N` parallel jobs, for the vcpkg libraries too; without it Windows uses 8 for CyxWiz, Linux/macOS auto-detect, and vcpkg uses every processor. To give the libraries another number, set `VCPKG_MAX_CONCURRENCY` |
 
 Run `build.bat --help` or `./build.sh --help` for the summary. Wrapper builds use `build/<platform>-<configuration>`, such as `build/windows-debug`, `build/linux-release`, or `build/macos-debug`.
 
@@ -281,13 +283,15 @@ When configuration fails:
 1. read the first CMake error rather than the final summary;
 2. confirm the vcpkg toolchain path exists (run the setup script again if not);
 3. disable unavailable optional integrations;
-4. confirm the compiler matches the configured generator (Visual Studio 2026 for the Windows presets);
+4. confirm the compiler matches the generator the build tree was configured with;
 5. set `ArrayFire_DIR` only when ArrayFire is installed.
 
 On Linux and macOS, `build.sh` installs the vcpkg libraries with the project's overlay ports (`vcpkg-ports/`) and, on Linux, the triplet in `vcpkg-triplets/`, which forces `-include cstdint` for GCC 15 and newer (some pinned libraries, ONNX Runtime among them, use `uint32_t` without including `<cstdint>`) and builds Abseil as C++17 (GCC 16 defaults to C++20, and Abseil records the standard it was built with, which breaks the libraries that use it as C++17). Configuring by hand, pass the same folders as absolute paths, from the repository root `-DVCPKG_OVERLAY_PORTS=$PWD/vcpkg-ports -DVCPKG_OVERLAY_TRIPLETS=$PWD/vcpkg-triplets`: CMake keeps a relative path as given, and when a later build re-runs CMake by itself it does so from the build folder ("Overlay path .../build/linux-release/vcpkg-ports must be an existing directory").
 
 Specific messages:
 
+- **"detected dubious ownership in repository"** from Git on Windows: the drive is exFAT or FAT32, which record no owner. Clone to an NTFS drive, or run the `git config --global --add safe.directory <path>` line Git prints.
+- **"could not find any instance of Visual Studio"** after vcpkg has built its libraries: the build tree asks for a Visual Studio that is not installed. Run `build.bat --clean`; the libraries come back from vcpkg's cache.
 - **"CMake was unable to find a build program corresponding to "Ninja""** right after `-- Running vcpkg install - failed`: not a Ninja problem. A vcpkg library failed to build; scroll up to `error: building <library>:x64-linux failed` and read the log it names under `vcpkg/buildtrees/<library>/`.
 - **"'partial_ordering' has not been declared in 'std'"** in `absl/types/compare.h` while building ONNX Runtime: Abseil was built as C++20 (GCC 16's default) without the project triplet. Build through `build.sh`, or pass `-DVCPKG_OVERLAY_TRIPLETS=$PWD/vcpkg-triplets`; vcpkg then rebuilds the libraries once.
 - **Arch: "invalid or corrupted package (PGP signature)"**: the package keyring is older than the package. Run `sudo pacman -Sy archlinux-keyring`, then `sudo pacman -Syu`.

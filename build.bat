@@ -2,7 +2,8 @@
 REM ============================================================================
 REM CyxWiz Build Script for Windows
 REM ============================================================================
-REM This script builds the CyxWiz project components with Visual Studio 18 2026.
+REM This script builds the CyxWiz project components with the newest Visual Studio
+REM installed (2022 or 2026).
 REM
 REM Usage: build.bat [options]
 REM
@@ -13,7 +14,7 @@ REM   --clean              Clean build directory before building
 REM   --engine             Build only Engine component
 REM   --server-node        Build only Server Node component
 REM   --build-dir PATH     Use a compatible existing or custom build tree
-REM   -j N                 Use N parallel jobs (default: 8)
+REM   -j N                 Use N parallel jobs, for the vcpkg libraries too (default: 8)
 REM ============================================================================
 
 setlocal enabledelayedexpansion
@@ -67,6 +68,7 @@ if /i "%~1"=="--build-dir" (
 )
 if /i "%~1"=="-j" (
     set PARALLEL_JOBS=%~2
+    if not defined VCPKG_MAX_CONCURRENCY set VCPKG_MAX_CONCURRENCY=%~2
     shift
     shift
     goto parse_args
@@ -90,7 +92,7 @@ echo   --clean              Clean build directory before building
 echo   --engine             Build only Engine component
 echo   --server-node        Build only Server Node component
 echo   --build-dir PATH     Use a compatible existing or custom build tree
-echo   -j N                 Use N parallel jobs (default: 8)
+echo   -j N                 Use N parallel jobs, for the vcpkg libraries too (default: 8)
 echo.
 echo Examples:
 echo   build.bat                    Build all components in Release mode
@@ -169,7 +171,9 @@ set "CMAKE_TOOLCHAIN_ARGS="
 if exist "%BUILD_DIR%\CMakeCache.txt" (
     echo [INFO] Reusing generator and platform from %BUILD_DIR%\CMakeCache.txt
 ) else (
-    set "CMAKE_GENERATOR_ARGS=-G "Visual Studio 18 2026" -A x64"
+    REM No -G: CMake takes the newest Visual Studio installed. One that is not
+    REM installed is only refused after vcpkg has built every library.
+    set "CMAKE_GENERATOR_ARGS=-A x64"
     set "CMAKE_TOOLCHAIN_ARGS=-DCMAKE_TOOLCHAIN_FILE=vcpkg/scripts/buildsystems/vcpkg.cmake"
 )
 
@@ -190,7 +194,7 @@ if %ERRORLEVEL% NEQ 0 (
     echo.
     echo Common fixes:
     echo   1. Run setup.bat to ensure vcpkg is installed
-    echo   2. Check that Visual Studio 2026 is installed
+    echo   2. Check that Visual Studio 2022 or 2026 is installed
     echo   3. Try: build.bat --clean
     echo.
     exit /b 1

@@ -6,6 +6,11 @@ if(CMAKE_HOST_WIN32 AND NOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports" IN_LIST VC
         AND NOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports/glfw3" IN_LIST VCPKG_OVERLAY_PORTS)
     list(APPEND VCPKG_OVERLAY_PORTS "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports/glfw3")
 endif()
+# A library's build files go once it is installed: together they take tens of
+# gigabytes. Its logs stay, and so do the downloads.
+if(NOT DEFINED VCPKG_INSTALL_OPTIONS)
+    set(VCPKG_INSTALL_OPTIONS --clean-buildtrees-after-build --clean-packages-after-build)
+endif()
 
 project(CyxWiz
     VERSION 0.1.0
