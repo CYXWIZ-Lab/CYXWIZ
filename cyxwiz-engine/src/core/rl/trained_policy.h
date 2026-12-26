@@ -11,7 +11,9 @@
 // reports. Loading rebuilds the networks from the graph, so the environment
 // must be available (for a MuJoCo task, its plugin loaded). GUI-free.
 
+#include "../model_format.h"
 #include "../rl_graph_compile.h"
+#include "policy_parts.h"
 #include "ppo_trainer.h"
 #include "sac_trainer.h"
 #include "td3_trainer.h"
@@ -157,11 +159,46 @@ std::vector<float> PolicyActions(TrainedPolicy& policy, std::vector<float> obser
 std::string PolicyMismatch(const TrainedPolicy& policy, const RLTrainingConfiguration& graph);
 
 bool SaveTrainedPolicy(const TrainedPolicy& policy, const std::filesystem::path& path, std::string& error);
+
+// A policy file in two parts, for a run that saves itself while it trains: the
+// thread that trains copies its numbers to host memory (SnapshotPolicy, between
+// two updates, on the networks' device), and another thread writes the file
+// (WritePolicyFile), with the graph and the run so far.
+struct PolicySnapshot {
+    std::map<std::string, std::vector<uint8_t>> weights;  // "<network>.<parameter>", and each loose tensor
+    std::map<std::string, std::vector<int64_t>> shapes;
+    std::map<std::string, TensorDType> dtypes;
+    std::vector<std::string> networks, tensors;              // their names
+    std::map<std::string, std::vector<uint8_t>> optimizers;  // the optimizers' files
+    bool has_optimizers = false;
+    std::optional<VecNormalize> normalizer;
+    int64_t parameters = 0;
+    int layers = 0;
+};
+// False with the reason: a tensor of a type a .cyxmodel cannot hold
+bool SnapshotPolicy(const PolicyParts& parts, PolicySnapshot& out, std::string& error);
+
+// The rest of the file. The pointers are read during WritePolicyFile only.
+struct PolicyRecord {
+    const RLTrainingConfiguration* config = nullptr;
+    const std::string* graph_json = nullptr;
+    const std::vector<PpoUpdateMetrics>* updates = nullptr;         // PPO's run so far
+    const std::vector<OffPolicyUpdateMetrics>* reports = nullptr;   // SAC's, TD3's or DQN's
+    std::string compute_path_json;  // TrainedPolicy::compute_path_json
+    int64_t steps = 0;
+    float mean_return = std::numeric_limits<float>::quiet_NaN();
+};
+bool WritePolicyFile(const PolicyRecord& record, const PolicySnapshot& snapshot, const std::filesystem::path& path,
+                     std::string& error);
 // Null with the reason: not an RL policy, the environment is not available,
 // or the graph's networks differ from the saved weights. The networks are
 // built on the device the Engine would train on (the route chosen in
 // Preferences > Devices when it may train, else the qualified CPU route), and
 // the policy records it.
 std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& path, std::string& error);
+// The same with the networks built on a device of the caller's choice (a run
+// that goes on builds them where it trains)
+std::unique_ptr<TrainedPolicy> LoadTrainedPolicyOn(const std::filesystem::path& path, DeviceType device_type,
+                                                   int device_id, std::string& error);
 
 }  // namespace cyxwiz::rl
