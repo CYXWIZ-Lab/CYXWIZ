@@ -48,6 +48,7 @@ std::string SpacesProblem(const PluginEnvironmentInfo& info) {
         const auto& action = info.actions[i];
         const std::string which = action.name.empty() ? "action " + std::to_string(i) : "the action '" + action.name + "'";
         if (action.choices != 0 && action.choices < 2) return which + " needs 2 or more choices";
+        // (a limit that is no number, or infinite on the wrong side, does not get here: text::UnwritableLimits)
         if (action.low > action.high) return which + " has its low limit above its high one";
         if (!action.choice_names.empty() && action.choice_names.size() != static_cast<size_t>(action.choices))
             return which + " names " + std::to_string(action.choice_names.size()) + " of its " +

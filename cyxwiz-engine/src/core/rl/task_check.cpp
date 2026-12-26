@@ -176,22 +176,11 @@ private:
         for (const auto& run : runs_) finite = FiniteObservations(run) && finite;
         CompareNumbers(&Run::observations, observation_size_, "observation");
         if (!finite) stopped_ = TaskCheckStop::Failed;
-        return finite && BoundsMakeSense();
-    }
-
-    bool BoundsMakeSense() {
-        constexpr float kInfinity = std::numeric_limits<float>::infinity();
-        for (size_t k = 0; k < info_.actions.size(); ++k) {
-            if (info_.actions[k].choices > 0) continue;
-            const float low = info_.actions[k].low, high = info_.actions[k].high;
-            if (low <= high && low < kInfinity && high > -kInfinity) {
-                unbounded_ += FiniteActionRange(low, high).stands_in ? 1 : 0;
-                continue;
-            }
-            return End(TaskCheckId::Actions, "action[" + std::to_string(k) + "] has no values: its bounds are " +
-                                                 Number(low) + " to " + Number(high) + ".");
-        }
-        return true;
+        // The actions without a finite range of their own (limits that make no
+        // sense never get here: the environment registry refuses the description)
+        for (const auto& action : info_.actions)
+            if (action.choices == 0) unbounded_ += FiniteActionRange(action.low, action.high).stands_in ? 1 : 0;
+        return finite;
     }
 
     void Trace() {

@@ -154,6 +154,20 @@ template <class Io, Is<PluginEnvironmentAction> T> void Keys(Io& io, T& x) {
     io("choices", x.choices);
     io("choice_names", x.choice_names);
 }
+// The one thing of a description this text cannot say: an action's limit that
+// is no number, or infinite on the wrong side. Written, it would be null,
+// which reads as no limit. So the plugin's side does not describe such an
+// environment and gives these words instead; empty: its limits can be written.
+inline std::string UnwritableLimits(const PluginEnvironmentInfo& info) {
+    for (size_t i = 0; i < info.actions.size(); ++i) {
+        const auto& action = info.actions[i];
+        const std::string which = action.name.empty() ? "action " + std::to_string(i) : "the action '" + action.name + "'";
+        if (std::isnan(action.low) || std::isnan(action.high)) return which + " has a limit that is not a number";
+        if (std::isinf(action.low) && action.low > 0.0f) return which + " has its low limit at +infinity";
+        if (std::isinf(action.high) && action.high < 0.0f) return which + " has its high limit at -infinity";
+    }
+    return {};
+}
 template <class Io, Is<PluginEnvironmentInfo> T> void Keys(Io& io, T& x) {
     io("id", x.id);
     io("name", x.name);

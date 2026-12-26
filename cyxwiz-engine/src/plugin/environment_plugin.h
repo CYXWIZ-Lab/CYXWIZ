@@ -261,7 +261,9 @@ private:
             };
             if (question == "describe")
                 return fill(PluginEnvironmentInfo{}, [&](auto& info, auto& why) {
-                    return environments_->DescribeEnvironment(q.environment, q.settings, info, why);
+                    if (!environments_->DescribeEnvironment(q.environment, q.settings, info, why)) return false;
+                    why = text::UnwritableLimits(info);
+                    return why.empty();
                 });
             if (question == "rules" && rules_)
                 return fill(PluginEnvironmentRules{}, [&](auto& rules, auto& why) {
