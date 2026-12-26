@@ -89,6 +89,7 @@ Reads one JSON value into what Keys describes, in one pass.
 In `cyxwiz::plugin::text`:
 
 - `template <class Io, Is<EnvironmentList> T> void Keys(Io& io, T& x)`
+- `std::string UnwritableLimits(const PluginEnvironmentInfo& info)`: The one thing of a description this text cannot say: an action's limit that is no number, or infinite on the wrong side. Written, it would be null, which reads as no limit. So the plugin's side does not describe such an environment and gives these words instead; empty: its limits can be written.
 - `constexpr std::array<const char*, 4> Words(PluginSettingKind)`: The words of a kind, in the order of its values.
 - `constexpr std::array<const char*, 6> Words(PluginRuleKind)`
 - `constexpr std::array<const char*, 5> Words(PluginTaskGroup)`

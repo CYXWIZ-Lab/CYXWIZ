@@ -648,7 +648,7 @@ the other they are a copy's row of `observations`.
 | `PluginEnvironmentAction` field | Meaning |
 |---|---|
 | `name`, `unit` | "Left hip", "N m". Both may be empty |
-| `low`, `high` | The range of a number, `low` not above `high`. Infinite (the default): no limit on that side |
+| `low`, `high` | The range of a number, `low` not above `high`. Infinite (the default): no limit on that side, so `low` is never +infinity and `high` never -infinity. Neither is NaN |
 | `choices` | 0 (the default): a number. 2 or more: a choice of that many; a step then gets the choice's index, from 0 |
 | `choice_names` | None, or one for each choice ("left", "right") |
 

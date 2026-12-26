@@ -19,6 +19,7 @@
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -453,12 +454,22 @@ void CheckActions() {
               first(16) == std::vector<float>({1, 1, 3, 1, 6}),
           "around 0, or beside the one bound there is");
 
-    Script reversed;
-    reversed.low = {1.0f};
-    reversed.high = {-1.0f};
-    const auto none = Run("bounds the wrong way round", reversed);
-    ExpectOnly("bounds the wrong way round", none, TaskCheckId::Actions, {"action[0] has no values: its bounds are 1 to -1"});
-    Check(none.steps == 0, "it is not stepped");
+    // Limits that make no sense are refused where the environment is described, before a copy is made
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    const std::tuple<const char*, float, float, const char*> senseless[] = {
+        {"bounds the wrong way round", 1.0f, -1.0f, "action 0 has its low limit above its high one"},
+        {"a bound that is no number", nan, 1.0f, "action 0 has a limit that is not a number"},
+        {"no value below the low bound", inf, inf, "action 0 has its low limit at +infinity"},
+        {"no value above the high bound", -inf, -inf, "action 0 has its high limit at -infinity"},
+    };
+    for (const auto& [name, low, high, words] : senseless) {
+        Script script;
+        script.low = {low};
+        script.high = {high};
+        const auto none = Run(name, script);
+        ExpectOnly(name, none, TaskCheckId::Starts, {"Its copies could not be made", words});
+        Check(none.steps == 0, std::string(name) + ": it is not stepped");
+    }
 }
 
 // The Engine's own environment, alone and with a reward term in Python
