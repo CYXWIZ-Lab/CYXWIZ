@@ -1,6 +1,7 @@
 #include "pipeline_runtime_capabilities.h"
 #include "data_input_formats.h"
 #include "data_convert_formats.h"
+#include "fitted_state_link.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -1966,6 +1967,45 @@ bool PipelineStepLearnsFromEveryRow(gui::NodeType type) {
         case NodeType::LogisticRegressionNode:
         case NodeType::SVMClassifier:
         case NodeType::SVMRegressor:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Declared in fitted_state_link.h; defined here, beside the steps that learn
+// from the Train rows, so a target that compiles this table alone links.
+bool IsFitCapableNode(gui::NodeType type) {
+    using gui::NodeType;
+    switch (type) {
+        case NodeType::StandardScaler:
+        case NodeType::MinMaxScaler:
+        case NodeType::RobustScaler:
+        case NodeType::MaxAbsScaler:
+        case NodeType::QuantileTransform:
+        case NodeType::PowerTransform:
+        case NodeType::PCANode:
+        case NodeType::TruncatedSVD:
+        case NodeType::Whitening:
+        case NodeType::FillMissingValues:
+        case NodeType::CountVectorizer:
+        case NodeType::TFIDFVectorizer:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool PipelineStepLearnsFromTrainRows(gui::NodeType type) {
+    using gui::NodeType;
+    if (IsFitCapableNode(type)) return true;
+    switch (type) {
+        case NodeType::TargetEncoder:
+        case NodeType::OutlierDetector:
+        case NodeType::TextTokenizer:
+        case NodeType::LinearSolve:
+        case NodeType::PortfolioWeights:
+        case NodeType::CoxModel:
             return true;
         default:
             return false;

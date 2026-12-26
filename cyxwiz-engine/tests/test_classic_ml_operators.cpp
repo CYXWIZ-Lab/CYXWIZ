@@ -504,12 +504,94 @@ void CheckCoxModel(const fs::path& dir) {
     message = apply({{"target_col", "duration"}, {"event_column", "event"}, {"feature_cols", "x1,x2,x3,x1"}},
                     TimeToEventTable(false));
     Check(message.find("collinear") != std::string::npos, "a repeated feature is refused: " + message);
+    // A feature with one value in every fitted row is left out of the fit
+    // (coefficient 0, no standard error) and named in the outcome line; the
+    // other coefficients and every row's risk are the fit without it.
     auto with_constant = TimeToEventTable(false);
     with_constant = *with_constant->AddColumn(0, arrow::field("one", arrow::float64()),
                                               std::make_shared<arrow::ChunkedArray>(Doubles(std::vector<double>(50, 1.0))));
-    message = apply(plain, with_constant);
-    Check(message.find("'one' has the same value in every row") != std::string::npos,
-          "a constant feature is refused by name: " + message);
+    {
+        cyxwiz::CoxModelOperator cox, without;
+        Check(cox.Configure(plain, error) && without.Configure({{"target_col", "duration"}, {"event_column", "event"},
+                                                                {"feature_cols", "x1,x2,x3"}},
+                                                               error),
+              "Cox configures: " + error);
+        auto kept = cox.Apply(with_constant);
+        auto plain_fit = without.Apply(TimeToEventTable(false));
+        Check(kept.ok() && plain_fit.ok(), "a constant feature does not stop the fit: " + kept.status().ToString());
+        if (kept.ok() && plain_fit.ok()) {
+            bool same = true;
+            for (int64_t i = 0; i < 50; ++i) same = same && std::abs(At(*kept, "risk", i) - At(*plain_fit, "risk", i)) < 1e-12;
+            Check(same, "every row's risk is the fit without the constant feature");
+            const auto coefficients = cox.ExtraOutputs().size() == 2 ? cox.ExtraOutputs()[1] : nullptr;
+            const auto reference = without.ExtraOutputs().size() == 2 ? without.ExtraOutputs()[1] : nullptr;
+            Check(coefficients && reference && coefficients->num_rows() == 4 && At(coefficients, "coefficient", 0) == 0.0 &&
+                      At(coefficients, "hazard_ratio", 0) == 1.0 &&
+                      coefficients->GetColumnByName("standard_error")->null_count() == 1 &&
+                      std::abs(At(coefficients, "coefficient", 1) - At(reference, "coefficient", 0)) < 1e-12 &&
+                      std::abs(At(coefficients, "standard_error", 3) - At(reference, "standard_error", 2)) < 1e-12,
+                  "Coefficients: the constant feature's is 0 with no standard error, the others as without it");
+            Check(cox.OutcomeSummary().find("left out of the fit, one value in every row: 'one' (coefficient 0)") !=
+                      std::string::npos,
+                  "the outcome names the feature left out: " + cox.OutcomeSummary());
+        }
+    }
+    // A left-out feature never adds to the risk: a scored row (a Test row)
+    // with no value in it keeps the risk of the fit without it, and so does
+    // the saved model's, through the Classic Model Predictor.
+    {
+        std::vector<double> one(50, 1.0);
+        for (int i = 45; i < 50; ++i) one[static_cast<size_t>(i)] = NAN;  // Test rows are 40 to 49
+        auto split_constant = *TimeToEventTable(true)->AddColumn(0, arrow::field("one", arrow::float64()),
+                                                                std::make_shared<arrow::ChunkedArray>(Doubles(one)));
+        const fs::path left_out_path = dir / "cox_left_out.cyxclassic.json";
+        cyxwiz::CoxModelOperator cox, without;
+        Check(cox.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"model_path", left_out_path.string()}},
+                            error) &&
+                  without.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"feature_cols", "x1,x2,x3"}},
+                                    error),
+              "Cox configures: " + error);
+        auto kept = cox.Apply(split_constant);
+        auto plain_fit = without.Apply(TimeToEventTable(true));
+        Check(kept.ok() && plain_fit.ok(), "the Train rows' constant feature is left out: " + kept.status().ToString());
+        if (kept.ok() && plain_fit.ok()) {
+            // (A NaN difference counts as a miss.)
+            int misses = 0;
+            for (int64_t i = 0; i < 50; ++i) misses += !(std::abs(At(*kept, "risk", i) - At(*plain_fit, "risk", i)) < 1e-12);
+            Check(misses == 0, "a left-out feature with no value in a scored row leaves its risk as without it (" +
+                                   std::to_string(misses) + " of 50 rows differ)");
+            // The saved model loads and its left-out feature adds nothing,
+            // whatever its value (none, here).
+            cyxwiz::ClassicModelPredictorOperator saved_predictor;
+            Check(saved_predictor.Configure({{"model_path", left_out_path.string()}, {"prediction_col", "scored"}}, error),
+                  "the predictor configures for the saved model: " + error);
+            const auto features_only = TimeToEventTable(false);
+            auto saved_scored = saved_predictor.Apply(arrow::Table::Make(
+                arrow::schema({arrow::field("one", arrow::float64()), features_only->schema()->field(0), features_only->schema()->field(1),
+                               features_only->schema()->field(2)}),
+                {Doubles(std::vector<double>(50, NAN)), features_only->column(0)->chunk(0), features_only->column(1)->chunk(0),
+                 features_only->column(2)->chunk(0)}));
+            Check(saved_scored.ok(), "the saved model with a left-out feature loads and scores: " + saved_scored.status().ToString());
+            if (saved_scored.ok()) {
+                int saved_misses = 0;
+                for (int64_t i = 0; i < 50; ++i)
+                    saved_misses += !(std::abs(At(*saved_scored, "scored", i) - At(*plain_fit, "risk", i)) < 1e-12);
+                Check(saved_misses == 0, "the saved model's risk takes nothing from its left-out feature (" +
+                                             std::to_string(saved_misses) + " of 50 rows differ)");
+            }
+        }
+    }
+    // Every feature constant: nothing is left to fit, refused in words.
+    auto all_constant = TimeToEventTable(false);
+    for (const char* name : {"x1", "x2", "x3"}) {
+        const int at = all_constant->schema()->GetFieldIndex(name);
+        all_constant = *all_constant->SetColumn(at, arrow::field(name, arrow::float64()),
+                                                std::make_shared<arrow::ChunkedArray>(Doubles(std::vector<double>(50, 2.0))));
+    }
+    message = apply(plain, all_constant);
+    Check(message.find("every feature ('x1', 'x2', 'x3') has the same value in every row, so nothing is left to fit") !=
+              std::string::npos,
+          "every feature constant is refused by name: " + message);
     message = apply({{"target_col", "duration"}, {"event_column", "event"}, {"prediction_col", "x3"}},
                     TimeToEventTable(false));
     Check(message.find("already in the table") != std::string::npos, "a risk column name in use is refused: " + message);

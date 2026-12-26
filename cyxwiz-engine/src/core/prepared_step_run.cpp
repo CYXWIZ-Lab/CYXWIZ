@@ -209,6 +209,8 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
     }
     out.ok = true;
     out.dataset = result->second;
+    for (const auto& [id, facts] : executor.GetNodeRunFacts())
+        if (!facts.outcome.empty()) out.outcomes[id - (run_override ? own.offset : 0)] = facts.outcome;
     if (run_override) {
         if (keep_owner) keep_owner->AdoptOwnership(executor);
         else executor.ReleaseAll({out.dataset});

@@ -8,6 +8,9 @@
 //  - the validation part is within one row of the asked share;
 //  - the same seed gives the same plan, each repeat another;
 //  - given folds are kept, and bad settings are refused in words;
+//  - a split stratified by an event column with missing events is made,
+//    each part keeping its share of events and of missing rows, and a
+//    missing label is refused naming its column;
 //  - a pipeline run with a fold leaves the test rows out and marks the rest
 //    as the plan says, and its steps learn from the fold's training rows.
 #include "oracle/oracle_test.h"
@@ -26,6 +29,7 @@
 #include <parquet/arrow/writer.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -196,6 +200,62 @@ int main() {
         Check(by_text.ok() && *by_text == std::vector<int>({2, 0, 1, 2, -1}), "text classes in class-name order, a missing value -1");
         Check(by_number.ok() && *by_number == std::vector<int>({1, 0, 1, 2, -1}), "numbers by value, a missing value -1");
         Check(!cyxwiz::StrataOfColumn(table, "none").ok(), "a missing column refused");
+    }
+
+    std::cout << "a split stratified by an event column with missing values\n";
+    {
+        // A missing event (empty, or NaN) is a class of its own, as in the
+        // folds' strata: the split is made and each part keeps its share of
+        // events, of non-events and of missing rows (each within one row). A
+        // missing label is still refused, naming its column.
+        arrow::DoubleBuilder event, label;
+        const size_t rows = 200;
+        for (size_t i = 0; i < rows; ++i) {
+            if (i % 10 == 3) (void)event.AppendNull();
+            else if (i % 10 == 7) (void)event.Append(NAN);
+            else (void)event.Append(i % 3 == 0 ? 1.0 : 0.0);
+            (void)(i == 11 ? label.AppendNull() : label.Append(static_cast<double>(i % 2)));
+        }
+        std::shared_ptr<arrow::Array> event_array, label_array;
+        (void)event.Finish(&event_array);
+        (void)label.Finish(&label_array);
+        const auto table = arrow::Table::Make(
+            arrow::schema({arrow::field("event", arrow::float64()), arrow::field("label", arrow::float64())}),
+            {event_array, label_array});
+        cyxwiz::SplitPartitionOptions split;
+        split.label_column = "label";
+        split.train_split = 0.7f;
+        split.val_split = 0.15f;
+        split.test_split = 0.15f;
+        split.stratified = true;
+        split.stratify_column = "event";
+        const auto marked = cyxwiz::AddSplitPartitionColumn(table, split);
+        Check(marked.ok(), std::string("a missing event does not stop a split stratified by the event column") +
+                               (marked.ok() ? "" : ": " + marked.status().message()));
+        if (marked.ok()) {
+            const auto parts = cyxwiz::PartitionValues(*marked);
+            const double share[3] = {0.7, 0.15, 0.15};
+            std::map<int, std::array<int, 3>> per_class;  // 1 event, 0 none, -1 missing
+            std::map<int, int> class_rows;
+            for (size_t i = 0; i < rows && i < parts.size(); ++i) {
+                const int cls = i % 10 == 3 || i % 10 == 7 ? -1 : i % 3 == 0 ? 1 : 0;
+                ++per_class[cls][static_cast<size_t>(parts[i])];
+                ++class_rows[cls];
+            }
+            bool kept = parts.size() == rows && per_class.size() == 3;
+            std::string counts;
+            for (const auto& [cls, in_part] : per_class) {
+                for (size_t p = 0; p < 3; ++p)
+                    kept = kept && std::abs(in_part[p] - class_rows[cls] * share[p]) <= 1.0;
+                counts += " " + std::to_string(cls) + ":" + std::to_string(in_part[0]) + "/" + std::to_string(in_part[1]) +
+                          "/" + std::to_string(in_part[2]);
+            }
+            Check(kept, "each part keeps its share of events, non-events and missing events:" + counts);
+        }
+        split.stratify_column.clear();
+        const auto refused = cyxwiz::AddSplitPartitionColumn(table, split);
+        Check(!refused.ok() && refused.status().message().find("'label'") != std::string::npos,
+              "a missing label is still refused, naming its column: " + refused.status().message());
     }
 
     std::cout << "a pipeline run with a fold\n";

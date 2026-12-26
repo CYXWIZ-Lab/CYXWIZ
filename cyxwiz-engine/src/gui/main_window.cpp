@@ -3789,12 +3789,13 @@ void MainWindow::SetDefaultPanelVisibility(bool force) {
     spdlog::debug("Default panel visibility set - showing only core panels");
 }
 
-std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                            const std::vector<int>& readers) {
     if (!data_input_loads_.empty()) return data_input_loads_names_;
     if (!node_editor_) return {};
-    const auto ids = cyxwiz::CollectDataInputsToLoad(nodes, links, [](const std::string& name) {
-        return cyxwiz::loaders::GetByRegisteredDataset(name) != nullptr;
-    });
+    const auto ids = cyxwiz::CollectDataInputsToLoad(
+        nodes, links, [](const std::string& name) { return cyxwiz::loaders::GetByRegisteredDataset(name) != nullptr; },
+        readers);
     std::string names;
     for (const int id : ids) {
         MLNode* node = node_editor_->GetNodeForConfiguration(id);
@@ -3906,7 +3907,7 @@ void MainWindow::PollDataInputLoads() {
     }
     if (busy) return;
     std::vector<cyxwiz::ValidationIssue> failures;
-    std::string failed_names;
+    std::string failed_names, load_reasons;
     for (const auto& load : data_input_loads_) {
         const MLNode* node = node_editor_ ? node_editor_->GetNodeForConfiguration(load.node_id) : nullptr;
         const auto name = node ? node->parameters.find("dataset_name") : std::map<std::string, std::string>::const_iterator{};
@@ -3915,6 +3916,7 @@ void MainWindow::PollDataInputLoads() {
         failures.push_back({cyxwiz::IssueLevel::Error, load.node_id, load.node_name,
                             "Could not load the data: " + why, ""});
         failed_names += (failed_names.empty() ? "" : ", ") + load.node_name;
+        load_reasons += (load_reasons.empty() ? "" : "; ") + load.node_name + " (" + why + ")";
     }
     data_input_loads_.clear();
     data_input_loads_names_.clear();
@@ -3944,6 +3946,13 @@ void MainWindow::PollDataInputLoads() {
     const auto links = node_editor_->GetLinks();
     if (!failures.empty()) {
         spdlog::error("Could not load {}", failed_names);
+        // A cross-validation that trains nothing is never compiled: its view
+        // says why the data did not load, with no compile report.
+        if (train && marked_launch_ && marked_launch_->without_training) {
+            EndTrainLaunch("Not started: could not load " + load_reasons + ".");
+            debugger_not_started("could not load " + load_reasons + ".");
+            return;
+        }
         BuildCompileResult(nodes, links);
         // The load's reason replaces the compiler's "open the node and click
         // Apply" for those nodes: Apply would fail the same way.
@@ -3957,7 +3966,10 @@ void MainWindow::PollDataInputLoads() {
         ShowCompileReport(train ? cyxwiz::compile_report::Mode::TrainBlocked : cyxwiz::compile_report::Mode::DebugBlocked,
                           "the data could not be loaded");
         if (train) {
-            if (training_plot_panel_) training_plot_panel_->SetPreparationFailed("Could not load " + failed_names);
+            // Only a dashboard this launch put in its preparation state (a
+            // cross-validation that trains nothing leaves it alone).
+            if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+                training_plot_panel_->SetPreparationFailed("Could not load " + failed_names);
             EndTrainLaunch("Not started: could not load " + failed_names + " (the compile report says why).");
         }
         debugger_not_started("could not load " + failed_names + " (the compile report says why).");
@@ -3990,8 +4002,23 @@ void MainWindow::StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, co
     cyxwiz::CrossValidationGraph graph{node_editor_->GetNodes(), node_editor_->GetLinks(),
                                        {project.GetProjectRoot(), project.GetArtifactsPath(), project.GetExportsPath(),
                                         project.GetIngestionCachePath()}};
+    const FoldsLaunch launch{view, settings, results_table, graph};
     marked_launch_ = MarkedLaunch{view->IsLearningCurve() ? "Learning curve" : "Cross-validation",
-                                  MakeFoldsDispatch(FoldsLaunch{view, settings, results_table, graph}), stop_view};
+                                  MakeFoldsDispatch(launch), stop_view};
+    // A graph that trains nothing and whose Data Split's rows come through a
+    // Cox Model: after the data loads, its folds run the data steps alone,
+    // with no compile gate (TOFIX272 272.3). They read the graph as it is
+    // after the loads: loading a Data Input can rename its dataset.
+    if (cyxwiz::FittedModelStepOf(graph.nodes, graph.links))
+        marked_launch_->without_training = [this, launch](const std::vector<MLNode>& nodes,
+                                                          const std::vector<NodeLink>& links) {
+            FoldsLaunch loaded = launch;
+            loaded.graph.nodes = nodes;
+            loaded.graph.links = links;
+            StartFoldsTask(loaded, [loaded](const cyxwiz::CrossValidationCallbacks& callbacks) {
+                return cyxwiz::RunFittedModelCrossValidation(loaded.graph, loaded.settings, callbacks);
+            });
+        };
     view->Started();
     StartTrainingFromGraph(graph.nodes, graph.links);
 }
@@ -4013,52 +4040,66 @@ std::optional<MainWindow::FoldsNode> MainWindow::FindFoldsNode(bool learning_cur
 
 std::string MainWindow::AddFoldsNode(bool learning_curve, const cyxwiz::CrossValidationSettings& settings) {
     if (!node_editor_) return "No graph is open.";
-    std::vector<const MLNode*> inputs;
-    for (const auto& n : node_editor_->GetNodes())
-        if (n.type == NodeType::DataInput) inputs.push_back(&n);
-    if (inputs.size() != 1)
-        return inputs.empty() ? "The graph has no Data Input to put it after."
-                              : "The graph has several Data Inputs: add the node from the palette after the one it trains from.";
+    const auto& nodes = node_editor_->GetNodes();
+    const auto& links = node_editor_->GetLinks();
+    // After the Data Input the training rows come from, as the folds read it
+    // (a Test input on the Data Split is not it); a graph with no training
+    // rows yet: after its only Data Input.
+    const char* const several =
+        "The graph has several Data Inputs: add the node from the palette after the one it trains from.";
+    const MLNode* input = nullptr;
+    if (std::string error; !cyxwiz::OneTrainingSource(nodes, links, cyxwiz::TrainingInputFeeder(nodes, links), input, error))
+        return several;
+    if (!input) {
+        for (const auto& n : nodes) {
+            if (n.type != NodeType::DataInput) continue;
+            if (input) return several;
+            input = &n;
+        }
+    }
+    if (!input) return "The graph has no Data Input to put it after.";
     const char* name = learning_curve ? "Learning Curves" : "Cross-Validation";
-    node_editor_->RequestStepAfter(inputs.front()->id, learning_curve ? NodeType::LearningCurvesNode : NodeType::CrossValidationNode,
-                                   name,
+    const std::string after = input->name;  // the request may move the nodes
+    node_editor_->RequestStepAfter(input->id, learning_curve ? NodeType::LearningCurvesNode : NodeType::CrossValidationNode, name,
                                    cyxwiz::TrainingEvaluationOperator::ParametersFromSettings(
                                        learning_curve, settings, cyxwiz::TrainingEvaluationOperator::DefaultResultsTable(learning_curve)));
-    return std::string("Added a ") + name + " node after \"" + inputs.front()->name +
+    return std::string("Added a ") + name + " node after \"" + after +
            "\": the graph keeps these settings, and Run uses them from now on.";
 }
 
 cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
     if (!node_editor_) return {};
     const auto& nodes = node_editor_->GetNodes();
-    cyxwiz::folds_view::GraphTarget target = cyxwiz::folds_view::GraphTargetOf(nodes);
+    cyxwiz::folds_view::GraphTarget target = cyxwiz::folds_view::GraphTargetOf(nodes, node_editor_->GetLinks());
     if (target.kind != cyxwiz::CrossValidationTarget::TimeToEvent) return target;
-    // The one Data Input's table, when it is in memory, and its event column
-    // (the Data Split's wins, as at compile).
+    // The table of the Data Input the training rows come from (a Test input
+    // on the Data Split is not it), as the folds read it, when it is in
+    // memory, and its event column (the Data Split's wins, as at compile).
+    const auto& links = node_editor_->GetLinks();
     const MLNode* input = nullptr;
+    if (std::string error;
+        !cyxwiz::OneTrainingSource(nodes, links, cyxwiz::TrainingInputFeeder(nodes, links), input, error) || !input)
+        return target;
     const MLNode* split = nullptr;
-    for (const auto& n : nodes) {
-        if (n.type == NodeType::DataInput) {
-            if (input) return target;
-            input = &n;
-        }
+    for (const auto& n : nodes)
         if (n.type == NodeType::DataSplit && !split) split = &n;
-    }
-    if (!input) return target;
     const auto param = [](const MLNode& n, const char* key) {
         const auto it = n.parameters.find(key);
         return it == n.parameters.end() ? std::string() : it->second;
     };
-    const std::string event_column = cyxwiz::training_input::EventColumnOf(*input, split);
+    // A fitted-model graph's: its Cox Model's.
+    const std::string event_column =
+        target.fitted ? target.fitted->event_column : cyxwiz::training_input::EventColumnOf(*input, split);
     std::string dataset_name = param(*input, "dataset_name");
     if (dataset_name.empty()) dataset_name = param(*input, "dataset");
     const auto dataset = dataset_name.empty() ? nullptr : cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
     const auto table = dataset ? dataset->GetArrowTable() : nullptr;
     if (!table || event_column.empty()) return target;
+    if (target.fitted) target.fold_events_column = cyxwiz::FittedFoldEventsColumn(*table, *target.fitted, *input);
     if (folds_event_count_.dataset != dataset_name || folds_event_count_.table.lock() != table ||
         folds_event_count_.event_column != event_column) {
         folds_event_count_ = {dataset_name, table, event_column, -1, {}};
-        const std::string label = param(*input, "label_column");
+        const std::string label = target.fitted ? target.fitted->time_column : param(*input, "label_column");
         for (const auto& field : table->schema()->fields())
             if (field->name() != label && field->name() != event_column && field->name() != cyxwiz::kSplitPartitionColumn)
                 folds_event_count_.columns.push_back(field->name());
@@ -4138,9 +4179,8 @@ void MainWindow::ReleaseOtherGraphsFoldsTables() {
 // The last step of a marked launch: the prepared table to the runner, on a
 // task that reports into the view.
 ::gui::GraphTrainingDispatch MainWindow::MakeFoldsDispatch(const FoldsLaunch& launch) {
-    const std::weak_ptr<int> lifetime = test_callback_lifetime_;
-    return [this, launch, lifetime](cyxwiz::TrainingConfiguration config, int epochs, int batch_size,
-                                    std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) -> bool {
+    return [this, launch](cyxwiz::TrainingConfiguration config, int epochs, int batch_size,
+                          std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) -> bool {
         if (cyxwiz::TrainingManager::Instance().IsTrainingActive())
             throw std::runtime_error("Train is running; run this again when it has finished.");
         // The launcher wrote the prepared table and its label into the configuration.
@@ -4151,59 +4191,65 @@ void MainWindow::ReleaseOtherGraphsFoldsTables() {
         if (!dataset && !config.HasFields())
             throw std::runtime_error("Cross-validation reads the prepared table from memory, and '" + dataset_name +
                                      "' is kept on disk. Raise the data budget (Preferences) or use fewer rows.");
-        const std::shared_ptr<cyxwiz::FoldsView> view = launch.view;
-        const cyxwiz::CrossValidationSettings settings = launch.settings;
-        const std::string results_table = launch.results_table;
-        const std::string name = settings.train_shares.empty() ? "Cross-validation" : "Learning curve";
-        const std::string run_graph = OpenGraphIdentity();
-        folds_task_ = cyxwiz::AsyncTaskManager::Instance().RunAsync(
-            name,
-            [this, lifetime, view, settings, config, dataset, label_column, epochs, batch_size, name, results_table, run_graph,
-             graph = launch.graph](cyxwiz::LambdaTask& task) {
-                cyxwiz::CrossValidationCallbacks callbacks;
-                callbacks.should_cancel = [&task] { return task.ShouldStop(); };
-                callbacks.on_progress = [&task, view, name](const cyxwiz::CrossValidationProgress& p) {
-                    view->Progress(p);
-                    const float done = (static_cast<float>(p.run - 1) +
-                                        (p.epochs > 0 ? static_cast<float>(p.epoch) / static_cast<float>(p.epochs) : 0.0f)) /
-                                       static_cast<float>(std::max(1, p.runs));
-                    task.ReportProgress(done, name + ": " +
-                                                  (p.repeats > 1 ? "repeat " + std::to_string(p.repeat) + " of " +
-                                                                       std::to_string(p.repeats) + ", "
-                                                                 : std::string()) +
-                                                  "fold " + std::to_string(p.fold) + " of " + std::to_string(p.folds));
-                };
-                callbacks.on_run = [view](const cyxwiz::CrossValidationRun& run) { view->FoldDone(run); };
-                // RunCrossValidation reports every failure in its outcome; the
-                // view hears how the run ended in every case, so it never
-                // stays "running" after a failed task.
-                cyxwiz::CrossValidationOutcome outcome =
-                    cyxwiz::RunCrossValidation(config, dataset, label_column, epochs, batch_size, settings, callbacks, &graph);
-                // The run's table, for the node's second pin and any reader (as test_predictions is).
-                if (outcome.ok) {
-                    if (auto table = cyxwiz::CrossValidationTable(outcome)) {
-                        cyxwiz::AsyncTaskManager::Instance().PostToMainThread(
-                            [this, lifetime, table, results_table, run_graph]() {
-                                cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, results_table);
-                                if (lifetime.expired()) return;
-                                std::erase_if(folds_results_tables_,
-                                              [&](const FoldsResultsTable& kept) { return kept.name == results_table; });
-                                folds_results_tables_.push_back({results_table, table, run_graph});
-                            });
-                    }
-                }
-                const bool failed = !outcome.ok && !outcome.cancelled;
-                const std::string why = outcome.error;
-                view->Finished(std::move(outcome));
-                if (failed) task.MarkFailed(why);
-            },
-            nullptr,
-            [this, lifetime](bool, const std::string&) {
-                if (!lifetime.expired()) folds_task_ = 0;
-            },
-            lifetime);
+        StartFoldsTask(launch, [config, dataset, label_column, epochs, batch_size, launch](
+                                   const cyxwiz::CrossValidationCallbacks& callbacks) {
+            return cyxwiz::RunCrossValidation(config, dataset, label_column, epochs, batch_size, launch.settings, callbacks,
+                                              &launch.graph);
+        });
         return true;
     };
+}
+
+void MainWindow::StartFoldsTask(const FoldsLaunch& launch, FoldsRun run) {
+    const std::weak_ptr<int> lifetime = test_callback_lifetime_;
+    const std::shared_ptr<cyxwiz::FoldsView> view = launch.view;
+    const std::string results_table = launch.results_table;
+    const std::string name = launch.settings.train_shares.empty() ? "Cross-validation" : "Learning curve";
+    const std::string run_graph = OpenGraphIdentity();
+    folds_task_ = cyxwiz::AsyncTaskManager::Instance().RunAsync(
+        name,
+        [this, lifetime, view, run = std::move(run), name, results_table, run_graph](cyxwiz::LambdaTask& task) {
+            cyxwiz::CrossValidationCallbacks callbacks;
+            callbacks.should_cancel = [&task] { return task.ShouldStop(); };
+            callbacks.on_progress = [&task, view, name](const cyxwiz::CrossValidationProgress& p) {
+                view->Progress(p);
+                const float done = (static_cast<float>(p.run - 1) +
+                                    (p.epochs > 0 ? static_cast<float>(p.epoch) / static_cast<float>(p.epochs) : 0.0f)) /
+                                   static_cast<float>(std::max(1, p.runs));
+                task.ReportProgress(done, name + ": " +
+                                              (p.repeats > 1 ? "repeat " + std::to_string(p.repeat) + " of " +
+                                                                   std::to_string(p.repeats) + ", "
+                                                             : std::string()) +
+                                              "fold " + std::to_string(p.fold) + " of " + std::to_string(p.folds));
+            };
+            callbacks.on_run = [view](const cyxwiz::CrossValidationRun& done) { view->FoldDone(done); };
+            // The runner reports every failure in its outcome; the view hears
+            // how the run ended in every case, so it never stays "running"
+            // after a failed task.
+            cyxwiz::CrossValidationOutcome outcome = run(callbacks);
+            // The run's table, for the node's second pin and any reader (as test_predictions is).
+            if (outcome.ok) {
+                if (auto table = cyxwiz::CrossValidationTable(outcome)) {
+                    cyxwiz::AsyncTaskManager::Instance().PostToMainThread(
+                        [this, lifetime, table, results_table, run_graph]() {
+                            cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, results_table);
+                            if (lifetime.expired()) return;
+                            std::erase_if(folds_results_tables_,
+                                          [&](const FoldsResultsTable& kept) { return kept.name == results_table; });
+                            folds_results_tables_.push_back({results_table, table, run_graph});
+                        });
+                }
+            }
+            const bool failed = !outcome.ok && !outcome.cancelled;
+            const std::string why = outcome.error;
+            view->Finished(std::move(outcome));
+            if (failed) task.MarkFailed(why);
+        },
+        nullptr,
+        [this, lifetime](bool, const std::string&) {
+            if (!lifetime.expired()) folds_task_ = 0;
+        },
+        lifetime);
 }
 
 void MainWindow::StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> nodes, std::vector<NodeLink> links) {
@@ -4359,15 +4405,38 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         return;
     }
     // A reopened project keeps each Data Input's settings, not its loaded
-    // data: load what training needs first, then train.
-    if (const std::string loading = StartDataInputLoads(nodes, links); !loading.empty()) {
-        spdlog::info("Train: loading {} first; training starts when it is loaded", loading);
+    // data: load what training needs first, then train. A cross-validation
+    // that trains nothing reads its Data Split's training rows (the node
+    // that feeds them), not a Data Loader's: a Test input on the Split is
+    // read by no fold, so it neither loads nor blocks the run.
+    std::vector<int> readers;
+    if (marked && marked->without_training)
+        if (const int feeder = cyxwiz::TrainingInputFeeder(nodes, links); feeder >= 0) readers.push_back(feeder);
+    if (const std::string loading = StartDataInputLoads(nodes, links, readers); !loading.empty()) {
         train_after_loads_ = true;
-        if (training_plot_panel_) {
-            training_plot_panel_->SetPreparationState(true, "Loading " + loading + " before training...", 0.01f);
-            training_plot_panel_->SetVisible(true);
+        // A cross-validation that trains nothing leaves the Training
+        // Dashboard as it is (the last run's figures): its own view says the
+        // data loads.
+        if (marked && marked->without_training) {
+            spdlog::info("{}: loading {} first; the folds start when it is loaded", marked->what, loading);
+        } else {
+            spdlog::info("Train: loading {} first; training starts when it is loaded", loading);
+            if (training_plot_panel_) {
+                training_plot_panel_->SetPreparationState(true, "Loading " + loading + " before training...", 0.01f);
+                training_plot_panel_->SetVisible(true);
+            }
         }
         launch_waiting = true;
+        return;
+    }
+    // A graph that trains nothing (a cross-validation of the Cox Model before
+    // its Data Split): nothing to compile, no table to prepare up front. Its
+    // folds run the data steps each on their own task, each step under the
+    // pipeline run's own data checks and memory guard.
+    if (marked && marked->without_training) {
+        marked_launch_.reset();
+        spdlog::info("{} started (the graph's data steps, fold by fold; nothing trains)", marked->what);
+        marked->without_training(nodes, links);
         return;
     }
 

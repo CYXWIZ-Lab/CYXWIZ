@@ -81,6 +81,25 @@ arrow::Result<std::vector<char>> EventsOfColumn(const std::shared_ptr<arrow::Tab
 
 struct SplitPartitionOptions;
 
+// The shared split rule's options for a table under the graph's policy, as
+// the pipeline run marks the table's rows: stratified by the policy's column
+// (a time-to-event graph's event column, else the label) only when the table
+// has it; by its fallback (stratify_fallback_column) when the table has only
+// that.
+SplitPartitionOptions SplitOptionsOf(const TrainingSplitPolicy& policy, const arrow::Table& table,
+                                     const std::string& log_context);
+
+// A table's fold plan under a fold block, as MarkFoldRows makes it: each
+// row's fold in the block's repeat (kFoldOut for the rows `split` puts in
+// Test), and the validation part's strata (FoldMarks' `stratum`).
+struct TableFoldPlan {
+    FoldPlanSettings settings;
+    std::vector<int> fold_of_row;
+    std::vector<int> validation_strata;
+};
+arrow::Result<TableFoldPlan> FoldPlanOfTable(const std::shared_ptr<arrow::Table>& table, const SplitPartitionOptions& split,
+                                             const TrainingSplitFold& fold, const std::string& log_context);
+
 // A training input's source rows marked for one fold (the pipeline run's
 // marks with a TrainingSplitFold): the rows `split` puts in Test are left
 // out, the others carry the fold's marks in "__partition__" (replacing any).

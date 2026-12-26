@@ -119,6 +119,10 @@ private:
 
     std::string note_;
     bool note_failed_ = false;
+    // note_ says Add to the graph added the node: it goes when the node,
+    // once there, is gone (Ctrl+Z on the canvas, or deleted).
+    enum class AddedNode { None, Waiting, Seen };
+    AddedNode added_node_ = AddedNode::None;
     std::optional<CrossValidationSettings> pending_run_;  // pressed this frame (called after the lock)
     bool run_requested_ = false;                          // Train menu
     bool pending_cancel_ = false;
