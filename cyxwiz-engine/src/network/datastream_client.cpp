@@ -200,11 +200,12 @@ TrustLevel DataStreamClient::ConvertTrustLevel(cyxcloud::datastream::TrustLevel 
 }
 
 // What people typed goes to the screen, the log and the project: these
-// conversions make one line of it, whatever the server let through.
+// conversions make one line of it, whatever the server let through. An id
+// stays as it came: it is sent back to the server.
 
 CloudDatasetInfo DataStreamClient::ConvertDatasetInfo(const cyxcloud::datastream::DatasetInfo& proto) {
     CloudDatasetInfo info;
-    info.id = OneLineText(proto.id());
+    info.id = proto.id();
     info.name = OneLineText(proto.name());
     info.owner_id = proto.owner_id();
     info.description = OneLineText(proto.description());
@@ -232,7 +233,7 @@ CloudDatasetInfo DataStreamClient::ConvertDatasetInfo(const cyxcloud::datastream
 
 CloudFileInfo DataStreamClient::ConvertFileInfo(const cyxcloud::datastream::DatasetFileInfo& proto) {
     CloudFileInfo info;
-    info.id = OneLineText(proto.id());
+    info.id = proto.id();
     info.path = OneLineText(proto.path_in_dataset());
     info.size_bytes = proto.size_bytes();
     info.file_index = proto.file_index();
@@ -246,14 +247,14 @@ CloudFileInfo DataStreamClient::ConvertFileInfo(const cyxcloud::datastream::Data
 
 PublicDatasetInfo DataStreamClient::ConvertPublicDatasetInfo(const cyxcloud::datastream::PublicDatasetInfo& proto) {
     PublicDatasetInfo info;
-    info.id = OneLineText(proto.id());
+    info.id = proto.id();
     info.name = OneLineText(proto.name());
     info.version = OneLineText(proto.version());
     info.official_url = OneLineText(proto.official_url());
     info.paper_url = OneLineText(proto.paper_url());
     info.license = OneLineText(proto.license());
     info.cached = proto.cached();
-    info.cached_dataset_id = OneLineText(proto.cached_dataset_id());
+    info.cached_dataset_id = proto.cached_dataset_id();
     info.description = OneLineText(proto.description());
     info.total_size_bytes = proto.total_size_bytes();
     info.file_count = proto.file_count();

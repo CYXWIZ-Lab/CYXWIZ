@@ -25,10 +25,11 @@ namespace pb = cyxcloud::datastream;
 inline constexpr int64_t kDay = 24 * 3600;
 inline constexpr int64_t kMb = 1024 * 1024;
 inline constexpr int kPublicRows = 500;     // the longest public list
+inline constexpr int kOlderRows = 100;      // an older gateway's list when no limit is asked for
 inline constexpr int kPublicDatasets = 100;  // of one account
 
 struct Dataset {
-    std::string id, name, owner, description, license, source_path, username;
+    std::string id, name, owner, description, license, source_path, username, schema;
     std::string verified_by, official_url;
     int64_t bytes = 0;
     int32_t files = 1;
@@ -94,12 +95,13 @@ public:
         // What is listed is what there was when the call came in, however long the answer takes.
         const std::vector<Dataset> then = datasets;
         if (auto status = Enter(context, "ListDatasets", lock, who); !status.ok()) return status;
+        const int limit_rows = request->limit() > 0 ? request->limit() : older ? kOlderRows : static_cast<int>(then.size());
         int total = 0;
         for (const Dataset& d : then) {
             const bool shared = request->include_shared() && d.shares.count(who) > 0;
             if (d.removed || (d.owner != who && !shared)) continue;
             ++total;
-            if (total <= request->offset() || response->datasets_size() >= request->limit()) continue;
+            if (total <= request->offset() || response->datasets_size() >= limit_rows) continue;
             Fill(d, who, *response->add_datasets());
         }
         response->set_total_count(total);
@@ -121,6 +123,7 @@ public:
         const Dataset* d = Find(request->dataset_id());
         if (!d || (d->owner != who && !d->shares.count(who) && !d->is_public)) return NotFound();
         Fill(*d, who, *response->mutable_dataset());
+        response->mutable_dataset()->set_schema_json(d->schema);  // no list has it
         for (const auto& path : d->paths) *response->add_files() = path;
         return grpc::Status::OK;
     }
@@ -159,6 +162,15 @@ public:
             row.set_published_by(d.username);
         }
         return grpc::Status::OK;
+    }
+
+    // It holds no bytes to stream: this is for what a refusal says.
+    grpc::Status StreamBatches(grpc::ServerContext* context, const pb::StreamBatchesRequest*,
+                               grpc::ServerWriter<pb::BatchResponse>*) override {
+        std::unique_lock<std::mutex> lock(mutex_);
+        std::string who;
+        if (auto status = Enter(context, "StreamBatches", lock, who); !status.ok()) return status;
+        return NotFound();
     }
 
     grpc::Status DeleteDataset(grpc::ServerContext* context, const pb::DeleteDatasetRequest* request,

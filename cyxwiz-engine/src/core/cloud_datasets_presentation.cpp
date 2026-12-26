@@ -89,6 +89,9 @@ bool IsOlder(const CloudDatasetInfo& dataset) { return dataset.visibility.empty(
 // Made from files in the account's Drive: a deletion takes the dataset, never
 // the files, so nothing may promise that they are erased.
 bool IsFromDrive(const CloudDatasetInfo& dataset) { return !dataset.source_path.empty(); }
+// From before CyxCloud recorded the folder: the other files may be uploads,
+// which a deletion does erase.
+bool IsPartlyFromDrive(const CloudDatasetInfo& dataset) { return dataset.source_path == "/"; }
 
 void AddFact(std::vector<Fact>& facts, const char* key, std::string value) {
     if (!value.empty()) facts.push_back({key, std::move(value)});
@@ -256,6 +259,10 @@ std::vector<size_t> Pick(std::span<const CloudDatasetInfo> datasets, const Filte
     return rows;
 }
 
+void OwnFirst(std::vector<CloudDatasetInfo>& datasets) {
+    std::stable_partition(datasets.begin(), datasets.end(), [](const CloudDatasetInfo& d) { return d.owned; });
+}
+
 std::string CutListText(size_t listed, size_t left_out) {
     if (left_out == 0) return {};
     return "Only " + Thousands(static_cast<int64_t>(listed)) + " of your " +
@@ -276,13 +283,13 @@ std::vector<Fact> DetailFacts(const CloudDatasetInfo& dataset, int64_t now) {
     AddFact(facts, "Who can see it", WhoCell(dataset, now).text);
     AddFact(facts, "License", dataset.license);
     AddFact(facts, "Shared by", dataset.published_by);
-    AddFact(facts, "In your Drive", dataset.source_path);
+    AddFact(facts, "In your Drive", IsPartlyFromDrive(dataset) ? "Some of its files" : dataset.source_path);
     AddFact(facts, "Trust", TrustCell(TrustOf(dataset)).text);
     AddFact(facts, "Size", SizeText(dataset.total_size_bytes));
     AddFact(facts, "Files", Thousands(dataset.file_count));
     AddFact(facts, "Version", std::to_string(dataset.version));
     AddFact(facts, "Created", DayText(dataset.created_at));
-    AddFact(facts, "ID", dataset.id);
+    AddFact(facts, "ID", OneLineText(dataset.id));
     return facts;
 }
 
@@ -483,6 +490,11 @@ Removal MakeRemoval(const CloudDatasetInfo& dataset, int64_t limit_bytes) {
                     (limit_bytes > 0 ? SizeText(limit_bytes) : std::string("storage")) +
                     ". Only CYXWIZ can take it down.",
                 "Remove from my list"};
+    if (IsPartlyFromDrive(dataset))
+        return {"Delete " + dataset.name + "?",
+                "Some of its files are in your Drive and stay there. Any others are erased everywhere, which cannot be "
+                "undone. Nobody else can read them any more.",
+                "Delete"};
     if (IsFromDrive(dataset))
         return {"Delete " + dataset.name + "?",
                 "The files stay in your Drive. Nobody else can read them any more.", "Delete"};
@@ -520,6 +532,7 @@ std::string PrivateAgainNotice(const CloudDatasetInfo& dataset) {
 
 std::string RemovedNotice(const CloudDatasetInfo& dataset, bool still_public) {
     if (still_public) return dataset.name + " left your list. It is still public.";
+    if (IsPartlyFromDrive(dataset)) return dataset.name + " is deleted. Its files in your Drive are still there.";
     if (IsFromDrive(dataset)) return dataset.name + " is deleted. Its files are still in your Drive.";
     return dataset.name + (IsOlder(dataset) ? " is deleted." : " is deleted everywhere.");
 }

@@ -19,7 +19,7 @@ namespace view = cyxwiz::cloud_datasets_view;
 
 namespace {
 
-constexpr int kPage = 100;       // the gateway's own page size
+
 constexpr size_t kMaxRows = 5000;
 constexpr auto kTypingPause = std::chrono::milliseconds(300);
 
@@ -149,7 +149,6 @@ void CloudBrowserPanel::Start(Job job) {
                 spdlog::error("Cloud Browser: {}", e.what());
                 apply = [this] {
                     dialog_.busy = false;
-                    public_running_ = false;
                     Say(view::Sentence({network::CloudProblem::Other, {}}), true);
                 };
             }
@@ -170,13 +169,19 @@ CloudBrowserPanel::MineAnswer CloudBrowserPanel::FetchMine(const Cloud& cloud) {
     answer.number = ++*cloud.listings;
     std::unordered_set<std::string> seen;  // a list that changes between two pages repeats a dataset
     int total = 0;
-    for (int offset = 0; offset == 0 || (offset < total && answer.datasets.size() < kMaxRows); offset += kPage) {
+    // One call; an older gateway answers page by page.
+    for (int offset = 0; offset == 0 || (offset < total && answer.datasets.size() < kMaxRows);) {
         std::vector<network::CloudDatasetInfo> page;
-        answer.result = cloud.client->ListDatasets(page, kPage, offset, true, &answer.storage, &total, cloud.reads.get());
+        answer.result = cloud.client->ListDatasets(page, 0, offset, true, &answer.storage, &total, cloud.reads.get());
         if (!answer.result) return answer;
         if (page.empty()) break;
+        offset += static_cast<int>(page.size());
         for (auto& dataset : page)
             if (seen.insert(dataset.id).second) answer.datasets.push_back(std::move(dataset));
+    }
+    if (answer.datasets.size() > kMaxRows) {
+        view::OwnFirst(answer.datasets);  // what others share is cut first
+        answer.datasets.resize(kMaxRows);
     }
     const size_t listed = answer.datasets.size();
     if (listed >= kMaxRows && static_cast<size_t>(total) > listed) answer.left_out = static_cast<size_t>(total) - listed;
@@ -202,7 +207,14 @@ void CloudBrowserPanel::AskPublic() {
     public_asked_ = typed_;
     Start([this, text = typed_](const Cloud& cloud) -> Apply {
         PublicAnswer answer;
-        answer.result = cloud.client->ListPublicDatasets(answer.datasets, text, cloud.reads.get());
+        answer.search = text;
+        try {
+            answer.result = cloud.client->ListPublicDatasets(answer.datasets, text, cloud.reads.get());
+        } catch (const std::exception& e) {
+            // Answered in every case: the next call waits for it.
+            spdlog::error("Cloud Browser: {}", e.what());
+            answer.result = {network::CloudProblem::Other, {}};
+        }
         return [this, answer = std::move(answer)]() mutable { Take(std::move(answer)); };
     });
 }
@@ -213,7 +225,7 @@ void CloudBrowserPanel::Take(MineAnswer answer) {
     mine_result_ = std::move(answer.result);
     if (!mine_result_) {
         // The rows that are there stay, with a word that they may be old.
-        if (!mine_.empty()) Say("Your datasets could not be refreshed. " + view::Sentence(mine_result_), true);
+        if (!mine_.empty()) Say("Your datasets could not be refreshed. " + view::Sentence(mine_result_), true, List::Mine);
         return;
     }
     mine_ = std::move(answer.datasets);
@@ -224,33 +236,37 @@ void CloudBrowserPanel::Take(MineAnswer answer) {
     for (const auto& dataset : mine_)
         if (dataset.owned) own_ids_.insert(dataset.id);
     rows_changed_ = true;
+    if (notice_old_ == List::Mine) Say({});
 }
 
 void CloudBrowserPanel::Take(PublicAnswer answer) {
     public_running_ = false;
-    if (public_loaded_ && public_answered_ == typed_ && public_asked_ != typed_) {
-        // The search was taken back meanwhile, and the rows for what is typed now are still here.
-        public_asked_ = public_answered_;
+    if (public_loaded_ && public_answered_ == typed_ && answer.search != typed_) {
+        // The search was taken back meanwhile. The rows for what is typed now
+        // are still here, but this call may have been their refresh.
+        public_due_ = true;
         return;
     }
     public_result_ = std::move(answer.result);
     if (!public_result_) {
         // What was said about a change stays; a search is what the user does now.
-        if (!public_.empty() && (notice_.empty() || public_asked_ != public_answered_))
-            Say("The public datasets could not be refreshed. " + view::Sentence(public_result_), true);
+        if (!public_.empty() && (notice_.empty() || answer.search != public_answered_))
+            Say("The public datasets could not be refreshed. " + view::Sentence(public_result_), true, List::Public);
         return;
     }
     public_ = std::move(answer.datasets);
-    public_answered_ = public_asked_;
+    public_answered_ = std::move(answer.search);
     public_loaded_ = true;
     rows_changed_ = true;
+    if (notice_old_ == List::Public) Say({});
 }
 
 // ---- Actions
 
-void CloudBrowserPanel::Say(std::string text, bool bad) {
+void CloudBrowserPanel::Say(std::string text, bool bad, List old) {
     notice_ = std::move(text);
     notice_bad_ = bad;
+    notice_old_ = old;
 }
 
 void CloudBrowserPanel::OpenDialog(DialogKind kind, const network::CloudDatasetInfo& dataset) {

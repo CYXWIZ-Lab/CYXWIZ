@@ -80,7 +80,9 @@ dataset can be listed, read and streamed by every signed-in account.
   public), `published_by` (a username, never an email address), `owned`,
   and for the owner only `owner_id`, `share_count` and `source_path`.
 - `source_path` is set when the data was made from files in the owner's
-  Drive. Deleting such a dataset leaves the files in Drive.
+  Drive. Deleting such a dataset leaves the files in Drive. `/` means that
+  the folder was not recorded: some of the files are in Drive, and deleting
+  the dataset erases the others.
 - `ListDatasetsResponse` carries what the account stores and may store:
   `storage_used_bytes` and `storage_limit_bytes` (0: no limit).
 - An account can have 1,000 datasets, and 100 of them can be public. Whoever

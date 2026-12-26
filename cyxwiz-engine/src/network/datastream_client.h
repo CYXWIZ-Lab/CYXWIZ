@@ -93,10 +93,11 @@ public:
     // These calls block: never call them on the GUI thread. Each says how it
     // ended (CloudResult reads as true when it worked).
 
-    // One page of the account's datasets, and what the account stores.
-    // `out_total` counts every page.
+    // The account's datasets, the newest first, and what the account stores.
+    // `limit` 0: all of them from `offset` on (an older gateway: at most 100).
+    // `out_total` counts them all.
     CloudResult ListDatasets(std::vector<CloudDatasetInfo>& out_datasets,
-                             int limit = 100,
+                             int limit = 0,
                              int offset = 0,
                              bool include_shared = true,
                              CloudStorage* out_storage = nullptr,

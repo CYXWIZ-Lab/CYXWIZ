@@ -77,12 +77,12 @@ void DataInputDialog::RefreshCloudDatasets() {
     auto task = std::make_shared<CloudListTask>();
     cloud_datasets_task_ = task;
     cloud_listed_ = true;
-    // The list is the first page of the account's own and shared datasets. The
-    // node's dataset may be another account's public one, or on a later page.
+    // The node's dataset may be another account's public one, which the
+    // account's list does not hold.
     const std::string node_datasets[] = {cloud_remembered_.dataset_id, cloud_selected_dataset_};
     std::thread([client, task, node_datasets] {
         std::vector<network::CloudDatasetInfo> datasets;
-        const auto listed = client->ListDatasets(datasets, 100, 0, /*include_shared=*/true);
+        const auto listed = client->ListDatasets(datasets, 0, 0, /*include_shared=*/true);
         const bool ok = static_cast<bool>(listed);
         std::string missing_id, missing;
         for (const std::string& id : node_datasets) {
@@ -98,6 +98,7 @@ void DataInputDialog::RefreshCloudDatasets() {
                 missing = cyxwiz::cloud_datasets_view::Sentence(found);
             }
         }
+        cyxwiz::cloud_datasets_view::OwnFirst(datasets);
         std::lock_guard<std::mutex> lock(task->mutex);
         if (ok) {
             for (const auto& d : datasets) task->datasets.push_back(Listed(d));

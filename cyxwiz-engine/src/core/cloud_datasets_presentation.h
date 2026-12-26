@@ -81,6 +81,9 @@ struct Filter {
 };
 // The rows to draw, as positions in `datasets`.
 std::vector<size_t> Pick(std::span<const network::CloudDatasetInfo> datasets, const Filter& filter);
+// The account's own datasets, then what others share with it, however much
+// that is. Each part keeps its order.
+void OwnFirst(std::vector<network::CloudDatasetInfo>& datasets);
 // The account has more datasets than the screen lists; empty: it lists them all.
 std::string CutListText(size_t listed, size_t left_out);
 // The gateway ends the public list at 500 rows and does not say whether there

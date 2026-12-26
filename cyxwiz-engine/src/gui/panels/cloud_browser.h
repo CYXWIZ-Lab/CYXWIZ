@@ -94,6 +94,7 @@ private:
         network::CloudStorage storage;
     };
     struct PublicAnswer {
+        std::string search;
         network::CloudResult result;
         std::vector<network::PublicDatasetInfo> datasets;
     };
@@ -161,7 +162,10 @@ private:
     bool AnyOpen() const { return dialog_.kind != DialogKind::None && !dialog_.close; }
     bool IsOpen(uint64_t serial) const { return dialog_.serial == serial && AnyOpen(); }
     void Finish(uint64_t dialog, Outcome outcome);
-    void Say(std::string text, bool bad = false);
+    enum class List { None, Mine, Public };
+    // `old`: the text says that this list could not be refreshed, and goes
+    // when it is.
+    void Say(std::string text, bool bad = false, List old = List::None);
 
     // cloud_browser_view.cpp
     void DrawToolbar(bool is_public);
@@ -230,6 +234,7 @@ private:
     std::unordered_set<std::string> reported_;
     std::string notice_;
     bool notice_bad_ = false;
+    List notice_old_ = List::None;
     bool public_tab_ = false;
     Dialog dialog_;
 };

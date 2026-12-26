@@ -39,7 +39,9 @@ struct CloudDatasetInfo {
     std::string published_by; // username
     int32_t share_count = 0;  // told to the owner only
     bool owned = false;       // the caller's own
-    std::string source_path;  // told to the owner only; not empty: made from files in the account's Drive
+    // Told to the owner only; not empty: made from files in the account's Drive.
+    // "/": nobody recorded which, and only some of the files may be from there.
+    std::string source_path;
 
     // Computed fields
     std::string GetSizeString() const;

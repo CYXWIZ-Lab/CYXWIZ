@@ -53,7 +53,8 @@ that only when you trust the account that uploaded it.
   list shows one trust level at a time. Clear **Show shared** to see only
   your own datasets.
 - The list holds up to 5,000 datasets. With more, a line above it says how
-  many are left out; search and filters do not look at those.
+  many are left out; search and filters do not look at those. What others
+  share with you is left out first.
 - Click a column title to sort; click it again to turn the order around, and
   a third time to go back to the server's order.
 - **Actions** (or a right-click on the row) opens the row's menu. **View
@@ -109,7 +110,8 @@ happen:
   every storage computer. This cannot be undone.
 - **Delete**: data you made from files in your Drive on the website. The
   dataset goes and nobody else can read it any more; the files stay in your
-  Drive.
+  Drive. If **View details** says **Some of its files** beside **In your Drive**,
+  the others are erased.
 - **Remove from my list**: data public for longer than 24 hours. It leaves
   your list, but stays available to everyone and still counts towards your
   storage.

@@ -194,6 +194,13 @@ void CheckFilterAndSort() {
     Same(names(filter), "valves,leaves,pumps,words");
     filter.sort = Column::Name;
     Same(names(filter), "valves,leaves,pumps,words");
+    std::vector<CloudDatasetInfo> mixed(4);
+    for (int i = 0; i < 4; ++i) {
+        mixed[i].id = std::to_string(i);
+        mixed[i].owned = i == 1 || i == 3;
+    }
+    OwnFirst(mixed);
+    Same(mixed[0].id + mixed[1].id + mixed[2].id + mixed[3].id, "1302");
     Same(CutListText(250, 0), "");
     Same(CutListText(5000, 1234), "Only 5,000 of your 6,234 datasets are listed here. The search and the filters look at "
                                   "these only.");
@@ -322,6 +329,16 @@ void CheckRemovalFromDrive() {
     Same(MakeRow(d, kNow).remove_label, "Remove from my list");
     Same(MakeRemoval(d, 0).button, "Remove from my list");
     Same(RemovedNotice(d, true), "factory-valves left your list. It is still public.");
+
+    // From before CyxCloud recorded the folder: the other files may be uploads.
+    d = Datasets()[0];
+    d.source_path = "/";
+    Same(MakeRow(d, kNow).remove_label, "Delete");
+    Same(MakeRemoval(d, 0).text,
+         "Some of its files are in your Drive and stay there. Any others are erased everywhere, which cannot be undone. "
+         "Nobody else can read them any more.");
+    Same(MakeRemoval(d, 0).button, "Delete");
+    Same(RemovedNotice(d, false), "factory-valves is deleted. Its files in your Drive are still there.");
 }
 
 void CheckPublicRows() {
@@ -512,6 +529,12 @@ void CheckVerified() {
     bool says_where = false;
     for (const Fact& fact : DetailFacts(from_drive, kNow)) says_where |= fact.key == "In your Drive" && fact.value == "words/short";
     Check(says_where, "details say where the files are in Drive");
+    from_drive.source_path = "/";
+    from_drive.id = "wo\trds";
+    for (const Fact& fact : DetailFacts(from_drive, kNow)) {
+        if (fact.key == "In your Drive") Same(fact.value, "Some of its files");
+        if (fact.key == "ID") Same(fact.value, "wo rds");
+    }
     const auto facts = DetailFacts(Datasets()[2], kNow);
     Check(facts.front().value == "One-word voice commands, one second each." && facts.back().value == "words", "details keep the description and the id");
 }
