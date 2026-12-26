@@ -4045,8 +4045,8 @@ void ValidateLossesOnDataInput(const std::vector<gui::MLNode>& nodes, const std:
 }
 
 // Training steps one optimizer (TOFIX222): another that a training loss is
-// linked to would be left out without a word. One that no loss reaches is a
-// spare on the canvas and stays allowed.
+// linked to would be left out without a word. One with nothing linked to it
+// is refused by the required-input check.
 void ValidateOneOptimizer(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                           const std::vector<const gui::MLNode*>& loss_nodes, const gui::MLNode* optimizer_node,
                           TrainingConfiguration& config) {

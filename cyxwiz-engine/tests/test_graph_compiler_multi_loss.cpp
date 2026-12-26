@@ -469,8 +469,8 @@ void CheckOptimizerAndDataInput() {
           "a loss the Data Input does not reach is refused, not left out: " + ErrorsOf(unreached));
 }
 
-// (8b) A run steps one optimizer: a second one on a training loss is refused,
-// a spare one that no loss reaches is not.
+// (8b) A run steps one optimizer: a second one on a training loss is refused;
+// one with nothing linked to it misses its Loss input, and is not named twice.
 void CheckOneOptimizer() {
     std::cout << "one optimizer a run\n";
     const std::string words = "'Second Adam' is a second optimizer on this graph's losses, and a run steps one "
@@ -478,7 +478,9 @@ void CheckOneOptimizer() {
     Table both = TwoHeads();
     both.nodes.push_back(AdamNode(21, "Second Adam"));
     const auto spare = CompileTable(both);
-    Check(!spare.HasErrors(), "a spare optimizer that no loss reaches compiles: " + ErrorsOf(spare));
+    Check(ErrorNode(spare, "Required input pin 'Loss'") == "Second Adam" &&
+              CountErrors(spare, "is a second optimizer on this graph's losses") == 0,
+          "a second optimizer with nothing linked to it misses its Loss: " + ErrorsOf(spare));
     for (const auto& link : std::vector<gui::NodeLink>(both.links))
         if (link.from_node == 11) both.Link(11, link.from_pin, 21, 2101);
     const auto one_loss = CompileTable(both);
@@ -691,7 +693,7 @@ void CheckPaddedTargetSecondLoss() {
 void CheckTargetFromTheModel() {
     std::cout << "a loss whose target is a second encoder\n";
     Install();
-    Graph g = cyxwiz::test::paired_graph::DurationsGraph({});
+    Graph g = cyxwiz::test::paired_graph::DurationsGraph({{T::MelSpectrogram, "Mel"}});
     Check(!Compile(g).HasErrors(), "the durations as the target compile: " + ErrorsOf(Compile(g)));
     const int loss = g.loss;
     const int targets = g.Node(loss).inputs[1].id;
