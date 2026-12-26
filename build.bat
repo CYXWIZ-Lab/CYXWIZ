@@ -187,6 +187,10 @@ if exist "%BUILD_DIR%\CMakeCache.txt" (
     )
 )
 
+REM What vcpkg says of the libraries; one of an earlier run says nothing of this one.
+set "LIBRARY_LOG=%BUILD_DIR%\vcpkg-manifest-install.log"
+if exist "%LIBRARY_LOG%" del "%LIBRARY_LOG%"
+
 REM The overlay folder as an absolute path: CMake keeps it as given, and a
 REM rebuild that re-runs CMake by itself does so from the build folder.
 cmake -B "%BUILD_DIR%" -S . ^
@@ -204,16 +208,33 @@ if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] CMake configuration failed!
     echo.
     call :free_space_gb
+    set "LIBRARY="
+    set "DOWNLOAD_FAILED="
+    if exist "%LIBRARY_LOG%" (
+        for /f "tokens=3 delims=: " %%L in ('findstr /b /c:"error: building " "%LIBRARY_LOG%"') do set "LIBRARY=%%L"
+        findstr /c:"Download failed" "%LIBRARY_LOG%" >nul && set "DOWNLOAD_FAILED=1"
+    )
     if !FREE_GB! LSS 5 (
         echo [ERROR] This drive has !FREE_GB! GB free, which is probably why: a library that
         echo         runs out of space is reported as failed to build. Free some space and
         echo         run the same command again; the libraries built so far are kept.
-        echo.
+    ) else if defined LIBRARY (
+        if defined DOWNLOAD_FAILED (
+            echo [ERROR] The source of the library !LIBRARY! could not be downloaded: its server
+            echo         refused or did not answer. The line with "curl:" above says which. Wait
+            echo         a few minutes and run the same command again; the libraries built so
+            echo         far are kept.
+        ) else (
+            echo [ERROR] The library !LIBRARY! did not build. What went wrong is above, before
+            echo         "error: building !LIBRARY!", and in vcpkg\buildtrees\!LIBRARY!\.
+            echo         Messages after it about the compiler only follow from it.
+        )
+    ) else (
+        echo Common fixes:
+        echo   1. Run setup.bat to ensure vcpkg is installed
+        echo   2. Check that Visual Studio 2022 or 2026 is installed
+        echo   3. Try: build.bat --clean
     )
-    echo Common fixes:
-    echo   1. Run setup.bat to ensure vcpkg is installed
-    echo   2. Check that Visual Studio 2022 or 2026 is installed
-    echo   3. Try: build.bat --clean
     echo.
     exit /b 1
 )
