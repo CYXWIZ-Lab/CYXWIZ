@@ -13,11 +13,14 @@
 #include "../src/plugin/environment_plugin.h"
 #include "../src/plugin/plugin_manager.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
+#include "../src/plugin/registries/plugin_task_registry.h"
 #include "algorithms/arrayfire_backend_utils.h"
 
 #include <cyxwiz/sequential.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -31,6 +34,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -636,11 +640,18 @@ void CheckTrains(const std::string& key) {
           "PPO learns it: from " + std::to_string(first) + " to " + std::to_string(last) + " of 25. " + error);
 }
 
-// A plugin of tasks alone, through the C++ classes
+// A plugin of tasks alone, through the C++ classes. It counts the checks that come while another is answered.
 struct TasksAlone final : ITaskProvider {
     PluginTaskDescription DescribeTasks() override { return {}; }
     std::vector<PluginTaskModel> GetTaskModels() override { return {}; }
-    PluginTaskCheck CheckTask(const std::string&) override { return {}; }
+    PluginTaskCheck CheckTask(const std::string&) override {
+        if (inside.fetch_add(1) != 0) ++together;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        --inside;
+        ++asked;
+        return {};
+    }
+    std::atomic<int> inside{0}, together{0}, asked{0};
     bool WriteTaskFile(const std::string&, const std::string&, std::string&) override { return false; }
     bool ReadTaskFile(const std::string&, std::string&, std::string&) override { return false; }
 };
@@ -670,6 +681,24 @@ void CheckTasksAlone() {
     PluginTaskDescription described;
     reply = client.Ask("tasks", {}, described, words);
     Check(reply == PluginReply::Done, "it still answers about its tasks: " + words);
+
+    // Its task questions come to it one at a time, whichever threads ask them: the door promises it
+    auto& task_registry = PluginTaskRegistry::Instance();
+    Check(task_registry.Register(id, plugin.Api(), nullptr).reply == PluginReply::Done, "its tasks are added");
+    std::vector<std::thread> askers;
+    for (int i = 0; i < 4; ++i)
+        askers.emplace_back([&] {
+            for (int n = 0; n < 5; ++n) {
+                PluginTaskCheck checked;
+                std::string why;
+                task_registry.Check(id, "{}", checked, why);
+            }
+        });
+    for (auto& asker : askers) asker.join();
+    Check(tasks.asked == 20 && tasks.together == 0,
+          "its tasks are asked one at a time: " + std::to_string(tasks.together.load()) + " of " +
+              std::to_string(tasks.asked.load()) + " checks came during another");
+    task_registry.RemoveByPlugin(id);
 }
 
 void CheckEnvironmentOnlyPlugins() {

@@ -19,6 +19,7 @@ PluginOffer PluginTaskRegistry::Register(const std::string& plugin_id, const Cyx
     entry.client = EnvironmentClient(plugin_id, api, std::move(library_lease));
     if (offer.words = entry.client.Problem(); !offer.words.empty()) return offer;
     PluginTaskDescription described;
+    // No turn to wait for: nothing else asks the plugin about its tasks before it is in the registry
     offer.reply = entry.client.Ask("tasks", {}, described, offer.words);
     if (offer.reply != PluginReply::Done) return offer;
     offer.listed = static_cast<int>(described.kinds.size());
@@ -90,23 +91,28 @@ std::vector<std::string> PluginTaskRegistry::PluginIds() const {
     return ids;
 }
 
-bool PluginTaskRegistry::Client(const std::string& plugin_id, EnvironmentClient& client, std::string& error) const {
-    std::lock_guard lock(mutex_);
-    const auto it = providers_.find(plugin_id);
-    if (it == providers_.end()) {
-        error = "The plugin " + plugin_id + " is not loaded, or it no longer offers tasks.";
-        return false;
+bool PluginTaskRegistry::Client(const std::string& plugin_id, Turn& turn, std::string& error) const {
+    {
+        std::lock_guard lock(mutex_);
+        const auto it = providers_.find(plugin_id);
+        if (it == providers_.end()) {
+            error = "The plugin " + plugin_id + " is not loaded, or it no longer offers tasks.";
+            return false;
+        }
+        turn.client = it->second.client;
+        turn.calls = it->second.calls;
     }
-    client = it->second.client;
+    // Waited for outside the registry's lock: a slow answer holds up this plugin's next question, nothing else
+    turn.held = std::unique_lock(*turn.calls);
     return true;
 }
 
 std::vector<PluginTaskModel> PluginTaskRegistry::Models(const std::string& plugin_id) const {
-    EnvironmentClient client;
+    Turn turn;
     std::string words;
-    if (!Client(plugin_id, client, words)) return {};
+    if (!Client(plugin_id, turn, words)) return {};
     text::TaskModels answer;
-    if (client.Ask("task_models", {}, answer, words) != PluginReply::Done) {
+    if (turn.client.Ask("task_models", {}, answer, words) != PluginReply::Done) {
         spdlog::warn("Plugin {} failed to list its task models: {}", plugin_id, words);
         return {};
     }
@@ -119,13 +125,13 @@ std::vector<PluginTaskModel> PluginTaskRegistry::Models(const std::string& plugi
 bool PluginTaskRegistry::Check(const std::string& plugin_id, const std::string& task, PluginTaskCheck& out,
                                std::string& error) const {
     out = PluginTaskCheck{};  // nothing of an earlier check stays when this one fails
-    EnvironmentClient client;
-    if (!Client(plugin_id, client, error)) return false;
+    Turn turn;
+    if (!Client(plugin_id, turn, error)) return false;
     text::Question asked;
     asked.task = task;
     PluginTaskCheck check;
     std::string words;
-    if (client.Ask("check_task", asked, check, words) != PluginReply::Done) {
+    if (turn.client.Ask("check_task", asked, check, words) != PluginReply::Done) {
         error = "The plugin " + plugin_id + " failed to check the task: " + words;
         return false;
     }
@@ -135,13 +141,13 @@ bool PluginTaskRegistry::Check(const std::string& plugin_id, const std::string& 
 
 bool PluginTaskRegistry::WriteFile(const std::string& plugin_id, const std::string& task, const std::string& path,
                                    std::string& error) const {
-    EnvironmentClient client;
-    if (!Client(plugin_id, client, error)) return false;
+    Turn turn;
+    if (!Client(plugin_id, turn, error)) return false;
     text::Question asked;
     asked.task = task;
     asked.path = path;
     std::string words;
-    const PluginReply reply = client.Say("write_task_file", asked, words);
+    const PluginReply reply = turn.client.Say("write_task_file", asked, words);
     if (reply == PluginReply::Done) return true;
     if (reply == PluginReply::Failed) error = "The plugin " + plugin_id + " failed to write the task file: " + words;
     else error = words.empty() ? "The plugin " + plugin_id + " could not write the task file." : words;
@@ -150,12 +156,12 @@ bool PluginTaskRegistry::WriteFile(const std::string& plugin_id, const std::stri
 
 bool PluginTaskRegistry::ReadFile(const std::string& plugin_id, const std::string& path, std::string& task,
                                   std::string& error) const {
-    EnvironmentClient client;
-    if (!Client(plugin_id, client, error)) return false;
+    Turn turn;
+    if (!Client(plugin_id, turn, error)) return false;
     text::Question asked, read;
     asked.path = path;
     std::string words;
-    const PluginReply reply = client.Ask("read_task_file", asked, read, words);
+    const PluginReply reply = turn.client.Ask("read_task_file", asked, read, words);
     if (reply == PluginReply::Done) {
         task = std::move(read.task);
         return true;
