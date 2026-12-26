@@ -395,7 +395,7 @@ void CheckSentences() {
     Same(Sentence({CloudProblem::Refused, "The 24 hours to undo are over"}), "The 24 hours to undo are over.");
     Same(Sentence({CloudProblem::Refused, "factory-valves is already used."}), "factory-valves is already used.");
     Same(Sentence({CloudProblem::MayBeDone, "Deadline Exceeded"}),
-         "CyxCloud took too long to answer. This may have been done: check the list before you try again.");
+         "CyxCloud did not answer. This may have been done: check the list before you try again.");
     Check(!Sentence({CloudProblem::Refused, " "}).empty() && !Sentence({CloudProblem::Other, ""}).empty() &&
               !Sentence({CloudProblem::SignIn, ""}).empty(), "never an empty message");
     Same(LookupSentence(404, "No CyxWiz account uses this email."), "No CyxWiz account uses this email.");

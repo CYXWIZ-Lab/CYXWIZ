@@ -12,8 +12,6 @@ namespace {
 // Avoid touching the owner's thread handle from an early or concurrent callback.
 thread_local DataStreamClient* batch_worker = nullptr;
 
-
-
 CloudProblem ProblemOf(grpc::StatusCode code) {
     switch (code) {
         case grpc::StatusCode::OK: return CloudProblem::None;
@@ -186,8 +184,10 @@ CloudResult DataStreamClient::Call(const char* name, Limit limit,
     }
     if (status.ok()) return {};
     SetLastError(std::string(name) + " failed: " + status.error_message());
-    const bool late = status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED;
-    return {late && limit.change ? CloudProblem::MayBeDone : ProblemOf(status.error_code()), status.error_message()};
+    // Out of time, or the connection was lost: the change may have arrived.
+    const CloudProblem problem = ProblemOf(status.error_code());
+    const bool unsure = limit.change && problem == CloudProblem::Unreachable;
+    return {unsure ? CloudProblem::MayBeDone : problem, status.error_message()};
 }
 
 TrustLevel DataStreamClient::ConvertTrustLevel(cyxcloud::datastream::TrustLevel proto) {
@@ -283,7 +283,7 @@ CloudResult DataStreamClient::ListDatasets(std::vector<CloudDatasetInfo>& out_da
     request.set_max_trust_level(static_cast<int32_t>(TrustLevel::Untrusted));  // every level
 
     cyxcloud::datastream::ListDatasetsResponse response;
-    CloudResult result = Call("ListDatasets", kList, &Stub::ListDatasets, request, response, canceller);
+    const CloudResult result = Call("ListDatasets", kList, &Stub::ListDatasets, request, response, canceller);
     if (!result) return result;
 
     out_datasets.clear();
@@ -294,17 +294,21 @@ CloudResult DataStreamClient::ListDatasets(std::vector<CloudDatasetInfo>& out_da
     }
     if (out_storage) *out_storage = {response.storage_used_bytes(), response.storage_limit_bytes()};
     if (out_total) *out_total = response.total_count();
-    if (!out_datasets.empty() && out_datasets.front().visibility.empty()) {
-        // An older gateway does not say whose a dataset is, but it names every
-        // owner: one dataset of the caller's own tells which name is theirs.
-        request.set_include_shared(false);
-        request.set_offset(0);
-        request.set_limit(1);
-        cyxcloud::datastream::ListDatasetsResponse own;
-        result = Call("ListDatasets", kList, &Stub::ListDatasets, request, own, canceller);
-        for (auto& dataset : out_datasets)
-            dataset.owned = own.datasets_size() > 0 && dataset.owner_id == own.datasets(0).owner_id();
-    }
+    return FindOwned(out_datasets, canceller);
+}
+
+CloudResult DataStreamClient::FindOwned(std::span<CloudDatasetInfo> datasets, CallCanceller* canceller) {
+    if (datasets.empty() || !datasets.front().visibility.empty()) return {};
+    // An older gateway names every dataset's owner: one dataset of the
+    // caller's own tells which name is theirs.
+    cyxcloud::datastream::ListDatasetsRequest request;
+    request.set_limit(1);
+    request.set_include_shared(false);
+    request.set_max_trust_level(static_cast<int32_t>(TrustLevel::Untrusted));
+    cyxcloud::datastream::ListDatasetsResponse own;
+    const CloudResult result = Call("ListDatasets", kList, &Stub::ListDatasets, request, own, canceller);
+    for (auto& dataset : datasets)
+        dataset.owned = own.datasets_size() > 0 && dataset.owner_id == own.datasets(0).owner_id();
     return result;
 }
 
@@ -326,7 +330,7 @@ CloudResult DataStreamClient::GetDatasetInfo(const std::string& dataset_id,
     for (const auto& f : response.files()) {
         out_files.push_back(ConvertFileInfo(f));
     }
-    return result;
+    return FindOwned({&out_info, 1}, canceller);
 }
 
 CloudResult DataStreamClient::ListPublicDatasets(std::vector<PublicDatasetInfo>& out_datasets,

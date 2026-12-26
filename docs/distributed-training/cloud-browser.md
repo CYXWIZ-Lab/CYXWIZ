@@ -133,9 +133,10 @@ which address they signed up with.
 **CyxCloud did not answer**: the rows on the screen may be old. Check your
 connection, then select **Refresh**.
 
-**CyxCloud took too long to answer. This may have been done**: you changed
-something (published, shared, deleted), and the answer did not arrive in
-time. Select **Refresh** and look at the row before you try again.
+**CyxCloud did not answer. This may have been done**: you changed something
+(published, shared, deleted), and the answer did not arrive in time or the
+connection was lost. Select **Refresh** and look at the row before you try
+again.
 
 **<name> is public. To take it back, choose Actions > Make private again**:
 the dataset was made public from somewhere else, such as the website, while

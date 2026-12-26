@@ -43,8 +43,9 @@ public:
 
     void Render() override;
 
-    // The Engine is closing: ends the running calls now, and every later one.
-    void EndCalls();
+    // The Engine is closing: ends the calls that change nothing, and every
+    // later one. Changes go on until they are done or the panel is gone.
+    void EndReads();
 
     // Use for training: the dataset and its largest trainable file.
     using DatasetSelectedCallback =
@@ -72,7 +73,10 @@ private:
     // What a call may use off the GUI thread.
     struct Cloud {
         std::shared_ptr<network::DataStreamClient> client;
-        std::shared_ptr<network::CallCanceller> calls;
+        // Each call takes one of the two: whoever cancels the reads leaves
+        // alone what the user has asked CyxCloud to do.
+        std::shared_ptr<network::CallCanceller> reads;
+        std::shared_ptr<network::CallCanceller> changes;
         // Numbers the listings in the order they were asked, so that a slow
         // one never replaces a newer one.
         std::shared_ptr<std::atomic<uint64_t>> listings;
@@ -99,12 +103,10 @@ private:
         std::string notice;
         std::optional<MineAnswer> mine;
         std::optional<PublicAnswer> publics;
+        std::optional<std::vector<network::DatasetShare>> shares;  // for the dialog, when it stays open
     };
     static MineAnswer FetchMine(const Cloud& cloud);
     static PublicAnswer FetchPublic(const Cloud& cloud);
-    // `dataset` as CyxCloud has it now; the row it comes from may be old.
-    static network::CloudResult FetchNow(const Cloud& cloud, network::CloudDatasetInfo& dataset,
-                                         std::vector<network::CloudFileInfo>& files);
     static cyxwiz::auth::UserLookup FindUser(const Cloud& cloud, const std::string& email);
 
     enum class DialogKind { None, Details, Verify, Access, Removal };
@@ -189,7 +191,7 @@ private:
     std::shared_ptr<network::DataStreamClient> client_;
     bool connected_ = false;
     bool connect_failed_ = false;
-    std::shared_ptr<network::CallCanceller> calls_;
+    std::shared_ptr<network::CallCanceller> reads_, changes_;
     std::shared_ptr<std::atomic<uint64_t>> listings_;
     // The tasks of this account on this server belong to it; replacing it
     // drops their answers.

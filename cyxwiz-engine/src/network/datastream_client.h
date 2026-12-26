@@ -7,6 +7,7 @@
 #include <atomic>
 #include <mutex>
 #include <set>
+#include <span>
 #include <thread>
 #include <grpcpp/grpcpp.h>
 #include "datastream.grpc.pb.h"
@@ -94,8 +95,7 @@ public:
     // ended (CloudResult reads as true when it worked).
 
     // One page of the account's datasets, and what the account stores.
-    // `out_total` counts every page. Says which are the caller's own (`owned`)
-    // on an older gateway too.
+    // `out_total` counts every page.
     CloudResult ListDatasets(std::vector<CloudDatasetInfo>& out_datasets,
                              int limit = 100,
                              int offset = 0,
@@ -259,6 +259,8 @@ private:
     static constexpr Limit kReport{60, false};   // sending it twice does no harm
     // Helper to add auth metadata
     void AddAuthMetadata(grpc::ClientContext& context);
+    // Fills `owned` when an older gateway sent these datasets: it does not say it.
+    CloudResult FindOwned(std::span<CloudDatasetInfo> datasets, CallCanceller* canceller);
     void SetLastError(std::string text);
     // One unary call: the sign-in, a time limit and the canceller, then how it
     // ended. `name` is for GetLastError and the log.

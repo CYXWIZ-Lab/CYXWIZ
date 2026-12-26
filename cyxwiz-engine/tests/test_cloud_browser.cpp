@@ -7,8 +7,10 @@
 #include "auth/auth_client.h"
 #include "core/async_task_manager.h"
 #include "core/cloud_connection.h"
+#include "core/cloud_dataset_file_format.h"
 #include "core/user_folders.h"
 #include "gui/node_config_dialog.h"
+#include "gui/node_editor.h"
 #include "gui/panels/cloud_browser.h"
 #include "network/datastream_client.h"
 #include "support/cloud_gateway_fixture.h"
@@ -16,6 +18,7 @@
 #include <httplib.h>
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <imnodes.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -67,6 +70,7 @@ struct CloudBrowserTestAccess {
     void AskRemove(const std::string& id) { p.AskRemove(*Find(id)); }
     void Remove() { p.Remove(); }
     void Report(const std::string& id, const std::string& name) { p.Report(id, name); }
+    void EndReads() { p.EndReads(); }
     void Close() { p.CloseDialog(); }
     void Search(const char* text) {
         std::snprintf(p.search_, sizeof(p.search_), "%s", text);
@@ -82,7 +86,22 @@ struct CloudLifetimeTestAccess {
         return !d.cloud_datasets_task_ && !d.cloud_files_task_;
     }
     cyxwiz::cloud_source_view::View View() const { return cyxwiz::cloud_source_view::Build(d.CloudInput()); }
+    void Choose(const std::string& dataset, const std::string& file) {
+        d.cloud_selected_dataset_ = dataset;
+        d.cloud_selected_file_ = file;
+        d.RefreshCloudFiles(dataset);
+    }
     void Apply() { d.ApplyCloudSource(); }
+};
+// The node that "Use for training" queued, as the node editor makes it in the
+// next frame.
+struct SavedGraphTestAccess {
+    static MLNode Queued(NodeEditor& editor) {
+        const auto& pending = editor.pending_nodes_.back();
+        MLNode node = editor.CreateNode(pending.type, pending.name);
+        for (const auto& [key, value] : pending.initial_parameters) node.parameters[key] = value;
+        return node;
+    }
 };
 }  // namespace gui
 
@@ -428,6 +447,7 @@ void ChangedElsewhere(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& pa
         Check(!Has(a.Notice(), "is private") && a.Open(Kind::Access), "public data is never called private: " + a.Notice());
         Same(a.Dialog().error, shared ? "factory-valves is public, and it stays public. Only CYXWIZ can take it down." : take_back,
              "the dialog says so");
+        Check(a.Dialog().shares.empty(), "and no longer lists who was removed");
         Same(a.Who("valves"), shared ? "Everyone with an account" : "Everyone, undo for 1 hour", "the row is brought up to date");
         a.Close();
         Closed(panel);
@@ -472,9 +492,12 @@ void ChangedElsewhere(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& pa
 // CyxCloud did it, and its answer came too late.
 void LateAnswers(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
     Access a{panel};
-    const std::string late = "CyxCloud took too long to answer. This may have been done: check the list before you try again.";
+    const std::string late = "CyxCloud did not answer. This may have been done: check the list before you try again.";
     const auto lose = [&](const char* call) {
         gateway.service.Refuse(call, grpc::StatusCode::DEADLINE_EXCEEDED, "Deadline Exceeded");
+    };
+    const auto cut = [&](const char* call) {  // the connection was lost before the answer came
+        gateway.service.Refuse(call, grpc::StatusCode::UNAVAILABLE, "Socket closed");
     };
     a.AskWho("valves");
     Settle(panel, "ask who can see it");
@@ -491,7 +514,7 @@ void LateAnswers(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) 
     Check(a.Public().size() == 3, "and so does the public list");
     a.Close();
     Closed(panel);
-    lose("SetDatasetVisibility");
+    cut("SetDatasetVisibility");
     a.MakePrivate("valves");
     Settle(panel, "an undo without an answer");
     Same(a.Notice(), late, "an undo");
@@ -502,10 +525,12 @@ void LateAnswers(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) 
     Settle(panel, "ask who can see it");
     a.Dialog().form.who = view::Who::OnePerson;
     a.Dialog().form.email = "ben@example.com";
+    gateway.service.With([](auto& g) { g.datasets[0].shares["ben"].set_share_id("share-ben"); });
     lose("ShareDataset");
     a.Save();
     Settle(panel, "a share without an answer");
     Same(a.Dialog().error, late, "a share");
+    Check(a.Dialog().shares.size() == 1, "the dialog says that it was done");
     a.Save();
     Settle(panel, "a share");
     a.AskWho("valves");
@@ -521,7 +546,7 @@ void LateAnswers(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) 
     a.Close();
     Closed(panel);
 
-    lose("DeleteDataset");
+    cut("DeleteDataset");
     a.AskRemove("valves");
     Settle(panel, "ask to delete");
     a.Remove();
@@ -529,31 +554,41 @@ void LateAnswers(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) 
     Same(a.Notice(), late, "a deletion");
     Closed(panel);
     // What changes nothing cannot have been done.
-    lose("GetDatasetInfo");
-    a.Use("valves", "factory-valves");
-    Settle(panel, "a question without an answer");
-    Same(a.Notice(), "CyxCloud did not answer. Check your connection and try again.", "a question");
+    for (const auto& how : {std::function<void(const char*)>(lose), std::function<void(const char*)>(cut)}) {
+        how("GetDatasetInfo");
+        a.Use("valves", "factory-valves");
+        Settle(panel, "a question without an answer");
+        Same(a.Notice(), "CyxCloud did not answer. Check your connection and try again.", "a question");
+    }
 }
 
-// The Data Input that the node editor makes for a dataset (AddDataInputFromCloud).
-gui::MLNode DataInputFor(const std::string& dataset, const std::string& dataset_name, const std::string& file) {
-    gui::MLNode node;
-    node.type = gui::NodeType::DataInput;
-    node.parameters = {{"source_type", "cloud"},          {"cloud_dataset_id", dataset},
-                       {"cloud_dataset_name", dataset_name}, {"cloud_file_id", file},
-                       {"cloud_file_name", "table.parquet"}, {"configured", "false"}};
-    return node;
+gui::MLNode DataInputFor(const std::string& dataset, const std::string& file) {
+    gui::NodeEditor editor;
+    editor.AddDataInputFromCloud(dataset, dataset, file, "table.parquet", 10);
+    return gui::SavedGraphTestAccess::Queued(editor);
+}
+
+void AddOwn(cloud_fixture::Gateway& gateway, int count) {
+    for (int i = 0; i < count; ++i) {
+        cloud_fixture::Dataset d;
+        d.id = d.name = "own-" + std::to_string(i);
+        d.owner = "ana";
+        d.paths = {cloud_fixture::File("own-file", "table.parquet", 10)};
+        gateway.datasets.push_back(d);
+    }
 }
 
 void ApplyInDataInput(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel) {
     Access a{panel};
-    gui::MLNode node;
+    gui::NodeEditor editor;
     panel.SetDatasetSelectedCallback([&](const network::CloudDatasetInfo& d, const network::CloudFileInfo& f) {
-        node = DataInputFor(d.id, d.name, f.id);
+        editor.AddDataInputFromCloud(d.id, d.name, f.id, cyxwiz::CloudFileName(f.path), static_cast<uint64_t>(f.size_bytes));
     });
     a.Use("bearing", "bearing-vibration");  // another account's, neither own nor shared
     Settle(panel, "use for training");
+    gui::MLNode node = gui::SavedGraphTestAccess::Queued(editor);
     Same(node.parameters["cloud_dataset_id"], "bearing", "the new Data Input");
+    Same(node.parameters["dataset_name"], "", "it has no name for a job before Apply");
 
     gui::DataInputDialog dialog(&node);
     gui::CloudLifetimeTestAccess input{dialog};
@@ -578,19 +613,18 @@ void ApplyInDataInput(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& pa
     list(input);
     Check(!input.View().can_apply, "data that is gone cannot be applied");
     Same(input.View().datasets_hint, "The dataset of this Data Input is not available. This dataset does not exist.", "and it says why");
+    // Another one is chosen and applied: what was wrong with the first is past.
+    input.Choose("valves", "f3");
+    Check(Until(panel, [&] { return input.Listed(); }), "the files of another dataset arrive");
+    Check(Has(input.View().datasets_hint, "is not available"), "until Apply the Data Input still uses the first");
+    input.Apply();
+    Same(node.parameters["cloud_dataset_id"], "valves", "another dataset is applied");
+    Check(!Has(input.View().datasets_hint, "is not available"), "nothing is missing now: " + input.View().datasets_hint);
     gateway.service.With([](auto& g) { g.datasets[4].is_public = true; });
 
     // An own dataset that is not on the list's first page.
-    gateway.service.With([](auto& g) {
-        for (int i = 0; i < 120; ++i) {
-            cloud_fixture::Dataset d;
-            d.id = d.name = "own-" + std::to_string(i);
-            d.owner = "ana";
-            d.paths = {cloud_fixture::File("own-file", "table.parquet", 10)};
-            g.datasets.push_back(d);
-        }
-    });
-    gui::MLNode own = DataInputFor("own-119", "own-119", "own-file");
+    gateway.service.With([](auto& g) { AddOwn(g, 120); });
+    gui::MLNode own = DataInputFor("own-119", "own-file");
     gui::DataInputDialog own_dialog(&own);
     gui::CloudLifetimeTestAccess own_input{own_dialog};
     list(own_input);
@@ -878,6 +912,18 @@ void OlderServer(Accounts& accounts) {
         if (fact.key == "Trust") Same(fact.value, "Self", "one's own in its details");
     a.Close();
     Closed(panel);
+    // The Data Input's own dataset past the first page, and another account's.
+    gateway.service.With([](auto& g) { AddOwn(g, 120); });
+    for (const auto& [dataset, trust] : {std::pair{"own-119", "Self"}, std::pair{"bearing", "Unknown source"}}) {
+        gui::MLNode node = DataInputFor(dataset, "own-file");
+        gui::DataInputDialog dialog(&node);
+        gui::CloudLifetimeTestAccess input{dialog};
+        input.List();
+        Check(Until(panel, [&] { return input.Listed(); }), "the Data Input's lists arrive");
+        Same(input.View().datasets.back().id, dataset, "the Data Input's dataset is listed");
+        Same(input.View().datasets.back().trust, trust, std::string("whose it is: ") + dataset);
+    }
+    gateway.service.With([](auto& g) { g.datasets.resize(g.datasets.size() - 120); });
     // An account that has only what another one shares.
     gateway.service.With([](auto& g) { g.datasets[0].shares["dora"].set_share_id("share-dora"); });
     accounts.SignIn("dora");
@@ -932,9 +978,9 @@ void ServerChangesAndCloses(Accounts& accounts) {
 }
 
 // The Engine's own order: the window prepares, the background work stops
-// (that waits for running tasks), and only then the panels go. Last of all,
-// because the task manager does not start again.
-void EngineCloses(Accounts& accounts) {
+// (that waits for running tasks), and only then the panels go. What only asks
+// ends at once.
+void ClosingEndsQuestions(Accounts& accounts) {
     cloud_fixture::Server gateway;
     auto panel = std::make_unique<gui::CloudBrowserPanel>();
     Access a{*panel};
@@ -951,7 +997,7 @@ void EngineCloses(Accounts& accounts) {
     Check(Until(*panel, [&] { return gateway.service.Waiting() && accounts.asked_slow; }),
           "CyxCloud and the account server are both being asked");
     const auto start = std::chrono::steady_clock::now();
-    panel->EndCalls();
+    a.EndReads();
     const auto tasks = cyxwiz::AsyncTaskManager::Instance().Shutdown(5s);
     Check(tasks.drained && std::chrono::steady_clock::now() - start < 1s, "closing the Engine waits for neither");
     panel.reset();
@@ -960,11 +1006,101 @@ void EngineCloses(Accounts& accounts) {
     std::this_thread::sleep_for(100ms);  // the lookup nobody waits for ends
 }
 
+// What was asked for just before is still done, with all its steps.
+void ClosingFinishesChanges(Accounts& accounts) {
+    struct Change {
+        const char* what;
+        const char* held;  // the call that is on its way when the Engine closes
+        std::function<void(Access&)> ask;
+        std::function<bool(cloud_fixture::Gateway&)> done;
+    };
+    const auto only_me = [](Access& a) {
+        a.Dialog().form.who = view::Who::OnlyMe;
+        a.Save();
+    };
+    const auto nobody = [](auto& g) { return g.datasets[0].shares.empty(); };
+    const Change changes[] = {
+        {"Make private again", "SetDatasetVisibility", [](Access& a) { a.MakePrivate("fresh"); },
+         [](auto& g) { return !g.datasets[1].is_public; }},
+        {"Delete", "DeleteDataset", [](Access& a) { a.Dialog().dataset = *a.Find("fresh"); a.Remove(); },
+         [](auto& g) { return g.datasets.size() == 1; }},
+        {"Stop sharing", "RemoveDatasetShare", [](Access& a) { a.Stop(0); },
+         [](auto& g) { return g.datasets[0].shares.size() == 2; }},
+        {"Only me, removing the first of three", "RemoveDatasetShare", only_me, nobody},
+        {"Only me, before the first", "ListDatasetShares", only_me, nobody},
+        {"Share", "ShareDataset",
+         [](Access& a) {
+             a.Dialog().form.email = "ben@example.com";
+             a.Save();
+         },
+         [](auto& g) { return g.datasets[0].shares.count("ben") == 1; }},
+        {"Make public", "SetDatasetVisibility",
+         [](Access& a) {
+             a.Dialog().form = {view::Who::Everyone, "", true, true, "Readings from a valve.", "MIT", true};
+             a.Save();
+         },
+         [](auto& g) { return g.datasets[0].is_public; }},
+        {"Report", "ReportDataset", [](Access& a) { a.Report("fresh", "fresh"); },
+         [](auto& g) { return g.reports.size() == 1; }},
+    };
+    accounts.SignIn("ana");
+    for (const Change& change : changes) {
+        cloud_fixture::Server gateway;
+        gateway.service.With([](auto& g) {
+            g.datasets.resize(2);
+            for (const char* person : {"cara", "dora", "eve"})
+                g.datasets[0].shares[person].set_share_id(std::string("share-") + person);
+            g.datasets[1].id = g.datasets[1].name = "fresh";
+            g.datasets[1].is_public = true;
+            g.datasets[1].undo_until = std::time(nullptr) + 3600;
+        });
+        auto panel = std::make_unique<gui::CloudBrowserPanel>();
+        Access a{*panel};
+        a.Gateway(gateway.address);
+        Settle(*panel, "the lists");
+        a.AskWho("valves");
+        Settle(*panel, "ask who can see it");
+        gateway.service.Hold(change.held);
+        change.ask(a);
+        Check(Until(*panel, [&] { return gateway.service.Waiting(); }), std::string("on its way: ") + change.what);
+        a.EndReads();
+        std::thread server([&] {
+            std::this_thread::sleep_for(100ms);
+            gateway.service.Release();
+        });
+        const auto tasks = cyxwiz::AsyncTaskManager::Instance().Shutdown(5s);
+        server.join();
+        Check(tasks.drained && gateway.service.cancelled == 0, std::string("it is waited for: ") + change.what);
+        Check(gateway.service.With(change.done), std::string("it is done: ") + change.what);
+    }
+
+    // A server that does not answer holds the Engine for no longer than that.
+    cloud_fixture::Server gateway;
+    auto panel = std::make_unique<gui::CloudBrowserPanel>();
+    Access a{*panel};
+    a.Gateway(gateway.address);
+    Settle(*panel, "the lists");
+    a.AskRemove("valves");
+    Settle(*panel, "ask to delete");
+    gateway.service.Hold("DeleteDataset");
+    a.Remove();
+    Check(Until(*panel, [&] { return gateway.service.Waiting(); }), "a deletion is on its way");
+    const auto start = std::chrono::steady_clock::now();
+    a.EndReads();
+    const auto tasks = cyxwiz::AsyncTaskManager::Instance().Shutdown(300ms);
+    panel.reset();
+    Check(!tasks.drained && std::chrono::steady_clock::now() - start < 2s, "closing ends in time");
+    while (gateway.service.cancelled == 0 && std::chrono::steady_clock::now() - start < 5s) std::this_thread::sleep_for(1ms);
+    Check(gateway.service.cancelled == 1, "and the call goes with the panel");
+    std::this_thread::sleep_for(50ms);  // its worker ends
+}
+
 }  // namespace
 
 int main() {
     Check(cyxwiz::user_folders_detail::TestRootOverride().has_value(), "isolated user folders required");
     StartDrawing();
+    ImNodes::CreateContext();
     {
         Accounts accounts;
         {
@@ -987,8 +1123,10 @@ int main() {
         }
         OlderServer(accounts);
         ServerChangesAndCloses(accounts);
-        EngineCloses(accounts);
+        ClosingEndsQuestions(accounts);
+        ClosingFinishesChanges(accounts);
     }
+    ImNodes::DestroyContext();
     ImGui::DestroyContext();
     std::cout << "cloud browser: all checks passed\n";
     return 0;

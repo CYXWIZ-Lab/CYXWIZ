@@ -3033,9 +3033,10 @@ bool MainWindow::SoundPlaying() const { return audio_player_ && audio_player_->P
 void MainWindow::PrepareForShutdown() {
     spdlog::info("MainWindow: Preparing for shutdown...");
 
-    // The background tasks of the Cloud Browser wait for these calls, and
-    // the shutdown waits for the tasks
-    if (cloud_browser_panel_) cloud_browser_panel_->EndCalls();
+    // What the Cloud Browser only wants to know ends now, so that the shutdown
+    // does not wait for it. A change that was sent, like a deletion, goes on:
+    // the shutdown gives background work 5 seconds
+    if (cloud_browser_panel_) cloud_browser_panel_->EndReads();
 
     // The project remembers what was open (scripts, the graph) for the next
     // time it opens, also when the Engine reopens it at start

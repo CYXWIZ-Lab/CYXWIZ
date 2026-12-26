@@ -533,7 +533,7 @@ std::string Sentence(const CloudResult& result) {
         case CloudProblem::Unsupported: return "This CyxCloud server does not support this yet.";
         case CloudProblem::Unreachable: return "CyxCloud did not answer. Check your connection and try again.";
         case CloudProblem::MayBeDone:
-            return "CyxCloud took too long to answer. This may have been done: check the list before you try again.";
+            return "CyxCloud did not answer. This may have been done: check the list before you try again.";
         case CloudProblem::Refused:
             return Trimmed(result.words).empty() ? "CyxCloud refused this and did not say why."
                                                  : AsSentence(result.words);

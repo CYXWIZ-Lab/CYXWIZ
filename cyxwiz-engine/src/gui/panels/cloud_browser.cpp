@@ -28,7 +28,8 @@ constexpr size_t kMaxRows = 5000;
 
 CloudBrowserPanel::CloudBrowserPanel()
     : Panel("Cloud Browser", true),
-      calls_(std::make_shared<network::CallCanceller>()),
+      reads_(std::make_shared<network::CallCanceller>()),
+      changes_(std::make_shared<network::CallCanceller>()),
       listings_(std::make_shared<std::atomic<uint64_t>>(0)),
       session_(std::make_shared<const char>()) {
     account_source_ = [] {
@@ -51,12 +52,13 @@ CloudBrowserPanel::~CloudBrowserPanel() {
     cyxwiz::cloud::ClearClient(client_.get());
     // The running calls end now and their answers are dropped; a task keeps
     // the client for as long as it needs it.
-    EndCalls();
+    EndReads();
+    changes_->Cancel();
     cyxwiz::AsyncTaskManager::Instance().CancelOwnedBy(session_);
 }
 
-void CloudBrowserPanel::EndCalls() {
-    calls_->Cancel();
+void CloudBrowserPanel::EndReads() {
+    reads_->Cancel();
     if (dialog_.verify_calls) dialog_.verify_calls->Cancel();
 }
 
@@ -103,8 +105,10 @@ void CloudBrowserPanel::Connect() {
 }
 
 void CloudBrowserPanel::Forget() {
-    calls_->Cancel();
-    calls_ = std::make_shared<network::CallCanceller>();
+    reads_->Cancel();
+    changes_->Cancel();
+    reads_ = std::make_shared<network::CallCanceller>();
+    changes_ = std::make_shared<network::CallCanceller>();
     cyxwiz::AsyncTaskManager::Instance().CancelOwnedBy(session_);
     session_ = std::make_shared<const char>();
     running_ = 0;
@@ -128,7 +132,7 @@ void CloudBrowserPanel::Forget() {
 
 void CloudBrowserPanel::Start(Job job) {
     ++running_;
-    Cloud cloud{client_, calls_, listings_, find_user_};
+    Cloud cloud{client_, reads_, changes_, listings_, find_user_};
     // Not cancellable from Background Tasks: a deletion or a publication that
     // was sent is answered, and the screen has to say how it ended.
     auto task = std::make_shared<cyxwiz::LambdaTask>(
@@ -164,7 +168,7 @@ CloudBrowserPanel::MineAnswer CloudBrowserPanel::FetchMine(const Cloud& cloud) {
     int total = 0;
     for (int offset = 0; offset == 0 || (offset < total && answer.datasets.size() < kMaxRows); offset += kPage) {
         std::vector<network::CloudDatasetInfo> page;
-        answer.result = cloud.client->ListDatasets(page, kPage, offset, true, &answer.storage, &total, cloud.calls.get());
+        answer.result = cloud.client->ListDatasets(page, kPage, offset, true, &answer.storage, &total, cloud.reads.get());
         if (!answer.result) return answer;
         if (page.empty()) break;
         for (auto& dataset : page)
@@ -178,18 +182,8 @@ CloudBrowserPanel::MineAnswer CloudBrowserPanel::FetchMine(const Cloud& cloud) {
 CloudBrowserPanel::PublicAnswer CloudBrowserPanel::FetchPublic(const Cloud& cloud) {
     PublicAnswer answer;
     answer.number = ++*cloud.listings;
-    answer.result = cloud.client->ListPublicDatasets(answer.datasets, {}, cloud.calls.get());
+    answer.result = cloud.client->ListPublicDatasets(answer.datasets, {}, cloud.reads.get());
     return answer;
-}
-
-network::CloudResult CloudBrowserPanel::FetchNow(const Cloud& cloud, network::CloudDatasetInfo& dataset,
-                                                 std::vector<network::CloudFileInfo>& files) {
-    network::CloudDatasetInfo now;
-    auto result = cloud.client->GetDatasetInfo(dataset.id, now, files, cloud.calls.get());
-    if (!result) return result;
-    if (now.visibility.empty()) now.owned = dataset.owned;  // an older gateway tells it in its list only
-    dataset = std::move(now);
-    return result;
 }
 
 // A lookup that has started cannot be ended, but waiting for it can.
@@ -198,7 +192,7 @@ cyxwiz::auth::UserLookup CloudBrowserPanel::FindUser(const Cloud& cloud, const s
     auto answer = lookup.get_future();
     std::thread(std::move(lookup)).detach();
     while (answer.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready)
-        if (cloud.calls->Cancelled()) return {};
+        if (cloud.reads->Cancelled()) return {};
     return answer.get();
 }
 
@@ -276,13 +270,12 @@ void CloudBrowserPanel::DialogClosed() {
     dialog_.serial = serial;
 }
 
-
-
 void CloudBrowserPanel::Finish(uint64_t dialog, Outcome outcome) {
     if (outcome.mine) Take(std::move(*outcome.mine));
     if (outcome.publics) Take(std::move(*outcome.publics));
     const bool open = IsOpen(dialog);
     if (open) dialog_.busy = false;
+    if (open && outcome.shares) dialog_.shares = std::move(*outcome.shares);
     if (!outcome.error.empty()) {
         // Beside what was typed, or on the screen when the dialog is closed.
         if (open) dialog_.error = std::move(outcome.error);
@@ -298,7 +291,7 @@ void CloudBrowserPanel::UseForTraining(const std::string& id, const std::string&
     Start([this, id, name](const Cloud& cloud) -> Apply {
         network::CloudDatasetInfo info;
         std::vector<network::CloudFileInfo> files;
-        const auto result = cloud.client->GetDatasetInfo(id, info, files, cloud.calls.get());
+        const auto result = cloud.client->GetDatasetInfo(id, info, files, cloud.reads.get());
         return [this, result, id, name, files = std::move(files)] {
             if (!result) return Say(view::Sentence(result), true);
             const auto best = view::TrainingFile(files);
@@ -316,10 +309,10 @@ void CloudBrowserPanel::ShowDetails(const network::CloudDatasetInfo& dataset) {
     Say({});
     OpenDialog(DialogKind::Details, dataset);
     dialog_.busy = true;
-    Start([this, dataset, serial = dialog_.serial](const Cloud& cloud) -> Apply {
-        network::CloudDatasetInfo now = dataset;
+    Start([this, id = dataset.id, serial = dialog_.serial](const Cloud& cloud) -> Apply {
+        network::CloudDatasetInfo now;
         std::vector<network::CloudFileInfo> files;
-        const auto result = FetchNow(cloud, now, files);
+        const auto result = cloud.client->GetDatasetInfo(id, now, files, cloud.reads.get());
         return [this, serial, result, now = std::move(now), files = std::move(files)]() mutable {
             if (!IsOpen(serial)) return;
             dialog_.busy = false;
@@ -356,15 +349,15 @@ void CloudBrowserPanel::AskWhoCanSee(const network::CloudDatasetInfo& dataset) {
     if (dataset.visibility.empty()) return Say(view::Sentence({network::CloudProblem::Unsupported, {}}), true);
     Say({});
     // The list may be old: the dataset may have been published or shared from elsewhere.
-    Start([this, dataset](const Cloud& cloud) -> Apply {
-        network::CloudDatasetInfo now = dataset;
+    Start([this, id = dataset.id](const Cloud& cloud) -> Apply {
+        network::CloudDatasetInfo now;
         std::vector<network::CloudFileInfo> files;
         std::vector<network::DatasetShare> shares;
-        auto result = FetchNow(cloud, now, files);
-        if (result) result = cloud.client->ListDatasetShares(now.id, shares, cloud.calls.get());
+        auto result = cloud.client->GetDatasetInfo(id, now, files, cloud.reads.get());
+        if (result) result = cloud.client->ListDatasetShares(id, shares, cloud.reads.get());
         if (!result) return [this, result] { Say(view::Sentence(result), true); };
         if (std::string changed = view::StillPublicNotice(now); !changed.empty()) {
-            Outcome outcome{std::move(changed), {}, FetchMine(cloud), FetchPublic(cloud)};
+            Outcome outcome{std::move(changed), {}, FetchMine(cloud), FetchPublic(cloud), {}};
             return [this, outcome = std::move(outcome)]() mutable { Finish(0, std::move(outcome)); };
         }
         return [this, now = std::move(now), shares = std::move(shares)]() mutable {
@@ -384,7 +377,8 @@ void CloudBrowserPanel::SaveWhoCanSee() {
     dialog_.busy = true;
     Start([this, dataset = dialog_.dataset, form = dialog_.form, step = access.step,
            serial = dialog_.serial](const Cloud& cloud) -> Apply {
-        network::CallCanceller* calls = cloud.calls.get();
+        network::CallCanceller* reads = cloud.reads.get();
+        network::CallCanceller* changes = cloud.changes.get();
         const std::string& id = dataset.id;
         const std::string email = view::Trimmed(form.email);
         Outcome outcome;
@@ -392,13 +386,14 @@ void CloudBrowserPanel::SaveWhoCanSee() {
         switch (step) {
             case view::SaveStep::OnlyMe: {
                 std::vector<network::DatasetShare> people;
-                auto result = cloud.client->ListDatasetShares(id, people, calls);
+                // The list is a part of the change: without it nobody is removed.
+                auto result = cloud.client->ListDatasetShares(id, people, changes);
                 for (size_t i = 0; result && i < people.size(); ++i)
-                    result = cloud.client->RemoveDatasetShare(id, people[i].id, calls);
+                    result = cloud.client->RemoveDatasetShare(id, people[i].id, changes);
                 // It may have been published from elsewhere since the dialog opened.
-                network::CloudDatasetInfo now = dataset;
+                network::CloudDatasetInfo now;
                 std::vector<network::CloudFileInfo> files;
-                if (result) result = FetchNow(cloud, now, files);
+                if (result) result = cloud.client->GetDatasetInfo(id, now, files, reads);
                 outcome.error = result ? view::StillPublicNotice(now) : view::Sentence(result);
                 break;
             }
@@ -407,19 +402,22 @@ void CloudBrowserPanel::SaveWhoCanSee() {
                 outcome.error = view::LookupSentence(person.status, person.error);
                 if (outcome.error.empty())
                     outcome.error =
-                        view::Sentence(cloud.client->ShareDataset(id, person.id, view::Permissions(form), email, calls));
+                        view::Sentence(cloud.client->ShareDataset(id, person.id, view::Permissions(form), email, changes));
                 break;
             }
             case view::SaveStep::Publish: {
                 network::CloudDatasetInfo now;
                 const auto result = cloud.client->PublishDataset(id, view::Trimmed(form.about), form.license,
-                                                                 form.rights, now, calls);
+                                                                 form.rights, now, changes);
                 outcome.error = view::Sentence(result);
                 if (result) outcome.notice = view::PublishedNotice(now, std::time(nullptr));
                 break;
             }
         }
-        // Also after a failure: it may have been done, or a part of it.
+        // After a failure too: it may have been done, or a part of it. The
+        // dialog is still open then, and shows the people.
+        std::vector<network::DatasetShare> left;
+        if (!outcome.error.empty() && cloud.client->ListDatasetShares(id, left, reads)) outcome.shares = std::move(left);
         outcome.mine = FetchMine(cloud);
         if (step != view::SaveStep::Share) outcome.publics = FetchPublic(cloud);
         return [this, serial, outcome = std::move(outcome)]() mutable { Finish(serial, std::move(outcome)); };
@@ -432,9 +430,9 @@ void CloudBrowserPanel::StopSharing(const network::DatasetShare& share) {
     dialog_.error.clear();
     Start([this, share, id = dialog_.dataset.id, name = dialog_.dataset.name,
            serial = dialog_.serial](const Cloud& cloud) -> Apply {
-        const auto result = cloud.client->RemoveDatasetShare(id, share.id, cloud.calls.get());
+        const auto result = cloud.client->RemoveDatasetShare(id, share.id, cloud.changes.get());
         std::vector<network::DatasetShare> left;
-        const auto listed = cloud.client->ListDatasetShares(id, left, cloud.calls.get());
+        const auto listed = cloud.client->ListDatasetShares(id, left, cloud.reads.get());
         return [this, serial, result, listed, name, share, left = std::move(left),
                 mine = FetchMine(cloud)]() mutable {
             Take(std::move(mine));
@@ -454,7 +452,7 @@ void CloudBrowserPanel::MakePrivateAgain(const network::CloudDatasetInfo& datase
     Say({});
     Start([this, id = dataset.id](const Cloud& cloud) -> Apply {
         network::CloudDatasetInfo now;
-        const auto result = cloud.client->UnpublishDataset(id, now, cloud.calls.get());
+        const auto result = cloud.client->UnpublishDataset(id, now, cloud.changes.get());
         Outcome outcome;
         outcome.error = view::Sentence(result);
         if (result) outcome.notice = view::PrivateAgainNotice(now);
@@ -467,10 +465,10 @@ void CloudBrowserPanel::MakePrivateAgain(const network::CloudDatasetInfo& datase
 void CloudBrowserPanel::AskRemove(const network::CloudDatasetInfo& dataset) {
     Say({});
     // What a deletion does depends on the gateway's clock, and the list may be old.
-    Start([this, dataset](const Cloud& cloud) -> Apply {
-        network::CloudDatasetInfo now = dataset;
+    Start([this, id = dataset.id](const Cloud& cloud) -> Apply {
+        network::CloudDatasetInfo now;
         std::vector<network::CloudFileInfo> files;
-        const auto result = FetchNow(cloud, now, files);
+        const auto result = cloud.client->GetDatasetInfo(id, now, files, cloud.reads.get());
         return [this, result, now = std::move(now)] {
             if (!result) return Say(view::Sentence(result), true);
             if (AnyOpen()) return;  // another one was opened meanwhile
@@ -485,7 +483,7 @@ void CloudBrowserPanel::Remove() {
     CloseDialog();
     Start([this, dataset](const Cloud& cloud) -> Apply {
         bool still_public = false;
-        const auto result = cloud.client->DeleteDataset(dataset.id, still_public, cloud.calls.get());
+        const auto result = cloud.client->DeleteDataset(dataset.id, still_public, cloud.changes.get());
         Outcome outcome;
         outcome.error = view::Sentence(result);
         outcome.notice = view::RemovedNotice(dataset, still_public);
@@ -499,7 +497,7 @@ void CloudBrowserPanel::Report(const std::string& id, const std::string& name) {
     Say({});
     reported_.insert(id);  // one click, one report
     Start([this, id, name](const Cloud& cloud) -> Apply {
-        const auto result = cloud.client->ReportDataset(id, {}, cloud.calls.get());
+        const auto result = cloud.client->ReportDataset(id, {}, cloud.changes.get());
         return [this, result, id, name] {
             if (result) return Say(view::ReportedNotice(name));
             reported_.erase(id);
