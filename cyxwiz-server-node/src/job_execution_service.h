@@ -11,6 +11,7 @@
 #include "execution.grpc.pb.h"
 #include "auth/p2p_jwt_validator.h"
 #include "core/job_admission.h"
+#include "stop_reason.h"
 
 // Forward declarations - JobExecutor is in servernode namespace
 namespace cyxwiz {
@@ -111,31 +112,11 @@ public:
         const cyxwiz::protocol::DownloadRequest* request,
         grpc::ServerWriter<cyxwiz::protocol::WeightsChunk>* writer) override;
 
-    // ========== P2P Training Control RPCs ==========
-
     /**
-     * PauseTraining - Pause training and save checkpoint
+     * The node's owner stops a job, wherever it came from. It keeps a
+     * checkpoint; its Engine hears who stopped it. False: no such job.
      */
-    grpc::Status PauseTraining(
-        grpc::ServerContext* context,
-        const cyxwiz::protocol::PauseTrainingRequest* request,
-        cyxwiz::protocol::PauseTrainingResponse* response) override;
-
-    /**
-     * ResumeTraining - Resume training from checkpoint
-     */
-    grpc::Status ResumeTraining(
-        grpc::ServerContext* context,
-        const cyxwiz::protocol::ResumeTrainingRequest* request,
-        cyxwiz::protocol::ResumeTrainingResponse* response) override;
-
-    /**
-     * CancelTraining - Cancel training and optionally save partial model
-     */
-    grpc::Status CancelTraining(
-        grpc::ServerContext* context,
-        const cyxwiz::protocol::CancelTrainingRequest* request,
-        cyxwiz::protocol::CancelTrainingResponse* response) override;
+    bool StopForOwner(const std::string& job_id);
 
 private:
     // Connection tracking
@@ -163,10 +144,9 @@ private:
         std::atomic<bool> is_running{false};
         std::atomic<bool> is_paused{false};
         std::atomic<bool> should_stop{false};
+        std::atomic<bool> stopped_by_owner{false};  // with should_stop
         std::atomic<bool> stream_started{false};  // True when StreamTrainingMetrics is called
         std::string final_weights_path;
-        std::mutex metrics_mutex;
-        cyxwiz::protocol::TrainingProgress latest_progress;
 
         // Timestamp for stale job detection
         std::chrono::steady_clock::time_point created_at{std::chrono::steady_clock::now()};
@@ -180,20 +160,9 @@ private:
         std::shared_ptr<CloudDatasetFetcher> cloud_fetcher;  // CyxCloud sources (TOFIX164)
         std::mutex dataset_fetcher_mutex;
 
-        // Checkpoint state for pause/resume
-        std::string checkpoint_path;
-        std::atomic<int> paused_at_epoch{0};
-        std::atomic<int> paused_at_batch{0};
-        std::atomic<int> completed_epochs{0};
-
-        // Condition variable for pause/resume synchronization
-        std::condition_variable pause_cv;
-        std::mutex pause_mutex;
-
         // Reservation-based tracking (multiple jobs per reservation)
         std::atomic<int> jobs_completed_in_reservation{0};
         std::atomic<bool> waiting_for_new_job{false};
-        std::chrono::steady_clock::time_point reservation_start;
         // When the reservation ends (Unix time), from the Central Server's
         // token; an extension token moves it (TOFIX118 gaps 2, 5).
         std::atomic<int64_t> reservation_expires{0};
@@ -228,6 +197,8 @@ private:
     // Call with jobs_mutex_ held.
     Refusal RefusalNow(const cyxwiz::protocol::JobConfig& config, const std::string& reservation_id,
                        Moment moment) const;
+    // Why this session's job stops; no text: it does not.
+    cyxwiz::servernode::StopReason WhyStopped(const JobSession& session) const;
     // The token's claims if it is valid for this job on this node.
     std::optional<cyxwiz::P2PAuthClaims> VerifyAuthToken(const std::string& token, const std::string& job_id);
     // `only`: nothing is done when the job has another session by now.
@@ -243,14 +214,13 @@ private:
 
     // Reservation-based job management
     void ResetJobSession(JobSession* session);
-    void ReportJobComplete(const JobSession& session, const std::string& job_id, bool success);
+    void ReportJobComplete(const JobSession& session, const std::string& job_id, bool success, int epochs,
+                           const std::map<std::string, double>& metrics);
     void ReportReservationEnd(const std::string& reservation_id, int jobs_completed);
     std::string SaveDatasetToFile(const std::string& job_id,
                                   const std::string& dataset_data);
 
     // Checkpoint helpers
-    std::string SaveCheckpoint(const std::string& job_id, int epoch, int batch);
-    bool LoadCheckpoint(const std::string& job_id, const std::string& checkpoint_path);
     std::string SavePartialModel(const std::string& job_id);
 
     // Server management

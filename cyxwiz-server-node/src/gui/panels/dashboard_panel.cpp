@@ -1027,7 +1027,6 @@ void DashboardPanel::UpdateMetrics() {
 
         auto* state = GetState();
         if (state) {
-            active_jobs_ = static_cast<int>(state->GetActiveJobs().size());
             active_deployments_ = static_cast<int>(state->GetDeployments().size());
         }
     }

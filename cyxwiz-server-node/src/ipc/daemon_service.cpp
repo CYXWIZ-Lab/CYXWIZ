@@ -1,11 +1,12 @@
 // daemon_service.cpp - gRPC service implementation for daemon management
 #include "ipc/daemon_service.h"
 #include "core/grpc_listen.h"
+#include "core/node_jobs.h"
+#include "ipc/job_messages.h"
 
 // Generated protobuf/gRPC headers
 #include <daemon.grpc.pb.h>
 #include <daemon.pb.h>
-#include "job_executor.h"
 #include "job_limits.h"
 #include "node_job_route.h"
 #include "deployment_manager.h"
@@ -18,6 +19,7 @@
 #include "core/node_log.h"
 #include "core/lent_devices.h"
 
+#include <cyxwiz/cyxwiz.h>
 #include <cyxwiz/device.h>
 
 #include <spdlog/spdlog.h>
@@ -34,14 +36,14 @@ using namespace cyxwiz::daemon;
 
 DaemonServiceImpl::DaemonServiceImpl(
     const std::string& node_id,
-    JobExecutor* job_executor,
+    StopJob stop_job,
     DeploymentManager* deployment_manager,
     NodeClient* node_client,
     core::MetricsCollector* metrics,
     core::StateManager* state,
     core::ConfigManager* config)
     : node_id_(node_id)
-    , job_executor_(job_executor)
+    , stop_job_(std::move(stop_job))
     , deployment_manager_(deployment_manager)
     , node_client_(node_client)
     , metrics_(metrics)
@@ -54,9 +56,9 @@ DaemonServiceImpl::~DaemonServiceImpl() {
     Stop();
 }
 
-void DaemonServiceImpl::SetShutdownCallback(ShutdownCallback callback) {
+void DaemonServiceImpl::SetEndDaemon(EndDaemon end) {
     std::lock_guard<std::mutex> lock(callback_mutex_);
-    shutdown_callback_ = std::move(callback);
+    end_daemon_ = std::move(end);
 }
 
 bool DaemonServiceImpl::Start(const std::string& address) {
@@ -85,7 +87,8 @@ void DaemonServiceImpl::Stop() {
 
     running_.store(false);
     if (server_) {
-        server_->Shutdown();
+        // With a limit: it waits for every connection to close, and an idle one can stay open
+        server_->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(2));
         server_.reset();
     }
     spdlog::info("Daemon IPC service stopped");
@@ -101,7 +104,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
     GetStatusResponse* response) {
 
     response->set_node_id(node_id_);
-    response->set_version("0.3.0");
+    response->set_version(cyxwiz::GetVersionString());
 
     // A refused sign-in comes first: a registered node is offline without one
     if (node_client_ && node_client_->NeedsSignIn()) {
@@ -117,9 +120,7 @@ grpc::Status DaemonServiceImpl::GetStatus(
     response->set_uptime_seconds((now - start_time_) / 1000000000);
 
     // Job/deployment counts
-    if (job_executor_) {
-        response->set_active_jobs(static_cast<int32_t>(job_executor_->GetActiveJobCount()));
-    }
+    response->set_active_jobs(static_cast<int32_t>(core::JobsOfThisNode().List(false).size()));
     if (deployment_manager_) {
         response->set_active_deployments(static_cast<int32_t>(deployment_manager_->GetActiveDeploymentCount()));
     }
@@ -263,56 +264,25 @@ grpc::Status DaemonServiceImpl::StreamMetrics(
 
 grpc::Status DaemonServiceImpl::ListJobs(
     grpc::ServerContext* /*context*/,
-    const ListJobsRequest* /*request*/,
+    const ListJobsRequest* request,
     ListJobsResponse* response) {
 
-    spdlog::info("DaemonServiceImpl::ListJobs called");
-
-    if (!state_) {
-        spdlog::error("ListJobs: State not available");
-        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "State not available");
+    for (const auto& job : core::JobsOfThisNode().List(request->include_completed())) {
+        if (request->limit() > 0 && response->jobs_size() >= request->limit()) break;
+        FillJobInfo(job, !core::HasEnded(job.phase), *response->add_jobs());
     }
-
-    auto jobs = state_->GetActiveJobs();
-    spdlog::info("ListJobs: Got {} active jobs from state", jobs.size());
-
-    for (const auto& job : jobs) {
-        spdlog::info("  Job: id={}, running={}, paused={}, progress={:.2f}",
-                    job.id, job.is_running, job.is_paused, job.progress);
-        auto* job_pb = response->add_jobs();
-        job_pb->set_id(job.id);
-        job_pb->set_type(job.type);
-        // Determine status from is_running/is_paused flags
-        if (job.is_running && !job.is_paused) {
-            job_pb->set_status(JobStatus::JOB_STATUS_RUNNING);
-        } else if (job.is_paused) {
-            job_pb->set_status(JobStatus::JOB_STATUS_PAUSED);
-        } else {
-            job_pb->set_status(JobStatus::JOB_STATUS_PENDING);
-        }
-        job_pb->set_progress(job.progress);
-        job_pb->set_current_epoch(job.current_epoch);
-        job_pb->set_total_epochs(job.total_epochs);
-        job_pb->set_loss(static_cast<float>(job.loss));
-        job_pb->set_accuracy(static_cast<float>(job.accuracy));
-        // Convert time_point to timestamp
-        auto started_ts = std::chrono::duration_cast<std::chrono::seconds>(
-            job.start_time.time_since_epoch()).count();
-        job_pb->set_started_at(started_ts);
-        // Model name not available in JobState, use id as fallback
-        job_pb->set_model_name(job.id);
-    }
-
     return grpc::Status::OK;
 }
 
 grpc::Status DaemonServiceImpl::GetJob(
     grpc::ServerContext* /*context*/,
-    const GetJobRequest* /*request*/,
-    GetJobResponse* /*response*/) {
+    const GetJobRequest* request,
+    GetJobResponse* response) {
 
-    // TODO: Implement job lookup
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "Not implemented");
+    const auto job = core::JobsOfThisNode().Find(request->job_id());
+    if (!job) return grpc::Status(grpc::StatusCode::NOT_FOUND, "There is no job " + request->job_id() + " on this node.");
+    FillJobInfo(*job, true, *response->mutable_job());
+    return grpc::Status::OK;
 }
 
 grpc::Status DaemonServiceImpl::CancelJob(
@@ -320,31 +290,34 @@ grpc::Status DaemonServiceImpl::CancelJob(
     const CancelJobRequest* request,
     CancelJobResponse* response) {
 
-    if (!job_executor_) {
-        response->set_success(false);
-        response->set_error_message("Job executor not available");
-        return grpc::Status::OK;
+    response->set_success(stop_job_ && stop_job_(request->job_id()));
+    if (response->success()) {
+        spdlog::info("Job {} is stopped on this node", request->job_id());
+    } else {
+        response->set_error_message("Job " + request->job_id() + " does not run on this node (any more).");
     }
-
-    bool success = job_executor_->CancelJob(request->job_id());
-    response->set_success(success);
-    if (!success) {
-        response->set_error_message("Failed to cancel job");
-    }
-
     return grpc::Status::OK;
 }
 
 grpc::Status DaemonServiceImpl::StreamJobUpdates(
     grpc::ServerContext* context,
     const StreamJobUpdatesRequest* /*request*/,
-    grpc::ServerWriter<JobUpdate>* /*writer*/) {
+    grpc::ServerWriter<JobUpdate>* writer) {
 
-    // TODO: Implement job update streaming via StateManager observer
+    const auto& jobs = core::JobsOfThisNode();
+    std::uint64_t seen = 0;
+    bool first = true;
     while (!context->IsCancelled() && running_.load()) {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+        // Wakes each second to see that the reader left
+        for (const auto& job : jobs.ChangedSince(seen, std::chrono::seconds(1))) {
+            if (first && core::HasEnded(job.phase)) continue;
+            JobUpdate update;
+            update.set_job_id(job.id);
+            FillJobInfo(job, !core::HasEnded(job.phase), *update.mutable_job());
+            if (!writer->Write(update)) return grpc::Status::OK;
+        }
+        first = false;
     }
-
     return grpc::Status::OK;
 }
 
@@ -650,9 +623,7 @@ grpc::Status DaemonServiceImpl::Shutdown(
 
     {
         std::lock_guard<std::mutex> lock(callback_mutex_);
-        if (shutdown_callback_) {
-            shutdown_callback_(request->graceful());
-        }
+        if (end_daemon_) end_daemon_(false);
     }
 
     response->set_success(true);
@@ -664,9 +635,10 @@ grpc::Status DaemonServiceImpl::Restart(
     const RestartRequest* /*request*/,
     RestartResponse* response) {
 
-    // TODO: Implement restart logic
-    response->set_success(false);
-    response->set_error_message("Restart not implemented");
+    spdlog::info("Restart requested via IPC");
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    if (end_daemon_) end_daemon_(true);
+    response->set_success(static_cast<bool>(end_daemon_));
     return grpc::Status::OK;
 }
 

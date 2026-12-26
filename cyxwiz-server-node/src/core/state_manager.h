@@ -13,25 +13,6 @@ namespace cyxwiz::servernode::core {
 // Forward declarations
 struct SystemMetrics;
 
-// Job state for UI display
-struct JobState {
-    std::string id;
-    std::string type;  // "Training", "Inference", "Fine-tuning"
-    std::string client_id;
-    float progress = 0.0f;  // 0.0 - 1.0
-    int current_epoch = 0;
-    int total_epochs = 0;
-    double loss = 0.0;
-    double accuracy = 0.0;
-    double learning_rate = 0.0;
-    int64_t samples_processed = 0;
-    int64_t time_elapsed_ms = 0;
-    bool is_running = false;
-    bool is_paused = false;
-    std::chrono::system_clock::time_point start_time;
-    std::unordered_map<std::string, double> custom_metrics;
-};
-
 // Deployment state for UI display
 struct DeploymentState {
     std::string id;
@@ -105,7 +86,6 @@ enum class ConnectionStatus {
 class StateObserver {
 public:
     virtual ~StateObserver() = default;
-    virtual void OnJobsChanged() {}
     virtual void OnDeploymentsChanged() {}
     virtual void OnMetricsUpdated() {}
     virtual void OnConnectionStatusChanged() {}
@@ -123,7 +103,6 @@ public:
     void RemoveObserver(StateObserver* observer);
 
     // State getters (thread-safe, returns copies)
-    std::vector<JobState> GetActiveJobs() const;
     std::vector<DeploymentState> GetDeployments() const;
     SystemMetrics GetMetrics() const;
     EarningsInfo GetEarningsToday() const;
@@ -132,10 +111,6 @@ public:
     ConnectionStatus GetConnectionStatus() const;
 
     // State setters (trigger observer notifications)
-    void UpdateJobs(const std::vector<JobState>& jobs);
-    void UpdateJob(const JobState& job);
-    void RemoveJob(const std::string& job_id);
-
     void UpdateDeployments(const std::vector<DeploymentState>& deployments);
     void UpdateDeployment(const DeploymentState& deployment);
     void RemoveDeployment(const std::string& deployment_id);
@@ -145,7 +120,6 @@ public:
     void UpdateEarnings(const EarningsInfo& today, const EarningsInfo& week, const EarningsInfo& month);
 
 private:
-    void NotifyJobsChanged();
     void NotifyDeploymentsChanged();
     void NotifyMetricsUpdated();
     void NotifyConnectionStatusChanged();
@@ -156,7 +130,6 @@ private:
     std::vector<StateObserver*> observers_;
 
     // Cached state
-    std::vector<JobState> jobs_;
     std::vector<DeploymentState> deployments_;
     SystemMetrics metrics_;
     EarningsInfo earnings_today_;

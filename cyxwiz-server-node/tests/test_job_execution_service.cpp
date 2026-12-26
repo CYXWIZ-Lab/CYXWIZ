@@ -31,6 +31,7 @@
 #include "../src/node_doctor.h"
 #include "core/training_checkpoint.h"
 #include "../src/core/lent_devices.h"
+#include "../src/core/node_jobs.h"
 #include "../src/node_job_route.h"
 #include "../src/node_job_timing.h"
 #include "core/compute_runtime_paths.h"
@@ -237,11 +238,24 @@ JobConfig FreshRemoteJob(const std::string& job_id, int epochs, RemoteGraphJob& 
     return config;
 }
 
+// What the node's list says of a job.
+cyxwiz::servernode::core::NodeJob Listed(const std::string& job_id) {
+    return cyxwiz::servernode::core::JobsOfThisNode().Find(job_id).value_or(cyxwiz::servernode::core::NodeJob{});
+}
+
+// Its phase, and why it ended: "stopped: The reservation ended."
+std::string ListedState(const std::string& job_id) {
+    const auto job = Listed(job_id);
+    return cyxwiz::servernode::core::JobPhaseName(job.phase) + (job.reason.empty() ? "" : ": " + job.reason);
+}
+
 // The central server, as far as a job's end reaches it.
 class FakeCentral final : public NodeService::Service {
 public:
     // "job <id> done", "job <id> failed" and "reservation <id> over", in the order they came
     std::atomic<int> slow_ms{0};  // before it answers that a job is done
+    std::atomic<int> epochs{-1};  // of the last job it heard of
+    std::atomic<double> last_loss{-1.0};
 
     std::vector<std::string> Reports() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -277,6 +291,8 @@ private:
                                                ReportJobCompleteFromNodeResponse* response) override {
             std::this_thread::sleep_for(std::chrono::milliseconds(central.slow_ms.load()));
             central.Add("job " + request->job_id() + (request->success() ? " done" : " failed"));
+            central.epochs = request->epochs_completed();
+            central.last_loss = request->final_metrics().count("loss") ? request->final_metrics().at("loss") : -1.0;
             response->set_status(STATUS_SUCCESS);
             return grpc::Status::OK;
         }
@@ -774,7 +790,12 @@ TEST_CASE("Two jobs that run together each report to their own Engine", "[p2p][c
 
     const std::pair<const char*, int> jobs[] = {{"together_long", 40}, {"together_short", 2}};
     RemoteGraphJob files[2];
-    for (int i = 0; i < 2; ++i) REQUIRE(SendJobAs(test, FreshRemoteJob(jobs[i].first, jobs[i].second, files[i])) == "");
+    for (int i = 0; i < 2; ++i) {
+        auto config = FreshRemoteJob(jobs[i].first, jobs[i].second, files[i]);
+        config.set_name(std::string("graph ") + jobs[i].first);
+        REQUIRE(SendJobAs(test, config) == "");
+        CHECK(ListedState(jobs[i].first) == "waiting");
+    }
 
     std::vector<TrainingUpdate> updates[2];
     grpc::Status status[2];
@@ -802,6 +823,25 @@ TEST_CASE("Two jobs that run together each report to their own Engine", "[p2p][c
         CHECK(ends == 1);
         // The long one may stop early, once it no longer improves
         CHECK((i == 0 ? last_epoch > jobs[1].second : last_epoch == jobs[1].second));
+
+        const auto listed = Listed(jobs[i].first);
+        CHECK(ListedState(jobs[i].first) == "finished");
+        CHECK(listed.name == std::string("graph ") + jobs[i].first);
+        CHECK(listed.reservation == jobs[i].first);
+        CHECK_FALSE(listed.sender.empty());
+        CHECK_FALSE(listed.device.empty());
+        CHECK(listed.path.find(" device ") != std::string::npos);
+        CHECK(listed.last.epoch == last_epoch);
+        CHECK(listed.losses.size() == static_cast<std::size_t>(last_epoch));
+        CHECK(listed.last.loss == listed.losses.back());
+        CHECK(listed.progress == 1.0);
+        CHECK(listed.data_seconds > 0.0);
+        CHECK(listed.received_at <= listed.started_at);
+        CHECK(listed.started_at <= listed.ended_at);
+        if (i == 0) {  // it ended last
+            CHECK(central.epochs == last_epoch);
+            CHECK(central.last_loss == listed.last.loss);
+        }
     }
     // The central server hears of each once; the short one ended first
     CHECK(central.Reports() == std::vector<std::string>{"job together_short done", "reservation together_short over",
@@ -1004,6 +1044,7 @@ TEST_CASE("A job sent again while its data arrives", "[p2p][resume]") {
     REQUIRE(SendJobAs(test, config) == "");
     EngineStream first(test, "sent_early");
     REQUIRE(first.AsksForData());  // and no answer
+    CHECK(ListedState("sent_early") == "loading data");
 
     REQUIRE(SendJobAs(test, config) == "");
     CHECK_FALSE(first.Until(files, Ended));
@@ -1014,6 +1055,7 @@ TEST_CASE("A job sent again while its data arrives", "[p2p][resume]") {
     REQUIRE(end != updates.end());
     INFO(end->error().error_message());
     CHECK(end->complete().success());
+    CHECK(ListedState("sent_early") == "finished");  // and not what the first stream's end says
 }
 
 TEST_CASE("Stop counts while a job waits for its earlier run", "[p2p][resume]") {
@@ -1032,6 +1074,8 @@ TEST_CASE("Stop counts while a job waits for its earlier run", "[p2p][resume]") 
     REQUIRE(again.update.has_complete());
     CHECK_FALSE(again.update.complete().success());
     CHECK(KeptACheckpoint("stop_early"));  // the Stop is not the earlier run's
+    CHECK(ListedState("stop_early") == "stopped: Its Engine stopped it.");
+    CHECK(Listed("stop_early").started_at == 0);  // the second one never ran
 }
 
 TEST_CASE("Stop counts for a job that was sent early", "[p2p][resume]") {
@@ -1051,6 +1095,9 @@ TEST_CASE("Stop counts for a job that was sent early", "[p2p][resume]") {
     CHECK(engine.update.job_id() == "next_early");
     REQUIRE(engine.update.has_complete());
     CHECK_FALSE(engine.update.complete().success());
+    CHECK(ListedState("ends_first") == "finished");
+    CHECK(ListedState("next_early") == "stopped: Its Engine stopped it.");
+    CHECK(Listed("next_early").reservation == "ends_first");
 }
 
 TEST_CASE("A job follows what the owner lends when its data has arrived", "[p2p][job]") {
@@ -1078,6 +1125,8 @@ TEST_CASE("A job follows what the owner lends when its data has arrived", "[p2p]
     REQUIRE(engine.update.has_error());
     CHECK(engine.update.error().recoverable());  // the reservation goes on
     CHECK(engine.update.error().error_message().find("GB") != std::string::npos);
+    CHECK(ListedState("lent_less") == "failed: " + engine.update.error().error_message());
+    CHECK(Listed("lent_less").reason_code == engine.update.error().error_code());
 }
 
 TEST_CASE("A job whose Engine is gone keeps a checkpoint", "[p2p][resume]") {
@@ -1087,10 +1136,85 @@ TEST_CASE("A job whose Engine is gone keeps a checkpoint", "[p2p][resume]") {
     EngineStream engine(test, "engine_gone");
     REQUIRE(engine.Until(files, Progress));
     engine.context.TryCancel();
-    for (int i = 0; i < 200 && !KeptACheckpoint("engine_gone"); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    for (int i = 0; i < 400 && ListedState("engine_gone") == "training"; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-    CHECK(KeptACheckpoint("engine_gone"));
+    CHECK(ListedState("engine_gone") == "stopped: The connection to its Engine was lost.");
+    // The node notices at its next message, which can be the epoch's last one
+    CHECK(cyxwiz::FindRunCheckpoint(cyxwiz::servernode::NodeJobCheckpointDir("engine_gone"),
+                                    cyxwiz::RunCheckpoint::LatestResume));
+}
+
+TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
+    FakeCentral central;
+    JobExecutionServiceTest test;
+    test.service->SetNodeClient(central.RegisteredNode());
+    RemoteGraphJob files, next_files;
+    const auto config = FreshRemoteJob("owner_stops", 500, files, kLongEpochs);
+    CHECK_FALSE(test.service->StopForOwner("owner_stops"));  // not there yet
+    REQUIRE(SendJobAs(test, config) == "");
+
+    SECTION("while it trains") {
+        EngineStream engine(test, "owner_stops");
+        REQUIRE(engine.Until(files, Progress));
+        CHECK(ListedState("owner_stops") == "training");
+        REQUIRE(test.service->StopForOwner("owner_stops"));
+        REQUIRE(engine.Until(files, Ended));
+        REQUIRE(engine.update.has_error());
+        CHECK(engine.update.error().error_code() == "CANCELLED");
+        CHECK(engine.update.error().error_message().find("The node's owner stopped this job") == 0);
+        CHECK(engine.update.error().recoverable());
+        CHECK(KeptACheckpoint("owner_stops"));
+        CHECK(ListedState("owner_stops") == "stopped: It was stopped on this node.");
+        CHECK_FALSE(test.service->StopForOwner("owner_stops"));
+
+        // The reservation goes on, and its next job is not stopped
+        REQUIRE(engine.SendNext(FreshRemoteJob("after_owner_stop", 2, next_files)));
+        REQUIRE(engine.Until(next_files, Ended));
+        INFO(engine.update.error().error_message());
+        CHECK(engine.update.complete().success());
+        CloseStream(engine.stream.get());
+        while (engine.stream->Read(&engine.update)) {
+        }
+        CHECK(central.Reports() == std::vector<std::string>{"job owner_stops failed", "job after_owner_stop done",
+                                                            "reservation owner_stops over"});
+    }
+    SECTION("while its data arrives") {
+        EngineStream engine(test, "owner_stops");
+        REQUIRE(engine.AsksForData());
+        REQUIRE(test.service->StopForOwner("owner_stops"));
+        REQUIRE(engine.Until(files, Ended));
+        CHECK(engine.update.error().error_message().find("The node's owner stopped this job") == 0);
+        CHECK(ListedState("owner_stops") == "stopped: It was stopped on this node.");
+        CHECK(Listed("owner_stops").started_at == 0);
+    }
+    SECTION("before its Engine comes for it") {
+        REQUIRE(test.service->StopForOwner("owner_stops"));
+        CHECK(ListedState("owner_stops") == "stopped: It was stopped on this node.");
+        EngineStream engine(test, "owner_stops");
+        REQUIRE(engine.Until(files, Ended));
+        CHECK(engine.update.error().error_message().find("The node's owner stopped this job") == 0);
+        CHECK(Listed("owner_stops").started_at == 0);
+    }
+}
+
+TEST_CASE("The owner stops a job from the central server", "[p2p][job]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files;
+    auto config = FreshRemoteJob("assigned_stop", 500, files, kLongEpochs);
+    config.set_dataset_uri("file://" + (files.work / "tokens.parquet").generic_string());
+    REQUIRE(test.service->StartAssignedJob(config) == "");
+    for (int i = 0; i < 1500 && Listed("assigned_stop").progress == 0.0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(ListedState("assigned_stop") == "training");
+    CHECK(Listed("assigned_stop").reservation.empty());
+    REQUIRE(test.service->StopForOwner("assigned_stop"));
+    for (int i = 0; i < 1500 && ListedState("assigned_stop") == "training"; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(ListedState("assigned_stop") == "stopped: It was stopped on this node.");
+    CHECK(KeptACheckpoint("assigned_stop"));
 }
 
 TEST_CASE("Every job counts from the moment it is accepted, whoever sends it", "[p2p][job]") {
@@ -1127,8 +1251,11 @@ TEST_CASE("Every job counts from the moment it is accepted, whoever sends it", "
     REQUIRE(SendJobAs(test, job("counts_1", 5)) == "");
     SECTION("its memory") {
         CHECK(SendJobAs(test, job("counts_2", 5)).find("beside the ones it has") != std::string::npos);
+        CHECK(ListedState("counts_2").find("failed: ") == 0);
+        CHECK(ListedState("counts_2").find("beside the ones it has") != std::string::npos);
         CHECK(assigned(job("counts_3", 5)).find("beside the ones it has") != std::string::npos);
         CHECK(SendJobAs(test, job("counts_2", 1)) == "");
+        CHECK(ListedState("counts_2") == "waiting");
     }
     SECTION("its place") {
         cyxwiz::servernode::SetJobLimits(true, 1);
@@ -1136,10 +1263,12 @@ TEST_CASE("Every job counts from the moment it is accepted, whoever sends it", "
         CHECK(assigned(job("counts_3", 1)).find("Node at capacity") != std::string::npos);
         // Its own reservation takes it over
         CHECK(SendJobAs(test, job("counts_1b", 5), "counts_1") == "");
+        CHECK(ListedState("counts_1") == "stopped: Its Engine sent it again, or another one in its place.");
     }
     SECTION("its id") {
         CHECK(SendJobAs(test, job("counts_1", 1), "someone_else").find("in another reservation") != std::string::npos);
         CHECK(assigned(job("counts_1", 1)).find("in another reservation") != std::string::npos);
+        CHECK(ListedState("counts_1") == "waiting");
     }
 }
 
@@ -1161,6 +1290,7 @@ TEST_CASE("The node stops while a job trains", "[p2p][service]") {
     CHECK(engine.update.error().error_code() == "CANCELLED");  // the reservation has not ended
     CHECK(KeptACheckpoint("node_stops"));
     CHECK(central.Reports() == std::vector<std::string>{"job node_stops failed"});  // its reservation is not over
+    CHECK(ListedState("node_stops") == "stopped: The node was stopped.");
 }
 
 TEST_CASE("A node's jobs end with it", "[job_executor]") {
@@ -1170,7 +1300,7 @@ TEST_CASE("A node's jobs end with it", "[job_executor]") {
     std::atomic<bool> training{false};
     {
         cyxwiz::servernode::JobExecutor executor("test_node");
-        executor.SetProgressCallback([&](const std::string&, double, const auto&) { training = true; });
+        executor.SetJobCallbacks("ends_with_it", {[&](const std::string&, double, const auto&) { training = true; }, {}, {}});
         REQUIRE(executor.ExecuteJobAsync(config));
         for (int i = 0; i < 1500 && !training; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         REQUIRE(training);
@@ -1298,6 +1428,8 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     }
     CHECK(reservation_ended);
     CHECK_FALSE(completed);
+    CHECK(ListedState(job_id) == "stopped: The reservation ended.");
+    CHECK(Listed(job_id).reason_code == "RESERVATION_ENDED");
     CHECK(seconds < 30.0);
 }
 
@@ -1497,15 +1629,16 @@ void RunLocalJob(const JobConfig& config, JobOutcome& outcome) {
     // Progress arrives per batch too (P4c); an epoch counts once, when the
     // last completed epoch advances.
     int last_epoch = 0;
-    executor.SetProgressCallback([&outcome, &last_epoch](const std::string&, double,
-                                                         const cyxwiz::servernode::TrainingMetrics& metrics) {
+    cyxwiz::servernode::JobExecutor::JobCallbacks callbacks;
+    callbacks.progress = [&outcome, &last_epoch](const std::string&, double,
+                                                 const cyxwiz::servernode::TrainingMetrics& metrics) {
         std::lock_guard<std::mutex> lock(outcome.mutex);
         if (metrics.current_epoch > last_epoch) {
             last_epoch = metrics.current_epoch;
             ++outcome.epochs_reported;
         }
-    });
-    executor.SetCompletionCallback([&outcome, &executor](const std::string& id, bool success, const std::string& error) {
+    };
+    callbacks.completion = [&outcome, &executor](const std::string& id, bool success, const std::string& error) {
         const auto failure = executor.GetJobFailure(id);
         std::lock_guard<std::mutex> lock(outcome.mutex);
         outcome.finished = true;
@@ -1513,7 +1646,8 @@ void RunLocalJob(const JobConfig& config, JobOutcome& outcome) {
         outcome.error = error;
         outcome.failure = failure;
         outcome.done.notify_all();
-    });
+    };
+    executor.SetJobCallbacks(config.job_id(), std::move(callbacks));
     REQUIRE(executor.ExecuteJobAsync(config));
     {
         std::unique_lock<std::mutex> lock(outcome.mutex);
@@ -1602,28 +1736,30 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
     };
     const auto run_job = [&](Run& run, bool cancel_in_epoch_2) {
         cyxwiz::servernode::JobExecutor executor("test_node");
-        executor.SetProgressCallback([&](const std::string& id, double, const cyxwiz::servernode::TrainingMetrics& m) {
+        cyxwiz::servernode::JobExecutor::JobCallbacks callbacks;
+        callbacks.progress = [&](const std::string& id, double, const cyxwiz::servernode::TrainingMetrics& m) {
             {
                 std::lock_guard<std::mutex> lock(run.mutex);
                 if (run.first_running_epoch == 0 && m.running_epoch > 0) run.first_running_epoch = m.running_epoch;
             }
             if (cancel_in_epoch_2 && m.running_epoch >= 2) {
-                executor.CancelJob(id);
+                executor.CancelJob(id, {cyxwiz::TrainingFailureKind::Cancelled, "the test stopped it"});
                 // Hold the batch until the cancel lands (200 ms poll), so the
                 // run cannot finish epoch 2 and checkpoint it first.
                 std::this_thread::sleep_for(std::chrono::milliseconds(600));
             }
-        });
-        executor.SetCheckpointCallback([&](const std::string&, const std::string&, int, int) {
+        };
+        callbacks.checkpoint = [&](const std::string&, const std::string&, int, int) {
             std::lock_guard<std::mutex> lock(run.mutex);
             ++run.checkpoints_reported;
-        });
-        executor.SetCompletionCallback([&](const std::string&, bool success, const std::string&) {
+        };
+        callbacks.completion = [&](const std::string&, bool success, const std::string&) {
             std::lock_guard<std::mutex> lock(run.mutex);
             run.finished = true;
             run.success = success;
             run.done.notify_all();
-        });
+        };
+        executor.SetJobCallbacks(config.job_id(), std::move(callbacks));
         REQUIRE(executor.ExecuteJobAsync(config));
         std::unique_lock<std::mutex> lock(run.mutex);
         REQUIRE(run.done.wait_for(lock, std::chrono::minutes(3), [&run] { return run.finished; }));

@@ -21,6 +21,7 @@
 #include <csignal>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -32,6 +33,7 @@
 #include <shlobj.h>
 #else
 #include <sys/stat.h>  // For mkdir on POSIX
+#include <unistd.h>    // For execv
 #endif
 
 #include "deployment_handler.h"
@@ -53,8 +55,10 @@
 #include "core/state_manager.h"
 #include "core/config_manager.h"
 #include "core/lent_devices.h"
+#include "core/node_jobs.h"
 #include "core/node_log.h"
 #include "job_limits.h"
+#include "node_data_dir.h"
 #include "ipc/daemon_service.h"
 #include "security/tls_config.h"
 #include "security/audit_logger.h"
@@ -63,6 +67,8 @@
 
 // Global flag for shutdown
 std::atomic<bool> g_shutdown{false};
+// With g_shutdown: the daemon starts anew once it has ended
+std::atomic<bool> g_start_again{false};
 
 void SignalHandler(int signal) {
     if (signal == SIGINT || signal == SIGTERM) {
@@ -234,6 +240,38 @@ std::filesystem::path CurrentExecutablePath(const char* argv0) {
     if (!ec) return path;
 #endif
     return std::filesystem::absolute(argv0);
+}
+
+// Starts this program anew with the same options, folder and output; called
+// when all it did has ended and its ports are free.
+int StartAgain(char** argv) {
+    const auto program = CurrentExecutablePath(argv[0]);
+#ifdef _WIN32
+    (void)argv;
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    std::wstring command_line = GetCommandLineW();
+    PROCESS_INFORMATION process = {};
+    if (!CreateProcessW(program.c_str(), command_line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup,
+                        &process)) {
+        spdlog::error("The node could not start again (Windows error {})", GetLastError());
+        return 1;
+    }
+    spdlog::info("The node starts again as process {}", process.dwProcessId);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return 0;
+#else
+    spdlog::info("The node starts again");
+    spdlog::default_logger()->flush();
+    execv(program.c_str(), argv);
+    spdlog::error("The node could not start again: {}", std::strerror(errno));
+    return 1;
+#endif
 }
 
 // Verify's provider checks, for the provider modules this process loads: a
@@ -718,41 +756,10 @@ int main(int argc, char** argv) {
         // Create JobExecutor
         auto job_executor = std::make_shared<cyxwiz::servernode::JobExecutor>(node_id);
 
-        // Set up progress callback
-        job_executor->SetProgressCallback([&state_manager](
-            const std::string& job_id,
-            double progress,
-            const cyxwiz::servernode::TrainingMetrics& metrics)
-        {
-            spdlog::debug("Job {} progress: {:.1f}%", job_id, progress * 100.0);
-            // Update state manager
-            if (state_manager) {
-                cyxwiz::servernode::core::JobState job;
-                job.id = job_id;
-                job.progress = static_cast<float>(progress);
-                job.current_epoch = metrics.current_epoch;
-                job.total_epochs = metrics.total_epochs;
-                job.loss = static_cast<float>(metrics.loss);
-                job.accuracy = static_cast<float>(metrics.accuracy);
-                state_manager->UpdateJob(job);
-            }
-        });
-
-        // Set up completion callback
-        job_executor->SetCompletionCallback([&state_manager](
-            const std::string& job_id,
-            bool success,
-            const std::string& error_msg)
-        {
-            if (success) {
-                spdlog::info("Job {} completed successfully", job_id);
-            } else {
-                spdlog::error("Job {} failed: {}", job_id, error_msg);
-            }
-            if (state_manager) {
-                state_manager->RemoveJob(job_id);
-            }
-        });
+        // The jobs of earlier runs of this node
+        if (const auto user_dir = cyxwiz::servernode::NodeUserDir(); !user_dir.empty()) {
+            cyxwiz::servernode::core::JobsOfThisNode().KeepHistoryIn(user_dir / "jobs.jsonl");
+        }
 
         // Create deployment manager
         auto deployment_manager = std::make_shared<cyxwiz::servernode::DeploymentManager>(node_id);
@@ -864,7 +871,7 @@ int main(int argc, char** argv) {
         // Create and start IPC daemon service (for GUI connections)
         auto daemon_service = std::make_unique<cyxwiz::servernode::ipc::DaemonServiceImpl>(
             node_id,
-            job_executor.get(),
+            [&p2p_service](const std::string& job_id) { return p2p_service->StopForOwner(job_id); },
             deployment_manager.get(),
             node_client.get(),
             metrics_collector,
@@ -872,9 +879,8 @@ int main(int argc, char** argv) {
             backend_config_mgr
         );
 
-        // Set shutdown callback
-        daemon_service->SetShutdownCallback([](bool graceful) {
-            spdlog::info("Shutdown requested via IPC (graceful={})", graceful);
+        daemon_service->SetEndDaemon([](bool again) {
+            g_start_again = again;
             g_shutdown = true;
         });
 
@@ -958,8 +964,9 @@ int main(int argc, char** argv) {
         spdlog::info("Stopping P2P JobExecutionService...");
         p2p_service->StopServer();
 
+        // With a limit: it waits for every connection to close, and an idle one can stay open
         spdlog::info("Stopping NodeService gRPC server...");
-        node_grpc_server->Shutdown();
+        node_grpc_server->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(2));
 
         // Before the state they report to is gone
         spdlog::info("Stopping the jobs that still run...");
@@ -977,5 +984,5 @@ int main(int argc, char** argv) {
     }
 
     cyxwiz::Shutdown();
-    return 0;
+    return g_start_again ? StartAgain(argv) : 0;
 }

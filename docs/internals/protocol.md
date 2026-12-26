@@ -65,7 +65,6 @@ is still pending. A late reply cannot change a newer sign-in.
 | `datastream.proto` | `cyxcloud.datastream` | `DataStreamService` | CyxCloud gateway | Engine (`network/datastream_client.cpp`) |
 | `cyxcloud_data.proto` | `cyxcloud.data` | `DataService` | CyxCloud gateway | Server node (`cloud_dataset_fetcher.cpp`) |
 | `compute.proto` | `cyxwiz.protocol` | `ComputeService` | none in this repository | none |
-| `reservation.proto` | `cyxwiz.protocol` | `P2PTrainingService` | none in this repository | none; the same calls are on `JobExecutionService` |
 | `deployment.proto` | `cyxwiz.protocol` | `ModelService`, `TerminalService` | none in this repository | none |
 
 `datastream.proto` and `cyxcloud_data.proto` are copies of the gateway's own
@@ -81,7 +80,6 @@ names must stay identical to the gateway's.
 | `ConnectToNode`, `DisconnectFromNode` | Open and close a session with the token the reservation gave |
 | `SendJob` | Send the job (`JobConfig` from `job.proto`: the graph and its settings) |
 | `StreamTrainingMetrics` | One two-way stream for the whole job. The Engine sends `TrainingCommand` (pause, resume, stop, checkpoint request, new hyperparameters, a new job in the same reservation, the reservation's end or extension, dataset file chunks). The node sends `TrainingUpdate` (progress, checkpoint, completion, error, log lines, and requests for dataset files) |
-| `PauseTraining`, `ResumeTraining`, `CancelTraining` | The same controls as explicit calls. A reservation's next job goes over the stream |
 | `DownloadWeights` | Stream the trained weights back |
 
 For raw weights, start at byte zero. The current node reads from the beginning
@@ -133,7 +131,10 @@ with `Infer` and read a model's inputs with `GetModelInfo`. No node serves
 **Operator IPC** (`daemon.proto`): status, metrics and log streams, jobs,
 deployments, local models, API keys, configuration, resource allocation,
 the connection to the CyxWiz server, shutdown and restart, between the
-daemon and its GUI or TUI on the same machine.
+daemon and its GUI or TUI on the same machine. `ListJobs` and `GetJob` answer
+from the node's one list of jobs (`core/node_jobs.h`), with the reason a job
+was stopped or failed; `StreamJobUpdates` sends the jobs that have not ended,
+then every job each time it changes.
 
 **CyxCloud** (`datastream.proto`, `cyxcloud_data.proto`): list, create,
 verify, share and delete datasets, upload files, create and revoke access

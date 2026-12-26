@@ -48,8 +48,8 @@ void JobMonitorPanel::Render() {
     int active_count = 0;
     int pending_count = 0;
     for (const auto& job : jobs_) {
-        if (job.status == 2) active_count++;  // running
-        if (job.status == 1) pending_count++; // pending
+        if (core::Runs(job.phase)) active_count++;
+        else if (!core::HasEnded(job.phase)) pending_count++;
     }
 
     ImGui::TextDisabled("%d active, %d pending jobs", active_count, pending_count);
@@ -66,8 +66,7 @@ void JobMonitorPanel::Render() {
     // Render job cards
     for (const auto& job : jobs_) {
         // Filter based on status
-        if (job.status == 4 && !show_completed_) continue;  // completed
-        if ((job.status == 5 || job.status == 6) && !show_failed_) continue;  // failed/cancelled
+        if (job.phase == core::JobPhase::Finished ? !show_completed_ : core::HasEnded(job.phase) && !show_failed_) continue;
 
         RenderJobCard(job);
     }
@@ -76,7 +75,7 @@ void JobMonitorPanel::Render() {
     RenderCancelDialog();
 }
 
-void JobMonitorPanel::RenderJobCard(const ipc::JobInfo& job) {
+void JobMonitorPanel::RenderJobCard(const core::NodeJob& job) {
     ImGui::PushID(job.id.c_str());
 
     // Create a visual card
@@ -84,43 +83,38 @@ void JobMonitorPanel::RenderJobCard(const ipc::JobInfo& job) {
     ImGui::BeginChild(("JobCard_" + job.id).c_str(), ImVec2(-1, 180), true);
 
     // Header: Job ID and Status
-    ImGui::Text("%s %s", ICON_FA_CUBE, job.model_name.empty() ? job.id.c_str() : job.model_name.c_str());
+    ImGui::Text("%s %s", ICON_FA_CUBE, job.name.empty() ? job.id.c_str() : job.name.c_str());
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 80);
-    ImGui::TextColored(GetStatusColor(job.status), "%s", GetStatusText(job.status));
+    ImGui::TextColored(GetStatusColor(job.phase), "%s", core::JobPhaseName(job.phase));
 
-    ImGui::TextDisabled("Type: %s | ID: %s", job.type.c_str(), job.id.c_str());
+    ImGui::TextDisabled("ID: %s", job.id.c_str());
     ImGui::Spacing();
 
     // Progress section
-    if (job.status == 2 || job.status == 3) {  // running or paused
-        ImGui::Text("Epoch %d / %d", job.current_epoch, job.total_epochs);
-        ImGui::ProgressBar(job.progress, ImVec2(-1, 18));
+    if (core::Runs(job.phase)) {
+        ImGui::Text("Epoch %d / %d", job.last.epoch, job.epochs);
+        ImGui::ProgressBar(static_cast<float>(job.progress), ImVec2(-1, 18));
     }
+    if (!job.reason.empty()) ImGui::TextWrapped("%s", job.reason.c_str());
 
     // Metrics
-    ImGui::Columns(3, nullptr, false);
+    ImGui::Columns(2, nullptr, false);
 
     ImGui::Text("Loss");
-    ImGui::TextColored(ImVec4(0.8f, 0.6f, 0.3f, 1.0f), "%.6f", job.loss);
+    ImGui::TextColored(ImVec4(0.8f, 0.6f, 0.3f, 1.0f), "%.6f", job.last.loss);
     ImGui::NextColumn();
 
     ImGui::Text("Accuracy");
-    ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f), "%.2f%%", job.accuracy * 100);
-    ImGui::NextColumn();
-
-    ImGui::Text("Earnings");
-    ImGui::TextColored(ImVec4(0.3f, 0.6f, 0.9f, 1.0f), "$%.4f", job.earnings);
+    ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f), "%.2f%%", job.last.accuracy * 100);
     ImGui::Columns(1);
 
-    // Loss mini-chart (if we have history)
-    auto it = loss_history_.find(job.id);
-    if (it != loss_history_.end() && !it->second.empty()) {
+    if (!job.losses.empty()) {
         ImPlot::PushStyleVar(ImPlotStyleVar_PlotPadding, ImVec2(0, 0));
         if (ImPlot::BeginPlot("##LossSparkline", ImVec2(-1, 40), ImPlotFlags_NoTitle | ImPlotFlags_NoLegend |
                              ImPlotFlags_NoMouseText | ImPlotFlags_NoInputs | ImPlotFlags_NoMenus)) {
             ImPlot::SetupAxes(nullptr, nullptr, ImPlotAxisFlags_NoDecorations, ImPlotAxisFlags_NoDecorations);
             ImPlot::SetNextLineStyle(ImVec4(0.8f, 0.6f, 0.3f, 1.0f));
-            ImPlot::PlotLine("Loss", it->second.data(), (int)it->second.size());
+            ImPlot::PlotLine("Loss", job.losses.data(), static_cast<int>(job.losses.size()));
             ImPlot::EndPlot();
         }
         ImPlot::PopStyleVar();
@@ -129,21 +123,21 @@ void JobMonitorPanel::RenderJobCard(const ipc::JobInfo& job) {
     ImGui::Spacing();
 
     // Action buttons (only for active jobs)
-    if (job.status == 1 || job.status == 2 || job.status == 3) {  // pending, running, paused
+    if (!core::HasEnded(job.phase)) {
         if (ImGui::Button(ICON_FA_STOP " Cancel")) {
             pending_cancel_id_ = job.id;
-            pending_cancel_name_ = job.model_name.empty() ? job.id : job.model_name;
+            pending_cancel_name_ = job.name.empty() ? job.id : job.name;
             cancel_error_.clear();
             show_cancel_dialog_ = true;
         }
     }
 
     if (job.started_at > 0) {
-        auto now = std::chrono::system_clock::now();
+        const auto now = job.ended_at ? std::chrono::system_clock::from_time_t(job.ended_at) : std::chrono::system_clock::now();
         auto started = std::chrono::system_clock::from_time_t(job.started_at);
         auto duration = std::chrono::duration_cast<std::chrono::seconds>(now - started).count();
         ImGui::SameLine();
-        ImGui::TextDisabled("Running: %s", FormatDuration(duration).c_str());
+        ImGui::TextDisabled("Trained: %s", FormatDuration(duration).c_str());
     }
 
     ImGui::EndChild();
@@ -206,57 +200,20 @@ void JobMonitorPanel::RenderCancelDialog() {
 void JobMonitorPanel::RefreshJobs() {
     jobs_.clear();
     auto* client = GetDaemonClient();
-    spdlog::info("JobMonitorPanel::RefreshJobs - client={}, connected={}",
-                 client ? "valid" : "null",
-                 (client && client->IsConnected()) ? "yes" : "no");
-
     if (client && client->IsConnected()) {
         // Get all jobs (including completed if filter is on)
         bool include_completed = show_completed_ || show_failed_;
-        spdlog::info("Calling ListJobs(include_completed={})", include_completed);
         client->ListJobs(jobs_, include_completed);
-        spdlog::info("ListJobs returned {} jobs", jobs_.size());
-
-        // Log each job for debugging
-        for (const auto& job : jobs_) {
-            spdlog::info("  Job: id={}, status={}, model={}, progress={:.2f}",
-                        job.id, job.status, job.model_name, job.progress);
-        }
-
-        // Loss history sampled from the polled job status (the daemon keeps no history yet)
-        for (const auto& job : jobs_) {
-            if (job.status == 2) {  // running
-                auto& history = loss_history_[job.id];
-                history.push_back(job.loss);
-                if (history.size() > 60) {
-                    history.erase(history.begin());
-                }
-            }
-        }
     }
 }
 
-const char* JobMonitorPanel::GetStatusText(int status) {
-    switch (status) {
-        case 1: return "Pending";
-        case 2: return "Running";
-        case 3: return "Paused";
-        case 4: return "Completed";
-        case 5: return "Failed";
-        case 6: return "Cancelled";
-        default: return "Unknown";
-    }
-}
-
-ImVec4 JobMonitorPanel::GetStatusColor(int status) {
-    switch (status) {
-        case 1: return ImVec4(0.7f, 0.7f, 0.7f, 1.0f);  // Gray - pending
-        case 2: return ImVec4(0.3f, 0.8f, 0.3f, 1.0f);  // Green - running
-        case 3: return ImVec4(1.0f, 0.8f, 0.3f, 1.0f);  // Yellow - paused
-        case 4: return ImVec4(0.3f, 0.6f, 0.9f, 1.0f);  // Blue - completed
-        case 5: return ImVec4(1.0f, 0.3f, 0.3f, 1.0f);  // Red - failed
-        case 6: return ImVec4(0.5f, 0.5f, 0.5f, 1.0f);  // Dark gray - cancelled
-        default: return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+ImVec4 JobMonitorPanel::GetStatusColor(core::JobPhase phase) {
+    switch (phase) {
+        case core::JobPhase::Training: return ImVec4(0.3f, 0.8f, 0.3f, 1.0f);
+        case core::JobPhase::Paused: return ImVec4(1.0f, 0.8f, 0.3f, 1.0f);
+        case core::JobPhase::Finished: return ImVec4(0.3f, 0.6f, 0.9f, 1.0f);
+        case core::JobPhase::Failed: return ImVec4(1.0f, 0.3f, 0.3f, 1.0f);
+        default: return ImVec4(0.7f, 0.7f, 0.7f, 1.0f);
     }
 }
 

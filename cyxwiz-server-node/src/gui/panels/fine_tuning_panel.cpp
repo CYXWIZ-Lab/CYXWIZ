@@ -106,15 +106,12 @@ void FineTuningPanel::Update() {
     if (is_training_ && !training_job_id_.empty()) {
         auto* client = GetDaemonClient();
         if (client && client->IsConnected()) {
-            ipc::JobInfo job_info;
+            core::NodeJob job_info;
             if (client->GetJob(training_job_id_, job_info)) {
-                training_progress_ = job_info.progress;
-                // Status: 4=completed, 5=failed, 6=cancelled
-                if (job_info.status == 4 || job_info.status == 5 || job_info.status == 6) {
+                training_progress_ = static_cast<float>(job_info.progress);
+                if (core::HasEnded(job_info.phase)) {
                     is_training_ = false;
-                    if (job_info.status == 5) {
-                        training_error_ = "Job failed";
-                    }
+                    if (job_info.phase == core::JobPhase::Failed) training_error_ = job_info.reason;
                 }
             }
         }

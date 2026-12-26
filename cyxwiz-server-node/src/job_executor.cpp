@@ -3,6 +3,7 @@
 #include "node_job_timing.h"
 #include "node_job_route.h"
 #include "node_data_dir.h"
+#include "core/node_jobs.h"
 #include "core/training_checkpoint.h"
 #include "core/training_progress_estimate.h"
 #include <spdlog/spdlog.h>
@@ -44,6 +45,7 @@ void JobExecutor::StopAllWithCheckpoint() {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         for (auto& [id, state] : active_jobs_) {
             spdlog::info("Stopping job {} with a checkpoint...", id);
+            if (state->stop_reason.text.empty()) state->stop_reason.text = "The node was stopped.";
             state->stop_with_checkpoint = true;
             state->is_paused = false;
             workers.push_back(std::move(state->worker_thread));
@@ -59,15 +61,6 @@ bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config) {
 
     spdlog::info("Received job execution request: {}", job_id);
 
-    // Check if job is already running
-    {
-        std::lock_guard<std::mutex> lock(jobs_mutex_);
-        if (active_jobs_.find(job_id) != active_jobs_.end()) {
-            spdlog::warn("Job {} is already running", job_id);
-            return false;
-        }
-    }
-
     // Create job state
     auto job_state = std::make_unique<JobState>();
     job_state->config = job_config;
@@ -75,24 +68,22 @@ bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config) {
     job_state->should_cancel = false;
     job_state->start_time = std::chrono::steady_clock::now();
 
-    // Store job state
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        active_jobs_[job_id] = std::move(job_state);
-    }
-
-    // Launch worker thread
-    {
-        std::lock_guard<std::mutex> lock(jobs_mutex_);
-        auto& state = active_jobs_[job_id];
-        state->worker_thread = std::thread(&JobExecutor::ExecuteJob, this, job_id);
+        const auto [entry, added] = active_jobs_.try_emplace(job_id, std::move(job_state));
+        if (!added) {
+            spdlog::warn("Job {} is already running", job_id);
+            return false;
+        }
+        core::JobsOfThisNode().RunStarted(job_id, job_config.name(), job_config.epochs());
+        entry->second->worker_thread = std::thread(&JobExecutor::ExecuteJob, this, job_id);
     }
 
     spdlog::info("Job {} started", job_id);
     return true;
 }
 
-bool JobExecutor::CancelJob(const std::string& job_id) {
+bool JobExecutor::CancelJob(const std::string& job_id, const StopReason& why) {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
 
     auto it = active_jobs_.find(job_id);
@@ -102,12 +93,13 @@ bool JobExecutor::CancelJob(const std::string& job_id) {
     }
 
     spdlog::info("Cancelling job {}...", job_id);
+    if (it->second->stop_reason.text.empty()) it->second->stop_reason = why;
     it->second->should_cancel = true;
 
     return true;
 }
 
-bool JobExecutor::StopJobWithCheckpoint(const std::string& job_id) {
+bool JobExecutor::StopJobWithCheckpoint(const std::string& job_id, const StopReason& why) {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
 
     auto it = active_jobs_.find(job_id);
@@ -117,6 +109,7 @@ bool JobExecutor::StopJobWithCheckpoint(const std::string& job_id) {
     }
 
     spdlog::info("Stopping job {} with a checkpoint...", job_id);
+    if (it->second->stop_reason.text.empty()) it->second->stop_reason = why;
     it->second->stop_with_checkpoint = true;
     it->second->is_paused = false;
     return true;
@@ -143,6 +136,7 @@ bool JobExecutor::PauseJob(const std::string& job_id) {
 
     spdlog::info("Pausing job {}...", job_id);
     it->second->is_paused = true;
+    core::JobsOfThisNode().RunChange(job_id, [](core::NodeJob& job) { job.phase = core::JobPhase::Paused; });
     return true;
 }
 
@@ -159,22 +153,12 @@ bool JobExecutor::ResumeJob(const std::string& job_id) {
         spdlog::warn("Cannot resume job {}: not paused", job_id);
         return false;
     }
+    core::JobsOfThisNode().RunChange(job_id, [](core::NodeJob& job) { job.phase = core::JobPhase::Training; });
 
     spdlog::info("Resuming job {}...", job_id);
     it->second->is_paused = false;
 
-    // Notify waiting threads
-    {
-        std::lock_guard<std::mutex> pause_lock(it->second->pause_mutex);
-        it->second->pause_cv.notify_all();
-    }
-
     return true;
-}
-
-bool JobExecutor::StopJob(const std::string& job_id) {
-    // StopJob is an alias for CancelJob for P2P API consistency
-    return CancelJob(job_id);
 }
 
 std::vector<char> JobExecutor::GetCurrentWeights(const std::string& job_id) {
@@ -257,89 +241,6 @@ std::vector<char> JobExecutor::GetCurrentWeights(const std::string& job_id) {
     }
 }
 
-bool JobExecutor::LoadWeights(const std::string& job_id, const std::vector<char>& weights) {
-    std::lock_guard<std::mutex> lock(jobs_mutex_);
-
-    auto it = active_jobs_.find(job_id);
-    if (it == active_jobs_.end()) {
-        spdlog::warn("Cannot load weights for job {}: not found", job_id);
-        return false;
-    }
-
-    auto* state = it->second.get();
-    std::lock_guard<std::mutex> model_lock(state->model_mutex);
-
-    if (!state->model) {
-        spdlog::warn("Cannot load weights for job {}: no model", job_id);
-        return false;
-    }
-
-    if (weights.size() < 8) {
-        spdlog::error("Invalid weights data for job {}: too small", job_id);
-        return false;
-    }
-
-    try {
-        // Verify magic header
-        if (std::string(weights.data(), 4) != "CYXW") {
-            spdlog::error("Invalid weights format for job {}: bad magic", job_id);
-            return false;
-        }
-
-        size_t offset = 4;
-        uint32_t num_params = *reinterpret_cast<const uint32_t*>(weights.data() + offset);
-        offset += sizeof(uint32_t);
-
-        // Deserialize parameters into a map
-        std::map<std::string, cyxwiz::Tensor> params_map;
-
-        for (uint32_t i = 0; i < num_params; ++i) {
-            // Read parameter name
-            uint32_t name_len = *reinterpret_cast<const uint32_t*>(weights.data() + offset);
-            offset += sizeof(uint32_t);
-            std::string name(weights.data() + offset, name_len);
-            offset += name_len;
-
-            // Read shape
-            uint32_t num_dims = *reinterpret_cast<const uint32_t*>(weights.data() + offset);
-            offset += sizeof(uint32_t);
-
-            std::vector<size_t> shape(num_dims);
-            for (uint32_t d = 0; d < num_dims; ++d) {
-                shape[d] = *reinterpret_cast<const uint64_t*>(weights.data() + offset);
-                offset += sizeof(uint64_t);
-            }
-
-            // Read data size and data
-            size_t data_size = *reinterpret_cast<const size_t*>(weights.data() + offset);
-            offset += sizeof(size_t);
-
-            if (offset + data_size > weights.size()) {
-                spdlog::error("Truncated weights data for job {}", job_id);
-                return false;
-            }
-
-            // Create tensor from data
-            const void* data_ptr = weights.data() + offset;
-            cyxwiz::Tensor tensor(shape, data_ptr, cyxwiz::DataType::Float32);
-            params_map[name] = std::move(tensor);
-
-            offset += data_size;
-        }
-
-        // Set all parameters at once
-        state->model->SetParameters(params_map);
-
-        spdlog::info("Loaded {} bytes of weights for job {} ({} params)",
-                    weights.size(), job_id, num_params);
-        return true;
-
-    } catch (const std::exception& e) {
-        spdlog::error("Failed to load weights for job {}: {}", job_id, e.what());
-        return false;
-    }
-}
-
 bool JobExecutor::IsJobRunning(const std::string& job_id) const {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
     auto it = active_jobs_.find(job_id);
@@ -364,16 +265,6 @@ std::vector<std::pair<std::string, std::uint64_t>> JobExecutor::ActiveJobMemory(
         jobs.emplace_back(id, static_cast<std::uint64_t>(std::max<std::int64_t>(0, state->config.estimated_memory())));
     }
     return jobs;
-}
-
-void JobExecutor::SetProgressCallback(ProgressCallback callback) {
-    std::lock_guard<std::mutex> lock(callback_mutex_);
-    progress_callback_ = std::move(callback);
-}
-
-void JobExecutor::SetCompletionCallback(CompletionCallback callback) {
-    std::lock_guard<std::mutex> lock(callback_mutex_);
-    completion_callback_ = std::move(callback);
 }
 
 struct JobExecutor::JobCallbackSlot {
@@ -402,16 +293,12 @@ void JobExecutor::ClearJobCallbacks(const std::string& job_id, const std::shared
 }
 
 template <class Callback, class... Args>
-void JobExecutor::Call(Callback JobCallbacks::*member, const Callback& common, const std::string& job_id,
-                       const Args&... args) {
+void JobExecutor::Call(Callback JobCallbacks::*member, const std::string& job_id, const Args&... args) {
     std::shared_ptr<JobCallbackSlot> slot;
     {
         std::lock_guard<std::mutex> lock(callback_mutex_);
         const auto it = job_callbacks_.find(job_id);
-        if (it == job_callbacks_.end()) {
-            if (common) common(job_id, args...);
-            return;
-        }
+        if (it == job_callbacks_.end()) return;
         slot = it->second;
     }
     std::lock_guard<std::mutex> call(slot->mutex);
@@ -461,12 +348,13 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
         }
     } catch (const std::exception& e) {
         spdlog::error("Exception during job execution: {}", e.what());
-        error_msg = std::string("Exception: ") + e.what();
+        error_msg = e.what();
         success = false;
     }
 
     // Mark as not running
     state->is_running = false;
+    NoteEnd(job_id, state, success, error_msg);
 
     // Report final result to Central Server
     if (node_client_ && node_client_->IsRegistered()) {
@@ -507,7 +395,7 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
         );
     }
 
-    Call(&JobCallbacks::completion, completion_callback_, job_id, success, error_msg);
+    Call(&JobCallbacks::completion, job_id, success, error_msg);
 
     spdlog::info("Job {} finished. Success: {}", job_id, success);
 
@@ -522,6 +410,33 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
             active_jobs_.erase(it);
         }
     }
+}
+
+void JobExecutor::NoteEnd(const std::string& job_id, JobState* state, bool success, const std::string& error) {
+    auto& jobs = core::JobsOfThisNode();
+    if (success) {
+        jobs.RunEnded(job_id, core::JobPhase::Finished);
+        return;
+    }
+    StopReason why;
+    {
+        std::lock_guard<std::mutex> lock(jobs_mutex_);
+        why = state->stop_reason;
+    }
+    cyxwiz::TrainingFailureKind failure = cyxwiz::TrainingFailureKind::None;
+    {
+        std::lock_guard<std::mutex> lock(state->model_mutex);
+        failure = state->failure;
+    }
+    // Told to stop, and it did not fail on its own before that
+    const bool failed = failure != cyxwiz::TrainingFailureKind::None && failure != cyxwiz::TrainingFailureKind::Cancelled &&
+                        failure != cyxwiz::TrainingFailureKind::ReservationEnded;
+    if (!failed && !why.text.empty()) {
+        jobs.RunEnded(job_id, core::JobPhase::Stopped, cyxwiz::TrainingFailureCode(why.kind), why.text);
+        return;
+    }
+    if (failure == cyxwiz::TrainingFailureKind::None) failure = cyxwiz::TrainingFailureKind::Internal;
+    jobs.RunEnded(job_id, core::JobPhase::Failed, cyxwiz::TrainingFailureCode(failure), error);
 }
 
 namespace {
@@ -606,6 +521,11 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
     // Train on the route admission checked: this thread starts on ArrayFire's
     // default backend, not the one the daemon activated (see NodeJobRoute).
     if (const auto route = NodeJobRoute()) {
+        core::JobsOfThisNode().RunChange(job_id, [&](core::NodeJob& job) {
+            job.path = fmt::format("{} device {}", cyxwiz::ExecutionDeviceSelectionBackendName(route->type),
+                                   route->device_id);
+            job.device = cyxwiz::Device(route->type, route->device_id).GetInfo().name;
+        });
         const auto activation = cyxwiz::Device(route->type, route->device_id).ActivateExact(false);
         if (!activation.success) {
             refuse(cyxwiz::TrainingFailureKind::DeviceError,
@@ -699,6 +619,13 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         metrics.time_elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now() - state->start_time)
                                       .count();
+        core::JobEpoch done;
+        done.epoch = epoch;
+        done.loss = train_loss;
+        if (train_acc >= 0.0f) done.accuracy = train_acc;
+        if (cyxwiz::EpochValidated(val_loss)) done.validation_loss = val_loss;
+        if (val_acc >= 0.0f) done.validation_accuracy = val_acc;
+        core::JobsOfThisNode().EpochDone(job_id, done);
         ReportProgress(job_id, state);
         spdlog::info("Job {} - Epoch {}/{}: Loss={:.4f}, Acc={:.2f}%", job_id, epoch, metrics.total_epochs,
                      metrics.loss, metrics.accuracy * 100.0);
@@ -706,7 +633,7 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
     callbacks.should_cancel = [state] { return state->should_cancel.load(); };
     callbacks.should_stop_with_checkpoint = [state] { return state->stop_with_checkpoint.load(); };
     callbacks.on_checkpoint = [this, &job_id](const std::string& checkpoint, int epoch, int next_batch) {
-        Call(&JobCallbacks::checkpoint, checkpoint_callback_, job_id, checkpoint, epoch, next_batch);
+        Call(&JobCallbacks::checkpoint, job_id, checkpoint, epoch, next_batch);
     };
     callbacks.should_pause = [state] { return state->is_paused.load(); };
 
@@ -737,11 +664,6 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
     return true;
 }
 
-void JobExecutor::SetCheckpointCallback(CheckpointCallback callback) {
-    std::lock_guard<std::mutex> lock(callback_mutex_);
-    checkpoint_callback_ = std::move(callback);
-}
-
 std::optional<cyxwiz::GraphTrainingJobTiming> JobExecutor::GetJobRunTiming(const std::string& job_id) {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
     const auto it = active_jobs_.find(job_id);
@@ -758,21 +680,6 @@ cyxwiz::TrainingFailureKind JobExecutor::GetJobFailure(const std::string& job_id
     return it->second->failure;
 }
 
-bool JobExecutor::SaveResults(
-    const std::string& job_id,
-    [[maybe_unused]] cyxwiz::Model* model,
-    [[maybe_unused]] const TrainingMetrics& final_metrics)
-{
-    spdlog::info("Saving results for job: {}", job_id);
-
-    // TODO: Implement actual result saving
-    // - Save trained model weights
-    // - Save training metrics
-    // - Generate result artifacts
-
-    return true;
-}
-
 void JobExecutor::ReportProgress(const std::string& job_id, JobState* state) {
     // Batch-level fraction once batches are known; the epoch ratio before.
     const auto& live = state->current_metrics;
@@ -780,7 +687,11 @@ void JobExecutor::ReportProgress(const std::string& job_id, JobState* state) {
                       : live.total_epochs > 0 ? static_cast<double>(live.current_epoch) / live.total_epochs
                                               : 0.0;
 
-    Call(&JobCallbacks::progress, progress_callback_, job_id, progress, state->current_metrics);
+    core::JobsOfThisNode().RunChange(job_id, [&](core::NodeJob& job) {
+        job.progress = progress;
+        job.epochs = live.total_epochs;
+    });
+    Call(&JobCallbacks::progress, job_id, progress, state->current_metrics);
 
     // Report to Central Server via NodeClient if available
     if (node_client_ && node_client_->IsRegistered()) {

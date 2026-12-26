@@ -161,6 +161,25 @@ A Parquet file larger than a quarter of the node's data budget stays on
 disk and is read one row group at a time, as in the Engine. See
 [Data bigger than memory](../../concepts/data-bigger-than-memory.md).
 
+### The jobs a node had
+
+The node keeps one list of its jobs: the ones that wait, fetch their data or
+train, and the last 200 that ended. Each entry has the job's name (the graph's
+file name, as its Engine sends it), the reservation, the Engine's address, the
+device and compute path, the epochs, the last loss and accuracy with
+the loss of each epoch, when it came, started and ended, and how long its data
+took. A job that did not finish says why: "The reservation ended.", "Its Engine
+stopped it.", "The connection to its Engine was lost.", "The node was stopped.",
+the reason it was refused, or the error of its training.
+
+The list survives a restart. It is the file `jobs.jsonl` in the node's user
+folder, beside its log; delete the file while the node is stopped to forget
+the old jobs.
+
+**Cancel** in the **Jobs** view stops a job at any point, also while it still
+fetches its data. A job that trained keeps a checkpoint, the reservation goes
+on, and the Engine shows "The node's owner stopped this job".
+
 ## If something goes wrong
 
 | Symptom | Cause and fix |

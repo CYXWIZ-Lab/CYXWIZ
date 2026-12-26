@@ -79,7 +79,8 @@ enum JobStatus {
     JOB_STATUS_PAUSED = 3;
     JOB_STATUS_COMPLETED = 4;
     JOB_STATUS_FAILED = 5;
-    JOB_STATUS_CANCELLED = 6;
+    JOB_STATUS_CANCELLED = 6;       // stopped, by its Engine, the node's owner or the reservation's end
+    JOB_STATUS_LOADING_DATA = 7;
 }
 
 enum DeploymentStatus {
@@ -135,9 +136,20 @@ message JobInfo {
     float accuracy = 8;
     int64 started_at = 9;          // Unix timestamp
     int64 estimated_completion = 10;
-    string model_name = 11;
-    string submitter_id = 12;
+    string model_name = 11;        // what its sender calls it; can be empty
+    string submitter_id = 12;      // the Engine's address; empty: the central server
     double earnings = 13;          // CYXWIZ earned for this job
+    string reservation_id = 14;
+    string device = 15;            // what it trains on, by name
+    string compute_path = 16;      // and how, for example "arrayfire_opencl device 0"
+    string reason_code = 17;       // why it was stopped or failed, for example "OUT_OF_MEMORY"
+    string reason = 18;            // the same in words
+    int64 received_at = 19;        // Unix timestamp
+    int64 ended_at = 20;
+    double data_seconds = 21;      // fetching its data
+    float validation_loss = 22;    // not a number when it is not known, as loss and accuracy
+    float validation_accuracy = 23;
+    repeated float loss_history = 24;  // over the epochs, thinned out when long
 }
 
 message DeploymentInfo {
@@ -260,12 +272,13 @@ message CancelJobResponse {
     string error_message = 2;
 }
 
+// The jobs that have not ended, then every job each time it changes.
 message StreamJobUpdatesRequest {}
 
 message JobUpdate {
     string job_id = 1;
     JobInfo job = 2;
-    string update_type = 3;        // "started", "progress", "completed", "failed"
+    reserved 3;
 }
 
 // Deployments

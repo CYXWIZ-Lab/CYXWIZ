@@ -343,9 +343,6 @@ void ServerMainWindow::RenderStatusBar() {
         ImGui::Text("%s Ready", ICON_FA_CIRCLE_CHECK);
 
         ImGui::SameLine(150);
-        ImGui::Text("%s Jobs: %d", ICON_FA_BARS_PROGRESS, active_jobs_count_);
-
-        ImGui::SameLine(280);
         ImGui::Text("%s Models: %d", ICON_FA_CUBE, deployed_models_count_);
 
         // Right side - Version
@@ -368,13 +365,6 @@ void ServerMainWindow::ResetDockLayout() {
 }
 
 // StateObserver callbacks
-void ServerMainWindow::OnJobsChanged() {
-    auto* state_manager = core::BackendManager::Instance().GetStateManager();
-    if (state_manager) {
-        active_jobs_count_ = static_cast<int>(state_manager->GetActiveJobs().size());
-    }
-}
-
 void ServerMainWindow::OnDeploymentsChanged() {
     auto* state_manager = core::BackendManager::Instance().GetStateManager();
     if (state_manager) {

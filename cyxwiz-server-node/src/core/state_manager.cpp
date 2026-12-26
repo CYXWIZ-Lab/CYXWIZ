@@ -26,11 +26,6 @@ void StateManager::RemoveObserver(StateObserver* observer) {
 
 // ========== Getters ==========
 
-std::vector<JobState> StateManager::GetActiveJobs() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return jobs_;
-}
-
 std::vector<DeploymentState> StateManager::GetDeployments() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return deployments_;
@@ -62,41 +57,6 @@ ConnectionStatus StateManager::GetConnectionStatus() const {
 }
 
 // ========== Setters ==========
-
-void StateManager::UpdateJobs(const std::vector<JobState>& jobs) {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        jobs_ = jobs;
-    }
-    NotifyJobsChanged();
-}
-
-void StateManager::UpdateJob(const JobState& job) {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = std::find_if(jobs_.begin(), jobs_.end(),
-            [&job](const JobState& j) { return j.id == job.id; });
-
-        if (it != jobs_.end()) {
-            *it = job;
-        } else {
-            jobs_.push_back(job);
-        }
-    }
-    NotifyJobsChanged();
-}
-
-void StateManager::RemoveJob(const std::string& job_id) {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        jobs_.erase(
-            std::remove_if(jobs_.begin(), jobs_.end(),
-                [&job_id](const JobState& j) { return j.id == job_id; }),
-            jobs_.end()
-        );
-    }
-    NotifyJobsChanged();
-}
 
 void StateManager::UpdateDeployments(const std::vector<DeploymentState>& deployments) {
     {
@@ -161,19 +121,6 @@ void StateManager::UpdateEarnings(const EarningsInfo& today, const EarningsInfo&
 }
 
 // ========== Notifications ==========
-
-void StateManager::NotifyJobsChanged() {
-    std::vector<StateObserver*> observers_copy;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        observers_copy = observers_;
-    }
-    for (auto* observer : observers_copy) {
-        if (observer) {
-            observer->OnJobsChanged();
-        }
-    }
-}
 
 void StateManager::NotifyDeploymentsChanged() {
     std::vector<StateObserver*> observers_copy;

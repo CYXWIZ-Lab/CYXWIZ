@@ -35,7 +35,6 @@ public:
     void ResetDockLayout();
 
     // StateObserver overrides
-    void OnJobsChanged() override;
     void OnDeploymentsChanged() override;
     void OnMetricsUpdated() override;
     void OnConnectionStatusChanged() override;
@@ -94,7 +93,6 @@ private:
     bool show_about_dialog_ = false;
 
     // Cached state for status bar
-    int active_jobs_count_ = 0;
     int deployed_models_count_ = 0;
     std::string connection_status_text_ = "Disconnected";
 

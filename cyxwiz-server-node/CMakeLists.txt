@@ -71,11 +71,14 @@ endif()
 # Daemon service (server-side) - only for daemon
 set(IPC_SERVER_SOURCES
     src/ipc/daemon_service.cpp
+    src/ipc/job_messages.cpp
 )
 
 # Daemon client (client-side) - only for GUI
 set(IPC_CLIENT_SOURCES
+    src/core/node_jobs.cpp
     src/ipc/daemon_client.cpp
+    src/ipc/job_messages.cpp
 )
 
 # ========== Daemon-Specific Sources ==========
@@ -87,6 +90,7 @@ set(DAEMON_SOURCES
     src/deployment_manager.cpp
     src/model_loader.cpp
     src/core/lent_devices.cpp
+    src/core/node_jobs.cpp
     src/node_client.cpp
     src/node_service.cpp
     src/job_execution_service.cpp
@@ -411,6 +415,7 @@ if(CYXWIZ_BUILD_TESTS)
         tests/test_job_execution_service.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/network/dataset_file_server.cpp
         src/core/lent_devices.cpp
+        src/core/node_jobs.cpp
         src/job_execution_service.cpp
         src/job_executor.cpp
         src/remote_dataset_fetcher.cpp
@@ -468,6 +473,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_group_worker
         tests/test_group_worker.cpp
         src/core/lent_devices.cpp
+        src/core/node_jobs.cpp
         src/group_worker.cpp
         src/cloud_dataset_fetcher.cpp
     )
@@ -499,6 +505,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(group_worker_tool
         tests/group_worker_tool.cpp
         src/core/lent_devices.cpp
+        src/core/node_jobs.cpp
         src/group_worker.cpp
         src/cloud_dataset_fetcher.cpp
         src/core/secret_file.cpp
@@ -567,6 +574,14 @@ if(CYXWIZ_BUILD_TESTS)
     target_link_libraries(test_lent_devices PRIVATE cyxwiz-training-core cyxwiz-backend Catch2::Catch2 Catch2::Catch2WithMain)
     add_test(NAME test_lent_devices COMMAND test_lent_devices)
 
+    # The node's list of jobs: where each one is, why it ended, and its file
+    add_executable(test_node_jobs tests/test_node_jobs.cpp src/core/node_jobs.cpp src/ipc/job_messages.cpp)
+    target_include_directories(test_node_jobs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_jobs PRIVATE cyxwiz-protocol nlohmann_json::nlohmann_json spdlog::spdlog
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_jobs PRIVATE cxx_std_20)
+    add_test(NAME test_node_jobs COMMAND test_node_jobs)
+
     # A daemon's gRPC ports are its own: a second daemon cannot share them
     add_executable(test_grpc_listen tests/test_grpc_listen.cpp)
     target_include_directories(test_grpc_listen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -601,9 +616,9 @@ if(CYXWIZ_BUILD_TESTS)
     add_test(NAME test_secret_file COMMAND test_secret_file)
 
     # The GUI's daemon client reconnects after the daemon restarts
-    add_executable(test_daemon_client_reconnect tests/test_daemon_client_reconnect.cpp src/ipc/daemon_client.cpp)
+    add_executable(test_daemon_client_reconnect tests/test_daemon_client_reconnect.cpp ${IPC_CLIENT_SOURCES})
     target_include_directories(test_daemon_client_reconnect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(test_daemon_client_reconnect PRIVATE cyxwiz-protocol spdlog::spdlog Catch2::Catch2 Catch2::Catch2WithMain)
+    target_link_libraries(test_daemon_client_reconnect PRIVATE cyxwiz-protocol nlohmann_json::nlohmann_json spdlog::spdlog Catch2::Catch2 Catch2::Catch2WithMain)
     target_compile_features(test_daemon_client_reconnect PRIVATE cxx_std_17)
     add_test(NAME test_daemon_client_reconnect COMMAND test_daemon_client_reconnect)
 
@@ -611,6 +626,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_node_sign_in
         tests/test_node_sign_in.cpp
         src/core/lent_devices.cpp
+        src/core/node_jobs.cpp
         src/node_client.cpp
         src/node_doctor.cpp
         ${SHARED_CORE_SOURCES}
@@ -692,6 +708,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(standalone_p2p_server
         tests/standalone_p2p_server.cpp
         src/core/lent_devices.cpp
+        src/core/node_jobs.cpp
         src/job_execution_service.cpp
         src/job_executor.cpp
         src/remote_dataset_fetcher.cpp

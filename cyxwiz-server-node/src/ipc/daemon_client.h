@@ -1,6 +1,8 @@
 // daemon_client.h - Client for connecting GUI/TUI to daemon via gRPC
 #pragma once
 
+#include "core/node_jobs.h"
+
 #include <grpcpp/grpcpp.h>
 #include <memory>
 #include <string>
@@ -56,20 +58,6 @@ struct DaemonStatus {
     SystemMetrics metrics;
     std::string gpu_name;
     int gpu_count = 0;
-};
-
-struct JobInfo {
-    std::string id;
-    std::string type;
-    int status = 0;  // 1=pending, 2=running, 3=paused, 4=completed, 5=failed, 6=cancelled
-    float progress = 0.0f;
-    int current_epoch = 0;
-    int total_epochs = 0;
-    float loss = 0.0f;
-    float accuracy = 0.0f;
-    int64_t started_at = 0;
-    std::string model_name;
-    double earnings = 0.0;
 };
 
 struct DeploymentInfo {
@@ -169,7 +157,7 @@ struct DisconnectResult {
 
 // Callbacks for streaming updates
 using MetricsCallback = std::function<void(const SystemMetrics&)>;
-using JobUpdateCallback = std::function<void(const std::string& job_id, const JobInfo& job, const std::string& update_type)>;
+using JobUpdateCallback = std::function<void(const core::NodeJob& job)>;
 using LogCallback = std::function<void(const LogEntry&)>;
 
 // TLS connection settings for remote daemon connections
@@ -219,8 +207,8 @@ public:
     void StopMetricsStream();
 
     // Jobs
-    bool ListJobs(std::vector<JobInfo>& jobs, bool include_completed = false);
-    bool GetJob(const std::string& job_id, JobInfo& job);
+    bool ListJobs(std::vector<core::NodeJob>& jobs, bool include_completed = false);
+    bool GetJob(const std::string& job_id, core::NodeJob& job);
     bool CancelJob(const std::string& job_id, std::string& error);
     void StartJobUpdatesStream(JobUpdateCallback callback);
     void StopJobUpdatesStream();
@@ -278,6 +266,7 @@ private:
     // Streaming threads
     std::thread metrics_stream_thread_;
     std::thread job_updates_thread_;
+    std::shared_ptr<grpc::ClientContext> job_updates_context_;  // ends the reading
     std::thread log_stream_thread_;
     std::atomic<bool> metrics_streaming_{false};
     std::atomic<bool> job_updates_streaming_{false};

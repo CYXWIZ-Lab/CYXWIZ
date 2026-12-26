@@ -188,54 +188,22 @@ void TUIApplication::RefreshMetrics() {
     }
 }
 
-// Helper to convert job status int to string
-static std::string JobStatusToString(int status) {
-    switch (status) {
-        case 1: return "Pending";
-        case 2: return "Running";
-        case 3: return "Paused";
-        case 4: return "Completed";
-        case 5: return "Failed";
-        case 6: return "Cancelled";
-        default: return "Unknown";
-    }
-}
-
 void TUIApplication::RefreshJobs() {
     jobs_.clear();
-
-    if (daemon_client_ && daemon_client_->IsConnected()) {
-        std::vector<ipc::JobInfo> daemon_jobs;
-        if (daemon_client_->ListJobs(daemon_jobs)) {
-            for (const auto& j : daemon_jobs) {
-                TUIJobInfo job;
-                job.id = j.id;
-                job.type = j.type;
-                job.status = JobStatusToString(j.status);
-                job.progress = j.progress;
-                job.current_epoch = j.current_epoch;
-                job.total_epochs = j.total_epochs;
-                job.loss = j.loss;
-                job.accuracy = j.accuracy;
-                jobs_.push_back(job);
-            }
-        }
-    } else {
-        auto& backend = core::BackendManager::Instance();
-        if (auto* state = backend.GetStateManager()) {
-            auto active = state->GetActiveJobs();
-            for (const auto& j : active) {
-                TUIJobInfo job;
-                job.id = j.id;
-                job.type = j.type;
-                job.status = "Running";
-                job.progress = j.progress;
-                job.current_epoch = j.current_epoch;
-                job.total_epochs = j.total_epochs;
-                job.loss = j.loss;
-                jobs_.push_back(job);
-            }
-        }
+    std::vector<core::NodeJob> daemon_jobs;
+    if (!daemon_client_ || !daemon_client_->IsConnected() || !daemon_client_->ListJobs(daemon_jobs)) return;
+    for (const auto& j : daemon_jobs) {
+        TUIJobInfo job;
+        job.id = j.id;
+        job.type = "training";
+        job.status = core::JobPhaseName(j.phase);
+        job.progress = static_cast<float>(j.progress);
+        job.current_epoch = j.last.epoch;
+        job.total_epochs = j.epochs;
+        job.loss = j.last.loss;
+        job.accuracy = j.last.accuracy;
+        job.device = j.device;
+        jobs_.push_back(job);
     }
 }
 
@@ -844,8 +812,8 @@ Element TUIApplication::RenderJobsList() {
         bool selected = (static_cast<int>(i) == selected_job_);
 
         Color status_color = Color::Yellow;
-        if (job.status == "Completed") status_color = Color::Green;
-        else if (job.status == "Failed") status_color = Color::Red;
+        if (job.status == "finished") status_color = Color::Green;
+        else if (job.status == "failed") status_color = Color::Red;
 
         auto row = hbox({
             text(selected ? ">" : " ") | size(WIDTH, EQUAL, 2),

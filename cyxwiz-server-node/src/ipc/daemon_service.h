@@ -24,14 +24,16 @@ namespace core {
 
 namespace ipc {
 
-// Callback for shutdown request from GUI
-using ShutdownCallback = std::function<void(bool graceful)>;
+// Ends the daemon, and with `again` starts it anew
+using EndDaemon = std::function<void(bool again)>;
+// Stops a job for the node's owner; false: there is no such job
+using StopJob = std::function<bool(const std::string& job_id)>;
 
 class DaemonServiceImpl final : public cyxwiz::daemon::DaemonService::Service {
 public:
     DaemonServiceImpl(
         const std::string& node_id,
-        JobExecutor* job_executor,
+        StopJob stop_job,
         DeploymentManager* deployment_manager,
         NodeClient* node_client,
         core::MetricsCollector* metrics,
@@ -41,8 +43,7 @@ public:
 
     ~DaemonServiceImpl();
 
-    // Set shutdown callback
-    void SetShutdownCallback(ShutdownCallback callback);
+    void SetEndDaemon(EndDaemon end);
 
     // Start the gRPC server
     bool Start(const std::string& address);
@@ -169,7 +170,7 @@ public:
 
 private:
     std::string node_id_;
-    JobExecutor* job_executor_;
+    StopJob stop_job_;
     DeploymentManager* deployment_manager_;
     NodeClient* node_client_;
     core::MetricsCollector* metrics_;
@@ -180,7 +181,7 @@ private:
     std::atomic<bool> running_{false};
     int64_t start_time_;
 
-    ShutdownCallback shutdown_callback_;
+    EndDaemon end_daemon_;
     std::mutex callback_mutex_;
 
     // One at a time: signing in, registering and leaving the central server.

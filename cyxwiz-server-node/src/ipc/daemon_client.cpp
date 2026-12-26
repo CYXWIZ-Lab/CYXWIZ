@@ -1,5 +1,6 @@
 // daemon_client.cpp - Client implementation for GUI/TUI to daemon connection
 #include "ipc/daemon_client.h"
+#include "ipc/job_messages.h"
 
 // Generated protobuf/gRPC headers
 #include <daemon.grpc.pb.h>
@@ -462,7 +463,7 @@ void DaemonClient::StopMetricsStream() {
 // Jobs
 // ============================================================================
 
-bool DaemonClient::ListJobs(std::vector<JobInfo>& jobs, bool include_completed) {
+bool DaemonClient::ListJobs(std::vector<core::NodeJob>& jobs, bool include_completed) {
     spdlog::info("DaemonClient::ListJobs called (connected={}, stub={})",
                  connected_.load(), stub_ ? "valid" : "null");
 
@@ -478,7 +479,6 @@ bool DaemonClient::ListJobs(std::vector<JobInfo>& jobs, bool include_completed) 
     request.set_include_completed(include_completed);
     ListJobsResponse response;
 
-    spdlog::info("Calling gRPC ListJobs...");
     auto status = stub_->stub->ListJobs(&context, request, &response);
     if (!status.ok()) {
         spdlog::error("ListJobs gRPC failed: {} (code={})",
@@ -486,31 +486,12 @@ bool DaemonClient::ListJobs(std::vector<JobInfo>& jobs, bool include_completed) 
         return false;
     }
 
-    spdlog::info("ListJobs gRPC success: {} jobs in response", response.jobs_size());
-
     jobs.clear();
-    for (const auto& j : response.jobs()) {
-        spdlog::info("  Received job: id={}, status={}, progress={:.2f}",
-                    j.id(), static_cast<int>(j.status()), j.progress());
-        JobInfo job;
-        job.id = j.id();
-        job.type = j.type();
-        job.status = static_cast<int>(j.status());
-        job.progress = j.progress();
-        job.current_epoch = j.current_epoch();
-        job.total_epochs = j.total_epochs();
-        job.loss = j.loss();
-        job.accuracy = j.accuracy();
-        job.started_at = j.started_at();
-        job.model_name = j.model_name();
-        job.earnings = j.earnings();
-        jobs.push_back(job);
-    }
-
+    for (const auto& message : response.jobs()) jobs.push_back(ReadJobInfo(message));
     return true;
 }
 
-bool DaemonClient::GetJob(const std::string& job_id, JobInfo& job) {
+bool DaemonClient::GetJob(const std::string& job_id, core::NodeJob& job) {
     if (!connected_.load() || !stub_) return false;
 
     grpc::ClientContext context;
@@ -525,18 +506,7 @@ bool DaemonClient::GetJob(const std::string& job_id, JobInfo& job) {
         return false;
     }
 
-    if (response.has_job()) {
-        auto& j = response.job();
-        job.id = j.id();
-        job.type = j.type();
-        job.status = static_cast<int>(j.status());
-        job.progress = j.progress();
-        job.current_epoch = j.current_epoch();
-        job.total_epochs = j.total_epochs();
-        job.loss = j.loss();
-        job.model_name = j.model_name();
-    }
-
+    job = ReadJobInfo(response.job());
     return true;
 }
 
@@ -568,37 +538,22 @@ bool DaemonClient::CancelJob(const std::string& job_id, std::string& error) {
 }
 
 void DaemonClient::StartJobUpdatesStream(JobUpdateCallback callback) {
-    if (job_updates_streaming_.load()) return;
     if (!connected_.load() || !stub_) return;
+    if (job_updates_streaming_.exchange(true)) return;
+    if (job_updates_thread_.joinable()) job_updates_thread_.join();  // one that ended with its daemon
 
-    job_updates_streaming_.store(true);
-
-    job_updates_thread_ = std::thread([this, callback]() {
-        grpc::ClientContext context;
-        StreamJobUpdatesRequest request;
-
-        auto reader = stub_->stub->StreamJobUpdates(&context, request);
+    job_updates_context_ = std::make_shared<grpc::ClientContext>();
+    job_updates_thread_ = std::thread([this, context = job_updates_context_, callback] {
+        auto reader = stub_->stub->StreamJobUpdates(context.get(), StreamJobUpdatesRequest());
         JobUpdate update;
-
-        while (job_updates_streaming_.load() && reader->Read(&update)) {
-            JobInfo job;
-            if (update.has_job()) {
-                auto& j = update.job();
-                job.id = j.id();
-                job.type = j.type();
-                job.status = static_cast<int>(j.status());
-                job.progress = j.progress();
-                job.loss = j.loss();
-            }
-            callback(update.job_id(), job, update.update_type());
-        }
-
-        context.TryCancel();
+        while (reader->Read(&update)) callback(ReadJobInfo(update.job()));
+        reader->Finish();
+        job_updates_streaming_.store(false);
     });
 }
 
 void DaemonClient::StopJobUpdatesStream() {
-    job_updates_streaming_.store(false);
+    if (job_updates_context_) job_updates_context_->TryCancel();
     if (job_updates_thread_.joinable()) {
         job_updates_thread_.join();
     }

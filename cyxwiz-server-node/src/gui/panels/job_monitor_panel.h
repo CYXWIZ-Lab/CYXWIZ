@@ -4,7 +4,6 @@
 #include "ipc/daemon_client.h"
 #include <vector>
 #include <string>
-#include <map>
 
 namespace cyxwiz::servernode::gui {
 
@@ -14,19 +13,15 @@ public:
     void Render() override;
 
 private:
-    void RenderJobCard(const ipc::JobInfo& job);
+    void RenderJobCard(const core::NodeJob& job);
     void RenderCancelDialog();
     void RefreshJobs();
-    const char* GetStatusText(int status);
-    ImVec4 GetStatusColor(int status);
+    ImVec4 GetStatusColor(core::JobPhase phase);
     std::string FormatDuration(int64_t seconds);
 
     // Jobs list
-    std::vector<ipc::JobInfo> jobs_;
+    std::vector<core::NodeJob> jobs_;
     bool jobs_loaded_ = false;
-
-    // Loss history for plotting (per job)
-    std::map<std::string, std::vector<float>> loss_history_;
 
     // Cancel confirmation dialog
     bool show_cancel_dialog_ = false;
