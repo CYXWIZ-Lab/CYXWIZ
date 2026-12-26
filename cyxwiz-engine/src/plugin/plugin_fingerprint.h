@@ -63,7 +63,8 @@ inline constexpr int kFingerprintApiMinor = 9;
 // members and NeuralOpRequest gained key_lengths; 1.7: the environment info
 // and step buffers gained members; 1.9: the environments' C++ interfaces are
 // not looked for any more), so a plugin built on the older headers is refused
-// with "rebuild" instead of being read wrongly.
+// with "rebuild" instead of being read wrongly. Once a release has it, the
+// plugin_headers_check test says when it must rise.
 inline constexpr int kFingerprintOldestApiMinor = 9;
 static_assert(kFingerprintOldestApiMinor <= kFingerprintApiMinor,
               "the oldest plugin API minor read cannot be newer than the one provided");

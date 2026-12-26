@@ -5221,6 +5221,12 @@ if(Python3_EXECUTABLE)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_no_fftw.py"
                 "$<TARGET_FILE:cyxwiz-backend>" "$<TARGET_FILE:cyxwiz-engine>" ${_cyxwiz_dumpbin_arg})
     set_tests_properties(no_fftw_link_check PROPERTIES SKIP_RETURN_CODE 77)
+    # A C++ class the Engine and a plugin share does not change after a release
+    # while a plugin built for that release still loads; the environments' C
+    # header does not change at all. scripts/checks/plugin_headers.json has the
+    # last release's.
+    add_test(NAME plugin_headers_check
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_plugin_headers.py" "${CMAKE_SOURCE_DIR}")
     # docs/internals/test-index.md lists every test and whether ctest runs it,
     # read from the test sources and these CMake files; it fails when a test is
     # added, renamed, registered or re-described without regenerating the page.

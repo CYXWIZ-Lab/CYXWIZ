@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 548 | 407 |
+| Engine tests | 549 | 408 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -117,6 +117,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_graph_executor_simulation` | Checks `core/graph_executor.h` *(no description in the source yet)* | no |
 | `test_graph_replacement_policy` | Checks `gui/graph_replacement_policy.h` *(no description in the source yet)* | no |
 | `test_graph_simulation_session` | GraphSimulationSession: Scope history without any UI, bounded windows, failure state and the worker's run / pause / step / stop. | no |
+| `test_plugin_environment_api` | How a plugin's environments cross to the Engine (plugin/environment_api.h). | yes |
 | `test_ppo_trainer` | The Engine's PPO trainer (core/rl/ppo_trainer) learns, headless. | yes |
 | `test_python_environment_switch` | A running interpreter moves to another project's environment: two venvs on the Python the build uses, each with its own site-packages. | yes |
 | `test_rl_dashboard_presentation` | What the RL Training Dashboard says: the header in plain words, the figure cards, the updates CSV. | yes |
