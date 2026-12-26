@@ -5878,6 +5878,7 @@ add_test(NAME test_installer_catalog_arguments COMMAND test_installer_catalog_ar
 add_executable(test_engine_instance
     tests/test_engine_instance.cpp
     src/core/engine_instance.cpp
+    src/core/exclusive_file.cpp
 )
 set_target_properties(test_engine_instance PROPERTIES
     CXX_STANDARD 20

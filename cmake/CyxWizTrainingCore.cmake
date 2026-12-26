@@ -85,6 +85,8 @@ add_library(cyxwiz-training-hooks STATIC
     # Here, not in training-core: python_node_bundle hashes the bundle code, and
     # GNU ld resolves a static library only from the libraries after it.
     ${_cyxwiz_engine_src}/core/sha256_digest.cpp
+    # A file one holder has at a time: the Engine's instance number, a training run's folder
+    ${_cyxwiz_engine_src}/core/exclusive_file.cpp
     # The Engine's folder, for what ships beside it (core/user_folders.h).
     ${_cyxwiz_engine_src}/core/executable_directory.cpp
 )
