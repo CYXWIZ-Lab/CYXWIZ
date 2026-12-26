@@ -132,8 +132,9 @@ and in the header of the terminal interface. Hover it in the window (or open
 | --- | --- | --- |
 | Online and free | The central server answers; anyone with an account can reserve the machine | Nothing |
 | Training for someone | A job is here, or someone has the machine reserved, with the time it ends | Nothing; the job goes on also while the server is away |
+| Training in a group | The machine belongs to a training group and takes no other jobs | Nothing |
 | Offline | The central server does not answer, with the time since when | Nothing: the node tries again every 10 seconds by itself |
-| Needs attention | No checked device, training switched off in the settings, or the central server refused the node, with its reason | What the state says: check the devices, change the setting, or **Apply** again |
+| Needs attention | No checked device, training switched off in the settings, or the central server refused the node, with its reason | What the state says: check the devices with `cyxwiz-server-daemon --verify-devices` and restart the node, change the setting, or **Apply** again |
 | Not set up | Signed in, and the machine is not offered to others: nothing lent yet, **Disconnect** was pressed, or the first try did not reach the server | Choose what you lend, then **Apply** |
 | Signed out | Nobody signed in, or the sign-in ran out | Sign in |
 

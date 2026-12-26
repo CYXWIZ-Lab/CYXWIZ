@@ -70,7 +70,8 @@ public:
     // the reservations; else says why not.
     std::string StartAssignedJob(const cyxwiz::protocol::JobConfig& config);
 
-    // When the last running reservation ends (Unix time); 0: none runs
+    // When the last running reservation ends (Unix time); 0: none runs. Never
+    // waits: while the jobs are busy it is the answer of the last time.
     std::int64_t ReservedUntil() const;
 
     // ========== gRPC Service Methods ==========
@@ -239,6 +240,7 @@ private:
     std::unordered_map<std::string, ConnectionInfo> connections_;  // context_id -> info
 
     mutable std::mutex jobs_mutex_;
+    mutable std::atomic<std::int64_t> reserved_until_{0};
     std::unordered_map<std::string, std::shared_ptr<JobSession>> active_jobs_;  // job_id -> session
     // Each reservation's latest session, also when it left the list above and
     // only waits for the reservation's end. Guarded by jobs_mutex_.

@@ -238,7 +238,10 @@ TEST_CASE("Why the server refused a node reaches its owner", "[sign_in]") {
 TEST_CASE("The node knows when its server is away, and says it once", "[sign_in]") {
     using Link = cyxwiz::servernode::core::ServerLink::State;
     std::ostringstream log;
-    const auto before = spdlog::default_logger();
+    struct Restore {  // also when a check ends the case early
+        std::shared_ptr<spdlog::logger> logger = spdlog::default_logger();
+        ~Restore() { spdlog::set_default_logger(logger); }
+    } restore;
     spdlog::set_default_logger(std::make_shared<spdlog::logger>("test", std::make_shared<spdlog::sinks::ostream_sink_mt>(log)));
     const auto ada = Token("ada");
     int port = 0;
@@ -278,7 +281,6 @@ TEST_CASE("The node knows when its server is away, and says it once", "[sign_in]
         node.Disconnect();
         CHECK(node.Link().state == Link::NotJoined);
     }
-    spdlog::set_default_logger(before);
     const auto count = [text = log.str()](const std::string& words) {
         int found = 0;
         for (auto at = text.find(words); at != std::string::npos; at = text.find(words, at + 1)) ++found;
@@ -287,6 +289,37 @@ TEST_CASE("The node knows when its server is away, and says it once", "[sign_in]
     CHECK(count("does not answer") == 1);
     CHECK(count("answers again") == 1);
     CHECK(count("refused this node: Node node-1 is not registered") == 1);
+}
+
+TEST_CASE("A refused sign-in is not hidden by a server that goes away", "[sign_in]") {
+    using Link = cyxwiz::servernode::core::ServerLink::State;
+    auto central = std::make_unique<RunningCentral>();
+    const int port = central->port;
+    const auto ada = Token("ada");
+    central->service.Accept("nothing");
+    NodeClient node(central->Address(), "node-1");
+    node.SetAuthApiUrl("http://127.0.0.1:1/api");
+    node.SetAuthToken(ada);
+    REQUIRE(node.RegisterWithAllocations({}));
+    CHECK_FALSE(node.SendHeartbeat());
+    CHECK(node.Link().state == Link::SignInNeeded);
+
+    central.reset();
+    CHECK_FALSE(node.SendHeartbeat());
+    CHECK(node.Link().state == Link::SignInNeeded);
+    central = std::make_unique<RunningCentral>(port);
+    REQUIRE(central->server);
+    central->service.Accept("nothing");
+    CHECK(Within(std::chrono::seconds(20), [&] { node.SendHeartbeat(); return central->service.refused > 0; }));
+    CHECK(node.Link().state == Link::SignInNeeded);
+    REQUIRE(node.RegisterWithAllocations({}));  // the server takes a registration without looking at the sign-in
+    CHECK(node.Link().state == Link::SignInNeeded);
+
+    const auto fresh = Token("ada");
+    central->service.Accept(fresh);
+    REQUIRE(node.SignIn(fresh));
+    CHECK(node.SendHeartbeat());
+    CHECK(node.Link().state == Link::Connected);
 }
 
 TEST_CASE("A new sign-in counts at once", "[sign_in]") {

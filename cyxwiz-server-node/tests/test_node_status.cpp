@@ -53,12 +53,12 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         facts.device_verified = false;
         facts.device.clear();
         text = "No device of this machine passed its check";
-        step = "Check the devices.";
+        step = "Run cyxwiz-server-daemon --verify-devices, then restart the node.";
     }
     SECTION("the device jobs would use is not checked") {
         facts.device_verified = false;
         text = "Fast Card, which has not passed its check";
-        step = "Check the devices.";
+        step = "Run cyxwiz-server-daemon --verify-devices, then restart the node.";
     }
     SECTION("training is switched off") {
         facts.training_allowed = false;
@@ -125,6 +125,13 @@ TEST_CASE("Someone's job comes first", "[node_status]") {
     facts.link = {Link::SignInNeeded, "", kNow};
     CHECK(StatusOf(facts, kNow).state == NodeState::Training);
     CHECK(StatusOf(facts, kNow).next_step == "Sign in again.");
+}
+
+TEST_CASE("A machine in a training group is not free", "[node_status]") {
+    auto facts = Working();
+    facts.in_group = true;
+    CHECK(StatusOf(facts, kNow).state == NodeState::Training);
+    CHECK(StatusOf(facts, kNow).title == "Training in a group");
 }
 
 TEST_CASE("A server is called by its name", "[node_status]") {

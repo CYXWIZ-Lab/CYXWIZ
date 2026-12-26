@@ -200,13 +200,15 @@ void LoginPanel::PollDaemonStatus() {
             cached_connected_to_central_ = status.connected_to_central;
             daemon_version_ = status.version;
             node_status_ = status.node;
-            if (status.auth_required && !cached_auth_required_) {
-                // The node may have missed this sign-in (it was not reachable then).
+            if ((status.auth_required || status.node.state == core::NodeState::SignedOut) && !cached_auth_required_) {
+                // The node may have missed this sign-in: it was not reachable then, or started later.
                 const std::string token = auth.GetJwtToken();
                 if (!token.empty() && token != token_handed_over_) {
                     token_handed_over_ = token;
                     if (GetDaemonClient()->SignIn(token)) return;
                 }
+            }
+            if (status.auth_required && !cached_auth_required_) {
                 cached_auth_required_ = true;
                 spdlog::warn("Auth required detected - prompting user to re-login");
                 auth.Logout();
@@ -221,6 +223,7 @@ void LoginPanel::PollDaemonStatus() {
     }
     cached_connected_to_central_ = false;
     node_status_ = {};
+    token_handed_over_.clear();  // the next node that answers may be a new one
 }
 
 void LoginPanel::PollHeartbeat() {

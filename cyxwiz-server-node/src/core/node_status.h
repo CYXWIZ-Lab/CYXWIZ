@@ -28,6 +28,7 @@ struct NodeFacts {
     std::string server;           // its address, as the owner set it
     bool signed_in = false;
     bool training_allowed = true; // the owner's setting
+    bool in_group = false;        // it trains in a group, which has the machine to itself
     std::string device;           // what the next job trains on; empty: none is known
     bool device_verified = false; // and whether it passed this machine's check
     int jobs = 0;                 // that wait, load their data or train

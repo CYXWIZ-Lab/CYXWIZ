@@ -394,7 +394,11 @@ NodeClient::NodeClient(const std::string& central_server_address, const std::str
     spdlog::info("NodeClient created for Central Server: {}", central_server_address);
 
     // Create gRPC channel
-    channel_ = cyxwiz::protocol::CreateServerChannel(central_server_address);
+    grpc::ChannelArguments arguments;
+    // By default gRPC waits up to two minutes between attempts: too long for a
+    // node that says it tries again every few seconds
+    arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 10'000);
+    channel_ = cyxwiz::protocol::CreateServerChannel(central_server_address, arguments);
     stub_ = protocol::NodeService::NewStub(channel_);
     job_status_stub_ = protocol::JobStatusService::NewStub(channel_);
     reservation_stub_ = protocol::JobReservationService::NewStub(channel_);
@@ -421,13 +425,18 @@ void NodeClient::SetAuthToken(const std::string& token) {
         auth_token_ = token;
         needs_sign_in_ = false;
         if (Link().state == core::ServerLink::State::SignInNeeded) {
-            SetLink(is_registered_ ? core::ServerLink::State::NotAnswering : core::ServerLink::State::NotJoined);
+            StoreLink(is_registered_ ? core::ServerLink::State::NotAnswering : core::ServerLink::State::NotJoined);
         }
     }
     BeatNow();
 }
 
 void NodeClient::SetLink(core::ServerLink::State state, const std::string& reason) {
+    std::lock_guard<std::mutex> lock(token_mutex_);
+    if (!needs_sign_in_) StoreLink(state, reason);
+}
+
+void NodeClient::StoreLink(core::ServerLink::State state, const std::string& reason) {
     std::lock_guard<std::mutex> lock(link_mutex_);
     if (link_.state != state) link_.since = static_cast<std::int64_t>(std::time(nullptr));
     link_.state = state;
@@ -536,7 +545,7 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
             }
             session_token_ = response.session_token();
             is_registered_ = true;
-            if (!NeedsSignIn()) SetLink(core::ServerLink::State::Connected);
+            SetLink(core::ServerLink::State::Connected);
 
             spdlog::info("Node registered successfully with device allocations!");
             spdlog::info("  Node ID: {}", node_id_);
@@ -572,7 +581,10 @@ bool NodeClient::StartHeartbeat(int interval_seconds) {
         spdlog::error("Cannot start heartbeat: node not registered");
         return false;
     }
-    if (heartbeat_thread_.joinable()) return true;  // running already
+    if (heartbeat_thread_.joinable()) {  // running already; it may have just been told "no" for an older registration
+        BeatNow();
+        return true;
+    }
 
     heartbeat_interval_seconds_ = interval_seconds;
     should_stop_heartbeat_ = false;
@@ -644,7 +656,7 @@ bool NodeClient::SendHeartbeat() {
     if (status.ok() && response.status() == protocol::STATUS_SUCCESS && response.keep_alive()) {
         std::lock_guard<std::mutex> lock(token_mutex_);
         if (auth_token_ == token) needs_sign_in_ = false;
-        if (!needs_sign_in_) SetLink(core::ServerLink::State::Connected);
+        if (!needs_sign_in_) StoreLink(core::ServerLink::State::Connected);
         return true;
     }
     switch (status.error_code()) {
@@ -697,7 +709,7 @@ void NodeClient::SignInRefused(const std::string& token, const std::string& reas
         // An answer to a token the owner has replaced since, or said already.
         if (auth_token_ != token || needs_sign_in_) return;
         needs_sign_in_ = true;
-        SetLink(core::ServerLink::State::SignInNeeded, reason);
+        StoreLink(core::ServerLink::State::SignInNeeded, reason);
     }
     spdlog::error("The sign-in is no longer valid ({}). The node is offline until you sign in again in the Server Node app.",
                   reason);

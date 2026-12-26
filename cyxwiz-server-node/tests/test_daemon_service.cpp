@@ -16,6 +16,9 @@
 #include "ipc/daemon_service.h"
 #include "node_client.h"
 
+#include <grpcpp/grpcpp.h>
+#include <node.grpc.pb.h>
+
 // daemon_main.cpp has the real one
 std::function<void(const std::string&, const std::string&)> g_save_node_id_callback;
 
@@ -52,8 +55,8 @@ struct Daemon {
     ipc::DaemonServiceImpl service;
     ipc::DaemonClient client;
 
-    Daemon()
-        : server("127.0.0.1:1", "node"), service("node", [this](const std::string& id) {
+    explicit Daemon(const std::string& central = "127.0.0.1:1")
+        : server(central, "node"), service("node", [this](const std::string& id) {
               const auto job = core::JobsOfThisNode().Find(id);
               if (!job || core::HasEnded(job->phase)) return false;
               stopped.push_back(id);
@@ -72,6 +75,24 @@ struct Daemon {
         client.Disconnect();
         service.Stop();
         core::JobsOfThisNode().NodeStops();  // the list is the process's: the next case starts without a running job
+    }
+};
+
+// A central server that takes every node
+struct Central final : cyxwiz::protocol::NodeService::Service {
+    int port = 0;
+    std::unique_ptr<grpc::Server> server;
+    Central() {
+        grpc::ServerBuilder builder;
+        builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+        builder.RegisterService(this);
+        server = builder.BuildAndStart();
+    }
+    grpc::Status RegisterNode(grpc::ServerContext*, const cyxwiz::protocol::RegisterNodeRequest*,
+                              cyxwiz::protocol::RegisterNodeResponse* response) override {
+        response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
+        response->set_node_id("node");
+        return grpc::Status::OK;
     }
 };
 
@@ -99,6 +120,29 @@ TEST_CASE("The window reads how the node is doing", "[daemon_service]") {
     REQUIRE(daemon.client.GetStatus(status));
     CHECK(status.node.state == core::NodeState::Training);
     CHECK(status.node.text.find("reserved until") != std::string::npos);
+}
+
+TEST_CASE("A node takes part also while its server is away", "[daemon_service]") {
+    Central central;
+    Daemon daemon("127.0.0.1:" + std::to_string(central.port));
+    ipc::DaemonStatus status;
+    REQUIRE(daemon.client.GetStatus(status));
+    CHECK_FALSE(status.takes_part);
+
+    daemon.server.SetAuthToken("a sign-in");
+    REQUIRE(daemon.server.RegisterWithAllocations({}));
+    REQUIRE(daemon.client.GetStatus(status));
+    CHECK(status.connected_to_central);
+    CHECK(status.takes_part);
+
+    central.server->Shutdown(std::chrono::system_clock::now());
+    CHECK_FALSE(daemon.server.SendHeartbeat());
+    REQUIRE(daemon.client.GetStatus(status));
+    CHECK_FALSE(status.connected_to_central);
+    CHECK(status.takes_part);  // its owner can still take it out
+    daemon.server.Disconnect();
+    REQUIRE(daemon.client.GetStatus(status));
+    CHECK_FALSE(status.takes_part);
 }
 
 TEST_CASE("The window reads the node's jobs", "[daemon_service]") {

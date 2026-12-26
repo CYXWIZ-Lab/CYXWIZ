@@ -55,6 +55,13 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     NodeStatus status;
     status.since = link.since;
 
+    if (facts.in_group) {
+        status.state = NodeState::Training;
+        status.title = "Training in a group";
+        status.text = "This machine belongs to a training group and takes no other jobs until the group ends.";
+        status.since = 0;
+        return status;
+    }
     // Someone's job goes on whatever happens to the server, so it comes first
     if (facts.jobs > 0 || facts.reserved_until > now) {
         status.state = NodeState::Training;
@@ -105,7 +112,8 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
                           ? "No device of this machine passed its check yet, so this node refuses every job."
                           : "Jobs would train on " + facts.device +
                                 ", which has not passed its check on this machine. Until then this node refuses them.";
-        status.next_step = "Check the devices.";
+        // The check's result is read when the node starts
+        status.next_step = "Run cyxwiz-server-daemon --verify-devices, then restart the node.";
         return status;
     }
     if (link.state == Link::Refused) {

@@ -74,8 +74,8 @@ void AllocationPanel::Update() {
             auto* daemon = GetDaemonClient();
             ipc::DaemonStatus status;
             if (daemon && daemon->GetStatus(status)) {
-                // Also while the server is away: the node goes on trying, and its owner can take it out
-                is_connected_to_central_ = status.connected_to_central || status.node.state == core::NodeState::Offline;
+                // Also while the server does not answer: the node goes on trying, and its owner can take it out
+                is_connected_to_central_ = status.takes_part;
             } else {
                 // GetStatus failed - connection might be lost
                 is_connected_to_central_ = false;

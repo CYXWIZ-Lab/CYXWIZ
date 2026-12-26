@@ -258,12 +258,14 @@ cyxwiz::AdmissionFacts JobExecutionServiceImpl::GatherAdmissionFacts(
 }
 
 std::int64_t JobExecutionServiceImpl::ReservedUntil() const {
-    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    const std::unique_lock<std::mutex> lock(jobs_mutex_, std::try_to_lock);
+    if (!lock) return reserved_until_;
     std::int64_t until = 0;
     for (const auto& [id, latest] : reservations_) {
         const auto session = latest.lock();
-        if (session && !session->reservation_expired) until = std::max(until, session->reservation_expires.load());
+        if (session) until = std::max(until, session->reservation_expires.load());
     }
+    reserved_until_ = until;
     return until;
 }
 

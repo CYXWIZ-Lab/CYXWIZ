@@ -293,6 +293,8 @@ bool DaemonClient::GetStatus(DaemonStatus& status) {
     status.node_id = response.node_id();
     status.version = response.version();
     status.connected_to_central = response.central_server_status() == ConnectionStatus::CONNECTION_STATUS_CONNECTED;
+    status.takes_part = status.connected_to_central ||
+                        response.central_server_status() == ConnectionStatus::CONNECTION_STATUS_CONNECTING;
     status.auth_required = response.central_server_status() == ConnectionStatus::CONNECTION_STATUS_AUTH_REQUIRED;
     status.uptime_seconds = response.uptime_seconds();
     status.active_jobs = response.active_jobs();
@@ -300,9 +302,14 @@ bool DaemonClient::GetStatus(DaemonStatus& status) {
     status.gpu_name = response.gpu_name();
     status.gpu_count = response.gpu_count();
     const auto& node = response.node();
-    status.node = {node.state() == NODE_STATE_UNSPECIFIED ? core::NodeState::SignedOut
-                                                          : static_cast<core::NodeState>(static_cast<int>(node.state()) - 1),
-                   node.title(), node.text(), node.next_step(), node.since()};
+    if (node.state() == NODE_STATE_UNSPECIFIED) {
+        status.node = {core::NodeState::NeedsAttention, "Older version",
+                       "The node that runs is an older version than this program and does not say how it is doing.",
+                       "Restart the node."};
+    } else {
+        status.node = {static_cast<core::NodeState>(static_cast<int>(node.state()) - 1), node.title(), node.text(),
+                       node.next_step(), node.since()};
+    }
 
     if (response.has_metrics()) {
         auto& m = response.metrics();

@@ -8,6 +8,7 @@
 #include <daemon.grpc.pb.h>
 #include <daemon.pb.h>
 #include "job_limits.h"
+#include "node_group_state.h"
 #include "node_job_route.h"
 #include "deployment_manager.h"
 #include "node_client.h"
@@ -109,6 +110,7 @@ core::NodeStatus DaemonServiceImpl::Status() const {
         facts.signed_in = node_client_->HasAuthToken();
     }
     facts.training_allowed = JobLimits().takes_jobs;
+    facts.in_group = NodeInGroup().load();
     if (const auto route = NodeJobRoute()) {
         facts.device = core::NodeDeviceName(route->type, route->device_id);
         if (facts.device.empty()) facts.device = cyxwiz::ExecutionDeviceSelectionBackendName(route->type);
@@ -129,9 +131,10 @@ grpc::Status DaemonServiceImpl::GetStatus(
 
     const auto link = node_client_ ? node_client_->Link().state : core::ServerLink::State::NotJoined;
     response->set_central_server_status(
-        link == core::ServerLink::State::SignInNeeded ? ConnectionStatus::CONNECTION_STATUS_AUTH_REQUIRED
-        : link == core::ServerLink::State::Connected  ? ConnectionStatus::CONNECTION_STATUS_CONNECTED
-                                                      : ConnectionStatus::CONNECTION_STATUS_DISCONNECTED);
+        link == core::ServerLink::State::SignInNeeded     ? ConnectionStatus::CONNECTION_STATUS_AUTH_REQUIRED
+        : link == core::ServerLink::State::Connected      ? ConnectionStatus::CONNECTION_STATUS_CONNECTED
+        : node_client_ && node_client_->IsRegistered()    ? ConnectionStatus::CONNECTION_STATUS_CONNECTING
+                                                          : ConnectionStatus::CONNECTION_STATUS_DISCONNECTED);
 
     const auto status = Status();
     auto* node = response->mutable_node();

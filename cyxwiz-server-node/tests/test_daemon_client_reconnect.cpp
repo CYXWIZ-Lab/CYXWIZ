@@ -65,6 +65,8 @@ TEST_CASE("the client reconnects after its daemon restarts", "[daemon_client]") 
     DaemonStatus status;
     CHECK(client.GetStatus(status));
     CHECK(status.node_id == "fake-node");
+    CHECK(status.node.title == "Older version");  // it does not say how it is doing
+    CHECK(status.node.next_step == "Restart the node.");
 
     daemon.reset();  // the daemon stops
     CHECK_FALSE(client.GetStatus(status));

@@ -216,6 +216,8 @@ TEST_CASE("A job that its node cut off says so", "[node_jobs]") {
         jobs.RunStarted("trained", "", 9);
         jobs.RunsOn("trained", "a graphics card", "arrayfire_opencl device 0");
         jobs.EpochDone("trained", Epoch(1, 0.75));
+        jobs.RunStarted("first_epoch", "", 9);
+        jobs.RunsOn("first_epoch", "a graphics card", "arrayfire_opencl device 0");
         jobs.Add(Job("sent again"));
         jobs.RunStarted("sent again", "", 9);
         jobs.Add(Job("sent again"));
@@ -224,7 +226,7 @@ TEST_CASE("A job that its node cut off says so", "[node_jobs]") {
     {
         NodeJobs jobs;
         jobs.KeepHistoryIn(file.path);
-        REQUIRE(jobs.List(true).size() == 3);
+        REQUIRE(jobs.List(true).size() == 4);
         CHECK(jobs.List(false).empty());
         CHECK(jobs.Find("done")->phase == JobPhase::Finished);
         for (const char* id : {"trained", "sent again"}) {
@@ -236,6 +238,7 @@ TEST_CASE("A job that its node cut off says so", "[node_jobs]") {
         CHECK(jobs.Find("trained")->started_at > 0);
         CHECK(jobs.Find("trained")->device == "a graphics card");
         CHECK(jobs.Find("trained")->last.loss == 0.75);
+        CHECK(jobs.Find("first_epoch")->device == "a graphics card");  // known before its first epoch ended
 
         jobs.Add(Job("waits"));
         jobs.Add(Job("trains"));
@@ -244,7 +247,7 @@ TEST_CASE("A job that its node cut off says so", "[node_jobs]") {
     }
     NodeJobs jobs;
     jobs.KeepHistoryIn(file.path);
-    CHECK(jobs.List(true).size() == 5);
+    CHECK(jobs.List(true).size() == 6);
     for (const char* id : {"waits", "trains"}) CHECK(jobs.Find(id)->reason == "The node was stopped.");
     CHECK(jobs.Find("trained")->reason.find("The node ended without stopping this job") == 0);
 }
