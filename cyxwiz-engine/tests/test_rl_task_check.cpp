@@ -358,7 +358,7 @@ void CheckRefusals() {
     ExpectOnly("a step that fails", step, TaskCheckId::Steps, {"Step 3 failed: The motor is off."});
     Check(step.steps == 2 && step.stopped == TaskCheckStop::Failed, "two steps were good");
     ExpectOnly("a step that fails without a reason", Run("silent step", Fault::FailsSilently), TaskCheckId::Steps,
-               {"Step 1 failed: it gave no reason."});
+               {"Step 1 failed: The plugin com.example.fake did not step Line."});
     // The words are the platform's crash isolation's, or the exception's
     ExpectOnly("a step that throws", Run("throwing step", Fault::ThrowsAtStep), TaskCheckId::Steps, {});
     ExpectOnly("making copies throws", Run("throwing create", Fault::ThrowsAtCreate), TaskCheckId::Starts, {});
