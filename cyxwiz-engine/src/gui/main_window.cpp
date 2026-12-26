@@ -4021,7 +4021,7 @@ void MainWindow::StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, co
             loaded.graph.nodes = nodes;
             loaded.graph.links = links;
             // The graph the run fits, for Train on all rows' "the graph changed".
-            if (node_editor_) loaded.view->RunFingerprint(node_editor_->ModelFingerprint(nodes, links, true));
+            if (node_editor_) loaded.view->RunFingerprint(FoldsFingerprintOf(nodes, links));
             StartFoldsTask(loaded, [loaded](const cyxwiz::CrossValidationCallbacks& callbacks) {
                 return cyxwiz::RunFittedModelCrossValidation(loaded.graph, loaded.settings, callbacks);
             });
@@ -4290,12 +4290,21 @@ std::string MainWindow::FoldsGraphFingerprint() {
     const uint64_t revision = live_compile_ ? live_compile_->GraphRevision() : 0;
     if (folds_fingerprint_.empty() || hash != folds_fingerprint_hash_ || generation != folds_fingerprint_generation_ ||
         revision != folds_fingerprint_revision_) {
-        folds_fingerprint_ = node_editor_->ModelFingerprint(nodes, links, true);
+        folds_fingerprint_ = FoldsFingerprintOf(nodes, links);
         folds_fingerprint_hash_ = hash;
         folds_fingerprint_generation_ = generation;
         folds_fingerprint_revision_ = revision;
     }
     return folds_fingerprint_;
+}
+
+std::string MainWindow::FoldsFingerprintOf(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const {
+    if (!node_editor_) return {};
+    const auto read = cyxwiz::FoldsGraphWithoutTestInput(nodes, links);
+    if (!read) return node_editor_->ModelFingerprint(nodes, links, true);
+    // Marked: taking the Test input away changes the rows the folds use, and
+    // must not read as the same graph.
+    return node_editor_->ModelFingerprint(read->nodes, read->links, true) + "+test-input";
 }
 
 bool MainWindow::TrainPressRefused() const {

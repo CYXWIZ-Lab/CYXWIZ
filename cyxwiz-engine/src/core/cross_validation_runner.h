@@ -271,6 +271,20 @@ std::string FittedFoldEventsColumn(const arrow::Table& table, const FittedModelS
 bool OneTrainingSource(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int feeder,
                        const gui::MLNode*& source, std::string& error);
 
+// The part of a fitted-model graph (FittedModelStepOf) its folds read, for
+// "the graph changed since this run": the graph without the Data Input on
+// the Data Split's Test pin and without that input's link. No fold reads it:
+// a fit on all rows loads it (a load can give its dataset another name), and
+// a change to it leaves the folds' result standing. None when the folds read
+// the whole graph: no such input, or a graph that trains (its launch loads
+// and compiles every input).
+struct FoldsReadGraph {
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
+};
+std::optional<FoldsReadGraph> FoldsGraphWithoutTestInput(const std::vector<gui::MLNode>& nodes,
+                                                         const std::vector<gui::NodeLink>& links);
+
 // Cross-validates a fitted-model graph (FittedModelStepOf) without training:
 // for each fold the steps before the Data Split run again with its marks
 // (PrepareStepResult with a StepRunOverride: no prepared-data cache, every

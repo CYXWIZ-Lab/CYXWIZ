@@ -903,6 +903,19 @@ std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>&
     return step;
 }
 
+std::optional<FoldsReadGraph> FoldsGraphWithoutTestInput(const std::vector<gui::MLNode>& nodes,
+                                                         const std::vector<gui::NodeLink>& links) {
+    if (!FittedModelStepOf(nodes, links)) return std::nullopt;
+    const auto split = TrainingSplitPolicyOf(nodes, links, /*in_order_too=*/true);
+    if (!split || split->test_input < 0) return std::nullopt;
+    const int apart = split->test_input;
+    FoldsReadGraph read{nodes, links};
+    std::erase_if(read.nodes, [apart](const gui::MLNode& node) { return node.id == apart; });
+    std::erase_if(read.links,
+                  [apart](const gui::NodeLink& link) { return link.from_node == apart || link.to_node == apart; });
+    return read;
+}
+
 std::string FittedFoldEventsColumn(const arrow::Table& table, const FittedModelStep& step, const gui::MLNode& source) {
     const auto has = [&table](const std::string& column) {
         return !column.empty() && table.schema()->GetFieldIndex(column) >= 0;

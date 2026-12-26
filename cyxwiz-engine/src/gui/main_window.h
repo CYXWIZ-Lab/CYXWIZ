@@ -264,6 +264,10 @@ private:
     // trains nothing leave the Dashboard as it is, the last run's figures:
     // their own view says the data loads or the data steps run.
     bool LaunchShowsOnDashboard() const;
+    // The fingerprint "the graph changed since this run" compares: the
+    // model's, of the part of the graph the folds read
+    // (FoldsGraphWithoutTestInput).
+    std::string FoldsFingerprintOf(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const;
     // Train's launch ends here and does not come back: the picked resume
     // checkpoint is dropped (pending_resume_from_), and a marked launch
     // still waiting hears why it did not start.

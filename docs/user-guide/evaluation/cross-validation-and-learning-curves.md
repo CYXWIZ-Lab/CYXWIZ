@@ -223,7 +223,10 @@ kept out*). Every row of the table trains, and Test scores that input.
 rows...**. **Fit** runs the graph's data steps once with every row the
 folds used as the training rows. The Cox Model is fitted on them, and the
 graph's test rows (its own share, or a separate Test input) are scored by
-the C-index of the risk it gives them. When the run had a strata column
+the C-index of the risk it gives them. A separate Test input that is not
+loaded yet is loaded for the fit. No fold reads that input, so loading or
+changing it is no change to the graph: the run still stands. When the run
+had a strata column
 the C-index is scored inside its groups. While it fits, the card shows
 *Fitting on all rows...* with **Cancel**. Then it shows the result
 (*Fitted on all rows: 1,201 rows (736 events). C-index on the 299 test rows

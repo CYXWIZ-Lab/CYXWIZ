@@ -35,6 +35,7 @@
 #include "../src/core/data_registry.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_document.h"
+#include "../src/core/graph_fingerprint.h"
 #include "../src/core/graph_topology_utils.h"
 #include "../src/core/graph_training_prep.h"
 #include "../src/core/materialization_cache.h"
@@ -726,6 +727,8 @@ int main() {
             Check(launched.error.empty(), "graph compiled and its steps run" + (launched.error.empty() ? "" : ": " + launched.error));
             if (launched.prepared) {
                 const cyxwiz::CrossValidationGraph cv_graph{launched.graph.nodes, launched.graph.links, roots};
+                Check(!cyxwiz::FoldsGraphWithoutTestInput(cv_graph.nodes, cv_graph.links),
+                      "a graph that trains, with a Test input: its fingerprint is of the whole graph");
                 const std::string table_name = cyxwiz::AllRowsTableName(3);
                 const auto steps = cyxwiz::PrepareAllRowsSteps(launched.config, cv_graph, launched.label, table_name);
                 const auto pooled = registry.GetArrowDataset(table_name);
@@ -907,6 +910,33 @@ int main() {
                       "the card names the Test input the fit scores: " + card.paragraph + " | " + card.rows);
             }
 
+            // "The graph changed since this run" reads the graph without the
+            // Test input no fold reads: the fit's own load of it (a load can
+            // give its dataset another name) and a change to it leave the
+            // run standing; a change the folds read does not.
+            {
+                const auto read = cyxwiz::FoldsGraphWithoutTestInput(graph.nodes, graph.links);
+                auto loaded = graph.nodes;
+                auto edited = graph.nodes;
+                for (auto& node : loaded)
+                    if (node.name == "Test rows") node.parameters["dataset_name"] = "named_anew_by_its_load";
+                for (auto& node : edited)
+                    if (node.name == "Cox Model") node.parameters["penalizer"] = "0.5";
+                const auto read_loaded = cyxwiz::FoldsGraphWithoutTestInput(loaded, graph.links);
+                const auto read_edited = cyxwiz::FoldsGraphWithoutTestInput(edited, graph.links);
+                Check(read && read->nodes.size() + 1 == graph.nodes.size() && read->links.size() + 1 == graph.links.size(),
+                      "the graph the folds read leaves the Test input and its link out");
+                Check(read && read_loaded &&
+                          cyxwiz::ModelGraphHash(graph.nodes, graph.links) != cyxwiz::ModelGraphHash(loaded, graph.links) &&
+                          cyxwiz::ModelGraphHash(read->nodes, read->links) ==
+                              cyxwiz::ModelGraphHash(read_loaded->nodes, read_loaded->links),
+                      "a Test input its load named anew is no change to the graph the folds read");
+                Check(read && read_edited &&
+                          cyxwiz::ModelGraphHash(read->nodes, read->links) !=
+                              cyxwiz::ModelGraphHash(read_edited->nodes, read_edited->links),
+                      "a changed Cox Model is a change to the graph the folds read");
+            }
+
             // The Data Split's own test share: the fit's test rows are exactly
             // the rows the folds left out.
             {
@@ -920,6 +950,8 @@ int main() {
                           CoxModelGraph("all_rows_full", full_file, "", {}, 0, penalizer, own_split).dump(), own, error),
                       "the graph with a test share parses" + (error.empty() ? "" : ": " + error));
                 const cyxwiz::CrossValidationGraph own_graph{own.nodes, own.links, roots};
+                Check(!cyxwiz::FoldsGraphWithoutTestInput(own_graph.nodes, own_graph.links),
+                      "a graph with no separate Test input: the folds read the whole graph");
                 std::set<std::string> folded;
                 cyxwiz::CrossValidationCallbacks callbacks;
                 callbacks.on_fold_data = [&folded](const cyxwiz::CrossValidationFoldData& data) {
