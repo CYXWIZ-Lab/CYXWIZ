@@ -43,9 +43,17 @@ struct SplitPartitionOptions {
     // there (empty, or NaN) is a class of its own, as in the folds' strata
     // (StrataOfColumn): the split spreads those rows over the parts like any
     // class, and a step after the source (a fill, a row filter) or the
-    // time-to-event check decides about them (TOFIX272 272.3). A missing
-    // label is still refused.
+    // time-to-event check decides about them (TOFIX272 272.3).
     std::string stratify_column = {};
+    // The rows of a source marked before the data steps run (the pipeline's
+    // marking, a cross-validation's folds; SplitOptionsOf): a row with no
+    // label (an empty cell, NaN) is a group of its own too, a class or the
+    // bin after the target's quantile bins, because a step after the source
+    // (a Row Filter, a Missing Value) may drop or fill it, and training
+    // refuses a missing label that is left (missing_values.h). Off, as for
+    // training's own split of the steps' table: a missing label is refused,
+    // naming the column.
+    bool missing_is_group = false;
 };
 
 // Stratified with a continuous target (owner Q19, TOFIX242 2.4d): the rows
@@ -598,9 +606,12 @@ inline arrow::Result<std::vector<uint32_t>> ClassIdsOfColumn(const std::shared_p
 }
 
 // Each row's quantile bin of a continuous label column (QuantileBins). A
-// missing or NaN value is refused: it has no bin.
+// missing or NaN value is refused: it has no bin. With `missing_is_group`
+// those rows are one group of their own instead, numbered after the bins,
+// and the bins' edges come from the other rows.
 inline arrow::Result<std::vector<uint32_t>> QuantileBinIdsOfColumn(const std::shared_ptr<arrow::Table>& table,
-                                                                  const std::string& label_column) {
+                                                                  const std::string& label_column,
+                                                                  bool missing_is_group = false) {
     if (label_column.empty()) return arrow::Status::Invalid("stratified split requires an explicit label column");
     auto column = table->GetColumnByName(label_column);
     if (!column) return arrow::Status::Invalid("stratified split label column '" + label_column + "' was not found");
@@ -610,14 +621,17 @@ inline arrow::Result<std::vector<uint32_t>> QuantileBinIdsOfColumn(const std::sh
     ARROW_ASSIGN_OR_RAISE(auto cast, arrow::compute::Cast(column, arrow::float64()));
     const auto values = cast.chunked_array();
     std::vector<double> all;
+    std::vector<char> missing;  // per row, with missing_is_group
     all.reserve(static_cast<size_t>(values->length()));
     for (const auto& chunk : values->chunks()) {
         const auto doubles = std::static_pointer_cast<arrow::DoubleArray>(chunk);
         for (int64_t i = 0; i < doubles->length(); ++i) {
-            if (doubles->IsNull(i) || std::isnan(doubles->Value(i)))
+            const bool absent = doubles->IsNull(i) || std::isnan(doubles->Value(i));
+            if (absent && !missing_is_group)
                 return arrow::Status::Invalid("stratified split requires labels that are numbers, not empty or NaN: the "
                                               "column '" + label_column + "' has an empty or NaN cell");
-            all.push_back(doubles->Value(i));
+            if (missing_is_group) missing.push_back(absent ? 1 : 0);
+            if (!absent) all.push_back(doubles->Value(i));
         }
     }
     const size_t stride = QuantileBins::SampleStride(all.size());
@@ -625,8 +639,14 @@ inline arrow::Result<std::vector<uint32_t>> QuantileBinIdsOfColumn(const std::sh
     for (size_t row = 0; row < all.size(); row += stride) sample.push_back(all[row]);
     const auto bins = QuantileBins::FromSample(std::move(sample), all.size());
     std::vector<uint32_t> ids;
-    ids.reserve(all.size());
-    for (const double value : all) ids.push_back(bins.BinOf(value));
+    ids.reserve(missing.empty() ? all.size() : missing.size());
+    if (missing.empty()) {
+        for (const double value : all) ids.push_back(bins.BinOf(value));
+        return ids;
+    }
+    size_t next = 0;
+    for (const char absent : missing)
+        ids.push_back(absent ? static_cast<uint32_t>(bins.Count()) : bins.BinOf(all[next++]));
     return ids;
 }
 
@@ -643,10 +663,12 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
     std::vector<uint32_t> class_of_row;
     const bool by_column = !options.stratify_column.empty();
     if (options.stratified && options.quantile_bins && !by_column) {
-        ARROW_ASSIGN_OR_RAISE(class_of_row, QuantileBinIdsOfColumn(table, options.label_column));
+        ARROW_ASSIGN_OR_RAISE(class_of_row,
+                              QuantileBinIdsOfColumn(table, options.label_column, options.missing_is_group));
     } else if (options.stratified) {
         const std::string& column = by_column ? options.stratify_column : options.label_column;
-        ARROW_ASSIGN_OR_RAISE(class_of_row, ClassIdsOfColumn(table, column, /*missing_is_class=*/by_column));
+        ARROW_ASSIGN_OR_RAISE(class_of_row,
+                              ClassIdsOfColumn(table, column, /*missing_is_class=*/by_column || options.missing_is_group));
         if (class_of_row.size() != total) {
             return arrow::Status::Invalid("stratified split: the column '" + column +
                                           "' has a different number of values than the table has rows");

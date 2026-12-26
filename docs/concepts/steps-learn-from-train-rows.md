@@ -39,14 +39,20 @@ Rows are not marked in:
 - a Data Split with neither Shuffle nor Stratified and no supplied input
   (the rows keep their order);
 - a table kept on disk (a warning says its steps learn from every row);
-- a stratified split that cannot be made, a class label with an empty cell
-  say. When a step after the Data Input learns from the Train rows, the run
-  then stops and says why (*'rows' cannot be marked into Train, Validation
-  and Test rows (...), and 'Scale' after it learns from the Train rows...*):
-  drop or fill those rows in the data the Data Input reads, or turn the
-  Split's Stratified off. With no such step the rows go on unmarked. A
-  missing event in a time-to-event graph does not stop the split: those
-  rows are a group of their own.
+- a stratified split that cannot be made, a regression target that holds
+  text say (it has no quantile bins). When a step after the Data Input
+  learns from the Train rows, the run then stops and says why (*'rows'
+  cannot be marked into Train, Validation and Test rows (...), and 'Scale'
+  after it learns from the Train rows...*): fix that column in the data the
+  Data Input reads, or turn the Split's Stratified off. With no such step
+  the rows go on unmarked.
+
+An empty label (or a missing event in a time-to-event graph) does not stop
+the split: the Data Input's rows without one are a group of their own, so a
+Row Filter (*label IS NOT EMPTY*) or a Missing Value step after the Data
+Input can drop or fill them, and the steps after it still learn from the
+Train rows. Training refuses a label that is still missing when it reads
+the rows.
 
 ## Steps that learn from the Train rows
 
