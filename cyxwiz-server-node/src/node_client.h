@@ -96,6 +96,19 @@ public:
     void SetAuthToken(const std::string& token) {
         std::lock_guard<std::mutex> lock(token_mutex_);
         auth_token_ = token;
+        needs_sign_in_ = false;
+    }
+    // The owner signed in again while the node runs. A registered node goes on
+    // under the new sign-in from its next heartbeat. When the sign-in belongs to
+    // another account, a working node stays with its own; one that waits for a
+    // sign-in leaves its old account and is free to register anew.
+    // False: the node kept the account it has.
+    bool SignIn(const std::string& token);
+    // The sign-in was refused or ran out: the node is offline until the owner
+    // signs in again.
+    bool NeedsSignIn() const {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        return needs_sign_in_;
     }
     void ClearAuthToken() {
         std::lock_guard<std::mutex> lock(token_mutex_);
@@ -113,11 +126,6 @@ public:
     // Callback for when Central Server connection is lost
     using ConnectionLostCallback = std::function<void()>;
     void SetConnectionLostCallback(ConnectionLostCallback callback) { connection_lost_callback_ = callback; }
-
-    // Callback for authentication failures (token invalid/revoked)
-    // This is called when heartbeat fails due to auth error - user needs to re-login
-    using AuthFailedCallback = std::function<void(const std::string& reason)>;
-    void SetAuthFailedCallback(AuthFailedCallback callback) { auth_failed_callback_ = callback; }
 
     // ========================================================================
     // Job Status Reporting (Server Node → Central Server)
@@ -177,6 +185,7 @@ public:
 private:
     void HeartbeatLoop();
     void AddAuthMetadata(grpc::ClientContext& context);
+    void SignInRefused(const std::string& token, const std::string& reason);
 
     std::string central_server_address_;
     // Where the sign-in is renewed (the daemon's yaml or --server). It was
@@ -187,8 +196,9 @@ private:
     mutable std::mutex node_id_mutex_;  // guards node_id_ writes vs GetNodeId
     std::string session_token_;
     std::string auth_token_;  // JWT token for authentication (token_mutex_)
+    bool needs_sign_in_ = false;  // auth_token_ was refused or ran out (token_mutex_)
     mutable std::mutex token_mutex_;
-    bool is_registered_;
+    std::atomic<bool> is_registered_;
 
     std::unique_ptr<protocol::NodeService::Stub> stub_;
     std::unique_ptr<protocol::JobStatusService::Stub> job_status_stub_;
@@ -197,6 +207,7 @@ private:
 
     // Heartbeat thread
     std::thread heartbeat_thread_;
+    std::mutex heartbeat_mutex_;  // starting and stopping heartbeat_thread_
     std::atomic<bool> should_stop_heartbeat_{false};
     int heartbeat_interval_seconds_;
 
@@ -206,10 +217,6 @@ private:
 
     // Callback for connection lost events
     ConnectionLostCallback connection_lost_callback_;
-
-    // Callback for authentication failures
-    AuthFailedCallback auth_failed_callback_;
-    std::atomic<bool> auth_failed_{false};  // Prevent repeated callbacks
 };
 
 } // namespace servernode

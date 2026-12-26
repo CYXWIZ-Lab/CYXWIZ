@@ -600,6 +600,35 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_daemon_client_reconnect PRIVATE cxx_std_17)
     add_test(NAME test_daemon_client_reconnect COMMAND test_daemon_client_reconnect)
 
+    # A node whose sign-in ran out goes on after its owner signs in again
+    add_executable(test_node_sign_in
+        tests/test_node_sign_in.cpp
+        src/node_client.cpp
+        src/node_doctor.cpp
+        ${SHARED_CORE_SOURCES}
+    )
+    target_include_directories(test_node_sign_in PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_node_sign_in PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(test_node_sign_in PRIVATE
+        cyxwiz-training-core
+        cyxwiz-backend
+        cyxwiz-protocol
+        Catch2::Catch2
+        Catch2::Catch2WithMain
+        spdlog::spdlog
+        nlohmann_json::nlohmann_json
+        gRPC::grpc++
+        yaml-cpp::yaml-cpp
+        unofficial::sqlite3::sqlite3
+        jwt-cpp::jwt-cpp
+        httplib::httplib
+        ${SHARED_CORE_PLATFORM_LIBS}
+    )
+    if(WIN32)
+        target_compile_definitions(test_node_sign_in PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN NOGDI)
+    endif()
+    add_test(NAME test_node_sign_in COMMAND test_node_sign_in)
+
     # Admission and the job thread use the route the process chose, on any thread
     add_executable(test_node_job_route tests/test_node_job_route.cpp)
     target_include_directories(test_node_job_route PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

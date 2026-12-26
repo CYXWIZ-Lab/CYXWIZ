@@ -1,0 +1,208 @@
+// A running node whose sign-in ran out goes on after its owner signs in again,
+// without a restart. Until 2026-12-26 the refusal was remembered for ever.
+#include "node_client.h"
+#include "core/jwt_expiry.h"
+
+#include <catch2/catch_test_macros.hpp>
+#include <jwt-cpp/jwt.h>
+#include <jwt-cpp/traits/nlohmann-json/traits.h>
+
+#include <grpcpp/grpcpp.h>
+#include <node.grpc.pb.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+using cyxwiz::servernode::NodeClient;
+
+namespace {
+
+std::string Token(const std::string& account, std::chrono::hours valid_for = std::chrono::hours(24)) {
+    static std::atomic<int> serial{0};
+    const auto now = std::chrono::system_clock::now();
+    return jwt::create<jwt::traits::nlohmann_json>()
+        .set_subject(account)
+        .set_id(std::to_string(++serial))
+        .set_expires_at(now + valid_for)
+        .sign(jwt::algorithm::hs256{"a test secret"});
+}
+
+// A central server that knows one good token.
+class FakeCentral final : public cyxwiz::protocol::NodeService::Service {
+public:
+    std::string good;
+    std::atomic<int> accepted{0};
+    std::atomic<int> refused{0};
+    // While held, a heartbeat waits before it is answered.
+    std::atomic<bool> hold{false};
+    std::atomic<bool> waiting{false};
+
+    grpc::Status RegisterNode(grpc::ServerContext*, const cyxwiz::protocol::RegisterNodeRequest*,
+                              cyxwiz::protocol::RegisterNodeResponse* response) override {
+        response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
+        response->set_node_id("node-1");
+        return grpc::Status::OK;
+    }
+    grpc::Status Heartbeat(grpc::ServerContext* context, const cyxwiz::protocol::HeartbeatRequest*,
+                           cyxwiz::protocol::HeartbeatResponse* response) override {
+        const auto sent = context->client_metadata().find("authorization");
+        const std::string token = sent == context->client_metadata().end()
+                                      ? "" : std::string(sent->second.data(), sent->second.size());
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ok = token == "Bearer " + good;
+        }
+        while (hold) {
+            waiting = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (!ok) {
+            ++refused;
+            return {grpc::StatusCode::UNAUTHENTICATED, "the sign-in is not valid or has expired"};
+        }
+        ++accepted;
+        response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
+        response->set_keep_alive(true);
+        return grpc::Status::OK;
+    }
+    void Accept(const std::string& token) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        good = token;
+    }
+
+private:
+    std::mutex mutex_;
+};
+
+struct RunningCentral {
+    FakeCentral service;
+    int port = 0;
+    std::unique_ptr<grpc::Server> server;
+    RunningCentral() {
+        grpc::ServerBuilder builder;
+        builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+        builder.RegisterService(&service);
+        server = builder.BuildAndStart();
+    }
+    ~RunningCentral() {
+        service.hold = false;
+        server->Shutdown(std::chrono::system_clock::now());
+    }
+    std::string Address() const { return "127.0.0.1:" + std::to_string(port); }
+};
+
+template <class Condition>
+bool Within(std::chrono::seconds limit, Condition condition) {
+    const auto until = std::chrono::steady_clock::now() + limit;
+    while (std::chrono::steady_clock::now() < until) {
+        if (condition()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return condition();
+}
+
+}  // namespace
+
+TEST_CASE("A node goes back online after its owner signs in again", "[sign_in]") {
+    RunningCentral central;
+    const auto first = Token("ada");
+    central.service.Accept(first);
+    NodeClient node(central.Address(), "node-1");
+    node.SetAuthApiUrl("http://127.0.0.1:1/api");
+    REQUIRE(node.SignIn(first));
+    REQUIRE(node.Register());
+    REQUIRE(node.StartHeartbeat(1));
+    REQUIRE(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));
+    CHECK_FALSE(node.NeedsSignIn());
+
+    central.service.Accept("nothing");  // the server refuses the sign-in
+    REQUIRE(Within(std::chrono::seconds(5), [&] { return node.NeedsSignIn(); }));
+
+    const auto second = Token("ada");
+    central.service.Accept(second);
+    REQUIRE(node.SignIn(second));
+    CHECK_FALSE(node.NeedsSignIn());
+    CHECK(node.IsRegistered());
+    const int before = central.service.accepted;
+    CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > before; }));
+    CHECK_FALSE(node.NeedsSignIn());
+    node.Disconnect();
+}
+
+TEST_CASE("A sign-in that ran out is said once and not sent", "[sign_in]") {
+    RunningCentral central;
+    NodeClient node(central.Address(), "node-1");
+    node.SetAuthApiUrl("http://127.0.0.1:1/api");
+    node.SetAuthToken(Token("ada", std::chrono::hours(-1)));
+    CHECK_FALSE(node.RefreshAuthTokenIfDue());
+    CHECK(node.NeedsSignIn());
+    REQUIRE(node.Register());
+    REQUIRE(node.StartHeartbeat(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    CHECK(central.service.refused == 0);
+    CHECK(central.service.accepted == 0);
+    node.Disconnect();
+}
+
+TEST_CASE("A late refusal of the old sign-in does not undo the new one", "[sign_in]") {
+    RunningCentral central;
+    NodeClient node(central.Address(), "node-1");
+    node.SetAuthToken(Token("ada"));
+    REQUIRE(node.Register());
+    central.service.hold = true;
+    std::thread beat([&] { node.SendHeartbeat(); });
+    REQUIRE(Within(std::chrono::seconds(5), [&] { return central.service.waiting.load(); }));
+    REQUIRE(node.SignIn(Token("ada", std::chrono::hours(25))));
+    central.service.hold = false;
+    beat.join();
+    CHECK(central.service.refused == 1);
+    CHECK_FALSE(node.NeedsSignIn());
+}
+
+TEST_CASE("The sign-in that lasts longer stays", "[sign_in]") {
+    NodeClient node("127.0.0.1:1", "node-1");
+    const auto renewed = Token("ada", std::chrono::hours(24));
+    REQUIRE(node.SignIn(renewed));
+    CHECK(node.SignIn(Token("ada", std::chrono::hours(3))));
+    CHECK(node.CurrentToken() == renewed);
+    const auto later = Token("ada", std::chrono::hours(25));
+    CHECK(node.SignIn(later));
+    CHECK(node.CurrentToken() == later);
+}
+
+TEST_CASE("Another account's sign-in does not take a working node", "[sign_in]") {
+    RunningCentral central;
+    const auto ada = Token("ada");
+    central.service.Accept(ada);
+    NodeClient node(central.Address(), "node-1");
+    REQUIRE(node.SignIn(ada));
+    REQUIRE(node.Register());
+
+    CHECK_FALSE(node.SignIn(Token("bob")));
+    CHECK(node.CurrentToken() == ada);
+    CHECK(node.IsRegistered());
+
+    central.service.Accept("nothing");
+    CHECK_FALSE(node.SendHeartbeat());
+    REQUIRE(node.NeedsSignIn());
+    const auto bob = Token("bob");
+    CHECK(node.SignIn(bob));  // the node waited for a sign-in: it leaves ada's account
+    CHECK_FALSE(node.IsRegistered());
+    CHECK(node.CurrentToken() == bob);
+}
+
+TEST_CASE("Unreadable tokens have no owner and no end", "[sign_in]") {
+    CHECK(cyxwiz::JwtSubject(Token("ada")) == "ada");
+    CHECK(cyxwiz::JwtExpiry(Token("ada")) > 0);
+    for (const char* bad : {"", "x", "a.b", "a.!!.c", "a.bm90IGpzb24.c", "a.W10.c", "a.eyJleHAiOiJ4Iiwic3ViIjo1fQ.c"}) {
+        INFO(bad);
+        CHECK(cyxwiz::JwtSubject(bad).empty());
+        CHECK(cyxwiz::JwtExpiry(bad) == 0);
+    }
+}

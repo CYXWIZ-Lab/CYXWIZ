@@ -98,9 +98,8 @@ grpc::Status DaemonServiceImpl::GetStatus(
     response->set_node_id(node_id_);
     response->set_version("0.3.0");
 
-    // Connection status - check auth failure first, then registration state
-    if (auth_failed_) {
-        // Auth failed - user needs to re-login
+    // A refused sign-in comes first: a registered node is offline without one
+    if (node_client_ && node_client_->NeedsSignIn()) {
         response->set_central_server_status(ConnectionStatus::CONNECTION_STATUS_AUTH_REQUIRED);
     } else if (node_client_ && node_client_->IsRegistered()) {
         response->set_central_server_status(ConnectionStatus::CONNECTION_STATUS_CONNECTED);
@@ -655,6 +654,19 @@ grpc::Status DaemonServiceImpl::Restart(
 // Resource Allocation & Central Server Connection
 // ============================================================================
 
+grpc::Status DaemonServiceImpl::SignIn(
+    grpc::ServerContext* /*context*/,
+    const SignInRequest* request,
+    SignInResponse* response) {
+    if (!node_client_ || request->jwt_token().empty()) {
+        response->set_error_message("No sign-in was given");
+        return grpc::Status::OK;
+    }
+    response->set_success(node_client_->SignIn(request->jwt_token()));
+    if (!response->success()) response->set_error_message("This node is registered to another account");
+    return grpc::Status::OK;
+}
+
 grpc::Status DaemonServiceImpl::SetAllocations(
     grpc::ServerContext* /*context*/,
     const SetAllocationsRequest* request,
@@ -684,6 +696,15 @@ grpc::Status DaemonServiceImpl::SetAllocations(
             return grpc::Status::OK;
         }
 
+        // The sign-in the owner has now, also for a node that is registered:
+        // its old one may have run out.
+        if (!request->jwt_token().empty() && !node_client_->SignIn(request->jwt_token())) {
+            response->set_success(false);
+            response->set_error_message("This node is registered to another account. Disconnect it first.");
+            response->set_connected_to_central(true);
+            return grpc::Status::OK;
+        }
+
         // Check if already registered - just update allocations and return success
         if (node_client_->IsRegistered()) {
             spdlog::info("Already registered with Central Server, updating allocations only");
@@ -701,11 +722,6 @@ grpc::Status DaemonServiceImpl::SetAllocations(
             response->set_connected_to_central(false);
             return grpc::Status::OK;
         }
-
-        // Set JWT token on NodeClient for authentication
-        std::string jwt = request->jwt_token();
-        spdlog::info("Setting auth token on NodeClient (token length: {})", jwt.length());
-        node_client_->SetAuthToken(jwt);
 
         // Convert protocol allocations to C++ DeviceAllocation structs. The
         // GUI only says GPU or CPU; the backend knows which runtime drives
