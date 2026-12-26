@@ -243,8 +243,11 @@ void FoldsView::RenderSettings(bool running) {
             Label(label);
             ui::SegmentedControl("##stratified", kShares, 2, &stratified_);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", time_to_event ? "Each fold keeps the table's share of events (stratified by the event column)"
-                                                      : "Classes: each fold keeps the table's class shares (stratified)");
+                ImGui::SetTooltip("%s", time_to_event
+                                            ? "Each fold keeps the table's share of events (stratified by the event column). In a "
+                                              "Cox Model graph whose data steps make that column, by the Data Input's own Event "
+                                              "column; with none, the folds are not stratified"
+                                            : "Classes: each fold keeps the table's class shares (stratified)");
         }
         // The validation part: on by default for time to event (owner D6). A
         // fitted model has no epochs to pick, so none.

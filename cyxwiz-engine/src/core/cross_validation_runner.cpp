@@ -123,25 +123,6 @@ std::string FoldSettingsRefusal(const CrossValidationSettings& settings) {
     return "";
 }
 
-// The one Data Input the steps before `feeder` read (`source`, nullptr when
-// none); false with `error` when they read more than one, since the folds
-// run them again from one table's rows.
-bool OneTrainingSource(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int feeder,
-                       const gui::MLNode*& source, std::string& error) {
-    source = nullptr;
-    const auto ancestors = CollectAncestorNodeIds(feeder, links);
-    for (const auto& node : nodes) {
-        if (!training_input::IsSource(node) || !ancestors.count(node.id)) continue;
-        if (source) {
-            error = "cross-validation runs the data steps before the Data Split again for each fold, from the training "
-                    "input's rows, and these steps read more than one Data Input: join the tables into one input first";
-            return false;
-        }
-        source = &node;
-    }
-    return true;
-}
-
 // The graph's split with the fold block of `plan`: a separate Test input
 // stays out of every fold (owner D10); the folds keep the shares of
 // `stratify_column` ("" none), their validation parts those of
@@ -298,6 +279,22 @@ FoldStepsRun RunFoldSteps(const CrossValidationGraph& graph, int feeder, const T
 }
 
 }  // namespace
+
+bool OneTrainingSource(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int feeder,
+                       const gui::MLNode*& source, std::string& error) {
+    source = nullptr;
+    const auto ancestors = CollectAncestorNodeIds(feeder, links);
+    for (const auto& node : nodes) {
+        if (!training_input::IsSource(node) || !ancestors.count(node.id)) continue;
+        if (source) {
+            error = "cross-validation runs the data steps before the Data Split again for each fold, from the training "
+                    "input's rows, and these steps read more than one Data Input: join the tables into one input first";
+            return false;
+        }
+        source = &node;
+    }
+    return true;
+}
 
 CrossValidationTarget CrossValidationTargetOf(const TrainingConfiguration& config) {
     if (UsesTimeToEventTargets(config)) return CrossValidationTarget::TimeToEvent;

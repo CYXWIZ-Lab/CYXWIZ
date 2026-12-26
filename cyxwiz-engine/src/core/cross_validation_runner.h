@@ -243,6 +243,13 @@ std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>&
 // the folds keep no event shares).
 std::string FittedFoldEventsColumn(const arrow::Table& table, const FittedModelStep& step, const gui::MLNode& source);
 
+// The one Data Input the steps before `feeder` read (`source`, nullptr when
+// none); false with `error` when they read more than one, since the folds
+// run them again from one table's rows. A Data Input straight on the Data
+// Split's Test pin is not one of them. The folds view reads the same one.
+bool OneTrainingSource(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int feeder,
+                       const gui::MLNode*& source, std::string& error);
+
 // Cross-validates a fitted-model graph (FittedModelStepOf) without training:
 // for each fold the steps before the Data Split run again with its marks
 // (PrepareStepResult with a StepRunOverride: no prepared-data cache, every

@@ -471,6 +471,13 @@ void CheckTimeToEvent() {
     Check(fitted_line.find("validation part") == std::string::npos && fitted_line.find("strata variant") != std::string::npos &&
               fitted_line.find("event shares kept") != std::string::npos,
           "the node's line has no validation part for a fitted graph: " + fitted_line);
+    Check(fitted_line.find("event shares kept if the rows hold an event column") != std::string::npos,
+          "before the rows load, the line promises no event shares it cannot check: " + fitted_line);
+    GraphTarget loaded = fitted;
+    loaded.fold_events_column = "event";
+    const std::string loaded_line = NodeSettingsLine("Cross-Validation", by_strata, loaded, false);
+    Check(loaded_line.find("event shares kept, ") != std::string::npos,
+          "the rows hold the Cox Model's event column: the shares are kept: " + loaded_line);
     // The event a data step makes: the line says whose shares the folds keep,
     // or that they keep none, and why.
     GraphTarget renamed = fitted;
@@ -480,7 +487,8 @@ void CheckTimeToEvent() {
           "the folds keep the Data Input's own event column's shares: " + renamed_line);
     renamed.fold_events_column = "";
     const std::string unstratified_line = NodeSettingsLine("Cross-Validation", by_strata, renamed, false);
-    Check(unstratified_line.find("event shares not kept (the data steps make 'event'") != std::string::npos &&
+    Check(unstratified_line.find("event shares not kept (the data steps make 'event', and the Data Input's rows hold no "
+                                 "event column of their own)") != std::string::npos &&
               unstratified_line.find("event shares kept") == std::string::npos,
           "the folds keep no event shares when the steps make the event: " + unstratified_line);
 

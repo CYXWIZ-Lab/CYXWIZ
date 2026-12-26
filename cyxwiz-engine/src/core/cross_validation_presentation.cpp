@@ -715,11 +715,14 @@ namespace {
 // kept by the Data Input's own event column (the data steps make the Cox
 // Model's); or not kept (the steps make it and the Data Input names none).
 std::string EventSharesWords(const GraphTarget& target) {
-    if (!target.fitted || !target.fold_events_column || *target.fold_events_column == target.fitted->event_column)
+    if (!target.fitted || (target.fold_events_column && *target.fold_events_column == target.fitted->event_column))
         return ", event shares kept";
+    // A fitted graph whose rows are not loaded yet: the folds' column is
+    // read from them (FittedFoldEventsColumn).
+    if (!target.fold_events_column) return ", event shares kept if the rows hold an event column";
     if (target.fold_events_column->empty())
         return ", event shares not kept (the data steps make '" + target.fitted->event_column +
-               "', and the Data Input names no event column of its own)";
+               "', and the Data Input's rows hold no event column of their own)";
     return ", event shares kept by the Data Input's '" + *target.fold_events_column + "' (the data steps make '" +
            target.fitted->event_column + "')";
 }

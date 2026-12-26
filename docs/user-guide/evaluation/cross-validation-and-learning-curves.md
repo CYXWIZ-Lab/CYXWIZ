@@ -112,7 +112,8 @@ leaves the project's prepared data as it is.
   Data Input's own **Event column**; when the Data Input names none, the
   folds are not stratified. The settings line from a Cross-Validation node
   says which (*event shares kept by the Data Input's 'status' (the data
-  steps make 'event')*, or *event shares not kept*).
+  steps make 'event')*, or *event shares not kept*); before the rows are
+  loaded it says *event shares kept if the rows hold an event column*.
 - **Strata column** is the setting's alone (there is no Cox Loss to take one
   from): **None** gives one C-index per fold.
 - A fold too small for its events is refused as above (*Too few events for

@@ -4029,18 +4029,17 @@ cyxwiz::folds_view::GraphTarget MainWindow::FoldsGraphTarget() {
     const auto& nodes = node_editor_->GetNodes();
     cyxwiz::folds_view::GraphTarget target = cyxwiz::folds_view::GraphTargetOf(nodes, node_editor_->GetLinks());
     if (target.kind != cyxwiz::CrossValidationTarget::TimeToEvent) return target;
-    // The one Data Input's table, when it is in memory, and its event column
-    // (the Data Split's wins, as at compile).
+    // The table of the Data Input the training rows come from (a Test input
+    // on the Data Split is not it), as the folds read it, when it is in
+    // memory, and its event column (the Data Split's wins, as at compile).
+    const auto& links = node_editor_->GetLinks();
     const MLNode* input = nullptr;
+    if (std::string error;
+        !cyxwiz::OneTrainingSource(nodes, links, cyxwiz::TrainingInputFeeder(nodes, links), input, error) || !input)
+        return target;
     const MLNode* split = nullptr;
-    for (const auto& n : nodes) {
-        if (n.type == NodeType::DataInput) {
-            if (input) return target;
-            input = &n;
-        }
+    for (const auto& n : nodes)
         if (n.type == NodeType::DataSplit && !split) split = &n;
-    }
-    if (!input) return target;
     const auto param = [](const MLNode& n, const char* key) {
         const auto it = n.parameters.find(key);
         return it == n.parameters.end() ? std::string() : it->second;
