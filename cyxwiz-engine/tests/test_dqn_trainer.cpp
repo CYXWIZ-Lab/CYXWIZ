@@ -271,10 +271,8 @@ rl::TrainingEnvironment Pick(int copies) {
     rl::TrainingEnvironment env;
     env.info.id = "Pick";
     env.info.name = "Pick";
-    env.info.observation_size = 1;
-    env.info.discrete_actions = true;
-    env.info.action_size = 1;
-    env.info.action_count = 2;
+    env.info.observation = {{"State", 1}};
+    env.info.actions = {{.choices = 2}};
     env.info.max_episode_steps = 10;
     env.info.reward_terms = {{"right", ""}};  // the whole reward, by name
     env.info.endings = {"never"};       // an episode only ends at its step limit
@@ -345,7 +343,7 @@ void CheckReplayNormalization() {
     for (bool enabled : {false, true}) {
         Probe probe;
         auto env = Pick(1);
-        env.info.observation_size = 2;
+        env.info.observation = {{"State", 2}};
         env.reset = [](uint64_t, float* obs, std::string&) {
             obs[0] = 0;
             obs[1] = 2;
@@ -525,9 +523,7 @@ void CheckRefusals() {
         Check(!ok && error.find(says) != std::string::npos, "refused (" + says + "): " + error);
     };
     rl::TrainingEnvironment continuous = Pick(1);
-    continuous.info.discrete_actions = false;
-    continuous.info.action_low = {-1.0f};
-    continuous.info.action_high = {1.0f};
+    continuous.info.actions = {{.low = -1.0f, .high = 1.0f}};
     refused(continuous, PickConfig(), "DQN chooses among actions");
     rl::DqnConfig no_target = PickConfig();
     no_target.target_update_interval = 0;

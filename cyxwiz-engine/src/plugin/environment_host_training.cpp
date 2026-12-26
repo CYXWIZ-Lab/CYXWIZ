@@ -272,14 +272,14 @@ public:
             actions = rl::PolicyActions(*policy_, std::move(values), static_cast<size_t>(rows), best, seed);
         }
         const auto& environment = policy_->config.environment;
-        if (environment.discrete_actions) {
+        if (environment.OneChoice()) {
             if (one) return py::int_(static_cast<int64_t>(std::lround(actions.at(0))));
             py::array_t<int64_t> chosen(rows);
             for (py::ssize_t i = 0; i < rows; ++i)
                 chosen.mutable_data()[i] = static_cast<int64_t>(std::lround(actions.at(static_cast<size_t>(i))));
             return chosen;
         }
-        const py::ssize_t width = environment.action_size;
+        const py::ssize_t width = environment.ActionSize();
         py::array_t<float> out(one ? std::vector<py::ssize_t>{width} : std::vector<py::ssize_t>{rows, width});
         if (static_cast<py::ssize_t>(actions.size()) != out.size())
             throw std::runtime_error("The policy gave " + std::to_string(actions.size()) + " numbers for " +

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <set>
 
 namespace cyxwiz::plugin {
@@ -21,12 +22,14 @@ PluginEnvironmentInfo CopyInfo(const PluginEnvironmentInfo& in) {
     out.name = std::string(in.name.c_str());
     out.description = std::string(in.description.c_str());
     out.category = std::string(in.category.c_str());
-    out.observation_size = in.observation_size;
-    out.discrete_actions = in.discrete_actions;
-    out.action_size = in.action_size;
-    out.action_count = in.action_count;
-    out.action_low.assign(in.action_low.begin(), in.action_low.end());
-    out.action_high.assign(in.action_high.begin(), in.action_high.end());
+    for (const auto& group : in.observation)
+        out.observation.push_back({std::string(group.name.c_str()), group.size, std::string(group.unit.c_str()), group.policy_sees});
+    for (const auto& action : in.actions) {
+        PluginEnvironmentAction copy{std::string(action.name.c_str()), std::string(action.unit.c_str()), action.low,
+                                     action.high, action.choices, {}};
+        for (const auto& name : action.choice_names) copy.choice_names.push_back(std::string(name.c_str()));
+        out.actions.push_back(std::move(copy));
+    }
     out.max_episode_steps = in.max_episode_steps;
     out.step_seconds = in.step_seconds;
     out.view_panel_id = std::string(in.view_panel_id.c_str());
@@ -56,6 +59,34 @@ PluginEnvironmentInfo CopyInfo(const PluginEnvironmentInfo& in) {
     return out;
 }
 
+// What makes what it observes or is told to do unusable; empty when nothing
+std::string SpacesProblem(const PluginEnvironmentInfo& info) {
+    if (info.observation.empty()) return "it observes nothing";
+    bool value_only = false;
+    int64_t observed = 0;
+    for (const auto& group : info.observation) {
+        if (group.name.empty()) return "a group of its observation has no name";
+        if (group.size < 1) return "the observation group '" + group.name + "' has no numbers (its size must be 1 or more)";
+        if (group.policy_sees && value_only)
+            return "the observation group '" + group.name + "' comes after one the policy does not see";
+        value_only = value_only || !group.policy_sees;
+        observed += group.size;
+    }
+    if (!info.observation.front().policy_sees) return "its policy sees nothing";
+    if (observed > std::numeric_limits<int>::max()) return "it observes more numbers than can be counted";
+    if (info.actions.empty()) return "it takes no action";
+    for (size_t i = 0; i < info.actions.size(); ++i) {
+        const auto& action = info.actions[i];
+        const std::string which = action.name.empty() ? "action " + std::to_string(i) : "the action '" + action.name + "'";
+        if (action.choices != 0 && action.choices < 2) return which + " needs 2 or more choices";
+        if (!action.choice_names.empty() && action.choice_names.size() != static_cast<size_t>(action.choices))
+            return which + " names " + std::to_string(action.choice_names.size()) + " of its " +
+                   std::to_string(action.choices) + " choices";
+        if (std::isnan(action.low) || std::isnan(action.high)) return which + " has a bound that is not a number";
+    }
+    return {};
+}
+
 // What makes an environment usable at all; empty when it is. `listed`: as the plugin lists it, where
 // an environment whose task comes from the graph has no task yet, and so no sizes.
 std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
@@ -72,16 +103,7 @@ std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
             if (info.quantities[j].name == q.name) return "two quantities are named '" + q.name + "'";
     }
     if (listed && !info.task_setting.empty()) return {};
-    if (info.observation_size <= 0) return "it observes nothing";
-    if (info.discrete_actions) {
-        if (info.action_size != 1 || info.action_count < 2) return "a discrete action space needs one action of 2 or more choices";
-    } else {
-        if (info.action_size <= 0) return "it takes no action";
-        if (info.action_low.size() != static_cast<size_t>(info.action_size) ||
-            info.action_high.size() != static_cast<size_t>(info.action_size))
-            return "its action bounds do not match its action size";
-    }
-    return {};
+    return SpacesProblem(info);
 }
 
 PluginEnvironmentRules CopyRules(const PluginEnvironmentRules& in) {
@@ -106,12 +128,12 @@ std::string RulesProblem(const PluginEnvironmentRules& rules, const PluginEnviro
         if (rule.kind == PluginRuleKind::Action) acted += rule.size;
     }
     // No rule of a kind: the plugin does not describe it, which is not wrong
-    if (observed > 0 && observed != info.observation_size)
+    if (observed > 0 && observed != info.ObservationSize())
         return "its observation rules cover " + std::to_string(observed) + " numbers, but the environment observes " +
-               std::to_string(info.observation_size);
-    if (acted > 0 && acted != info.action_size)
+               std::to_string(info.ObservationSize());
+    if (acted > 0 && acted != info.ActionSize())
         return "its action rules cover " + std::to_string(acted) + " numbers, but the environment takes " +
-               std::to_string(info.action_size);
+               std::to_string(info.ActionSize());
     return {};
 }
 
@@ -695,8 +717,8 @@ std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::s
         made[3] = made_batch->RewardTermCount();
         made[4] = made_batch->EndingCount();
     });
-    if (!sizes.success || made[0] != count || made[1] != batch->info_.observation_size ||
-        made[2] != batch->info_.action_size) {
+    if (!sizes.success || made[0] != count || made[1] != batch->info_.ObservationSize() ||
+        made[2] != batch->info_.ActionSize()) {
         error = "The plugin " + batch->plugin_id_ + " made " + batch->info_.name +
                 " copies that do not match the environment it describes (count, observation or action size).";
         return nullptr;

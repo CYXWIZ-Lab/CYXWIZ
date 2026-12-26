@@ -185,7 +185,7 @@ bool DqnTrainer::CheckSetup(std::string& error) const {
 
 std::unique_ptr<DqnLearner> DqnTrainer::MakeLearner(DqnNetworks networks) {
     const auto& env = loop_.Environment();
-    return std::make_unique<DqnLearner>(std::move(networks), static_cast<size_t>(env.info.action_count), config_,
+    return std::make_unique<DqnLearner>(std::move(networks), static_cast<size_t>(env.info.ChoiceCount()), config_,
                                         env.count);
 }
 

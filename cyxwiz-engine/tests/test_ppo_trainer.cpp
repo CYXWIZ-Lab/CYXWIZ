@@ -106,8 +106,8 @@ Outcome Train(const std::string& key, int copies, rl::PpoConfig config, float ta
     if (!batch) return outcome;
     SeedCurrentArrayFireRandomEngine(init_seed);
     const auto& info = batch->Info();
-    const size_t outputs = info.discrete_actions ? static_cast<size_t>(info.action_count) : static_cast<size_t>(info.action_size);
-    rl::PpoTrainer trainer(Adapt(batch), Mlp(info.observation_size, outputs, 0.01f), Mlp(info.observation_size, 1, 1.0f),
+    const size_t outputs = info.OneChoice() ? static_cast<size_t>(info.ChoiceCount()) : static_cast<size_t>(info.ActionSize());
+    rl::PpoTrainer trainer(Adapt(batch), Mlp(info.ObservationSize(), outputs, 0.01f), Mlp(info.ObservationSize(), 1, 1.0f),
                            config);
     outcome.ok = trainer.Train(
         [&](const rl::PpoUpdateMetrics& m) {
@@ -134,7 +134,7 @@ RLTrainingConfiguration CartPolePlanConfig(const rl::PpoConfig& ppo, int copies)
     c.copies = copies;
     c.observation_size = 4;
     c.policy_outputs = 2;
-    c.environment.discrete_actions = true;
+    c.environment.actions = {{.choices = 2}};
     c.ppo = ppo;
     for (auto* layers : {&c.policy_layers, &c.value_layers}) {  // the test's Mlp: 64 tanh, 64 tanh
         for (int i = 0; i < 2; ++i) {
@@ -570,10 +570,8 @@ rl::TrainingEnvironment NamedTermsEnvironment(int copies) {
     rl::TrainingEnvironment env;
     env.info.id = "NamedTerms";
     env.info.name = "Named terms";
-    env.info.observation_size = 1;
-    env.info.discrete_actions = true;
-    env.info.action_size = 1;
-    env.info.action_count = 2;
+    env.info.observation = {{"State", 1}};
+    env.info.actions = {{.choices = 2}};
     env.info.max_episode_steps = 5;
     env.info.reward_terms = {{"alive", "every step"}, {"cost", ""}};
     env.info.endings = {"fell", "never"};

@@ -192,17 +192,12 @@ public:
         plugin::PluginEnvironmentInfo info;
         info.id = "Line-v0";
         info.name = "Line";
-        info.observation_size = 2;
+        info.observation = {{"State", 2}};
         info.max_episode_steps = g_script.limit;
-        if (g_script.choices > 0) {
-            info.discrete_actions = true;
-            info.action_size = 1;
-            info.action_count = g_script.choices;
-        } else {
-            info.action_size = static_cast<int>(g_script.low.size());
-            info.action_low = g_script.low;
-            info.action_high = g_script.high;
-        }
+        if (g_script.choices > 0) info.actions = {{.choices = g_script.choices}};
+        else
+            for (size_t k = 0; k < g_script.low.size(); ++k)
+                info.actions.push_back({.low = g_script.low[k], .high = g_script.high[k]});
         if (g_script.named) {
             info.reward_terms = {{"there", ""}, {"effort", ""}};
             info.endings = {"left", "tipped_over"};

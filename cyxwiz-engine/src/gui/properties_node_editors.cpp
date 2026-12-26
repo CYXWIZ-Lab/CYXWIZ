@@ -413,9 +413,9 @@ void RenderRlNodeFacts(MLNode& node, RenderNodePropertiesContext context) {
         // The actions SAC's and TD3's Q networks take; the choices DQN's gives a value each
         const NodeType learner = cyxwiz::rl_graph::LearnerFed(nodes, links, node.id);
         const bool dqn = learner == NodeType::DQN;
-        const size_t actions = !known || env.info.discrete_actions != dqn
+        const size_t actions = !known || env.info.OneChoice() != dqn
                                    ? 0
-                                   : static_cast<size_t>(std::max(dqn ? env.info.action_count : env.info.action_size, 0));
+                                   : static_cast<size_t>(std::max(dqn ? env.info.ChoiceCount() : env.info.ActionSize(), 0));
         FactRows(cyxwiz::rl_graph::QHeadFacts(cyxwiz::rl_graph::UpstreamUnits(nodes, links, node.id), actions, learner));
         return;
     }
@@ -437,7 +437,7 @@ void RenderRlNodeFacts(MLNode& node, RenderNodePropertiesContext context) {
     if (sac || td3 || dqn) {
         // SAC, TD3, DQN: what the replay buffer takes on the training device
         // (TOFIX216); DQN keeps each step's choice as one value
-        const bool fits_learner = env.info.discrete_actions == dqn;
+        const bool fits_learner = env.info.OneChoice() == dqn;
         long long buffer = 0;
         try {
             buffer = std::stoll(ParamOr(node, "buffer_size", "1000000"));
@@ -446,17 +446,17 @@ void RenderRlNodeFacts(MLNode& node, RenderNodePropertiesContext context) {
         }
         if (buffer > 0 && fits_learner) {
             const uint64_t bytes =
-                cyxwiz::rl::ReplayBuffer::BytesFor(buffer, static_cast<size_t>(std::max(env.info.observation_size, 0)),
-                                                   dqn ? 1 : static_cast<size_t>(std::max(env.info.action_size, 0)));
+                cyxwiz::rl::ReplayBuffer::BytesFor(buffer, static_cast<size_t>(std::max(env.info.ObservationSize(), 0)),
+                                                   dqn ? 1 : static_cast<size_t>(std::max(env.info.ActionSize(), 0)));
             const TrainingDeviceMemory device = SelectedTrainingDeviceMemory();
             const auto fit = cyxwiz::rl_graph::ReplayFitText(bytes, device.name, device.bytes);
             FactRows({{"Replay buffer", fit.text}});
             if (!fit.advice.empty()) properties_rows::Note(fit.advice.c_str());
         }
-        if (sac && !env.info.discrete_actions && ParamOr(node, "target_entropy_mode", "auto") != "typed")
+        if (sac && !env.info.OneChoice() && ParamOr(node, "target_entropy_mode", "auto") != "typed")
             FactRows({{"Target entropy", cyxwiz::rl_graph::AutoTargetEntropyText(
-                                             static_cast<size_t>(std::max(env.info.action_size, 0)))}});
-        if (td3 && !env.info.discrete_actions)
+                                             static_cast<size_t>(std::max(env.info.ActionSize(), 0)))}});
+        if (td3 && !env.info.OneChoice())
             FactRows({{"Exploration", cyxwiz::rl_graph::ExplorationNoiseText(
                                           ParamOr(node, "action_noise", "normal") != "none",
                                           ParamOr(node, "action_noise_std", "0.1"))}});

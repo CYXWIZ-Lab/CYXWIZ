@@ -97,7 +97,7 @@ PpoTrainer::PpoTrainer(TrainingEnvironment environment, std::unique_ptr<IExecuta
                        std::unique_ptr<IExecutableModel> value, PpoConfig config)
     : environment_(std::move(environment)), policy_(std::move(policy)), value_(std::move(value)),
       config_(std::move(config)) {
-    const size_t act = static_cast<size_t>(std::max(environment_.info.action_size, 1));
+    const size_t act = static_cast<size_t>(std::max(environment_.info.ActionSize(), 1));
     const std::vector<float> init(act, config_.log_std_init);
     log_std_ = Tensor({act}, init.data());
     const auto adam = [this]() {
@@ -120,7 +120,7 @@ bool PpoTrainer::TakeTrained(PpoTrainedState& out, std::string& error) {
     };
     std::map<std::string, OptimizerState> optimizers;
     if (!state(*policy_optimizer_, optimizers["policy"]) || !state(*value_optimizer_, optimizers["value"]) ||
-        (!environment_.info.discrete_actions && !state(*log_std_optimizer_, optimizers["log_std"])))
+        (!environment_.info.OneChoice() && !state(*log_std_optimizer_, optimizers["log_std"])))
         return false;
     out.optimizers = std::move(optimizers);
     policy_fused_.reset();  // they read the networks that move out
@@ -155,7 +155,7 @@ bool PpoTrainer::CheckSetup(std::string& error) const {
         error = "Gamma must be in (0, 1] and the GAE lambda in [0, 1].";
     else if (!(config_.clip_observations > 0.0f) || !(config_.clip_rewards > 0.0f))
         error = "The observation and reward clips must be above 0.";
-    else if (info.observation_size < 1 || info.action_size < 1) error = "The environment observes or acts on nothing.";
+    else if (const std::string cannot = CannotLearn(info); !cannot.empty()) error = info.name + " " + cannot + ".";
     return error.empty();
 }
 
@@ -164,11 +164,12 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     ended_on_nonfinite_gradient_ = false;
     if (!CheckSetup(error)) return false;
     const auto& info = environment_.info;
-    const bool discrete = info.discrete_actions;
+    const bool discrete = info.OneChoice();
     const size_t n = static_cast<size_t>(environment_.count);
-    const size_t obs_size = static_cast<size_t>(info.observation_size);
-    const size_t act_size = static_cast<size_t>(info.action_size);
-    const size_t policy_outputs = discrete ? static_cast<size_t>(info.action_count) : act_size;
+    const size_t obs_size = static_cast<size_t>(info.ObservationSize());
+    const size_t act_size = static_cast<size_t>(info.ActionSize());
+    const std::vector<float> low = info.ActionLow(), high = info.ActionHigh();
+    const size_t policy_outputs = discrete ? static_cast<size_t>(info.ChoiceCount()) : act_size;
     const size_t steps = static_cast<size_t>(config_.n_steps);
     const size_t rollout = steps * n;
     SplitMix64 random(config_.seed ^ 0x5DEECE66Dull);
@@ -335,7 +336,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 const float* actions = logps + n;
                 for (size_t i = 0; i < n * act_size; ++i) {
                     float a = actions[i];
-                    if (!discrete) a = std::clamp(a, info.action_low[i % act_size], info.action_high[i % act_size]);
+                    if (!discrete) a = std::clamp(a, low[i % act_size], high[i % act_size]);
                     env_actions[i] = a;
                 }
                 const size_t row = t * n;

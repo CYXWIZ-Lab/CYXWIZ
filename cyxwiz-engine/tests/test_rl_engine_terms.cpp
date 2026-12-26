@@ -373,8 +373,8 @@ void CheckOnlyEngineRewards() {
         return true;
     };
     plugin::PluginEnvironmentInfo info;
-    info.observation_size = 1;
-    info.action_size = 1;
+    info.observation = {{"State", 1}};
+    info.actions.resize(1);
     info.task_setting = "task";
     info.quantities = {{"pole.angle", "", "", "", 1, ""}};
     const plugin::PluginEnvironmentInfo plugins = info;
@@ -441,12 +441,12 @@ void CheckObservations() {
     const TaskTerm upright = Term(kUpright, "upright", {{"angle", TaskValue::Text("pole.angle")}});
     const std::map<std::string, std::string> settings = {{rl::kEngineTermsSetting, Terms({upright}, {lean, watch})}};
     plugin::PluginEnvironmentRegistry::Environment described;
-    Check(registry.Describe(kCartPole, settings, described, error) && described.info.observation_size == 9 &&
+    Check(registry.Describe(kCartPole, settings, described, error) && described.info.ObservationSize() == 9 &&
               described.info.reward_terms.size() == 2,
           "the environment observes the terms' numbers too: " + error);
     plugin::PluginEnvironmentRegistry::Environment seen_only;
     Check(registry.Describe(kCartPole, {{rl::kEngineTermsSetting, Terms({}, {lean})}}, seen_only, error) &&
-              seen_only.info.observation_size == 6 && seen_only.info.reward_terms.empty(),
+              seen_only.info.ObservationSize() == 6 && seen_only.info.reward_terms.empty(),
           "an observation adds no reward to list: " + error);
 
     auto batch = registry.Create(kCartPole, settings, kCopies, error);
@@ -509,8 +509,8 @@ void CheckEndsAndBounds() {
         return true;
     };
     plugin::PluginEnvironmentInfo info;
-    info.observation_size = 1;
-    info.action_size = 1;
+    info.observation = {{"State", 1}};
+    info.actions.resize(1);
     info.quantities = {{"pole.angle", "", "", "", 1, ""}};
     const plugin::PluginEnvironmentInfo plugins = info;
     std::vector<EngineTerm> terms;
@@ -905,7 +905,7 @@ void CheckRulesApart() {
     std::string error;
     const std::map<std::string, std::string> settings = {
         {rl::kEngineTermsSetting, Terms({Term(kUpright, "upright", angle)}, {Term(kLean, "lean", angle)})}};
-    Check(registry.DescribeRules(kCartPole, settings, rules, error) && rules.described && rules.info.observation_size == 4 &&
+    Check(registry.DescribeRules(kCartPole, settings, rules, error) && rules.described && rules.info.ObservationSize() == 4 &&
               rules.info.reward_terms.empty() && rules.engine_terms.size() == 2,
           "the plugin's sizes and rules without the Python terms, which are listed beside: " + error + rules.problem);
     Install({});

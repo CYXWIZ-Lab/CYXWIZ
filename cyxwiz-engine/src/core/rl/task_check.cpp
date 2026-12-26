@@ -16,6 +16,9 @@ namespace cyxwiz::rl {
 
 namespace {
 
+// How many different values of an action the check tries: each choice; the middle, the low and the high bound
+int Patterns(const plugin::PluginEnvironmentAction& action) { return action.choices > 0 ? action.choices : 3; }
+
 using Clock = std::chrono::steady_clock;
 
 constexpr int kEnoughSteps = 100;
@@ -150,11 +153,11 @@ private:
         }
         info_ = runs_[0].batch->Info();
         const auto& again = runs_[1].batch->Info();
-        if (again.observation_size != info_.observation_size || again.action_size != info_.action_size ||
-            again.discrete_actions != info_.discrete_actions || again.action_count != info_.action_count ||
+        if (again.ObservationSize() != info_.ObservationSize() || again.ActionSize() != info_.ActionSize() ||
+            again.OneChoice() != info_.OneChoice() || again.ChoiceCount() != info_.ChoiceCount() ||
             again.reward_terms.size() != info_.reward_terms.size() || again.endings.size() != info_.endings.size())
             return End(TaskCheckId::Starts, "Made a second time with the same settings, it is described with other sizes.");
-        observation_size_ = static_cast<size_t>(info_.observation_size);
+        observation_size_ = static_cast<size_t>(info_.ObservationSize());
         for (auto& run : runs_) {
             if (Interrupted()) return false;
             run.observations.resize(kCopies * observation_size_);
@@ -177,10 +180,10 @@ private:
     }
 
     bool BoundsMakeSense() {
-        if (info_.discrete_actions) return true;
         constexpr float kInfinity = std::numeric_limits<float>::infinity();
-        for (size_t k = 0; k < info_.action_low.size(); ++k) {
-            const float low = info_.action_low[k], high = info_.action_high[k];
+        for (size_t k = 0; k < info_.actions.size(); ++k) {
+            if (info_.actions[k].choices > 0) continue;
+            const float low = info_.actions[k].low, high = info_.actions[k].high;
             if (low <= high && low < kInfinity && high > -kInfinity) {
                 unbounded_ += FiniteActionRange(low, high).stands_in ? 1 : 0;
                 continue;
@@ -194,7 +197,8 @@ private:
     void Trace() {
         phase_ = TaskCheckId::Steps;
         const int budget = std::max(spec_.steps, 1);
-        patterns_ = info_.discrete_actions ? info_.action_count : 3;
+        patterns_ = 1;
+        for (const auto& action : info_.actions) patterns_ = std::max(patterns_, Patterns(action));
         const int hold = std::clamp(budget / patterns_, 1, kHold);
         std::vector<float> actions;
         int which = -1;
@@ -473,11 +477,14 @@ private:
     Told TellActions() const {
         const bool all = tried_ == patterns_;
         std::string text;
-        if (info_.discrete_actions) {
+        if (info_.OneChoice()) {
             text = all ? "Tried each of the " + std::to_string(patterns_) + " choices."
                        : "Tried " + std::to_string(tried_) + " of the " + std::to_string(patterns_) + " choices: " + WhyNot();
         } else {
-            const std::string of = " of " + Count(info_.action_size, "action", "actions");
+            const bool choices = std::any_of(info_.actions.begin(), info_.actions.end(),
+                                             [](const auto& action) { return action.choices > 0; });
+            const std::string of = (choices ? ", and the choices," : "") + std::string(" of ") +
+                                   Count(info_.ActionSize(), "action", "actions");
             text = all          ? "Tried the middle, the low and the high bound" + of + "."
                    : tried_ > 1 ? "Tried the middle and the low bound" + of + ", not the high one: " + WhyNot()
                                 : "Tried only the middle" + of + ": " + WhyNot();
@@ -565,13 +572,18 @@ ActionRange FiniteActionRange(float low, float high) {
 }
 
 std::vector<float> TaskCheckActions(const plugin::PluginEnvironmentInfo& info, int copies, int which) {
-    const auto size = static_cast<size_t>(info.action_size);
-    std::vector<float> actions(static_cast<size_t>(copies) * size, static_cast<float>(which));
-    if (info.discrete_actions) return actions;
-    for (size_t i = 0; i < actions.size(); ++i) {
-        const ActionRange range = FiniteActionRange(info.action_low[i % size], info.action_high[i % size]);
-        actions[i] = static_cast<float>(which == 1 ? range.low : which == 2 ? range.high : 0.5 * (range.low + range.high));
+    std::vector<float> one;
+    for (const auto& action : info.actions) {
+        const int at = which % Patterns(action);  // the longest of them sets how many there are: the others go round
+        const ActionRange range = FiniteActionRange(action.low, action.high);
+        one.push_back(static_cast<float>(action.choices > 0 ? at
+                                         : at == 1          ? range.low
+                                         : at == 2          ? range.high
+                                                            : 0.5 * (range.low + range.high)));
     }
+    std::vector<float> actions;
+    actions.reserve(static_cast<size_t>(copies) * one.size());
+    for (int c = 0; c < copies; ++c) actions.insert(actions.end(), one.begin(), one.end());
     return actions;
 }
 

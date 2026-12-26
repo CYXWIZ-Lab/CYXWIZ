@@ -19,4 +19,21 @@ struct TrainingEnvironment {
     std::function<bool(const float* actions, const plugin::PluginEnvironmentStepBuffers& out, std::string& error)> step;
 };
 
+// What the Engine's learners cannot train on, in words that follow the
+// environment's name; empty: they can. Each of them gives one choice, or one
+// number for each action, and shows its networks the whole observation.
+inline std::string CannotLearn(const plugin::PluginEnvironmentInfo& info) {
+    if (info.ObservationSize() < 1 || info.ActionSize() < 1) return "observes or acts on nothing";
+    for (const auto& group : info.observation)
+        if (!group.policy_sees)
+            return "gives observations that only a value network may see ('" + group.name +
+                   "'), which the Engine's learners do not use yet";
+    if (!info.OneChoice())
+        for (const auto& action : info.actions)
+            if (action.choices > 0)
+                return "takes " + std::to_string(info.ActionSize()) +
+                       " actions a step with choices among them; the Engine's learners give one choice, or numbers";
+    return {};
+}
+
 }  // namespace cyxwiz::rl

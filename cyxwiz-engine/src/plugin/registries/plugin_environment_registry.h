@@ -35,8 +35,8 @@ public:
     const std::string& PluginId() const { return plugin_id_; }
     const PluginEnvironmentInfo& Info() const { return info_; }
     int Count() const { return count_; }
-    int ObservationSize() const { return info_.observation_size; }
-    int ActionSize() const { return info_.action_size; }
+    int ObservationSize() const { return info_.ObservationSize(); }
+    int ActionSize() const { return info_.ActionSize(); }
 
     bool Reset(uint64_t seed, float* observations, std::string& error);
     bool Step(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error);

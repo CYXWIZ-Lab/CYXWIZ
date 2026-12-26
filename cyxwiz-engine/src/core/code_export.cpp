@@ -1450,7 +1450,7 @@ std::string GraphCodeExporter::GenerateRLCode(const std::vector<int>& /*sorted_i
     code += "    max_grad_norm=" + PyNumber(c.max_grad_norm > 0.0f ? c.max_grad_norm : 1e9) + ",\n";
     code += std::string("    normalize_advantage=") + (c.loss.normalize_advantage ? "True" : "False") + ",\n";
     code += "    policy_kwargs=dict(net_arch=dict(pi=" + pi + ", vf=" + vf + "), activation_fn=" + activation +
-            (rl.environment.discrete_actions ? std::string() : ", log_std_init=" + PyNumber(c.log_std_init)) + "),\n";
+            (rl.environment.OneChoice() ? std::string() : ", log_std_init=" + PyNumber(c.log_std_init)) + "),\n";
     code += "    seed=" + std::to_string(c.seed) + ",\n";
     code += "    device=\"cpu\",\n    verbose=1,\n)\n\n";
     return code + RLLearnCode("ppo", rl.environment.id, c.total_timesteps, c.target_return,

@@ -110,16 +110,10 @@ public:
         plugin::PluginEnvironmentInfo info;
         info.id = "Track-v0";
         info.name = "Track";
-        info.observation_size = 1;
-        info.action_size = 1;
+        info.observation = {{"State", 1}};
         info.max_episode_steps = g_script.endless ? 0 : 8;
-        if (g_script.discrete) {
-            info.discrete_actions = true;
-            info.action_count = 3;
-        } else {
-            info.action_low = {0.25f};  // no action: the bound nearest to zero
-            info.action_high = {std::numeric_limits<float>::max()};
-        }
+        if (g_script.discrete) info.actions = {{.choices = 3}};
+        else info.actions = {{.low = 0.25f, .high = std::numeric_limits<float>::max()}};  // no action: the bound nearest to zero
         info.settings = {{"slope", "Slope", "0", "The end is a drop"}, {"wind", "Wind", "0.5", "Does nothing"}};
         if (g_script.named) info.endings = {"arrived", "fell"};
         return {info};

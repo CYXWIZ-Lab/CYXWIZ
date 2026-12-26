@@ -3,6 +3,7 @@
 #include "rl_graph_presentation.h"
 #include "rl_graph_task.h"
 #include "rl/learner_networks.h"
+#include "rl/training_environment.h"
 
 #include <cyxwiz/error_codes.h>
 #include <cyxwiz/fused_mlp.h>
@@ -33,13 +34,11 @@ std::string Param(const gui::MLNode& node, const char* key, const char* fallback
     return it == node.parameters.end() || it->second.empty() ? fallback : it->second;
 }
 
-// Continuous actions with a finite low and high bound each (SAC and TD3 squash into them)
+// Actions with a finite low and high bound each (SAC and TD3 squash into them)
 bool BoundedActions(const plugin::PluginEnvironmentInfo& info) {
-    const auto size = static_cast<size_t>(std::max(info.action_size, 0));
-    if (info.action_low.size() != size || info.action_high.size() != size) return false;
-    for (size_t i = 0; i < size; ++i)
-        if (!std::isfinite(info.action_low[i]) || !std::isfinite(info.action_high[i])) return false;
-    return true;
+    return std::all_of(info.actions.begin(), info.actions.end(), [](const auto& action) {
+        return std::isfinite(action.low) && std::isfinite(action.high);
+    });
 }
 
 const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, const gui::MLNode& node, size_t input) {
@@ -436,7 +435,10 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
                         "Manager, or pick another environment",
                   env, errors::Compiler::MissingTrainingPathNode);
             env = nullptr;
-        } else if (twin_q && rl->environment.discrete_actions) {
+        } else if (const std::string cannot = rl::CannotLearn(rl->environment); !cannot.empty()) {
+            error(rl->environment.id + " " + cannot, learner, errors::Compiler::UnsupportedTrainingNode);
+            env = nullptr;
+        } else if (twin_q && rl->environment.OneChoice()) {
             error(learner_name + " learns continuous actions, and " + rl->environment.id +
                       " has a choice of actions: train it with PPO or DQN",
                   learner, errors::Compiler::UnsupportedTrainingNode);
@@ -446,15 +448,15 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
                       " has actions without finite bounds: give its actuators a control range, or train it with PPO",
                   learner, errors::Compiler::UnsupportedTrainingNode);
             env = nullptr;
-        } else if (dqn && !rl->environment.discrete_actions) {
+        } else if (dqn && !rl->environment.OneChoice()) {
             error("DQN chooses among actions, and " + rl->environment.id +
                       " has continuous actions: train it with SAC, TD3 or PPO",
                   learner, errors::Compiler::UnsupportedTrainingNode);
             env = nullptr;
         } else {
-            rl->observation_size = static_cast<size_t>(rl->environment.observation_size);
-            rl->policy_outputs = static_cast<size_t>(rl->environment.discrete_actions ? rl->environment.action_count
-                                                                                     : rl->environment.action_size);
+            rl->observation_size = static_cast<size_t>(rl->environment.ObservationSize());
+            rl->policy_outputs = static_cast<size_t>(rl->environment.OneChoice() ? rl->environment.ChoiceCount()
+                                                                                     : rl->environment.ActionSize());
         }
     }
 

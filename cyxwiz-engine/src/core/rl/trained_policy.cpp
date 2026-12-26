@@ -499,7 +499,7 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
         return actions;
     }
     if (p.IsOffPolicy()) {  // [-1, 1] from the actor, then the bounds, as the trainers step them
-        const size_t act = static_cast<size_t>(info.action_size);
+        const size_t act = static_cast<size_t>(info.ActionSize());
         const Tensor input({rows, obs_size}, observations.data());
         Tensor chosen;
         if (p.IsTd3()) {  // its own action; sampled: plus its exploration noise
@@ -516,10 +516,8 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
         const float* data = chosen.ReadData<float>();
         std::vector<float> actions(data, data + rows * act);
         for (size_t i = 0; i < actions.size(); ++i) {
-            const size_t j = i % act;
-            const float scaled =
-                info.action_low[j] + 0.5f * (actions[i] + 1.0f) * (info.action_high[j] - info.action_low[j]);
-            actions[i] = std::clamp(scaled, info.action_low[j], info.action_high[j]);
+            const float low = info.actions[i % act].low, high = info.actions[i % act].high;
+            actions[i] = std::clamp(low + 0.5f * (actions[i] + 1.0f) * (high - low), low, high);
         }
         return actions;
     }
@@ -527,7 +525,7 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
     const Tensor head = p.policy->Forward(Tensor({rows, obs_size}, observations.data()));
     const size_t outputs = p.config.policy_outputs;
     std::vector<float> actions;
-    if (info.discrete_actions) {
+    if (info.OneChoice()) {
         actions.resize(rows);
         if (best) {  // the most likely choice of each row
             const float* logits = head.ReadData<float>();
@@ -544,10 +542,10 @@ std::vector<float> PolicyActions(TrainedPolicy& p, std::vector<float> observatio
     }
     const Tensor chosen = best ? head : SampleGaussian(head, p.log_std, seed);
     const float* data = chosen.ReadData<float>();
-    const size_t act = static_cast<size_t>(info.action_size);
+    const size_t act = static_cast<size_t>(info.ActionSize());
     actions.assign(data, data + rows * act);
     for (size_t i = 0; i < actions.size(); ++i)
-        actions[i] = std::clamp(actions[i], info.action_low[i % act], info.action_high[i % act]);
+        actions[i] = std::clamp(actions[i], info.actions[i % act].low, info.actions[i % act].high);
     return actions;
 }
 
@@ -651,8 +649,8 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
         } else {
             for (const auto& [name, t] : p.policy->GetParameters()) add("policy." + name, t);
             for (const auto& [name, t] : p.value->GetParameters()) add("value." + name, t);
-            if (!info.discrete_actions) add("log_std", p.log_std);
-            networks = {{"policy", "policy."}, {"value", "value."}, {"log_std", info.discrete_actions ? "" : "log_std"}};
+            if (!info.OneChoice()) add("log_std", p.log_std);
+            networks = {{"policy", "policy."}, {"value", "value."}, {"log_std", info.OneChoice() ? "" : "log_std"}};
         }
 
         json policy_json = {
@@ -665,7 +663,7 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
               {"settings", p.config.environment_settings},
               {"copies", p.config.copies}}},
             {"observation_size", p.config.observation_size},
-            {"discrete_actions", info.discrete_actions},
+            {"discrete_actions", info.OneChoice()},
             {"policy_outputs", p.config.policy_outputs},
             {"steps", p.steps},
             {"mean_return", std::isfinite(p.mean_return) ? json(p.mean_return) : json(nullptr)},
@@ -855,7 +853,7 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
                 !SetWeights(*out->value, "value.", weights, shapes, dtypes, "value", error))
                 return nullptr;
         }
-        if (!out->IsOffPolicy() && !out->config.environment.discrete_actions) {
+        if (!out->IsOffPolicy() && !out->config.environment.OneChoice()) {
             const auto it = weights.find("log_std");
             if (it == weights.end()) {
                 error = "The saved policy has no log standard deviation.";

@@ -81,10 +81,8 @@ cyxwiz::plugin::PluginEnvironmentInfo CartPole() {
     cyxwiz::plugin::PluginEnvironmentInfo info;
     info.id = "CartPole-v1";
     info.name = "Cart Pole";
-    info.observation_size = 4;
-    info.discrete_actions = true;
-    info.action_size = 1;
-    info.action_count = 2;
+    info.observation = {{"State", 4}};
+    info.actions = {{.choices = 2}};
     info.max_episode_steps = 500;
     info.step_seconds = 0.02;
     return info;
@@ -93,10 +91,8 @@ cyxwiz::plugin::PluginEnvironmentInfo CartPole() {
 cyxwiz::plugin::PluginEnvironmentInfo Pendulum() {
     cyxwiz::plugin::PluginEnvironmentInfo info;
     info.id = "InvertedPendulum-v5";
-    info.observation_size = 4;
-    info.action_size = 1;
-    info.action_low = {-3.0f};
-    info.action_high = {3.0f};
+    info.observation = {{"State", 4}};
+    info.actions = {{.low = -3.0f, .high = 3.0f}};
     info.max_episode_steps = 1000;
     info.step_seconds = 0.04;
     cyxwiz::plugin::PluginEnvironmentSetting grounds;
@@ -109,10 +105,8 @@ cyxwiz::plugin::PluginEnvironmentInfo Pendulum() {
 cyxwiz::plugin::PluginEnvironmentInfo Cheetah() {
     cyxwiz::plugin::PluginEnvironmentInfo info;
     info.id = "HalfCheetah-v5";
-    info.observation_size = 17;
-    info.action_size = 6;
-    info.action_low.assign(6, -1.0f);
-    info.action_high.assign(6, 1.0f);
+    info.observation = {{"State", 17}};
+    info.actions.assign(6, {.low = -1.0f, .high = 1.0f});
     info.max_episode_steps = 1000;
     info.step_seconds = 0.05;
     return info;
@@ -132,7 +126,7 @@ void CheckValid() {
     if (!config.rl) return;
     const auto& rl = *config.rl;
     Check(rl.environment_key == "cyxwiz.builtin:CartPole-v1" && rl.copies == 8, "the Environment's key and copies");
-    Check(rl.observation_size == 4 && rl.policy_outputs == 2 && rl.environment.discrete_actions,
+    Check(rl.observation_size == 4 && rl.policy_outputs == 2 && rl.environment.OneChoice(),
           "CartPole: 4 observations, 2 logits");
     const auto types = [](const std::vector<cyxwiz::CompiledLayer>& layers) {
         std::vector<NodeType> out;
@@ -682,7 +676,7 @@ void CheckSac() {
         // networks, batch 256): fused on CUDA; on OpenCL above the provider's
         // ceiling, so on ArrayFire, the actor named with the provider's detail
         auto cheetah = rl;
-        cheetah.observation_size = 17;
+        cheetah.observation = {{"State", 17}};
         cheetah.policy_outputs = 6;
         const auto [policy_units, q_units] = cyxwiz::RLNetworkUnits(cheetah);
         for (const auto device : {cyxwiz::DeviceType::OPENCL, cyxwiz::DeviceType::CUDA}) {
@@ -865,7 +859,7 @@ void CheckTd3() {
             // fused networks' size limit on CUDA, whether or not a provider
             // serves it: ArrayFire by design, said without a refusal
             auto cheetah = rl;
-            cheetah.observation_size = 17;
+            cheetah.observation = {{"State", 17}};
             cheetah.policy_outputs = 6;
             for (auto* layers : {&cheetah.policy_layers, &cheetah.q_layers}) {
                 int dense = 0;
@@ -1200,7 +1194,7 @@ void CheckGraphTask() {
                       document.groups[1][0].Find("weight") && *document.groups[1][0].Find("weight") == rl::TaskValue::Setting("forward", 1.0),
                   "the task document has the Environment node's model, numbers and settings and each node's terms");
             // The fake plugin sizes the observation from the task it was handed
-            Check(config.rl->observation_size == 6 && config.rl->environment.observation_size == 6,
+            Check(config.rl->observation_size == 6 && config.rl->environment.ObservationSize() == 6,
                   "the networks are sized from the environment as the task makes it: " +
                       std::to_string(config.rl->observation_size));
         }
@@ -1474,9 +1468,8 @@ void CheckRulesPage() {
     in.info = Cheetah();
     in.info.id = "Arm";
     in.info.description = "An arm.";
-    in.info.action_low = {-1.0f, -1.0f, -2.0f, -3.0f, -std::numeric_limits<float>::infinity(), 0.0f};
-    in.info.action_high = {1.0f, 1.0f, 2.0f, 2.0f, std::numeric_limits<float>::infinity(),
-                           std::numeric_limits<float>::infinity()};
+    in.info.actions = {{.low = -1.0f, .high = 1.0f}, {.low = -1.0f, .high = 1.0f}, {.low = -2.0f, .high = 2.0f},
+                       {.low = -3.0f, .high = 2.0f}, {},                          {.low = 0.0f}};
     in.rules = PluginEnvironmentRules{"Rigid bodies 2.0",
                                       "arm.xml",
                                       {{PluginRuleKind::Start, "At rest", "Hanging down", "", 1},
@@ -1737,7 +1730,7 @@ int main() {
             info = Pendulum();
             info.id = "Task";
             info.task_setting = "task";
-            info.observation_size = static_cast<int>(3 * document.groups[0].size());
+            info.observation = {{"State", static_cast<int>(3 * document.groups[0].size())}};
             return true;
         }
         if (key == "test.continuous:InvertedPendulum-v5") {
@@ -1750,7 +1743,7 @@ int main() {
         }
         if (key == "test.unbounded:Pendulum") {  // an actuator without a control range
             info = Pendulum();
-            info.action_high = {std::numeric_limits<float>::infinity()};
+            info.actions[0].high = std::numeric_limits<float>::infinity();
             return true;
         }
         if (key != "cyxwiz.builtin:CartPole-v1") return false;

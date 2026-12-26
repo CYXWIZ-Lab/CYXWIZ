@@ -11,11 +11,14 @@
 //
 // Every buffer is flat and row-major, one row per copy, so the Engine moves
 // all copies' data in one piece per step:
-//   observations [count x observation_size]
-//   actions      [count x action_size]   (discrete: one action index per copy)
+//   observations [count x observation_size]  the info's observation groups, one after the other
+//   actions      [count x action_size]       one number for each of the info's actions
 //   rewards, terminated, truncated [count]
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -92,22 +95,39 @@ struct PluginEnvironmentQuantity {
                               // number without one; empty when you do not know it
 };
 
+// Numbers of the observation that belong together, in its order.
+struct PluginObservationGroup {
+    std::string name;   // "Joint positions"; never empty
+    int size = 1;       // how many numbers, 1 or more
+    std::string unit{}; // the unit they are in, as SI text: "rad", "m/s"; empty: none, or several
+    // False: only a value network may see them, while it trains. For what the
+    // machine cannot sense where the policy will run (the friction of the
+    // ground, a push). Such groups come after every group the policy sees.
+    bool policy_sees = true;
+};
+
+// One number of an action. A number lies in [low, high]; a choice is one of
+// `choices` options, given as its index from 0.
+struct PluginEnvironmentAction {
+    std::string name{};  // "Left hip"; may be empty
+    std::string unit{};  // of a number, as SI text: "N m"; empty: none, or you do not know it
+    float low = -std::numeric_limits<float>::infinity();  // infinite: no limit on that side
+    float high = std::numeric_limits<float>::infinity();
+    int choices = 0;     // 0: a number; 2 or more: a choice of that many
+    std::vector<std::string> choice_names{};  // none, or one for each choice ("left", "right")
+};
+
 struct PluginEnvironmentInfo {
     std::string id;           // unique within the plugin ("InvertedPendulum-v5")
     std::string name;         // shown to the user ("Inverted Pendulum")
     std::string description;
     std::string category;     // "Classic Control", "Locomotion", ...
 
-    int observation_size = 0;
-
-    // Continuous actions: action_size values per copy, each in
-    // [action_low[i], action_high[i]]. Discrete: action_size is 1 and the one
-    // value is an index in [0, action_count).
-    bool discrete_actions = false;
-    int action_size = 0;
-    int action_count = 0;
-    std::vector<float> action_low;
-    std::vector<float> action_high;
+    // What a copy observes: the groups one after the other are its row of
+    // PluginEnvironmentStepBuffers::observations.
+    std::vector<PluginObservationGroup> observation;
+    // What a copy is told to do each step, one number for each entry.
+    std::vector<PluginEnvironmentAction> actions;
 
     int max_episode_steps = 0;  // an episode is truncated after this many steps; 0 = never
     double step_seconds = 0.0;  // simulated time one Step covers (for playback at real speed)
@@ -156,6 +176,31 @@ struct PluginEnvironmentInfo {
     // episode itself: a task can then have endings written in Python. False:
     // the Engine refuses a task with one.
     bool restarts_copies = false;
+
+    // Numbers in a copy's observation, and those of them the policy sees
+    int ObservationSize() const { return Observed(false); }
+    int PolicyObservationSize() const { return Observed(true); }
+    // Numbers in a copy's action
+    int ActionSize() const { return static_cast<int>(actions.size()); }
+    // Whether an action is one choice and nothing else, and of how many
+    bool OneChoice() const { return actions.size() == 1 && actions[0].choices > 0; }
+    int ChoiceCount() const { return OneChoice() ? actions[0].choices : 0; }
+    // Each action's lowest and highest number
+    std::vector<float> ActionLow() const { return Limits(&PluginEnvironmentAction::low); }
+    std::vector<float> ActionHigh() const { return Limits(&PluginEnvironmentAction::high); }
+
+private:
+    int Observed(bool policy) const {
+        int64_t size = 0;
+        for (const auto& group : observation)
+            if (group.policy_sees || !policy) size += group.size;
+        return static_cast<int>(std::min<int64_t>(size, std::numeric_limits<int>::max()));
+    }
+    std::vector<float> Limits(float PluginEnvironmentAction::*limit) const {
+        std::vector<float> out(actions.size());
+        for (size_t i = 0; i < actions.size(); ++i) out[i] = actions[i].*limit;
+        return out;
+    }
 };
 
 // Where Step writes. final_observations holds, for each copy that ended in

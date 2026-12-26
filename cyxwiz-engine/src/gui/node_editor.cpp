@@ -4107,7 +4107,7 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
     info.environment = c.environment.id;
     info.rules = RunRules(c);
     info.copies = c.copies;
-    info.continuous = !c.environment.discrete_actions;
+    info.continuous = !c.environment.OneChoice();
     if (c.algorithm == cyxwiz::RLAlgorithm::DQN) {
         const auto& d = c.dqn;
         info.off_policy = true;

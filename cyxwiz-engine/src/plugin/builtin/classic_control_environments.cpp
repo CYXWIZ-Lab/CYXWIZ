@@ -38,6 +38,7 @@ constexpr const char* kCartPoleId = "CartPole-v1";
 constexpr int kCartPoleSteps = 500;
 constexpr int kLongestCartPoleCondition = 50000;  // steps; within what an evaluation plays (kMaxEvaluationSteps)
 // The quantities by name: the state's four numbers in the observation's order, then the steps
+constexpr int kCartPoleObservation = 4;
 constexpr int kCartPoleQuantityCount = 5;
 constexpr const char* kCartPoleQuantities[kCartPoleQuantityCount] = {"cart.position", "cart.speed", "pole.angle",
                                                                     "pole.speed", "episode.steps"};
@@ -58,7 +59,7 @@ public:
           ended_last_(count) {}
 
     int Count() const override { return count_; }
-    int ObservationSize() const override { return 4; }
+    int ObservationSize() const override { return kCartPoleObservation; }
     int ActionSize() const override { return 1; }
 
     bool Reset(uint64_t seed, float* observations) override {
@@ -218,10 +219,6 @@ public:
             "Balance a pole on a cart by pushing it left or right. +1 for each step until the pole leans past "
             "12 degrees or the cart leaves the track.";
         cartpole.category = "Classic Control";
-        cartpole.observation_size = 4;
-        cartpole.discrete_actions = true;
-        cartpole.action_size = 1;
-        cartpole.action_count = 2;
         cartpole.max_episode_steps = kCartPoleSteps;
         cartpole.step_seconds = 0.02;
         cartpole.settings = {{"max_episode_steps", "Episode steps", "0",
@@ -232,6 +229,12 @@ public:
             {kCartPoleQuantities[2], "Pole angle", "Pole", "How far the pole leans from upright", 1, "rad"},
             {kCartPoleQuantities[3], "Pole speed", "Pole", "How fast the pole turns", 1, "rad/s"},
             {kCartPoleQuantities[4], "Episode steps", "Episode", "The steps the copy's episode has taken", 1, "1"}};
+        // The observation is the first quantities, in their order
+        for (int k = 0; k < kCartPoleObservation; ++k) {
+            const auto& q = cartpole.quantities[static_cast<size_t>(k)];
+            cartpole.observation.push_back({q.label, q.size, q.unit});
+        }
+        cartpole.actions = {{.name = "Push", .choices = 2, .choice_names = {"left", "right"}}};
         cartpole.restarts_copies = true;
         return {cartpole};
     }
@@ -265,8 +268,7 @@ public:
                         "The cart's position and speed and the pole's angle and speed are each drawn evenly from "
                         "-0.05 to 0.05, from the run's seed.",
                         "", 4}};
-        // The observation is the first quantities, in their order
-        for (int k = 0; k < cartpole.observation_size; ++k) {
+        for (int k = 0; k < kCartPoleObservation; ++k) {
             const auto& q = cartpole.quantities[static_cast<size_t>(k)];
             rules.rules.push_back({PluginRuleKind::Observation, q.label, q.description, q.unit, q.size});
         }

@@ -224,10 +224,10 @@ void PolicyPlayback::Run() {
             p.config.environment_key, has_conditions_ ? settings_ : p.config.environment_settings, copies_, error);
         if (!batch) return fail(error);
         const auto& info = batch->Info();
-        if (static_cast<size_t>(info.observation_size) != p.config.observation_size ||
-            info.action_size != p.config.environment.action_size)
+        if (static_cast<size_t>(info.ObservationSize()) != p.config.observation_size ||
+            info.ActionSize() != p.config.environment.ActionSize())
             return fail("The policy was trained on " + std::to_string(p.config.observation_size) +
-                        " observed values; the environment now gives " + std::to_string(info.observation_size) +
+                        " observed values; the environment now gives " + std::to_string(info.ObservationSize()) +
                         ": its plugin, its settings or the code of its Python terms changed since.");
         std::string show_error;
         const bool shown = batch->ShowCopy(start_, show_error);
@@ -247,7 +247,7 @@ void PolicyPlayback::Run() {
                 plugin::PluginEnvironmentRegistry::Environment described;
                 std::string describe_error;
                 if (!registry.Describe(key, settings, described, describe_error)) return -1;
-                return described.info.observation_size;
+                return described.info.ObservationSize();
             };
             // An evaluation's start: exactly what the ghost was evaluated with
             const auto ghost_settings =
@@ -259,10 +259,10 @@ void PolicyPlayback::Run() {
             else if (!ghost_settings) ghost_note = ghost_error;
             else if (!(ghost_batch = registry.Create(key, *ghost_settings, copies_, ghost_error))) ghost_note = ghost_error;
             // Its plugin or its Python terms may have changed since it was trained
-            if (ghost_batch && (static_cast<size_t>(ghost_batch->Info().observation_size) != ghost_->config.observation_size ||
-                                ghost_batch->Info().action_size != ghost_->config.environment.action_size)) {
+            if (ghost_batch && (static_cast<size_t>(ghost_batch->Info().ObservationSize()) != ghost_->config.observation_size ||
+                                ghost_batch->Info().ActionSize() != ghost_->config.environment.ActionSize())) {
                 ghost_note = "The ghost observes " + std::to_string(ghost_->config.observation_size) +
-                             " values; this environment now gives " + std::to_string(ghost_batch->Info().observation_size) + ".";
+                             " values; this environment now gives " + std::to_string(ghost_batch->Info().ObservationSize()) + ".";
                 ghost_batch.reset();
             }
             if (ghost_batch) {
@@ -294,7 +294,7 @@ void PolicyPlayback::Run() {
             snapshot_.ghost_note = why;
         };
 
-        const size_t act_size = static_cast<size_t>(info.action_size);
+        const size_t act_size = static_cast<size_t>(info.ActionSize());
         Copies copies(batch.get(), start_);
         // Before every episode: the hook may change the networks and the view's label
         const auto episode_starts = [this, &p, &batch, shown]() {

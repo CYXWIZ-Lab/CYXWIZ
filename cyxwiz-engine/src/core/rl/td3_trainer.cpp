@@ -272,8 +272,8 @@ bool Td3Trainer::CheckSetup(std::string& error) const {
 
 std::unique_ptr<Td3Learner> Td3Trainer::MakeLearner(Td3Networks networks) {
     const auto& info = loop_.Environment().info;
-    return std::make_unique<Td3Learner>(std::move(networks), static_cast<size_t>(info.observation_size),
-                                        static_cast<size_t>(info.action_size), config_, loop_.Environment().count);
+    return std::make_unique<Td3Learner>(std::move(networks), static_cast<size_t>(info.ObservationSize()),
+                                        static_cast<size_t>(info.ActionSize()), config_, loop_.Environment().count);
 }
 
 }  // namespace cyxwiz::rl

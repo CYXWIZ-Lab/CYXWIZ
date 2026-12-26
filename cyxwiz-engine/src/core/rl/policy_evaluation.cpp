@@ -61,7 +61,7 @@ public:
     }
 
     std::vector<float> Actions() {
-        const auto size = static_cast<size_t>(info_.action_size);
+        const auto size = static_cast<size_t>(info_.ActionSize());
         std::vector<float> actions(draws_.size() * size, 0.0f);
         for (size_t copy = 0; copy < draws_.size(); ++copy)
             for (size_t k = 0; k < size; ++k) actions[copy * size + k] = Action(copy, k);
@@ -70,12 +70,12 @@ public:
 
 private:
     float Action(size_t copy, size_t k) {
-        if (info_.discrete_actions)
-            return static_cast<float>(std::min(info_.action_count - 1,
-                                               static_cast<int>(UniformFromBits(draws_[copy].Next()) * info_.action_count)));
-        const float low = info_.action_low[k], high = info_.action_high[k];
-        if (kind_ == EvaluationPlayer::Kind::NoAction) return std::min(std::max(0.0f, low), high);
-        const ActionRange range = FiniteActionRange(low, high);
+        const auto& action = info_.actions[k];
+        if (action.choices > 0)
+            return static_cast<float>(
+                std::min(action.choices - 1, static_cast<int>(UniformFromBits(draws_[copy].Next()) * action.choices)));
+        if (kind_ == EvaluationPlayer::Kind::NoAction) return std::min(std::max(0.0f, action.low), action.high);
+        const ActionRange range = FiniteActionRange(action.low, action.high);
         return static_cast<float>(range.low + (range.high - range.low) * UniformFromBits(draws_[copy].Next()));
     }
 
@@ -101,7 +101,7 @@ bool Play(const EvaluationSpec& spec, const EvaluationPlayer& player, const Eval
     const auto obs_size = static_cast<size_t>(batch->ObservationSize());
     const auto act_size = static_cast<size_t>(batch->ActionSize());
     if (policy && (obs_size != policy->config.observation_size ||
-                   act_size != static_cast<size_t>(policy->config.environment.action_size))) {
+                   act_size != static_cast<size_t>(policy->config.environment.ActionSize()))) {
         error = player.name + " was trained on " + std::to_string(policy->config.observation_size) +
                 " observed values; the environment now gives " + std::to_string(obs_size) +
                 ": its plugin or settings changed since.";
@@ -179,7 +179,8 @@ std::string EvaluationProblem(const EvaluationSpec& spec) {
                 return player.name + " plays " + player.policy->config.environment_key + ", not " + spec.environment_key + ".";
         } else if (player.policy) {
             return player.name + " is a baseline and takes no policy.";
-        } else if (player.kind == EvaluationPlayer::Kind::NoAction && env.info.discrete_actions) {
+        } else if (player.kind == EvaluationPlayer::Kind::NoAction &&
+                   std::any_of(env.info.actions.begin(), env.info.actions.end(), [](const auto& a) { return a.choices > 0; })) {
             return env.info.name + " always takes one of its actions, so there is no baseline without one. Use random actions.";
         }
     }

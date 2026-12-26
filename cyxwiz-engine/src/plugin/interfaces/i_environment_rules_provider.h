@@ -63,9 +63,10 @@ struct PluginEnvironmentRules {
     std::string source{};   // where the rules are written, for a reader who wants to change them
                             // ("inverted_pendulum.xml and its task preset"); empty: not told
     // In the order to show them. The Observation rules together cover the
-    // observation, in its order: their sizes add up to observation_size. The
-    // Action rules cover the action the same way (action_size; 1 for a choice),
-    // and the Engine shows each one's bounds from action_low and action_high.
+    // observation, in its order: their sizes add up to those of
+    // PluginEnvironmentInfo::observation. The Action rules cover
+    // PluginEnvironmentInfo::actions the same way (1 for a choice), and the
+    // Engine shows each one's bounds from there.
     // A kind without a rule is one you do not describe; for an environment
     // that never ends early, say so in an Ending rule.
     std::vector<PluginEnvironmentRule> rules{};

@@ -514,12 +514,15 @@ bool DescribeMjTask(const MjTaskSpec& spec, const std::string& model_path, Plugi
     info.name = spec.name;
     info.description = spec.description;
     info.category = spec.category;
-    info.observation_size = task->ObservationSize(model);
-    info.action_size = static_cast<int>(model->nu);
+    info.observation = {{"State", task->ObservationSize(model)}};
     for (int i = 0; i < model->nu; ++i) {
-        const bool limited = model->actuator_ctrllimited[i] != 0;
-        info.action_low.push_back(limited ? static_cast<float>(model->actuator_ctrlrange[2 * i]) : -INFINITY);
-        info.action_high.push_back(limited ? static_cast<float>(model->actuator_ctrlrange[2 * i + 1]) : INFINITY);
+        PluginEnvironmentAction action;
+        if (const char* name = mj_id2name(model, mjOBJ_ACTUATOR, i)) action.name = name;
+        if (model->actuator_ctrllimited[i] != 0) {
+            action.low = static_cast<float>(model->actuator_ctrlrange[2 * i]);
+            action.high = static_cast<float>(model->actuator_ctrlrange[2 * i + 1]);
+        }
+        info.actions.push_back(std::move(action));
     }
     info.max_episode_steps = spec.max_episode_steps;
     info.step_seconds = model->opt.timestep * task->FrameSkip();
@@ -539,7 +542,7 @@ bool DescribeMjTaskWith(const MjTaskSpec& spec, const PluginEnvironmentInfo& lis
     MjTaskValues values;
     if (!ReadMjTaskValues(spec, WithoutRobustness(settings), values, error)) return false;
     info = listed;
-    if (robust.look_ahead) info.observation_size += kLookAheadCount;
+    if (robust.look_ahead) info.observation.push_back({"Ground ahead", kLookAheadCount, "m"});
     return true;
 }
 

@@ -601,16 +601,10 @@ int main() {
     SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>&,
                               plugin::PluginEnvironmentInfo& info, std::string&) {
         info.id = info.name = key;
-        info.observation_size = 4;
+        info.observation = {{"State", 4}};
         info.max_episode_steps = 500;
-        info.discrete_actions = key.find("CartPole") != std::string::npos;
-        info.action_size = 1;
-        if (info.discrete_actions) {
-            info.action_count = 2;
-        } else {
-            info.action_low = {-1.0f};
-            info.action_high = {1.0f};
-        }
+        if (key.find("CartPole") != std::string::npos) info.actions = {{.choices = 2}};
+        else info.actions = {{.low = -1.0f, .high = 1.0f}};
         return true;
     });
     const auto run = [](const char* what, void (*check)()) {

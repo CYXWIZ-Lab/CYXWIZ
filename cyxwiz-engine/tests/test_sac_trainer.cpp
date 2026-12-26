@@ -271,10 +271,8 @@ rl::TrainingEnvironment Reach(int copies) {
     rl::TrainingEnvironment env;
     env.info.id = "Reach";
     env.info.name = "Reach";
-    env.info.observation_size = 2;
-    env.info.action_size = 1;
-    env.info.action_low = {-1.0f};
-    env.info.action_high = {1.0f};
+    env.info.observation = {{"State", 2}};
+    env.info.actions = {{.low = -1.0f, .high = 1.0f}};
     env.info.max_episode_steps = 20;
     env.count = copies;
     env.reset = [s](uint64_t seed, float* obs, std::string&) {
@@ -387,10 +385,10 @@ void CheckRefusals() {
         Check(!ok && error.find(says) != std::string::npos, "refused (" + says + "): " + error);
     };
     rl::TrainingEnvironment discrete = Reach(1);
-    discrete.info.discrete_actions = true;
+    discrete.info.actions = {{.choices = 2}};
     refused(discrete, ReachConfig(), "continuous actions");
     rl::TrainingEnvironment unbounded = Reach(1);
-    unbounded.info.action_high = {std::numeric_limits<float>::infinity()};
+    unbounded.info.actions[0].high = std::numeric_limits<float>::infinity();
     refused(unbounded, ReachConfig(), "bounded actions");
     rl::SacConfig no_batch = ReachConfig();
     no_batch.batch_size = 0;
@@ -462,7 +460,7 @@ void CheckPendulum(const std::filesystem::path& plugin) {
             for (int step = 0; step < 1000; ++step) {
                 const Tensor head = trained.networks.actor->Forward(Tensor({1, 4}, obs.data()));
                 const float a = Host(rl::SacDeterministicAction(head.Slice(1, 0, 1)))[0];
-                action[0] = info.action_low[0] + 0.5f * (a + 1.0f) * (info.action_high[0] - info.action_low[0]);
+                action[0] = info.actions[0].low + 0.5f * (a + 1.0f) * (info.actions[0].high - info.actions[0].low);
                 if (!batch->Step(action.data(), out, error)) break;
                 total += reward[0];
                 if (terminated[0] || truncated[0]) break;

@@ -376,11 +376,15 @@ bool EngineTermRun::Describe(const std::vector<EngineTerm>& terms, plugin::Plugi
         error = problem;
         return false;
     }
-    int64_t observed = info.observation_size;
+    int64_t observed = info.ObservationSize();
+    std::vector<plugin::PluginObservationGroup> observing;
     bool rewards = false;
     bool ends = false;
     for (const auto& term : terms) {
-        if (term.kind.group == kObservations) observed += term.kind.size;
+        if (term.kind.group == kObservations) {
+            observed += term.kind.size;
+            observing.push_back({term.name, term.kind.size});
+        }
         rewards = rewards || term.kind.group == kRewards;
         ends = ends || term.kind.group == kEnds;
     }
@@ -388,7 +392,10 @@ bool EngineTermRun::Describe(const std::vector<EngineTerm>& terms, plugin::Plugi
         error = "The task observes more than " + std::to_string(kMostObserved) + " numbers per copy.";
         return false;
     }
-    info.observation_size = static_cast<int>(observed);
+    // After what the policy sees of the plugin's, before what only a value network may see
+    const auto rest = std::find_if(info.observation.begin(), info.observation.end(),
+                                   [](const auto& group) { return !group.policy_sees; });
+    info.observation.insert(rest, observing.begin(), observing.end());
     // An environment that takes its task from the graph has no reward and no ending beside the task's terms
     if (rewards && info.reward_terms.empty() && info.task_setting.empty())
         info.reward_terms.push_back({kOwn, "The environment's own reward"});
@@ -411,8 +418,9 @@ std::unique_ptr<EngineTermRun> EngineTermRun::Create(std::vector<EngineTerm> ter
     run->plugin_terms_ = static_cast<int>(plugin.reward_terms.size());
     run->plugin_endings_ = static_cast<int>(plugin.endings.size());
     run->columns_ = static_cast<int>(described.reward_terms.size());
-    run->observation_size_ = plugin.observation_size;
-    run->action_size_ = described.action_size;
+    run->observation_size_ = plugin.ObservationSize();
+    run->policy_size_ = plugin.PolicyObservationSize();
+    run->action_size_ = described.ActionSize();
     run->seconds_ = described.step_seconds;
     for (const auto& term : terms) {
         for (const auto& p : term.kind.parameters) {
@@ -544,14 +552,26 @@ void EngineTermRun::TakeRows(const float* rows, size_t wide, size_t copies, size
     for (size_t c = 0; c < copies; ++c) std::copy_n(rows + c * wide, narrow, plugin_rows.data() + c * narrow);
 }
 
+void EngineTermRun::TakeObservations(const float* rows, std::vector<float>& plugin_rows) const {
+    const auto obs = static_cast<size_t>(observation_size_), seen = static_cast<size_t>(policy_size_);
+    const auto terms = static_cast<size_t>(observing_.width);
+    for (size_t c = 0; c < static_cast<size_t>(copies_); ++c) {
+        const float* row = rows + c * (obs + terms);
+        float* plugin_row = std::copy_n(row, seen, plugin_rows.data() + c * obs);
+        std::copy_n(row + seen + terms, obs - seen, plugin_row);
+    }
+}
+
 void EngineTermRun::WriteObservation(const float* plugin_row, size_t copy, float* row) const {
-    row = std::copy_n(plugin_row, static_cast<size_t>(observation_size_), row);
+    const auto obs = static_cast<size_t>(observation_size_), seen = static_cast<size_t>(policy_size_);
+    row = std::copy_n(plugin_row, seen, row);
     const float* answer = observing_.answers.data();
     for (const auto& term : observing_.terms) {
         const auto size = static_cast<size_t>(term.kind.size);
         row = std::copy_n(answer + copy * size, size, row);
         answer += static_cast<size_t>(copies_) * size;
     }
+    std::copy_n(plugin_row + seen, obs - seen, row);
 }
 
 bool EngineTermRun::EndCopies(const plugin::PluginEnvironmentStepBuffers& out,
@@ -593,7 +613,7 @@ bool EngineTermRun::RunReset(float* observations, const Reset& reset, const Read
     const auto n = static_cast<size_t>(copies_);
     const auto obs = static_cast<size_t>(observation_size_);
     const size_t wide = obs + static_cast<size_t>(observing_.width);
-    TakeRows(observations, wide, n, obs, plugin_observations_);
+    TakeObservations(observations, plugin_observations_);
     if (!reset(plugin_observations_.data(), error)) return false;
     if (quantity_width_ > 0 && !read(quantities_.data(), nullptr, error)) return false;
     ShowQuantities(nullptr, nullptr);
@@ -619,9 +639,8 @@ bool EngineTermRun::RunStep(const float* actions, const plugin::PluginEnvironmen
     // The plugin's step: its observation and its reward terms in their own narrower rows
     plugin::PluginEnvironmentStepBuffers plugin_out = out;
     if (observing) {
-        const size_t wide = obs + static_cast<size_t>(observing_.width);
-        TakeRows(out.observations, wide, n, obs, plugin_observations_);
-        if (out.final_observations) TakeRows(out.final_observations, wide, n, obs, final_observations_);
+        TakeObservations(out.observations, plugin_observations_);
+        if (out.final_observations) TakeObservations(out.final_observations, final_observations_);
         plugin_out.observations = plugin_observations_.data();
     }
     if (observing || !out.final_observations) plugin_out.final_observations = final_observations_.data();

@@ -1086,7 +1086,7 @@ cyxwiz::RLTrainingConfiguration PpoPlanConfig() {
     c.copies = 8;
     c.observation_size = 17;
     c.policy_outputs = 6;
-    c.environment.discrete_actions = false;
+    c.environment.actions.assign(6, {.low = -1.0f, .high = 1.0f});
     for (auto* layers : {&c.policy_layers, &c.value_layers}) {
         for (int i = 0; i < 2; ++i) {
             cyxwiz::CompiledLayer dense;

@@ -594,9 +594,8 @@ public:
         cyxwiz::plugin::PluginEnvironmentInfo info;
         info.id = "Slow-v0";
         info.name = "Slow";
-        info.observation_size = info.action_size = 1;
-        info.action_low = {-1.0f};
-        info.action_high = {1.0f};
+        info.observation = {{"State", 1}};
+        info.actions = {{.low = -1.0f, .high = 1.0f}};
         return {info};
     }
     cyxwiz::plugin::PluginEnvironmentCreateResult CreateEnvironments(const std::string&,

@@ -127,12 +127,34 @@ py::dict Describe(const PluginEnvironmentRegistry::Environment& environment) {
     d["name"] = info.name;
     d["description"] = info.description;
     d["category"] = info.category;
-    d["observation_size"] = info.observation_size;
-    d["discrete_actions"] = info.discrete_actions;
-    d["action_size"] = info.action_size;
-    d["action_count"] = info.action_count;
-    d["action_low"] = info.action_low;
-    d["action_high"] = info.action_high;
+    d["observation_size"] = info.ObservationSize();
+    d["discrete_actions"] = info.OneChoice();
+    d["action_size"] = info.ActionSize();
+    d["action_count"] = info.ChoiceCount();
+    d["action_low"] = info.ActionLow();
+    d["action_high"] = info.ActionHigh();
+    py::list observation;
+    for (const auto& group : info.observation) {
+        py::dict g;
+        g["name"] = group.name;
+        g["size"] = group.size;
+        g["unit"] = group.unit;
+        g["policy_sees"] = group.policy_sees;
+        observation.append(g);
+    }
+    d["observation"] = observation;
+    py::list actions;
+    for (const auto& action : info.actions) {
+        py::dict a;
+        a["name"] = action.name;
+        a["unit"] = action.unit;
+        a["low"] = action.low;
+        a["high"] = action.high;
+        a["choices"] = action.choices;
+        a["choice_names"] = action.choice_names;
+        actions.append(a);
+    }
+    d["actions"] = actions;
     d["max_episode_steps"] = info.max_episode_steps;
     d["step_seconds"] = info.step_seconds;
     py::list settings;

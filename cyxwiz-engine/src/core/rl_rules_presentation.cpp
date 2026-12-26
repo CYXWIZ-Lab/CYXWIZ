@@ -46,11 +46,13 @@ std::string RuleName(const PluginEnvironmentRule& rule) {
 
 // What the environment accepts for `size` actions from the `first` on
 std::string Bounds(const PluginEnvironmentInfo& info, size_t first, size_t size) {
-    if (info.discrete_actions) return "one of " + Plural(info.action_count, "choice", "choices");
-    if (size == 0 || first + size > info.action_low.size() || first + size > info.action_high.size()) return {};
-    const float low = info.action_low[first], high = info.action_high[first];
+    if (size == 0 || first + size > info.actions.size()) return {};
+    const float low = info.actions[first].low, high = info.actions[first].high;
+    const int choices = info.actions[first].choices;
     for (size_t i = first; i < first + size; ++i)
-        if (info.action_low[i] != low || info.action_high[i] != high) return "each value has its own bounds";
+        if (info.actions[i].low != low || info.actions[i].high != high || info.actions[i].choices != choices)
+            return "each value has its own bounds";
+    if (choices > 0) return (size > 1 ? "each one of " : "one of ") + Plural(choices, "choice", "choices");
     if (std::isfinite(low) && std::isfinite(high)) return Number(low) + " to " + Number(high);
     if (std::isfinite(low)) return Number(low) + " or more";
     if (std::isfinite(high)) return Number(high) + " or less";
@@ -105,13 +107,13 @@ std::vector<Row> Rows(const Inputs& in) {
 
     Row observations{"Observations", Described(in, PluginRuleKind::Observation)};
     if (observations.lines.empty())
-        observations.lines.push_back({Plural(info.observation_size, "value", "values"), kNotDescribed});
+        observations.lines.push_back({Plural(info.ObservationSize(), "value", "values"), kNotDescribed});
     Append(observations.lines, PythonLines(in, PluginTaskGroup::Observations));
 
     Row action{"Action", Described(in, PluginRuleKind::Action)};
     if (action.lines.empty()) {
-        const std::string bounds = Bounds(info, 0, static_cast<size_t>(std::max(info.action_size, 0)));
-        action.lines.push_back({Plural(info.action_size, "value", "values"), Joined({bounds, kNotDescribed})});
+        const std::string bounds = Bounds(info, 0, static_cast<size_t>(std::max(info.ActionSize(), 0)));
+        action.lines.push_back({Plural(info.ActionSize(), "value", "values"), Joined({bounds, kNotDescribed})});
     }
 
     // Not every environment has any, so none is not missing
@@ -192,13 +194,13 @@ Page BuildPage(const Inputs& in) {
     if (!in.rules) page.description = info.description;
     page.problem = in.rules_problem;
 
-    int64_t observed = info.observation_size;
+    int64_t observed = info.ObservationSize();
     for (const auto& term : in.engine_terms)
         if (term.kind.group == static_cast<int>(PluginTaskGroup::Observations)) observed += term.kind.size;
     page.flow = {{{"Environment", Plural(static_cast<int>(observed), "observation", "observations")},
-                  {"Engine policy", info.discrete_actions
-                                        ? "1 of " + Plural(info.action_count, "choice", "choices")
-                                        : Plural(info.action_size, "action", "actions")},
+                  {"Engine policy", info.OneChoice()
+                                        ? "1 of " + Plural(info.ChoiceCount(), "choice", "choices")
+                                        : Plural(info.ActionSize(), "action", "actions")},
                   {"Simulation", "Reward + state"}}};
     page.rows = Rows(in);
     page.learns = Learns(in.learner);

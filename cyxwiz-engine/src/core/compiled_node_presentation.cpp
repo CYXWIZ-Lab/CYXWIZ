@@ -212,7 +212,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
                         std::to_string(rl.copies);
         } else if (node_id == rl.policy_head_node_id) {
             card.role = "Ends the policy network: " + std::to_string(rl.policy_outputs) +
-                        (rl.environment.discrete_actions ? " logits"
+                        (rl.environment.OneChoice() ? " logits"
                          : sac                           ? " action means and log standard deviations, tanh-squashed"
                          : td3                           ? " actions, deterministic through tanh"
                                                          : " action means");
@@ -252,7 +252,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
                       " action values and gives 1 value."
                 : "Each network takes the " + inputs_text + " of a copy; the policy gives " +
                       std::to_string(rl.policy_outputs) +
-                      (rl.environment.discrete_actions ? " logits" : " action means") + ", the value network 1 value.";
+                      (rl.environment.OneChoice() ? " logits" : " action means") + ", the value network 1 value.";
         return card;
     }
 

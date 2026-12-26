@@ -340,8 +340,8 @@ bool SacTrainer::CheckSetup(std::string& error) const {
 
 std::unique_ptr<SacLearner> SacTrainer::MakeLearner(SacNetworks networks) {
     const auto& info = loop_.Environment().info;
-    return std::make_unique<SacLearner>(std::move(networks), static_cast<size_t>(info.observation_size),
-                                        static_cast<size_t>(info.action_size), config_, loop_.Environment().count);
+    return std::make_unique<SacLearner>(std::move(networks), static_cast<size_t>(info.ObservationSize()),
+                                        static_cast<size_t>(info.ActionSize()), config_, loop_.Environment().count);
 }
 
 void SacTrainer::TakeMore(SacLearner& learner, SacTrainedState& out) { out.log_ent_coef = learner.LogEntCoef(); }

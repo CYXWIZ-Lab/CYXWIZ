@@ -521,10 +521,8 @@ void CheckRlGraph() {
                                       cyxwiz::plugin::PluginEnvironmentInfo& info, std::string&) {
         if (key != "cyxwiz.builtin:CartPole-v1") return false;
         info.id = "CartPole-v1";
-        info.observation_size = 4;
-        info.discrete_actions = true;
-        info.action_size = 1;
-        info.action_count = 2;
+        info.observation = {{"State", 4}};
+        info.actions = {{.choices = 2}};
         return true;
     });
     rl_graph_test::Ids id{};

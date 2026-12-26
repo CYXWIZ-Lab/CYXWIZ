@@ -53,17 +53,19 @@ std::vector<EnvironmentChoice> EnvironmentChoices(const std::vector<ListedEnviro
 
 std::vector<Fact> EnvironmentFacts(const plugin::PluginEnvironmentInfo& info) {
     std::vector<Fact> facts;
-    facts.push_back({"Observation", Plural(info.observation_size, "value", "values")});
-    if (info.discrete_actions) {
-        facts.push_back({"Actions", Plural(info.action_count, "choice", "choices")});
+    facts.push_back({"Observation", Plural(info.ObservationSize(), "value", "values")});
+    if (info.OneChoice()) {
+        facts.push_back({"Actions", Plural(info.ChoiceCount(), "choice", "choices")});
     } else {
-        std::string actions = Plural(info.action_size, "value", "values");
-        const bool same = !info.action_low.empty() &&
-                          std::all_of(info.action_low.begin(), info.action_low.end(),
-                                      [&](float v) { return v == info.action_low[0]; }) &&
-                          std::all_of(info.action_high.begin(), info.action_high.end(),
-                                      [&](float v) { return v == info.action_high[0]; });
-        if (same) actions += " in [" + Number(info.action_low[0]) + ", " + Number(info.action_high[0]) + "]";
+        std::string actions = Plural(info.ActionSize(), "value", "values");
+        const auto choices = std::count_if(info.actions.begin(), info.actions.end(),
+                                           [](const auto& action) { return action.choices > 0; });
+        const bool same = !info.actions.empty() && choices == 0 &&
+                          std::all_of(info.actions.begin(), info.actions.end(), [&](const auto& action) {
+                              return action.low == info.actions[0].low && action.high == info.actions[0].high;
+                          });
+        if (same) actions += " in [" + Number(info.actions[0].low) + ", " + Number(info.actions[0].high) + "]";
+        if (choices > 0) actions += ", " + std::to_string(choices) + " of them choices";
         facts.push_back({"Actions", actions});
     }
     facts.push_back({"Episode limit", info.max_episode_steps > 0 ? Plural(info.max_episode_steps, "step", "steps")
@@ -74,23 +76,23 @@ std::vector<Fact> EnvironmentFacts(const plugin::PluginEnvironmentInfo& info) {
 
 std::vector<Fact> PolicyHeadFacts(const plugin::PluginEnvironmentInfo& info, size_t features, gui::NodeType learner) {
     const std::string from = features > 0 ? std::to_string(features) + " -> " : std::string();
-    if (learner == gui::NodeType::TD3 && !info.discrete_actions)  // SB3 TD3's actor: one layer, tanh
-        return {{"Action", "deterministic: tanh of the layer, " + Plural(info.action_size, "action", "actions") +
+    if (learner == gui::NodeType::TD3 && !info.OneChoice())  // SB3 TD3's actor: one layer, tanh
+        return {{"Action", "deterministic: tanh of the layer, " + Plural(info.ActionSize(), "action", "actions") +
                                ", scaled to the action bounds"},
-                {"Output layer", from + Plural(info.action_size, "action", "actions") + " (added)"},
+                {"Output layer", from + Plural(info.ActionSize(), "action", "actions") + " (added)"},
                 {"Target copy", "kept by TD3 for the Q targets (Polyak, Target update)"},
                 {"Exploration", "the TD3 node's noise (no log std)"}};
-    if (learner == gui::NodeType::SAC && !info.discrete_actions)  // SB3 SAC's actor: mean and log std layers, log std clipped to [-20, 2]
-        return {{"Distribution", "Gaussian squashed by tanh, " + Plural(info.action_size, "action", "actions")},
-                {"Output layers", from + Plural(info.action_size, "mean", "means") + " and " + from +
-                                      Plural(info.action_size, "log std", "log stds") + " (added)"},
+    if (learner == gui::NodeType::SAC && !info.OneChoice())  // SB3 SAC's actor: mean and log std layers, log std clipped to [-20, 2]
+        return {{"Distribution", "Gaussian squashed by tanh, " + Plural(info.ActionSize(), "action", "actions")},
+                {"Output layers", from + Plural(info.ActionSize(), "mean", "means") + " and " + from +
+                                      Plural(info.ActionSize(), "log std", "log stds") + " (added)"},
                 {"Log std", "from the state, clipped to [-20, 2]"}};
-    if (info.discrete_actions)
-        return {{"Distribution", "Categorical, " + Plural(info.action_count, "choice", "choices")},
-                {"Output layer", from + Plural(info.action_count, "logit", "logits") + " (added)"},
+    if (info.OneChoice())
+        return {{"Distribution", "Categorical, " + Plural(info.ChoiceCount(), "choice", "choices")},
+                {"Output layer", from + Plural(info.ChoiceCount(), "logit", "logits") + " (added)"},
                 {"Output init gain", "0.01"}};
-    return {{"Distribution", "Gaussian, " + Plural(info.action_size, "action", "actions")},
-            {"Output layer", from + Plural(info.action_size, "mean", "means") + " (added)"},
+    return {{"Distribution", "Gaussian, " + Plural(info.ActionSize(), "action", "actions")},
+            {"Output layer", from + Plural(info.ActionSize(), "mean", "means") + " (added)"},
             {"Output init gain", "0.01"}};
 }
 

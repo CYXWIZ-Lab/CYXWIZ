@@ -151,22 +151,18 @@ void StepOffPolicyOptimizers(const std::vector<OffPolicyUpdate>& updates, AdamRo
 bool CheckOffPolicySetup(const TrainingEnvironment& environment, const OffPolicySettings& s,
                          const std::string& algorithm, std::string& error, bool choices) {
     const auto& info = environment.info;
-    const auto finite = [](const std::vector<float>& v) {
-        return std::all_of(v.begin(), v.end(), [](float x) { return std::isfinite(x); });
-    };
+    const bool finite = std::all_of(info.actions.begin(), info.actions.end(), [](const auto& action) {
+        return std::isfinite(action.low) && std::isfinite(action.high);
+    });
+    const std::string cannot = CannotLearn(info);
     if (environment.count < 1 || !environment.reset || !environment.step) error = algorithm + " needs an environment.";
-    else if (!choices && info.discrete_actions)
+    else if (!cannot.empty())
+        error = info.name + " " + cannot + ".";
+    else if (!choices && info.OneChoice())
         error = algorithm + " learns continuous actions; " + info.name + " has a choice of actions.";
-    else if (choices && !info.discrete_actions)
+    else if (choices && !info.OneChoice())
         error = algorithm + " chooses among actions; " + info.name + " has continuous actions.";
-    else if (info.observation_size < 1 || info.action_size < 1 || (choices && info.action_count < 1))
-        error = "The environment observes or acts on nothing.";
-    else if (choices && info.action_size != 1)
-        error = algorithm + " takes one choice a step; " + info.name + " asks for " + std::to_string(info.action_size) +
-                ".";
-    else if (!choices && (info.action_low.size() != static_cast<size_t>(info.action_size) ||
-             info.action_high.size() != static_cast<size_t>(info.action_size) || !finite(info.action_low) ||
-             !finite(info.action_high)))
+    else if (!choices && !finite)
         error = algorithm + " needs bounded actions; " + info.name + " has actions without finite bounds.";
     else if (s.total_timesteps < 1 || s.buffer_size < 1 || s.learning_starts < 0 || s.batch_size < 1 ||
              s.train_freq < 1 || s.gradient_steps < 1 || s.report_every < 1)
@@ -183,9 +179,10 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
     const auto& info = environment_.info;
     const auto& s = settings_;
     const size_t n = static_cast<size_t>(environment_.count);
-    const size_t obs_size = static_cast<size_t>(info.observation_size);
-    const size_t act_size = static_cast<size_t>(info.action_size);  // 1 for a choice of actions
-    const bool discrete = info.discrete_actions;
+    const size_t obs_size = static_cast<size_t>(info.ObservationSize());
+    const size_t act_size = static_cast<size_t>(info.ActionSize());  // 1 for a choice of actions
+    const bool discrete = info.OneChoice();
+    const std::vector<float> low = info.ActionLow(), high = info.ActionHigh();
     const size_t batch = static_cast<size_t>(s.batch_size);
     SplitMix64 random(s.seed ^ 0x5AC5AC5AC5ull);
     const OffPolicyLearner::NextSeed next_seed = [&random]() { return random.Next(); };
@@ -275,7 +272,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             std::vector<float> actions;
             if (metrics.timesteps < s.learning_starts && discrete) {
                 actions.resize(n);
-                for (auto& a : actions) a = static_cast<float>(random.Next() % static_cast<uint64_t>(info.action_count));
+                for (auto& a : actions) a = static_cast<float>(random.Next() % static_cast<uint64_t>(info.ChoiceCount()));
             } else if (metrics.timesteps < s.learning_starts) {
                 actions = Host(learner.Warmup(SacUniformActions(n, act_size, random.Next()), next_seed));
             } else {
@@ -287,8 +284,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             for (size_t i = 0; i < n * act_size; ++i) {  // [-1, 1] to the environment's bounds; a choice as it is
                 const size_t j = i % act_size;
                 env_actions[i] = discrete ? actions[i]
-                                          : info.action_low[j] + 0.5f * (actions[i] + 1.0f) *
-                                                                     (info.action_high[j] - info.action_low[j]);
+                                          : low[j] + 0.5f * (actions[i] + 1.0f) * (high[j] - low[j]);
             }
             if (!environment_.step(env_actions.data(), out, error)) return false;
             term_log.Step(terminated.data(), truncated.data());

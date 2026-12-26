@@ -54,10 +54,10 @@ struct Rollout {
 
 // Actions in the middle half of each range, from a fixed stream.
 std::vector<float> Actions(const PluginEnvironmentInfo& info, int count, MjRandom& random) {
-    std::vector<float> actions(static_cast<size_t>(count) * info.action_size);
+    std::vector<float> actions(static_cast<size_t>(count) * info.ActionSize());
     for (size_t i = 0; i < actions.size(); ++i) {
-        const size_t a = i % info.action_size;
-        actions[i] = static_cast<float>(0.5 * random.Uniform(info.action_low[a], info.action_high[a]));
+        const size_t a = i % info.ActionSize();
+        actions[i] = static_cast<float>(0.5 * random.Uniform(info.actions[a].low, info.actions[a].high));
     }
     return actions;
 }
@@ -70,7 +70,7 @@ Rollout Run(const MjTaskSpec& spec, const PluginEnvironmentInfo& info, std::map<
     IEnvironmentBatch* batch = MjEnvBatch::Create(spec, ModelPath(spec), settings, count, nullptr, error);
     Check(batch != nullptr, spec.id + " batch: " + error);
     if (!batch) return all;
-    const size_t obs_values = static_cast<size_t>(count) * info.observation_size;
+    const size_t obs_values = static_cast<size_t>(count) * info.ObservationSize();
     std::vector<float> obs(obs_values), final_obs(obs_values), rewards(count);
     std::vector<uint8_t> terminated(count), truncated(count);
     batch->Reset(seed, obs.data());
@@ -106,14 +106,14 @@ PluginEnvironmentInfo Describe(const MjTaskSpec& spec) {
 
 void CheckDescriptions() {
     const auto pendulum = Describe(*FindMjTask("InvertedPendulum-v5"));
-    Check(pendulum.observation_size == 4 && pendulum.action_size == 1 && !pendulum.discrete_actions,
+    Check(pendulum.ObservationSize() == 4 && pendulum.ActionSize() == 1 && !pendulum.OneChoice(),
           "InvertedPendulum-v5 observes 4 values and takes 1 action");
-    Check(pendulum.action_low == std::vector<float>{-3.0f} && pendulum.action_high == std::vector<float>{3.0f},
+    Check(pendulum.ActionLow() == std::vector<float>{-3.0f} && pendulum.ActionHigh() == std::vector<float>{3.0f},
           "the pendulum's force is in [-3, 3]");
     Check(std::abs(pendulum.step_seconds - 0.04) < 1e-9 && pendulum.max_episode_steps == 1000,
           "a pendulum step is 0.04 s (2 x 0.02 s), 1000 steps an episode");
     const auto cheetah = Describe(*FindMjTask("HalfCheetah-v5"));
-    Check(cheetah.observation_size == 17 && cheetah.action_size == 6, "HalfCheetah-v5 observes 17 and takes 6");
+    Check(cheetah.ObservationSize() == 17 && cheetah.ActionSize() == 6, "HalfCheetah-v5 observes 17 and takes 6");
     Check(std::abs(cheetah.step_seconds - 0.05) < 1e-9, "a cheetah step is 0.05 s (5 x 0.01 s)");
     bool has_threads = false;
     for (const auto& setting : cheetah.settings) has_threads = has_threads || setting.key == "threads";
@@ -189,12 +189,12 @@ void CheckDeterminism() {
         const auto again = Run(spec, info, {{"threads", "3"}}, 8, 42, 300);
         Check(Same(one, again), std::string(id) + ": and on three, run again");
         const auto other = Run(spec, info, {{"threads", "1"}}, 8, 43, 1);
-        Check(std::vector<float>(other.obs.begin(), other.obs.begin() + info.observation_size) !=
-                  std::vector<float>(one.obs.begin(), one.obs.begin() + info.observation_size),
+        Check(std::vector<float>(other.obs.begin(), other.obs.begin() + info.ObservationSize()) !=
+                  std::vector<float>(one.obs.begin(), one.obs.begin() + info.ObservationSize()),
               std::string(id) + ": another seed starts elsewhere");
-        Check(std::vector<float>(one.obs.begin(), one.obs.begin() + info.observation_size) !=
-                  std::vector<float>(one.obs.begin() + info.observation_size,
-                                     one.obs.begin() + 2 * info.observation_size),
+        Check(std::vector<float>(one.obs.begin(), one.obs.begin() + info.ObservationSize()) !=
+                  std::vector<float>(one.obs.begin() + info.ObservationSize(),
+                                     one.obs.begin() + 2 * info.ObservationSize()),
               std::string(id) + ": two copies of one seed start apart");
     }
 }
@@ -207,7 +207,7 @@ void ReportSpeed() {
             std::string error;
             IEnvironmentBatch* batch = MjEnvBatch::Create(spec, ModelPath(spec), {}, count, nullptr, error);
             if (!batch) continue;
-            const size_t obs_values = static_cast<size_t>(count) * info.observation_size;
+            const size_t obs_values = static_cast<size_t>(count) * info.ObservationSize();
             std::vector<float> obs(obs_values), final_obs(obs_values), rewards(count);
             std::vector<uint8_t> terminated(count), truncated(count);
             const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(),
@@ -252,7 +252,7 @@ void WriteTrajectories(const std::string& path) {
         for (int i = 0; i < m->nv; ++i) file << (i ? ", " : "") << d->qvel[i];
         file << "],\n    \"steps\": [";
         MjRandom random(17);
-        std::vector<float> obs(info.observation_size);
+        std::vector<float> obs(info.ObservationSize());
         const int steps = std::string(id) == "InvertedPendulum-v5" ? 20 : 200;
         for (int s = 0; s < steps; ++s) {
             const auto action = Actions(info, 1, random);
@@ -585,9 +585,9 @@ void CheckRobustnessSettings() {
     for (const auto& s : listed.settings) has_section = has_section || s.section == "Robustness (training)";
     Check(has_section, "the robustness settings are listed under their section");
     Check(DescribeMjTaskWith(spec, listed, {{"look_ahead", "1"}}, described, error) &&
-              described.observation_size == listed.observation_size + kLookAheadCount,
+              described.ObservationSize() == listed.ObservationSize() + kLookAheadCount,
           "Look ahead adds its 10 heights to the observation");
-    Check(DescribeMjTaskWith(spec, listed, {}, described, error) && described.observation_size == listed.observation_size,
+    Check(DescribeMjTaskWith(spec, listed, {}, described, error) && described.ObservationSize() == listed.ObservationSize(),
           "without it the observation is the task's");
     Check(!DescribeMjTaskWith(spec, listed, {{"grounds", "lava"}}, described, error), "bad settings are refused");
 }
