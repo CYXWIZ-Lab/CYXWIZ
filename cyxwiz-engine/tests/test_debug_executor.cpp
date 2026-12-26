@@ -2170,6 +2170,46 @@ void TestBuildSequentialTimeDistributedHead() {
     spdlog::info("  OK: ModelBuilder creates TimeDistributed token head");
 }
 
+void TestLayerSummaryExtremes() {
+    // One Flatten sample from a 64 x 64 RGB input. Verify the scale when
+    // the largest magnitude is negative and when all values are invalid.
+    std::vector<float> values(12288, 0.5f);
+    values.front() = -4.0f;
+    values.back() = 0.0f;
+    const Tensor sample({values.size()}, values.data(), DataType::Float32);
+    for (int pass = 1; pass <= 2; ++pass) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto summary = ScanDebugTensorNumerics(sample, gui::NodeType::Dense);
+        const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+        spdlog::info("Flatten summary pass {} took {:.3f} ms", pass, elapsed.count());
+        ExpectEq(summary.finite_count, values.size(), "finite Flatten sample");
+        ExpectEq(summary.zero_count, 1, "one zero");
+        ExpectTrue(summary.minimum == -4.0 && summary.maximum == 0.5 && summary.maximum_absolute == 4.0,
+                   "negative extreme sets the plot scale");
+        ExpectTrue(std::abs(summary.mean - (0.5 * (values.size() - 2) - 4.0) / values.size()) < 1e-6,
+                   "finite sample mean");
+    }
+    const float inf = std::numeric_limits<float>::infinity();
+    const float invalid[] = {-inf, std::numeric_limits<float>::quiet_NaN(), inf};
+    const auto empty = ScanDebugTensorNumerics(Tensor({3}, invalid, DataType::Float32), gui::NodeType::ReLU);
+    ExpectEq(empty.finite_count, 0, "no finite observations");
+    ExpectEq(empty.nan_count, 1, "invalid sample NaNs");
+    ExpectEq(empty.inf_count, 2, "invalid sample infinities");
+    ExpectTrue(empty.maximum_absolute == 0.0 && !empty.dead_relu_candidate, "no scale or dead ReLU from invalids");
+
+    // Above the grouped mask limit, missing values must not bring an
+    // otherwise positive range down to zero.
+    std::vector<float> large(1024 * 1024 + 1, 0.25f);
+    large.front() = inf;
+    large.back() = -inf;
+    const auto mixed = ScanDebugTensorNumerics(Tensor({large.size()}, large.data(), DataType::Float32),
+                                                gui::NodeType::Dense);
+    ExpectEq(mixed.finite_count, large.size() - 2, "large finite count");
+    ExpectEq(mixed.inf_count, 2, "large infinity count");
+    ExpectTrue(mixed.minimum == 0.25 && mixed.maximum == 0.25 && mixed.mean == 0.25,
+               "invalids do not change a positive range");
+}
+
 void TestDebugNumericsContract() {
     spdlog::info("--- TestDebugNumericsContract ---");
     const float values[] = {
@@ -4646,6 +4686,12 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (argc == 2 && std::string(argv[1]) == "--numerics-only") {
+            TestLayerSummaryExtremes();
+            TestDebugNumericsContract();
+            TestDebugNumericsMatchHostReference();
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--model-session-only") {
             TestDebugModelSession();
             std::cout << "Debug model session passed\n";
@@ -4683,6 +4729,7 @@ int main(int argc, char** argv) {
         TestBCEWithLogitsPosWeightBackend();
         TestTimeDistributedDenseModule();
         TestBuildSequentialTimeDistributedHead();
+        TestLayerSummaryExtremes();
         TestDebugNumericsContract();
         TestDebugNumericsMatchHostReference();
         TestLayerTensorReader();
