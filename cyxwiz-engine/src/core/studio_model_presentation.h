@@ -38,7 +38,7 @@ struct Stage {
     int id;
     Glyph glyph;
     std::string name;
-    std::string shape;
+    std::string shape{};
     std::size_t units = 0;
     gui::NodeType type = gui::NodeType::Unknown;
     std::map<std::string, std::string> params{};

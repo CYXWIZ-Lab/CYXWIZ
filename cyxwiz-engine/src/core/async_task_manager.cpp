@@ -233,6 +233,9 @@ void LambdaTask::Execute() {
 // ============================================================================
 
 AsyncTaskManager& AsyncTaskManager::Instance() {
+    // The log is made first, so it is still there when a program that never
+    // called Shutdown ends and the manager's destructor logs.
+    spdlog::default_logger_raw();
     static AsyncTaskManager instance;
     return instance;
 }

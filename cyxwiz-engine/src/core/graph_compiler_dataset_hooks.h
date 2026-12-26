@@ -75,7 +75,7 @@ struct GraphAudioClips {
     AudioClipMode clip_mode = AudioClipMode::Head;
     int64_t shortest = 0;  // the shortest usable recording (0: not known)
     // Its rows as loaded: the split's groups (a labels CSV's group column).
-    std::shared_ptr<const AudioManifest> manifest;
+    std::shared_ptr<const AudioManifest> manifest{};
     bool unlabeled = false;  // loaded with no labels: noises or rooms, no clips of a run
 };
 

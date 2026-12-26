@@ -101,7 +101,8 @@ prepared audio set of its own (`PitchFeatureOf`, one value a frame, 0 where
 unvoiced), so the Mel's set and its key stay as they are. Its scale, the
 mean and std of ln Hz over the voiced frames of the Train rows for each
 speaker or the whole set, is a fitted step like the others
-(`kAudioPitchStatistics`, `pitch_statistics.h`).
+(`kAudioPitchStatistics`, `pitch_statistics.h`; fitted in
+`pitch_statistics_fit.h`).
 
 A graph with several losses has a head per loss in its plan
 (`CompiledGraphPlan::heads`, in node id order, one per entry of

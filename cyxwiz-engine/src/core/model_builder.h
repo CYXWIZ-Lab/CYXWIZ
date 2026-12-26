@@ -26,10 +26,10 @@ struct BuiltModuleProvenance {
     int node_id = -1;
     std::string node_name;
     gui::NodeType node_type = gui::NodeType::Dense;
-    std::string module_name;
-    std::vector<size_t> input_shape;
-    std::vector<size_t> output_shape;
-    std::map<std::string, std::string> configured_parameters;
+    std::string module_name{};
+    std::vector<size_t> input_shape{};
+    std::vector<size_t> output_shape{};
+    std::map<std::string, std::string> configured_parameters{};
 
     bool created() const { return module_index.has_value(); }
 };

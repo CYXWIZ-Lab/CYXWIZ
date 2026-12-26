@@ -67,7 +67,7 @@ inline Entry WriteVoices(const fs::path& folder, size_t people, size_t each, boo
 }
 
 struct Settings {
-    Params split, pool, cosine, margin, pairs;
+    Params split{}, pool{}, cosine{}, margin{}, pairs{};
     bool pair_metrics = true;
 };
 

@@ -14,7 +14,7 @@ struct RecordedNode {
     int id = -1;
     int type = -1;
     std::string name;
-    std::vector<std::array<int, 3>> pins; // direction, pin ID, type
+    std::vector<std::array<int, 3>> pins{}; // direction, pin ID, type
     float x = 0, y = 0;
 };
 using RecordedEdge = std::array<int, 5>; // source, pin, destination, pin, type

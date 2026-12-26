@@ -55,8 +55,8 @@ struct TrainingEpochRecord {
     int epoch = 0;
     float train_loss = 0.0f;
     float train_metric = 0.0f;  // accuracy, or the MAE of a regression
-    std::optional<float> val_loss;
-    std::optional<float> val_metric;
+    std::optional<float> val_loss{};
+    std::optional<float> val_metric{};
 };
 struct TrainingRunRecord {
     std::string run_id;

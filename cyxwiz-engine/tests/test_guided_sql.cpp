@@ -2,6 +2,7 @@
 // column tracking, errors, summaries and the shape of the generated SQL.
 // DuckDB runs every operation in test_pipeline_executor_operator_routing
 // --guided.
+#include "../src/core/gcc_diagnostics.h"
 #include "../src/core/guided_sql.h"
 #include "../src/core/sql_step_presentation.h"
 #include "../src/gui/guided_editor.h"
@@ -194,6 +195,9 @@ void TestMoveOp() {
 }
 
 // TOFIX148 D4: "Add checks" goes last and becomes Check nodes when saved.
+// The lists given to SetInputs live to the end of their line: GCC
+// -Wdangling-pointer false positive.
+CYXWIZ_GCC_IGNORE_BEGIN("-Wdangling-pointer")
 void TestChecksBecomeNodes() {
     const auto context = SermonContext();
     guided::GuidedStep step;
@@ -281,6 +285,7 @@ void TestChecksBecomeNodes() {
     Check(guided::GenerateSql(step, context).ok && guided::SplitOffChecks(step).checks.size() == 4,
           "an operation that is off after the checks does not count");
 }
+CYXWIZ_GCC_IGNORE_END
 
 // Properties' on / off switches save the step as the editors do (TOFIX157):
 // switching on a last "Add checks" splits it off as Check nodes and writes the
