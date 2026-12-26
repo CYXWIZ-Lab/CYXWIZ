@@ -176,11 +176,19 @@ void ExpectFailed(const std::string& name, const EvaluationSpec& spec, const std
 void CheckEpisodes() {
     Use({});
     size_t told = 0;
-    const auto outcome = RunPolicyEvaluation(Spec(), {}, [&](size_t player, size_t condition, const EvaluatedCondition& part) {
-        Check(player * 2 + condition == told && part.episodes.size() == 7, "a part is told as it ends");
-        ++told;
-    });
+    std::vector<std::vector<int>> ended(4);
+    const auto outcome = RunPolicyEvaluation(
+        Spec(), {},
+        [&](size_t player, size_t condition, const EvaluatedCondition& part) {
+            Check(player * 2 + condition == told && part.episodes.size() == 7, "a part is told as it ends");
+            ++told;
+        },
+        [&](size_t player, size_t condition, int episodes) { ended[player * 2 + condition].push_back(episodes); });
     Check(outcome.state == State::Finished && told == 4 && g_script.alive == 0, "it finishes, no copy is left: " + outcome.message);
+    // Flat starts 3 to 9 steps from the end, Drop 5 to 11; the step limit of 8 ends the rest together
+    Check(ended[0] == std::vector<int>{1, 2, 3, 4, 5, 7} && ended[1] == std::vector<int>{1, 2, 3, 7} && ended[2] == ended[0] &&
+              ended[3] == ended[1],
+          "the episodes of a part that have ended are told each time more have");
     if (outcome.state != State::Finished) return;
     bool returns = true, ends = true;
     for (size_t c = 0; c < 2; ++c) {

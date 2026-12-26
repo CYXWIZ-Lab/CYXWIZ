@@ -86,7 +86,8 @@ private:
 
 // One player on one condition. False with the reason; a stop leaves false without one.
 bool Play(const EvaluationSpec& spec, const EvaluationPlayer& player, const EvaluationCondition& condition,
-          const std::stop_token& stop, EvaluatedCondition& result, std::string& error) {
+          const std::stop_token& stop, const std::function<void(int episodes)>& told_ended, EvaluatedCondition& result,
+          std::string& error) {
     TrainedPolicy* policy = player.policy.get();
     const int n = spec.episodes;
     auto batch = plugin::PluginEnvironmentRegistry::Instance().Create(
@@ -132,6 +133,7 @@ bool Play(const EvaluationSpec& spec, const EvaluationPlayer& player, const Eval
         std::vector<float> actions = policy ? PolicyActions(*policy, obs, copies, true, 0) : baseline->Actions();
         actions.resize(copies * act_size);
         if (!batch->Step(actions.data(), out, error)) return false;
+        const size_t left_before = left;
         for (size_t i = 0; i < copies; ++i) {
             if (ended[i]) continue;
             auto& episode = result.episodes[i];
@@ -148,6 +150,7 @@ bool Play(const EvaluationSpec& spec, const EvaluationPlayer& player, const Eval
             if (episode.terminated && out.ended_by && ended_by[i] >= 0 && ended_by[i] < static_cast<int32_t>(info.endings.size()))
                 episode.ending = ended_by[i];
         }
+        if (told_ended && left != left_before) told_ended(static_cast<int>(copies - left));
     }
     result.stats = batch->Stats();
     return true;
@@ -238,7 +241,8 @@ EvaluationUse SuggestedUse(const std::string& environment_key, const Settings& t
 
 EvaluationOutcome RunPolicyEvaluation(
     const EvaluationSpec& spec, std::stop_token stop,
-    const std::function<void(size_t player, size_t condition, const EvaluatedCondition& result)>& done) {
+    const std::function<void(size_t player, size_t condition, const EvaluatedCondition& result)>& done,
+    const std::function<void(size_t player, size_t condition, int episodes)>& ended) {
     using State = EvaluationOutcome::State;
     EvaluationOutcome outcome;
     const auto fail = [&outcome](std::string why) {
@@ -276,7 +280,9 @@ EvaluationOutcome RunPolicyEvaluation(
             for (size_t c = 0; c < spec.conditions.size(); ++c) {
                 EvaluatedCondition result;
                 std::string error;
-                if (stop.stop_requested() || !Play(spec, player, spec.conditions[c], stop, result, error)) {
+                std::function<void(int)> told_ended;
+                if (ended) told_ended = [&ended, p, c](int episodes) { ended(p, c, episodes); };
+                if (stop.stop_requested() || !Play(spec, player, spec.conditions[c], stop, told_ended, result, error)) {
                     if (error.empty() && stop.stop_requested()) outcome.state = State::Stopped;
                     else fail(error.empty() ? player.name + ": the environment failed without a reason." : std::move(error));
                     return outcome;
