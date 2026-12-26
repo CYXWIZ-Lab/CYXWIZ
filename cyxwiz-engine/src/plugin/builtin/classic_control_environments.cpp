@@ -1,5 +1,7 @@
 #include "classic_control_environments.h"
 
+#include "../environment_plugin.h"
+
 #include <array>
 #include <charconv>
 #include <map>
@@ -312,15 +314,12 @@ public:
     }
 };
 
-ClassicControl& Provider() {
-    static ClassicControl provider;
-    return provider;
-}
-
 }  // namespace
 
-IEnvironmentProvider& ClassicControlEnvironments() { return Provider(); }
-IEnvironmentRulesProvider& ClassicControlRules() { return Provider(); }
-IEnvironmentEvaluationProvider& ClassicControlEvaluation() { return Provider(); }
+const CyxwizEnvironmentApi* ClassicControlEnvironments() {
+    static ClassicControl provider;
+    static const PluginEnvironments environments(provider);
+    return environments.Api();
+}
 
 }  // namespace cyxwiz::plugin

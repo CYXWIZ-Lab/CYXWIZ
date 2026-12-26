@@ -52,17 +52,19 @@ namespace cyxwiz::plugin {
 // 1.5's manifest without its signature field. 1.7: PluginEnvironmentInfo and
 // PluginEnvironmentStepBuffers gained the reward terms and endings, and the
 // info its named quantities. 1.8: PluginContext gained GetPrograms, last in
-// the class, so plugins built for 1.7 still load.
+// the class. 1.9: environments and tasks no longer cross as C++ objects
+// (plugin/environment_api.h); a plugin that is only those has no fingerprint.
 inline constexpr int kFingerprintApiMajor = 1;
-inline constexpr int kFingerprintApiMinor = 8;
+inline constexpr int kFingerprintApiMinor = 9;
 // The oldest minor whose binary shape this Engine still reads. Raise it with
 // kFingerprintApiMinor when a type the Engine and a plugin pass to each other
 // by value, or a class a plugin derives from, changes layout (1.5: PluginManifest
 // lost its signature field; 1.6: the recurrent and attention layers gained
 // members and NeuralOpRequest gained key_lengths; 1.7: the environment info
-// and step buffers gained members), so a plugin built on the older headers is
-// refused with "rebuild" instead of being read wrongly.
-inline constexpr int kFingerprintOldestApiMinor = 7;
+// and step buffers gained members; 1.9: the environments' C++ interfaces are
+// not looked for any more), so a plugin built on the older headers is refused
+// with "rebuild" instead of being read wrongly.
+inline constexpr int kFingerprintOldestApiMinor = 9;
 static_assert(kFingerprintOldestApiMinor <= kFingerprintApiMinor,
               "the oldest plugin API minor read cannot be newer than the one provided");
 

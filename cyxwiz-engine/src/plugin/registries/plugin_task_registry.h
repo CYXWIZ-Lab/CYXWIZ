@@ -1,12 +1,13 @@
 #pragma once
 
-// Plugins whose tasks are built in the graph (ITaskProvider, plugin API 1.7):
+// Plugins whose tasks are built in the graph (interfaces/i_task_provider.h):
 // the kinds of term each has, and the calls that check a task, list the models
 // it can be about and read or write the plugin's task files. Keyed by plugin
 // id: one provider per plugin, and the plugin's environment whose
 // PluginEnvironmentInfo::task_setting is set runs the task. Calls into the
 // plugin are crash-isolated: a crash comes back as an error.
 
+#include "../environment_client.h"
 #include "../interfaces/i_task_provider.h"
 
 #include <cstdint>
@@ -25,12 +26,11 @@ public:
     PluginTaskRegistry(const PluginTaskRegistry&) = delete;
     PluginTaskRegistry& operator=(const PluginTaskRegistry&) = delete;
 
-    // The description is copied into the Engine's own strings. A kind without
-    // a name or a label, or listed twice in its group, is left out with a
-    // warning. library_lease keeps the plugin's library loaded while a call
-    // runs (may be null in tests).
-    void Register(const std::string& plugin_id, const PluginTaskDescription& description, ITaskProvider* provider,
-                  std::shared_ptr<void> library_lease);
+    // Adds what the plugin's tasks are made of, when it offers tasks. A kind
+    // without a name or a label, or listed twice in its group, is left out
+    // with a warning. library_lease keeps the plugin's library loaded while a
+    // call runs (may be null in tests). NotOffered: a plugin without tasks.
+    PluginOffer Register(const std::string& plugin_id, const CyxwizEnvironmentApi* api, std::shared_ptr<void> library_lease);
     void RemoveByPlugin(const std::string& plugin_id);
 
     // The calls below reach the plugin on the calling thread: the Engine makes
@@ -60,12 +60,10 @@ private:
 
     struct Registered {
         PluginTaskDescription description;
-        ITaskProvider* provider = nullptr;  // non-owning
-        std::shared_ptr<void> library_lease;
+        EnvironmentClient client;
     };
-    // The provider and a lease on its library, for a call outside the lock
-    bool Provider(const std::string& plugin_id, ITaskProvider*& provider, std::shared_ptr<void>& lease,
-                  std::string& error) const;
+    // A copy of the plugin's client, for a call outside the lock
+    bool Client(const std::string& plugin_id, EnvironmentClient& client, std::string& error) const;
 
     mutable std::mutex mutex_;
     std::map<std::string, Registered> providers_;

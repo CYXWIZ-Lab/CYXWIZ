@@ -4,6 +4,7 @@
 // evaluated in test_rl_graph_training.
 
 #include "../src/core/rl/policy_evaluation.h"
+#include "../src/plugin/environment_plugin.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
 
 #include <algorithm>
@@ -12,6 +13,8 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -150,7 +153,10 @@ void Use(Script script, plugin::IEnvironmentEvaluationProvider* evaluation = nul
     g_script = std::move(script);
     auto& registry = plugin::PluginEnvironmentRegistry::Instance();
     registry.RemoveByPlugin("com.example.fake");
-    registry.Register("com.example.fake", g_provider.GetEnvironments()[0], &g_provider, nullptr, nullptr, evaluation);
+    static std::optional<plugin::PluginEnvironments> offered;
+    offered.emplace(&g_provider, nullptr, evaluation);
+    const auto offer = registry.Register("com.example.fake", offered->Api(), nullptr);
+    if (offer.listed != 1) throw std::runtime_error(offer.words);
 }
 
 EvaluationSpec Spec() {

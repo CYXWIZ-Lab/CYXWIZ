@@ -2,7 +2,7 @@
 // Part of the CyxWiz plugin SDK (see cmake/sdk/NOTICE).
 #pragma once
 
-// Tasks built in the graph (plugin API 1.7). A task is what an environment
+// Tasks built in the graph (optional). A task is what an environment
 // asks of a robot: what the policy observes, what it is rewarded for, when an
 // episode ends, how an episode starts and what an action does. A plugin that
 // builds its tasks from such terms tells the Engine which kinds of term it
@@ -10,8 +10,8 @@
 // wired into the Environment node) and the Engine hands it to the plugin's
 // environment as text.
 //
-// The Engine finds this through IPlugin::QueryInterface("ITaskProvider") when
-// the plugin starts (Training permission). The plugin also lists one
+// The class that is the plugin's IEnvironmentProvider derives from this too,
+// or plugin/environment_plugin.h is given both. The plugin also lists one
 // environment whose PluginEnvironmentInfo::task_setting names the setting
 // that takes the task; that environment runs what the graph describes.
 //

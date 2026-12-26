@@ -5,6 +5,7 @@
 #include "../src/core/async_task_manager.h"
 #include "../src/core/rl_dashboard_presentation.h"
 #include "../src/gui/rl_check_card.h"
+#include "../src/plugin/environment_plugin.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
 
 #include <atomic>
@@ -612,7 +613,8 @@ public:
 void CheckCardLetsGoOfItsPlugin() {
     SlowProvider provider;
     auto& registry = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
-    registry.Register("com.example.slow", provider.GetEnvironments()[0], &provider, nullptr);
+    const cyxwiz::plugin::PluginEnvironments offered(provider);
+    Check(registry.Register("com.example.slow", offered.Api(), nullptr).listed == 1, "the slow environment is there");
     {
         ::gui::RLCheckCard card;
         card.StopIfUses([](const std::string&) { return true; });  // no check yet: nothing to wait for

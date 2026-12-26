@@ -146,8 +146,7 @@ The interfaces your `QueryInterface` returns and the `Register*` calls check
 the flags `GetRequiredPermissions()` returns, not `plugin.json`: declare a
 permission in both. Without it that interface is not registered, and the
 Install dialog, Plugin Manager and `cyxwiz-plugin-check` say so
-("ITrainingHook: GetRequiredPermissions() does not include the Training
-permission"). Offering one provider both ways (through `QueryInterface` and a
+("ITrainingHook: the plugin does not ask for the Training permission"). Offering one provider both ways (through `QueryInterface` and a
 `Register*` call) registers it once. The
 approval dialog asks about the permissions in `plugin.json`. Permissions are
 a statement to the user: the Engine does not sandbox native code.

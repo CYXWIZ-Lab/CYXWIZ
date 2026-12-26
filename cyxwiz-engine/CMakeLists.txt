@@ -96,6 +96,9 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/plugin_context.h
     plugin/plugin_fingerprint.h
     plugin/plugin_ui.h
+    plugin/environment_api.h
+    plugin/environment_plugin.h
+    plugin/environment_text.h
     plugin/interfaces/arrow_c_stream.h
     plugin/interfaces/i_analytics_provider.h
     plugin/interfaces/i_command_provider.h
@@ -137,6 +140,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/registries/plugin_command_registry.cpp
     src/plugin/registries/plugin_preferences_registry.cpp
     src/plugin/registries/plugin_simulation_registry.cpp
+    src/plugin/environment_client.cpp
     src/plugin/registries/plugin_environment_registry.cpp
     src/plugin/registries/plugin_task_registry.cpp
     src/plugin/builtin/classic_control_environments.cpp
@@ -454,6 +458,7 @@ set(ENGINE_SOURCES
     src/core/node_executors/time_series_analysis_operators.cpp  # Phase 5 Band 1
     # Plugin system (loader/manager only; host sources in cyxwiz-plugin-host)
     src/plugin/plugin_loader.cpp
+    src/plugin/environment_only_plugin.cpp
     src/plugin/plugin_manager.cpp
     src/plugin/plugin_pack_trust.cpp
     src/plugin/engine_plugin_context.cpp
@@ -3315,6 +3320,7 @@ add_executable(test_plugin_pack_load
     src/plugin/plugin_manager.cpp
     src/plugin/engine_plugin_context.cpp
     src/plugin/plugin_loader.cpp
+    src/plugin/environment_only_plugin.cpp
     src/plugin/plugin_pack_trust.cpp
 )
 target_include_directories(test_plugin_pack_load PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -10069,6 +10075,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz)
         src/plugin/plugin_pack_trust.cpp
         src/plugin/engine_plugin_context.cpp
         src/plugin/plugin_loader.cpp
+        src/plugin/environment_only_plugin.cpp
     )
     # An installed runtime's add-ons load checked against their signed inventory.
     target_link_libraries(_cyxwiz_envs PRIVATE cyxwiz-rl-run cyxwiz-training-core cyxwiz-plugin-host imgui::imgui

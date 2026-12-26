@@ -17,6 +17,7 @@
 #include "../src/plugin/registries/plugin_environment_registry.h"
 #include "../src/plugin/registries/plugin_task_registry.h"
 #include "../src/plugin/builtin/classic_control_environments.h"
+#include "../src/plugin/environment_plugin.h"
 #include "../src/core/user_folders.h"
 
 #include <spdlog/sinks/ringbuffer_sink.h>
@@ -420,14 +421,23 @@ public:
     }
 };
 
+// Hands a test's environments to the registry as the manager does a plugin's
+void Offer(const std::string& plugin_id, const cyxwiz::plugin::PluginEnvironments& environments,
+           std::shared_ptr<void> library = nullptr) {
+    const auto offer = cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Register(plugin_id, environments.Api(),
+                                                                                      std::move(library));
+    Check(offer.listed > 0, plugin_id + "'s environments are listed: " + offer.words);
+}
+
 void CheckEnvironmentRegistry() {
     using cyxwiz::plugin::PluginEnvironmentStepBuffers;
     auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
     FakeEnvironments fake;
     auto library = std::make_shared<int>(0);
     std::weak_ptr<int> library_alive = library;
-    for (const auto& info : fake.GetEnvironments()) environments.Register("com.example.env", info, &fake, library);
-    environments.Register("com.example.env", fake.GetEnvironments()[0], &fake, library);  // a duplicate is skipped
+    cyxwiz::plugin::PluginEnvironments offered(fake);
+    Offer("com.example.env", offered, library);
+    Offer("com.example.env", offered, library);  // listed again: skipped
     Check(environments.GetCount() == 6, "the five usable environments are registered once, beside the built-in one");
     cyxwiz::plugin::PluginEnvironmentRegistry::Environment found;
     Check(environments.Find("com.example.env:Line-v0", found) && found.info.max_episode_steps == 3 &&
@@ -708,8 +718,9 @@ void CheckEnvironmentRules() {
     FakeEnvironments fake;
     FakeRules words;
     const uint64_t before = environments.Changes();
-    for (const auto& info : fake.GetEnvironments()) environments.Register("com.example.rules", info, &fake, nullptr, &words);
-    environments.Register("com.example.old", fake.GetEnvironments()[0], &fake, nullptr);  // offers no rules
+    const cyxwiz::plugin::PluginEnvironments with_rules(&fake, &words), without(fake);
+    Offer("com.example.rules", with_rules);
+    Offer("com.example.old", without);
     const uint64_t added = environments.Changes();
     Check(added > before, "adding environments is counted");
 
@@ -755,7 +766,7 @@ void CheckEnvironmentRules() {
               "expected '" + says + "', got '" + rules.problem + "' " + error);
     };
     problem(Answer::Refuse, "did not describe the rules of Line: No model for Line-v0");
-    problem(Answer::Throw, "failed to describe the rules of Line");
+    problem(Answer::Throw, "did not describe the rules of Line: the model is gone");
     problem(Answer::LongObservation, "wrongly: its observation rules cover 2 numbers, but the environment observes 1");
     problem(Answer::LongAction, "wrongly: its action rules cover 2 numbers, but the environment takes 1");
     problem(Answer::Overflow, "wrongly: its observation rules cover 4294967297 numbers");
@@ -812,8 +823,9 @@ void CheckEnvironmentEvaluation() {
     const std::string line = "com.example.evaluated:Line-v0", old = "com.example.old:Line-v0";
     FakeEnvironments fake;
     FakeEvaluation says;
-    environments.Register("com.example.evaluated", fake.GetEnvironments()[0], &fake, nullptr, nullptr, &says);
-    environments.Register("com.example.old", fake.GetEnvironments()[0], &fake, nullptr);  // offers none
+    const cyxwiz::plugin::PluginEnvironments evaluated(&fake, nullptr, &says), without(fake);
+    Offer("com.example.evaluated", evaluated);
+    Offer("com.example.old", without);
 
     cyxwiz::plugin::PluginEnvironmentRegistry::Evaluation found;
     std::string error;
@@ -852,9 +864,9 @@ void CheckEnvironmentEvaluation() {
     problem(Answer::Refuse, "did not say how to test Line: No model for Line-v0");
     coverage = environments.CompareWithTraining(line, {}, {});
     Check(!coverage.known && coverage.problem.find("covered: No record") != std::string::npos, coverage.problem);
-    problem(Answer::Throw, "failed to say how to test Line");
+    problem(Answer::Throw, "did not say how to test Line: the model is gone");
     coverage = environments.CompareWithTraining(line, {}, {});
-    Check(!coverage.known && coverage.problem.find("failed to say what a training of Line covered") != std::string::npos,
+    Check(!coverage.known && coverage.problem.find("covered: the model is gone") != std::string::npos,
           coverage.problem);
 
     environments.RemoveByPlugin("com.example.evaluated");
@@ -884,8 +896,13 @@ void CheckTaskRegistry() {
     using namespace cyxwiz::plugin;
     auto& tasks = PluginTaskRegistry::Instance();
     FakeTasks fake;
-    tasks.Register("com.example.tasks", fake.DescribeTasks(), &fake, nullptr);
-    tasks.Register("com.example.tasks", fake.DescribeTasks(), &fake, nullptr);  // a second time: skipped
+    FakeEnvironments places;
+    const PluginEnvironments offered(&places, nullptr, nullptr, &fake), without(places);
+    const auto offer = tasks.Register("com.example.tasks", offered.Api(), nullptr);
+    Check(offer.reply == PluginReply::Done && offer.listed == 5, "its kinds are listed: " + offer.words);
+    tasks.Register("com.example.tasks", offered.Api(), nullptr);  // a second time: skipped
+    Check(tasks.Register("com.example.none", without.Api(), nullptr).reply == PluginReply::NotOffered,
+          "a plugin without tasks offers none");
     PluginTaskDescription d;
     Check(tasks.PluginIds() == std::vector<std::string>{"com.example.tasks"}, "the plugins that offer tasks are listed");
     Check(tasks.GetCount() == 1 && tasks.Find("com.example.tasks", d) && !tasks.Find("com.example.other", d),
@@ -1053,7 +1070,8 @@ public:
 void CheckWrongQuantities() {
     auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
     WrongQuantities provider;
-    for (const auto& info : provider.GetEnvironments()) environments.Register("com.example.oven", info, &provider, nullptr);
+    const cyxwiz::plugin::PluginEnvironments offered(provider);
+    Offer("com.example.oven", offered);
     const auto select = [&environments](const std::string& id, const std::vector<std::string>& names) {
         std::string error;
         auto batch = environments.Create("com.example.oven:" + id, {}, 2, error);
@@ -1089,6 +1107,17 @@ void CheckWrongQuantities() {
     environments.RemoveByPlugin("com.example.oven");
 }
 
+// Lists what it is given
+class ListedEnvironments final : public cyxwiz::plugin::IEnvironmentProvider {
+public:
+    std::vector<cyxwiz::plugin::PluginEnvironmentInfo> listed;
+    std::vector<cyxwiz::plugin::PluginEnvironmentInfo> GetEnvironments() override { return listed; }
+    cyxwiz::plugin::PluginEnvironmentCreateResult CreateEnvironments(const std::string&,
+                                                                     const std::map<std::string, std::string>&, int) override {
+        return {nullptr, "It makes none."};
+    }
+};
+
 // Named quantities: the registry's checks, on the Engine's own Cart Pole
 void CheckEnvironmentQuantities() {
     using cyxwiz::plugin::PluginEnvironmentStepBuffers;
@@ -1109,20 +1138,17 @@ void CheckEnvironmentQuantities() {
 
     // A description with a broken quantity list is not added
     {
-        auto& provider = cyxwiz::plugin::ClassicControlEnvironments();
+        ListedEnvironments provider;
+        const cyxwiz::plugin::PluginEnvironments offered(provider);
         cyxwiz::plugin::PluginEnvironmentRegistry::Environment found;
-        auto broken = cartpole.info;
-        broken.id = "TwiceNamed-v0";
-        broken.quantities.push_back(broken.quantities[1]);
-        environments.Register("com.example.quantities", broken, &provider, nullptr);
-        broken = cartpole.info;
-        broken.id = "NoName-v0";
-        broken.quantities[3].name.clear();
-        environments.Register("com.example.quantities", broken, &provider, nullptr);
-        broken = cartpole.info;
-        broken.id = "NoNumbers-v0";
-        broken.quantities[0].size = 0;
-        environments.Register("com.example.quantities", broken, &provider, nullptr);
+        provider.listed.assign(3, cartpole.info);
+        provider.listed[0].id = "TwiceNamed-v0";
+        provider.listed[0].quantities.push_back(cartpole.info.quantities[1]);
+        provider.listed[1].id = "NoName-v0";
+        provider.listed[1].quantities[3].name.clear();
+        provider.listed[2].id = "NoNumbers-v0";
+        provider.listed[2].quantities[0].size = 0;
+        Offer("com.example.quantities", offered);
         Check(!environments.Find("com.example.quantities:TwiceNamed-v0", found) &&
                   !environments.Find("com.example.quantities:NoName-v0", found) &&
                   !environments.Find("com.example.quantities:NoNumbers-v0", found),

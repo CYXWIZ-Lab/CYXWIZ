@@ -27,6 +27,10 @@ function(cyxwiz_plugin_folder target)
     endforeach()
     if(MSVC)
         set_target_properties(${target} PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+    else()
+        # Only what is marked for export: the system must not join a class of
+        # this plugin with the Engine's, or another plugin's, of the same name.
+        set_target_properties(${target} PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
     endif()
     # plugin.json's api_version tells an Engine, before it loads the library,
     # which plugin API the plugin needs. Declaring an older one than this SDK's

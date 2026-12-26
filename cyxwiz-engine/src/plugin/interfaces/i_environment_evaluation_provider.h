@@ -7,13 +7,10 @@
 // which endings are the goal. Only the plugin knows what its settings mean;
 // the Engine plays the episodes and keeps the results.
 //
-// The Engine finds this through
-// IPlugin::QueryInterface("IEnvironmentEvaluationProvider") when the plugin
-// starts, for a plugin that also offers IEnvironmentProvider (Training
-// permission). It changes no other type of the SDK: a plugin without it works
-// as before, and an Engine that does not know it never asks. Without it a
-// user writes the conditions, the Engine refuses as held out only settings
-// equal to the training's, and no ending is called the goal.
+// The class that is the plugin's IEnvironmentProvider derives from this too,
+// or plugin/environment_plugin.h is given both. Without it a user writes the
+// conditions, the Engine refuses as held out only settings equal to the
+// training's, and no ending is called the goal.
 //
 // Lifetime. The provider is the plugin's own object, as IEnvironmentProvider
 // is: it lives until OnShutdown, and the Engine keeps the library loaded while

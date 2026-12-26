@@ -1,13 +1,14 @@
 #pragma once
 
-// Plugin environments for reinforcement learning (IEnvironmentProvider,
-// plugin API 1.4), and the Engine's own (builtin/classic_control_environments,
-// provider id "cyxwiz.builtin", registered when the registry is first used).
+// Plugin environments for reinforcement learning (plugin/environment_api.h),
+// and the Engine's own (builtin/classic_control_environments, provider id
+// "cyxwiz.builtin", registered when the registry is first used).
 // Keyed by "<plugin id>:<environment id>". A batch the
 // Engine creates keeps its plugin's library loaded until the batch goes, so a
 // training run survives the plugin being disabled under it.
 
 #include "../../core/rl/engine_terms.h"
+#include "../environment_client.h"
 #include "../interfaces/i_environment_evaluation_provider.h"
 #include "../interfaces/i_environment_provider.h"
 #include "../interfaces/i_environment_rules_provider.h"
@@ -81,6 +82,11 @@ public:
 private:
     friend class PluginEnvironmentRegistry;
     EnvironmentBatch();
+    // One call into the plugin. False with the reason: the plugin's own
+    // words, or that it did not `what` ("step ").
+    template <class Call> bool Run(const char* what, Call&& call, std::string& error);
+    template <class With> PluginReply Ask(const char* question, const With& with, std::string& words) const;
+    bool Show(const char* question, const text::BatchQuestion& with, std::string& error);
     bool ResetPlugin(uint64_t seed, float* observations, std::string& error);
     bool StepPlugin(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error);
     bool RestartPlugin(const uint8_t* which, float* observations, std::string& error);
@@ -94,7 +100,7 @@ private:
     bool quantities_selected_ = false;
     bool started_ = false;  // a Reset returned true
     std::unique_ptr<rl::EngineTermRun> terms_;  // null: the task has no Python terms
-    IEnvironmentBatch* batch_ = nullptr;
+    const CyxwizEnvironmentBatch* batch_ = nullptr;
     std::shared_ptr<void> library_lease_;  // declared last: released after the batch
 };
 
@@ -111,12 +117,10 @@ public:
         PluginEnvironmentInfo info;
     };
 
-    // The info is copied into the Engine's own strings. library_lease keeps
-    // the plugin's library loaded while a batch lives (may be null in tests).
-    // rules, evaluation: the same plugin's optional providers; null: it has none.
-    void Register(const std::string& plugin_id, const PluginEnvironmentInfo& info, IEnvironmentProvider* provider,
-                  std::shared_ptr<void> library_lease, IEnvironmentRulesProvider* rules = nullptr,
-                  IEnvironmentEvaluationProvider* evaluation = nullptr);
+    // Adds the environments a plugin lists; one the Engine cannot use, or has
+    // already, is left out with a warning. library_lease keeps the plugin's
+    // library loaded while a batch lives (may be null in tests).
+    PluginOffer Register(const std::string& plugin_id, const CyxwizEnvironmentApi* api, std::shared_ptr<void> library_lease);
     void RemoveByPlugin(const std::string& plugin_id);
 
     // As registered, without their quantities (there can be hundreds): Describe
@@ -124,7 +128,7 @@ public:
     std::vector<Environment> Environments() const;
     bool Find(const std::string& key, Environment& out) const;
     // The environment as these settings make it (what it observes may follow
-    // them; IEnvironmentProvider::DescribeEnvironment), the task's Python terms
+    // them; the question "describe"), the task's Python terms
     // (rl::kEngineTermsSetting, which the plugin is not handed) included. False
     // with the reason.
     bool Describe(const std::string& key, const std::map<std::string, std::string>& settings, Environment& out,
@@ -179,17 +183,14 @@ private:
 
     struct Registered {
         Environment environment;
-        IEnvironmentProvider* provider = nullptr;    // non-owning
-        IEnvironmentRulesProvider* rules = nullptr;  // non-owning; null: the plugin has none
-        IEnvironmentEvaluationProvider* evaluation = nullptr;  // the same
-        std::shared_ptr<void> library_lease;
+        EnvironmentClient client;
     };
     // As Describe, without the task's Python terms; `settings` are the plugin's
     bool DescribePlugin(const std::string& key, const std::map<std::string, std::string>& settings, Environment& out,
                         std::string& error) const;
 
-    // A copy, whose lease keeps the library loaded while the plugin is called. False: not here
-    bool Entry(const std::string& key, Registered& out) const;
+    // A copy, whose client keeps the library loaded while the plugin is called. False with the reason: not here
+    bool Entry(const std::string& key, Registered& out, std::string& error) const;
 
     mutable std::mutex mutex_;
     std::map<std::string, Registered> environments_;

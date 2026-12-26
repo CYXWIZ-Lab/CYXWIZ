@@ -5,6 +5,7 @@
 
 #include "../src/core/rl/engine_terms.h"
 #include "../src/core/rl/task_check.h"
+#include "../src/plugin/environment_plugin.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
 
 #include <chrono>
@@ -539,7 +540,8 @@ void CheckCartPole() {
 int main() {
     LineProvider provider;
     auto& registry = plugin::PluginEnvironmentRegistry::Instance();
-    registry.Register("com.example.fake", provider.GetEnvironments()[0], &provider, nullptr);
+    const plugin::PluginEnvironments offered(provider);
+    Check(registry.Register("com.example.fake", offered.Api(), nullptr).listed == 1, "the line's environment is there");
     CheckGood();
     CheckNumbers();
     CheckSameSeed();
