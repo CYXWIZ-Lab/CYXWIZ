@@ -98,6 +98,32 @@ void TestBestMeasuredAndProductionSafeFailureText() {
           "raw qualification counters must not be copied into production text");
 }
 
+void TestOneApiIsNeverTheBestMeasured() {
+    cyxwiz::RouteQualificationSnapshot snapshot;
+    snapshot.runtime_set_id = "runtime-v1";
+    snapshot.base_pack_id = "base-v1";
+    snapshot.routes.push_back(PassedRoute(
+        cyxwiz::DeviceType::CPU, 0, "base-v1", "System CPU", 6.0));
+    snapshot.routes.push_back(PassedRoute(
+        cyxwiz::DeviceType::ONEAPI, 0, "oneapi-v1", "Intel(R)_Iris(R)_Xe_Graphics", 2.0));
+    snapshot.routes.push_back(PassedRoute(
+        cyxwiz::DeviceType::OPENCL, 0, "opencl-v1", "Intel(R)_Iris(R)_Xe_Graphics", 3.0));
+    cyxwiz::RuntimeQualificationIdentity active;
+    active.runtime_set_id = "runtime-v1";
+    active.base_pack_id = "base-v1";
+    active.backend_packs.push_back({cyxwiz::DeviceType::ONEAPI, "oneapi-v1"});
+    active.backend_packs.push_back({cyxwiz::DeviceType::OPENCL, "opencl-v1"});
+
+    const auto summary = cyxwiz::BuildInstallerVerificationSummary(snapshot, active);
+    Check(summary.passed_count == 3 && summary.comparable_benchmark_count == 2,
+          "oneAPI passes and is not compared");
+    Check(!summary.routes[1].best_measured && summary.routes[2].best_measured,
+          "OpenCL is the best measured though oneAPI is faster");
+    Check(summary.performance_message.find("OpenCL") != std::string::npos &&
+              summary.performance_message.find(cyxwiz::kOneApiLeftOut) != std::string::npos,
+          "the message names OpenCL and says why oneAPI is left out");
+}
+
 void TestSingleBenchmarkDoesNotClaimFastest() {
     cyxwiz::RouteQualificationSnapshot snapshot;
     snapshot.runtime_set_id = "runtime-v1";
@@ -287,6 +313,7 @@ void TestProviderChecksReachTheVerificationTab() {
 
 int main() {
     TestBestMeasuredAndProductionSafeFailureText();
+    TestOneApiIsNeverTheBestMeasured();
     TestSingleBenchmarkDoesNotClaimFastest();
     TestStaleRuntimeEvidenceIsNotPresentedAsCurrent();
     TestVerificationReconcilesWithoutChangingCompatibilityPolicy();
