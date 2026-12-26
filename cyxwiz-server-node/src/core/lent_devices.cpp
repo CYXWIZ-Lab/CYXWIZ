@@ -47,10 +47,9 @@ std::vector<int> CardsOf(const std::vector<const Record*>& paths, const std::vec
             break;
         }
     }
-    // Some drivers name a card by its chip ("gfx1032"): one path and one card
-    // left over belong together. Not a card that another backend names: then the
-    // path is another card's, which an older window left out of its list. CUDA
-    // always gives the name.
+    // Some OpenCL drivers name a card by its chip ("gfx1032"): one path and one
+    // card left over belong together. Not a card that another backend names: then
+    // the path is another card's, which an older window left out of its list.
     int path = -1, card = -1, paths_left = 0, cards_left = 0;
     for (size_t p = 0; p < paths.size(); ++p) {
         if (cards[p] < 0) path = static_cast<int>(p), ++paths_left;
@@ -58,7 +57,7 @@ std::vector<int> CardsOf(const std::vector<const Record*>& paths, const std::vec
     for (size_t d = 0; d < offered.size(); ++d) {
         if (offered[d].gpu && !taken[d]) card = static_cast<int>(d), ++cards_left;
     }
-    if (paths_left == 1 && cards_left == 1 && paths[path]->type != cyxwiz::DeviceType::CUDA &&
+    if (paths_left == 1 && cards_left == 1 && paths[path]->type == cyxwiz::DeviceType::OPENCL &&
         !named.count(NameKey(offered[card].name))) {
         cards[path] = card;
     }

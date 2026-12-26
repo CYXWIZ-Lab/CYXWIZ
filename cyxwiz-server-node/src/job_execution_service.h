@@ -231,7 +231,7 @@ private:
     // The token's claims if it is valid for this job on this node.
     std::optional<cyxwiz::P2PAuthClaims> VerifyAuthToken(const std::string& token, const std::string& job_id);
     // `only`: nothing is done when the job has another session by now.
-    void CleanupJob(const std::string& job_id, const JobSession* only = nullptr);
+    void CleanupJob(const std::string& job_id, const JobSession* only);
     // Its jobs, or only those whose stream never started: another one may still train.
     void CleanupJobsFromEngine(const std::string& engine_address, bool only_never_streamed);
     void CleanupStaleJobs();  // Cleanup jobs that were created but never started

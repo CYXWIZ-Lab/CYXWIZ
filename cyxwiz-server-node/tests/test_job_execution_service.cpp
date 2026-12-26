@@ -877,19 +877,32 @@ struct EngineStream {
         SetStreamJobId(context, job_id);
         stream = test.stub->StreamTrainingMetrics(&context);
     }
+    void SendData(RemoteGraphJob& files) {
+        files.files.HandleRequest(update.dataset_file_request(), [&](const DatasetFileChunk& chunk) {
+            TrainingCommand command;
+            *command.mutable_dataset_file_chunk() = chunk;
+            return stream->Write(command);
+        });
+    }
     // Reads on, sending the data the node asks for, until `found` holds
     bool Until(RemoteGraphJob& files, const std::function<bool(const TrainingUpdate&)>& found) {
         while (stream->Read(&update)) {
-            if (update.has_dataset_file_request()) {
-                files.files.HandleRequest(update.dataset_file_request(), [&](const DatasetFileChunk& chunk) {
-                    TrainingCommand command;
-                    *command.mutable_dataset_file_chunk() = chunk;
-                    return stream->Write(command);
-                });
-            }
+            if (update.has_dataset_file_request()) SendData(files);
             if (found(update)) return true;
         }
         return false;
+    }
+    // Reads until the node asks for data, and leaves it waiting
+    bool AsksForData() {
+        while (stream->Read(&update)) {
+            if (update.has_dataset_file_request()) return true;
+        }
+        return false;
+    }
+    bool Stop() {
+        TrainingCommand command;
+        command.set_stop(true);
+        return stream->Write(command);
     }
     bool SendNext(const JobConfig& job) {
         TrainingCommand command;
@@ -900,6 +913,11 @@ struct EngineStream {
 
 bool Progress(const TrainingUpdate& update) { return update.has_progress(); }
 bool Ended(const TrainingUpdate& update) { return update.has_complete() || update.has_error(); }
+
+bool KeptACheckpoint(const std::string& job_id) {
+    return cyxwiz::FindRunCheckpoint(cyxwiz::servernode::NodeJobCheckpointDir(job_id),
+                                     cyxwiz::RunCheckpoint::LatestResume).has_value();
+}
 
 }  // namespace
 
@@ -942,11 +960,17 @@ TEST_CASE("A later job of a reservation goes on after a lost connection", "[p2p]
         SetRpcDeadline(leave);
         DisconnectRequest request;
         DisconnectResponse response;
+        RemoteGraphJob other_files;
+        const auto other = FreshRemoteJob("held_3", 2, other_files);  // before leaving: tests wait a second for an Engine
         REQUIRE(test.stub->DisconnectFromNode(&leave, request, &response).ok());
         before.context.TryCancel();
 
-        RemoteGraphJob other_files;
-        REQUIRE(SendJobAs(test, FreshRemoteJob("held_3", 2, other_files), "held") == "");
+        // Its place stays its own meanwhile
+        JobConfig someone_elses;
+        someone_elses.set_job_id("not_held");
+        someone_elses.set_job_type(JOB_TYPE_TRAINING);
+        CHECK(test.service->StartAssignedJob(someone_elses).find("Node at capacity") != std::string::npos);
+        REQUIRE(SendJobAs(test, other, "held") == "");
         grpc::Status status;
         const auto updates = RunAsEngine(test, "held_3", other_files, status);
         CHECK(status.ok());
@@ -969,9 +993,7 @@ TEST_CASE("A job sent again while its data arrives", "[p2p][resume]") {
     const auto config = FreshRemoteJob("sent_early", 2, files);
     REQUIRE(SendJobAs(test, config) == "");
     EngineStream first(test, "sent_early");
-    while (first.stream->Read(&first.update) && !first.update.has_dataset_file_request()) {
-    }
-    REQUIRE(first.update.has_dataset_file_request());  // and no answer
+    REQUIRE(first.AsksForData());  // and no answer
 
     REQUIRE(SendJobAs(test, config) == "");
     CHECK_FALSE(first.Until(files, Ended));
@@ -982,6 +1004,64 @@ TEST_CASE("A job sent again while its data arrives", "[p2p][resume]") {
     REQUIRE(end != updates.end());
     INFO(end->error().error_message());
     CHECK(end->complete().success());
+}
+
+TEST_CASE("Stop counts while a job waits for its earlier run", "[p2p][resume]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files;
+    const auto config = FreshRemoteJob("stop_early", 500, files);
+    REQUIRE(SendJobAs(test, config) == "");
+    EngineStream first(test, "stop_early");
+    REQUIRE(first.Until(files, Progress));
+
+    REQUIRE(SendJobAs(test, config) == "");
+    EngineStream again(test, "stop_early");
+    REQUIRE(again.Stop());
+    REQUIRE(again.Until(files, Ended));
+    INFO(again.update.error().error_message());
+    REQUIRE(again.update.has_complete());
+    CHECK_FALSE(again.update.complete().success());
+    CHECK(KeptACheckpoint("stop_early"));  // the Stop is not the earlier run's
+}
+
+TEST_CASE("A job follows what the owner lends when its data has arrived", "[p2p][job]") {
+    namespace core = cyxwiz::servernode::core;
+    JobExecutionServiceTest test;
+    LendAll lend_all;
+    constexpr std::uint64_t kGigabyte = 1024ull * 1024 * 1024;
+    const auto route = cyxwiz::servernode::NodeJobRoute();
+    REQUIRE(route);
+    core::SetNodeDeviceMemory({{route->type, route->device_id, 8 * kGigabyte}});
+    RemoteGraphJob files;
+    auto config = FreshRemoteJob("lent_less", 2, files);
+    config.set_estimated_memory(static_cast<std::int64_t>(4 * kGigabyte));
+    REQUIRE(SendJobAs(test, config) == "");
+    EngineStream engine(test, "lent_less");
+    REQUIRE(engine.AsksForData());
+    core::SetNodeDeviceMemory({{route->type, route->device_id, kGigabyte}});
+    engine.SendData(files);
+    bool trained = false;
+    REQUIRE(engine.Until(files, [&](const TrainingUpdate& update) {
+        trained = trained || update.has_progress();
+        return Ended(update);
+    }));
+    CHECK_FALSE(trained);
+    REQUIRE(engine.update.has_error());
+    CHECK(engine.update.error().recoverable());  // the reservation goes on
+    CHECK(engine.update.error().error_message().find("GB") != std::string::npos);
+}
+
+TEST_CASE("A job whose Engine is gone keeps a checkpoint", "[p2p][resume]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files;
+    REQUIRE(SendJobAs(test, FreshRemoteJob("engine_gone", 500, files)) == "");
+    EngineStream engine(test, "engine_gone");
+    REQUIRE(engine.Until(files, Progress));
+    engine.context.TryCancel();
+    for (int i = 0; i < 200 && !KeptACheckpoint("engine_gone"); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK(KeptACheckpoint("engine_gone"));
 }
 
 TEST_CASE("Every job counts from the moment it is accepted, whoever sends it", "[p2p][job]") {
@@ -1049,8 +1129,8 @@ TEST_CASE("The node stops while a job trains", "[p2p][service]") {
     stop.join();
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
     CHECK(engine.update.error().error_message().find("The node was stopped") == 0);
-    CHECK(cyxwiz::FindRunCheckpoint(cyxwiz::servernode::NodeJobCheckpointDir("node_stops"),
-                                    cyxwiz::RunCheckpoint::LatestResume).has_value());
+    CHECK(engine.update.error().error_code() == "CANCELLED");  // the reservation has not ended
+    CHECK(KeptACheckpoint("node_stops"));
     CHECK(central.Reports() == std::vector<std::string>{"job node_stops failed"});  // its reservation is not over
 }
 
@@ -1066,7 +1146,7 @@ TEST_CASE("A node's jobs end with it", "[job_executor]") {
         for (int i = 0; i < 1500 && !training; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         REQUIRE(training);
     }  // waits for the job, which must be able to end
-    SUCCEED();
+    CHECK(KeptACheckpoint("ends_with_it"));
 }
 
 TEST_CASE("The next job of a reservation obeys what the owner says now", "[p2p][reservation]") {

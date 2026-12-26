@@ -115,6 +115,17 @@ TEST_CASE("Cards that a name does not tell apart", "[lent]") {
             Route(DeviceType::OPENCL, 0, "NVIDIA_GeForce_GTX_1050_Ti", DeviceKind::GPU),
             Route(DeviceType::OPENCL, 1, "gfx1032", DeviceKind::GPU)};
         CHECK(ResolveLentDevices({Card("AMD Radeon RX 6600", true)}, mixed).paths.empty());
+        // The other card has one path only, and CUDA or oneAPI names it or the lent one
+        const std::vector<RouteQualificationRecord> no_opencl_for_nvidia = {
+            Route(DeviceType::CUDA, 0, "NVIDIA_GeForce_GTX_1050_Ti", DeviceKind::GPU),
+            Route(DeviceType::OPENCL, 0, "Intel(R)_UHD_Graphics_630", DeviceKind::GPU)};
+        CHECK(Paths(ResolveLentDevices({Card("NVIDIA GeForce GTX 1050 Ti", true)}, no_opencl_for_nvidia)) ==
+              Named({{DeviceType::CUDA, 0}}));
+        const std::vector<RouteQualificationRecord> intel_on_oneapi = {
+            Route(DeviceType::ONEAPI, 0, "Intel(R) UHD Graphics 770", DeviceKind::GPU),
+            Route(DeviceType::OPENCL, 0, "gfx1032", DeviceKind::GPU)};
+        CHECK(Paths(ResolveLentDevices({Card("AMD Radeon RX 6600", true)}, intel_on_oneapi)) ==
+              Named({{DeviceType::OPENCL, 0}}));
     }
     SECTION("two unknown names: no guess") {
         const std::vector<RouteQualificationRecord> chips = {

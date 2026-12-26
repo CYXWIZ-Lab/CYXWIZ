@@ -961,6 +961,10 @@ int main(int argc, char** argv) {
         spdlog::info("Stopping NodeService gRPC server...");
         node_grpc_server->Shutdown();
 
+        // Before the state they report to is gone
+        spdlog::info("Stopping the jobs that still run...");
+        job_executor->StopAllWithCheckpoint();
+
         spdlog::info("Shutting down BackendManager (stops MetricsCollector)...");
         backend.Shutdown();
 

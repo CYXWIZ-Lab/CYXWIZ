@@ -852,6 +852,7 @@ if(CYXWIZ_BUILD_TESTS)
 
     # Register tests with CTest
     add_test(NAME P2PServiceTests COMMAND test_job_execution_service)
+    set_tests_properties(P2PServiceTests PROPERTIES TIMEOUT 900)  # a stop that hangs must fail
     add_test(NAME SecurityTests COMMAND test_security)
 
     message(STATUS "Server Node P2P tests enabled")

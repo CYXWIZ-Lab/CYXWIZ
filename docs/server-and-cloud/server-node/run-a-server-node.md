@@ -154,7 +154,8 @@ the earlier run, which never stands in its way.
 
 **When the node is stopped** (Ctrl+C), a running
 job stops with a checkpoint too, and the Engine shows "The node was stopped".
-The node does not end the reservation: the central server ends it at its time.
+The checkpoint stays on the node. The node does not end the reservation: the
+central server ends it at its time.
 
 A Parquet file larger than a quarter of the node's data budget stays on
 disk and is read one row group at a time, as in the Engine. See

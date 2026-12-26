@@ -34,32 +34,24 @@ JobExecutor::JobExecutor(const std::string& node_id)
 }
 
 JobExecutor::~JobExecutor() {
-    spdlog::info("JobExecutor shutting down...");
+    StopAllWithCheckpoint();
+}
 
-    // Cancel all active jobs
-    std::vector<std::string> job_ids;
-    {
-        std::lock_guard<std::mutex> lock(jobs_mutex_);
-        for (const auto& pair : active_jobs_) {
-            job_ids.push_back(pair.first);
-        }
-    }
-
-    for (const auto& job_id : job_ids) {
-        CancelJob(job_id);
-    }
-
-    // Wait for all threads to finish. Not under the lock: a job takes it to end.
+void JobExecutor::StopAllWithCheckpoint() {
+    // Joined outside the lock: a job takes it to end
     std::vector<std::thread> workers;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        for (auto& pair : active_jobs_) workers.push_back(std::move(pair.second->worker_thread));
+        for (auto& [id, state] : active_jobs_) {
+            spdlog::info("Stopping job {} with a checkpoint...", id);
+            state->stop_with_checkpoint = true;
+            state->is_paused = false;
+            workers.push_back(std::move(state->worker_thread));
+        }
     }
     for (auto& worker : workers) {
         if (worker.joinable()) worker.join();
     }
-
-    spdlog::info("JobExecutor shutdown complete");
 }
 
 bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config) {
