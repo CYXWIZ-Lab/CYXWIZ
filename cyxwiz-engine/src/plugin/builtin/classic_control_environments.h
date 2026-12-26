@@ -6,6 +6,7 @@
 // with nothing installed. PluginEnvironmentRegistry registers it under the
 // provider id below, like a plugin's environments.
 
+#include "../interfaces/i_environment_evaluation_provider.h"
 #include "../interfaces/i_environment_provider.h"
 #include "../interfaces/i_environment_rules_provider.h"
 
@@ -15,5 +16,6 @@ inline constexpr const char* kBuiltinEnvironmentProviderId = "cyxwiz.builtin";
 
 IEnvironmentProvider& ClassicControlEnvironments();
 IEnvironmentRulesProvider& ClassicControlRules();
+IEnvironmentEvaluationProvider& ClassicControlEvaluation();
 
 }  // namespace cyxwiz::plugin

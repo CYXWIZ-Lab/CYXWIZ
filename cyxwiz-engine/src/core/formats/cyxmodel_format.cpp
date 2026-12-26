@@ -1,5 +1,6 @@
 #include "cyxmodel_format.h"
 #include "cyxmodel_archive.h"
+#include "../path_text.h"
 #include <set>
 #include <limits>
 #include <spdlog/spdlog.h>
@@ -691,7 +692,7 @@ bool CyxModelFormat::Extract(
 
     if (serving) {
         CyxModelServingAssets captured;
-        captured.metadata = ProbeInventory(files, CyxModelArchive::IsV3(input_path), {});
+        captured.metadata = ProbeInventory(files, CyxModelArchive::IsV3(PathFromText(input_path)), {});
         if (!captured.metadata.valid) {
             last_error_ = captured.metadata.error_message;
             return false;
@@ -820,28 +821,28 @@ ProbeResult CyxModelFormat::Probe(const std::string& input_path, std::string* gr
     ProbeResult result;
 
     // Check if path exists
-    if (!std::filesystem::exists(input_path)) {
+    if (!std::filesystem::exists(PathFromText(input_path))) {
         result.error_message = "File not found: " + input_path;
         return result;
     }
 
-    if (std::filesystem::is_directory(input_path)) {
+    if (std::filesystem::is_directory(PathFromText(input_path))) {
         size_t total_size = 0;
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(input_path)) {
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(PathFromText(input_path))) {
             if (entry.is_regular_file()) {
                 total_size += entry.file_size();
             }
         }
         result.file_size = total_size;
     } else {
-        result.file_size = std::filesystem::file_size(input_path);
+        result.file_size = std::filesystem::file_size(PathFromText(input_path));
     }
     result.format = ModelFormat::CyxModel;
 
     // Try to read manifest.json
     std::map<std::string, std::vector<uint8_t>> files;
     if (!ReadPackage(input_path,files)) { result.error_message=last_error_; return result; }
-    auto probe = ProbeInventory(files, CyxModelArchive::IsV3(input_path), std::move(result));
+    auto probe = ProbeInventory(files, CyxModelArchive::IsV3(PathFromText(input_path)), std::move(result));
     if (graph_json && probe.valid && probe.has_graph) {
         const auto graph = files.find("graph.cyxgraph");
         if (graph != files.end()) graph_json->assign(graph->second.begin(), graph->second.end());
@@ -1086,7 +1087,7 @@ bool CyxModelFormat::ExtractRLPolicy(const std::string& input_path, std::string&
 bool CyxModelFormat::ReadPackage(
     const std::string& input_path,
     std::map<std::string, std::vector<uint8_t>>& files) {
-    try { files = CyxModelArchive::Read(input_path); return true; }
+    try { files = CyxModelArchive::Read(PathFromText(input_path)); return true; }
     catch (const std::exception& e) { last_error_ = e.what(); return false; }
 }
 
@@ -1104,7 +1105,7 @@ bool CyxModelFormat::CreateArchive(
     bool compress) {
     try {
         if (compress) throw std::runtime_error("CYXW v3 compression is not implemented; disable Compress");
-        CyxModelArchive::WriteBinary(output_path, files);
+        CyxModelArchive::WriteBinary(PathFromText(output_path), files);
         spdlog::info("Created CYXW v3 binary model: {}", output_path);
         return true;
     } catch (const std::exception& e) { last_error_ = e.what(); return false; }

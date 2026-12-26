@@ -260,7 +260,9 @@ void MjEnvBatch::PublishGhost(const SteppedCopy* step) {
     ghost.step = steps_[c];
     ghost.scene = scenes_[c];
     ++ghost.version;
-    ++ghost.published;
+    // A start comes right after the played copy's, whatever each played before: they pair again from here
+    if (step) ++ghost.published;
+    else ghost.published = view_->published;
 }
 
 MjStressHost MjEnvBatch::StressHost() {
@@ -374,6 +376,7 @@ void MjEnvBatch::ObserveCopy(int copy, float* observation) const {
 
 bool MjEnvBatch::Reset(uint64_t seed, float* observations) {
     if (shown_copy_ >= 0) EndTimedPush(stress_);
+    curriculum_.Start(robust_, count_);  // a seed gives the same grounds however long the copies have run
     for (int i = 0; i < count_; ++i) random_[i] = MjRandom(MjRandom::CopySeed(seed, i));
     const auto start = [this, observations](int i) {
         StartCopy(i, observations + static_cast<size_t>(i) * observation_size_);

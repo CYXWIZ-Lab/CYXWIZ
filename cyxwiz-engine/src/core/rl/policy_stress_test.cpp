@@ -1,9 +1,6 @@
 #include "policy_stress_test.h"
 
 #include "../../plugin/registries/plugin_environment_registry.h"
-#include "../execution_device_context.h"
-#include "../execution_device_preferences.h"
-#include "rl_common.h"
 
 #include <spdlog/spdlog.h>
 
@@ -101,19 +98,66 @@ double StressLevelResult::MeanReturn() const {
     return std::accumulate(returns.begin(), returns.end(), 0.0) / static_cast<double>(returns.size());
 }
 
+namespace {
+
+// The batch's own count of falls ("Falls", "NN %" of the episodes it saw)
+int FallsFromStats(const std::vector<plugin::PluginEnvironmentStat>& stats, int episodes) {
+    for (const auto& stat : stats) {
+        if (stat.label != "Falls") continue;
+        const double percent = std::atof(stat.value.c_str());
+        return static_cast<int>(std::lround(percent / 100.0 * episodes));
+    }
+    return 0;
+}
+
+// The level as a condition for any policy of the environment. The throws are
+// off by name where the environment has them, whether or not a policy sets them.
+EvaluationCondition LevelCondition(const StressTestSpec& spec, int level, bool throws) {
+    const double difficulty = StressDifficulty(spec, level);
+    char name[64];
+    std::snprintf(name, sizeof(name), "%s %.2f", StressKindName(spec.kind), difficulty);
+    auto settings = StressSettings({}, spec.kind, difficulty);
+    if (throws) settings.emplace("throw_every", "0");
+    return {name, std::move(settings), StressSeed(spec, level)};
+}
+
+StressLevelResult LevelResult(double difficulty, const EvaluatedCondition& played) {
+    StressLevelResult result;
+    result.difficulty = difficulty;
+    int early = 0;
+    for (const auto& episode : played.episodes) {
+        result.returns.push_back(episode.total_return);
+        early += episode.terminated ? 1 : 0;
+    }
+    // A copy that ended early starts again and may end again before the others finish,
+    // so the batch's own count covers more than the test's episodes: then the early
+    // endings are the falls. When none ended early, every copy ended once, together,
+    // and the batch's count (ended early or upside down) is exactly theirs.
+    const int episodes = static_cast<int>(played.episodes.size());
+    result.falls = early > 0 ? early : std::min(episodes, FallsFromStats(played.stats, episodes));
+    return result;
+}
+
+}  // namespace
+
 PolicyStressTest::~PolicyStressTest() { Stop(); }
 
-bool PolicyStressTest::Start(std::vector<std::pair<std::string, std::shared_ptr<TrainedPolicy>>> policies,
+bool PolicyStressTest::Start(const std::vector<std::pair<std::string, std::shared_ptr<TrainedPolicy>>>& policies,
                              StressTestSpec spec, std::string& error) {
     Stop();
     if (policies.empty()) {
         error = "There is no policy to test.";
         return false;
     }
+    EvaluationSpec evaluation;
+    evaluation.episodes = spec.episodes;
+    bool throws = false;
     for (const auto& [name, policy] : policies) {
-        if (!policy || !policy->policy) {
-            error = name + " has no trained networks.";
-            return false;
+        evaluation.players.push_back({name, EvaluationPlayer::Kind::Policy, policy});
+        if (!policy) continue;  // EvaluationProblem says so
+        if (evaluation.environment_key.empty()) {
+            evaluation.environment_key = policy->config.environment_key;
+            evaluation.environment_settings = policy->config.environment_settings;
         }
         plugin::PluginEnvironmentRegistry::Environment env;
         if (!plugin::PluginEnvironmentRegistry::Instance().Find(policy->config.environment_key, env)) {
@@ -128,27 +172,30 @@ bool PolicyStressTest::Start(std::vector<std::pair<std::string, std::shared_ptr<
             error = env.info.name + " has no throws to test with: update its plugin.";
             return false;
         }
+        throws = SupportsStressKind(env.info, StressKind::Thrown);
     }
     if (spec.levels < 2 || spec.levels > 21 || spec.episodes < 1 || spec.episodes > 100) {
         error = "Use 2 to 21 levels and 1 to 100 episodes a level.";
         return false;
     }
-    policies_ = std::move(policies);
+    for (int level = 0; level < spec.levels; ++level) evaluation.conditions.push_back(LevelCondition(spec, level, throws));
+    if (error = EvaluationProblem(evaluation); !error.empty()) return false;
     spec_ = spec;
-    stop_ = false;
+    evaluation_ = std::move(evaluation);
+    stop_ = std::stop_source{};
     {
         std::lock_guard<std::mutex> lock(mutex_);
         snapshot_ = Snapshot{};
         snapshot_.state = State::Running;
-        snapshot_.total = spec.levels * static_cast<int>(policies_.size());
-        for (const auto& [name, policy] : policies_) snapshot_.results.push_back({name, {}});
+        snapshot_.total = spec.levels * static_cast<int>(policies.size());
+        for (const auto& [name, policy] : policies) snapshot_.results.push_back({name, {}});
     }
     worker_ = std::thread(&PolicyStressTest::Run, this);
     return true;
 }
 
 void PolicyStressTest::Stop() {
-    stop_ = true;
+    stop_.request_stop();
     if (worker_.joinable()) worker_.join();
 }
 
@@ -157,97 +204,20 @@ PolicyStressTest::Snapshot PolicyStressTest::Get() const {
     return snapshot_;
 }
 
-namespace {
-
-// The batch's own count of falls ("Falls", "NN %" of the episodes it saw)
-int FallsFromStats(const plugin::EnvironmentBatch& batch, int episodes) {
-    for (const auto& stat : batch.Stats()) {
-        if (stat.label != "Falls") continue;
-        const double percent = std::atof(stat.value.c_str());
-        return static_cast<int>(std::lround(percent / 100.0 * episodes));
-    }
-    return 0;
-}
-
-}  // namespace
-
 void PolicyStressTest::Run() {
-    const auto fail = [this](const std::string& why) {
-        spdlog::error("Stress test: {}", why);
-        std::lock_guard<std::mutex> lock(mutex_);
-        snapshot_.state = State::Failed;
-        snapshot_.message = why;
-    };
-    try {
-        for (size_t p = 0; p < policies_.size(); ++p) {
-            auto& policy = *policies_[p].second;
-            // Act on the device the policy's networks live on
-            const auto activation = Device(policy.device_type, policy.device_id).ActivateExact(false);
-            if (!activation.success) return fail("the policy's device did not start: " + activation.message);
-            const ScopedActiveExecutionDeviceContext in_use;
-            // Observed and policed as a training run is (policy playback too)
-            const PolicyRunScopes provider_scopes(
-                policy.device_type, policy.device_id,
-                GetSessionExecutionPolicy().value_or(ExecutionPolicy::Compatibility));
-            for (int level = 0; level < spec_.levels; ++level) {
-                if (stop_) break;
-                const double difficulty = StressDifficulty(spec_, level);
-                const int n = spec_.episodes;
-                std::string error;
-                auto batch = plugin::PluginEnvironmentRegistry::Instance().Create(
-                    policy.config.environment_key,
-                    StressSettings(policy.config.environment_settings, spec_.kind, difficulty), n, error);
-                if (!batch) return fail(policies_[p].first + ": " + error);
-                const size_t obs_size = static_cast<size_t>(batch->ObservationSize());
-                const size_t act_size = static_cast<size_t>(batch->ActionSize());
-                if (obs_size != policy.config.observation_size ||
-                    act_size != static_cast<size_t>(policy.config.environment.action_size))
-                    return fail(policies_[p].first + " was trained on " + std::to_string(policy.config.observation_size) +
-                                " observed values; the environment now gives " + std::to_string(obs_size) +
-                                ": its plugin or settings changed since.");
-                std::vector<float> obs(n * obs_size), final_obs(n * obs_size), rewards(n);
-                std::vector<uint8_t> terminated(n), truncated(n);
-                const plugin::PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(),
-                                                               truncated.data(), final_obs.data()};
-                if (!batch->Reset(StressSeed(spec_, level), obs.data(), error)) return fail(error);
-                StressLevelResult result;
-                result.difficulty = difficulty;
-                std::vector<double> returns(n, 0.0);
-                std::vector<uint8_t> done(n, 0);
-                int ended = 0, terminated_count = 0;
-                uint64_t sample_seed = spec_.seed;
-                while (ended < n && !stop_) {
-                    // PolicyActions holds the policy's own lock while the networks run
-                    std::vector<float> actions = PolicyActions(policy, obs, static_cast<size_t>(n), true, ++sample_seed);
-                    actions.resize(n * act_size);
-                    if (!batch->Step(actions.data(), out, error)) return fail(error);
-                    for (int i = 0; i < n; ++i) {
-                        if (done[i]) continue;
-                        returns[i] += rewards[i];
-                        if (terminated[i] || truncated[i]) {
-                            done[i] = 1;
-                            ++ended;
-                            if (terminated[i]) ++terminated_count;
-                        }
-                    }
-                }
-                if (stop_) break;
-                result.returns = returns;
-                // A copy that ended early starts again and may end again before the others finish,
-                // so the batch's own count covers more than the test's episodes: then the early
-                // endings are the falls. When none ended early, every copy ended once, together,
-                // and the batch's count (ended early or upside down) is exactly theirs.
-                result.falls = terminated_count > 0 ? terminated_count : std::min(n, FallsFromStats(*batch, n));
-                std::lock_guard<std::mutex> lock(mutex_);
-                snapshot_.results[p].levels.push_back(std::move(result));
-                ++snapshot_.done;
-            }
-        }
-        std::lock_guard<std::mutex> lock(mutex_);
-        snapshot_.state = stop_ ? State::Stopped : State::Finished;
-    } catch (const std::exception& e) {
-        fail(std::string("the stress test failed: ") + e.what());
-    }
+    const auto outcome = RunPolicyEvaluation(
+        evaluation_, stop_.get_token(), [this](size_t policy, size_t level, const EvaluatedCondition& played) {
+            auto result = LevelResult(StressDifficulty(spec_, static_cast<int>(level)), played);
+            std::lock_guard<std::mutex> lock(mutex_);
+            snapshot_.results[policy].levels.push_back(std::move(result));
+            ++snapshot_.done;
+        });
+    if (outcome.state == EvaluationOutcome::State::Failed) spdlog::error("Stress test: {}", outcome.message);
+    std::lock_guard<std::mutex> lock(mutex_);
+    snapshot_.message = outcome.message;
+    snapshot_.state = outcome.state == EvaluationOutcome::State::Finished  ? State::Finished
+                      : outcome.state == EvaluationOutcome::State::Stopped ? State::Stopped
+                                                                           : State::Failed;
 }
 
 std::string StressResultsCsv(const std::vector<StressPolicyResult>& results, int episodes) {

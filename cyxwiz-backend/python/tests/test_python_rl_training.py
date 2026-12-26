@@ -134,6 +134,33 @@ if np is None:
 else:
     check_actions()
 
+# ---- Evaluated on conditions
+suggested = rl.suggested_conditions(policy)
+check([c["held_out"] for c in suggested] == [False, True, True] and suggested[1]["settings"] == {"max_episode_steps": "1000"},
+      "CartPole suggests its own length and longer ones: %s" % suggested)
+short_and_own = [{"name": "Short", "settings": {"max_episode_steps": 20}, "held_out": False}, {"name": "Own"}]
+record = rl.evaluate({"trained": policy, "saved": saved}, short_and_own, episodes=4, baselines="random_actions")
+results = {(r["player"], r["condition"]): r for r in record["results"]}
+check(len(results) == 6 and record["complete"] and record["format"] == "cyxwiz.rl_evaluation",
+      "every player on every condition: %s" % sorted(results))
+check(results["trained", "Own"]["episodes"] == results["saved", "Own"]["episodes"], "a saved policy plays the same episodes")
+check(all(e["steps"] <= 20 for e in results["trained", "Short"]["episodes"]) and len(results["trained", "Own"]["episodes"]) == 4,
+      "the condition's settings hold")
+check(len(record["players"][1]["sha256"]) == 64 and record["players"][1]["file"] == "cartpole.cyxmodel" and
+      "file" not in record["players"][0], "a file's bytes are named: %s" % record["players"][1])
+check([c["use"] for c in record["conditions"]] == ["seen_in_training", "not_said"], "what training met, as it was said")
+check(rl.evaluate(saved, short_and_own, episodes=4)["results"][0]["episodes"] == results["saved", "Short"]["episodes"],
+      "a path alone, with the same starts")
+one = short_and_own[:1]
+check("cannot be held out" in refusal(lambda: rl.evaluate(policy, [dict(one[0], held_out=True)])), "covered by training")
+check("no setting" in refusal(lambda: rl.evaluate(policy, [{"name": "x", "settings": {"wind": 1}}])), "an unknown setting")
+check("no policy" in refusal(lambda: rl.evaluate([], one, baselines=["random_actions"])), "baselines alone")
+check("no baseline" in refusal(lambda: rl.evaluate(policy, one, baselines=["nothing"])), "an unknown baseline")
+check("has no name" in refusal(lambda: rl.evaluate(policy, [{}])), "a condition without a name")
+check("not setings" in refusal(lambda: rl.evaluate(policy, [{"name": "x", "setings": {}}])), "a misspelt part of a condition")
+check("Two conditions" in refusal(lambda: rl.evaluate(policy, one + one)), "a condition's name used twice")
+check("Two players" in refusal(lambda: rl.evaluate({"Random actions": policy}, one, baselines="random_actions")), "a player's name used twice")
+
 # ---- Pause, resume and stop; one run at a time
 long = rl.load_graph(short, {"PPO": {"total_timesteps": 50_000_000}}).train()
 first = next(long)

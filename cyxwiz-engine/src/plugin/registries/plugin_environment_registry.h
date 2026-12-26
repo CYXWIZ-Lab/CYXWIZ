@@ -8,6 +8,7 @@
 // training run survives the plugin being disabled under it.
 
 #include "../../core/rl/engine_terms.h"
+#include "../interfaces/i_environment_evaluation_provider.h"
 #include "../interfaces/i_environment_provider.h"
 #include "../interfaces/i_environment_rules_provider.h"
 
@@ -112,9 +113,10 @@ public:
 
     // The info is copied into the Engine's own strings. library_lease keeps
     // the plugin's library loaded while a batch lives (may be null in tests).
-    // rules: the same plugin's IEnvironmentRulesProvider; null: it has none.
+    // rules, evaluation: the same plugin's optional providers; null: it has none.
     void Register(const std::string& plugin_id, const PluginEnvironmentInfo& info, IEnvironmentProvider* provider,
-                  std::shared_ptr<void> library_lease, IEnvironmentRulesProvider* rules = nullptr);
+                  std::shared_ptr<void> library_lease, IEnvironmentRulesProvider* rules = nullptr,
+                  IEnvironmentEvaluationProvider* evaluation = nullptr);
     void RemoveByPlugin(const std::string& plugin_id);
 
     // As registered, without their quantities (there can be hundreds): Describe
@@ -141,6 +143,26 @@ public:
     // Describe); a plugin that gives no rules, or wrong ones, is still true.
     bool DescribeRules(const std::string& key, const std::map<std::string, std::string>& settings, Rules& out,
                        std::string& error) const;
+
+    // What the plugin says of testing a policy trained with these settings
+    struct Evaluation {
+        bool described = false;  // the plugin gave `evaluation`, and it fits the environment
+        PluginEnvironmentEvaluation evaluation;
+        std::string problem;     // as Rules::problem
+    };
+    // False and true as DescribeRules
+    bool DescribeEvaluation(const std::string& key, const std::map<std::string, std::string>& settings, Evaluation& out,
+                            std::string& error) const;
+
+    // Whether training covered a condition, as the plugin says
+    struct Coverage {
+        bool known = false;  // the plugin answered
+        PluginTrainingCoverage coverage;
+        std::string problem;  // as Rules::problem
+    };
+    // Both are whole settings
+    Coverage CompareWithTraining(const std::string& key, const std::map<std::string, std::string>& trained,
+                                 const std::map<std::string, std::string>& played) const;
     size_t GetCount() const;
     // Counts every environment added and every plugin's removed: what was read
     // before a change of this number is out of date
@@ -159,11 +181,15 @@ private:
         Environment environment;
         IEnvironmentProvider* provider = nullptr;    // non-owning
         IEnvironmentRulesProvider* rules = nullptr;  // non-owning; null: the plugin has none
+        IEnvironmentEvaluationProvider* evaluation = nullptr;  // the same
         std::shared_ptr<void> library_lease;
     };
     // As Describe, without the task's Python terms; `settings` are the plugin's
     bool DescribePlugin(const std::string& key, const std::map<std::string, std::string>& settings, Environment& out,
                         std::string& error) const;
+
+    // A copy, whose lease keeps the library loaded while the plugin is called. False: not here
+    bool Entry(const std::string& key, Registered& out) const;
 
     mutable std::mutex mutex_;
     std::map<std::string, Registered> environments_;
