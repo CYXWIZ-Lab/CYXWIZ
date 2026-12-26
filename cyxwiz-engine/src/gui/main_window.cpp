@@ -6783,8 +6783,10 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
         return;
     }
     // A launch that waits for its data or its data steps comes back to
-    // Train's checks, which refuse it while a test runs: the test waits.
-    if (marked_launch_ || all_rows_task_ || train_after_loads_ || training_pipeline_run_) {
+    // Train's checks, which refuse it while a test runs, and one whose
+    // preparation runs starts training when that ends: the test waits. A fit
+    // on all rows trains nothing and leaves the model in use alone.
+    if (marked_launch_ || train_after_loads_ || training_pipeline_run_ || HasActiveGraphTrainingPreparation()) {
         ShowOperationError("Cannot run test", LaunchBlocker() + ". Wait for it to finish.");
         return;
     }
