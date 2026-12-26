@@ -308,6 +308,14 @@ bool IsPipelineSourceRuntimeNode(const std::string& legacy_type_name);
 // the Validation and Test rows too.
 bool PipelineStepLearnsFromEveryRow(gui::NodeType type);
 
+// The steps that learn from the Train rows when the pipeline run marks them
+// (TrainRowsOf, TrainRowMask, Fill Missing's fit; TOFIX178 S0-g3): the
+// fit-capable nodes (IsFitCapableNode), the Target Encoder, the Outlier
+// Detector, the Text Tokenizer, Linear Solve, Portfolio Weights and the Cox
+// Model. With no marks they learn from every row. A fit-capable node in
+// Transform Only applies saved values and learns nothing (IsTransformOnly).
+bool PipelineStepLearnsFromTrainRows(gui::NodeType type);
+
 std::optional<int> ResolvePipelineRequiredInputCount(const std::string& legacy_type_name);
 
 std::vector<const char*>

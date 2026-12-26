@@ -3183,6 +3183,34 @@ bool PipelineExecutor::ExecutePipeline(const std::string& pipeline_json) {
     source_node_ids_.clear();
     for (const auto& node : nodes)
         if (node.type == "DataInput" || node.type == "FileInput") source_node_ids_.insert(node.id);
+    // The first step after each Data Input that learns from the Train rows
+    // (nearest first), for a split that cannot mark them.
+    learning_step_after_.clear();
+    if (split_policy_) {
+        std::unordered_map<int, const Node*> by_id;
+        for (const auto& node : nodes) by_id.emplace(node.id, &node);
+        for (const int source : source_node_ids_) {
+            std::set<int> seen{source};
+            std::queue<int> pending;
+            pending.push(source);
+            while (!pending.empty() && !learning_step_after_.count(source)) {
+                const auto at = by_id.find(pending.front());
+                pending.pop();
+                if (at == by_id.end()) continue;
+                for (const int next : at->second->outputs) {
+                    const auto step = by_id.find(next);
+                    if (!seen.insert(next).second || step == by_id.end()) continue;
+                    const Node& step_node = *step->second;
+                    if (step_node.runtime_type && PipelineStepLearnsFromTrainRows(*step_node.runtime_type) &&
+                        !IsTransformOnly(step_node.parameters)) {
+                        learning_step_after_.emplace(source, step_node.name);
+                        break;
+                    }
+                    pending.push(next);
+                }
+            }
+        }
+    }
 
     if (!ResolveAutomaticPreprocessingStatePaths(nodes)) {
         ReportError(Error().empty()
@@ -5916,13 +5944,14 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     }
     // Stratified by the label, or by the event column of a time-to-event
     // target (owner D7).
-    const std::string& strata_column = policy.stratify_column.empty() ? policy.label_column : policy.stratify_column;
-    const bool stratify = policy.stratified && dataset->GetArrowTable()->schema()->GetFieldIndex(strata_column) >= 0;
-    if (policy.stratified && !stratify)
-        spdlog::warn("[Pipeline] the column '{}' is not in '{}': its partition is not stratified", strata_column, name);
-    const SplitPartitionOptions split{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle,
-                                      policy.seed, stratify, "[Pipeline] Train rows of '" + name + "'",
-                                      policy.continuous_target, policy.stratify_column, policy.whole_classes};
+    const SplitPartitionOptions split =
+        SplitOptionsOf(policy, *dataset->GetArrowTable(), "[Pipeline] Train rows of '" + name + "'");
+    if (policy.stratified && !split.stratified)
+        spdlog::warn("[Pipeline] the column '{}'{} is not in '{}': its partition is not stratified",
+                     policy.stratify_column.empty() ? policy.label_column : policy.stratify_column,
+                     policy.stratify_fallback_column.empty() ? std::string()
+                                                             : " (nor '" + policy.stratify_fallback_column + "')",
+                     name);
     // A cross-validation fold marks by the fold plan; the split's test rows
     // are left out of the table.
     auto partitioned = policy.fold ? MarkFoldRows(dataset->GetArrowTable(), split, *policy.fold, split.log_context)
@@ -5933,8 +5962,24 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
             ReportError(partitioned.status().message());
             return {};
         }
-        spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): its steps learn from every row", name,
-                     partitioned.status().ToString());
+        // A step after it that learns from the Train rows would learn from
+        // every row, the Validation and Test rows too: the run stops with the
+        // reason. With none, the rows go on unmarked (training splits the
+        // steps' table itself).
+        if (const auto learner = learning_step_after_.find(input_node); learner != learning_step_after_.end()) {
+            // The way out at the Data Split: parts of whole classes need a
+            // class in every row whatever Stratified says.
+            const char* const at_the_split = policy.whole_classes ? "set the Data Split's Parts are made of to Rows"
+                                                                  : "turn the Data Split's Stratified off";
+            ReportError("'" + name + "' cannot be marked into Train, Validation and Test rows (" +
+                        partitioned.status().message() + "), and '" + learner->second +
+                        "' after it learns from the Train rows: it would learn from every row, the Validation and "
+                        "Test rows too. Fix that column in the data the Data Input reads, or " + at_the_split);
+            return {};
+        }
+        spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): no step after it learns from the Train rows, so "
+                     "its rows go on unmarked",
+                     name, partitioned.status().ToString());
         return name;
     }
     std::shared_ptr<arrow::Table> rows = partitioned.ValueOrDie();

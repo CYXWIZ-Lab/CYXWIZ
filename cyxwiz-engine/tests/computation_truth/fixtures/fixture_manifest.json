@@ -136,6 +136,12 @@
    "generator": "reference/generate_cross_attention_graph_fixtures.py",
    "generator_sha256": "2e8fe0a49e7881f8ed73924c1cfa8bc5f98f218d8408dec311d1930a4da04d07"
   },
+  "cross_validation_cox_model.json": {
+   "fixture_sha256": "669cb82c5bca1f596d18b2ae5baf2ffe0f1c266676de3525ca4a530ee2ad7bc4",
+   "generator": "reference/generate_cross_validation_cox_model_fixtures.py",
+   "generator_sha256": "0745ca046162a83f26682df696ec7d549dc7fcc3308835343457d13b76c892df",
+   "note": "reads the rows and repeat 1's folds from cross_validation_time_to_event.json (re-run this generator when that fixture changes); lifelines CoxPHFitter per fold (penalizer 0 and 0.1, Efron) on float32-rounded features, held-out concordance_index plain and per variant; one fold with a column left out. test_cross_validation_cox_model: each fold's C-index within 1e-6, coefficients within 1e-6 + 1e-6 |reference|. lifelines_k_fold is a sanity figure only (its own folds), not compared."
+  },
   "cross_validation_pytorch.json": {
    "fixture_sha256": "41f5abc4fd2e8733006ec0e3b216215bbf633d6828c4ea260a7c696d7be4a917",
    "generator": "reference/generate_cross_validation_fixtures.py",

@@ -6693,6 +6693,12 @@ int main() {
         const auto op = cyxwiz::PipelineOperatorFactory::Instance().Create(type);
         Check(op && op->LearnsFromEveryRow() == cyxwiz::PipelineStepLearnsFromEveryRow(type),
               "PipelineStepLearnsFromEveryRow disagrees with operator " + (op ? op->GetName() : std::string("?")));
+        // A fit pass learns from the Train rows (a split that cannot be made
+        // then stops the run), and no step learns both ways.
+        Check(!op || !op->NeedsFitPass() || cyxwiz::PipelineStepLearnsFromTrainRows(type),
+              "PipelineStepLearnsFromTrainRows misses operator " + (op ? op->GetName() : std::string("?")));
+        Check(!(cyxwiz::PipelineStepLearnsFromEveryRow(type) && cyxwiz::PipelineStepLearnsFromTrainRows(type)),
+              "a step learns from every row and from the Train rows: " + (op ? op->GetName() : std::string("?")));
     }
     std::cout << "Pipeline operator metadata drift guard passed\n";
     return 0;

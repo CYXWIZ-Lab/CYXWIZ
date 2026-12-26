@@ -18,9 +18,11 @@ namespace cyxwiz {
 
 namespace {
 
+// NaN (a feature left out of the fit has no standard error, z or p-value) is
+// null.
 std::shared_ptr<arrow::Array> DoubleArray(const std::vector<double>& values) {
     arrow::DoubleBuilder builder;
-    (void)builder.AppendValues(values);
+    for (const double v : values) (void)(std::isnan(v) ? builder.AppendNull() : builder.Append(v));
     std::shared_ptr<arrow::Array> array;
     (void)builder.Finish(&array);
     return array;
@@ -118,12 +120,16 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     if (!fit.success)
         return arrow::Status::Invalid(GetName() + ": " + fit.error + (split ? " (in the Train rows)" : ""));
     if (!fit.converged) spdlog::warn("CoxModel: {}", fit.not_converged);
+    // A feature with one value in every fitted row is left out (coefficient
+    // 0), and said so in the outcome line and the log.
+    const std::string left_out = CoxLeftOutNote(fit, features);
+    if (!left_out.empty()) spdlog::warn("{}: {}{}", GetName(), left_out, split ? " (in the Train rows)" : "");
 
     // Every row's risk, and the C-index of each part.
     ClassicMatrix all_x;
     int64_t all_n = 0;
     ARROW_RETURN_NOT_OK(ReadFeatureMatrix(input, features, GetName(), all_x, all_n, GetCancellationQuery()));
-    const std::vector<double> risk = CoxLogPartialHazard(all_x, fit.coef, fit.mean);
+    const std::vector<double> risk = CoxLogPartialHazard(all_x, fit.coef, fit.mean, fit.left_out);
     const std::vector<double> all_times = NumbersOf(*input, time_col_);
     const std::vector<double> all_events = NumbersOf(*input, event_col_);
     const std::vector<double> partition = split ? NumbersOf(*input, kSplitPartitionColumn) : std::vector<double>{};
@@ -151,6 +157,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     }
     // The count once: "5 iterations", or the words of a fit that stopped short.
     outcome_ = parts + " \xC2\xB7 " + (fit.converged ? CoxIterations(fit.iterations) : fit.not_converged);
+    if (!left_out.empty()) outcome_ += " \xC2\xB7 " + left_out;
 
     // The coefficients table.
     arrow::StringBuilder names;
@@ -168,9 +175,14 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     if (!model_path_.empty()) {
         ClassicTrainingData data;
         data.features = features;
+        // The features left out of the fit, by name: they add nothing to a
+        // risk the saved model gives.
+        std::vector<std::string> left_out_names;
+        for (const size_t k : fit.left_out) left_out_names.push_back(features[k]);
         const nlohmann::json parameters = {
             {"coef", fit.coef},
             {"mean", fit.mean},
+            {"left_out", left_out_names},
             {"sd", fit.sd},
             {"standard_error", fit.standard_error},
             {"penalizer", options_.penalizer},
@@ -188,8 +200,12 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
         if (!SaveClassicModelArtifact(model_path_, GetName(), data, parameters, &error))
             return arrow::Status::IOError(GetName() + ": failed to save the model: " + error);
     }
-    spdlog::info("CoxModel: fit {} rows ({} events) x {} features, {} ties, penalizer {} in {}: {}", fit.rows, fit.events,
-                 features.size(), CoxTiesName(options_.ties), options_.penalizer, CoxIterations(fit.iterations), parts);
+    // The features named, and how many of them the fit left out.
+    const std::string feature_count = std::to_string(features.size()) + (features.size() == 1 ? " feature" : " features") +
+                                      (fit.left_out.empty() ? std::string()
+                                                            : " (" + std::to_string(fit.left_out.size()) + " left out)");
+    spdlog::info("CoxModel: fit {} rows ({} events) x {}, {} ties, penalizer {} in {}: {}", fit.rows, fit.events,
+                 feature_count, CoxTiesName(options_.ties), options_.penalizer, CoxIterations(fit.iterations), parts);
     return AppendNumericPredictions(input, prediction_col_, risk, GetName());
 }
 

@@ -33,6 +33,14 @@
 // inside each group of a strata column when there is one. Repeats draw the
 // folds again, each with the next seed.
 //
+// A graph that trains nothing (no loss) and whose Data Split's training rows
+// come through a fitted model (a Cox Model: rows -> Cox Model -> Data Split;
+// TOFIX272 272.3) is cross-validated without training
+// (RunFittedModelCrossValidation): each fold runs the steps before the Data
+// Split again with its marks, so the Cox Model fits the fold's training rows
+// only, and the fold is scored by the C-index of the risk the model gives
+// its held-out rows. No epochs, so no validation part.
+//
 // It never touches TrainingManager: the trained model in use, the Training
 // Dashboard's runs and the checkpoints stay as they are.
 
@@ -129,6 +137,10 @@ struct CrossValidationRun {
     std::optional<double> best_val_c_index;
     std::optional<double> best_val_loss;
     double seconds = 0.0;
+    // What the fold's fit said of its rows (a fitted-model graph): the columns
+    // its Cox Model left out ("left out of the fit, one value in every row:
+    // 'flag' (coefficient 0)"); "" none.
+    std::string note;
 };
 
 struct CrossValidationProgress {
@@ -182,6 +194,9 @@ struct CrossValidationOutcome {
     int repeats = 1;
     bool validation_part = false;          // each fold carved a validation part
     double validation_share = 0.0;         // of a fold's training rows
+    // The folds fitted the graph's model in its data steps (a fitted-model
+    // graph): nothing trained, so no epochs.
+    bool fitted = false;
     std::vector<CrossValidationRun> runs;  // repeat by repeat, fold order; a learning curve share by share
     double seconds = 0.0;
 };
@@ -205,13 +220,59 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                                          const CrossValidationCallbacks& callbacks = {},
                                          const CrossValidationGraph* graph = nullptr);
 
+// The fitted model a graph that trains nothing is cross-validated by: its
+// Data Split's training rows come through a Cox Model (the Data Split's
+// training input or a step after it) and it has no loss. `refusal` says why
+// it cannot be (more than one Cox Model before the Data Split). None for a
+// graph that trains (a loss: a Cox Model before its Data Split refits per
+// fold through RunCrossValidation) or has no Cox Model before its Data Split.
+struct FittedModelStep {
+    int node = -1;  // the Cox Model
+    std::string name;
+    std::string time_column, event_column;
+    std::string risk_column = "risk";
+    std::string refusal;
+};
+std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>& nodes,
+                                                 const std::vector<gui::NodeLink>& links);
+
+// The column whose shares a fitted-model cross-validation's folds keep when
+// stratified, read from the Data Input's table: the Cox Model's event column
+// when the table has it, else the Data Input's own Event column when it has
+// that (a data step renames the event), else "" (the steps make the event:
+// the folds keep no event shares).
+std::string FittedFoldEventsColumn(const arrow::Table& table, const FittedModelStep& step, const gui::MLNode& source);
+
+// The one Data Input the steps before `feeder` read (`source`, nullptr when
+// none); false with `error` when they read more than one, since the folds
+// run them again from one table's rows. A Data Input straight on the Data
+// Split's Test pin is not one of them. The folds view reads the same one.
+bool OneTrainingSource(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int feeder,
+                       const gui::MLNode*& source, std::string& error);
+
+// Cross-validates a fitted-model graph (FittedModelStepOf) without training:
+// for each fold the steps before the Data Split run again with its marks
+// (PrepareStepResult with a StepRunOverride: no prepared-data cache, every
+// file under a scratch folder, the project untouched), the Cox Model fits the
+// fold's training rows, and the fold's score is the C-index of its held-out
+// rows' risk (inside each group of `settings.strata_column` when set; there is
+// no Cox Loss to take one from). The rows are the training input's (one Data
+// Input, in memory) less the graph's test rows. Refused in words: a graph
+// that is not one, a learning curve, a validation part asked for (On), and
+// as RunCrossValidation refuses (folds, repeats, given folds, too few events
+// for the folds, a strata column the table lacks). Blocking: run it on a task.
+CrossValidationOutcome RunFittedModelCrossValidation(const CrossValidationGraph& graph,
+                                                     const CrossValidationSettings& settings,
+                                                     const CrossValidationCallbacks& callbacks = {});
+
 // The outcome's columns, one value per training, as the published table and
 // Export CSV hold them: repeat, fold, share, train_rows, val_rows; with a
 // validation part fit_val_rows and best_epoch; the held-out scores (classes:
 // val_accuracy, val_macro_f1, val_loss; numbers: val_mae, val_rmse, val_r2;
 // time to event: val_events, val_c_index, one val_c_index_<stratum> per
 // stratum and, with a validation part, best_val_c_index); for a learning
-// curve the training rows' scores (train_...); epochs, seconds.
+// curve the training rows' scores (train_...); epochs (not for a fitted-model
+// graph: nothing trained), seconds.
 struct OutcomeColumn {
     std::string name;
     bool whole = false;  // whole numbers

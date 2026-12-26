@@ -40,7 +40,7 @@ struct CrossValidationView {
     std::vector<std::string> pills;     // other scores, range, best epoch, events per fold, time
     std::string sentence;               // what to expect, and the single test beside it
     std::string rows_line;              // "1,275 rows used (781 events); the graph's 225 test rows were left out."
-    std::string note;                   // a fold that stands out; a stratum lower in most folds
+    std::string note;                   // a fold that stands out; a stratum lower in most folds; what folds' fits left out
     // The fold table: headers, the rows the repeat filter shows, and their
     // mean row (it follows the filter). A flagged row's cell `watch_column`
     // is the score that stands out.
@@ -155,9 +155,11 @@ std::string OutcomeCsv(const CrossValidationOutcome& outcome);
 // What the open graph is cross-validated as, from its nodes (for the
 // settings row before a run): the target's kind (a Cox Loss: time to event;
 // MSE, L1, Smooth L1 or Huber: numbers; else classes), the Cox Loss's strata
-// column, the validation part's share and the Data Split's test share. MainWindow adds
-// the training table's columns and its events (time to event), when the
-// table is in memory.
+// column, the validation part's share and the Data Split's test share. A
+// graph that trains nothing and whose Data Split's rows come through a Cox
+// Model is time to event too, `fitted` (FittedModelStepOf: no epochs, so no
+// validation part). MainWindow adds the training table's columns and its
+// events (time to event), when the table is in memory.
 struct GraphTarget {
     CrossValidationTarget kind = CrossValidationTarget::Classes;
     std::string loss_strata_column;
@@ -168,8 +170,15 @@ struct GraphTarget {
     double split_test = 0.0;        // the Data Split's test share of all rows
     std::vector<std::string> columns;   // the training table's columns (strata choices)
     std::optional<int64_t> events;      // events among the rows the folds would use
+    std::optional<FittedModelStep> fitted;  // the Cox Model the folds fit, for a graph that trains nothing
+    // For a graph that trains nothing: the column the folds keep the event
+    // shares of, read from the Data Input's table (FittedFoldEventsColumn);
+    // "" when the data steps make the event and the Data Input's rows hold no
+    // event column of their own. Unset while the table is not loaded (the
+    // line then says the shares are kept if the rows hold an event column).
+    std::optional<std::string> fold_events_column;
 };
-GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes);
+GraphTarget GraphTargetOf(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
 
 // Why Run cannot start with these settings (M7), or "": a time-to-event
 // graph whose smallest fold would hold fewer than 2 events, from the events

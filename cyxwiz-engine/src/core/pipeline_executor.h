@@ -332,6 +332,10 @@ private:
     std::optional<TrainingSplitPolicy> split_policy_;
     std::string split_policy_key_;            // in each step's change hash
     std::set<int> source_node_ids_;           // the run's Data Inputs
+    // A Data Input -> the first step after it that learns from the Train
+    // rows (PipelineStepLearnsFromTrainRows, not in Transform Only): a split
+    // that cannot mark its rows then stops the run (PartitionedSource).
+    std::map<int, std::string> learning_step_after_;
     std::mutex partitioned_mutex_;
     // source + policy -> the partitioned copy, with the tables it was made from
     // (the source, then any supplied Validation / Test rows joined to it). The
