@@ -1,6 +1,7 @@
 #include "pipeline_runtime_capabilities.h"
 #include "data_input_formats.h"
 #include "data_convert_formats.h"
+#include "fitted_state_link.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -1923,6 +1924,22 @@ bool PipelineStepLearnsFromEveryRow(gui::NodeType type) {
         case NodeType::LogisticRegressionNode:
         case NodeType::SVMClassifier:
         case NodeType::SVMRegressor:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool PipelineStepLearnsFromTrainRows(gui::NodeType type) {
+    using gui::NodeType;
+    if (IsFitCapableNode(type)) return true;
+    switch (type) {
+        case NodeType::TargetEncoder:
+        case NodeType::OutlierDetector:
+        case NodeType::TextTokenizer:
+        case NodeType::LinearSolve:
+        case NodeType::PortfolioWeights:
+        case NodeType::CoxModel:
             return true;
         default:
             return false;

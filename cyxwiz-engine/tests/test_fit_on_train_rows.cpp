@@ -6,7 +6,8 @@
 // scikit-learn 1.8 fitted on the Train rows (StandardScaler, TfidfVectorizer
 // with norm=None, CountVectorizer) and from the smoothing formula on the
 // Train rows (TargetEncoder). Steps that rebuild the table row for row carry
-// the partition; exports leave it out.
+// the partition; exports leave it out. A stratified split that cannot be
+// made stops a run whose step learns from the Train rows, with the reason.
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/data_registry.h"
@@ -824,6 +825,57 @@ void CheckLinearSteps() {
     fs::remove(comma_state);
 }
 
+// A stratified split that cannot be made (a label with an empty cell): the
+// run stops with the reason when a step after the Data Input learns from the
+// Train rows (it would learn from every row, the Validation and Test rows
+// too), and goes on with the rows unmarked when no step learns.
+void CheckSplitThatCannotBeMade() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_test_fit_on_train_rows_unsplit";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path csv_path = dir / "rows.csv";
+    {
+        std::ofstream csv(csv_path, std::ios::binary);
+        csv << "a,y\n";
+        for (int i = 1; i <= 20; ++i) {
+            csv << i * i << ',';
+            if (i != 7) csv << i % 2;
+            csv << '\n';
+        }
+    }
+    const auto pipeline = [&](const nlohmann::json& step) {
+        nlohmann::json j;
+        j["nodes"] = nlohmann::json::array(
+            {{{"id", 1}, {"type", "DataInput"}, {"name", "Rows"},
+              {"parameters", {{"source_type", "file"}, {"file_path", csv_path.string()}, {"type", "csv"},
+                              {"has_header", "true"}, {"delimiter", ","}, {"label_column", "y"},
+                              {"force_disk_backed", "false"}}}},
+             step});
+        j["links"] = nlohmann::json::array({{{"start_node", 1}, {"end_node", 2}}});
+        j["training_split"] = {{"label_column", "y"}, {"train", 0.8}, {"val", 0.1}, {"test", 0.1},
+                               {"seed", 42}, {"stratified", true}, {"shuffle", true}};
+        return j.dump();
+    };
+    PipelineExecutor learning;
+    const bool ran = learning.ExecutePipeline(
+        pipeline({{"id", 2}, {"type", "StandardScaler"}, {"name", "Scale"}, {"parameters", {{"columns", "a"}}}}));
+    const std::string error = learning.GetLastError();
+    Check(!ran && error.find("'y'") != std::string::npos && error.find("'Scale'") != std::string::npos &&
+              error.find("Stratified") != std::string::npos,
+          "a split that cannot be made stops a run whose step learns from the Train rows, with the reason: " + error);
+    PipelineExecutor filtering;
+    Check(filtering.ExecutePipeline(pipeline({{"id", 2}, {"type", "FilterRows"}, {"name", "Drop Missing"},
+                                              {"parameters", {{"condition", "y IS NOT EMPTY"}}}})),
+          "with no step that learns, the run goes on: " + filtering.GetLastError());
+    const auto it = filtering.NodeResults().find(2);
+    const auto dataset = it == filtering.NodeResults().end() ? nullptr : DataRegistry::Instance().GetArrowDataset(it->second);
+    Check(dataset && dataset->GetArrowTable() && dataset->GetNumRows() == 19 &&
+              dataset->GetArrowTable()->schema()->GetFieldIndex(kSplitPartitionColumn) < 0,
+          "and its 19 rows are not marked (training splits them itself)");
+    fs::remove_all(dir, ec);
+}
+
 int main() {
     CheckOperators();
     CheckPCA();
@@ -831,6 +883,7 @@ int main() {
     CheckLinearSteps();
     CheckSolveAndProjection();
     CheckExecutor();
+    CheckSplitThatCannotBeMade();
     CheckRemoveDuplicatesAcrossSplit();
     CheckSuppliedInputs();
     std::cout << "fit on Train rows: scaler, target encoder, PCA, Truncated SVD, Whitening, Linear Solve, TF-IDF, count and tokenizer learn from the Train rows "
