@@ -3835,7 +3835,7 @@ bool MainWindow::StartTrainingPipelineRun(const std::vector<MLNode>& nodes, cons
     training_pipeline_run_ = TrainingPipelineRun{node_editor_->GetDataPipelineTask(), feeder,
                                                  cyxwiz::ProjectManager::Instance().GetProjectRoot()};
     spdlog::info("Train: running the data steps before the Data Split first; training starts when they end");
-    if (training_plot_panel_) {
+    if (training_plot_panel_ && LaunchShowsOnDashboard()) {
         training_plot_panel_->SetPreparationState(true, "Running the data steps before training...", 0.01f);
         training_plot_panel_->SetVisible(true);
     }
@@ -3890,7 +3890,9 @@ void MainWindow::PollTrainingPipelineRun() {
                                           "The data steps before the Data Split failed: " + why,
                                           cyxwiz::errors::Training::InvalidTrainingSetup});
         ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, "the data steps failed");
-        if (training_plot_panel_) training_plot_panel_->SetPreparationFailed("The data steps failed: " + why);
+        // Only a dashboard this launch put in its preparation state.
+        if (training_plot_panel_ && training_plot_panel_->IsPreparing())
+            training_plot_panel_->SetPreparationFailed("The data steps failed: " + why);
         EndTrainLaunch("Not started: the data steps before the Data Split failed.");
         return;
     }
@@ -4302,6 +4304,10 @@ bool MainWindow::TrainPressRefused() const {
     return true;
 }
 
+bool MainWindow::LaunchShowsOnDashboard() const {
+    return !marked_launch_ || (marked_launch_->all_rows && !marked_launch_->without_training);
+}
+
 void MainWindow::ShowTrainingDashboard() {
     if (!training_plot_panel_) return;
     training_plot_panel_->SetVisible(true);
@@ -4683,11 +4689,10 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
     }
     if (const std::string loading = StartDataInputLoads(nodes, links, readers); !loading.empty()) {
         train_after_loads_ = true;
-        // A cross-validation that trains nothing leaves the Training
-        // Dashboard as it is (the last run's figures): its own view says the
-        // data loads.
-        if (marked && marked->without_training) {
-            spdlog::info("{}: loading {} first; the folds start when it is loaded", marked->what, loading);
+        // Only Train's own run shows on the Training Dashboard: a launch for
+        // another runner and a fit that trains nothing leave it as it is.
+        if (!LaunchShowsOnDashboard()) {
+            spdlog::info("{}: loading {} first; it starts when it is loaded", marked->what, loading);
         } else {
             spdlog::info("Train: loading {} first; training starts when it is loaded", loading);
             if (training_plot_panel_) {

@@ -258,6 +258,12 @@ private:
     // question would be taken for that launch's own continuation: refused
     // (and logged) until it started or stopped.
     bool TrainPressRefused() const;
+    // The launch under way is Train's own run (a plain Train, or Train on
+    // all rows): the Training Dashboard shows it. A launch marked for another
+    // runner (a cross-validation, a learning curve, a search) and a fit that
+    // trains nothing leave the Dashboard as it is, the last run's figures:
+    // their own view says the data loads or the data steps run.
+    bool LaunchShowsOnDashboard() const;
     // Train's launch ends here and does not come back: the picked resume
     // checkpoint is dropped (pending_resume_from_), and a marked launch
     // still waiting hears why it did not start.
