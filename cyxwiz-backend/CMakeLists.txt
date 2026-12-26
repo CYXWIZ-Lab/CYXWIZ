@@ -6,17 +6,8 @@ project(cyxwiz-backend VERSION 0.1.0)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
 # ArrayFire is required: every computation runs on it (its CUDA, OpenCL or CPU
-# backend; TOFIX140). Download from: https://arrayfire.com/download
+# backend; TOFIX140). INSTALL.md has the version and its download.
 find_package(ArrayFire QUIET)
-# ArrayFire 3.10.1's Windows installer names its libraries RelWithDebInfo
-# (3.10.0: Release), which vcpkg's toolchain does not map MinSizeRel to, and
-# Visual Studio generates that configuration too.
-foreach(library af afcpu afcuda afopencl afoneapi)
-    if(TARGET ArrayFire::${library})
-        set_target_properties(ArrayFire::${library} PROPERTIES
-            MAP_IMPORTED_CONFIG_MINSIZEREL "MinSizeRel;Release;RelWithDebInfo")
-    endif()
-endforeach()
 if(NOT ArrayFire_FOUND)
     message(FATAL_ERROR
         "ArrayFire is required: the backend computes on ArrayFire only (its CPU "
@@ -24,6 +15,11 @@ if(NOT ArrayFire_FOUND)
         "its CMake package directory.")
 endif()
 message(STATUS "ArrayFire found: ${ArrayFire_DIR}")
+if(WIN32)
+    include(CyxWizArrayFireWindows)
+    get_filename_component(CYXWIZ_ARRAYFIRE_ROOT "${ArrayFire_DIR}/.." ABSOLUTE)
+    cyxwiz_refuse_arrayfire_dll_conflict("${CYXWIZ_ARRAYFIRE_ROOT}")
+endif()
 # Find other packages
 find_package(fmt CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)

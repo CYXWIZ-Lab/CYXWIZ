@@ -131,7 +131,7 @@ Builds use CMake presets and vcpkg for dependencies; ArrayFire 3.10 is installed
 | --- | --- | --- | --- |
 | Compiler | Visual Studio 2022 or 2026 with **Desktop development with C++** | GCC or Clang with C++20 (`build-essential`) | Xcode Command Line Tools |
 | Build tools | Git, CMake 3.20+ (4.2+ for Visual Studio 2026) | Git, CMake 3.20+, Ninja | Git, CMake 3.20+, Ninja |
-| ArrayFire 3.10 | [Windows installer](https://arrayfire.com/download/) | `ArrayFire.sh` installer, e.g. into `/opt` | `brew install arrayfire` |
+| ArrayFire 3.10.0 | [Windows installer](https://arrayfire.gateway.scarf.sh/windows/3.10.0/ArrayFire.exe) (1.3 GB); not 3.10.1, see below | `ArrayFire.sh` installer, e.g. into `/opt` | `brew install arrayfire` |
 | Python (optional scripting) | 3.12 or 3.13 | 3.12 or 3.13 | 3.12 or 3.13 |
 
 **Linux packages** (Ubuntu 22.04 names, as used by CI; Arch Linux names are in [INSTALL.md](INSTALL.md#linux-packages)):
@@ -146,6 +146,8 @@ chmod +x ArrayFire.sh && sudo ./ArrayFire.sh --include-subdir --prefix=/opt
 ```
 
 The ArrayFire installer is 3.9 GB, served from Amazon S3; on networks where S3 is slow it can take days. [INSTALL.md](INSTALL.md#arrayfire-from-source-linux) builds the CPU backend from ArrayFire's GitHub source release instead (84 MB, about an hour).
+
+**ArrayFire on Windows:** take 3.10.0 from the link in the table. ArrayFire's download page offers 3.10.1, which brings `fmt.dll` and `spdlog.dll` in other versions than the Engine's: an Engine built with it does not start, so the build refuses it. Let the installer add ArrayFire to `PATH`.
 
 **macOS packages:**
 
@@ -207,13 +209,19 @@ For direct CMake presets, a fast edit/build loop, every build option, backend-on
 
 Scripting needs a Python 3.12 with its `venv` module on the system ([INSTALL.md](INSTALL.md#python-312-for-scripting-linux) has the Linux packages and a source build). ArrayFire's libraries must be on the library search path at run time (on Windows, `af.dll` and the backend DLLs you use; the ArrayFire installer can add them to `PATH`). On Linux, when ArrayFire is not in a system folder, add its `lib` folder: `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib ./build/linux-release/bin/cyxwiz-engine`. The Server Node runs as `cyxwiz-server-gui` or `cyxwiz-server-daemon` from the same `bin` folder.
 
-Tests use Catch2 and CTest:
+Tests use Catch2 and CTest. The wrapper's build folder has them set up; the wrapper builds only the programs you asked for, so build the tests first:
 
 ```powershell
-cmake --preset windows-debug -DCYXWIZ_BUILD_TESTS=ON
-cmake --build --preset windows-debug
-ctest --test-dir build -C Debug --output-on-failure
+# the core tests
+cmake --build build/windows-release --config Release --target cyxwiz-tests --parallel 4
+ctest --test-dir build/windows-release -C Release -R CyxWizCoreTests --output-on-failure
+
+# every test program
+cmake --build build/windows-release --config Release --parallel 4
+ctest --test-dir build/windows-release -C Release --output-on-failure
 ```
+
+On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`.
 
 Tests prove only the paths and device placements they exercise. Hardware acceleration is shown by runtime placement evidence and verified device routes, not by a GPU preference in the interface.
 

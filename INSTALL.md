@@ -9,7 +9,7 @@ CyxWiz is pre-release software. Signed alpha installers are published on the [Re
 - a C++20 compiler: Visual Studio 2022 or 2026 with **Desktop development with C++** on Windows, GCC or Clang on Linux, Xcode Command Line Tools on macOS
 - Ninja on Linux and macOS (the presets use it)
 - platform OpenGL/GLFW development libraries
-- ArrayFire 3.10 for the desktop Engine runtime
+- ArrayFire 3.10.0 for the desktop Engine runtime (on Windows [this installer](https://arrayfire.gateway.scarf.sh/windows/3.10.0/ArrayFire.exe), not 3.10.1: see [Troubleshooting](#troubleshooting))
 - about 25 GB of free disk space, and several hours, for the first build with its vcpkg libraries
 
 Python scripting is optional; CMake accepts Python 3.12 or 3.13 (3.12 is preferred).
@@ -268,13 +268,19 @@ Windows multi-configuration builds place them under `bin/Debug` or `bin/Release`
 
 ## Tests
 
+In the build folder of `build.bat` or `build.sh`:
+
 ```powershell
-cmake --preset windows-debug -DCYXWIZ_BUILD_TESTS=ON
-cmake --build --preset windows-debug
-ctest --test-dir build -C Debug --output-on-failure
+# the core tests
+cmake --build build/windows-release --config Release --target cyxwiz-tests --parallel 4
+ctest --test-dir build/windows-release -C Release -R CyxWizCoreTests --output-on-failure
+
+# every test program
+cmake --build build/windows-release --config Release --parallel 4
+ctest --test-dir build/windows-release -C Release --output-on-failure
 ```
 
-Use the matching preset on Linux and macOS (no `-C`). Tests prove only the paths and device placements they exercise.
+On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. A tree you configured yourself needs `-DCYXWIZ_BUILD_TESTS=ON`. Tests prove only the paths and device placements they exercise.
 
 ## Troubleshooting
 
@@ -292,6 +298,7 @@ A new Release tree of `build.bat` and `build.sh` gets the release libraries only
 
 Specific messages:
 
+- **"The ArrayFire in ... brings its own fmt.dll"**, or a program that stops with "entry point not found" (0xC0000139): ArrayFire 3.10.1 for Windows is installed. Its `fmt.dll` and `spdlog.dll` have the names of the Engine's and other versions, and Windows loads the Engine's for both. Uninstall it, install [ArrayFire 3.10.0](https://arrayfire.gateway.scarf.sh/windows/3.10.0/ArrayFire.exe) and build again; the libraries vcpkg has built are kept.
 - **"error: building <library> failed with: BUILD_FAILED"** on a drive that is nearly full: vcpkg does not say that the space ran out, and offers to report a bug. `build.bat` and `build.sh` name the free space when it is low. Free some and run the same command again; the libraries built so far are kept.
 - **"detected dubious ownership in repository"** from Git on Windows: the drive is exFAT or FAT32, which record no owner. Clone to an NTFS drive, or run the `git config --global --add safe.directory <path>` line Git prints.
 - **"could not find any instance of Visual Studio"** after vcpkg has built its libraries: the build tree asks for a Visual Studio that is not installed. Run `build.bat --clean`; the libraries come back from vcpkg's cache.

@@ -20,6 +20,10 @@ endif()
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.5 AND NOT DEFINED ENV{VCPKG_FORCE_SYSTEM_BINARIES})
     set(ENV{VCPKG_FORCE_DOWNLOADED_BINARIES} 1)
 endif()
+if(CMAKE_HOST_WIN32 AND NOT CYXWIZ_BUILD_INSTALLER_ONLY)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CyxWizArrayFireWindows.cmake")
+    cyxwiz_check_arrayfire_before_libraries()
+endif()
 
 project(CyxWiz
     VERSION 0.1.0

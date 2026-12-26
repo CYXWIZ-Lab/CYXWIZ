@@ -26,7 +26,7 @@ short path through it.
 - A C++20 compiler: Visual Studio 2022 or 2026 with **Desktop development with
   C++** on Windows, GCC or Clang on Linux, the Xcode Command Line Tools on
   macOS. Linux and macOS also need Ninja.
-- **ArrayFire 3.10**, installed separately. Every build that includes the
+- **ArrayFire 3.10.0**, installed separately (not 3.10.1 on Windows). Every build that includes the
   backend needs it; configure fails without it. Only the standalone
   installer build (`CYXWIZ_BUILD_INSTALLER_ONLY=ON`) works without it.
 - Optional: Python 3.12 or 3.13 for scripting (3.12 preferred), the CUDA
