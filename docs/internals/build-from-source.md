@@ -47,8 +47,9 @@ short path through it.
    .\setup.bat
    ```
 
-   The commit fixes the CMake that builds the libraries (3.31). With the
-   newest vcpkg, which brings CMake 4.5, `boost-locale` 1.89 does not build.
+   That vcpkg brings CMake 3.31, and the build makes vcpkg use it when the
+   CMake you installed is 4.5 or newer: `boost-locale` 1.89 does not configure
+   with CMake 4.5.
 
    On Linux and macOS run `chmod +x setup.sh build.sh && ./setup.sh`. On
    Windows, work in your Visual Studio's **Developer Command Prompt** so the

@@ -4,4 +4,4 @@ page: internals/build-from-source.md
 
 Building from source works with Visual Studio 2022 as well as 2026: `setup.bat`, `build.bat` and the Visual Studio presets take the newest one installed. `setup.bat` names the version it found, sees a Python 3.12 or 3.13 that only the `py` launcher knows, and stops when vcpkg could not be fetched. `-j N` limits the vcpkg libraries too, and a library's build files are removed once it is installed, so the first build needs much less disk space.
 
-`setup.bat` and `setup.sh` now take vcpkg at the commit the project's libraries are pinned to. Before, they took the newest vcpkg, whose CMake 4.5 stopped a first build at `boost-locale`.
+`setup.bat` and `setup.sh` now take vcpkg at the commit the project's libraries are pinned to. Before, they took the newest vcpkg, whose CMake 4.5 stopped a first build at `boost-locale`. An installed CMake 4.5 or newer no longer stops it there either: vcpkg then builds the libraries with its own CMake.

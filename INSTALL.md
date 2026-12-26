@@ -107,7 +107,7 @@ cd CYXWIZ
 .\setup.bat          # Linux/macOS: chmod +x setup.sh build.sh && ./setup.sh
 ```
 
-The setup script checks the toolchain, and clones and bootstraps vcpkg in the repository root when necessary. It takes vcpkg at the `builtin-baseline` commit in [vcpkg.json](vcpkg.json), which fixes the CMake that builds the libraries (3.31). A `vcpkg` folder you already have is left as it is, with a warning when it is at another commit. The script does not install the dependency manifest into a second global tree. The first CMake configure for a build directory validates the manifest and restores packages into that build tree. A populated vcpkg binary cache avoids rebuilding dependency sources, although restoring large cached packages can still take several minutes.
+The setup script checks the toolchain, and clones and bootstraps vcpkg in the repository root when necessary. It takes vcpkg at the `builtin-baseline` commit in [vcpkg.json](vcpkg.json), which brings CMake 3.31 to build the libraries with. When the CMake you installed is 4.5 or newer, the build has vcpkg use its own, because `boost-locale` 1.89 does not configure with 4.5. A `vcpkg` folder you already have is left as it is, with a warning when it is at another commit. The script does not install the dependency manifest into a second global tree. The first CMake configure for a build directory validates the manifest and restores packages into that build tree. A populated vcpkg binary cache avoids rebuilding dependency sources, although restoring large cached packages can still take several minutes.
 
 ## Wrapper scripts
 

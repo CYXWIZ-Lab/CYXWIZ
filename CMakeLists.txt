@@ -11,6 +11,11 @@ endif()
 if(NOT DEFINED VCPKG_INSTALL_OPTIONS)
     set(VCPKG_INSTALL_OPTIONS --clean-buildtrees-after-build --clean-packages-after-build)
 endif()
+# vcpkg builds with the installed CMake when that is newer than its own (3.31),
+# and boost-locale 1.89 does not configure with CMake 4.5: vcpkg then takes its own.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.5 AND NOT DEFINED ENV{VCPKG_FORCE_SYSTEM_BINARIES})
+    set(ENV{VCPKG_FORCE_DOWNLOADED_BINARIES} 1)
+endif()
 
 project(CyxWiz
     VERSION 0.1.0
