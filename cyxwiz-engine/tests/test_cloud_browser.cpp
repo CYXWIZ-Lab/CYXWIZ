@@ -92,6 +92,9 @@ struct CloudLifetimeTestAccess {
         return !d.cloud_datasets_task_ && !d.cloud_files_task_;
     }
     cyxwiz::cloud_source_view::View View() const { return cyxwiz::cloud_source_view::Build(d.CloudInput()); }
+    const std::vector<cyxwiz::cloud_source_view::DatasetRow>& Rows() const { return d.cloud_datasets_; }
+    const std::string& Chosen() const { return d.cloud_selected_dataset_; }
+    void Draw() { d.RenderCloudSource(); }
     void Choose(const std::string& dataset, const std::string& file) {
         d.cloud_selected_dataset_ = dataset;
         d.cloud_selected_file_ = file;
@@ -833,9 +836,10 @@ void DatasetManager() {
     gui::CloudDatasetManagerPanel panel;
     panel.SetVisible(true);
     panel.SetDataStreamClient(&client);
-    std::vector<network::CloudDatasetInfo> listed;
-    Check(client.ListDatasets(listed) && listed.at(0).id == "valves" && listed[0].schema_json.empty(), "a dataset of the list");
-    panel.SetDataset(listed[0]);
+    network::AccountDatasets account;
+    Check(client.ListDatasets(account) && account.datasets.at(0).id == "valves" && account.datasets[0].schema_json.empty(),
+          "a dataset of the list");
+    panel.SetDataset(account.datasets[0]);
     Drawn(panel, 420.0f, window);
     ImGuiTabBar* tabs = ImGui::GetCurrentContext()->TabBars.GetByIndex(0);
     ImGui::TabBarQueueFocus(tabs, &tabs->Tabs[1]);
@@ -909,9 +913,10 @@ void ApplyInDataInput(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& pa
         list(input);
         const auto shown = input.View();
         Check(shown.can_apply, std::string("public data can be applied, ") + time + ": " + shown.apply_blocked_reason);
-        Check(std::count_if(shown.datasets.begin(), shown.datasets.end(), [](const auto& row) {
-                  return row.selected && row.name == "bearing-vibration" && row.trust == "Unknown source";
+        Check(std::count_if(input.Rows().begin(), input.Rows().end(), [&](const auto& row) {
+                  return row.id == input.Chosen() && row.name == "bearing-vibration" && row.trust == "Unknown source";
               }) == 1, "it is chosen in the list, and not called one's own");
+        Same(shown.dataset_name, "bearing-vibration", "and its name is in the field");
     }
     input.Apply();
     Same(node.parameters["dataset_name"], "readings", "a job needs this name");
@@ -950,12 +955,40 @@ void ApplyInDataInput(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& pa
     gui::DataInputDialog own_dialog(&own);
     gui::CloudLifetimeTestAccess own_input{own_dialog};
     list(own_input);
-    const auto shown = own_input.View();
+    const auto& rows = own_input.Rows();
     const auto is_own = [](const auto& row) { return row.trust == "Self"; };
-    Check(shown.can_apply && std::count_if(shown.datasets.begin(), shown.datasets.end(), is_own) == 4 + 120, "every own dataset");
-    Check(std::is_partitioned(shown.datasets.begin(), shown.datasets.end(), is_own), "before what others share");
-    Check(shown.datasets.size() == 4 + 120 + 1 + 150, "which is all there too");
+    Check(own_input.View().can_apply && std::count_if(rows.begin(), rows.end(), is_own) == 4 + 120, "every own dataset");
+    Check(std::is_partitioned(rows.begin(), rows.end(), is_own), "before what others share");
+    Check(rows.size() == 4 + 120 + 1 + 150, "which is all there too");
     gateway.service.With([&](auto& g) { g.datasets = before; });
+}
+
+// The Data Input's dataset field with a long list: it opens, and the row that is
+// clicked is the one that is chosen.
+void PickFirst(gui::CloudBrowserPanel& panel, gui::CloudLifetimeTestAccess& input) {
+    const std::string dataset = input.Rows().at(0).id, name = input.Rows()[0].name;
+    Check(input.Chosen() != dataset, "another one is chosen before");
+    const auto draw = [&] {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(900, 500));
+        ImGui::Begin("###DataInput");
+        ImGui::TextUnformatted("Source");
+        input.Draw();
+        ImGui::End();
+        ImGui::Render();
+    };
+    draw();
+    const ImGuiID table = ImHashStr("##cloud_pick", 0, ImGui::FindWindowByName("###DataInput")->ID);
+    ImGui::ActivateItemByID(ImHashStr("##cloud_dataset", 0, table));
+    for (int frame = 0; frame < 3; ++frame) draw();
+    auto& open = ImGui::GetCurrentContext()->OpenPopupStack;
+    Check(open.Size == 1 && open.back().Window, "the list is open");
+    ImGui::ActivateItemByID(ImHashStr(name.c_str(), 0, ImHashStr(dataset.c_str(), 0, open.back().Window->ID)));
+    for (int frame = 0; frame < 3; ++frame) draw();
+    Same(input.Chosen(), dataset, "the row that was clicked");
+    Check(Until(panel, [&] { return input.Listed(); }), "its files arrive");
+    Same(input.View().dataset_name, name, "and its name is in the field");
 }
 
 // The files' paths with the bucket's name (valves) and without it (leaves).
@@ -1159,6 +1192,18 @@ void ManyDatasets(cloud_fixture::Server& gateway, gui::CloudBrowserPanel& panel)
     a.Search("theirs-5090");
     Check(Has(Drawn(panel), cut), "a search that finds nothing says so too");
     a.Search("");
+    // The Data Input's list ends there too, and says it with the same words.
+    gui::MLNode node = DataInputFor("many-249", "own-file");
+    gui::DataInputDialog dialog(&node);
+    gui::CloudLifetimeTestAccess input{dialog};
+    input.List();
+    Check(Until(panel, [&] { return input.Listed(); }), "the Data Input's list arrives");
+    Check(input.Rows().size() == 5000 && std::count_if(input.Rows().begin(), input.Rows().end(), [](const auto& row) {
+              return row.trust == "Self";
+          }) == own, "a long list ends, with all of one's own datasets in it");
+    Check(Has(input.View().datasets_hint, cut) && !Has(input.View().datasets_hint, "search"),
+          "and the dialog says so: " + input.View().datasets_hint);
+    PickFirst(panel, input);
     ShowTab(1);
     Check(!Has(Drawn(panel), "are listed here"), "it is about one's own list");
     ShowTab(0);
@@ -1257,7 +1302,8 @@ void OlderServer(Accounts& accounts) {
         gui::CloudLifetimeTestAccess input{dialog};
         input.List();
         Check(Until(panel, [&] { return input.Listed(); }), "the Data Input's lists arrive");
-        const auto rows = input.View().datasets;
+        const auto& rows = input.Rows();
+        Check(rows.size() == 4 + 220 + (dataset == std::string("bearing") ? 1u : 0u), "every page is in the Data Input");
         const auto row = std::find_if(rows.begin(), rows.end(), [&](const auto& r) { return r.id == dataset; });
         Check(row != rows.end(), std::string("the Data Input's dataset is listed: ") + dataset);
         Same(row->trust, trust, std::string("whose it is: ") + dataset);

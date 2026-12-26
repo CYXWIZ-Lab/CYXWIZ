@@ -2,7 +2,7 @@ syntax = "proto3";
 
 // CyxCloud gateway's DataStreamService, as the gateway serves it (package
 // cyxcloud.datastream). This file is a copy of cyx_cloud/cyxcloud-protocol/
-// proto/datastream.proto (cyx_cloud commit 5d41ddd, 2026-12-26); keep it
+// proto/datastream.proto (cyx_cloud commit 44da77b, 2026-12-26); keep it
 // identical to that file - gRPC routes by package and service name
 // (TOFIX164 slice 1c).
 
@@ -116,7 +116,7 @@ message DatasetInfo {
     bytes content_hash = 7;
     TrustLevel trust_level = 8;
     bytes signature = 9;
-    string schema_json = 10;
+    string schema_json = 10;        // Empty in a list of datasets
     int32 version = 11;
     int64 created_at = 12;          // Unix timestamp
     int64 updated_at = 13;          // Unix timestamp
@@ -145,7 +145,7 @@ message DatasetFileInfo {
 // ============================================================================
 
 message ListDatasetsRequest {
-    int32 limit = 1;                // Max results (default: 100)
+    int32 limit = 1;                // Max results; 0 = all
     int32 offset = 2;               // Pagination offset
     bool include_shared = 3;        // Include datasets shared with user
     int32 max_trust_level = 4;      // Filter by trust level
@@ -283,7 +283,7 @@ message RemoveDatasetShareResponse {
 // ============================================================================
 
 message ListPublicDatasetsRequest {
-    string name_filter = 1;         // Optional name filter
+    string name_filter = 1;         // Only data whose name, description or publisher holds this text
 }
 
 message ListPublicDatasetsResponse {

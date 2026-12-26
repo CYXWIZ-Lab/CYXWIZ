@@ -356,7 +356,8 @@ private:
     std::shared_ptr<CloudListTask> cloud_datasets_task_;
     std::shared_ptr<CloudListTask> cloud_files_task_;
     bool cloud_listed_ = false;
-    std::vector<cyxwiz::cloud_source_view::DatasetIn> cloud_datasets_;
+    std::vector<cyxwiz::cloud_source_view::DatasetRow> cloud_datasets_;  // drawn as they are
+    std::string cloud_left_out_;  // that the list does not hold all datasets
     std::vector<cyxwiz::cloud_source_view::FileIn> cloud_files_;
     std::string cloud_files_of_;
     std::string cloud_datasets_error_;

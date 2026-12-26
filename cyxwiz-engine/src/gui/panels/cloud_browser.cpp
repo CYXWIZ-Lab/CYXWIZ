@@ -19,8 +19,6 @@ namespace view = cyxwiz::cloud_datasets_view;
 
 namespace {
 
-
-constexpr size_t kMaxRows = 5000;
 constexpr auto kTypingPause = std::chrono::milliseconds(300);
 
 }  // namespace
@@ -167,24 +165,7 @@ void CloudBrowserPanel::Start(Job job) {
 CloudBrowserPanel::MineAnswer CloudBrowserPanel::FetchMine(const Cloud& cloud) {
     MineAnswer answer;
     answer.number = ++*cloud.listings;
-    std::unordered_set<std::string> seen;  // a list that changes between two pages repeats a dataset
-    int total = 0;
-    // One call; an older gateway answers page by page.
-    for (int offset = 0; offset == 0 || (offset < total && answer.datasets.size() < kMaxRows);) {
-        std::vector<network::CloudDatasetInfo> page;
-        answer.result = cloud.client->ListDatasets(page, 0, offset, true, &answer.storage, &total, cloud.reads.get());
-        if (!answer.result) return answer;
-        if (page.empty()) break;
-        offset += static_cast<int>(page.size());
-        for (auto& dataset : page)
-            if (seen.insert(dataset.id).second) answer.datasets.push_back(std::move(dataset));
-    }
-    if (answer.datasets.size() > kMaxRows) {
-        view::OwnFirst(answer.datasets);  // what others share is cut first
-        answer.datasets.resize(kMaxRows);
-    }
-    const size_t listed = answer.datasets.size();
-    if (listed >= kMaxRows && static_cast<size_t>(total) > listed) answer.left_out = static_cast<size_t>(total) - listed;
+    answer.result = cloud.client->ListDatasets(answer.all, cloud.reads.get());
     return answer;
 }
 
@@ -228,9 +209,9 @@ void CloudBrowserPanel::Take(MineAnswer answer) {
         if (!mine_.empty()) Say("Your datasets could not be refreshed. " + view::Sentence(mine_result_), true, List::Mine);
         return;
     }
-    mine_ = std::move(answer.datasets);
-    mine_left_out_ = answer.left_out;
-    storage_ = answer.storage;
+    mine_ = std::move(answer.all.datasets);
+    mine_left_out_ = answer.all.left_out;
+    storage_ = answer.all.storage;
     mine_loaded_ = true;
     own_ids_.clear();
     for (const auto& dataset : mine_)

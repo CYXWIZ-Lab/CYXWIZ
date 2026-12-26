@@ -83,6 +83,10 @@ dataset can be listed, read and streamed by every signed-in account.
   Drive. Deleting such a dataset leaves the files in Drive. `/` means that
   the folder was not recorded: some of the files are in Drive, and deleting
   the dataset erases the others.
+- `ListDatasets` with `limit` 0 answers all of the caller's datasets, the
+  newest first. An older gateway answers 100 of them; `total_count` says how
+  many there are, and `offset` asks for the next ones.
+- `schema_json` is empty in a list. `GetDatasetInfo` has it.
 - `ListDatasetsResponse` carries what the account stores and may store:
   `storage_used_bytes` and `storage_limit_bytes` (0: no limit).
 - An account can have 1,000 datasets, and 100 of them can be public. Whoever

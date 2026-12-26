@@ -259,15 +259,15 @@ std::vector<size_t> Pick(std::span<const CloudDatasetInfo> datasets, const Filte
     return rows;
 }
 
-void OwnFirst(std::vector<CloudDatasetInfo>& datasets) {
-    std::stable_partition(datasets.begin(), datasets.end(), [](const CloudDatasetInfo& d) { return d.owned; });
+std::string LeftOutText(size_t listed, size_t left_out) {
+    if (left_out == 0) return {};
+    return "Only " + Thousands(static_cast<int64_t>(listed)) + " of your " +
+           Thousands(static_cast<int64_t>(listed + left_out)) + " datasets are listed here.";
 }
 
 std::string CutListText(size_t listed, size_t left_out) {
     if (left_out == 0) return {};
-    return "Only " + Thousands(static_cast<int64_t>(listed)) + " of your " +
-           Thousands(static_cast<int64_t>(listed + left_out)) +
-           " datasets are listed here. The search and the filters look at these only.";
+    return LeftOutText(listed, left_out) + " The search and the filters look at these only.";
 }
 
 std::string CutPublicText(size_t listed, const std::string& search) {

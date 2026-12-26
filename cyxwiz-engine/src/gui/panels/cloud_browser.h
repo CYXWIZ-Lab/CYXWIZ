@@ -89,9 +89,7 @@ private:
     struct MineAnswer {
         uint64_t number = 0;
         network::CloudResult result;
-        std::vector<network::CloudDatasetInfo> datasets;
-        size_t left_out = 0;  // the account has more than the screen lists
-        network::CloudStorage storage;
+        network::AccountDatasets all;
     };
     struct PublicAnswer {
         std::string search;

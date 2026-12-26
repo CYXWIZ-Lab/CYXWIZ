@@ -201,7 +201,8 @@ void CheckFilterAndSort() {
     }
     OwnFirst(mixed);
     Same(mixed[0].id + mixed[1].id + mixed[2].id + mixed[3].id, "1302");
-    Same(CutListText(250, 0), "");
+    Same(LeftOutText(250, 0) + CutListText(250, 0), "");
+    Same(LeftOutText(5000, 1234), "Only 5,000 of your 6,234 datasets are listed here.");
     Same(CutListText(5000, 1234), "Only 5,000 of your 6,234 datasets are listed here. The search and the filters look at "
                                   "these only.");
 }

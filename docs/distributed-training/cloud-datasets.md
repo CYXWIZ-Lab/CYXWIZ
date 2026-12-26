@@ -48,8 +48,10 @@ Data Input at the file.
    the Cloud Browser (sidebar, **Network** group) once you are signed in;
    open it once per session if the dialog says it is not connected.
 4. In **Dataset**, pick one of your datasets or one shared with you (with
-   its trust word, file count and size). Your own come first.
-   **Refresh** after an upload. For a public dataset, start
+   its trust word, file count and size). Your own come first. The list
+   holds up to 5,000 datasets; with more, the line below it says so, and
+   what others share with you is left out first. **Refresh** after an
+   upload. For a public dataset, start
    [from the Cloud Browser](#from-the-cloud-browser).
 5. In **File in the dataset**, pick the file. Files that are not Arrow IPC
    or Parquet are greyed with "not for remote training". If the file list

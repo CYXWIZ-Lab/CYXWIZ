@@ -4,6 +4,8 @@
 // (datastream_client.h) fills these and the screens' presentation models read
 // them.
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -31,7 +33,7 @@ struct CloudDatasetInfo {
     int32_t version = 1;
     int64_t created_at = 0;
     int64_t updated_at = 0;
-    std::string schema_json;
+    std::string schema_json;  // told by GetDatasetInfo only: no list has it
     std::vector<uint8_t> content_hash;
     std::string visibility;   // "private" or "public"; empty: an older gateway, which does not say
     std::string license;
@@ -98,6 +100,22 @@ struct DatasetShare {
 struct CloudStorage {
     int64_t used_bytes = 0;
     int64_t limit_bytes = 0;
+};
+
+// The account's own datasets, then what others share with it. Each part keeps
+// its order.
+inline void OwnFirst(std::vector<CloudDatasetInfo>& datasets) {
+    std::stable_partition(datasets.begin(), datasets.end(), [](const CloudDatasetInfo& d) { return d.owned; });
+}
+
+// The datasets the account can read, but not other people's public ones: the
+// newest first, and at most kMost. What others share is left out first, and
+// then its own come first.
+struct AccountDatasets {
+    static constexpr size_t kMost = 5000;
+    std::vector<CloudDatasetInfo> datasets;
+    size_t left_out = 0;
+    CloudStorage storage;
 };
 
 // How one call to CyxCloud (or to the accounts API) ended.

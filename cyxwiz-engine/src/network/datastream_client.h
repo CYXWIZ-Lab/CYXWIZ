@@ -93,16 +93,9 @@ public:
     // These calls block: never call them on the GUI thread. Each says how it
     // ended (CloudResult reads as true when it worked).
 
-    // The account's datasets, the newest first, and what the account stores.
-    // `limit` 0: all of them from `offset` on (an older gateway: at most 100).
-    // `out_total` counts them all.
-    CloudResult ListDatasets(std::vector<CloudDatasetInfo>& out_datasets,
-                             int limit = 0,
-                             int offset = 0,
-                             bool include_shared = true,
-                             CloudStorage* out_storage = nullptr,
-                             int* out_total = nullptr,
-                             CallCanceller* canceller = nullptr);
+    // The account's datasets, and what it stores. One call; an older gateway
+    // answers page by page.
+    CloudResult ListDatasets(AccountDatasets& out, CallCanceller* canceller = nullptr);
 
     // Get detailed dataset info
     CloudResult GetDatasetInfo(const std::string& dataset_id,

@@ -6,6 +6,7 @@
 #include <sstream>
 #include <ctime>
 #include <chrono>
+#include <unordered_set>
 #include <utility>
 
 namespace network {
@@ -271,32 +272,36 @@ PublicDatasetInfo DataStreamClient::ConvertPublicDatasetInfo(const cyxcloud::dat
 // Dataset Browsing
 // ============================================================================
 
-CloudResult DataStreamClient::ListDatasets(std::vector<CloudDatasetInfo>& out_datasets,
-                                           int limit,
-                                           int offset,
-                                           bool include_shared,
-                                           CloudStorage* out_storage,
-                                           int* out_total,
-                                           CallCanceller* canceller) {
-    cyxcloud::datastream::ListDatasetsRequest request;
-    request.set_limit(limit);
-    request.set_offset(offset);
-    request.set_include_shared(include_shared);
-    request.set_max_trust_level(static_cast<int32_t>(TrustLevel::Untrusted));  // every level
+CloudResult DataStreamClient::ListDatasets(AccountDatasets& out, CallCanceller* canceller) {
+    out = {};
+    std::unordered_set<std::string> seen;  // a list that changes between two pages repeats a dataset
+    int total = 0;
+    for (int offset = 0; offset == 0 || (offset < total && out.datasets.size() < AccountDatasets::kMost);) {
+        cyxcloud::datastream::ListDatasetsRequest request;
+        request.set_limit(0);  // all that are left; an older gateway answers 100 of them
+        request.set_offset(offset);
+        request.set_include_shared(true);
+        request.set_max_trust_level(static_cast<int32_t>(TrustLevel::Untrusted));  // every level
 
-    cyxcloud::datastream::ListDatasetsResponse response;
-    const CloudResult result = Call("ListDatasets", kList, &Stub::ListDatasets, request, response, canceller);
-    if (!result) return result;
-
-    out_datasets.clear();
-    out_datasets.reserve(response.datasets_size());
-
-    for (const auto& ds : response.datasets()) {
-        out_datasets.push_back(ConvertDatasetInfo(ds));
+        cyxcloud::datastream::ListDatasetsResponse response;
+        const CloudResult result = Call("ListDatasets", kList, &Stub::ListDatasets, request, response, canceller);
+        if (!result) return result;
+        total = response.total_count();
+        out.storage = {response.storage_used_bytes(), response.storage_limit_bytes()};
+        if (response.datasets().empty()) break;
+        offset += response.datasets_size();
+        for (const auto& dataset : response.datasets())
+            if (seen.insert(dataset.id()).second) out.datasets.push_back(ConvertDatasetInfo(dataset));
     }
-    if (out_storage) *out_storage = {response.storage_used_bytes(), response.storage_limit_bytes()};
-    if (out_total) *out_total = response.total_count();
-    return FindOwned(out_datasets, canceller);
+    if (const CloudResult result = FindOwned(out.datasets, canceller); !result) return result;
+    if (out.datasets.size() > AccountDatasets::kMost) {
+        OwnFirst(out.datasets);
+        out.datasets.resize(AccountDatasets::kMost);
+    }
+    const size_t listed = out.datasets.size();
+    if (listed == AccountDatasets::kMost && static_cast<size_t>(total) > listed)
+        out.left_out = static_cast<size_t>(total) - listed;
+    return {};
 }
 
 CloudResult DataStreamClient::FindOwned(std::span<CloudDatasetInfo> datasets, CallCanceller* canceller) {
