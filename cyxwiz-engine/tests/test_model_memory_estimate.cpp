@@ -507,6 +507,9 @@ void CheckMeasured() {
     twice("attention, dropout", T::MultiHeadAttention, {{"num_heads", "8"}, {"dropout", "0.1"}}, many_steps, few_steps);
     twice("linear attention", T::LinearAttention, {{"num_heads", "4"}}, many_steps, few_steps);
     twice("linear attention, causal", T::LinearAttention, {{"num_heads", "8"}, {"causal", "true"}}, many_steps, few_steps);
+    // The order in which the terms of the input's gradient are made is the
+    // compiler's: GCC's holds one [batch, steps, width] less than the estimate's
+    for (size_t i = cases.size() - 4; i < cases.size(); ++i) cases[i].at_most = 1.12;
     const Settings block{{"num_heads", "4"}, {"dim_feedforward", "384"}};
     const auto with = [&](Settings more) {
         more.insert(block.begin(), block.end());
@@ -571,7 +574,7 @@ void CheckMeasured() {
         std::string error;
         Check(ReadModelLayers(config, layers, error), c.name + ": " + error);
         const auto estimate = EstimateTrainingMemory(config, layers);
-        Measured measured = MeasureSteps(config);
+        const Measured measured = MeasureSteps(config);
         const uint64_t held = estimate.total_bytes - (std::max)(estimate.backward_bytes, estimate.optimizer_step_bytes);
         uint64_t step = estimate.optimizer_step_bytes;
         if (cpu && !cpu_queue) {  // the estimate is for the queue a run has
@@ -583,11 +586,6 @@ void CheckMeasured() {
             step -= LayerByLayerStepBytes(trained, kept, adam, true);
         }
         const double total = static_cast<double>(held + (std::max)(estimate.backward_bytes, step));
-        // The watch sees at most the peak, and less of it on a busy machine: a
-        // reading too low for the estimate is taken again, and the most is kept
-        const bool held_to_peak = cpu && !cpu_queue && c.at_least > 0.0;
-        for (int again = 0; held_to_peak && again < 2 && total >= c.at_most * static_cast<double>(measured.in_use); ++again)
-            measured.in_use = (std::max)(measured.in_use, MeasureSteps(config).in_use);
         const double ratio = total / static_cast<double>(measured.in_use);
         std::printf("  %-46s %8.1f %8.1f %8.1f %8.1f %8.1f %8.1f %8.2f %8.2f\n", c.name.c_str(), held / kMiB,
                     estimate.backward_bytes / kMiB, step / kMiB, total / kMiB, measured.in_use / kMiB,
@@ -598,7 +596,7 @@ void CheckMeasured() {
         if (provider) std::printf("  (a layer ran on the device's provider: not compared)\n");
         else if (!cpu && c.at_least > 0.0)
             Check(ratio > 0.6 && ratio < 1.6, c.name + ": the estimate is " + std::to_string(ratio) + " of the peak");
-        if (held_to_peak)
+        if (cpu && !cpu_queue && c.at_least > 0.0)
             Check(ratio > c.at_least && ratio < c.at_most, c.name + ": the estimate is " + std::to_string(ratio) + " of the peak");
         Check(estimate.available && (provider || estimate.not_counted.size() == c.not_counted),
               c.name + ": what is not counted is named, and nothing else");
