@@ -246,6 +246,9 @@ void CheckPresentation() {
           "CartPole's facts");
     const auto pendulum = EnvironmentFacts(Pendulum());
     Check(pendulum.size() == 4 && pendulum[1].value == "1 value in [-3, 3]", "the pendulum's actions and range");
+    auto told = Pendulum();
+    told.observation.push_back({.name = "Friction", .size = 2, .policy_sees = false});
+    Check(EnvironmentFacts(told)[0].value == "6 values, 2 for a value network only", "what the policy does not see is said");
     const auto head = PolicyHeadFacts(CartPole(), 64);
     Check(head.size() == 3 && head[0].value == "Categorical, 2 choices" && head[1].value == "64 -> 2 logits (added)",
           "the Policy Head adds 64 -> 2 logits");
@@ -1517,7 +1520,7 @@ void CheckRulesPage() {
               page.description == "A pole on a cart.",
           "an older plugin's own words are shown: " + page.subtitle);
     row(page, "Start", ": Not described by the plugin");
-    row(page, "Observations", "4 values: Not described by the plugin");
+    row(page, "Observations", "State (4 values): ");
     row(page, "Action", "1 value: -3 to 3" + dot + "Not described by the plugin");
     row(page, "Reward", "alive: +1 | effort: ");
     row(page, "Episode end", "fell:  | Step limit: Cut after 1000 actions");
@@ -1534,6 +1537,21 @@ void CheckRulesPage() {
           "why the rules are not here is shown, and no step time is made up");
     row(page, "Reward", ": Not described by the plugin");
     row(page, "Episode end", "Before the step limit: Not described by the plugin | Step limit: None");
+
+    // The description's names, units and ranges, where it gives them
+    in.info.observation = {{"Angle", 1, "rad"}, {"Speeds", 2, "rad/s"}, {.name = "Load", .unit = "kg", .policy_sees = false}};
+    in.info.actions = {{.name = "Voltage", .unit = "V", .low = -12.0f, .high = 12.0f},
+                       {.name = "Gear", .choices = 2, .choice_names = {"low", "high"}},
+                       {.choices = 9}};
+    page = BuildPage(in);
+    row(page, "Observations", "Angle (rad):  | Speeds (2 values, rad/s):  | "
+                              "Load (kg): only a value network sees it, while it trains");
+    row(page, "Action", "Voltage (V): -12 to 12 | Gear: one of low, high | Action 3: one of 9 choices");
+    Check(page.flow[0].value == "3 observations", "the policy gets what it sees: " + page.flow[0].value);
+    in.rules = PluginEnvironmentRules{"", "", {{PluginRuleKind::Observation, "Motor", "Angle and speeds", "", 3},
+                                               {PluginRuleKind::Observation, "Load", "Its weight", "kg", 1}}};
+    row(BuildPage(in), "Observations", "Motor (3 values): Angle and speeds | Load (kg): Its weight" + dot +
+                                           "only a value network sees it, while it trains");
 
     // Rules that leave a kind out fall back for that kind alone
     in.rules = PluginEnvironmentRules{"", "", {{PluginRuleKind::Reward, "Alive", "+1 a step", "", 1}}};
@@ -1565,7 +1583,7 @@ void CheckRulesPage() {
     in.engine_terms = {python(0, "lean", 2, 1.0), python(1, "up", 1, 0.5), python(2, "down", 1, 1.0)};
     page = BuildPage(in);
     Check(page.flow[0].value == "6 observations", "the policy sees the Python observations too: " + page.flow[0].value);
-    row(page, "Observations", "4 values: Not described by the plugin | lean: Upright, a Python term the Engine runs" + dot +
+    row(page, "Observations", "State (4 values):  | lean: Upright, a Python term the Engine runs" + dot +
                                   "2 values");
     row(page, "Reward", ": Not described by the plugin | up: Upright, a Python term the Engine runs" + dot + "weight 0.5");
     in.info.task_setting = "task";

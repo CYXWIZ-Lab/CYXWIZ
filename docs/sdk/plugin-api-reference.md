@@ -830,9 +830,9 @@ shows it on the **Task rules** tab of the
 [RL Training Dashboard](../usage/rl_training.md#the-task-rules-tab), before
 and during training.
 
-A plugin without it works: the tab then shows the description's reward terms,
-endings, action bounds and step limit, and "Not described by the plugin" for
-the rest.
+A plugin without it works: the tab then shows the description's observation
+groups, actions, reward terms, endings and step limit, and "Not described by the
+plugin" for the rest.
 
 | Function or field | What you write |
 | --- | --- |

@@ -53,7 +53,10 @@ std::vector<EnvironmentChoice> EnvironmentChoices(const std::vector<ListedEnviro
 
 std::vector<Fact> EnvironmentFacts(const plugin::PluginEnvironmentInfo& info) {
     std::vector<Fact> facts;
-    facts.push_back({"Observation", Plural(info.ObservationSize(), "value", "values")});
+    const int value_only = info.ObservationSize() - info.PolicyObservationSize();
+    std::string observation = Plural(info.ObservationSize(), "value", "values");
+    if (value_only > 0) observation += ", " + std::to_string(value_only) + " for a value network only";
+    facts.push_back({"Observation", observation});
     if (info.OneChoice()) {
         facts.push_back({"Actions", Plural(info.ChoiceCount(), "choice", "choices")});
     } else {
