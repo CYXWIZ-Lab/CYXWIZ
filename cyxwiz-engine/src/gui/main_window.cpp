@@ -3919,7 +3919,7 @@ void MainWindow::PollDataInputLoads() {
         // says why the data did not load, with no compile report.
         if (train && marked_launch_ && marked_launch_->without_training) {
             EndTrainLaunch("Not started: could not load " + load_reasons + ".");
-            debugger_not_started("could not load " + failed_names + ".");
+            debugger_not_started("could not load " + load_reasons + ".");
             return;
         }
         BuildCompileResult(nodes, links);
