@@ -4362,6 +4362,10 @@ void MainWindow::CancelAllRows() {
     // runs yet, and the loads go on without training after them.
     if (marked_launch_ && marked_launch_->all_rows) {
         train_after_loads_ = false;
+        // The Training Dashboard waited with this launch while its data
+        // loaded: no launch comes back to end that.
+        if (LaunchShowsOnDashboard() && training_plot_panel_ && training_plot_panel_->IsPreparing())
+            training_plot_panel_->SetPreparationFailed("Training on all rows did not start: cancelled");
         EndTrainLaunch("Not started: cancelled.");
         return;
     }
