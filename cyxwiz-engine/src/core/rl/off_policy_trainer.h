@@ -298,8 +298,9 @@ public:
         return true;
     }
     // The networks, statistics and optimizers now (from on_report, or after
-    // Train, on the thread that trains)
-    bool Parts(PolicyParts& out, std::string& error) {
+    // Train, on the thread that trains). optimizers false: without their
+    // states, which a copy to play does not need.
+    bool Parts(PolicyParts& out, std::string& error, bool optimizers = true) {
         if (!learner_ || !loop_.Normalizer()) {
             error = loop_.Algorithm() + " has no policy to keep yet.";
             return false;
@@ -308,7 +309,7 @@ public:
         out.networks = learner_->Networks().Named();
         out.normalizer = loop_.Normalizer();
         MoreParts(*learner_, out);
-        return learner_->ExportOptimizers(out.optimizers, error);
+        return !optimizers || learner_->ExportOptimizers(out.optimizers, error);
     }
 
     void Stop() { loop_.Stop(); }

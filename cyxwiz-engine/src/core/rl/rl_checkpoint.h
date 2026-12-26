@@ -22,7 +22,9 @@
 // in the manifest and are checked before a run goes on from it.
 //
 // `<run folder>/ended.json` says how the run ended. A run folder with
-// checkpoints and without it was cut off.
+// checkpoints and without it was cut off, or trains now: the process that
+// trains a run holds `<run folder>/run.lock` (core/exclusive_file.h), so one
+// process trains a run at a time.
 //
 // The thread that trains only copies (RunCheckpointContents); RunCheckpointWriter
 // writes on its own thread. GUI-free.
@@ -132,6 +134,8 @@ void KeepNewestRunCheckpoints(const std::filesystem::path& run_folder, int keep,
 // the next session; ClearRunEnded when it goes on.
 void MarkRunEnded(const std::filesystem::path& run_folder, const std::string& state, const std::string& message);
 void ClearRunEnded(const std::filesystem::path& run_folder);
+// The file the process that trains the run holds while it does
+std::filesystem::path RunLockFile(const std::filesystem::path& run_folder);
 
 // Writes checkpoints on its own thread, one at a time, and prunes after each.
 class RunCheckpointWriter {
@@ -203,8 +207,12 @@ struct RunCheckpointInfo {
     float best_mean_return = std::numeric_limits<float>::quiet_NaN();
     double seconds = 0.0;
     std::string plan_json;
-    // How the run ended ("finished", "stopped", "failed"), or empty: it was cut off
+    // SAC, TD3, DQN: a Stop cut a training call, which the run finishes first when it goes on
+    bool call_cut = false;
+    // How the run ended ("finished", "stopped", "failed"), or empty: it was
+    // cut off, or a process trains it now (`training`: it holds the run's lock)
     std::string ended;
+    bool training = false;
 };
 
 // The run folder's checkpoints, newest first. A folder whose manifest or
@@ -212,6 +220,13 @@ struct RunCheckpointInfo {
 std::vector<RunCheckpointInfo> ListRunCheckpoints(const std::filesystem::path& run_folder);
 // Each run folder of `checkpoints_folder` that holds one, by its newest; the run saved last comes first
 std::vector<RunCheckpointInfo> ListCheckpointedRuns(const std::filesystem::path& checkpoints_folder);
+// What a run can go on from when it is given `path`: a run's folder gives its
+// checkpoints, newest first; one checkpoint gives itself. Empty: neither.
+std::vector<RunCheckpointInfo> ResumeCandidates(const std::filesystem::path& path);
+// Why a run compiled as `config` cannot go on from `checkpoint`, in a
+// sentence, or empty when it can: the first thing that differs from the saved
+// run's plan (and how many more do), or that the run has trained all its steps.
+std::string ResumeProblem(const RunCheckpointInfo& checkpoint, const RLTrainingConfiguration& config);
 
 // A checkpoint opened to go on from: every payload's size and SHA-256 checked
 struct OpenedRunCheckpoint {
@@ -219,6 +234,9 @@ struct OpenedRunCheckpoint {
     RunProgress progress;
     std::filesystem::path policy_file;
     std::filesystem::path best_policy_file;  // empty: none
+    // The checkpoint was written with a best policy whose file is gone or
+    // changed: the run goes on without it (0: it holds what it was written with)
+    int best_update_lost = 0;
     int64_t replay_capacity = 0;
     size_t replay_width = 0;
     RunCheckpointIndex index;  // for the writer of the run that goes on (RunCheckpointWriter::StartFrom)

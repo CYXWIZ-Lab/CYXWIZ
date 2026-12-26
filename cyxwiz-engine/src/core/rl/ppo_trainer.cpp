@@ -161,7 +161,7 @@ bool PpoTrainer::ContinueFrom(PpoTrainedState state, RunProgress progress, std::
     return true;
 }
 
-bool PpoTrainer::Parts(PolicyParts& out, std::string& error) {
+bool PpoTrainer::Parts(PolicyParts& out, std::string& error, bool optimizers) {
     if (!policy_ || !normalizer_) {
         error = "PPO has no policy to keep yet.";
         return false;
@@ -171,6 +171,7 @@ bool PpoTrainer::Parts(PolicyParts& out, std::string& error) {
     out.networks = {{"policy", policy_.get()}, {"value", value_.get()}};
     if (!discrete) out.tensors = {{"log_std", log_std_}};
     out.normalizer = normalizer_.get();
+    if (!optimizers) return true;
     if (!policy_optimizer_->ExportState(out.optimizers["policy"], error) ||
         !value_optimizer_->ExportState(out.optimizers["value"], error))
         return false;

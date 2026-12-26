@@ -8781,6 +8781,15 @@ if(WIN32)
 endif()
 add_test(NAME rl_checkpoint COMMAND test_rl_checkpoint)
 
+# ===== Test: what a training run keeps of itself: PPO, SAC, TD3 and DQN stopped and gone on from their
+# checkpoint folder, when checkpoints are written, what is refused, the best policy kept and compared
+# with the last one (TOFIX262 RL-3) =====
+add_executable(test_rl_run_keeping
+    tests/test_rl_run_keeping.cpp
+)
+target_link_libraries(test_rl_run_keeping PRIVATE cyxwiz-rl-run)
+add_test(NAME rl_run_keeping COMMAND test_rl_run_keeping)
+
 # ===== Test: the SAC trainer: replay buffer, three SB3 gradient steps, a small task (TOFIX216 S3) =====
 set(CYXWIZ_SAC_STEP_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/sac_step_sb3.json")

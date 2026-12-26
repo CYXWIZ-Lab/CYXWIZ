@@ -646,6 +646,25 @@ bool SnapshotPolicy(const PolicyParts& parts, PolicySnapshot& out, std::string& 
     }
 }
 
+bool SnapshotTrainedPolicy(const TrainedPolicy& p, PolicySnapshot& out, std::string& error) {
+    try {
+        // The networks are held only while their numbers are copied
+        const std::lock_guard<std::mutex> lock(p.in_use);
+        const PolicyDeviceScope on_its_device(p);
+        return SnapshotPolicy(PartsOf(p), out, error);
+    } catch (const std::exception& e) {
+        error = std::string("The policy could not be saved: ") + e.what();
+        return false;
+    }
+}
+
+PolicySnapshot WithoutOptimizers(PolicySnapshot snapshot) {
+    std::string ignored;
+    snapshot.optimizers = OptimizerFiles({}, ignored);
+    snapshot.has_optimizers = false;
+    return snapshot;
+}
+
 bool WritePolicyFile(const PolicyRecord& record, const PolicySnapshot& snapshot, const std::filesystem::path& path,
                      std::string& error) {
     error.clear();
@@ -756,15 +775,7 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
         return false;
     }
     PolicySnapshot snapshot;
-    try {
-        // The networks are held only while their numbers are copied, not while the file is written
-        const std::lock_guard<std::mutex> lock(p.in_use);
-        const PolicyDeviceScope on_its_device(p);
-        if (!SnapshotPolicy(PartsOf(p), snapshot, error)) return false;
-    } catch (const std::exception& e) {
-        error = std::string("The policy could not be saved: ") + e.what();
-        return false;
-    }
+    if (!SnapshotTrainedPolicy(p, snapshot, error)) return false;
     PolicyRecord record;
     record.config = &p.config;
     record.graph_json = &p.graph_json;
@@ -777,6 +788,60 @@ bool SaveTrainedPolicy(const TrainedPolicy& p, const std::filesystem::path& path
 }
 
 namespace {
+
+// The networks of out's learner, built for its compiled graph on this thread's
+// device, with the weights a policy file or a copy of a policy holds
+bool NetworksFromWeights(TrainedPolicy& out, const std::map<std::string, std::vector<uint8_t>>& weights,
+                         const std::map<std::string, std::vector<int64_t>>& shapes,
+                         const std::map<std::string, TensorDType>& dtypes, std::string& error) {
+    if (out.IsDqn()) {
+        DqnNetworks n;
+        if (!BuildDqnNetworks(out.config, n, error)) return false;
+        if (!SetWeights(*n.q, "q.", weights, shapes, dtypes, "Q", error) ||
+            !SetWeights(*n.q_target, "q_target.", weights, shapes, dtypes, "target Q", error))
+            return false;
+        out.policy = std::move(n.q);
+        out.q_target = std::move(n.q_target);
+    } else if (out.IsTd3()) {
+        Td3Networks n;
+        if (!BuildTd3Networks(out.config, n, error)) return false;
+        if (!SetWeights(*n.actor, "actor.", weights, shapes, dtypes, "actor", error) ||
+            !SetWeights(*n.actor_target, "actor_target.", weights, shapes, dtypes, "target actor", error) ||
+            !SetCriticWeights(n, weights, shapes, dtypes, error))
+            return false;
+        out.policy = std::move(n.actor);
+        out.actor_target = std::move(n.actor_target);
+        TakeCritics(n, out);
+    } else if (out.IsSac()) {
+        SacNetworks n;
+        if (!BuildSacNetworks(out.config, n, error)) return false;
+        if (!SetWeights(*n.actor, "actor.", weights, shapes, dtypes, "actor", error) ||
+            !SetCriticWeights(n, weights, shapes, dtypes, error))
+            return false;
+        const auto it = weights.find("log_ent_coef");
+        if (it == weights.end()) {
+            error = "The saved SAC policy has no entropy weight.";
+            return false;
+        }
+        out.log_ent_coef = FromBytes(it->second, shapes.at("log_ent_coef"), dtypes.at("log_ent_coef"));
+        out.policy = std::move(n.actor);
+        TakeCritics(n, out);
+    } else {
+        if (!BuildRLNetworks(out.config, out.policy, out.value, error)) return false;
+        if (!SetWeights(*out.policy, "policy.", weights, shapes, dtypes, "policy", error) ||
+            !SetWeights(*out.value, "value.", weights, shapes, dtypes, "value", error))
+            return false;
+    }
+    if (!out.IsOffPolicy() && !out.config.environment.OneChoice()) {
+        const auto it = weights.find("log_std");
+        if (it == weights.end()) {
+            error = "The saved policy has no log standard deviation.";
+            return false;
+        }
+        out.log_std = FromBytes(it->second, shapes.at("log_std"), dtypes.at("log_std"));
+    }
+    return true;
+}
 
 // device: where the networks are built; none: where the Engine would train
 std::unique_ptr<TrainedPolicy> LoadPolicy(const std::filesystem::path& path,
@@ -869,52 +934,7 @@ std::unique_ptr<TrainedPolicy> LoadPolicy(const std::filesystem::path& path,
                     RLAlgorithmName(out->config.algorithm) + ".";
             return nullptr;
         }
-        if (out->IsDqn()) {
-            DqnNetworks n;
-            if (!BuildDqnNetworks(out->config, n, error)) return nullptr;
-            if (!SetWeights(*n.q, "q.", weights, shapes, dtypes, "Q", error) ||
-                !SetWeights(*n.q_target, "q_target.", weights, shapes, dtypes, "target Q", error))
-                return nullptr;
-            out->policy = std::move(n.q);
-            out->q_target = std::move(n.q_target);
-        } else if (out->IsTd3()) {
-            Td3Networks n;
-            if (!BuildTd3Networks(out->config, n, error)) return nullptr;
-            if (!SetWeights(*n.actor, "actor.", weights, shapes, dtypes, "actor", error) ||
-                !SetWeights(*n.actor_target, "actor_target.", weights, shapes, dtypes, "target actor", error) ||
-                !SetCriticWeights(n, weights, shapes, dtypes, error))
-                return nullptr;
-            out->policy = std::move(n.actor);
-            out->actor_target = std::move(n.actor_target);
-            TakeCritics(n, *out);
-        } else if (out->IsSac()) {
-            SacNetworks n;
-            if (!BuildSacNetworks(out->config, n, error)) return nullptr;
-            if (!SetWeights(*n.actor, "actor.", weights, shapes, dtypes, "actor", error) ||
-                !SetCriticWeights(n, weights, shapes, dtypes, error))
-                return nullptr;
-            const auto it = weights.find("log_ent_coef");
-            if (it == weights.end()) {
-                error = "The saved SAC policy has no entropy weight.";
-                return nullptr;
-            }
-            out->log_ent_coef = FromBytes(it->second, shapes.at("log_ent_coef"), dtypes.at("log_ent_coef"));
-            out->policy = std::move(n.actor);
-            TakeCritics(n, *out);
-        } else {
-            if (!BuildRLNetworks(out->config, out->policy, out->value, error)) return nullptr;
-            if (!SetWeights(*out->policy, "policy.", weights, shapes, dtypes, "policy", error) ||
-                !SetWeights(*out->value, "value.", weights, shapes, dtypes, "value", error))
-                return nullptr;
-        }
-        if (!out->IsOffPolicy() && !out->config.environment.OneChoice()) {
-            const auto it = weights.find("log_std");
-            if (it == weights.end()) {
-                error = "The saved policy has no log standard deviation.";
-                return nullptr;
-            }
-            out->log_std = FromBytes(it->second, shapes.at("log_std"), dtypes.at("log_std"));
-        }
+        if (!NetworksFromWeights(*out, weights, shapes, dtypes, error)) return nullptr;
         if (pj.contains("normalize")) {
             const auto& n = pj["normalize"];
             VecNormalizeSettings s;
@@ -955,6 +975,78 @@ std::unique_ptr<TrainedPolicy> LoadPolicy(const std::filesystem::path& path,
 
 std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& path, std::string& error) {
     return LoadPolicy(path, std::nullopt, error);
+}
+
+std::unique_ptr<TrainedPolicy> PolicyFromSnapshot(const RLTrainingConfiguration& config, std::string graph_json,
+                                                  const PolicySnapshot& snapshot, DeviceType device_type, int device_id,
+                                                  std::string& error) {
+    error.clear();
+    try {
+        // The scope opens before the policy exists, so a failed build frees its arrays on their own device
+        const PolicyDeviceScope on_its_device(device_type, device_id);
+        auto out = std::make_unique<TrainedPolicy>();
+        out->config = config;
+        out->graph_json = std::move(graph_json);
+        out->device_type = device_type;
+        out->device_id = device_id;
+        if (!NetworksFromWeights(*out, snapshot.weights, snapshot.shapes, snapshot.dtypes, error)) return nullptr;
+        if (snapshot.normalizer) out->normalizer = std::make_unique<VecNormalize>(*snapshot.normalizer);
+        if (!OptimizerStates(snapshot.optimizers, out->optimizers, error)) return nullptr;
+        return out;
+    } catch (const std::exception& e) {
+        error = "The policy could not be built: " + std::string(e.what());
+        return nullptr;
+    }
+}
+
+PpoTrainedState TakePpoState(TrainedPolicy& p) {
+    PpoTrainedState state;
+    state.policy = std::move(p.policy);
+    state.value = std::move(p.value);
+    state.log_std = p.log_std;
+    state.normalizer = std::move(p.normalizer);
+    state.optimizers = std::move(p.optimizers);
+    return state;
+}
+
+namespace {
+// SAC's and TD3's twin critics and their targets, back from a policy
+template <class Networks>
+void GiveCritics(TrainedPolicy& p, Networks& n) {
+    n.q1 = std::move(p.q1);
+    n.q2 = std::move(p.q2);
+    n.q1_target = std::move(p.q1_target);
+    n.q2_target = std::move(p.q2_target);
+}
+}  // namespace
+
+SacTrainedState TakeSacState(TrainedPolicy& p) {
+    SacTrainedState state;
+    state.networks.actor = std::move(p.policy);
+    GiveCritics(p, state.networks);
+    state.log_ent_coef = p.log_ent_coef;
+    state.normalizer = std::move(p.normalizer);
+    state.optimizers = std::move(p.optimizers);
+    return state;
+}
+
+Td3TrainedState TakeTd3State(TrainedPolicy& p) {
+    Td3TrainedState state;
+    state.networks.actor = std::move(p.policy);
+    state.networks.actor_target = std::move(p.actor_target);
+    GiveCritics(p, state.networks);
+    state.normalizer = std::move(p.normalizer);
+    state.optimizers = std::move(p.optimizers);
+    return state;
+}
+
+DqnTrainedState TakeDqnState(TrainedPolicy& p) {
+    DqnTrainedState state;
+    state.networks.q = std::move(p.policy);
+    state.networks.q_target = std::move(p.q_target);
+    state.normalizer = std::move(p.normalizer);
+    state.optimizers = std::move(p.optimizers);
+    return state;
 }
 
 std::unique_ptr<TrainedPolicy> LoadTrainedPolicyOn(const std::filesystem::path& path, DeviceType device_type,

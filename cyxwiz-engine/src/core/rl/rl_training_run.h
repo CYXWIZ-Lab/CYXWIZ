@@ -9,18 +9,32 @@
 // and stops it and drains its reports. A finished or stopped run keeps its
 // trained policy (TOFIX195 S5) until the next Start. Engine side: it links the
 // plugin host.
+//
+// What the run keeps of itself (TOFIX262 RL-3, rl_checkpoint.h): given a
+// folder, it writes a checkpoint every few minutes and at its end, without
+// holding the training up, and a later run goes on from one. It keeps the
+// policy of its highest mean return, and at its end plays that one and the
+// last one on the same starts and keeps the better.
 
 #include "../compute_path_record.h"
+#include "../exclusive_file.h"
 #include "../execution_device_context.h"
 #include "../rl_graph_compile.h"
+#include "policy_evaluation.h"
 #include "ppo_trainer.h"
+#include "rl_checkpoint.h"
 #include "sac_trainer.h"
 #include "trained_policy.h"
 
 #include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,9 +54,27 @@ public:
     RLTrainingRun(const RLTrainingRun&) = delete;
     RLTrainingRun& operator=(const RLTrainingRun&) = delete;
 
+    // Where a run keeps its checkpoints, and what it goes on from
+    struct Storage {
+        // The folder the run's own folder is made in, "<checkpoints>/<run id>".
+        // Empty, or with the run's `keeping.keep` at 0: nothing is written.
+        std::filesystem::path checkpoints;
+        // A run's folder (its newest checkpoint that can be used) or one
+        // checkpoint: the run goes on from it, in that run's folder. The graph
+        // must be the one the run was trained with; its total steps, the
+        // return to stop at and the report interval may differ.
+        std::filesystem::path resume;
+    };
+
     // False with the reason while a run is active. graph_json: the graph as
-    // saved, kept with the trained policy.
+    // saved, kept with the trained policy. A run that cannot go on from
+    // `storage.resume` is refused here when its plan or its steps say so, and
+    // fails (Message) when its files do.
     bool Start(std::shared_ptr<const RLTrainingConfiguration> config, std::string graph_json, std::string& error);
+    bool Start(std::shared_ptr<const RLTrainingConfiguration> config, std::string graph_json, const Storage& storage,
+               std::string& error);
+    // Ends the training; while the run compares its best policy with its last
+    // one (Compared), ends that instead and the last one is kept
     void Stop();
     // Stop, and return once the worker has ended (nothing steps the
     // environment any more: its plugin may shut down)
@@ -72,8 +104,79 @@ public:
     std::vector<OffPolicyUpdateMetrics> TakeOffPolicyReports();
 
     // The policy of the last finished or stopped run, or of a PPO run that
-    // ended on a NaN or infinite gradient (its last good update); null otherwise
+    // ended on a NaN or infinite gradient (its last good update); null
+    // otherwise. The run's last policy, or its best one when that is kept
+    // (Compared, KeepBest).
     std::shared_ptr<TrainedPolicy> Trained() const;
+
+    // ---- What the run keeps of itself
+
+    // Its checkpoints
+    struct Saved {
+        bool on = false;                   // the run writes checkpoints
+        std::filesystem::path run_folder;  // its own folder
+        std::filesystem::path folder;      // the last checkpoint; empty: none yet
+        int update = 0;                    // PPO: the update; SAC, TD3, DQN: the report
+        int64_t steps = 0;
+        std::string saved_utc;
+        std::string error;    // why the last one was not written; empty when it was
+        bool saving = false;  // one is being written now
+    };
+    Saved SavedSoFar() const;
+    // A checkpoint at the next update (report), whatever the interval
+    void SaveNow();
+
+    // The best policy so far: the one of the highest mean return over 100
+    // episodes. A mean over fewer does not count, so a run with fewer has none.
+    struct Best {
+        int update = 0;  // 0: none yet
+        int64_t steps = 0;
+        float mean_return = std::numeric_limits<float>::quiet_NaN();
+    };
+    Best BestSoFar() const;
+
+    // The run's end, when its best policy is not its last one: both are played
+    // on the same starts, without exploration, and the better one is kept. A
+    // difference inside chance (two standard errors of the difference, start
+    // by start) keeps the last one, which has trained longer.
+    struct Played {
+        int update = 0;
+        int64_t steps = 0;
+        // Over its episodes: the mean return, the lowest and highest, and the
+        // quartiles (the middle half lies between `quarter` and `three_quarters`)
+        double mean = 0.0, lowest = 0.0, quarter = 0.0, median = 0.0, three_quarters = 0.0, highest = 0.0;
+    };
+    struct BestOrLast {
+        enum class State { None, Playing, Done, Skipped, Failed };
+        State state = State::None;
+        int played = 0, total = 0;  // episodes, of both together
+        Played best, last;          // Done
+        ReturnDifference difference;  // Done: the last one's return less the best one's
+        bool within_chance = false;   // Done
+        bool keeps_best = false;      // which one Trained gives; KeepBest changes it
+        std::string message;          // Failed: why
+    };
+    BestOrLast Compared() const;
+    bool Comparing() const { return comparing_.load(std::memory_order_relaxed); }
+    // Ends the comparison; the last policy is kept
+    void SkipComparison();
+    // After the run: Trained gives the best policy (true) or the last one.
+    // False when the run kept no best policy apart from its last one.
+    bool KeepBest(bool best);
+
+    // Where a run that goes on started from
+    struct ResumedFrom {
+        bool resumed = false;
+        int update = 0;  // of the checkpoint: the run goes on with the next
+        int64_t steps = 0;
+        bool same_copies = false;  // the environment's copies go on in their episodes; false: they start new ones
+        std::string note;          // a newer checkpoint that could not be used, and why
+    };
+    ResumedFrom Resumed() const;
+
+    // Seconds trained so far, over every part of a run that went on; a pause
+    // and the comparison at the end do not count
+    double Seconds() const;
 
     // Watching the run while it trains (TOFIX212 P5), applied by the worker
     // between updates (an off-policy run, SAC, TD3 or DQN: between reports). Preview: the policy is
@@ -121,6 +224,54 @@ private:
     };
 
     void Run();
+    // What a report gives to keep: where the run is, and how its policy is copied
+    struct KeepNow {
+        int number = 0;  // PPO: the update; SAC, TD3, DQN: the report
+        int64_t steps = 0;
+        float mean_return = std::numeric_limits<float>::quiet_NaN();
+        // The mean is of a full 100 episodes the learner's own policy played: it can be the run's best
+        bool counts = false;
+        const RunProgress* progress = nullptr;  // where the trainer is (null: it notes none)
+        const ReplayBuffer* buffer = nullptr;   // SAC, TD3, DQN
+        // The trainer's Parts; optimizers: with their states
+        std::function<bool(PolicyParts&, std::string&, bool optimizers)> parts;
+        const std::vector<PpoUpdateMetrics>* updates = nullptr;  // the run so far
+        const std::vector<OffPolicyUpdateMetrics>* reports = nullptr;
+    };
+    // Before the environment is made: the run's own folder, taken, and its
+    // writer; for a run that goes on, its checkpoint opened (the newest one
+    // whose files are whole). False with the reason.
+    bool PrepareKeeping(const std::string& run_id, std::string& error);
+    // The folder is this process's to write: its lock, taken. busy: another
+    // process, or another run of this one, trains in it.
+    bool TakeRunFolder(const std::filesystem::path& folder, bool& busy, std::string& error);
+    // A run that goes on: its checkpoint's policy, with networks on this run's
+    // device; and its best policy so far (null with the reason in `note`)
+    std::unique_ptr<TrainedPolicy> LoadResumed(std::string& error);
+    std::shared_ptr<const BestPolicy> LoadBest(std::string& note);
+    // Right before the trainer trains: a run that goes on sets its folder's
+    // later checkpoints aside and is no longer one that ended; the clock starts
+    bool BeginTraining(std::string& error);
+    void EndTraining();
+    // From a report (the thread that trains, between two updates): a new best
+    // policy is copied, and a checkpoint that is due is handed to the writer
+    void KeepAfterReport(const KeepNow& now);
+    // After the trainer returned, its networks as its last report left them:
+    // the run's last checkpoint, written when this returns
+    void KeepAtEnd(const KeepNow& now);
+    // One checkpoint handed to the writer, which is free; `snapshot`: the
+    // policy's copy when the caller has one. False (logged) when the policy
+    // cannot be copied.
+    bool HandOver(const KeepNow& now, const char* why, PolicySnapshot* snapshot);
+    // How the run ended goes into its folder, which is let go. Before the
+    // run's state says so: a run that has ended can be gone on from at once.
+    void EndKeeping(const char* state, const std::string& message);
+    // The run's record of what ran is closed: its outcome line (the log, the trace)
+    void CloseComputeRecord();
+    // The run's best policy as one to play, when it is not `last` (null then)
+    std::shared_ptr<TrainedPolicy> BestToPlay(const TrainedPolicy& last);
+    // Plays `best` and `last` on the same starts (Compared); true when the best one is kept
+    bool CompareBestAndLast(const std::shared_ptr<TrainedPolicy>& best, const std::shared_ptr<TrainedPolicy>& last);
     // The learner's own training, between the shared start (device, trace,
     // environment) and end. `preview_network`: the preview's own policy
     // network, built before the run seeded its random engine. False with the
@@ -174,6 +325,30 @@ private:
     std::unique_ptr<PreviewNetworks> preview_next_;
     int preview_holds_update_ = 0;  // the networks preview_ holds (RefreshPreview)
     long long preview_holds_steps_ = 0;
+
+    // What the run keeps of itself: the worker's, but where said
+    Storage storage_;                              // Start's
+    CheckpointedRun run_;                          // its folder and name; empty: nothing is kept
+    core::ExclusiveFile run_lock_;                 // held while the run uses its folder
+    std::unique_ptr<OpenedRunCheckpoint> resume_;  // what the run goes on from
+    bool began_ = false;                           // BeginTraining was reached
+    bool copy_failed_ = false;                     // the policy could not be copied (said once)
+    int64_t last_save_ = 0;                        // when a checkpoint was last handed over (steady clock ticks)
+    std::atomic<bool> save_now_{false};            // SaveNow
+    std::atomic<bool> comparing_{false};           // Comparing
+    // Guarded by mutex_
+    std::unique_ptr<RunCheckpointWriter> writer_;  // null: nothing is written. The worker makes and ends it.
+    Saved saved_;                                  // where it writes; after the run, its last checkpoint
+    std::shared_ptr<const BestPolicy> best_;       // set by the worker alone
+    std::shared_ptr<TrainedPolicy> last_trained_;  // after the run: its last policy,
+    std::shared_ptr<TrainedPolicy> best_trained_;  // and its best one when that is another (KeepBest)
+    BestOrLast compared_;
+    ResumedFrom resumed_;
+    std::stop_source compare_stop_;
+    // Seconds: this part of the run in steady clock ticks (0: not yet, not
+    // ended), and how long it was paused
+    double seconds_before_ = 0.0;
+    int64_t part_started_ = 0, part_ended_ = 0, paused_since_ = 0, paused_total_ = 0;
 };
 
 }  // namespace cyxwiz::rl

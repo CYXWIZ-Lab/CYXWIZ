@@ -140,8 +140,9 @@ public:
     // first update and without KeepProgress.
     const RunProgress* Progress() const { return progress_ ? &*progress_ : nullptr; }
     // The networks, statistics and optimizers now (from on_update, or after
-    // Train, on the thread that trains)
-    bool Parts(PolicyParts& out, std::string& error);
+    // Train, on the thread that trains). optimizers false: without their
+    // states, which a copy to play does not need.
+    bool Parts(PolicyParts& out, std::string& error, bool optimizers = true);
 
     // Runs to total_timesteps, or until Stop, which undoes the update it
     // cuts: the run ends as it was after the last one it reported. False with the reason on an

@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 551 | 410 |
+| Engine tests | 552 | 411 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -132,6 +132,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_rl_policy_evaluation` | Policy evaluation (core/rl/policy_evaluation.h) on a scripted environment, played by the baselines. | yes |
 | `test_rl_provider_dispatch` | The RL provider calls go through the one provider dispatch. | yes |
 | `test_rl_python_presentation` | The Python SDK tab's scripts and words (core/rl_python_presentation). | yes |
+| `test_rl_run_keeping` | A training run's checkpoints, its resume from them and its best policy against its last one (core/rl/rl_training_run.h). | yes |
 | `test_rl_run_progress` | A run that stopped goes on where it was (core/rl/run_progress). | yes |
 | `test_rl_task_check` | Check task: an environment stepped with a short fixed trace of actions and held against its contract (core/rl/task_check.h). | yes |
 | `test_rl_task_document` | The task document: the terms of the five task nodes, the task's settings and its own numbers, composed into the text a plugin's ITaskProvider reads and read back. | yes |

@@ -142,6 +142,13 @@ std::unique_ptr<TrainedPolicy> MakeTd3TrainedPolicy(const RLTrainingConfiguratio
 // What a DQN run leaves (DqnTrainer::TakeTrained), with its graph and reports.
 std::unique_ptr<TrainedPolicy> MakeDqnTrainedPolicy(const RLTrainingConfiguration& config, std::string graph_json,
                                                     DqnTrainedState state, std::vector<OffPolicyUpdateMetrics> reports);
+// The other way, for a run that goes on from a policy file: the learner's
+// state out of a loaded policy, which keeps its graph and reports and no
+// networks (the trainer gets them; ContinueFrom gets the rest).
+PpoTrainedState TakePpoState(TrainedPolicy& policy);
+SacTrainedState TakeSacState(TrainedPolicy& policy);
+Td3TrainedState TakeTd3State(TrainedPolicy& policy);
+DqnTrainedState TakeDqnState(TrainedPolicy& policy);
 
 // One action per row of `observations` (rows x observation size, raw from the
 // environment; normalised here when the policy was trained so). best: the most
@@ -177,6 +184,18 @@ struct PolicySnapshot {
 };
 // False with the reason: a tensor of a type a .cyxmodel cannot hold
 bool SnapshotPolicy(const PolicyParts& parts, PolicySnapshot& out, std::string& error);
+// The same for a policy that is not being trained (any thread; its networks
+// are held only while their numbers are copied)
+bool SnapshotTrainedPolicy(const TrainedPolicy& policy, PolicySnapshot& out, std::string& error);
+// The copy without the optimizers' states (a run's best policy keeps none)
+PolicySnapshot WithoutOptimizers(PolicySnapshot snapshot);
+// A policy to play from a copy: the learner's networks built for `config` on
+// the device given, with the copy's weights, statistics and optimizers. The
+// run's reports, steps and mean return are the caller's to set. Null with the
+// reason.
+std::unique_ptr<TrainedPolicy> PolicyFromSnapshot(const RLTrainingConfiguration& config, std::string graph_json,
+                                                  const PolicySnapshot& snapshot, DeviceType device_type, int device_id,
+                                                  std::string& error);
 
 // The rest of the file. The pointers are read during WritePolicyFile only.
 struct PolicyRecord {

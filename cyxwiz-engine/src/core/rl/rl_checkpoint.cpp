@@ -1,6 +1,7 @@
 #include "rl_checkpoint.h"
 
 #include "../checkpoint_manifest.h"
+#include "../exclusive_file.h"
 #include "../path_text.h"
 #include "../sha256_digest.h"
 #include "../training_checkpoint.h"
@@ -39,6 +40,7 @@ constexpr const char* kCopiesPath = "copies.bin";
 constexpr const char* kGraphPath = "graph.cyxgraph";
 constexpr const char* kManifestFile = "manifest.json";
 constexpr const char* kEndedFile = "ended.json";
+constexpr const char* kLockFile = "run.lock";
 constexpr const char* kPrefix = "steps-";
 constexpr const char* kRuntimeFormat = "cyxwiz.rl_run";
 constexpr int kRuntimeVersion = 1;
@@ -813,6 +815,8 @@ void ClearRunEnded(const fs::path& run_folder) {
     fs::remove(run_folder / kEndedFile, ec);
 }
 
+fs::path RunLockFile(const fs::path& run_folder) { return run_folder / kLockFile; }
+
 RunCheckpointWriter::RunCheckpointWriter(CheckpointedRun run, int keep)
     : run_(std::move(run)), keep_(std::max(1, keep)), worker_([this] { Work(); }) {}
 
@@ -955,6 +959,7 @@ bool ReadInfo(const fs::path& folder, const CheckpointManifestV2& manifest, RunC
         info.backend_version = manifest.backend_version;
         info.steps = progress.at("timesteps").get<int64_t>();
         info.update = progress.at("updates").get<int>();
+        info.call_cut = progress.at("next_gradient_step").get<int>() >= 0;
         info.same_copies = runtime.value("same_copies", false);
         info.mean_return = static_cast<float>(ReadNumber(runtime.at("mean_return")));
         info.seconds = runtime.value("seconds", 0.0);
@@ -987,7 +992,37 @@ std::vector<RunCheckpointInfo> ListRunCheckpoints(const fs::path& run_folder) {
         const auto manifest = LoadCheckpointManifestV2(f.path, error);
         if (manifest && ReadInfo(f.path, *manifest, info, runtime, error)) out.push_back(std::move(info));
     }
+    if (!out.empty() && core::ExclusiveFile::HeldNow(RunLockFile(run_folder)))
+        for (auto& info : out) info.training = true;
     return out;
+}
+
+std::vector<RunCheckpointInfo> ResumeCandidates(const fs::path& path) {
+    std::error_code ec;
+    if (!fs::exists(path / kManifestFile, ec)) return ListRunCheckpoints(path);
+    RunCheckpointInfo info;
+    json runtime;
+    std::string error;
+    const auto manifest = LoadCheckpointManifestV2(path, error);
+    if (!manifest || !ReadInfo(path, *manifest, info, runtime, error)) return {};
+    info.training = core::ExclusiveFile::HeldNow(RunLockFile(path.parent_path()));
+    return {std::move(info)};
+}
+
+std::string ResumeProblem(const RunCheckpointInfo& checkpoint, const RLTrainingConfiguration& config) {
+    const json now = PlanJson(config);
+    const auto differences = RunPlanDifferences(checkpoint.plan_json, now.dump());
+    if (!differences.empty()) {
+        std::string why = "The graph is not the one this run was trained with: " + differences.front();
+        if (differences.size() > 1)
+            why += " (and " + std::to_string(differences.size() - 1) + (differences.size() == 2 ? " more difference)" : " more differences)");
+        return why + ".";
+    }
+    // A training call a Stop cut is finished first, also when that is all that is left
+    if (checkpoint.steps >= now.at("free").value("total_timesteps", int64_t{0}) && !checkpoint.call_cut)
+        return std::string("This run trained all its steps. Raise Total steps on the ") + RLAlgorithmName(config.algorithm) +
+               " node to train it further.";
+    return {};
 }
 
 std::vector<RunCheckpointInfo> ListCheckpointedRuns(const fs::path& checkpoints_folder) {
@@ -1058,6 +1093,7 @@ bool OpenRunCheckpoint(const fs::path& folder, OpenedRunCheckpoint& out, std::st
             out.index.best_bytes = best->second->byte_size;
             out.index.best_sha256 = best->second->sha256;
         } else {
+            out.best_update_lost = out.info.best_update;
             out.info.best_update = 0;  // none kept, or its file is gone
             out.info.best_mean_return = std::numeric_limits<float>::quiet_NaN();
         }
