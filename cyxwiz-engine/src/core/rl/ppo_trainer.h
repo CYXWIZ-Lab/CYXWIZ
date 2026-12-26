@@ -10,7 +10,9 @@
 #include "../executable_model.h"
 #include "../../plugin/interfaces/i_environment_provider.h"
 #include "episode_terms.h"
+#include "policy_parts.h"
 #include "rl_common.h"
+#include "run_progress.h"
 #include "training_environment.h"
 #include "vec_normalize.h"
 
@@ -25,6 +27,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace cyxwiz {
@@ -125,7 +128,23 @@ public:
                std::unique_ptr<IExecutableModel> value, PpoConfig config);
     ~PpoTrainer();
 
-    // Runs to total_timesteps, or until Stop. False with the reason on an
+    // Before Train: a run that goes on, instead of a new one. `state`: what
+    // its checkpoint holds (its networks were given to the constructor),
+    // `progress`: where it was. False with the reason when they do not fit.
+    bool ContinueFrom(PpoTrainedState state, RunProgress progress, std::string& error);
+    // Before Train: note where the run is after each update (Progress), which
+    // saves the environment's copies when it can
+    void KeepProgress() { keep_progress_ = true; }
+    // Where the run was after its last update, with the networks and
+    // statistics of Parts: from on_update, or after Train. Null before the
+    // first update and without KeepProgress.
+    const RunProgress* Progress() const { return progress_ ? &*progress_ : nullptr; }
+    // The networks, statistics and optimizers now (from on_update, or after
+    // Train, on the thread that trains)
+    bool Parts(PolicyParts& out, std::string& error);
+
+    // Runs to total_timesteps, or until Stop, which undoes the update it
+    // cuts: the run ends as it was after the last one it reported. False with the reason on an
     // environment or device failure, or when an update's gradient became NaN
     // or infinite: then the networks, the optimizers and the observation and
     // reward statistics are put back as they were after the last good update
@@ -167,6 +186,10 @@ private:
     std::atomic<bool> paused_{false};
     std::atomic<bool>* learning_ = nullptr;  // ReportPartTo
     bool ended_on_nonfinite_gradient_ = false;
+    std::unique_ptr<VecNormalize> continue_normalizer_;  // ContinueFrom's, until Train
+    std::optional<RunProgress> continue_;                // the same
+    bool keep_progress_ = false;
+    std::optional<RunProgress> progress_;
 };
 
 }  // namespace rl

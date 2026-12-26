@@ -3,6 +3,7 @@
 #include "joint_adam_steps.h"
 
 #include "../optimizer_step.h"
+#include "algorithms/arrayfire_backend_utils.h"
 #include "rl_common.h"
 
 #include <cyxwiz/layers/linear.h>
@@ -144,6 +145,38 @@ bool PpoTrainer::CopyPolicy(PpoPolicyCopy& out, std::string& error) {
     return true;
 }
 
+bool PpoTrainer::ContinueFrom(PpoTrainedState state, RunProgress progress, std::string& error) {
+    const bool discrete = environment_.info.OneChoice();
+    if (!state.normalizer || (!discrete && state.log_std.Shape() != log_std_.Shape())) {
+        error = "the saved run's statistics are not of this policy";
+        return false;
+    }
+    std::vector<std::pair<const char*, Optimizer*>> optimizers{{"policy", policy_optimizer_.get()},
+                                                               {"value", value_optimizer_.get()}};
+    if (!discrete) optimizers.push_back({"log_std", log_std_optimizer_.get()});  // a choice has no deviation
+    if (!ImportOptimizerStates(optimizers, state.optimizers, error)) return false;
+    if (!discrete) log_std_ = state.log_std;
+    continue_normalizer_ = std::move(state.normalizer);
+    continue_ = std::move(progress);
+    return true;
+}
+
+bool PpoTrainer::Parts(PolicyParts& out, std::string& error) {
+    if (!policy_ || !normalizer_) {
+        error = "PPO has no policy to keep yet.";
+        return false;
+    }
+    const bool discrete = environment_.info.OneChoice();
+    out = {};
+    out.networks = {{"policy", policy_.get()}, {"value", value_.get()}};
+    if (!discrete) out.tensors = {{"log_std", log_std_}};
+    out.normalizer = normalizer_.get();
+    if (!policy_optimizer_->ExportState(out.optimizers["policy"], error) ||
+        !value_optimizer_->ExportState(out.optimizers["value"], error))
+        return false;
+    return discrete || log_std_optimizer_->ExportState(out.optimizers["log_std"], error);
+}
+
 bool PpoTrainer::CheckSetup(std::string& error) const {
     const auto& info = environment_.info;
     if (!policy_ || !value_) error = "PPO needs a policy network and a value network.";
@@ -172,7 +205,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
     const size_t policy_outputs = discrete ? static_cast<size_t>(info.ChoiceCount()) : act_size;
     const size_t steps = static_cast<size_t>(config_.n_steps);
     const size_t rollout = steps * n;
-    SplitMix64 random(config_.seed ^ 0x5DEECE66Dull);
+    SplitMix64 random(continue_ ? continue_->random : config_.seed ^ 0x5DEECE66Dull);
 
     std::vector<float> obs(n * obs_size), final_obs(n * obs_size), rewards(n), env_actions(n * act_size);
     std::vector<uint8_t> terminated(n), truncated(n);
@@ -294,14 +327,34 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
         return {std::move(policy_grads), backward(*value_, value_fused_, x, value_grad)};
     };
 
+    const LoopCopies copies{obs, nullptr, episode_return, episode_length};
     try {
-        if (!environment_.reset(config_.seed, obs.data(), error)) return false;
-        normalizer_->Reset(obs.data());
+        if (continue_) {  // a run that goes on
+            if (!normalizer_->RestoreObservationStats(continue_normalizer_->ObservationStats())) {
+                error = "the saved run's observation statistics are of another size";
+                return false;
+            }
+            if (!ContinueCopies(environment_, *continue_, random, *normalizer_, term_log, copies, error)) return false;
+            metrics.timesteps = continue_->timesteps;
+            metrics.update = continue_->updates;
+            metrics.episodes = continue_->episodes;
+            recent = continue_->recent;
+            progress_ = std::move(continue_);
+            continue_.reset();
+            continue_normalizer_.reset();
+        } else {
+            if (!environment_.reset(config_.seed, obs.data(), error)) return false;
+            normalizer_->Reset(obs.data());
+        }
+
         while (metrics.timesteps < config_.total_timesteps && !stop_) {
             // The observation statistics before this update's rollout learns
             // from it: a non-finite gradient in the update puts them back with
             // the networks (the rollout's NaN observations or rewards are in them)
             const VecNormalize normalizer_before = *normalizer_;
+            // What the layers draw in this update (Dropout's masks) follows
+            // from the seed and the update alone
+            SeedCurrentArrayFireRandomEngine(LayerSeed(config_.seed, metrics.update));
             const auto update_start = std::chrono::steady_clock::now();
             double paused_seconds = 0.0;  // left out of the update's speed
             policy_->SetTraining(false);
@@ -377,7 +430,10 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 }
                 metrics.timesteps += static_cast<int64_t>(n);
             }
-            if (stop_) break;
+            if (stop_) {  // a cut rollout is left out: its observations too
+                *normalizer_ = normalizer_before;
+                break;
+            }
 
             // ---- Advantages and returns
             if (learning_) learning_->store(true, std::memory_order_relaxed);
@@ -432,6 +488,18 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                     for (auto& [key, tensor] : state.tensors) tensor = tensor.Clone();
                 }
             }
+
+            const auto undo_update = [&]() {
+                policy_->SetParameters(policy_before);
+                value_->SetParameters(value_before);
+                log_std_ = log_std_before;
+                *normalizer_ = normalizer_before;
+                std::string import_error;
+                if (!policy_optimizer_->ImportState(optimizers_before.at("policy"), import_error) ||
+                    !value_optimizer_->ImportState(optimizers_before.at("value"), import_error) ||
+                    !log_std_optimizer_->ImportState(optimizers_before.at("log_std"), import_error))
+                    spdlog::warn("PPO: the optimizers' state was not put back: {}", import_error);
+            };
 
             // ---- K epochs of minibatches
             policy_->SetTraining(true);
@@ -520,15 +588,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 for (IExecutableModel* network : {policy_.get(), value_.get()})
                     for (const auto& [name, tensor] : network->GetParameters()) weights.push_back(tensor);
                 if (NonFiniteCount(weights) > 0.0f) {
-                    policy_->SetParameters(policy_before);
-                    value_->SetParameters(value_before);
-                    log_std_ = log_std_before;
-                    *normalizer_ = normalizer_before;
-                    std::string import_error;
-                    if (!policy_optimizer_->ImportState(optimizers_before.at("policy"), import_error) ||
-                        !value_optimizer_->ImportState(optimizers_before.at("value"), import_error) ||
-                        !log_std_optimizer_->ImportState(optimizers_before.at("log_std"), import_error))
-                        spdlog::warn("PPO: the optimizers' state was not put back: {}", import_error);
+                    undo_update();
                     const int bad = metrics.update + 1;
                     error = "The gradient became NaN/inf at update " + std::to_string(bad) + "; the networks stay " +
                             (bad == 1 ? std::string("as they started")
@@ -538,7 +598,10 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                     return false;
                 }
             }
-            if (stop_) break;  // a stopped update is not reported as one
+            if (stop_) {  // a stopped update is not reported as one, nor kept
+                undo_update();
+                break;
+            }
             ++metrics.update;
             // The path as it ran: the networks, then each op with the provider
             // the dispatch counted for it, or ArrayFire with the reason
@@ -590,6 +653,18 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - update_start).count() - paused_seconds;
             metrics.steps_per_second = seconds > 0.0 ? static_cast<float>(rollout / seconds) : 0.0f;
             metrics.reached_target = recent.size() >= 100 && metrics.mean_episode_return >= config_.target_return;
+            if (keep_progress_) {
+                RunProgress now;
+                now.timesteps = metrics.timesteps;
+                now.updates = metrics.update;
+                now.episodes = metrics.episodes;
+                now.random = random.State();
+                now.recent = recent;
+                now.recent_terms = term_log.Recent();
+                now.return_stats = normalizer_->ReturnStats();
+                now.copies = NoteCopies(environment_, *normalizer_, term_log, copies, "PPO");
+                progress_ = std::move(now);
+            }
             if (on_update) on_update(metrics);
             if (metrics.reached_target) break;
         }

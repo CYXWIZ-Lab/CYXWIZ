@@ -285,6 +285,13 @@ bool SacLearner::ExportOptimizers(std::map<std::string, OptimizerState>& out, st
     return true;
 }
 
+bool SacLearner::ImportOptimizers(const std::map<std::string, OptimizerState>& states, std::string& error) {
+    std::vector<std::pair<const char*, Optimizer*>> optimizers{
+        {"actor", actor_optimizer_.get()}, {"q1", q1_optimizer_.get()}, {"q2", q2_optimizer_.get()}};
+    if (ent_coef_optimizer_) optimizers.push_back({"ent_coef", ent_coef_optimizer_.get()});
+    return ImportOptimizerStates(optimizers, states, error);
+}
+
 Tensor SacLearner::Explore(const Tensor& observations, const NextSeed& next_seed) {
     const Tensor noise = SacNoise(observations.Shape()[0], action_size_, next_seed());
     return Act(observations, &noise);
@@ -345,5 +352,13 @@ std::unique_ptr<SacLearner> SacTrainer::MakeLearner(SacNetworks networks) {
 }
 
 void SacTrainer::TakeMore(SacLearner& learner, SacTrainedState& out) { out.log_ent_coef = learner.LogEntCoef(); }
+
+void SacTrainer::GiveMore(SacLearner& learner, const SacTrainedState& state) {
+    learner.SetLogEntCoef(state.log_ent_coef);
+}
+
+void SacTrainer::MoreParts(SacLearner& learner, PolicyParts& out) {
+    out.tensors.push_back({"log_ent_coef", learner.LogEntCoef()});
+}
 
 }  // namespace cyxwiz::rl

@@ -109,6 +109,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/rl/episode_terms.cpp
     ${_cyxwiz_engine_src}/core/rl/vec_normalize.cpp
     ${_cyxwiz_engine_src}/core/rl/replay_buffer.cpp
+    ${_cyxwiz_engine_src}/core/rl/run_progress.cpp
     ${_cyxwiz_engine_src}/core/rl/rl_common.cpp
     ${_cyxwiz_engine_src}/core/rl/learner_networks.cpp
     ${_cyxwiz_engine_src}/core/fused_work_limit.cpp

@@ -248,6 +248,11 @@ bool Td3Learner::ExportOptimizers(std::map<std::string, OptimizerState>& out, st
     return true;
 }
 
+bool Td3Learner::ImportOptimizers(const std::map<std::string, OptimizerState>& states, std::string& error) {
+    return ImportOptimizerStates(
+        {{"actor", actor_optimizer_.get()}, {"q1", q1_optimizer_.get()}, {"q2", q2_optimizer_.get()}}, states, error);
+}
+
 // ---------------------------------------------------------------- Td3Trainer
 
 Td3Trainer::Td3Trainer(TrainingEnvironment environment, Td3Networks networks, Td3Config config)

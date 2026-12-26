@@ -30,6 +30,11 @@ struct Td3Networks {
     std::unique_ptr<IExecutableModel> q2;
     std::unique_ptr<IExecutableModel> q1_target;
     std::unique_ptr<IExecutableModel> q2_target;
+    // By the names a policy file gives them
+    NamedNetworks Named() const {
+        return {{"actor", actor.get()}, {"actor_target", actor_target.get()}, {"q1", q1.get()}, {"q2", q2.get()},
+                {"q1_target", q1_target.get()}, {"q2_target", q2_target.get()}};
+    }
 };
 
 // One gradient step's numbers, on the device ([1] each); the actor's only
@@ -70,6 +75,9 @@ public:
     int64_t Updates() const { return updates_; }
     // "actor", "q1", "q2"
     bool ExportOptimizers(std::map<std::string, OptimizerState>& out, std::string& error) const;
+    bool ImportOptimizers(const std::map<std::string, OptimizerState>& states, std::string& error);
+    LearnerCounters Counters() const override { return {.updates = updates_}; }
+    void RestoreCounters(const LearnerCounters& counters) override { updates_ = counters.updates; }
 
 private:
     void DropFused(const std::exception& e);

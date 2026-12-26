@@ -161,6 +161,10 @@ bool DqnLearner::ExportOptimizers(std::map<std::string, OptimizerState>& out, st
     return true;
 }
 
+bool DqnLearner::ImportOptimizers(const std::map<std::string, OptimizerState>& states, std::string& error) {
+    return ImportOptimizerStates({{"q", optimizer_.get()}}, states, error);
+}
+
 // ---------------------------------------------------------------- DqnTrainer
 
 DqnTrainer::DqnTrainer(TrainingEnvironment environment, DqnNetworks networks, DqnConfig config)

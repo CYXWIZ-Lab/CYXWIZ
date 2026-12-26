@@ -36,6 +36,17 @@ void EpisodeTermLog::Step(const uint8_t* terminated, const uint8_t* truncated) {
     }
 }
 
+bool EpisodeTermLog::Restore(std::deque<Episode> recent, const std::vector<double>& running) {
+    if (recent.size() > window_ || (!running.empty() && running.size() != running_.size())) return false;
+    for (const auto& episode : recent)
+        if (episode.terms.size() != terms_.size() || episode.ending < 0 ||
+            episode.ending > 1 + static_cast<int>(endings_.size()))
+            return false;
+    recent_ = std::move(recent);
+    if (!running.empty()) running_ = running;
+    return true;
+}
+
 std::vector<RewardTermPart> EpisodeTermLog::RewardTerms() const {
     std::vector<RewardTermPart> parts;
     if (terms_.empty() || recent_.empty()) return parts;

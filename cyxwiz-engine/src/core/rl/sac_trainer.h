@@ -28,6 +28,11 @@ struct SacNetworks {
     std::unique_ptr<IExecutableModel> q2;
     std::unique_ptr<IExecutableModel> q1_target;
     std::unique_ptr<IExecutableModel> q2_target;
+    // By the names a policy file gives them
+    NamedNetworks Named() const {
+        return {{"actor", actor.get()}, {"q1", q1.get()}, {"q2", q2.get()}, {"q1_target", q1_target.get()},
+                {"q2_target", q2_target.get()}};
+    }
 };
 
 // The actor's actions in [-1, 1] [N, A] for observations [N, obs] (already
@@ -79,8 +84,10 @@ public:
 
     SacNetworks& Networks() { return networks_; }
     const Tensor& LogEntCoef() const { return log_ent_coef_; }
+    void SetLogEntCoef(const Tensor& log_ent_coef) { log_ent_coef_ = log_ent_coef; }
     // "actor", "q1", "q2" and, when the weight is learned, "ent_coef"
     bool ExportOptimizers(std::map<std::string, OptimizerState>& out, std::string& error) const;
+    bool ImportOptimizers(const std::map<std::string, OptimizerState>& states, std::string& error);
     // How the networks run: "fused small-network kernels (<provider>)" or
     // "ArrayFire operations" (with the reason a fused call failed)
     const NetworkRoute& Route() const override { return network_route_; }
@@ -151,6 +158,8 @@ private:
     bool CheckSetup(std::string& error) const override;
     std::unique_ptr<SacLearner> MakeLearner(SacNetworks networks) override;
     void TakeMore(SacLearner& learner, SacTrainedState& out) override;
+    void GiveMore(SacLearner& learner, const SacTrainedState& state) override;
+    void MoreParts(SacLearner& learner, PolicyParts& out) override;
 };
 
 }  // namespace cyxwiz::rl

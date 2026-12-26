@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace cyxwiz::rl {
 
@@ -17,6 +18,11 @@ struct TrainingEnvironment {
     int count = 0;
     std::function<bool(uint64_t seed, float* observations, std::string& error)> reset;
     std::function<bool(const float* actions, const plugin::PluginEnvironmentStepBuffers& out, std::string& error)> step;
+    // Every copy in the middle of its episode, as bytes of the environment's
+    // own, and put back so that each goes on as it would have. Null when the
+    // environment cannot: a run that goes on then starts new episodes.
+    std::function<bool(std::vector<uint8_t>& state, std::string& error)> save;
+    std::function<bool(const std::vector<uint8_t>& state, std::string& error)> restore;
 };
 
 // What the Engine's learners cannot train on, in words that follow the

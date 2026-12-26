@@ -8755,6 +8755,18 @@ if(WIN32)
 endif()
 add_test(NAME ppo_trainer_cartpole COMMAND test_ppo_trainer)
 
+# ===== Test: a run that stopped goes on where it was: PPO, SAC, TD3 and DQN, bit for bit (TOFIX262 RL-3) =====
+add_executable(test_rl_run_progress
+    tests/test_rl_run_progress.cpp
+)
+target_link_libraries(test_rl_run_progress PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_rl_run_progress PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui)
+target_include_directories(test_rl_run_progress PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+if(WIN32)
+    target_compile_definitions(test_rl_run_progress PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+add_test(NAME rl_run_progress COMMAND test_rl_run_progress)
+
 # ===== Test: the SAC trainer: replay buffer, three SB3 gradient steps, a small task (TOFIX216 S3) =====
 set(CYXWIZ_SAC_STEP_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/sac_step_sb3.json")

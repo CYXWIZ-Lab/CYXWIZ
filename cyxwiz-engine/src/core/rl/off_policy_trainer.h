@@ -13,8 +13,10 @@
 
 #include "../executable_model.h"
 #include "episode_terms.h"
+#include "policy_parts.h"
 #include "rl_common.h"
 #include "replay_buffer.h"
+#include "run_progress.h"
 #include "training_environment.h"
 #include "vec_normalize.h"
 
@@ -28,6 +30,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -130,6 +133,9 @@ public:
     // The losses averaged over the gradient steps since the last report into
     // metrics (left as they are when there were none), then starts again
     virtual void Report(OffPolicyUpdateMetrics& metrics) = 0;
+    // Its own counts, for a run that goes on later
+    virtual LearnerCounters Counters() const { return {}; }
+    virtual void RestoreCounters(const LearnerCounters& /*counters*/) {}
     // How the networks run, and why when that is not a provider
     virtual const NetworkRoute& Route() const = 0;
     // Whether its optimizers still step together on the provider, and why not
@@ -148,6 +154,8 @@ bool CheckOffPolicySetup(const TrainingEnvironment& environment, const OffPolicy
 
 class OffPolicyLoop {
 public:
+    using ReplayFill = std::function<bool(ReplayBuffer& buffer, std::string& error)>;
+
     OffPolicyLoop(TrainingEnvironment environment, OffPolicySettings settings, std::string algorithm);
 
     const TrainingEnvironment& Environment() const { return environment_; }
@@ -159,6 +167,18 @@ public:
     // fitting included). Call CheckOffPolicySetup first.
     bool Run(OffPolicyLearner& learner, const std::function<void(const OffPolicyUpdateMetrics&)>& on_report,
              std::string& error);
+    // Before Run: a run that goes on where `progress` left it, with the
+    // observation statistics of `normalizer`. replay: puts its transitions
+    // back into the buffer, which is empty.
+    void ContinueFrom(RunProgress progress, std::unique_ptr<VecNormalize> normalizer, ReplayFill replay);
+    // Before Run: note where the run is at each report (Progress), which
+    // saves the environment's copies when it can
+    void KeepProgress() { keep_progress_ = true; }
+    // Where the run is at its last report, a Stop's included: from on_report,
+    // or after Run. Null before the first and without KeepProgress.
+    const RunProgress* Progress() const { return progress_ ? &*progress_ : nullptr; }
+    // The run's replay buffer (null before Run)
+    const ReplayBuffer* Buffer() const { return buffer_.get(); }
 
     void Stop() { stop_ = true; }
     void Pause() { paused_ = true; }
@@ -173,6 +193,12 @@ private:
     OffPolicySettings settings_;
     std::string algorithm_;
     std::unique_ptr<VecNormalize> normalizer_;
+    std::unique_ptr<ReplayBuffer> buffer_;
+    std::optional<RunProgress> continue_;                // ContinueFrom's, until Run
+    std::unique_ptr<VecNormalize> continue_normalizer_;  // the same
+    ReplayFill continue_replay_;                         // the same
+    bool keep_progress_ = false;
+    std::optional<RunProgress> progress_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> paused_{false};
 };
@@ -236,7 +262,20 @@ public:
         error.clear();
         if (!CheckSetup(error)) return false;
         try {
+            // A new learner copies its networks into their targets; a run that
+            // goes on has targets of its own
+            std::map<std::string, std::map<std::string, Tensor>> saved;
+            if (continue_)
+                for (const auto& [name, network] : networks_.Named())
+                    for (const auto& [key, tensor] : network->GetParameters()) saved[name][key] = tensor.Clone();
             learner_ = MakeLearner(std::move(networks_));
+            if (continue_) {
+                for (const auto& [name, network] : learner_->Networks().Named()) network->SetParameters(saved.at(name));
+                if (!learner_->ImportOptimizers(continue_->optimizers, error)) return false;
+                learner_->RestoreCounters(continue_counters_);
+                GiveMore(*learner_, *continue_);
+                continue_.reset();
+            }
         } catch (const std::exception& e) {
             error = loop_.Algorithm() + " training failed: " + e.what();
             return false;
@@ -244,9 +283,38 @@ public:
         return loop_.Run(*learner_, on_report, error);
     }
 
+    // Before Train: a run that goes on, instead of a new one. `state`: what its
+    // checkpoint holds (its networks were given to the constructor),
+    // `progress`: where it was, `replay`: OffPolicyLoop::ContinueFrom's.
+    // False with the reason when they do not fit.
+    bool ContinueFrom(TrainedState state, RunProgress progress, OffPolicyLoop::ReplayFill replay, std::string& error) {
+        if (!state.normalizer) {
+            error = "the saved run has no observation statistics";
+            return false;
+        }
+        continue_counters_ = progress.learner;
+        loop_.ContinueFrom(std::move(progress), std::move(state.normalizer), std::move(replay));
+        continue_ = std::move(state);
+        return true;
+    }
+    // The networks, statistics and optimizers now (from on_report, or after
+    // Train, on the thread that trains)
+    bool Parts(PolicyParts& out, std::string& error) {
+        if (!learner_ || !loop_.Normalizer()) {
+            error = loop_.Algorithm() + " has no policy to keep yet.";
+            return false;
+        }
+        out = {};
+        out.networks = learner_->Networks().Named();
+        out.normalizer = loop_.Normalizer();
+        MoreParts(*learner_, out);
+        return learner_->ExportOptimizers(out.optimizers, error);
+    }
+
     void Stop() { loop_.Stop(); }
     void Pause() { loop_.Pause(); }
     void Resume() { loop_.Resume(); }
+
     // Its loop (a run stops, pauses and resumes it there)
     OffPolicyLoop& Loop() { return loop_; }
 
@@ -295,6 +363,9 @@ protected:
     virtual std::unique_ptr<Learner> MakeLearner(Networks networks) = 0;
     // What the learner leaves besides the networks and optimizers (SAC: its entropy weight)
     virtual void TakeMore(Learner& /*learner*/, TrainedState& /*out*/) {}
+    // The same given back to a learner that goes on, and named for its policy file
+    virtual void GiveMore(Learner& /*learner*/, const TrainedState& /*state*/) {}
+    virtual void MoreParts(Learner& /*learner*/, PolicyParts& /*out*/) {}
 
     OffPolicyLoop loop_;
     Networks networks_;  // until Train hands them to the learner
@@ -303,6 +374,8 @@ protected:
 private:
     PolicyNetwork policy_;
     std::unique_ptr<Learner> learner_;
+    std::optional<TrainedState> continue_;  // ContinueFrom's, until Train
+    LearnerCounters continue_counters_;
 };
 
 }  // namespace cyxwiz::rl

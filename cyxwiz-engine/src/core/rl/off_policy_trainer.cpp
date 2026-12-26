@@ -1,6 +1,7 @@
 #include "off_policy_trainer.h"
 
 #include "../optimizer_step.h"
+#include "algorithms/arrayfire_backend_utils.h"
 
 #include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/optimizers/adam.h>
@@ -173,6 +174,12 @@ bool CheckOffPolicySetup(const TrainingEnvironment& environment, const OffPolicy
 OffPolicyLoop::OffPolicyLoop(TrainingEnvironment environment, OffPolicySettings settings, std::string algorithm)
     : environment_(std::move(environment)), settings_(std::move(settings)), algorithm_(std::move(algorithm)) {}
 
+void OffPolicyLoop::ContinueFrom(RunProgress progress, std::unique_ptr<VecNormalize> normalizer, ReplayFill replay) {
+    continue_ = std::move(progress);
+    continue_normalizer_ = std::move(normalizer);
+    continue_replay_ = std::move(replay);
+}
+
 bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(const OffPolicyUpdateMetrics&)>& on_report,
                         std::string& error) {
     error.clear();
@@ -184,7 +191,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
     const bool discrete = info.OneChoice();
     const std::vector<float> low = info.ActionLow(), high = info.ActionHigh();
     const size_t batch = static_cast<size_t>(s.batch_size);
-    SplitMix64 random(s.seed ^ 0x5AC5AC5AC5ull);
+    SplitMix64 random(continue_ ? continue_->random : s.seed ^ 0x5AC5AC5AC5ull);
     const OffPolicyLearner::NextSeed next_seed = [&random]() { return random.Next(); };
 
     std::vector<float> obs(n * obs_size), final_obs(n * obs_size), rewards(n), env_actions(n * act_size);
@@ -206,7 +213,9 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
     const DeviceType device = CaptureCurrentNeuralDeviceTarget().platform;
     try {
         spdlog::info("{}: the networks run as {}", algorithm_, learner.NetworkPath());
-        ReplayBuffer buffer(s.buffer_size, obs_size, act_size, algorithm_);
+        buffer_.reset();  // an earlier run's leaves the device first
+        buffer_ = std::make_unique<ReplayBuffer>(s.buffer_size, obs_size, act_size, algorithm_);
+        ReplayBuffer& buffer = *buffer_;
         metrics.buffer_capacity = buffer.Capacity();
         metrics.buffer_bytes = buffer.Bytes();
         VecNormalizeSettings norm;
@@ -218,13 +227,49 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                      algorithm_, info.id, n, s.total_timesteps, buffer.Capacity(),
                      static_cast<double>(buffer.Bytes()) / 1e6);
 
-        if (!environment_.reset(s.seed, obs.data(), error)) return false;
-        raw_obs = obs;
-        normalizer_->Reset(obs.data());
-
+        const LoopCopies copies{obs, &raw_obs, episode_return, episode_length};
         int64_t vec_steps = 0, last_report = 0;
+        int next_gradient_step = -1;  // 0 or more: a Stop cut the training call before this step of it
+        bool learned_since_report = false;
+        if (continue_) {  // a run that goes on
+            if (!normalizer_->RestoreObservationStats(continue_normalizer_->ObservationStats())) {
+                error = "the saved run's observation statistics are of another size";
+                return false;
+            }
+            if (continue_replay_ && !continue_replay_(buffer, error)) return false;
+            // Every step of the run added its copies' transitions
+            const int64_t held = std::min(continue_->timesteps, buffer.Capacity());
+            if (buffer.Added() != continue_->timesteps || buffer.Size() != held) {
+                error = "the saved run's replay buffer holds " + std::to_string(buffer.Size()) + " steps up to step " +
+                        std::to_string(buffer.Added()) + "; the run needs " + std::to_string(held) + " up to step " +
+                        std::to_string(continue_->timesteps);
+                return false;
+            }
+            if (!ContinueCopies(environment_, *continue_, random, *normalizer_, term_log, copies, error)) return false;
+            metrics.report = continue_->updates;
+            metrics.timesteps = continue_->timesteps;
+            metrics.updates = continue_->gradient_steps;
+            metrics.episodes = continue_->episodes;
+            metrics.learning = metrics.timesteps > s.learning_starts;
+            recent = continue_->recent;
+            vec_steps = continue_->vector_steps;
+            last_report = continue_->last_report;
+            next_gradient_step = continue_->next_gradient_step;
+            progress_ = std::move(continue_);
+            continue_.reset();
+            continue_normalizer_.reset();
+            continue_replay_ = nullptr;
+        } else {
+            if (!environment_.reset(s.seed, obs.data(), error)) return false;
+            raw_obs = obs;
+            normalizer_->Reset(obs.data());
+        }
         auto report_start = std::chrono::steady_clock::now();
         const auto report = [&]() {
+            // A Stop's report comes early: a run that goes on reports again
+            // when it would have without the Stop
+            const int64_t due = last_report;
+            const bool on_time = metrics.timesteps - due >= s.report_every || metrics.timesteps >= s.total_timesteps;
             ++metrics.report;
             learner.Report(metrics);
             {
@@ -256,9 +301,49 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                 seconds > 0.0 ? static_cast<float>(static_cast<double>(metrics.timesteps - last_report) / seconds) : 0.0f;
             report_start = now;
             last_report = metrics.timesteps;
+            learned_since_report = false;
             metrics.reached_target = recent.size() >= 100 && metrics.mean_episode_return >= s.target_return;
+            if (keep_progress_) {
+                RunProgress p;
+                p.timesteps = metrics.timesteps;
+                p.updates = metrics.report;
+                p.episodes = metrics.episodes;
+                p.random = random.State();
+                p.recent = recent;
+                p.recent_terms = term_log.Recent();
+                p.return_stats = normalizer_->ReturnStats();
+                p.gradient_steps = metrics.updates;
+                p.vector_steps = vec_steps;
+                p.last_report = on_time ? last_report : due;
+                p.next_gradient_step = next_gradient_step;
+                p.learner = learner.Counters();
+                p.copies = NoteCopies(environment_, *normalizer_, term_log, copies, algorithm_.c_str());
+                progress_ = std::move(p);
+            }
             if (on_report) on_report(metrics);
         };
+        // A training call from its gradient step `from` on
+        const auto learn = [&](int from) {
+            std::optional<ReplayNormalization> normalization;
+            int g = from;
+            for (; g < s.gradient_steps && !stop_; ++g) {
+                ReplayBuffer::Batch b = buffer.Sample(batch, random.Next());
+                if (s.normalize_observations) {
+                    if (!normalization) normalization.emplace(PrepareNormalization(*normalizer_));
+                    b.observations = normalization->Apply(b.observations);
+                    b.next_observations = normalization->Apply(b.next_observations);
+                }
+                // What the layers draw in this step (Dropout's masks) follows
+                // from the seed and the step alone
+                SeedCurrentArrayFireRandomEngine(LayerSeed(s.seed, metrics.updates));
+                learner.Learn(b, g, next_seed);
+                ++metrics.updates;
+                learned_since_report = true;
+            }
+            next_gradient_step = g < s.gradient_steps ? g : -1;
+        };
+        if (next_gradient_step >= 0) learn(next_gradient_step);
+
         while (metrics.timesteps < s.total_timesteps && !stop_) {
             if (paused_) {
                 const auto paused_at = std::chrono::steady_clock::now();
@@ -313,19 +398,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
 
             // ---- Train every train_freq steps once past learning_starts
             metrics.learning = metrics.timesteps > s.learning_starts;
-            if (metrics.learning && vec_steps % s.train_freq == 0) {
-                std::optional<ReplayNormalization> normalization;
-                for (int g = 0; g < s.gradient_steps && !stop_; ++g) {
-                    ReplayBuffer::Batch b = buffer.Sample(batch, random.Next());
-                    if (s.normalize_observations) {
-                        if (!normalization) normalization.emplace(PrepareNormalization(*normalizer_));
-                        b.observations = normalization->Apply(b.observations);
-                        b.next_observations = normalization->Apply(b.next_observations);
-                    }
-                    learner.Learn(b, g, next_seed);
-                    ++metrics.updates;
-                }
-            }
+            if (metrics.learning && vec_steps % s.train_freq == 0) learn(0);
 
             // ---- Report
             const bool last = metrics.timesteps >= s.total_timesteps;
@@ -333,8 +406,11 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             report();
             if (metrics.reached_target) break;
         }
-        // A Stop reports where it stopped, so the run's last numbers say so
-        if (stop_ && metrics.timesteps > last_report) report();
+        // A Stop reports where it stopped, so the run's last numbers say so; and
+        // so does a run that only ended a training call a Stop had cut (it
+        // went on at its last step, or was stopped again): what it reports
+        // last is where its networks are
+        if ((stop_ && metrics.timesteps > last_report) || learned_since_report) report();
     } catch (const std::exception& e) {
         error = algorithm_ + " training failed: " + e.what();
         return false;
