@@ -58,10 +58,10 @@ short path through it.
 2. Build with the wrapper script. It configures a preset and builds:
 
    ```powershell
-   .\build.bat --debug --engine -j 8
+   .\build.bat --debug --engine -j 4
    ```
 
-   `./build.sh --debug --engine -j 8` on Linux and macOS. `--server-node`
+   `./build.sh --debug --engine -j 4` on Linux and macOS. `--server-node`
    builds `cyxwiz-server-gui` and `cyxwiz-server-daemon` instead; no flag
    builds both in Release. The build tree is `build/<platform>-<config>`,
    for example `build/windows-debug`.

@@ -179,6 +179,12 @@ if exist "%BUILD_DIR%\CMakeCache.txt" (
     REM A new Release tree takes release libraries only: vcpkg builds each one
     REM twice otherwise. A tree that exists keeps the libraries it has.
     if /i "%BUILD_TYPE%"=="Release" set CMAKE_TRIPLET_ARGS=-DVCPKG_OVERLAY_TRIPLETS="%CD%\vcpkg-triplets\release-only"
+    call :free_space_gb
+    if !FREE_GB! LSS 25 (
+        echo [WARNING] This drive has !FREE_GB! GB free. A first build of a fresh clone needs
+        echo           about 25 GB, most of it for the vcpkg libraries.
+        echo.
+    )
 )
 
 REM The overlay folder as an absolute path: CMake keeps it as given, and a

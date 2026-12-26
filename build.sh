@@ -180,6 +180,13 @@ if ! command -v ninja &> /dev/null; then
     echo ""
 fi
 
+FREE_GB=$(df -Pk . | awk 'NR == 2 { print int($4 / 1048576) }')
+if [[ ! -f "$BUILD_DIR/CMakeCache.txt" && "${FREE_GB:-999}" -lt 25 ]]; then
+    echo "[WARNING] This drive has $FREE_GB GB free. A first build of a fresh clone needs"
+    echo "          about 25 GB, most of it for the vcpkg libraries."
+    echo ""
+fi
+
 # A new Release tree takes release libraries only: vcpkg builds each one twice
 # otherwise. A tree that exists keeps the libraries it has.
 OVERLAY_TRIPLETS="$PWD/vcpkg-triplets"

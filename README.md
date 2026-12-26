@@ -162,7 +162,7 @@ brew install arrayfire autoconf autoconf-archive automake bison cmake libtool ni
 git clone https://github.com/CYXWIZ-Lab/CYXWIZ.git
 cd CYXWIZ
 .\setup.bat
-.\build.bat --engine -j 8
+.\build.bat --engine -j 4
 ```
 
 **Linux and macOS:**
@@ -172,10 +172,12 @@ git clone https://github.com/CYXWIZ-Lab/CYXWIZ.git
 cd CYXWIZ
 chmod +x setup.sh build.sh
 ./setup.sh
-./build.sh --engine -j 8
+./build.sh --engine -j 4
 ```
 
-The first build compiles the libraries through vcpkg (about 330 on Linux, 150 on Windows), among them ONNX Runtime and llama.cpp, which takes hours (most of a day on a four-core laptop). Later builds reuse them.
+The first build compiles the libraries through vcpkg, among them gRPC, ONNX Runtime and llama.cpp. On a four-core Windows laptop with 24 GB of memory it took 4 hours with `-j 4`: 3.4 hours for the 153 libraries, the rest for the Engine. It needs about 25 GB of free disk space. Later builds reuse the libraries.
+
+`-j 4` leaves a small computer usable while it builds. With 8 or more cores and 32 GB of memory or more, a higher number is faster.
 
 | Wrapper option | Effect |
 | --- | --- |

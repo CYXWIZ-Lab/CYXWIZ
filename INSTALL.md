@@ -10,7 +10,7 @@ CyxWiz is pre-release software. Signed alpha installers are published on the [Re
 - Ninja on Linux and macOS (the presets use it)
 - platform OpenGL/GLFW development libraries
 - ArrayFire 3.10 for the desktop Engine runtime
-- enough disk space and time for the first vcpkg dependency build
+- about 25 GB of free disk space, and several hours, for the first build with its vcpkg libraries
 
 Python scripting is optional; CMake accepts Python 3.12 or 3.13 (3.12 is preferred).
 
@@ -115,19 +115,19 @@ The root wrappers are the simplest build interface:
 
 ```powershell
 # Windows: Debug Engine build with eight parallel jobs
-.\build.bat --debug --engine -j 8
+.\build.bat --debug --engine -j 4
 
 # Engine and Server Node in Release
-.\build.bat -j 8
+.\build.bat -j 4
 
 # Server Node GUI and daemon only
-.\build.bat --server-node -j 8
+.\build.bat --server-node -j 4
 ```
 
 ```bash
 # Linux or macOS
-./build.sh --debug --engine -j 8
-./build.sh --server-node -j 8
+./build.sh --debug --engine -j 4
+./build.sh --server-node -j 4
 ```
 
 | Option | Effect |
@@ -144,7 +144,7 @@ Run `build.bat --help` or `./build.sh --help` for the summary. Wrapper builds us
 A cached verification can reuse the direct-preset `build` tree:
 
 ```powershell
-.\build.bat --debug --engine --build-dir build -j 8
+.\build.bat --debug --engine --build-dir build -j 4
 ```
 
 Only reuse a build tree configured with the same source directory, generator, architecture, and a compatible toolchain. Do not add `--clean` when the goal is to keep compiled objects.
