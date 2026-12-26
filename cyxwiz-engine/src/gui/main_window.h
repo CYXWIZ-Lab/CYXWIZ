@@ -362,8 +362,9 @@ private:
     void CancelAllRows();
     void ShowTrainingDashboard();
     // The open graph's model fingerprint (NodeEditor::ModelFingerprint), worked
-    // out again only after a change (ModelGraphHash moves with every edit, in
-    // every mode): the folds view compares it with the run's every frame.
+    // out again only after a change (EditorGraphHash moves with every edit, in
+    // every mode, inside a collapsed recipe too): the folds view compares it
+    // with the run's every frame.
     std::string FoldsGraphFingerprint();
     uint64_t folds_fingerprint_hash_ = 0, folds_fingerprint_generation_ = 0, folds_fingerprint_revision_ = 0;
     std::string folds_fingerprint_;

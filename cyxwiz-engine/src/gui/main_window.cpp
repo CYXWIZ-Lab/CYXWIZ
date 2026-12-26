@@ -4279,13 +4279,13 @@ cyxwiz::CrossValidationGraph MainWindow::FoldsGraphOf(std::vector<MLNode> nodes,
 
 std::string MainWindow::FoldsGraphFingerprint() {
     if (!node_editor_) return {};
-    // Lowering the recipes every frame would be wasted: only after the
-    // canvas changed. Its hash moves with every edit in every mode (the live
-    // compile's revision stops in Data Pipeline mode); a load or a recipe
-    // edit moves the other two.
+    // Lowering the recipes every frame would be wasted: only after the graph
+    // changed. Its hash moves with every edit in every mode (the live
+    // compile's revision stops in Data Pipeline mode), the edit of a step
+    // inside a collapsed recipe included; a load moves the other two.
     const auto& nodes = node_editor_->GetNodes();
     const auto& links = node_editor_->GetLinks();
-    const uint64_t hash = cyxwiz::ModelGraphHash(nodes, links);
+    const uint64_t hash = cyxwiz::EditorGraphHash(nodes, links, node_editor_->GetSubgraphs());
     const uint64_t generation = node_editor_->GraphGeneration();
     const uint64_t revision = live_compile_ ? live_compile_->GraphRevision() : 0;
     if (folds_fingerprint_.empty() || hash != folds_fingerprint_hash_ || generation != folds_fingerprint_generation_ ||
