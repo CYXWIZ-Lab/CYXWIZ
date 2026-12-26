@@ -1100,8 +1100,8 @@ void CheckWrongQuantities() {
     if (unread) {
         Check(!unread->ReadQuantities(values.data(), nullptr, error) && error == "Reset the environments before their quantities are read.",
               "reading before the first reset is refused: " + error);
-        Check(unread->Reset(1, obs.data(), error) && !unread->ReadQuantities(values.data(), nullptr, error) &&
-                  error == "The plugin com.example.oven did not give the quantities of Oven.",
+        const bool read = !unread->Reset(1, obs.data(), error) || unread->ReadQuantities(values.data(), nullptr, error);
+        Check(!read && error == "The plugin com.example.oven did not give the quantities of Oven.",
               "a read the plugin fails without a reason still says who failed: " + error);
     }
     unread.reset();

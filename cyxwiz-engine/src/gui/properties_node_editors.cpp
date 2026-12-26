@@ -340,17 +340,16 @@ bool RenderEnvironment(MLNode& node, NodeEditor* editor) {
                               "environment.");
         return edited;
     }
-    {
-        // As the node's settings make it: an extra observation changes what it observes
-        cyxwiz::plugin::PluginEnvironmentRegistry::Environment described;
-        std::string reason;
-        const bool ok =
-            DescribedEnvironment(env->key, GraphSettings(node, env->info.task_setting, editor), described, reason);
-        // A task still being put together has no sizes yet: its facts come when it fits (the Task
-        // section below says what it lacks)
-        if (ok || !task_from_graph) FactRows(cyxwiz::rl_graph::EnvironmentFacts(ok ? described.info : env->info));
-        if (!ok && !reason.empty() && !task_from_graph) properties_rows::Note(reason.c_str());
-    }
+    // As the node's settings make it: an extra observation changes what it observes
+    cyxwiz::plugin::PluginEnvironmentRegistry::Environment described;
+    std::string reason;
+    const bool ok = DescribedEnvironment(env->key, GraphSettings(node, env->info.task_setting, editor), described, reason);
+    // A task still being put together has no sizes yet: its facts come when it fits (the Task
+    // section below says what it lacks)
+    if (ok || !task_from_graph) FactRows(cyxwiz::rl_graph::EnvironmentFacts(ok ? described.info : env->info));
+    if (!ok && !reason.empty() && !task_from_graph) properties_rows::Note(reason.c_str());
+    // A task's model can leave some of the plugin's settings without a meaning: the description leaves them out
+    const auto& settings = ok && !described.info.settings.empty() ? described.info.settings : env->info.settings;
     if (editor) {
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(1);
@@ -361,7 +360,7 @@ bool RenderEnvironment(MLNode& node, NodeEditor* editor) {
     // The main settings first, then each section under its heading, in the plugin's order; a task
     // from the graph has its own sections after the main settings
     std::vector<std::string> sections{""};
-    for (const auto& s : env->info.settings)
+    for (const auto& s : settings)
         if (std::find(sections.begin(), sections.end(), s.section) == sections.end()) sections.push_back(s.section);
     // Beside a task from the graph the plugin's other sections start closed: the task's own
     // sections come first and take the room. Kept open per node once opened.
@@ -381,7 +380,7 @@ bool RenderEnvironment(MLNode& node, NodeEditor* editor) {
             properties_rows::Section(section.c_str());
         }
         if (open)
-            for (const auto& s : env->info.settings)
+            for (const auto& s : settings)
                 if (s.section == section && RenderEnvironmentSetting(node, s)) edited = true;
         if (section.empty() && task_from_graph && properties_task_nodes::RenderTaskSections(node, *editor)) edited = true;
     }

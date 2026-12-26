@@ -307,7 +307,7 @@ bool EnvironmentBatch::ReadQuantities(float* values, float* final_values, std::s
         return false;
     }
     return Run(
-        "read the quantities of",
+        "give the quantities of",
         [&](const CyxwizText* words) { return batch_->read_quantities(batch_->self, values, final_values, words); }, error);
 }
 
