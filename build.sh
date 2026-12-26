@@ -180,23 +180,36 @@ if ! command -v ninja &> /dev/null; then
     echo ""
 fi
 
+# A new Release tree takes release libraries only: vcpkg builds each one twice
+# otherwise. A tree that exists keeps the libraries it has.
+OVERLAY_TRIPLETS="$PWD/vcpkg-triplets"
+if [[ "$BUILD_TYPE" == "Release" ]] && { [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]] ||
+        grep -q "^VCPKG_OVERLAY_TRIPLETS:.*/release-only$" "$BUILD_DIR/CMakeCache.txt"; }; then
+    OVERLAY_TRIPLETS="$PWD/vcpkg-triplets/release-only"
+fi
+
 # Overlay folders as absolute paths: CMake keeps them as given, and a rebuild
 # that re-runs CMake by itself does so from the build folder.
-cmake -B "$BUILD_DIR" -S . \
+if ! cmake -B "$BUILD_DIR" -S . \
     -G "$GENERATOR" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_TOOLCHAIN_FILE=vcpkg/scripts/buildsystems/vcpkg.cmake \
     -DVCPKG_OVERLAY_PORTS="$PWD/vcpkg-ports" \
-    -DVCPKG_OVERLAY_TRIPLETS="$PWD/vcpkg-triplets" \
+    -DVCPKG_OVERLAY_TRIPLETS="$OVERLAY_TRIPLETS" \
     -DCYXWIZ_BUILD_ENGINE=$BUILD_ENGINE \
     -DCYXWIZ_BUILD_SERVER_NODE=$BUILD_SERVER_NODE \
     -DCYXWIZ_BUILD_TESTS=ON \
-    "${EXTRA_CMAKE_ARGS[@]}"
-
-if [ $? -ne 0 ]; then
+    ${EXTRA_CMAKE_ARGS[@]+"${EXTRA_CMAKE_ARGS[@]}"}; then
     echo ""
     echo "[ERROR] CMake configuration failed!"
     echo ""
+    FREE_GB=$(df -Pk . | awk 'NR == 2 { print int($4 / 1048576) }')
+    if [[ "${FREE_GB:-999}" -lt 5 ]]; then
+        echo "[ERROR] This drive has $FREE_GB GB free, which is probably why: a library that"
+        echo "        runs out of space is reported as failed to build. Free some space and"
+        echo "        run the same command again; the libraries built so far are kept."
+        echo ""
+    fi
     echo "Common fixes:"
     echo "  1. Run ./setup.sh to ensure vcpkg is installed"
     echo "  2. Check that C++ compiler is installed"
@@ -218,15 +231,14 @@ echo "[2/3] Building C++ components..."
 CPP_START=$(date +%s)
 echo ""
 
-if [[ "$BUILD_TARGET" == "all" ]]; then
-    cmake --build "$BUILD_DIR" -j $PARALLEL_JOBS
-elif [[ "$BUILD_TARGET" == "server-node" ]]; then
-    cmake --build "$BUILD_DIR" --target cyxwiz-server-daemon cyxwiz-server-gui -j $PARALLEL_JOBS
-else
-    cmake --build "$BUILD_DIR" --target cyxwiz-engine -j $PARALLEL_JOBS
+BUILD_TARGET_ARGS=()
+if [[ "$BUILD_TARGET" == "server-node" ]]; then
+    BUILD_TARGET_ARGS=(--target cyxwiz-server-daemon cyxwiz-server-gui)
+elif [[ "$BUILD_TARGET" == "engine" ]]; then
+    BUILD_TARGET_ARGS=(--target cyxwiz-engine)
 fi
 
-if [ $? -ne 0 ]; then
+if ! cmake --build "$BUILD_DIR" ${BUILD_TARGET_ARGS[@]+"${BUILD_TARGET_ARGS[@]}"} -j "$PARALLEL_JOBS"; then
     echo ""
     echo "[ERROR] C++ build failed!"
     echo ""

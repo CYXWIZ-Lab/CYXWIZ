@@ -224,9 +224,10 @@ running Engine. List every cached option with `cmake -LAH -N build`.
   `build.sh`, which applies the project's overlay ports and Linux triplet, or
   pass `-DVCPKG_OVERLAY_PORTS=$PWD/vcpkg-ports
   -DVCPKG_OVERLAY_TRIPLETS=$PWD/vcpkg-triplets` as absolute paths.
-- **The Debug configuration does not link in `build\windows-release`**:
-  `build.bat` gives a new Release tree the release libraries only
-  (`vcpkg-triplets/release-only/`). Use `build.bat --debug`, which has its own tree.
+- **The Debug configuration does not link in `build\windows-release` or
+  `build/linux-release`**: `build.bat` and `build.sh` give a new Release tree
+  the release libraries only (`vcpkg-triplets/release-only/`). Use their
+  `--debug` option, which has its own tree.
 
 - **`'cl' is not recognized` or `No CMAKE_CXX_COMPILER could be found`**
   with a Ninja preset: the shell is not a Developer PowerShell for VS. Open

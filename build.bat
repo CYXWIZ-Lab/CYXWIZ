@@ -176,8 +176,8 @@ if exist "%BUILD_DIR%\CMakeCache.txt" (
     REM installed is only refused after vcpkg has built every library.
     set "CMAKE_GENERATOR_ARGS=-A x64"
     set "CMAKE_TOOLCHAIN_ARGS=-DCMAKE_TOOLCHAIN_FILE=vcpkg/scripts/buildsystems/vcpkg.cmake"
-    REM A new Release tree takes release libraries only: half the work and the
-    REM disk space. A tree that exists keeps the libraries it has.
+    REM A new Release tree takes release libraries only: vcpkg builds each one
+    REM twice otherwise. A tree that exists keeps the libraries it has.
     if /i "%BUILD_TYPE%"=="Release" set CMAKE_TRIPLET_ARGS=-DVCPKG_OVERLAY_TRIPLETS="%CD%\vcpkg-triplets\release-only"
 )
 
