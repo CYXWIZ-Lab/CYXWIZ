@@ -34,6 +34,8 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <stdexcept>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -188,6 +190,7 @@ void StudioDebuggerPanel::RenderSnapshotComparison() {
     if (want != compare_read_) {
         compare_read_ = want;
         compare_capture_.reset();
+        compare_view_cache_.reset();
         if (!want.empty()) {
             struct Read {
                 std::shared_ptr<const LayerCapture> capture;
@@ -212,9 +215,91 @@ void StudioDebuggerPanel::RenderSnapshotComparison() {
     }
 }
 
+namespace {
+
+// A pane issues at most one device read at a time. Never wait for a worker
+// from the render thread. A changed selection consumes no previous data.
+template<class T>
+struct LayerRead {
+    struct Request {
+        std::string key;
+        T data;
+        std::string error;
+        bool complete = false;
+    };
+    std::shared_ptr<Request> pending;
+
+    template<class Read>
+    bool Poll(const char* name, const std::string& key, Read read, T& data, std::string& error) {
+        if (pending) {
+            if (!pending->complete) return false;
+            auto result = std::move(pending);
+            if (result->key == key) {
+                data = std::move(result->data);
+                error = std::move(result->error);
+                return true;
+            }
+        }
+        pending = std::make_shared<Request>();
+        pending->key = key;
+        AsyncTaskManager::Instance().RunAsync(
+            name,
+            [request = pending, read = std::move(read)](LambdaTask&) {
+                const StudioCaptureDevice device;
+                if (!device.Ready()) throw std::runtime_error("The selected compute device is unavailable.");
+                read(request->data);
+            },
+            nullptr,
+            [request = pending](bool ok, const std::string& reason) {
+                if (!ok) request->error = reason.empty() ? "The read was interrupted." : reason;
+                request->complete = true; // delivered on the main thread
+            });
+        return false;
+    }
+};
+
+struct LayerSample {
+    ImageSheet sheet;
+    std::vector<float> output;
+};
+
+// CPU-side results only. Textures and theme colours belong to the UI.
+struct LayerViewData {
+    std::optional<DebugTensorNumericSummary> output_summary;
+    DebugTensorNumericSummary numerics;
+    std::vector<float> bars;
+    std::vector<std::string> numbers;
+
+    // Feature maps.
+    std::optional<lv::SpatialShape> spatial;
+    lv::ChannelSummary channels;
+    std::vector<size_t> order;
+    float high = 0.0f;
+    size_t dead = 0;
+    std::vector<float> pictures;
+
+    // Units.
+    std::vector<float> units;
+
+    // The first layer's filters as pictures (their textures are `tiles`).
+    lv::FilterPictures filters;
+
+    // Weights and gradients.
+    lv::TensorInfo matrix_info;
+    std::optional<size_t> kernel_position;  // the shown slice of conv weights
+    lv::MatrixLayout layout;
+    size_t row_begin = 0;
+    size_t row_count = 0;
+    size_t shown_columns = 0;
+    std::vector<float> matrix;
+    float limit = 0.0f;
+};
+
+}  // namespace
+
 // What the shown view read, and its textures; rebuilt when the selection
 // changes, never per frame.
-struct StudioDebuggerPanel::LayerViewCache {
+struct StudioDebuggerPanel::LayerViewCache : LayerViewData {
     void FocusOutput(ReplayCursor& cursor, const CapturedLayer& layer, size_t index, size_t rank) const {
         const auto* output = layer.Find(CapturedTensorRole::Output);
         if (!output || !spatial || !spatial->channels || rank >= order.size()) return;
@@ -240,35 +325,12 @@ struct StudioDebuggerPanel::LayerViewCache {
     std::string key;
     lv::LayerViews views;
     std::string error;
-    DebugTensorNumericSummary numerics;
-    std::vector<float> bars;
-    std::vector<std::string> numbers;
-    bool log_bars = true;
-
-    // Feature maps.
-    std::optional<lv::SpatialShape> spatial;
-    lv::ChannelSummary channels;
-    std::vector<size_t> order;
-    float high = 0.0f;
-    size_t dead = 0;
-    std::vector<uint32_t> tiles;  // in `order`, the first tiles.size()
-
-    // Units.
-    std::vector<float> units;
-
-    // The first layer's filters as pictures (their textures are `tiles`).
-    lv::FilterPictures filters;
-
-    // Weights and gradients.
-    lv::TensorInfo matrix_info;
-    std::optional<size_t> kernel_position;  // the shown slice of conv weights
-    lv::MatrixLayout layout;
-    size_t row_begin = 0;
-    size_t row_count = 0;
-    size_t shown_columns = 0;
-    std::vector<float> matrix;
+    std::string selection;
+    LayerRead<LayerViewData> view_read;
+    LayerRead<LayerSample> sample_read;
+    std::string sample_error;
+    std::vector<uint32_t> tiles;
     uint32_t matrix_texture = 0;
-    float limit = 0.0f;
 
     // The Inspector's sample picture and the model's output for it.
     std::string sample_key;
@@ -615,36 +677,30 @@ void StudioDebuggerPanel::RenderLayersView() {
 
     const CapturedLayer& layer = layer_capture_->Layers()[selected_layer_];
     const lv::LayerInfo& info = cache.layers[selected_layer_];
-    const CapturedTensor* output = FindTensor(layer, CapturedTensorRole::Output);
 
     const core::StudioDebuggerConfig settings = CaptureSettings();
     const int colour = settings.feature_map_colour == core::FeatureMapColour::Grayscale ? 1 : 0;
     const Scale map_scale = colour == 1 ? Scale::Gray : Scale::Heat;
 
-    // The tabs need the output's zeros for the facts: plan with the sample's
-    // numerics, read once per layer and item.
+    // Shapes determine the tabs immediately. The worker supplies the zero
+    // count for the facts when it finishes reading the selected output.
     const std::string layer_key = std::to_string(layer_capture_id_) + "/" +
                                   std::to_string(selected_layer_) + "/" + std::to_string(selected_layer_sample_);
-    if (cache.key.rfind(layer_key + "|", 0) != 0) {
-        cache.numerics = {};
-        cache.views = {};
-        try {
-            DebugTensorNumericSummary output_numerics;
-            if (output) {
-                output_numerics = ScanDebugTensorNumerics(lv::SampleOf(output->tensor, selected_layer_sample_),
-                                                          gui::NodeType::Dense);
-            }
-            const CapturedTensor* model_input = layer_capture_->Layers().front().Find(CapturedTensorRole::Input);
-            const auto picture = model_input ? lv::AsSpatial(model_input->tensor.Shape()) : std::nullopt;
-            cache.views = lv::PlanLayerViews(info, output ? &output_numerics : nullptr,
-                                             selected_layer_ == cache.first_spatial,
-                                             selected_layer_ == 0 && layer.module_index == 0,
-                                             layer.HasModule() && picture.has_value(),
-                                             layer.HasModule() && !UnitWeightsImage(selected_layer_).empty());
-        } catch (const std::exception& e) {
-            cache.error = e.what();
-        }
-        cache.key = layer_key + "|";
+    auto plan = [&] {
+        const auto* input = layer_capture_->Layers().front().Find(CapturedTensorRole::Input);
+        cache.views = lv::PlanLayerViews(info, cache.output_summary ? &*cache.output_summary : nullptr,
+                                         selected_layer_ == cache.first_spatial,
+                                         selected_layer_ == 0 && layer.module_index == 0,
+                                         layer.HasModule() && input && lv::AsSpatial(input->tensor.Shape()).has_value(),
+                                         layer.HasModule() && !UnitWeightsImage(selected_layer_).empty());
+    };
+    if (cache.selection != layer_key) {
+        cache.output_summary.reset();
+        cache.selection = layer_key;
+        cache.DropViewTextures();
+        cache.spatial.reset();
+        cache.key.clear();
+        plan();
     }
     const lv::LayerViews& views = cache.views;
 
@@ -694,7 +750,7 @@ void StudioDebuggerPanel::RenderLayersView() {
     }
     ImGui::Spacing();
 
-    const lv::ViewTab& tab = views.tabs[static_cast<size_t>(selected_layer_tab_)];
+    const lv::ViewTab tab = views.tabs[static_cast<size_t>(selected_layer_tab_)];
     const bool weight_view = tab.view == lv::View::Weights || tab.view == lv::View::Gradients;
     const bool parameter_view = weight_view || tab.view == lv::View::Filters;
     const auto* focus = parameter_view ? layer.Find(tab.view == lv::View::Gradients ? CapturedTensorRole::Gradient
@@ -718,52 +774,59 @@ void StudioDebuggerPanel::RenderLayersView() {
                                  "/" + std::to_string(channel_cap) + "/" +
                                  std::to_string(heatmap_row_begin_) + "/" + std::to_string(heatmap_kernel_position_);
 
-    // Reads `tab` of layer `l` into `c`: only what the view draws, from the
-    // device. The compared snapshot (6.3d) reads the same channels in the
-    // same order, the same rows and the same kernel slice as the shown one.
     struct ViewRead {
         size_t item = 0;
-        const std::vector<size_t>* channels = nullptr;  // feature maps: these, in this order
+        std::optional<std::vector<size_t>> channels;
         size_t row_begin = 0;
         int kernel_position = -1;
     };
-    const auto read_view = [&](LayerViewCache& c, const CapturedLayer& l, const ViewRead& in) {
-        c.DropViewTextures();
-        c.error.clear();
-        c.bars.clear();
-        c.numbers.clear();
-        c.spatial.reset();
-        c.units.clear();
-        c.matrix.clear();
-        c.filters = {};
-        const CapturedTensor* out = FindTensor(l, CapturedTensorRole::Output);
-        try {
-            const CapturedTensor* source = nullptr;
-            Tensor shown;
-            if (parameter_view) {
-                source = FindTensor(l, tab.view == lv::View::Gradients ? CapturedTensorRole::Gradient
-                                                                           : CapturedTensorRole::Parameter,
-                                    tab.tensor);
-                if (source) shown = source->tensor;
-            } else if (out) {
-                source = out;
-                shown = lv::SampleOf(out->tensor, in.item);
+    const auto read_view = [&](LayerViewCache& dest, const std::string& key,
+                               const std::shared_ptr<const LayerCapture>& capture,
+                               const CapturedLayer& selected_layer, ViewRead in, bool primary) {
+        if (dest.key == key) return true;
+        dest.key.clear();
+        dest.DropViewTextures();
+        dest.spatial.reset();
+        const int max_texture = std::max(1, TextureManager::Instance().MaxTextureSize());
+        // Keep the capture alive. A worker must never refer to the panel or
+        // its current selection, which can change before the read completes.
+        const auto work = [capture, index = static_cast<size_t>(&selected_layer - capture->Layers().data()),
+                           in = std::move(in), tab, sort = settings.channel_sort, parameter_view, weight_view,
+                           channel_cap, max_texture, primary, prior = dest.output_summary](LayerViewData& c) {
+            const auto& l = capture->Layers().at(index);
+            const auto* out = FindTensor(l, CapturedTensorRole::Output);
+            const auto* source = parameter_view
+                ? FindTensor(l, tab.view == lv::View::Gradients ? CapturedTensorRole::Gradient
+                                                                : CapturedTensorRole::Parameter, tab.tensor)
+                : out;
+            if (!source) throw std::runtime_error("The tensor for this view was not captured.");
+            // Tensor layout conversion can update a tensor's cached device
+            // representation. Use a worker-local handle for each read.
+            Tensor shown = source->tensor;
+            if (!parameter_view) shown = lv::SampleOf(shown, in.item);
+            c.output_summary = prior;
+            if (!parameter_view && prior) {
+                c.numerics = *prior;
+            } else {
+                c.numerics = ScanDebugTensorNumerics(shown, gui::NodeType::Dense);
+                if (!parameter_view) c.output_summary = c.numerics;
             }
-            if (!source) throw std::runtime_error("the tensor for this view was not captured");
-            c.numerics = ScanDebugTensorNumerics(shown, gui::NodeType::Dense);
-            c.log_bars = !parameter_view;
+            if (primary && parameter_view && !prior && out) {
+                const Tensor activation = out->tensor;
+                c.output_summary = ScanDebugTensorNumerics(lv::SampleOf(activation, in.item), gui::NodeType::Dense);
+            }
             c.numbers = lv::NumbersLines(c.numerics, !parameter_view);
-            if (c.numerics.finite_count > 0) {
+            if ((weight_view || tab.view == lv::View::Values) && c.numerics.finite_count > 0) {
                 const auto histogram = lv::ReadHistogram(shown, static_cast<float>(c.numerics.minimum),
                                                          static_cast<float>(c.numerics.maximum), kHistogramBins);
-                c.bars = lv::HistogramBars(histogram.counts, c.log_bars);
+                c.bars = lv::HistogramBars(histogram.counts, !parameter_view);
             }
 
             if (tab.view == lv::View::FeatureMaps) {
                 c.spatial = lv::AsSpatial(out->tensor.Shape());
                 c.channels = lv::ReadChannelSummary(shown);
                 c.order = in.channels ? *in.channels
-                                      : lv::OrderChannels(c.channels.means, c.channels.maxima, settings.channel_sort);
+                                      : lv::OrderChannels(c.channels.means, c.channels.maxima, sort);
                 c.dead = lv::CountDeadChannels(c.channels.maxima);
                 // The scale's top: the 99.5th percentile, so one bright pixel
                 // does not darken every map.
@@ -773,21 +836,48 @@ void StudioDebuggerPanel::RenderLayersView() {
                 std::vector<size_t> picked(c.order.begin(),
                                            c.order.begin() + std::min(in.channels ? c.order.size() : channel_cap,
                                                                       c.order.size()));
-                const auto pictures = lv::ReadChannelImages(shown, picked);
-                const size_t pixels = c.spatial->height * c.spatial->width;
-                for (size_t k = 0; k < picked.size(); ++k) {
-                    const std::vector<float> one(pictures.begin() + static_cast<std::ptrdiff_t>(k * pixels),
-                                                 pictures.begin() + static_cast<std::ptrdiff_t>((k + 1) * pixels));
-                    c.tiles.push_back(Upload(Paint(lv::ToSequential(one, c.high), map_scale),
-                                                 static_cast<int>(c.spatial->width),
-                                                 static_cast<int>(c.spatial->height)));
-                }
+                c.pictures = lv::ReadChannelImages(shown, picked);
             } else if (tab.view == lv::View::Units) {
                 c.units = lv::ReadValues(shown);
             } else if (tab.view == lv::View::Filters) {
                 auto pictures = lv::BuildFilterPictures(lv::ReadValues(shown), shown.Shape());
                 if (!pictures) throw std::runtime_error("these weights are not first-layer filters");
                 c.filters = std::move(*pictures);
+            } else if (weight_view) {
+                c.matrix_info = {source->role, source->name, source->tensor.Shape()};
+                const int kernel = in.kernel_position >= static_cast<int>(lv::KernelPositions(c.matrix_info))
+                                       ? -1
+                                       : in.kernel_position;
+                c.kernel_position = kernel >= 0 ? std::optional<size_t>(static_cast<size_t>(kernel)) : std::nullopt;
+                c.layout = lv::LayoutAsMatrix(c.matrix_info, c.kernel_position);
+                c.shown_columns = std::min(c.layout.columns, static_cast<size_t>(max_texture));
+                const size_t rows_fit = std::max<size_t>(1, kHeatmapCells / std::max<size_t>(1, c.layout.columns));
+                c.row_count = std::min({c.layout.rows, kHeatmapRowsCap, rows_fit});
+                c.row_begin = std::min(in.row_begin, c.layout.rows - std::min(c.layout.rows, c.row_count));
+                c.matrix = lv::ReadMatrixRows(c.matrix_info, shown, c.row_begin, c.row_count,
+                                                  c.kernel_position);
+                c.row_count = c.layout.columns ? c.matrix.size() / c.layout.columns : 0;
+                c.limit = static_cast<float>(c.numerics.maximum_absolute);
+            }
+        };
+        LayerViewData data;
+        if (!dest.view_read.Poll("Studio Debugger: read layer view", key, work, data, dest.error)) return false;
+        dest.key = key;
+        if (!dest.error.empty()) return true;
+        LayerViewCache& c = dest;
+        static_cast<LayerViewData&>(c) = std::move(data);
+        try {
+            if (c.spatial) {
+                const auto pictures = std::move(c.pictures);
+                const size_t pixels = c.spatial->height * c.spatial->width;
+                for (size_t k = 0; pixels && k < pictures.size() / pixels; ++k) {
+                    const std::vector<float> one(pictures.begin() + static_cast<std::ptrdiff_t>(k * pixels),
+                                                 pictures.begin() + static_cast<std::ptrdiff_t>((k + 1) * pixels));
+                    c.tiles.push_back(Upload(Paint(lv::ToSequential(one, c.high), map_scale),
+                                                 static_cast<int>(c.spatial->width),
+                                                 static_cast<int>(c.spatial->height)));
+                }
+            } else if (tab.view == lv::View::Filters) {
                 const auto& f = c.filters;
                 const size_t pixels = f.height * f.width;
                 for (const auto& filter : f.filters) {
@@ -805,21 +895,6 @@ void StudioDebuggerPanel::RenderLayersView() {
                     c.tiles.push_back(Upload(rgba, static_cast<int>(f.width), static_cast<int>(f.height)));
                 }
             } else if (weight_view) {
-                c.matrix_info = {source->role, source->name, source->tensor.Shape()};
-                const int kernel = in.kernel_position >= static_cast<int>(lv::KernelPositions(c.matrix_info))
-                                       ? -1
-                                       : in.kernel_position;
-                c.kernel_position = kernel >= 0 ? std::optional<size_t>(static_cast<size_t>(kernel)) : std::nullopt;
-                c.layout = lv::LayoutAsMatrix(c.matrix_info, c.kernel_position);
-                const int max_texture = std::max(1, TextureManager::Instance().MaxTextureSize());
-                c.shown_columns = std::min(c.layout.columns, static_cast<size_t>(max_texture));
-                const size_t rows_fit = std::max<size_t>(1, kHeatmapCells / std::max<size_t>(1, c.layout.columns));
-                c.row_count = std::min({c.layout.rows, kHeatmapRowsCap, rows_fit});
-                c.row_begin = std::min(in.row_begin, c.layout.rows - std::min(c.layout.rows, c.row_count));
-                c.matrix = lv::ReadMatrixRows(c.matrix_info, source->tensor, c.row_begin, c.row_count,
-                                                  c.kernel_position);
-                c.row_count = c.layout.columns ? c.matrix.size() / c.layout.columns : 0;
-                c.limit = static_cast<float>(c.numerics.maximum_absolute);
                 std::vector<float> visible;
                 visible.reserve(c.row_count * c.shown_columns);
                 for (size_t r = 0; r < c.row_count; ++r)
@@ -831,11 +906,20 @@ void StudioDebuggerPanel::RenderLayersView() {
         } catch (const std::exception& e) {
             c.error = e.what();
         }
+        return true;
     };
 
     if (cache.key != view_key) {
-        cache.key = view_key;
-        read_view(cache, layer, {selected_layer_sample_, nullptr, heatmap_row_begin_, heatmap_kernel_position_});
+        const bool need_facts = !cache.output_summary;
+        if (!read_view(cache, view_key, layer_capture_, layer,
+                       {selected_layer_sample_, std::nullopt, heatmap_row_begin_, heatmap_kernel_position_}, true)) {
+            WrappedMuted("Reading the selected layer. You can switch layers or samples while it loads.");
+            ImGui::EndChild();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor();
+            return;
+        }
+        if (need_facts && cache.output_summary) plan();
         if (weight_view && cache.error.empty()) {
             heatmap_row_begin_ = cache.row_begin;
             heatmap_kernel_position_ = cache.kernel_position ? static_cast<int>(*cache.kernel_position) : -1;
@@ -870,13 +954,16 @@ void StudioDebuggerPanel::RenderLayersView() {
         const std::string other_key = std::to_string(reinterpret_cast<uintptr_t>(compare_capture_.get())) + "|" +
                                       cache.key + "|" + std::to_string(cache.tiles.size());
         if (other.key != other_key) {
-            other.key = other_key;
-            const std::vector<size_t> channels(
+            if (other.selection != layer_key) {
+                other.selection = layer_key;
+                other.output_summary.reset();
+            }
+            std::vector<size_t> channels(
                 cache.order.begin(),
                 cache.order.begin() + static_cast<std::ptrdiff_t>(std::min(cache.tiles.size(), cache.order.size())));
-            read_view(other, *compared,
-                      {selected_layer_sample_, &channels, cache.row_begin,
-                       cache.kernel_position ? static_cast<int>(*cache.kernel_position) : -1});
+            read_view(other, other_key, compare_capture_, *compared,
+                      {selected_layer_sample_, std::move(channels), cache.row_begin,
+                       cache.kernel_position ? static_cast<int>(*cache.kernel_position) : -1}, false);
         }
     }
 
@@ -1188,48 +1275,58 @@ void StudioDebuggerPanel::RenderLayersView() {
 void StudioDebuggerPanel::ReadLayerSample() {
     if (!layer_capture_ || !layer_view_cache_ || layer_capture_->Layers().empty()) return;
     LayerViewCache& cache = *layer_view_cache_;
-    const auto& layers = layer_capture_->Layers();
-
-    // The sample as the model saw it (after the data steps), and the model's
-    // output for it, read once per item.
-    const std::string sample_key = std::to_string(layer_capture_id_) + "/" +
-                                   std::to_string(selected_layer_sample_);
-    if (cache.sample_key != sample_key) {
-        cache.DropSampleTexture();
-        cache.model_output.clear();
-        cache.sample_key = sample_key;
-        try {
-            if (const auto* input = layers.front().Find(CapturedTensorRole::Input)) {
-                if (lv::AsSpatial(input->tensor.Shape())) {
-                    const Tensor sample = lv::SampleOf(input->tensor, selected_layer_sample_);
-                    const ImageSheet sheet =
-                        lv::SampleSheet(lv::ReadValues(sample), sample.Shape(), layer_capture_->Options().input_channels);
-                    if (!sheet.tiles.empty()) {
-                        const ImageSheetTile& picture = sheet.tiles.front();
-                        cache.sample_texture = Upload(picture.rgba, static_cast<int>(picture.width),
-                                                      static_cast<int>(picture.height));
-                        cache.sample_width = static_cast<int>(picture.width);
-                        cache.sample_height = static_cast<int>(picture.height);
-                        if (sheet.tiles.size() > 1) {
-                            cache.sample_sheet.push_back({Texture(cache.sample_texture), picture.name});
-                            for (size_t i = 1; i < sheet.tiles.size(); ++i)
-                                cache.sample_sheet.push_back(
-                                    {Texture(Upload(sheet.tiles[i].rgba, static_cast<int>(sheet.tiles[i].width),
-                                                    static_cast<int>(sheet.tiles[i].height))),
-                                     sheet.tiles[i].name});
-                        }
-                    }
-                }
+    const std::string sample_key = std::to_string(layer_capture_id_) + "/" + std::to_string(selected_layer_sample_);
+    if (cache.sample_key == sample_key) return;
+    cache.DropSampleTexture();
+    cache.sample_width = cache.sample_height = 0;
+    cache.model_output.clear();
+    cache.sample_key.clear();
+    cache.sample_error.clear();
+    const auto read = [capture = layer_capture_, item = selected_layer_sample_](LayerSample& result) {
+        const auto& layers = capture->Layers();
+        if (const auto* input = layers.front().Find(CapturedTensorRole::Input)) {
+            if (lv::AsSpatial(input->tensor.Shape())) {
+                const Tensor batch = input->tensor;
+                const Tensor sample = lv::SampleOf(batch, item);
+                result.sheet = lv::SampleSheet(lv::ReadValues(sample), sample.Shape(), capture->Options().input_channels);
             }
-            for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
-                if (const auto* out = it->Find(CapturedTensorRole::Output)) {
-                    cache.model_output = lv::ReadValues(lv::SampleOf(out->tensor, selected_layer_sample_));
-                    break;
-                }
-            }
-        } catch (const std::exception& e) {
-            spdlog::debug("Studio Debugger: layer inspector sample not read: {}", e.what());
         }
+        for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
+            if (const auto* out = it->Find(CapturedTensorRole::Output)) {
+                const Tensor batch = out->tensor;
+                result.output = lv::ReadValues(lv::SampleOf(batch, item));
+                break;
+            }
+        }
+    };
+    LayerSample result;
+    if (!cache.sample_read.Poll("Studio Debugger: read inspector sample", sample_key, read, result,
+                                cache.sample_error)) return;
+    cache.sample_key = sample_key;
+    if (!cache.sample_error.empty()) {
+        spdlog::debug("Studio Debugger: layer inspector sample not read: {}", cache.sample_error);
+        return;
+    }
+    cache.model_output = std::move(result.output);
+    const auto& sheet = result.sheet;
+    try {
+        if (!sheet.tiles.empty()) {
+            const ImageSheetTile& picture = sheet.tiles.front();
+            cache.sample_texture = Upload(picture.rgba, static_cast<int>(picture.width),
+                                          static_cast<int>(picture.height));
+            cache.sample_width = static_cast<int>(picture.width);
+            cache.sample_height = static_cast<int>(picture.height);
+            if (sheet.tiles.size() > 1) {
+                cache.sample_sheet.push_back({Texture(cache.sample_texture), picture.name});
+                for (size_t i = 1; i < sheet.tiles.size(); ++i)
+                    cache.sample_sheet.push_back(
+                        {Texture(Upload(sheet.tiles[i].rgba, static_cast<int>(sheet.tiles[i].width),
+                                        static_cast<int>(sheet.tiles[i].height))),
+                         sheet.tiles[i].name});
+            }
+        }
+    } catch (const std::exception& e) {
+        cache.sample_error = e.what();
     }
 }
 
@@ -1254,6 +1351,8 @@ bool StudioDebuggerPanel::RenderLayersInspector() {
         // A card is its own window: wrap inside it.
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(DebuggerMuted(), "Sample");
+        if (cache.sample_key.empty()) WrappedMuted("Reading the recorded sample...");
+        else if (!cache.sample_error.empty()) WrappedMuted("The recorded sample could not be read.");
         if (cache.sample_texture && cache.sample_sheet.empty()) {
             const float side = std::min(160.0f, ImGui::GetContentRegionAvail().x);
             const float h = side * static_cast<float>(cache.sample_height) / static_cast<float>(std::max(1, cache.sample_width));
@@ -1280,10 +1379,10 @@ bool StudioDebuggerPanel::RenderLayersInspector() {
         const std::vector<float>* eval_output = EvalModelOutput();
         const std::string eval_unavailable = EvalModelUnavailable();
         const std::vector<float>& output = eval_output ? *eval_output : cache.model_output;
-        const bool shown = eval_output || !eval_unavailable.empty();
+        const bool shown = eval_output || (!eval_unavailable.empty() && !cache.sample_key.empty());
         const auto prediction = shown ? lv::Predict(output, lv::OutputRuleFromKey(facts.output_rule), facts.class_names)
                                       : std::nullopt;
-        if (!shown) {
+        if (!shown && eval_unavailable.empty()) {
             ImGui::TextColored(DebuggerMuted(), "Reading the prediction (evaluation pass)...");
         } else if (prediction) {
             ImGui::TextColored(DebuggerBright(), "Prediction %s", prediction->text.c_str());
@@ -1295,7 +1394,7 @@ bool StudioDebuggerPanel::RenderLayersInspector() {
         }
         if (eval_output) {
             ImGui::TextColored(DebuggerFaint(), "From the evaluation pass (dropout off, BatchNorm on its running statistics).");
-        } else if (!eval_unavailable.empty()) {
+        } else if (!eval_unavailable.empty() && !cache.sample_key.empty()) {
             ImGui::TextColored(DebuggerFaint(), "%s", output.empty() ? "No recorded prediction."
                                                                     : "Recorded at the training step.");
             RenderEvaluationNotice("Prediction", eval_unavailable);
