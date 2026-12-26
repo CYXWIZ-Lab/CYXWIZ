@@ -3876,7 +3876,7 @@ void MainWindow::PollDataInputLoads() {
     }
     if (busy) return;
     std::vector<cyxwiz::ValidationIssue> failures;
-    std::string failed_names;
+    std::string failed_names, load_reasons;
     for (const auto& load : data_input_loads_) {
         const MLNode* node = node_editor_ ? node_editor_->GetNodeForConfiguration(load.node_id) : nullptr;
         const auto name = node ? node->parameters.find("dataset_name") : std::map<std::string, std::string>::const_iterator{};
@@ -3885,6 +3885,7 @@ void MainWindow::PollDataInputLoads() {
         failures.push_back({cyxwiz::IssueLevel::Error, load.node_id, load.node_name,
                             "Could not load the data: " + why, ""});
         failed_names += (failed_names.empty() ? "" : ", ") + load.node_name;
+        load_reasons += (load_reasons.empty() ? "" : "; ") + load.node_name + " (" + why + ")";
     }
     data_input_loads_.clear();
     data_input_loads_names_.clear();
@@ -3914,6 +3915,13 @@ void MainWindow::PollDataInputLoads() {
     const auto links = node_editor_->GetLinks();
     if (!failures.empty()) {
         spdlog::error("Could not load {}", failed_names);
+        // A cross-validation that trains nothing is never compiled: its view
+        // says why the data did not load, with no compile report.
+        if (train && marked_launch_ && marked_launch_->without_training) {
+            EndTrainLaunch("Not started: could not load " + load_reasons + ".");
+            debugger_not_started("could not load " + failed_names + ".");
+            return;
+        }
         BuildCompileResult(nodes, links);
         // The load's reason replaces the compiler's "open the node and click
         // Apply" for those nodes: Apply would fail the same way.

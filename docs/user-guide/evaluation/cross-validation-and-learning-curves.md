@@ -93,7 +93,11 @@ A graph with no loss whose Data Split's training rows come through a
 **Cox Model** (for example *rows -> Cox Model -> Data Split*, the
 `time_to_event_cox_model` example) is cross-validated without training.
 Run skips the compile check (there is no network to compile). Data that is
-not loaded is loaded first. Then, for each fold, the graph's data steps run
+not loaded is loaded first: the Data Inputs that feed the training rows (a
+Test input on the Data Split is read by no fold, so it is not loaded). When
+one cannot be loaded, nothing runs and the view says which and why, for
+example *Not started: could not load Rows (the file was not found).* Then,
+for each fold, the graph's data steps run
 again with that fold's marks: the Cox Model is fitted on the fold's
 training rows only, and the fold is scored by the C-index of the risk it
 gives the rows the fold holds out. Each fold has the same data checks as a
