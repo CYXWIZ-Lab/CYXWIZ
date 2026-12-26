@@ -346,6 +346,16 @@ void TestTrainingGenerationPreview() {
             stopped["samples"][0]["text"]=="one ","stop text cut");
     module->script.clear();
 
+    // The model's most likely first token is [PAD] (0): a preview never writes it.
+    module->script={0,4}; module->produced=0;
+    GenerationPreviewPoint padding_point; padding_point.kind="step"; padding_point.step=200;
+    Require(preview.Run(model,padding_point,"test",directory,{}),"padding run");
+    nlohmann::json padded;std::ifstream(directory/"step_200.json")>>padded;
+    Require(padded["samples"][0]["new_token_ids"].size()==2,"padding run writes its tokens");
+    for(const auto& sample:padded["samples"])
+        for(const auto& id:sample["new_token_ids"]) Require(id.get<int>()!=0,"the padding token is never written");
+    module->script.clear();
+
     module->SetTraining(false);
     int checks=0;
     point.epoch=4;
