@@ -267,7 +267,8 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::MonotonicAlignment:
         case NodeType::DurationAverage:
         case NodeType::ApplyMask:
-        case NodeType::CosineDense: {
+        case NodeType::CosineDense:
+        case NodeType::PairedEmbeddings: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -634,6 +635,7 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::CosineEmbeddingLoss:
         case NodeType::TripletLoss:
         case NodeType::AngularMarginLoss:
+        case NodeType::MatchingPairsLoss:
         case NodeType::PairMetrics:
         case NodeType::RetrievalMetrics:
         case NodeType::EmbeddingOutput:

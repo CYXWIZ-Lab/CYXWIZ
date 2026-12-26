@@ -739,6 +739,10 @@ enum class NodeType {
     CosineDense,          // scale x how well the input's direction fits each class; the scale's one place
     AngularMarginLoss,    // cross entropy where the right class must win by an angle (ArcFace, AAM-softmax)
 
+    // ===== Appended matching pairs (TOFIX222) =====
+    PairedEmbeddings,     // the end of two encoders: both sides at length 1, with the learned scale (CLIP, SigLIP)
+    MatchingPairsLoss,    // which rows of the batch belong together, every row against every other
+
     // Special sentinel value
     Unknown
 };

@@ -14,6 +14,7 @@
 #include "audio_clip_mode.h"
 #include "fitted_step.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -147,6 +148,7 @@ struct PairedSpeechSetFacts {
     size_t speakers = 0;    // in the Train rows' speaker map
     size_t vocabulary = 0;  // the Train rows' characters and the 4 special tokens; 0 when not fitted
     size_t unseen_validation = 0, unseen_test = 0;  // rows whose speaker has no Train rows
+    std::array<size_t, 3> rows{};  // in Train, Validation and Test
 };
 
 // The facts of `manifest` split by `split`, texts read with `lowercase`.

@@ -27,6 +27,7 @@
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/layer.h>
 #include <cyxwiz/optimizer.h>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -387,7 +388,11 @@ enum class TargetValueKind {
     // The clean clips of a noise removal run (TOFIX251 251.21d): the batch's
     // "clean" part, each clip over its own samples, whatever loss reads it.
     // Judged by the SI-SDR gain, never by an accuracy or an MAE.
-    Sound
+    Sound,
+    // Which rows of the batch are the same thing (TOFIX222): a named part whose
+    // rows a Matching Pairs Loss compares with each other. No class and no
+    // value of it is learned.
+    Pairs
 };
 
 struct TargetContract {
@@ -673,6 +678,9 @@ struct TrainingConfiguration {
     // The node whose output pins carry those parts (the field node; also
     // graph_plan.field_node_id); -1 without parts.
     int field_node_id = -1;
+    // Their rows in Train, Validation and Test, as the Data Split divides
+    // them; 0 until the data is loaded.
+    std::array<size_t, 3> field_rows{};
 
     // Passive metric-learning graph contract. Populated when the selected
     // training path contains metric-learning nodes, but remains
@@ -1035,6 +1043,7 @@ struct TrainingConfiguration {
             case gui::NodeType::ContrastiveLoss: return "Contrastive";
             case gui::NodeType::CosineEmbeddingLoss: return "CosineEmbedding";
             case gui::NodeType::AngularMarginLoss: return "AngularMargin";
+            case gui::NodeType::MatchingPairsLoss: return "MatchingPairs";
             case gui::NodeType::PreferencePairLoss: return "PreferencePair";
             case gui::NodeType::CoxLoss: return "Cox";
             case gui::NodeType::SISDRLoss: return "SI-SDR";
@@ -1078,13 +1087,19 @@ inline bool UsesSoundTargets(const TrainingConfiguration& config) {
     return config.target.value_kind == TargetValueKind::Sound;
 }
 
+// The targets say which rows are the same thing (TOFIX222): no label is read.
+inline bool UsesPairTargets(const TrainingConfiguration& config) {
+    return config.target.value_kind == TargetValueKind::Pairs;
+}
+
 // Targets read as values, never as classes: a continuous target, a time and
-// an event, or a clean clip. The label policy and class balancing follow it. A
+// an event, a clean clip, or what says which rows are the same. The label policy and class balancing follow it. A
 // stratified split keeps the quantile bins of a continuous label, and a
 // time-to-event target's event shares by its event column (TOFIX272 D7,
 // training_batcher_setup.cpp).
 inline bool UsesValueTargets(const TrainingConfiguration& config) {
-    return UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config) || UsesSoundTargets(config);
+    return UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config) || UsesSoundTargets(config) ||
+           UsesPairTargets(config);
 }
 
 // The run's losses (TOFIX251 251.15): `losses` as Compile made them. A
@@ -1509,6 +1524,21 @@ private:
     // Validation and Test hear clean recordings, a loss whose settings or
     // resolutions do not fit the clips, no loss that sees the level.
     void CheckNoiseRemoval(const std::vector<gui::MLNode>& nodes, TrainingConfiguration& config) const;
+
+    // Two encoders that learn matching pairs (TOFIX222;
+    // matching_pairs_compile.cpp). A Paired Embeddings in the shape walk: its
+    // settings, and one row of numbers of one size on A and on B. Returns its
+    // sample shape, [2, numbers]; empty when it is refused or not known yet.
+    std::vector<size_t> CompilePairedEmbeddings(const gui::MLNode& node, const std::vector<gui::NodeLink>& links,
+                                                const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
+                                                TrainingConfiguration& config) const;
+
+    // What such a run learns from: what feeds the Matching Pairs Loss, whose
+    // form it takes, and what else reads the two sides; the part each side is
+    // made from and the one that says which rows are the same; the rows of a
+    // batch, of the last one and of Validation and Test.
+    void CheckMatchingPairs(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                            const gui::MLNode* dataset_node, TrainingConfiguration& config) const;
 
     // The Mel to Audio nodes (TOFIX251 251.18; mel_to_audio_compile.cpp) of a
     // graph compiled without them into `config`: config.mel_to_audio, and

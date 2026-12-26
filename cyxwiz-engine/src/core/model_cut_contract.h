@@ -117,8 +117,9 @@ struct CutLoss {
     std::string target_part;             // "labels", a named part, or empty with target_unit
     std::optional<size_t> target_unit;   // a target made inside the model
     bool reads_target_lengths = false;
-    // The rows are compared with each other (pairs, triplets, risk sets), so a
-    // batch in pieces gives another loss. Empty: an extension's own code.
+    // The rows are compared with each other (pairs, triplets, risk sets, the
+    // batch's other rows as wrong answers), so a batch in pieces gives another
+    // loss. Empty: an extension's own code.
     std::optional<bool> needs_whole_batch;
     // Several forward passes a step, and a second, frozen model (Preference Loss).
     bool needs_reference_model = false;

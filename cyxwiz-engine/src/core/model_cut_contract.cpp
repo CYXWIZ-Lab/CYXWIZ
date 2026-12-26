@@ -3,6 +3,7 @@
 #include "frozen_layers.h"
 #include "graph_compiler.h"
 #include "loss_node_types.h"
+#include "matching_pairs.h"
 #include "noise_removal.h"
 #include "normalization_regularization_configuration_policy.h"
 #include "recurrent_configuration_policy.h"
@@ -314,6 +315,13 @@ LayerState StateOf(const TrainingConfiguration& config, const CompiledLayer& lay
         case T::CosineDense:
             weight("weight", Shape({Known(layer.units > 0 ? static_cast<size_t>(layer.units) : 0), width}));
             break;
+        case T::PairedEmbeddings: {
+            PairedEmbeddingsSettings settings;
+            ReadPairedEmbeddings(layer.parameters, settings);
+            weight("log_scale", Shape({size_t{1}}));
+            if (settings.form == MatchingPairsForm::Sigmoid) weight("bias", Shape({size_t{1}}));
+            break;
+        }
         default:
             state.known = layer.type != T::PluginCustom && !frozen::LayerNodeHoldsWeights(layer.type);
             break;
@@ -710,12 +718,14 @@ private:
             }
             ReadOutput(loss.prediction_unit, prediction.output, OutputKind(loss.prediction_unit), {loss.unit, l, true, true});
 
-            loss.reads_target_lengths = compiled.target_padded && LossReadsTargetLengths(compiled.type);
+            loss.reads_target_lengths =
+                compiled.target_padded && (LossReadsTargetLengths(compiled.type) || LossComparesPairs(compiled.type));
             if (loss.reads_target_lengths)  // made durations are padded as the text is
                 ReadBatch(CutValueKind::Lengths, made ? std::string(kSpeechTextField) : loss.target_part,
                           {loss.unit, l, false});
             if (compiled.type != T::PluginCustom)
-                loss.needs_whole_batch = IsMetricLearningLossType(compiled.type) || IsTimeToEventLossType(compiled.type);
+                loss.needs_whole_batch = IsMetricLearningLossType(compiled.type) ||
+                                         IsTimeToEventLossType(compiled.type) || LossComparesPairs(compiled.type);
             loss.needs_reference_model = compiled.type == T::PreferencePairLoss;
             contract_.losses.push_back(std::move(loss));
         }

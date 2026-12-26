@@ -5,6 +5,7 @@
 #include "frozen_layers.h"
 #include "graph_topology_utils.h"
 #include "loss_node_types.h"
+#include "matching_pairs.h"
 #include "speaker_layers.h"
 #include "noise_removal.h"
 #include "data_convert_formats.h"
@@ -745,6 +746,11 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         NodeType::AngularMarginLoss,
         "multiclass_classification",
         "Use after a Cosine Dense for an embedding that tells people, faces or products apart, also ones it never saw.");
+    apply_task_type_guidance(
+        NodeType::MatchingPairsLoss,
+        "matching_pairs",
+        "Use after a Paired Embeddings for two encoders that learn which rows of two parts belong together, such as "
+        "recordings and their texts.");
     apply_task_type_guidance(
         NodeType::BCELoss,
         "binary_classification",
@@ -3052,6 +3058,42 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
             {classes, count, scale}, NodeImplementationStatus::Implemented});
     }
 
+    {
+        ParameterDefinition form{kPairFormParameter, "enum", kPairFormWords.front(),
+                                 "How a pair is told from the others. Softmax (CLIP): each row picks its partner among all "
+                                 "the rows of the batch, in both directions. Sigmoid (SigLIP): each pair matches or not on "
+                                 "its own, with a learned bias. The Matching Pairs Loss after this layer takes the form "
+                                 "from here",
+                                 {kPairFormWords.begin(), kPairFormWords.end()}, "", "Form", "Layer", false, false};
+        form.enum_labels = {"Softmax", "Sigmoid"};
+        ParameterDefinition scale{kPairStartScaleParameter, "float", "14.285714",
+                                  "The scale training starts from. It says how sharply the best partner is told from the "
+                                  "others, and it is learned; it never goes above 100. Usual: 14.29 (1 / 0.07) for "
+                                  "Softmax, 10 for Sigmoid",
+                                  {}, "0.000001-100", "Start scale", "Layer", false, false};
+        ParameterDefinition bias{kPairStartBiasParameter, "float", "-10.0",
+                                 "The bias training starts from, for Sigmoid only; it is learned. A batch has far more "
+                                 "wrong pairs than right ones, so the usual start of -10 says no to every pair",
+                                 {}, "", "Start bias", "Layer", false, false};
+        RegisterNode({NodeType::PairedEmbeddings, NodeCategory::Layers, "Paired Embeddings", ICON_FA_LINK,
+            {"paired", "embeddings", "pairs", "two encoders", "contrastive", "clip", "siglip", "clap", "temperature",
+             "scale", "matching", "search"}, 0, false,
+            "Ends two encoders, so that a Matching Pairs Loss can compare every row of one with every row of the other",
+            "Scales each row of A and of B to length 1, so only its direction counts, and holds the learned scale of "
+            "their scores: score = scale x cos(A, B), plus a learned bias in the Sigmoid form. Both sides leave "
+            "together by one output, which only a Matching Pairs Loss reads. A and B need the same size: end both "
+            "encoders with a Dense of that size. Each side has to be made from its own part of the row (the text, the "
+            "audio); a part that reaches both would give the answer away.",
+            "text -> Embedding -> GRU -> Dense(128) -> A; audio -> Mel Spectrogram -> GRU -> Dense(128) -> B; Paired "
+            "Embeddings -> Matching Pairs Loss",
+            {{"A", PinType::Tensor, true, "[numbers] per row: what the first encoder makes of its part, usually a Dense's "
+                                          "output"},
+             {"B", PinType::Tensor, true, "[numbers] per row, as many as A: what the second encoder makes of its part"}},
+            {{"Pairs", PinType::Tensor, true, "[2, numbers] per row, A's and B's, for a Matching Pairs Loss; one number "
+                                              "more in the Sigmoid form"}},
+            {form, scale, bias}, NodeImplementationStatus::Implemented});
+    }
+
     RegisterNode({NodeType::Conv2D, NodeCategory::Layers, "Conv2D", ICON_FA_BORDER_ALL,
         {"conv", "convolution", "cnn"}, 0, false,
         "2D convolution over an image feature map",
@@ -5013,6 +5055,22 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
           "The epoch the margin has grown to its value by. The first epoch has none, so a new model learns the classes "
           "first. 0 or 1: the whole margin from the start", {}, "0-1000000", "Grow over (epochs)", "Loss"}},
         NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::MatchingPairsLoss, NodeCategory::Training, "Matching Pairs Loss", ICON_FA_SCALE_BALANCED,
+        {"matching", "pairs", "contrastive", "clip", "siglip", "clap", "infonce", "two encoders", "search", "retrieval",
+         "text", "audio", "criterion", "objective", "loss"}, 0, false,
+        "Teaches two encoders which rows belong together: each row against every other row of its batch",
+        "Row i of A belongs to row i of B, and the other rows of the batch are its wrong answers. Softmax form (CLIP): "
+        "the mean of two cross entropies over the scores, each row of A finding its partner among the rows of B and "
+        "the other way round; a model that guesses has a loss of ln(batch size). Sigmoid form (SigLIP): every pair on "
+        "its own, matching or not. The form is the Paired Embeddings'. Rows with the same text are the same item: they "
+        "are no wrong answers for each other and are left out. A larger batch is a harder and better task, and its "
+        "memory grows with the square of the batch. It trains alone: a graph with this loss has no other.",
+        "two encoders -> Paired Embeddings -> Matching Pairs Loss -> AdamW",
+        {{"Predictions", PinType::Tensor, true, "Both sides, from a Paired Embeddings"},
+         {"Same item", PinType::Labels, true, "The Data Loader's text: rows whose text is the same are the same item"}},
+        {{"Loss", PinType::Loss, true, "Loss value"}},
+        {}, NodeImplementationStatus::Implemented});
 
     // Where the metric-learning side nodes read from.
     constexpr const char* kEmbeddingsPinHelp =

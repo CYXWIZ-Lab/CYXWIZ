@@ -428,9 +428,11 @@ static_assert(Number(NodeType::MultiResolutionStftLoss) == 407);
 static_assert(Number(NodeType::AttentivePool) == 408);
 static_assert(Number(NodeType::CosineDense) == 409);
 static_assert(Number(NodeType::AngularMarginLoss) == 410);
+static_assert(Number(NodeType::PairedEmbeddings) == 411);
+static_assert(Number(NodeType::MatchingPairsLoss) == 412);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 411);
+static_assert(Number(NodeType::Unknown) == 413);
 
 }  // namespace
 

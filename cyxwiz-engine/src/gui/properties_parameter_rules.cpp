@@ -2,6 +2,7 @@
 #include "../core/fitted_state_link.h"
 #include "../core/frozen_layers.h"
 #include "../core/image_cv_steps.h"
+#include "../core/matching_pairs.h"
 #include "properties_parameter_rules.h"
 #include "../core/normalize_statistics.h"
 #include "../core/speaker_layers.h"
@@ -184,6 +185,11 @@ bool ShouldHideGenericParameter(
     if (type == NodeType::CosineDense && param.name == cyxwiz::kCosineClassCountParameter) {
         const auto it = node.parameters.find(cyxwiz::kCosineClassesParameter);
         return it == node.parameters.end() || it->second != cyxwiz::kCosineClassesTyped;
+    }
+    // The Softmax form has no bias (matching_pairs.h).
+    if (type == NodeType::PairedEmbeddings && param.name == cyxwiz::kPairStartBiasParameter) {
+        const auto it = node.parameters.find(cyxwiz::kPairFormParameter);
+        return it == node.parameters.end() || it->second == cyxwiz::kPairFormWords.front();
     }
     if (type == NodeType::DataSplit && param.name == "stratified") return cyxwiz::SplitsWholeClasses(node.parameters);
     if (type == NodeType::PairMetrics && param.name == "threshold") return cyxwiz::ComparesEveryPair(node.parameters);

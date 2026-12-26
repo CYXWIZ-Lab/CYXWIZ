@@ -10269,6 +10269,15 @@ if(MSVC)
 endif()
 add_test(NAME noise_removal_compile COMMAND test_noise_removal_compile)
 
+# ===== Test: two encoders that learn matching pairs at Compile: the right graph in both forms, each refusal and warning by its words, what the compiled graph says (TOFIX222) =====
+add_executable(test_graph_compiler_matching_pairs tests/test_graph_compiler_matching_pairs.cpp)
+target_link_libraries(test_graph_compiler_matching_pairs PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_graph_compiler_matching_pairs PRIVATE /STACK:4194304)
+endif()
+add_test(NAME graph_compiler_matching_pairs COMMAND test_graph_compiler_matching_pairs)
+
 # ===== Test: a sound of any length through a model in pieces that fade into each other (TOFIX251 251.21d) =====
 add_executable(test_sound_pieces tests/test_sound_pieces.cpp)
 target_link_libraries(test_sound_pieces PRIVATE cyxwiz-training-core)

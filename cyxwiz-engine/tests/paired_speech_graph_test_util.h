@@ -249,22 +249,64 @@ inline Aligner AlignerGraph(size_t bins = 12, const Params& speech_params = {}) 
     return a;
 }
 
-// A loaded paired set of 8 rows (the longest text 11 characters), whole clips,
-// no speakers and no durations column, told to the compiler under any name.
-inline void InstallPairedSpeechSet(const std::string& fingerprint) {
+// Two encoders that learn matching pairs (TOFIX222): text -> Embedding (64 rows
+// of 8, 'Text embedding') -> GRU 8 ('Text GRU', its last step) -> Dense 6 ('Text
+// row') -> A; audio -> 'Mel' (12 bands; n_fft 256, hop 128) -> GRU 8 ('Audio
+// GRU', its last step) -> Dense 6 ('Audio row') -> B; Paired Embeddings ('Pairs',
+// with `settings`) -> the base's Matching Pairs Loss ('Loss'), whose Same item
+// is the text.
+struct MatchingPairs {
+    Graph g;
+    int embedding = -1, text_gru = -1, text_row = -1, mel = -1, audio_gru = -1, audio_row = -1, pairs = -1;
+    int adam = -1;
+};
+
+inline MatchingPairs MatchingPairsGraph(const Params& settings = {}, const Params& loader_params = {},
+                                        const Params& split_params = {}, const Params& speech_params = {}) {
+    MatchingPairs m{PairedBase(speech_params, "speech", split_params, loader_params, T::MatchingPairsLoss)};
+    Graph& g = m.g;
+    for (const auto& node : g.nodes)
+        if (node.type == T::Adam) m.adam = node.id;
+    const Params gru = {{"hidden_size", "8"}, {"return_sequences", "false"}};
+    m.embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", "8"}});
+    m.text_gru = g.Add(T::GRU, "Text GRU", gru);
+    m.text_row = g.Add(T::Dense, "Text row", {{"units", "6"}});
+    m.mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
+    m.audio_gru = g.Add(T::GRU, "Audio GRU", gru);
+    m.audio_row = g.Add(T::Dense, "Audio row", {{"units", "6"}});
+    m.pairs = g.Add(T::PairedEmbeddings, "Pairs", settings);
+    g.Field("text", m.embedding);
+    g.Link(m.embedding, m.text_gru);
+    g.Link(m.text_gru, m.text_row);
+    g.Link(m.text_row, m.pairs, 0, 0);
+    g.Field("audio", m.mel);
+    g.Link(m.mel, m.audio_gru);
+    g.Link(m.audio_gru, m.audio_row);
+    g.Link(m.audio_row, m.pairs, 0, 1);
+    g.Link(m.pairs, g.loss, 0, 0);
+    g.Field("text", g.loss, 1);
+    return m;
+}
+
+// A loaded paired set, whole clips, told to the compiler under any name: 8
+// rows, the longest text 11 characters, unless `rows` says more, whose texts are
+// one of the 8 and the row's number. No durations column, and speakers (A and B
+// in turn) only when asked for.
+inline void InstallPairedSpeechSet(const std::string& fingerprint, size_t rows = 8, bool speakers = false) {
+    const char* const texts[] = {"the cat sat", "a dog ran", "we sing",  "hello there",
+                                 "red sky",     "blue sea",  "old tree", "my hat"};
     auto manifest = std::make_shared<cyxwiz::AudioManifest>();
     manifest->paired = true;
     manifest->fingerprint = fingerprint;
-    for (const char* text :
-         {"the cat sat", "a dog ran", "we sing", "hello there", "red sky", "blue sea", "old tree", "my hat"}) {
-        const size_t i = manifest->rows.size();
+    for (size_t i = 0; i < rows; ++i) {
         cyxwiz::AudioManifestRow row;
         row.path = "clip" + std::to_string(i) + ".wav";
         row.sample_rate = 8000;
         row.channels = 1;
         row.frames = 1500 + 30 * static_cast<int64_t>(i);
         row.rms = 0.1;
-        row.text = text;
+        row.text = i < 8 ? std::string(texts[i]) : texts[i % 8] + (" " + std::to_string(i));
+        if (speakers) row.speaker = i % 2 == 0 ? "A" : "B";
         row.line = i + 2;
         manifest->rows.push_back(row);
     }
@@ -284,7 +326,7 @@ inline void InstallPairedSpeechSet(const std::string& fingerprint) {
     };
     std::shared_ptr<const cyxwiz::AudioManifest> shared = manifest;
     catalog.audio_clips = [shared](const std::string&) -> std::optional<cyxwiz::GraphAudioClips> {
-        return cyxwiz::GraphAudioClips{8000, 1710, cyxwiz::AudioClipMode::Whole, 1500, shared};
+        return cyxwiz::GraphAudioClips{8000, shared->rows.back().frames, cyxwiz::AudioClipMode::Whole, 1500, shared};
     };
     cyxwiz::SetGraphDatasetCatalog(catalog);
 }

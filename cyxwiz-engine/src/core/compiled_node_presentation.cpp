@@ -453,9 +453,10 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
                     : std::string(" over every row");
             card.details.emplace_back("Reduction", (reduction.empty() ? std::string("mean") : reduction) + over);
             const gui::MLNode* source = NodeById(nodes, config->data_source_node_id);
-            card.details.emplace_back("Target", "'" + target->name + "' of '" +
-                                                    (source ? source->name : std::string("the Data Input")) + "'" +
-                                                    (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
+            card.details.emplace_back(LossComparesPairs(node->type) ? "Same item" : "Target",
+                                      "'" + target->name + "' of '" +
+                                          (source ? source->name : std::string("the Data Input")) + "'" +
+                                          (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
         } else if (loss->target_made_by && config->HasFields()) {
             // Its target made inside the model (TOFIX251 251.16a, 251.20b): a
             // Monotonic Alignment's Durations or a Duration Average's pitch,

@@ -1,5 +1,7 @@
 #include "model_memory_estimate.h"
 
+#include "loss_node_types.h"
+#include "matching_pairs.h"
 #include "model_builder.h"
 #include "optimizer_step.h"
 #include "provider_placement.h"
@@ -185,6 +187,21 @@ std::vector<std::string> OtherKeyCounts(const TrainingConfiguration& config, con
     return names;
 }
 
+// What a Matching Pairs Loss holds at once while it makes its gradient: tables
+// of every row of the batch with every other, six in the Softmax form and five
+// in the Sigmoid form, and two masks of a byte (measured by
+// test_model_memory_estimate).
+uint64_t PairTableBytes(const TrainingConfiguration& config, uint64_t batch) {
+    uint64_t bytes = 0;
+    for (const CompiledLoss& loss : config.losses) {
+        if (!LossComparesPairs(loss.type)) continue;
+        PairedEmbeddingsSettings settings;
+        ReadPairedEmbeddings(loss.params, settings);
+        bytes += batch * batch * ((settings.form == MatchingPairsForm::Softmax ? 6 : 5) * kFloat + 2);
+    }
+    return bytes;
+}
+
 }  // namespace
 
 ModelLayers::ModelLayers() = default;
@@ -341,6 +358,9 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
         if (unit.tied_to)
             for (const CutState& table : contract.units[*unit.tied_to].state)
                 if (table.shape) out.backward_bytes += ElementCount(*table.shape) * kFloat;
+
+    // The loss's own tables are gone before the layers' backward begins.
+    out.backward_bytes = (std::max)(out.backward_bytes, PairTableBytes(config, batch));
 
     // The accumulated gradients, and at the step their average, are kept
     // beside the modules' own; a penalty makes new gradients.

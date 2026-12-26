@@ -2,6 +2,7 @@
 #include "guarded_extension_module.h"
 #include "model_builder.h"
 #include "label_policy.h"
+#include "matching_pairs.h"
 #include "noise_removal.h"
 #include "frozen_layers.h"
 #include "dense_activation_configuration_policy.h"
@@ -22,6 +23,7 @@
 #include "sequence_pool_layers.h"
 #include "speaker_layers.h"
 #include <arrayfire.h>
+#include <cyxwiz/layers/paired_embeddings.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cctype>
@@ -1036,6 +1038,19 @@ bool BuildSequential(
                 break;
             }
 
+            case gui::NodeType::PairedEmbeddings: {
+                // The end of two encoders (TOFIX222); the graph runtime feeds
+                // A and B (PairedEmbeddings::ForwardInputs).
+                PairedEmbeddingsSettings settings;
+                if (const std::string error = ReadPairedEmbeddings(layer_cfg.parameters, settings); !error.empty())
+                    throw std::invalid_argument("Paired Embeddings '" + layer_cfg.name + "': " + error);
+                model.Add<PairedEmbeddings>(settings.form, settings.start_scale, settings.start_bias);
+                CYXWIZ_BUILDER_INFO("  [{}] PairedEmbeddings({}, start_scale={}, start_bias={})", i,
+                                    kPairFormWords[static_cast<size_t>(settings.form)], settings.start_scale,
+                                    settings.form == MatchingPairsForm::Sigmoid ? settings.start_bias : 0.0f);
+                break;
+            }
+
             case gui::NodeType::LinearAttention: {
                 // Kernel self-attention over [batch, length, embed_dim] (TOFIX140 Group C).
                 const auto param = [&](const char* key, const char* fallback) {
@@ -1910,6 +1925,7 @@ bool BuildSequential(
             case gui::NodeType::SISDRLoss:
             case gui::NodeType::MultiResolutionStftLoss:
             case gui::NodeType::AngularMarginLoss:
+            case gui::NodeType::MatchingPairsLoss:
             // Optimizers
             case gui::NodeType::SGD:
             case gui::NodeType::Adam:
@@ -2282,6 +2298,9 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
             out.reduction = Reduction::Mean;
             out.margin = ResolveAngularMargin(config.loss_params).margin;
             break;
+        case gui::NodeType::MatchingPairsLoss:
+            out.reduction = Reduction::Mean;
+            break;
         default:
             break;
     }
@@ -2421,6 +2440,18 @@ std::unique_ptr<Loss> BuildLossFromConfigImpl(const TrainingConfiguration& confi
             CYXWIZ_BUILDER_INFO("TrainingExecutor: Using Angular Margin loss (margin={}, scale={})",
                                 resolved.margin.value(), value);
             return std::make_unique<AngularMarginLoss>(value, resolved.margin.value(), Reduction::Mean);
+        }
+        case gui::NodeType::MatchingPairsLoss: {
+            // The form is the Paired Embeddings', which the compiler wrote here.
+            if (config.loss_params.count(kPairFormParameter) == 0)
+                throw std::runtime_error("Matching Pairs Loss has no form: it takes the form of the Paired Embeddings "
+                                         "before it");
+            PairedEmbeddingsSettings pairs;
+            if (const std::string error = ReadPairedEmbeddings(config.loss_params, pairs); !error.empty())
+                throw std::invalid_argument("Matching Pairs Loss: " + error);
+            CYXWIZ_BUILDER_INFO("TrainingExecutor: Using Matching Pairs loss ({}, mean over the rows)",
+                                kPairFormWords[static_cast<size_t>(pairs.form)]);
+            return std::make_unique<MatchingPairsLoss>(pairs.form, reduction);
         }
         case gui::NodeType::CoxLoss:
             // Breslow's partial likelihood over the batch, mean over its

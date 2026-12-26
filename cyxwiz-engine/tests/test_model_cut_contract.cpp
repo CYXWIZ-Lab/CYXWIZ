@@ -503,6 +503,34 @@ void CheckSpeech() {
     Check(!out.empty() && out.find("gradient") == std::string::npos, "nothing before the average is trained by it: " + out);
 }
 
+// Two encoders that learn matching pairs: the texts that say which rows are the
+// same go to the last unit, and each batch is one task.
+void CheckMatchingPairs() {
+    using namespace test::paired_graph;
+    InstallPairedSpeechSet("pairs", 48);
+    for (const char* form : {"softmax", "sigmoid"}) {
+        const auto config = test::paired_graph::Compile(MatchingPairsGraph({{"form", form}}).g);
+        Check(!config.HasErrors(), "the matching pairs graph compiles: " + ErrorsOf(config));
+        const auto c = Describe(std::string("matching pairs, ") + form, config);
+        const size_t pairs = UnitNamed(c, "Pairs");
+        const bool sigmoid = std::string(form) == "sigmoid";
+        Check(c.units[pairs].state.size() == (sigmoid ? 2u : 1u), "the scale, and the Sigmoid form's bias");
+        std::vector<std::string> lines;
+        for (const auto& value : c.cuts[pairs - 1].crossing) lines.push_back(ValueText(c, value));
+        for (const char* line : {"activation 'Text row' [6] gradient -> 'Pairs'", "activation 'Audio row' [6] gradient -> 'Pairs'"})
+            Check(std::find(lines.begin(), lines.end(), line) != lines.end(),
+                  std::string("before the pairs crosses ") + line + ": " + Joined(lines));
+        Check(std::any_of(lines.begin(), lines.end(), [](const std::string& l) { return l.rfind("target text ", 0) == 0; }) &&
+                  std::any_of(lines.begin(), lines.end(), [](const std::string& l) { return l.rfind("lengths text ", 0) == 0; }),
+              "and the texts with their lengths: " + Joined(lines));
+        Check(c.losses.size() == 1 && c.losses[0].type == "MatchingPairs" && c.losses[0].needs_whole_batch == true &&
+                  c.losses[0].reads_target_lengths,
+              "the loss needs the whole batch, and each text's length");
+        Check(Says(MayCutBetweenMachines(c, pairs), CutVerdict::WithCare, "compares the batch's rows"),
+              "a cut before the pairs: with care");
+    }
+}
+
 // Apply Mask reads the noisy sound itself, which no layer before it needs: a
 // cut anywhere before it takes the sound along, and no gradient goes back to it.
 void CheckNoiseRemoval() {
@@ -634,6 +662,7 @@ int main() {
     run("versions", CheckVersions);
     // Last: they tell the compiler of a speech set, and of recordings, under every name.
     run("speech", CheckSpeech);
+    run("matching pairs", CheckMatchingPairs);
     run("noise removal", CheckNoiseRemoval);
     std::cout << checks << " checks, " << failures << " failed\n";
     return failures == 0 ? 0 : 1;

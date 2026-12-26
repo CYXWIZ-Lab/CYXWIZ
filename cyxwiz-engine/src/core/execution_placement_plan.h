@@ -466,6 +466,7 @@ inline bool IsArrayFireTrainingLoss(gui::NodeType type) {
         case gui::NodeType::ContrastiveLoss:
         case gui::NodeType::CosineEmbeddingLoss:
         case gui::NodeType::AngularMarginLoss:
+        case gui::NodeType::MatchingPairsLoss:
         case gui::NodeType::SoftDiceLoss:
         case gui::NodeType::TverskyLoss:
         case gui::NodeType::JaccardLoss:
@@ -528,6 +529,10 @@ inline bool IsSupportedTrainingMetricContract(
     // sample.
     if (config.target.value_kind == TargetValueKind::Sound) {
         return IsSoundLossType(config.loss_type) || IsRegressionTrainingLoss(config.loss_type);
+    }
+    // Which rows are the same thing: the loss that compares them.
+    if (config.target.value_kind == TargetValueKind::Pairs) {
+        return LossComparesPairs(config.loss_type);
     }
     return false;
 }
@@ -793,6 +798,7 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
                           ? "Metrics.Regression"
                           : (UsesTimeToEventTargets(config) ? "Metrics.ConcordanceIndex"
                              : UsesSoundTargets(config)     ? "Metrics.SiSdrGain"
+                             : UsesPairTargets(config)      ? "Metrics.MatchingPairs"
                                                             : "Metrics.Classification"))),
         context,
         supported_metrics ? ExecutionPlacementStatus::ArrayFire

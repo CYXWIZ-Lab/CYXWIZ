@@ -4110,6 +4110,28 @@ int main() {
         Check(HasInputType(margin, "Predictions", gui::PinType::Tensor) &&
                   ParameterMatches(margin, "margin", "float", "0.2"),
               "Angular Margin Loss: margin 0.2");
+
+        // Two encoders that learn matching pairs (TOFIX222): a layer and its loss.
+        for (const auto type : {gui::NodeType::PairedEmbeddings, gui::NodeType::MatchingPairsLoss}) {
+            const auto* meta = metadata.GetMetadata(type);
+            Check(meta != nullptr && meta->status == cyxwiz::NodeImplementationStatus::Implemented &&
+                      meta->badge.empty() && cyxwiz::CanAddNodeToGraph(*meta) && meta->inputs.size() == 2 &&
+                      meta->outputs.size() == 1,
+                  "the matching pairs nodes should be implemented and addable: " + TypeId(type));
+            const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
+            Check(support.compile_supported && support.training_supported,
+                  "the matching pairs nodes should compile and train: " + TypeId(type));
+        }
+        const auto* pairs = metadata.GetMetadata(gui::NodeType::PairedEmbeddings);
+        Check(HasInputType(pairs, "A", gui::PinType::Tensor) && HasInputType(pairs, "B", gui::PinType::Tensor) &&
+                  ParameterMatches(pairs, "form", "enum", "softmax") &&
+                  ParameterMatches(pairs, "start_scale", "float", "14.285714") &&
+                  ParameterMatches(pairs, "start_bias", "float", "-10.0"),
+              "Paired Embeddings: Softmax, from a scale of 1 / 0.07");
+        const auto* matching = metadata.GetMetadata(gui::NodeType::MatchingPairsLoss);
+        Check(HasInputType(matching, "Predictions", gui::PinType::Tensor) &&
+                  HasInputType(matching, "Same item", gui::PinType::Labels),
+              "Matching Pairs Loss: the pairs and the same item");
     }
 
     {

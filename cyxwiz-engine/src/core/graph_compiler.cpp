@@ -1,5 +1,6 @@
 #include "graph_compiler.h"
 #include "loss_node_types.h"
+#include "matching_pairs.h"
 #include "noise_removal.h"
 #include "rl_graph_compile.h"
 #include "column_list.h"
@@ -1004,9 +1005,11 @@ TargetContract InferTargetContract(
 
     // Every currently executable tensor loss consumes an external target
     // stream. Future target-free estimator objectives should leave this false;
-    // RL compilers should resolve Environment rather than a dataset label.
+    // RL compilers should resolve Environment rather than a dataset label. A
+    // loss that compares pairs reads which rows are the same, no label
+    // (TOFIX222).
     contract.required_by_objective =
-        loss_node && IsLossNode(*loss_node);
+        loss_node && IsLossNode(*loss_node) && !LossComparesPairs(loss_node->type);
 
     for (const auto& node : nodes) {
         if (training_path_ids.count(node.id) == 0) continue;
@@ -2480,10 +2483,7 @@ void CompileAngularMarginLosses(const std::vector<gui::MLNode>& nodes, const std
             AddIssue(config, IssueLevel::Error, "'" + loss.name + "': " + error.what(), loss.id, loss.name,
                      errors::Compiler::InvalidParameter);
         }
-        const gui::MLNode* source = nullptr;
-        if (const gui::NodePin* predictions = LossPredictionsPin(loss))
-            for (const auto& link : links)
-                if (link.to_node == loss.id && link.to_pin == predictions->id) source = FindNodeById(nodes, link.from_node);
+        const gui::MLNode* source = PredictionSourceOf(loss, nodes, links);
         if (!source) continue;  // refused as an unlinked loss
         if (source->type != gui::NodeType::CosineDense) {
             AddIssue(config, IssueLevel::Error,
@@ -3902,11 +3902,19 @@ void LabelLosses(const std::vector<const gui::MLNode*>& loss_nodes, TrainingConf
         if (uses[loss.label] > 1) loss.label += " (#" + std::to_string(loss.node_id) + ")";
 }
 
+// The first loss that compares pairs (TOFIX222); null: none does.
+const gui::MLNode* LossThatComparesPairs(const std::vector<const gui::MLNode*>& loss_nodes) {
+    for (const gui::MLNode* loss : loss_nodes)
+        if (LossComparesPairs(loss->type)) return loss;
+    return nullptr;
+}
+
 // What a graph with several losses cannot train (TOFIX251 251.15), each by
 // name: an extension loss (no weight), a metric-learning loss or a Preference
 // Loss beside another; two losses on one prediction; a loss that does not reach the
 // optimizer; gradient accumulation (ruling Q7); token batches; losses on the
-// labels that would read them two ways, or at two widths. A
+// labels that would read them two ways, or at two widths. A loss that compares
+// pairs beside any other is said once, and nothing else of the losses. A
 // last op a loss applies itself is not left out of a model with several
 // heads (CheckLossPredictionForm's Info becomes an Error there).
 void ValidateSeveralLosses(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
@@ -3916,6 +3924,14 @@ void ValidateSeveralLosses(const std::vector<gui::MLNode>& nodes, const std::vec
     const auto quoted = [](const std::string& name) { return "'" + name + "'"; };
     std::string names;
     for (const gui::MLNode* loss : loss_nodes) names += (names.empty() ? "" : ", ") + quoted(loss->name);
+
+    if (const gui::MLNode* alone = LossThatComparesPairs(loss_nodes)) {
+        AddIssue(config, IssueLevel::Error,
+                 quoted(alone->name) + " trains alone in this version: it judges the run by search, which a second loss "
+                 "has no part in",
+                 alone->id, alone->name, errors::Compiler::UnsupportedTrainingNode);
+        return;
+    }
 
     for (const gui::MLNode* loss : loss_nodes) {
         if (IsExtensionLossNode(*loss)) {
@@ -6866,7 +6882,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
         if (node &&
             (node->type == gui::NodeType::CrossAttention || node->type == gui::NodeType::LengthRegulator ||
              node->type == gui::NodeType::MonotonicAlignment || node->type == gui::NodeType::DurationAverage ||
-             node->type == gui::NodeType::ApplyMask) &&
+             node->type == gui::NodeType::ApplyMask || node->type == gui::NodeType::PairedEmbeddings) &&
             ContainsWhenFiltered(training_path_ids, id)) {
             config.multi_input_layer_node_ids.push_back(id);
         }
@@ -7329,6 +7345,8 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 layer.output_shape = CompileDurationAverage(*node, nodes, links, pin_shapes, config);
             } else if (node->type == gui::NodeType::ApplyMask) {
                 layer.output_shape = CompileApplyMask(*node, nodes, links, pin_shapes, config, layer);
+            } else if (node->type == gui::NodeType::PairedEmbeddings) {
+                layer.output_shape = CompilePairedEmbeddings(*node, links, pin_shapes, config);
             } else if (node->type == gui::NodeType::LinearAttention) {
                 // [length, embed_dim] in and out (TOFIX140 Group C).
                 const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
@@ -7409,13 +7427,15 @@ TrainingConfiguration GraphCompiler::CompileRun(
 
             // Infer output shape
             if (node->type == gui::NodeType::LengthRegulator || node->type == gui::NodeType::MonotonicAlignment ||
-                node->type == gui::NodeType::DurationAverage || node->type == gui::NodeType::ApplyMask) {
+                node->type == gui::NodeType::DurationAverage || node->type == gui::NodeType::ApplyMask ||
+                node->type == gui::NodeType::PairedEmbeddings) {
                 // Set above (CompileLengthRegulator: [frames, D], not its
                 // Encodings' [characters, D]; CompileMonotonicAlignment:
                 // [characters], not its Means' [characters, F];
                 // CompileDurationAverage: [characters, 1], not its Values'
                 // [frames, 1]; CompileApplyMask: [samples, 1], not its Mask's
-                // [frames, bins]).
+                // [frames, bins]; CompilePairedEmbeddings: [2, numbers], not
+                // its A's [numbers]).
             } else if (spatial::IsSequenceWindowLayer(node->type)) {
                 // [steps, features]: any layer that gives steps, or the data's rows.
                 layer.output_shape.clear();
@@ -7652,6 +7672,13 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 wanted = &found->second;
             }
         }
+        // Two rows a sample for a Matching Pairs Loss: no width of classes or
+        // values another loss could check (CheckMatchingPairs refuses it).
+        if (head_node && head_node->type == gui::NodeType::PairedEmbeddings &&
+            !LossComparesPairs(compiled_loss.type)) {
+            if (i == 0) config.output_size = 0;
+            continue;
+        }
         if (predicted && !predicted->empty()) {
             compiled_loss.output_size = predicted->back();
             if (i == 0) config.output_size = compiled_loss.output_size;
@@ -7727,6 +7754,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
                 case gui::NodeType::CoxLoss:
                     config.target.value_kind = TargetValueKind::TimeToEvent;
                     break;
+                case gui::NodeType::MatchingPairsLoss:
+                    config.target.value_kind = TargetValueKind::Pairs;
+                    break;
                 default:
                     config.target.value_kind = TargetValueKind::Categorical;
                     break;
@@ -7740,6 +7770,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     for (size_t i = 0; i < config.losses.size() && i < loss_nodes.size(); ++i)
         ValidateLossParameters(*loss_nodes[i], config.losses[i], config);
     CompileAngularMarginLosses(nodes, links, loss_nodes, config);
+    CheckMatchingPairs(nodes, links, dataset_node, config);
     LabelLosses(loss_nodes, config);
     ValidateSeveralLosses(nodes, links, loss_nodes, optimizer_node, UsesContinuousTargetMetrics(config), config);
     ValidateLossesOnDataInput(nodes, links, dataset_node, loss_nodes, optimizer_node, config);
@@ -7877,7 +7908,9 @@ TrainingConfiguration GraphCompiler::CompileRun(
 
     // What each loss takes against what the last op before it gives
     // (loss_prediction_form.h). With several losses a last op a loss applies
-    // itself stays in the model, so it is refused (TOFIX251 251.15).
+    // itself stays in the model, so it is refused (TOFIX251 251.15); a graph
+    // refused for its several losses is not told of it.
+    const bool several = loss_nodes.size() > 1 && !LossThatComparesPairs(loss_nodes);
     for (size_t i = 0; i < loss_nodes.size(); ++i) {
         const gui::MLNode& head_loss = *loss_nodes[i];
         const LastPredictionOp last_op = i == 0 ? last_prediction_op
@@ -7886,7 +7919,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
                                              : LastPredictionOp{};
         const size_t width = i == 0 ? config.output_size : config.losses.at(i).output_size;
         const LossFormCheck form = CheckLossPredictionForm(head_loss.type, last_op, width);
-        if (form.verdict == LossFormVerdict::LeftOut && loss_nodes.size() > 1) {
+        if (form.verdict == LossFormVerdict::LeftOut && several) {
             AddIssue(config, IssueLevel::Error,
                      "'" + head_loss.name + "' applies '" + last_op.node_name +
                          "' itself, and a graph with several losses leaves no layer out of its model: remove '" +
@@ -9113,6 +9146,7 @@ bool GraphCompiler::IsModelLayer(gui::NodeType type) const {
         case gui::NodeType::MonotonicAlignment:
         case gui::NodeType::DurationAverage:
         case gui::NodeType::ApplyMask:
+        case gui::NodeType::PairedEmbeddings:
         case gui::NodeType::ConvTranspose2D:
         case gui::NodeType::Upsample:
         case gui::NodeType::PixelShuffle:
@@ -10853,8 +10887,9 @@ void GraphCompiler::ValidateLossTargetsReachLabels(
     for (const auto& node : nodes) {
         if (!IsLossNode(node)) continue;
         // The clips themselves as targets, and every target of a loss on
-        // sound, are CompileSoundParts' to check (TOFIX251 251.21d).
-        if (IsSoundLossType(node.type) ||
+        // sound, are CompileSoundParts' to check (TOFIX251 251.21d), and what
+        // says which rows are the same CheckMatchingPairs' (TOFIX222).
+        if (IsSoundLossType(node.type) || LossComparesPairs(node.type) ||
             (LossReadsTargetLengths(node.type) && ClipsWireInto(node, LossTargetsPin(node), nodes, links)))
             continue;
 
@@ -10964,7 +10999,9 @@ void GraphCompiler::ValidateLossPredictionsReachModel(
     for (const auto& node : nodes) node_by_id[node.id] = &node;
 
     for (const auto& node : nodes) {
-        if (!IsLossNode(node)) continue;
+        // A loss that compares pairs takes a Paired Embeddings only, which
+        // CheckMatchingPairs says (TOFIX222).
+        if (!IsLossNode(node) || LossComparesPairs(node.type)) continue;
 
         // Predictions is the FIRST input on every loss node above —
         // it's PinType::Tensor. Match by name "Predictions" for older
@@ -11143,6 +11180,7 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
                  : PairedSpeechSetFacts{};
     const size_t tokens = facts.longest_text;
     const bool has_speakers = facts.has_speakers;
+    config.field_rows = facts.rows;
 
     std::unordered_map<int, const gui::MLNode*> node_by_id;
     for (const auto& node : nodes) node_by_id[node.id] = &node;
@@ -11215,8 +11253,13 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
         field.dtype = part == "audio" ? DataType::Float32 : part == "durations" ? DataType::Int32 : DataType::Int64;
         for (const auto& pin : field_node->outputs)
             if (pin.name == part) field.pin_id = pin.id;
-        const bool wired = field.pin_id >= 0 && links_from.count(field.pin_id) > 0;
         const Reach reach = field.pin_id >= 0 ? walk(field.pin_id) : Reach{};
+        // A part that only says which rows are the same is CheckMatchingPairs'
+        // to judge: one other than the text is refused there (TOFIX222).
+        const bool only_same_item = !reach.input && reach.target &&
+                                    std::all_of(reach.target_losses.begin(), reach.target_losses.end(),
+                                                [&](int id) { return LossComparesPairs(node_by_id.at(id)->type); });
+        const bool wired = field.pin_id >= 0 && links_from.count(field.pin_id) > 0 && !only_same_item;
         field.role = reach.input ? FieldRole::Input : reach.target ? FieldRole::Target : FieldRole::Unwired;
         if (field.pin_id >= 0 && part != "audio")
             start_shapes[field.pin_id] = part == "speaker" ? std::vector<size_t>{} : std::vector<size_t>{tokens};
@@ -11259,6 +11302,15 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
                          node.name, errors::Compiler::InvalidConnectivity);
     }
 
+    // A Matching Pairs Loss compares its part with itself, row by row, and
+    // never with the prediction (TOFIX222): the part may be what the model
+    // reads, and may be padded token ids. Another loss on a Paired Embeddings
+    // is refused for that alone (CheckMatchingPairs).
+    const auto compares_rows = [&](const gui::MLNode& loss) {
+        const gui::MLNode* source = PredictionSourceOf(loss, nodes, links);
+        return LossComparesPairs(loss.type) || (source && source->type == gui::NodeType::PairedEmbeddings);
+    };
+
     // Each loss's target part (TOFIX251 251.15). A loss whose prediction is
     // made from its own target would learn to copy it (ruling Q12, per loss:
     // the durations may feed the model and the duration loss's targets when
@@ -11274,8 +11326,8 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
                 const CompiledFieldPin* field = config.FieldNamed(part);
                 compiled->target_padded = field && field->lengths_padded;
             }
-            if (!reach.input) continue;
             const gui::MLNode& loss = *node_by_id.at(loss_id);
+            if (!reach.input || compares_rows(loss)) continue;
             const gui::NodePin* predictions = LossPredictionsPin(loss);
             std::unordered_set<int> made_from;
             for (const auto& link : links) {
@@ -11307,7 +11359,7 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
         if (found == node_by_id.end()) continue;
         const gui::MLNode* loss_node = found->second;
         const CompiledFieldPin* target = config.FieldNamed(compiled.target_part);
-        if (!target) continue;
+        if (!target || compares_rows(*loss_node)) continue;
         const std::string after = target->name == "audio" ? "frames" : "text";
         const auto reduction = loss_node->parameters.find("reduction");
         if (!LossReadsTargetLengths(loss_node->type)) {
@@ -12012,7 +12064,8 @@ void GraphCompiler::BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, c
     for (CompiledLoss& loss : config.losses) {
         const gui::MLNode* loss_node = FindNodeById(loss.node_id, nodes);
         const gui::NodePin* targets = loss_node ? LossTargetsPin(*loss_node) : nullptr;
-        if (!targets) continue;
+        // Which rows are the same is no target the model makes (CheckMatchingPairs).
+        if (!targets || LossComparesPairs(loss_node->type)) continue;
         for (const auto& link : links) {
             if (link.to_node != loss.node_id || link.to_pin != targets->id) continue;
             const gui::MLNode* from = FindNodeById(link.from_node, nodes);

@@ -1351,6 +1351,49 @@ void TestMelToAudio() {
     is(before, "Mel settings", "Known when the graph compiles");
 }
 
+// Two encoders that learn matching pairs (TOFIX222): what each side is made
+// from, the form the loss takes, and the task a batch is.
+void TestMatchingPairs() {
+    namespace paired = cyxwiz::test::paired_graph;
+    paired::InstallPairedSpeechSet("matching pairs", 160);
+    const auto value = [](const std::vector<view::Row>& rows, const std::string& label) {
+        for (const auto& row : rows)
+            if (row.label == label) return row.value;
+        return std::string("(no row)");
+    };
+    const auto is = [&](const std::vector<view::Row>& rows, const std::string& label, const std::string& wanted) {
+        Check(value(rows, label) == wanted, label + ": " + value(rows, label));
+    };
+    auto m = paired::MatchingPairsGraph({}, {{"batch_size", "64"}});
+    const auto softmax = paired::Compile(m.g);
+    const auto layer = view::WhatItDoes(m.g.Node(m.pairs), &softmax, &m.g.nodes, &m.g.links);
+    is(layer, "Computes", "Each row of A and of B at length 1. The score of two rows is the scale times the cosine of the "
+                          "angle between them.");
+    is(layer, "Sides", "A is made from the text, B from the audio.");
+    is(layer, "Learned", "The scale, from its start value on. The scale never goes above 100.");
+    const auto rows = view::WhatItDoes(m.g.Node(m.g.loss), &softmax, &m.g.nodes, &m.g.links);
+    is(rows, "Form", "Softmax, from Pairs #" + std::to_string(m.pairs) + ". Change it there.");
+    is(rows, "Batch", "Each row is compared with the 63 other rows of its batch. A larger batch is a harder and better "
+                      "task; use the largest that fits the card.");
+    is(rows, "Guessing", "A model that guesses has a loss of 4.16 (ln 64).");
+    is(rows, "Same item", "Rows whose text is the same are left out of each other's wrong answers.");
+
+    m.g.Node(m.pairs).parameters["form"] = "sigmoid";
+    const auto sigmoid = paired::Compile(m.g);
+    is(view::WhatItDoes(m.g.Node(m.pairs), &sigmoid, &m.g.nodes, &m.g.links), "Learned",
+       "The scale and the bias, from their start values on. The scale never goes above 100.");
+    const auto pairwise = view::WhatItDoes(m.g.Node(m.g.loss), &sigmoid, &m.g.nodes, &m.g.links);
+    is(pairwise, "Form", "Sigmoid, from Pairs #" + std::to_string(m.pairs) + ". Change it there.");
+    is(pairwise, "Guessing", "(no row)");
+
+    // Not compiled yet, and a loss with nothing before it.
+    is(view::WhatItDoes(m.g.Node(m.pairs), nullptr, &m.g.nodes, &m.g.links), "Sides", "(no row)");
+    is(view::WhatItDoes(m.g.Node(m.g.loss), nullptr, &m.g.nodes, &m.g.links), "Batch", "(no row)");
+    m.g.links.clear();
+    is(view::WhatItDoes(m.g.Node(m.g.loss), nullptr, &m.g.nodes, &m.g.links), "Form",
+       "The Paired Embeddings' before it: none is wired yet.");
+}
+
 int main() {
     TestFormats();
     TestClipViews();
@@ -1374,6 +1417,7 @@ int main() {
         TestPairedOutputPins();
         TestCanvasPinLabels();
         TestPairedLoadedSet();
+        TestMatchingPairs();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';
         ++failures;

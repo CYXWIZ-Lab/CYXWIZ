@@ -104,6 +104,8 @@ std::string ZeroCostWords(gui::NodeType type) {
         case gui::NodeType::GroupNorm:
         case gui::NodeType::InstanceNorm:
             return "Normalizes each value: element-wise, no multiply-adds counted.";
+        case gui::NodeType::PairedEmbeddings:
+            return "Scales each row to length 1: no multiply-adds counted.";
         default:
             return "Element-wise: no multiply-adds counted.";
     }

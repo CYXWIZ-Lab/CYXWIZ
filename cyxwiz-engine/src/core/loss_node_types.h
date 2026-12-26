@@ -7,6 +7,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -35,6 +36,7 @@ inline bool IsBuiltInLossNodeType(gui::NodeType type) {
         case gui::NodeType::SISDRLoss:
         case gui::NodeType::MultiResolutionStftLoss:
         case gui::NodeType::AngularMarginLoss:
+        case gui::NodeType::MatchingPairsLoss:
             return true;
         default:
             return false;
@@ -57,6 +59,19 @@ inline const gui::NodePin* LossPredictionsPin(const gui::MLNode& loss) {
     for (const auto& pin : loss.inputs)
         if (pin.name == "Predictions") return &pin;
     return loss.inputs.empty() ? nullptr : &loss.inputs.front();
+}
+
+// The node that feeds a loss node's Predictions; null when none does.
+inline const gui::MLNode* PredictionSourceOf(const gui::MLNode& loss, const std::vector<gui::MLNode>& nodes,
+                                             const std::vector<gui::NodeLink>& links) {
+    const gui::NodePin* predictions = LossPredictionsPin(loss);
+    if (!predictions) return nullptr;
+    for (const auto& link : links) {
+        if (link.to_node != loss.id || link.to_pin != predictions->id) continue;
+        for (const auto& node : nodes)
+            if (node.id == link.from_node) return &node;
+    }
+    return nullptr;
 }
 
 // The losses that compare a sound with the sound it should be (TOFIX251
@@ -134,5 +149,12 @@ inline bool IsMetricLearningLossType(gui::NodeType type) {
 // event column, [B, 2], and their risk sets are the batch, so such a loss
 // trains alone.
 inline bool IsTimeToEventLossType(gui::NodeType type) { return type == gui::NodeType::CoxLoss; }
+
+// The losses that learn which rows of two sides belong together (TOFIX222):
+// each row of the batch is compared with every other, so such a loss trains
+// alone. Its targets say which rows are the same thing: a part of the batch it
+// compares with itself, row by row, and never with the prediction, so the part
+// may also be what the model reads, and may be padded token ids.
+inline bool LossComparesPairs(gui::NodeType type) { return type == gui::NodeType::MatchingPairsLoss; }
 
 }  // namespace cyxwiz

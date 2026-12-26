@@ -1271,6 +1271,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled as a trainable ArrayFire attentive pool over a sequence's steps reading each row's length: [N,2C]"},
         {gui::NodeType::CosineDense, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable ArrayFire layer: scale x cosine between each row and each class"},
+        {gui::NodeType::PairedEmbeddings, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a trainable two-input layer (A, B) in the graph runtime: both sides at length 1, with the "
+         "learned scale of their scores"},
         {gui::NodeType::AvgPool2D, PipelineTrainingSupportRole::ModelLayer,
          "compiled as an ArrayFire pooling layer"},
         {gui::NodeType::ConvTranspose2D, PipelineTrainingSupportRole::ModelLayer,
@@ -1465,6 +1468,8 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled into training loss configuration over the stacked pair embeddings"},
         {gui::NodeType::AngularMarginLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration over a Cosine Dense's output, with its scale"},
+        {gui::NodeType::MatchingPairsLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over a Paired Embeddings' two sides, with its form"},
 
         {gui::NodeType::SGD, PipelineTrainingSupportRole::Optimizer,
          "compiled into training optimizer configuration"},

@@ -6,6 +6,8 @@
 #include "datasets/class_order.h"
 #include "graph_node_factory.h"
 #include "graph_topology_utils.h"
+#include "loss_node_types.h"
+#include "matching_pairs.h"
 #include "noise_removal.h"
 #include "normalize_from_training.h"
 #include "paired_speech_text.h"
@@ -765,6 +767,54 @@ std::vector<Row> SoundLossRows(const ::gui::MLNode& node) {
             {"Length", "Each clip is compared over its own samples; the zeros after a shorter clip count nothing."}};
 }
 
+// Two encoders that learn matching pairs (TOFIX222): a Paired Embeddings' two
+// sides, by the parts that reach them.
+std::vector<Row> PairedEmbeddingsRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
+    PairedEmbeddingsSettings settings;
+    ReadPairedEmbeddings(node.parameters, settings);
+    const bool sigmoid = settings.form == MatchingPairsForm::Sigmoid;
+    std::vector<Row> rows{{"Computes", std::string("Each row of A and of B at length 1. The score of two rows is the scale "
+                                                   "times the cosine of the angle between them") +
+                                           (sigmoid ? ", plus the bias." : ".")}};
+    const auto sides = compiled ? PairSideParts(compiled->graph_plan, node.id) : std::array<std::vector<std::string>, 2>{};
+    if (!sides[0].empty() && !sides[1].empty())
+        rows.push_back({"Sides", "A is made from " + PartsText(sides[0]) + ", B from " + PartsText(sides[1]) + "."});
+    rows.push_back({"Learned", std::string(sigmoid ? "The scale and the bias, from their start values on."
+                                                   : "The scale, from its start value on.") +
+                                   " The scale never goes above 100."});
+    return rows;
+}
+
+std::vector<Row> MatchingPairsLossRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
+                                       const std::vector<::gui::MLNode>* nodes,
+                                       const std::vector<::gui::NodeLink>* links) {
+    const ::gui::MLNode* before = nodes && links ? PredictionSourceOf(node, *nodes, *links) : nullptr;
+    if (!before || before->type != ::gui::NodeType::PairedEmbeddings)
+        return {{"Form", "The Paired Embeddings' before it: none is wired yet."}};
+    PairedEmbeddingsSettings settings;
+    ReadPairedEmbeddings(before->parameters, settings);
+    const bool softmax = settings.form == MatchingPairsForm::Softmax;
+    std::vector<Row> rows{
+        {"Computes", softmax ? "Each row picks its partner among the rows of its batch, from A to B and from B to A: the "
+                               "mean of the two cross entropies."
+                             : "Each row of A with each row of B on its own: matching, or not."},
+        {"Form", std::string(softmax ? "Softmax" : "Sigmoid") + ", from " + before->name + " #" +
+                     std::to_string(before->id) + ". Change it there."}};
+    if (compiled && LossComparesPairs(compiled->loss_type) && compiled->batch_size > 1) {
+        const std::string batch = std::to_string(compiled->batch_size);
+        rows.push_back({"Batch", "Each row is compared with the " + std::to_string(compiled->batch_size - 1) +
+                                     " other rows of its batch. A larger batch is a harder and better task; use the "
+                                     "largest that fits the card."});
+        char guess[32];
+        std::snprintf(guess, sizeof(guess), "%.2f", std::log(static_cast<double>(compiled->batch_size)));
+        if (softmax) rows.push_back({"Guessing", "A model that guesses has a loss of " + std::string(guess) + " (ln " +
+                                                     batch + ")."});
+    }
+    rows.push_back({"Same item", std::string("Rows whose ") + kSameItemPart +
+                                     " is the same are left out of each other's wrong answers."});
+    return rows;
+}
+
 }  // namespace
 
 std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
@@ -780,6 +830,8 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
     if (node.type == ::gui::NodeType::MelToAudio) return MelToAudioRows(node, compiled, nodes);
     if (node.type == ::gui::NodeType::ApplyMask) return ApplyMaskRows(node, nodes, links);
     if (IsSoundLossType(node.type)) return SoundLossRows(node);
+    if (node.type == ::gui::NodeType::PairedEmbeddings) return PairedEmbeddingsRows(node, compiled);
+    if (LossComparesPairs(node.type)) return MatchingPairsLossRows(node, compiled, nodes, links);
     if (node.type == ::gui::NodeType::BatchNorm) return SequenceBatchNormRows(node, compiled);
     if (rows = speaker_view::WhatItDoes(node, compiled); !rows.empty()) return rows;
     if (node.type == ::gui::NodeType::Conv1D || node.type == ::gui::NodeType::MaxPool1D ||

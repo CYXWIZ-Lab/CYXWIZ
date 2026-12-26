@@ -191,6 +191,7 @@ constexpr NodeType IconFamily(NodeType type) {
         case NodeType::ApplyMask: return NodeType::Conv2D;  // a grid: the mask over time and frequency
         case NodeType::AttentivePool: return NodeType::Normalize;
         case NodeType::CosineDense: return NodeType::Dense;
+        case NodeType::PairedEmbeddings: return NodeType::JoinTables;  // two sides that belong together
         case NodeType::FilterDesigner: return NodeType::FilterRows;
         case NodeType::Convolution1D: return NodeType::Conv1D;
         case NodeType::TFIDFVectorizer:
@@ -241,6 +242,7 @@ constexpr NodeType IconFamily(NodeType type) {
         case NodeType::CosineEmbeddingLoss:
         case NodeType::TripletLoss:
         case NodeType::AngularMarginLoss:
+        case NodeType::MatchingPairsLoss:
         case NodeType::FocalLoss: return NodeType::CrossEntropyLoss;
         case NodeType::PairMetrics:
         case NodeType::RetrievalMetrics: return NodeType::ClassificationMetricsNode;
@@ -2117,6 +2119,8 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             return ICON_FA_BRAIN;
         case NodeType::CosineDense:
             return ICON_FA_COMPASS_DRAFTING;
+        case NodeType::PairedEmbeddings:
+            return ICON_FA_LINK;
         case NodeType::Flatten:
             return ICON_FA_LAYER_GROUP;
 
@@ -2336,6 +2340,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
         case NodeType::CosineEmbeddingLoss:
         case NodeType::TripletLoss:
         case NodeType::AngularMarginLoss:
+        case NodeType::MatchingPairsLoss:
             return ICON_FA_SCALE_BALANCED;
         case NodeType::PairMetrics:
             return ICON_FA_USER_GROUP;

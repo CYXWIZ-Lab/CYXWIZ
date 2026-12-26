@@ -156,7 +156,8 @@ frameworks refuse both by name. With padded rows the code reads each row's own
 steps, as the Engine does. A graph of 1-D layers needs a loss: its compiled plan
 says whose steps each layer reads.
 
-Every framework refuses a graph that holds **Cross Attention**, **Linear Attention**, **Conv3D**, an image
+Every framework refuses a graph that holds **Cross Attention**, **Linear Attention**, **Conv3D**,
+**Paired Embeddings**, the **Matching Pairs Loss**, an image
 transform or augmentation node, the **Quality Analyzer**, or an extension
 node that is a layer or a loss: the file then holds a comment naming the
 node and the reason. TensorFlow and Keras also stop at a **Transformer

@@ -290,6 +290,7 @@ PairedSpeechSetFacts WorkOutSetFacts(const AudioManifest& manifest, const Sample
         facts.has_speakers = facts.has_speakers || !r.speaker.empty();
     }
     const SampleSplitParts parts = SplitSamples(usable, manifest.Labels(), split, manifest.Groups());
+    facts.rows = {parts.train.size(), parts.val.size(), parts.test.size()};
     std::vector<std::string> speakers;
     try {
         if (facts.has_speakers) speakers = SpeakerMapOf(FitSpeakerMap(manifest, parts.train, node));

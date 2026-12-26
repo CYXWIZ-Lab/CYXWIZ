@@ -13,7 +13,9 @@
 // float32 throughout.
 //
 // The backward pass takes the layers in turn, each with the gradients of its
-// output and input; the graph runtime keeps every gradient until its end.
+// output and input; the graph runtime keeps every gradient until its end. It
+// starts at the loss: one that compares every row of the batch with every other
+// holds tables of batch x batch there, before the layers' gradients.
 // What a module holds only inside its own forward or backward pass is counted
 // where the module says it (BackwardWorkingElementsPerSample): convolutions,
 // recurrent, attention and Transformer layers do. A layer that the device's

@@ -717,6 +717,40 @@ void CheckSounds() {
 
 }  // namespace
 
+// A Matching Pairs Loss compares every row of the batch with every other. A large
+// batch's tables are more than the encoders' own backward pass, so the estimate's
+// backward pass is the loss's.
+void CheckMatchingPairs() {
+    namespace paired = test::paired_graph;
+    paired::InstallPairedSpeechSet("matching pairs", 48);
+    const bool cpu = af::getActiveBackend() == AF_BACKEND_CPU;
+    constexpr size_t kBatch = 2048;
+    for (const char* form : {"softmax", "sigmoid"}) {
+        const std::string name = std::string("matching pairs, ") + form;
+        const auto config =
+            paired::Compile(paired::MatchingPairsGraph({{"form", form}}, {{"batch_size", std::to_string(kBatch)}}).g);
+        CheckAgrees(name, config);
+        const auto estimate = EstimateTrainingMemory(config);
+        const auto loss = BuildLossFromConfig(config);
+        const Tensor rows = Tensor::Ones({kBatch, 2, std::string(form) == "sigmoid" ? size_t{7} : size_t{6}});
+        const Tensor items = Tensor::Zeros({kBatch, 14}, DataType::Int64);
+        loss->Backward(rows, items);  // both are on the device from here on
+        const DeviceBytes before = HeldBytes();
+        InUseWatch watch;
+        for (int pass = 0; pass < 3; ++pass) {
+            loss->Backward(rows, items);
+            af::sync();
+        }
+        const double seen = static_cast<double>(watch.Stop()) - static_cast<double>(before.in_use);
+        const double ratio = static_cast<double>(estimate.backward_bytes) / seen;
+        std::printf("  %-46s %8.1f MiB counted, %8.1f MiB in use: %.2f\n", name.c_str(), estimate.backward_bytes / kMiB,
+                    seen / kMiB, ratio);
+        const double at_least = cpu ? 0.9 : 0.6, at_most = cpu ? 1.1 : 1.6;
+        if (!cpu || !cpu_queue)
+            Check(ratio > at_least && ratio < at_most, name + ": the estimate is " + std::to_string(ratio) + " of the peak");
+    }
+}
+
 int main() {
     const char* const synchronous = std::getenv("AF_SYNCHRONOUS_CALLS");  // read by ArrayFire as it loads
     cpu_queue = !synchronous || std::string(synchronous) != "1";
@@ -739,7 +773,8 @@ int main() {
     run("measured steps", CheckMeasured);
     run("every layer", CheckFamilies);
     run("examples", CheckExamples);
-    run("sounds", CheckSounds);  // last: it tells the compiler of recordings under every name
+    run("sounds", CheckSounds);  // from here on the compiler is told of recordings under every name
+    run("matching pairs", CheckMatchingPairs);
     std::cout << checks << " checks, " << failures << " failed\n";
     return failures == 0 ? 0 : 1;
 }

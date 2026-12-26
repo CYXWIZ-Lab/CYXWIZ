@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 549 | 408 |
+| Engine tests | 550 | 409 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 14 | 13 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -534,6 +534,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_example_graphs_compile` | The shipped examples compile: the text classifiers and the image ResNet. | yes |
 | `test_graph_compiler_deferred_nodes` | Checks `core/graph_compiler.h` *(no description in the source yet)* | yes |
 | `test_graph_compiler_label_width` | The labels against the model's outputs when the graph compiles. | yes |
+| `test_graph_compiler_matching_pairs` | Two encoders that learn matching pairs, at Compile. | yes |
 | `test_graph_compiler_paired` | A paired speech set's parts bound at Compile. | yes |
 | `test_graph_fingerprint` | The model fingerprint of a graph. | yes |
 | `test_graph_topology_utils` | Checks `core/graph_topology_utils.h` *(no description in the source yet)* | no |

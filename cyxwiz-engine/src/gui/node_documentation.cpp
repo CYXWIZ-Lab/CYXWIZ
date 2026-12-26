@@ -145,6 +145,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::DurationAverage:
         case NodeType::ApplyMask:
         case NodeType::CosineDense:
+        case NodeType::PairedEmbeddings:
             return "Core Layers";
 
         // Convolutional
@@ -270,6 +271,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::SISDRLoss:
         case NodeType::MultiResolutionStftLoss:
         case NodeType::AngularMarginLoss:
+        case NodeType::MatchingPairsLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -377,6 +379,24 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Last in a model that tells people apart: Dense(192) -> Cosine Dense -> Angular Margin Loss",
             "Comparing two recordings uses the layer before it, not its classes",
             "Its width has to be the number of Train classes"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::PairedEmbeddings] = {
+        "Paired Embeddings",
+        "Ends two encoders that learn which rows belong together, such as recordings and their texts. Both sides are "
+        "scaled to length 1 and leave together, with the learned scale of their scores, for a Matching Pairs Loss.",
+        "score of row i of A with row j of B = scale x cos(A_i, B_j), plus a learned bias in the Sigmoid form",
+        {
+            {"form", "Softmax (each row picks its partner in the batch) or Sigmoid (each pair on its own)"},
+            {"start_scale", "The scale training starts from, above 0 and at most 100 (14.29 is usual, 10 for Sigmoid)"},
+            {"start_bias", "The bias training starts from (Sigmoid only; -10 is usual)"}
+        },
+        {
+            "End both encoders with a Dense of the same size",
+            "Give each side its own part of the row: a part that reaches both gives the answer away",
+            "The Matching Pairs Loss after it takes the form from here"
         },
         "Core Layers"
     };
@@ -1737,6 +1757,23 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Takes a Cosine Dense only",
             "Validation always reads the whole margin; a resumed run goes on at its own epoch",
             "Judge the run by a Pair Metrics node's equal error rate, with the Data Split's parts made of whole classes"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::MatchingPairsLoss] = {
+        "Matching Pairs Loss",
+        "Teaches two encoders which rows belong together: each row of one side has to find its own row of the other "
+        "side among the rows of its batch.",
+        "Softmax form: the mean of two cross entropies over scale x cosine, A to B and B to A (CLIP). Sigmoid form: "
+        "each pair on its own, matching or not (SigLIP). Rows with the same text are left out of each other's wrong "
+        "answers.",
+        {},
+        {
+            "Takes a Paired Embeddings only, and its form from there",
+            "Wire the Data Loader's text to Same item",
+            "A larger batch is a harder and better task; its memory grows with the square of the batch",
+            "It trains alone: a graph with this loss has no other"
         },
         "Loss Functions"
     };
