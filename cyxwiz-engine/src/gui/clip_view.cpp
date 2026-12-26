@@ -17,11 +17,9 @@ namespace cyxwiz {
 void ClipView::Close() {
     if (path_.empty()) return;
     if (player_ && player_->Playing(path_)) player_->Stop();
-    for (uint64_t* task : {&sound_task_, &mel_task_})
-        if (*task) AsyncTaskManager::Instance().Cancel(std::exchange(*task, 0));
-    sound_wanted_.reset();
+    if (mel_task_) AsyncTaskManager::Instance().Cancel(std::exchange(mel_task_, 0));
     mel_wanted_.reset();
-    sound_.reset();
+    sound_.Forget();
     mel_.reset();
     mel_key_.clear();
     path_.clear();
@@ -31,23 +29,7 @@ void ClipView::Close() {
 void ClipView::Show(const std::string& path) {
     Close();
     path_ = path;
-    sound_wanted_ = std::make_shared<int>();
-    auto read = std::make_shared<std::shared_ptr<const clip::Sound>>();
-    sound_task_ = AsyncTaskManager::Instance().RunAsync(
-        "Reading a recording",
-        [path, read](LambdaTask&) { *read = std::make_shared<const clip::Sound>(clip::ReadSound(PathFromText(path))); },
-        nullptr,
-        [this, read](bool, const std::string& error) {
-            sound_task_ = 0;
-            sound_ = *read;
-            if (!sound_) {  // stopped from Tasks
-                clip::Sound none;
-                none.error = error.empty() ? "The recording was not read." : error;
-                sound_ = std::make_shared<const clip::Sound>(std::move(none));
-            }
-            view_.SoundChanged();
-        },
-        sound_wanted_);
+    sound_.Read(PathFromText(path), [this] { view_.SoundChanged(); });
 }
 
 void ClipView::ReadMel() {
@@ -63,7 +45,7 @@ void ClipView::ReadMel() {
     made->error = "The Mel was not computed.";
     mel_task_ = AsyncTaskManager::Instance().RunAsync(
         "Computing a Mel preview",
-        [sound = sound_, made, wanted = finer ? std::nullopt : std::optional(*graph)](LambdaTask&) {
+        [sound = sound_.Sound(), made, wanted = finer ? std::nullopt : std::optional(*graph)](LambdaTask&) {
             Device::ActivateProcessDeviceOnThisThread();
             *made = wanted ? clip::MelOfGraph(*sound, *wanted) : clip::FinerMel(*sound);
         },
@@ -78,8 +60,9 @@ void ClipView::ReadMel() {
 
 void ClipView::RenderFacts() const {
     const auto& t = ui::CurrentTokens();
+    const clip::Sound& sound = *sound_.Sound();
     const std::pair<const char*, const std::string*> facts[] = {
-        {"Length", &sound_->length}, {"Format", &sound_->format}, {"Level", &sound_->level}};
+        {"Length", &sound.length}, {"Format", &sound.format}, {"Level", &sound.level}};
     // Side by side where they fit, else one under another.
     float widest = 0.0f;
     for (const auto& [name, value] : facts) widest = std::max(widest, ImGui::CalcTextSize(value->c_str()).x);
@@ -107,7 +90,7 @@ void ClipView::RenderMel(float height) {
     ReadMel();
     ui::CardTitle("Mel spectrogram");
     if (graph_mel_ && graph_mel_()) {
-        const std::string finer = "Finer: hop " + std::to_string(clip::FinerSpec(sound_->sample_rate).HopLength());
+        const std::string finer = "Finer: hop " + std::to_string(clip::FinerSpec(sound_.Sound()->sample_rate).HopLength());
         const char* choices[] = {"As the graph's Mel node", finer.c_str()};
         int chosen = finer_ ? 1 : 0;
         if (ui::SegmentedControl("##mel_choice", choices, 2, &chosen)) finer_ = chosen == 1;
@@ -134,19 +117,20 @@ void ClipView::RenderMel(float height) {
 void ClipView::Render() {
     const auto& t = ui::CurrentTokens();
     if (!player_ || path_.empty()) return;
-    if (!sound_) {
+    const std::shared_ptr<const clip::Sound> sound = sound_.Sound();
+    if (!sound) {
         ImGui::TextDisabled("Reading the recording...");
         return;
     }
-    if (!sound_->error.empty()) {
+    if (!sound->error.empty()) {
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(t.warning, "%s", sound_->error.c_str());
+        ImGui::TextColored(t.warning, "%s", sound->error.c_str());
         ImGui::PopTextWrapPos();
         return;
     }
-    if (std::exchange(play_when_read_, false)) player_->Play(sound_->samples, sound_->sample_rate, path_);
-    SoundView::PlayRow(*player_, path_, sound_->samples, sound_->sample_rate);
-    if (sound_->cut) {
+    if (std::exchange(play_when_read_, false)) player_->Play(sound->samples, sound->sample_rate, path_);
+    SoundView::PlayRow(*player_, path_, sound->samples, sound->sample_rate);
+    if (sound->cut) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.text_dim, "The first %d seconds are shown and played; the file is longer.",
                            clip::kShownSeconds);
@@ -159,7 +143,7 @@ void ClipView::Render() {
     const float rest = ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 8.0f;
     const float height = std::clamp(rest * 0.5f, 80.0f, 180.0f);
     ui::CardTitle("Waveform", "scaled to its peak");
-    view_.Waveform(sound_->peaks, sound_->Seconds(), player_->Playing(path_) ? player_->Position() : -1.0, height);
+    view_.Waveform(sound->peaks, sound->Seconds(), player_->Playing(path_) ? player_->Position() : -1.0, height);
     ImGui::Spacing();
     RenderMel(height);
 }

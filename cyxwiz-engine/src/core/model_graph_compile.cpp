@@ -2,6 +2,7 @@
 
 #include "../gui/node_import_guardrails.h"
 #include "graph_document.h"
+#include "speaker_layers.h"
 
 #include <nlohmann/json.hpp>
 
@@ -82,6 +83,34 @@ bool CompileModelGraph(const std::string& graph_json, TrainingConfiguration& con
         error_message = std::string("Failed to parse graph: ") + e.what();
         return false;
     }
+}
+
+std::string WithoutDatasetNames(const std::string& graph_json) {
+    auto document = nlohmann::json::parse(graph_json, nullptr, false);
+    if (!document.is_object() || !document.contains("nodes") || !document["nodes"].is_array()) return graph_json;
+    for (auto& node : document["nodes"])
+        if (node.is_object() && node.contains("parameters") && node["parameters"].is_object())
+            node["parameters"].erase("dataset_name");
+    return document.dump();
+}
+
+std::string WithCountedClasses(const std::string& graph_json, size_t train_classes) {
+    if (train_classes == 0) return graph_json;
+    auto document = nlohmann::json::parse(graph_json, nullptr, false);
+    if (!document.is_object() || !document.contains("nodes") || !document["nodes"].is_array()) return graph_json;
+    bool changed = false;
+    for (auto& node : document["nodes"]) {
+        if (!node.is_object() || !node.contains("type") || !node["type"].is_number_integer() ||
+            node["type"].get<int>() != static_cast<int>(gui::NodeType::CosineDense))
+            continue;
+        auto& parameters = node["parameters"];
+        if (parameters.is_object() && parameters.value(kCosineClassesParameter, std::string("train")) == kCosineClassesTyped)
+            continue;
+        parameters[kCosineClassesParameter] = kCosineClassesTyped;
+        parameters[kCosineClassCountParameter] = std::to_string(train_classes);
+        changed = true;
+    }
+    return changed ? document.dump() : graph_json;
 }
 
 }  // namespace cyxwiz

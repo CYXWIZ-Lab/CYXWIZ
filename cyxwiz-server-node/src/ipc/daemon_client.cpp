@@ -1111,6 +1111,23 @@ bool DaemonClient::Restart(std::string& error) {
 // Resource Allocation & Central Server Connection
 // ============================================================================
 
+bool DaemonClient::SignIn(const std::string& jwt_token) {
+    if (!connected_.load() || !stub_) return false;
+
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
+    SignInRequest request;
+    request.set_jwt_token(jwt_token);
+    SignInResponse response;
+    const auto status = stub_->stub->SignIn(&context, request, &response);
+    if (!status.ok() || !response.success()) {
+        spdlog::warn("The node did not take the new sign-in: {}",
+                     status.ok() ? response.error_message() : status.error_message());
+        return false;
+    }
+    return true;
+}
+
 SetAllocationsResult DaemonClient::SetAllocations(
     const std::vector<DeviceAllocationInfo>& allocations,
     const std::string& jwt_token,

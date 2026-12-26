@@ -6,6 +6,8 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -24,10 +26,10 @@ void Write(const fs::path& path, const char* content = "fixture") {
     Check(bool(out), "fixture write");
 }
 
-AssetItem& Child(AssetItem& parent, const std::string& name) {
+AssetItem& Child(AssetItem& parent, std::string_view name) {
     for (const auto& child : parent.children)
         if (child->name == name) return *child;
-    throw std::runtime_error("missing " + name);
+    throw std::runtime_error("missing " + std::string(name));
 }
 
 std::size_t Recount(const AssetItem& item) {

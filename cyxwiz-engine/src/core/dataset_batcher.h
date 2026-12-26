@@ -326,6 +326,11 @@ public:
     // 6.0b, Local Debug's picked sample). nullopt: this batcher cannot reach
     // items by number. A number outside the data throws.
     virtual std::optional<Batch> GetSourceSamples(const std::vector<size_t>& /*indices*/) { return std::nullopt; }
+    // The current phase's items by those numbers, in the order an evaluation
+    // pass reads them, for a pass that reads some of them only (Pair Metrics
+    // over a part larger than it compares) or the Train part without its
+    // augmentation (Embedding Output); nullopt: not reached by number.
+    virtual std::optional<std::vector<size_t>> PhaseItems() const { return std::nullopt; }
     // How many items the source holds (every part of the split), the numbers
     // GetSourceSamples takes are below it; 0 when the batcher cannot tell.
     virtual size_t SourceSampleCount() const { return 0; }

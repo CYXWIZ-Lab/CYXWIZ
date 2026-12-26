@@ -24,10 +24,23 @@ std::string ChannelsText(int channels) {
     return channels == 1 ? "mono" : channels == 2 ? "stereo" : std::to_string(channels) + " channels";
 }
 
+// The header of a file of a type the Engine reads; else `error` says why not.
+AudioFileHeader ReadHeader(const std::filesystem::path& file, const audio_formats::Format* type, std::string& error) {
+    if (type && !type->read) {
+        error = "The Engine does not read " + std::string(type->name) + " files. It reads " +
+                audio_formats::ReadFormatsText() + ".";
+        return {};
+    }
+    AudioFileHeader header = AudioProcessing::ReadAudioHeader(file);
+    if (!header.valid) error = "Cannot read the recording: " + header.error_message;
+    return header;
+}
+
 Mel Compute(const Sound& sound, const AudioPreprocessingConfig& config, int sample_rate, const std::string& prefix,
             const std::string& suffix) {
     Mel mel;
-    mel.caption = prefix + MelSettingsText(config.spec);
+    mel.caption = prefix + MelSettingsText(config.spec, config.options.pcen ? "PCEN" : nullptr);
+    if (config.options.preemphasis != 0.0f) mel.caption += ", with pre-emphasis";
     try {
         if (!sound.samples || sound.samples->empty()) throw std::runtime_error("the clip has no samples");
         AudioData resampled;
@@ -65,20 +78,29 @@ Mel Compute(const Sound& sound, const AudioPreprocessingConfig& config, int samp
 
 }  // namespace
 
+Recording ReadRecording(const std::filesystem::path& file) {
+    Recording recording;
+    recording.file = file;
+    try {
+        recording.name = PathText(file.filename());
+        recording.header = ReadHeader(file, audio_formats::Find(PathText(file.extension())), recording.error);
+        if (!recording.error.empty()) return recording;
+        if (const double seconds = recording.Seconds(); seconds >= 0.0)
+            recording.facts = SoundLengthText(seconds) + kDot;
+        recording.facts += std::to_string(recording.header.sample_rate) + " Hz";
+        if (recording.header.channels > 1) recording.facts += kDot + ChannelsText(recording.header.channels);
+    } catch (const std::exception& e) {
+        recording.error = std::string("Cannot read the recording: ") + e.what();
+    }
+    return recording;
+}
+
 Sound ReadSound(const std::filesystem::path& file) {
     Sound sound;
     try {
         const audio_formats::Format* type = audio_formats::Find(PathText(file.extension()));
-        if (type && !type->read) {
-            sound.error = "The Engine does not read " + std::string(type->name) + " files. It reads " +
-                          audio_formats::ReadFormatsText() + ".";
-            return sound;
-        }
-        sound.header = AudioProcessing::ReadAudioHeader(file);
-        if (!sound.header.valid) {
-            sound.error = "Cannot read the recording: " + sound.header.error_message;
-            return sound;
-        }
+        sound.header = ReadHeader(file, type, sound.error);
+        if (!sound.error.empty()) return sound;
         const int64_t shown = static_cast<int64_t>(sound.header.sample_rate) * kShownSeconds;
         AudioData data = AudioProcessing::ReadAudio(file, 0, shown + 1);  // one more says whether it goes on
         if (!data.valid) {
@@ -152,11 +174,13 @@ Mel MelOfGraph(const Sound& sound, const GraphMel& graph) {
     if (!graph.error.empty()) return {"No Mel: " + graph.error, {}, prefix + "its settings are wrong"};
     AudioPreprocessingConfig config = graph.config;
     config.deltas = AudioDeltas::None;  // the picture is the Mel itself
+    config.options.frame_values = {};
     const int rate = graph.sample_rate > 0 ? graph.sample_rate : sound.sample_rate;
     std::string suffix;
     if (rate != sound.sample_rate)
         suffix += kDot + std::string("at ") + std::to_string(rate) + " Hz, as its Data Input reads it";
     if (graph.config.deltas != AudioDeltas::None) suffix += kDot + std::string("its deltas are not shown");
+    if (graph.config.options.frame_values.Count() > 0) suffix += kDot + std::string("its extra values are not shown");
     return Compute(sound, config, rate, prefix, suffix);
 }
 

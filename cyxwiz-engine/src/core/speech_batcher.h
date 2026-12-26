@@ -4,6 +4,7 @@
 #include "data_registry.h"
 #include "graph_compiler.h"
 #include "paired_speech_text.h"
+#include "pitch_statistics.h"
 #include "prepared_audio_reader.h"
 #include "sample_split.h"
 #include <cstdint>
@@ -39,6 +40,14 @@ namespace cyxwiz {
  *                                     then its Normalize (per bin or same),
  *                                     0 after each row's own frames;
  *                                     lengths: each row's own frames
+ *   pitch      Float32 [B, frames, 1]  the recording's pitch at the audio's
+ *                                     frames, scaled by the speaker's or the
+ *                                     whole set's mean and std of ln Hz
+ *                                     (pitch_statistics.h), 0 where unvoiced
+ *   voiced     Float32 [B, frames, 1]  1 where there is a pitch, 0 elsewhere;
+ *                                     both with the audio's frames and
+ *                                     lengths, only when the configuration
+ *                                     asks for pitch
  *
  * The rows split as every audio set does (AudioEpochOrder: SplitSamples, a
  * group column keeps its groups whole), Train shuffled from the epoch's seed.
@@ -82,8 +91,9 @@ public:
     void SetRoleTransform(const RoleTransform& transform) override;
     const RoleTransform* GetRoleTransform() const override { return transform_ ? &*transform_ : nullptr; }
     // The character vocabulary, the speaker map (with a speaker column) and
-    // the per-bin statistics (with Normalize per bin), in that order: the ones
-    // given (a checkpoint's), else fitted on the Train rows when `may_fit`.
+    // the per-bin statistics (with Normalize per bin) and the pitch statistics
+    // (with pitch), in that order: the ones given (a checkpoint's), else
+    // fitted on the Train rows when `may_fit`.
     // Then every row's ids and speaker are worked out once.
     std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
                                                const std::function<bool()>& stopped = {}) override;
@@ -103,6 +113,10 @@ public:
     // first usable row with fewer frames in the set than characters is
     // refused by line (SpeechAlignRefusal).
     void PrepareData(const std::function<bool()>& stopped = {}) override;
+    // Of the audio set (PreparedAudioReader::SetPreparedCheck).
+    void SetPreparedCheck(std::function<std::string(const PreparedAudioSet&)> check) {
+        reader_.SetPreparedCheck(std::move(check));
+    }
 
     // Rows by number, as a Validation pass reads them.
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
@@ -120,6 +134,10 @@ public:
     const std::vector<std::string>& Speakers() const { return speakers_; }
     bool HasSpeakers() const { return has_speakers_; }
     bool HasDurations() const { return durations_from_column_; }
+    // The prepared pitch set; null without pitch, or until PrepareData.
+    const PreparedAudioSet* PreparedPitch() const { return pitch_ ? pitch_->PreparedSet() : nullptr; }
+    // Unset without pitch, or until PrepareFittedSteps.
+    const std::optional<PitchStatistics>& PitchScale() const { return pitch_scale_; }
 
 private:
     Batch AssembleBatch(const size_t* rows, size_t n);
@@ -129,6 +147,8 @@ private:
 
     std::shared_ptr<const AudioManifest> manifest_;
     PreparedAudioReader reader_;
+    std::optional<PreparedAudioReader> pitch_;  // the same recordings' pitch, in Hz
+    std::optional<PitchStatistics> pitch_scale_;
     AudioEpochOrder order_;
     bool lowercase_ = true;
     bool has_speakers_ = false;

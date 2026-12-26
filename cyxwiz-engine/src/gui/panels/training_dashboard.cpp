@@ -8,6 +8,7 @@
 #include "../editor_fonts.h"
 #include "../icons.h"
 #include "../rl_check_card.h"
+#include "../rl_evaluate_tab.h"
 #include "../rl_python_view.h"
 #include "../rl_rules_view.h"
 #include "../ui_buttons.h"
@@ -77,7 +78,8 @@ std::string TargetLabel(float target) {
 TrainingDashboardPanel::~TrainingDashboardPanel() = default;
 
 TrainingDashboardPanel::TrainingDashboardPanel()
-    : Panel("RL Training Dashboard", true), check_card_(std::make_unique<::gui::RLCheckCard>()) {
+    : Panel("RL Training Dashboard", true), check_card_(std::make_unique<::gui::RLCheckCard>()),
+      evaluate_(std::make_unique<::gui::RLEvaluateTab>()) {
     // Registered up front: values that arrive before the first frame are
     // kept, not dropped as unknown metrics (TOFIX134 P0 item 7). The order
     // gives each its theme series colour.
@@ -172,8 +174,9 @@ void TrainingDashboardPanel::ResetRLMetrics() {
     last_script_value_ = {};
 }
 
-void TrainingDashboardPanel::StopCheckIfUses(const std::function<bool(const std::string& environment_key)>& uses) {
+void TrainingDashboardPanel::StopIfUses(const std::function<bool(const std::string& environment_key)>& uses) {
     check_card_->StopIfUses(uses);
+    evaluate_->StopIfUses(uses);
 }
 
 void TrainingDashboardPanel::BeginRun(RunInfo info, RunControls controls) {
@@ -184,6 +187,7 @@ void TrainingDashboardPanel::BeginRun(RunInfo info, RunControls controls) {
     select_tab_ = Tab::Train;
     rules_of_graph_ = false;
     check_card_->Stop();
+    evaluate_->Stop();
     const auto& config = core::EngineConfig::Instance();
     watch_ = config.WatchTrainingMode();
     watch_every_ = config.WatchTrainingEvery();
@@ -417,6 +421,10 @@ void TrainingDashboardPanel::Render() {
         }
         if (python_page_ && tab_item("Python SDK", "Scripts that train this graph or step its environment from Python", Tab::Python)) {
             ::gui::RenderPython(python_page_());
+            ImGui::EndTabItem();
+        }
+        if (tab_item("Evaluate", "Plays trained policies on conditions you choose, seen in training and held out", Tab::Evaluate)) {
+            evaluate_->Draw(Running());
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();

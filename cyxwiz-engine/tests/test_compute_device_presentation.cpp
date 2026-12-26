@@ -131,8 +131,13 @@ void TestOpenClPreferredOverOneApiOnIntelGpu() {
     Check(cards.size() == 1, "same Intel GPU forms one card");
     Check(cards.front().recommended_route == "OpenCL",
           "OpenCL preferred on Intel GPUs even when oneAPI measured faster");
-    Check(cards.front().recommendation_reason.find("SYCL") != std::string::npos,
-          "reason explains the oneAPI deferral");
+    Check(cards.front().recommendation_reason.find(cyxwiz::kOneApiLeftOut) != std::string::npos,
+          "reason says why oneAPI is left out");
+    const auto alone = cyxwiz::BuildComputeDeviceCards({Input(oneapi, "oneAPI pack")});
+    Check(alone.front().recommended_route.empty() &&
+              alone.front().recommendation_reason.find("verify OpenCL") != std::string::npos &&
+              alone.front().recommendation_reason.find(cyxwiz::kOneApiLeftOut) != std::string::npos,
+          "oneAPI is not recommended even as the only verified route");
 }
 
 void TestEnumeratedUnverifiedRouteCanBeVerified() {

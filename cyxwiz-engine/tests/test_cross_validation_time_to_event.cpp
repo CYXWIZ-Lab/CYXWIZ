@@ -38,6 +38,12 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -300,17 +306,28 @@ int main() {
             // starts, no earlier one's folder is left in the run's scratch.
             const auto started = fs::file_time_type::clock::now() - std::chrono::seconds(1);
             int leftover = 0, checked = 0;
+            bool own_folder_seen = false;
             cyxwiz::CrossValidationCallbacks callbacks;
             callbacks.on_progress = [&](const cyxwiz::CrossValidationProgress& progress) {
                 if (progress.epoch != 0 || progress.run < 2) return;
                 ++checked;
                 std::error_code walk;
                 const fs::path root = fs::temp_directory_path() / "cyxwiz_cross_validation";
+                // This process's folders: another one may be cross-validating too.
+#ifdef _WIN32
+                const std::string own = std::to_string(_getpid()) + "_";
+#else
+                const std::string own = std::to_string(getpid()) + "_";
+#endif
+                bool found = false;
                 for (auto it = fs::directory_iterator(root, walk); !walk && it != fs::directory_iterator(); it.increment(walk)) {
+                    if (it->path().filename().string().rfind(own, 0) != 0) continue;
                     if (!it->is_directory(walk) || fs::last_write_time(it->path(), walk) < started) continue;
+                    found = true;
                     for (int earlier = 1; earlier < progress.run; ++earlier)
                         if (fs::exists(it->path() / ("run_" + std::to_string(earlier)), walk)) ++leftover;
                 }
+                own_folder_seen = own_folder_seen || found;
             };
             callbacks.on_fold_data = [&](const cyxwiz::CrossValidationFoldData& d) {
                 for (const int64_t id : ids_of(d.held_out)) {
@@ -338,6 +355,7 @@ int main() {
                   "each repeat draws new folds (" + std::to_string(moved(1, 2)) + " rows change fold from repeat 1 to 2)");
             const auto view = cyxwiz::folds_view::BuildCrossValidationView(r);
             Check(view.headline.find("over 5 folds \xC3\x97 3 repeats") != std::string::npos, "headline: " + view.headline);
+            Check(own_folder_seen, "the folds' checkpoints are in a folder of this process");
             Check(checked == 14 && leftover == 0, "no earlier fold's checkpoints are left when a fold starts (" +
                                                       std::to_string(checked) + " starts checked, " + std::to_string(leftover) + " left)");
         }

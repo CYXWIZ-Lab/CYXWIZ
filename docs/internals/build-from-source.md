@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-26
 related:
   - code-layout.md
   - testing.md
@@ -22,11 +22,11 @@ short path through it.
 ## Before you start
 
 - Git and CMake 3.20 or newer (3.27 or newer to build the NVIDIA provider
-  module).
-- A C++20 compiler: Visual Studio 2026 with **Desktop development with C++**
-  on Windows, GCC or Clang on Linux, the Xcode Command Line Tools on macOS.
-  Linux and macOS also need Ninja.
-- **ArrayFire 3.10**, installed separately. Every build that includes the
+  module, 4.2 or newer with Visual Studio 2026).
+- A C++20 compiler: Visual Studio 2022 or 2026 with **Desktop development with
+  C++** on Windows, GCC or Clang on Linux, the Xcode Command Line Tools on
+  macOS. Linux and macOS also need Ninja.
+- **ArrayFire 3.10.0**, installed separately (not 3.10.1 on Windows). Every build that includes the
   backend needs it; configure fails without it. Only the standalone
   installer build (`CYXWIZ_BUILD_INSTALLER_ONLY=ON`) works without it.
 - Optional: Python 3.12 or 3.13 for scripting (3.12 preferred), the CUDA
@@ -37,8 +37,9 @@ short path through it.
 
 ## Steps
 
-1. Clone and set up vcpkg. The setup script checks the toolchain and
-   bootstraps vcpkg in the repository root:
+1. Clone the project and run its setup script. It checks the toolchain, then
+   clones and bootstraps vcpkg at the commit `vcpkg.json` names as
+   `builtin-baseline`:
 
    ```powershell
    git clone https://github.com/CYXWIZ-Lab/CYXWIZ.git
@@ -46,17 +47,21 @@ short path through it.
    .\setup.bat
    ```
 
+   That vcpkg brings CMake 3.31, and the build makes vcpkg use it when the
+   CMake you installed is 4.5 or newer: `boost-locale` 1.89 does not configure
+   with CMake 4.5.
+
    On Linux and macOS run `chmod +x setup.sh build.sh && ./setup.sh`. On
-   Windows, work in a **Developer Command Prompt for VS 18 2026** so the
+   Windows, work in your Visual Studio's **Developer Command Prompt** so the
    presets find the compiler.
 
 2. Build with the wrapper script. It configures a preset and builds:
 
    ```powershell
-   .\build.bat --debug --engine -j 8
+   .\build.bat --debug --engine -j 4
    ```
 
-   `./build.sh --debug --engine -j 8` on Linux and macOS. `--server-node`
+   `./build.sh --debug --engine -j 4` on Linux and macOS. `--server-node`
    builds `cyxwiz-server-gui` and `cyxwiz-server-daemon` instead; no flag
    builds both in Release. The build tree is `build/<platform>-<config>`,
    for example `build/windows-debug`.
@@ -212,10 +217,17 @@ running Engine. List every cached option with `cmake -LAH -N build`.
 - **"CMake was unable to find a build program corresponding to "Ninja""**
   right after `Running vcpkg install - failed`: a vcpkg library failed to
   build. Scroll up to `error: building <library>` and read the log it names.
+- **A library fails to build on a nearly full drive**: vcpkg does not say that
+  the space ran out. Free some and run the same command again; the libraries
+  built so far are kept.
 - **GCC 15 or 16 errors in Abseil or ONNX Runtime**: build through
   `build.sh`, which applies the project's overlay ports and Linux triplet, or
   pass `-DVCPKG_OVERLAY_PORTS=$PWD/vcpkg-ports
   -DVCPKG_OVERLAY_TRIPLETS=$PWD/vcpkg-triplets` as absolute paths.
+- **The Debug configuration does not link in `build\windows-release` or
+  `build/linux-release`**: `build.bat` and `build.sh` give a new Release tree
+  the release libraries only (`vcpkg-triplets/release-only/`). Use their
+  `--debug` option, which has its own tree.
 
 - **`'cl' is not recognized` or `No CMAKE_CXX_COMPILER could be found`**
   with a Ninja preset: the shell is not a Developer PowerShell for VS. Open

@@ -59,7 +59,7 @@ bool BackendManager::Initialize(const NodeConfig& config) {
 
         // Initialize HTTP API server
         if (config_.deployment_enabled) {
-            api_server_ = std::make_unique<OpenAIAPIServer>(config_.http_api_port);
+            api_server_ = std::make_unique<OpenAIAPIServer>(config_.http_api_address, config_.http_api_port);
         }
 #endif
 

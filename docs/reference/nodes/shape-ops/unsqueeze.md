@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -85,3 +85,4 @@ unsqueeze(0) adds batch dim, unsqueeze(-1) adds at end.
 Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/speech/tiny_tts.cyxgraph`: audio_text_to_speech
+- `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch

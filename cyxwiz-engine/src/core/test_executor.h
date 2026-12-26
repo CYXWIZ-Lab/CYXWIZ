@@ -3,6 +3,8 @@
 #include "concordance_index.h"
 #include "graph_compiler.h"
 #include "metric_learning_metrics.h"
+#include "pair_scores.h"
+#include "run_measure.h"
 #include "dataset_batcher.h"
 #include "test_dataset_selection.h"
 #include "training_recipe.h"
@@ -28,6 +30,7 @@
 namespace cyxwiz {
 
 class RunObjective;  // training_pass.h
+struct MetricEvaluation;  // metric_learning_evaluation.h
 
 class ArrowDataset;
 class ParquetBackedDataset;
@@ -67,6 +70,9 @@ struct ConfusionMatrix {
 // per-row results are not.
 inline constexpr const char* kTestRowsNotKept =
     "Per-row results are not kept for a graph that reads several inputs: the loss and accuracy cover every row.";
+// The same of a model that gives sound (TOFIX251 251.21d).
+inline constexpr const char* kTestSoundsNotKept =
+    "The cleaned clips are not kept: the loss and the gain cover every clip.";
 
 // One loss of a graph with several (TOFIX251 251.15): its label, its weight
 // in the total and its test loss.
@@ -102,14 +108,13 @@ struct TestingMetrics {
     float weighted_f1 = 0.0f;
     bool regression_mode = false;
     bool causal_lm_mode = false;
-    // A time-to-event model (Cox Loss, TOFIX269 269.1): Harrell's C-index of
-    // the test rows (-1 without a comparable pair), its text naming each
-    // stratum when the loss has a strata column, and why the strata could not
-    // be used, when they could not. No accuracy or class results.
+    // The model's own measure (run_measure.h: a time-to-event model's C-index)
+    // and its value over the test rows; null: none.
+    std::shared_ptr<const RunMeasure> measure;
+    RunMeasureValue test_measure;
+    // A time-to-event model (Cox Loss, TOFIX269 269.1), scored by its C-index
+    // (the measure). No accuracy or class results.
     bool time_to_event_mode = false;
-    float test_c_index = -1.0f;
-    std::string test_c_index_text;
-    std::string c_index_note;
     // Each stratum's C-index (by name) and the events among the test rows
     // (cross-validation's per-fold results, TOFIX272 272.2).
     std::vector<StratumConcordance> test_c_index_strata;
@@ -134,6 +139,9 @@ struct TestingMetrics {
     bool metric_learning_mode = false;
     std::optional<PairMetricResult> pair_metrics;
     std::optional<RetrievalMetricResult> retrieval_metrics;
+    // Pair Metrics over every pair of the test rows: the equal error rate (the
+    // model's measure) and the pairs counted by their scores.
+    std::optional<PairScores> pair_scores;
     // Why the test kept no per-row results at all (a graph that reads several
     // inputs, TOFIX251 251.13: its loss and accuracy only, kTestRowsNotKept);
     // empty when it kept them.
@@ -393,7 +401,12 @@ private:
     // Metric-learning models: the loss over the builder's pairs / triplets and
     // the 1-NN / Pair / Retrieval evaluation of the test rows.
     void TestMetricLearning(IBatcher& rows, int batch_size);
-
+    // The Pair / Retrieval Metrics of any other model, over the layer they
+    // read; the only results when the Test classes are not in Train.
+    void TestRowMetrics(IBatcher& rows, int batch_size, const TestBatchCallback& batch_cb);
+    MetricEvaluation EvaluateTestRows(IBatcher& rows, int batch_size, bool nearest_neighbours,
+                                      const TestBatchCallback& batch_cb);
+    void KeepRowMetrics(const MetricEvaluation& evaluation, TestingMetrics& m) const;
 
     /**
      * Update metrics (thread-safe)

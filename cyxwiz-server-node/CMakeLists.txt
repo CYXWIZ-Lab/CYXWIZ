@@ -87,7 +87,6 @@ set(DAEMON_SOURCES
     src/deployment_handler.cpp
     src/deployment_manager.cpp
     src/model_loader.cpp
-    src/terminal_handler.cpp
     src/node_client.cpp
     src/node_service.cpp
     src/job_execution_service.cpp
@@ -403,13 +402,6 @@ if(CYXWIZ_BUILD_GUI_CLIENT AND (CYXWIZ_BUILD_GUI OR CYXWIZ_BUILD_TUI))
     message(STATUS "Building cyxwiz-server-gui (GUI/TUI client)")
 endif()
 
-# ========================================
-# Legacy: Single executable (for backward compatibility)
-# Can be removed once dual-process is fully adopted
-# ========================================
-# Keeping the old main.cpp target commented out for reference
-# add_executable(cyxwiz-server-node src/main.cpp ...)
-
 # ========== Tests ==========
 if(CYXWIZ_BUILD_TESTS)
     find_package(Catch2 CONFIG REQUIRED)
@@ -586,6 +578,16 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_grpc_listen PRIVATE cxx_std_17)
     add_test(NAME test_grpc_listen COMMAND test_grpc_listen)
 
+    # Services that check no caller answer this machine only, unless told otherwise
+    add_executable(test_node_open_ports tests/test_node_open_ports.cpp src/core/config_manager.cpp)
+    target_include_directories(test_node_open_ports PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_node_open_ports PRIVATE
+        CYXWIZ_NODE_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/resources/config")
+    target_link_libraries(test_node_open_ports PRIVATE cyxwiz-protocol yaml-cpp::yaml-cpp spdlog::spdlog
+        Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_open_ports PRIVATE cxx_std_20)
+    add_test(NAME test_node_open_ports COMMAND test_node_open_ports)
+
     # The P2P secret is read from a file kept to its owner
     add_executable(test_secret_file tests/test_secret_file.cpp src/core/secret_file.cpp)
     target_include_directories(test_secret_file PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -599,6 +601,35 @@ if(CYXWIZ_BUILD_TESTS)
     target_link_libraries(test_daemon_client_reconnect PRIVATE cyxwiz-protocol spdlog::spdlog Catch2::Catch2 Catch2::Catch2WithMain)
     target_compile_features(test_daemon_client_reconnect PRIVATE cxx_std_17)
     add_test(NAME test_daemon_client_reconnect COMMAND test_daemon_client_reconnect)
+
+    # A node whose sign-in ran out goes on after its owner signs in again
+    add_executable(test_node_sign_in
+        tests/test_node_sign_in.cpp
+        src/node_client.cpp
+        src/node_doctor.cpp
+        ${SHARED_CORE_SOURCES}
+    )
+    target_include_directories(test_node_sign_in PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_node_sign_in PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(test_node_sign_in PRIVATE
+        cyxwiz-training-core
+        cyxwiz-backend
+        cyxwiz-protocol
+        Catch2::Catch2
+        Catch2::Catch2WithMain
+        spdlog::spdlog
+        nlohmann_json::nlohmann_json
+        gRPC::grpc++
+        yaml-cpp::yaml-cpp
+        unofficial::sqlite3::sqlite3
+        jwt-cpp::jwt-cpp
+        httplib::httplib
+        ${SHARED_CORE_PLATFORM_LIBS}
+    )
+    if(WIN32)
+        target_compile_definitions(test_node_sign_in PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN NOGDI)
+    endif()
+    add_test(NAME test_node_sign_in COMMAND test_node_sign_in)
 
     # Admission and the job thread use the route the process chose, on any thread
     add_executable(test_node_job_route tests/test_node_job_route.cpp)

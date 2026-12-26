@@ -5,7 +5,7 @@ type: reference
 area: server-and-cloud
 audience: operator
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: server-and-cloud
 last_reviewed: 2026-11-25
 related:
@@ -87,10 +87,22 @@ runs.
 
 ## How long a sign-in lasts
 
-The GUI hands your sign-in to the daemon when you press **Apply**. Sign-ins
-last 24 hours; the daemon renews its own copy at the sign-in service when
-less than 2 hours remain, so a node can run for days. If renewal fails after
-the sign-in has expired, sign in again in the GUI.
+The GUI hands your sign-in to the daemon each time you sign in, and again
+when you press **Apply**. Sign-ins last 24 hours; the daemon renews its own
+copy at the sign-in service when less than 2 hours remain, so a node can run
+for days.
+
+If renewal fails after the sign-in has expired, the node is offline: its log
+says so once, and the GUI asks you to sign in. Sign in again and the node is
+back online with its next heartbeat, about 10 seconds later. You do not need
+to restart it or press **Apply** again.
+
+A node that works for one account stays with it when somebody else signs in
+to the GUI. A node that waits for a sign-in goes offline under its old
+account when another one signs in. The central server keeps the machine with
+the account that registered it first: **Apply** under another account ends with
+"This node is registered to another account". Sign in with the first account
+and press **Apply** to bring the node back.
 
 ## Where it is kept
 

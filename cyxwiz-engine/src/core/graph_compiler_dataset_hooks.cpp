@@ -6,6 +6,8 @@
 #include "parquet_backed_dataset.h"
 #include "sparse_feature_dataset.h"
 
+#include <utility>
+
 namespace cyxwiz {
 
 namespace {
@@ -107,10 +109,18 @@ std::optional<ImageSplitCounts> GraphImageSplit(const std::string& name, const S
     return catalog.image_split(name, split, excluded);
 }
 
+namespace {
+thread_local std::optional<GraphAudioClips> unnamed_clips;
+}  // namespace
+
+ClipsOfUnnamedDataset::ClipsOfUnnamedDataset(GraphAudioClips clips)
+    : before_(std::exchange(unnamed_clips, std::move(clips))) {}
+ClipsOfUnnamedDataset::~ClipsOfUnnamedDataset() { unnamed_clips = std::move(before_); }
+
 std::optional<GraphAudioClips> GraphAudioClipsOf(const std::string& name) {
+    if (name.empty()) return unnamed_clips;
     const auto& catalog = Catalog();
-    if (name.empty() || !catalog.audio_clips) return std::nullopt;
-    return catalog.audio_clips(name);
+    return catalog.audio_clips ? catalog.audio_clips(name) : std::nullopt;
 }
 
 std::optional<std::string> GraphDatasetSourcePath(const std::string& name) {

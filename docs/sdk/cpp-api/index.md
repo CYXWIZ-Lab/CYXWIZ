@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -33,6 +33,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`plugin/interfaces/i_node_provider.h`](plugin/interfaces/i_node_provider.md) | Declares `PluginNodeEvalContext`, `PluginNodeEvalResult`, `PluginNodeTypeInfo`, `PinInfo`, `DynamicPinResult`, `NodeTypeCallback`, `INodeProvider`, `PluginNodeValue`. |
 | [`plugin/interfaces/i_simulation_provider.h`](plugin/interfaces/i_simulation_provider.md) | Graph simulation runs with a plugin's nodes (plugin API 1.4). The Engine finds this through IPlugin::QueryInterface("ISimulationProvider") when the plugin starts (UIModify permission). A plugin node runs in a graph simulation only when its plugin names it here: INodeProvider::EvaluateNode stays... |
 | [`plugin/interfaces/i_environment_provider.h`](plugin/interfaces/i_environment_provider.md) | Environments for reinforcement learning (plugin API 1.4; reward terms, endings and measured quantities by name since 1.7). The Engine finds this through IPlugin::QueryInterface("IEnvironmentProvider") when the plugin starts (Training permission). The Engine is the learner: it asks for many... |
+| [`plugin/interfaces/i_environment_evaluation_provider.h`](plugin/interfaces/i_environment_evaluation_provider.md) | What a fair test of a policy needs to know about an environment (optional): conditions worth playing, what a policy's training already covered, and which endings are the goal. Only the plugin knows what its settings mean; the Engine plays the episodes and keeps the results. The Engine finds this... |
 | [`plugin/interfaces/i_environment_rules_provider.h`](plugin/interfaces/i_environment_rules_provider.md) | The rules of an environment, in words (optional). An environment's description (i_environment_provider.h) says how many numbers a policy sees and gives; this says what they are: how an episode starts, each observation and action with its unit, what is rewarded and what ends an episode. The... |
 | [`plugin/interfaces/i_task_provider.h`](plugin/interfaces/i_task_provider.md) | Tasks built in the graph (plugin API 1.7). A task is what an environment asks of a robot: what the policy observes, what it is rewarded for, when an episode ends, how an episode starts and what an action does. A plugin that builds its tasks from such terms tells the Engine which kinds of term it... |
 | [`plugin/interfaces/i_panel_provider.h`](plugin/interfaces/i_panel_provider.md) | Declares `PluginPanelInfo`, `IPanelProvider`. |
@@ -50,7 +51,8 @@ Only public declarations are listed. Plugin interface headers are included as `#
 |---|---|
 | [`cyxwiz/activation.h`](cyxwiz/activation.md) | Declares `Activation`, `ReLUActivation`, `LeakyReLUActivation`, `ELUActivation`, `GELUActivation`, `SwishActivation`, `SigmoidActivation`, `TanhActivation` and more. |
 | [`cyxwiz/api_export.h`](cyxwiz/api_export.md) | This header includes the CMake-generated export header and provides the CYXWIZ_API macro for backward compatibility |
-| [`cyxwiz/audio_dsp.h`](cyxwiz/audio_dsp.md) | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, band-limited resampling, the training augmentations (gain, noise at an SNR, masks), and a mel... |
+| [`cyxwiz/audio_dsp.h`](cyxwiz/audio_dsp.md) | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN, chroma, energy and spectral values per frame, band-limited... |
+| [`cyxwiz/audio_layers.h`](cyxwiz/audio_layers.md) | Layers that work on sound inside a network, on the DSP core (cyxwiz/audio_dsp.h). |
 | [`cyxwiz/audio_processing.h`](cyxwiz/audio_processing.md) | Declares `AudioData`, `AudioFileFacts`, `AudioFileHeader`, `AudioWriteResult`, `SpectrogramConfig`, `MelConfig`, `MFCCConfig`, `AudioFeatures` and more. |
 | [`cyxwiz/backend_fallback_reason.h`](cyxwiz/backend_fallback_reason.md) | Declares `BackendFallbackReason`, `BackendFallbackReasonName`. |
 | [`cyxwiz/calculus.h`](cyxwiz/calculus.md) | Integrals, derivatives and curvature of a typed formula. The formula is a cyxwiz::Expression; its points are evaluated on the selected ArrayFire device, many at a time (float64 where the device has it). |
@@ -79,7 +81,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/layer.h`](cyxwiz/layer.md) | Includes `cyxwiz/layers/attention.h`, `cyxwiz/layers/convolution.h`, `cyxwiz/layers/dense.h`, `cyxwiz/layers/dropout.h`, `cyxwiz/layers/embedding.h`, `cyxwiz/layers/flatten.h`, `cyxwiz/layers/layer_base.h`, `cyxwiz/layers/linear.h`, `cyxwiz/layers/normalization.h`, `cyxwiz/layers/pooling.h`, `cyxwiz/layers/recurrent.h`, `cyxwiz/layers/transformer.h`, `cyxwiz/layers/upsampling.h`. |
 | [`cyxwiz/learning_rate_range.h`](cyxwiz/learning_rate_range.md) | The learning rate range test (Smith, "Cyclical Learning Rates", 2017; fastai's lr_find): a model trains while the learning rate rises exponentially every optimizer step; the smoothed loss shows where training works and where it breaks. This header holds the test's rules, apart from... |
 | [`cyxwiz/linear_algebra.h`](cyxwiz/linear_algebra.md) | Declares `MatrixResult`, `ScalarResult`, `TensorResult`, `EigenResult`, `SVDResult`, `QRResult`, `CholeskyResult`, `CsrView` and more. |
-| [`cyxwiz/loss.h`](cyxwiz/loss.md) | Includes `cyxwiz/losses/classification.h`, `cyxwiz/losses/loss_base.h`, `cyxwiz/losses/metric_learning.h`, `cyxwiz/losses/probability.h`, `cyxwiz/losses/regression.h`. |
+| [`cyxwiz/loss.h`](cyxwiz/loss.md) | Includes `cyxwiz/losses/audio.h`, `cyxwiz/losses/classification.h`, `cyxwiz/losses/loss_base.h`, `cyxwiz/losses/metric_learning.h`, `cyxwiz/losses/probability.h`, `cyxwiz/losses/regression.h`. |
 | [`cyxwiz/memory_manager.h`](cyxwiz/memory_manager.md) | Declares `MemoryManager`. |
 | [`cyxwiz/model.h`](cyxwiz/model.md) | Declares `Model`. |
 | [`cyxwiz/model_cost.h`](cyxwiz/model_cost.md) | Multiply-adds of one sample through a layer, counted the way PyTorch's torch.utils.flop_counter counts FLOPs, halved (one multiply-add = two FLOPs): matrix products only; attention as its plain matrix products; recurrent layers by their weight matrices times the sequence length;... |
@@ -116,14 +118,15 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/layers/embedding.h`](cyxwiz/layers/embedding.md) | Declares `EmbeddingLayer`. |
 | [`cyxwiz/layers/flatten.h`](cyxwiz/layers/flatten.md) | Declares `FlattenLayer`. |
 | [`cyxwiz/layers/layer_base.h`](cyxwiz/layers/layer_base.md) | Declares `Layer`. |
-| [`cyxwiz/layers/linear.h`](cyxwiz/layers/linear.md) | Declares `LinearLayer`, `OrthogonalWeights`. |
+| [`cyxwiz/layers/linear.h`](cyxwiz/layers/linear.md) | Declares `LinearLayer`, `CosineDenseLayer`, `OrthogonalWeights`. |
 | [`cyxwiz/layers/linear_sparse_csr.h`](cyxwiz/layers/linear_sparse_csr.md) | Declares `LinearSparseCsrBatchView`. |
 | [`cyxwiz/layers/normalization.h`](cyxwiz/layers/normalization.md) | Declares `BatchNorm2DLayer`, `LayerNormLayer`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer`, `SequenceBatchNormLayer`. |
 | [`cyxwiz/layers/pooling.h`](cyxwiz/layers/pooling.md) | Declares `MaxPool2DLayer`, `AvgPool2DLayer`, `MaxPool1DLayer`, `AvgPool1DLayer`, `GlobalAvgPool2DLayer`, `GlobalMaxPool2DLayer`, `AdaptiveAvgPool2DLayer`, `SequencePoolLayer` and more. |
 | [`cyxwiz/layers/recurrent.h`](cyxwiz/layers/recurrent.md) | Declares `LSTMLayer`, `RNNLayer`, `GRULayer`. |
 | [`cyxwiz/layers/transformer.h`](cyxwiz/layers/transformer.md) | Declares `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` and more. |
 | [`cyxwiz/layers/upsampling.h`](cyxwiz/layers/upsampling.md) | Declares `Upsample2DLayer`, `PixelShuffleLayer`, `UpsampleMode`. |
-| [`cyxwiz/losses/classification.h`](cyxwiz/losses/classification.md) | Declares `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `SequenceTargetLogProb`, `SequenceTargetLogProbSums`, `ScaledTokenLogProbGradient`. |
+| [`cyxwiz/losses/audio.h`](cyxwiz/losses/audio.md) | Losses that compare a sound with the sound it should be. Predictions and targets are float32 clips, [batch, samples] or [batch, samples, 1] each; the gradient has the predictions' shape. Each clip gives one loss from its own samples, so a clip's loss is the one it gives alone, whatever its batch... |
+| [`cyxwiz/losses/classification.h`](cyxwiz/losses/classification.md) | Declares `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `AngularMarginLoss`, `SequenceTargetLogProb`, `SequenceTargetLogProbSums`, `ScaledTokenLogProbGradient`. |
 | [`cyxwiz/losses/loss_base.h`](cyxwiz/losses/loss_base.md) | Declares `Loss`, `LossType`, `Reduction`, `CreateLoss`. |
 | [`cyxwiz/losses/metric_learning.h`](cyxwiz/losses/metric_learning.md) | Declares `CosineEmbeddingLoss`, `TripletLossGradients`, `TripletLoss`, `ContrastiveLoss`, `DistanceType`. |
 | [`cyxwiz/losses/probability.h`](cyxwiz/losses/probability.md) | Declares `BCELoss`, `BCEWithLogitsLoss`, `KLDivLoss`, `SoftDiceLoss`, `TverskyLoss`, `JaccardLoss`. |

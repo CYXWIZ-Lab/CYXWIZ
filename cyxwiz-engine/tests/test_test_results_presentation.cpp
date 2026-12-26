@@ -128,14 +128,15 @@ void CheckTimeToEvent() {
     m.time_to_event_mode = true;
     m.total_samples = 300;
     m.test_loss = 4.4761f;
-    m.test_c_index = 0.718f;
-    m.test_c_index_text = "0.718 (A 0.733, B 0.703)";
+    m.measure = std::make_shared<const RunMeasure>(CIndexMeasure());
+    m.test_measure.value = 0.718;
+    m.test_measure.text = "0.718 (A 0.733, B 0.703)";
     const View v = BuildView(m, nullptr);
     bool accuracy = v.headline.find("ccuracy") != std::string::npos;
     for (const auto& chip : v.chips) accuracy = accuracy || chip.text.find("ccuracy") != std::string::npos;
     Check(v.headline == "Test C-index 0.718 (A 0.733, B 0.703)" && !accuracy,
           "time to event: the headline is the test C-index, no accuracy: " + v.headline);
-    m.test_c_index_text.clear();
+    m.test_measure = {};
     Check(BuildView(m, nullptr).headline == "Test C-index no comparable pairs",
           "time to event without a comparable pair: " + BuildView(m, nullptr).headline);
 }
@@ -629,8 +630,9 @@ void CheckRowPredictions() {
     tte.time_to_event_mode = true;
     tte.risks = {0.5, -1.25, 2.0, 0.1};
     tte.row_ids = {4, 0, 9, 2};
-    tte.test_c_index = 0.75f;
-    tte.test_c_index_text = "0.750";
+    tte.measure = std::make_shared<const RunMeasure>(CIndexMeasure());
+    tte.test_measure.value = 0.75;
+    tte.test_measure.text = "0.750";
     const std::vector<std::string> ids = {"r0005", "r0001", "r0010", "r0003"};
     Check(RowPredictionChoices(tte) == std::vector<RowPrediction>({RowPrediction::Value}) &&
               std::string(RowPredictionLabel(tte, RowPrediction::Value)) == "Risk",

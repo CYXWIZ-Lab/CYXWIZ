@@ -118,6 +118,7 @@ MLNode CreateGraphNode(NodeType type,
 
         case NodeType::GlobalMaxPool:
         case NodeType::GlobalAvgPool:
+        case NodeType::AttentivePool:
         case NodeType::AdaptiveAvgPool: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
@@ -211,7 +212,9 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
         case NodeType::PreferencePairLoss:
-        case NodeType::CoxLoss: {
+        case NodeType::CoxLoss:
+        case NodeType::SISDRLoss:
+        case NodeType::MultiResolutionStftLoss: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -261,7 +264,10 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::CrossAttention:
         case NodeType::LinearAttention:
         case NodeType::LengthRegulator:
-        case NodeType::MonotonicAlignment: {
+        case NodeType::MonotonicAlignment:
+        case NodeType::DurationAverage:
+        case NodeType::ApplyMask:
+        case NodeType::CosineDense: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -627,6 +633,7 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::ContrastiveLoss:
         case NodeType::CosineEmbeddingLoss:
         case NodeType::TripletLoss:
+        case NodeType::AngularMarginLoss:
         case NodeType::PairMetrics:
         case NodeType::RetrievalMetrics:
         case NodeType::EmbeddingOutput:
@@ -1015,6 +1022,10 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::Spectrogram:
         case NodeType::MelSpectrogram:
         case NodeType::MelToAudio:
+        case NodeType::Pitch:
+        case NodeType::KaldiFilterbank:
+        case NodeType::Chroma:
+        case NodeType::VoiceActivity:
         case NodeType::MFCC: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
@@ -1639,7 +1650,8 @@ bool IsPairedSpeechDataLoader(const MLNode& node) {
 
 const MLNode* DataInputUpstreamOf(const MLNode& node, const std::vector<MLNode>& nodes,
                                   const std::vector<NodeLink>& links) {
-    return DataInputAmong(cyxwiz::CollectAncestorNodeIds(node.id, links), nodes);
+    // Not the recordings an Audio Augmentation's own pins read.
+    return DataInputAmong(cyxwiz::CollectAncestorNodeIds(node.id, cyxwiz::LinksOfRows(nodes, links)), nodes);
 }
 
 const MLNode* PairedSpeechSourceOf(const MLNode& node, const std::vector<MLNode>& nodes,

@@ -137,19 +137,20 @@ void RunXlsxArchiveGuardTests(const std::filesystem::path& work_dir, const std::
         parts.push_back({name, content});
         WriteZip(raw, parts);
         if (name == "xl\\escape.xml") {
-            // The Windows ZIP writer normalizes backslashes. Restore the hostile
-            // name in both local and central headers so the reader sees it.
+            // On Windows the ZIP writer normalizes backslashes; elsewhere it keeps
+            // them. The hostile name must stand in the local and the central
+            // header either way, so that the reader sees it.
             std::ifstream input(raw, std::ios::binary);
             std::string bytes((std::istreambuf_iterator<char>(input)), {});
             input.close();
-            size_t patched = 0;
             size_t offset = 0;
             while ((offset = bytes.find("xl/escape.xml", offset)) != std::string::npos) {
                 bytes[offset + 2] = '\\';
                 offset += name.size();
-                ++patched;
             }
-            Check(patched == 2, "hostile raw filename exists in both ZIP headers");
+            size_t hostile = 0;
+            for (offset = 0; (offset = bytes.find(name, offset)) != std::string::npos; offset += name.size()) ++hostile;
+            Check(hostile == 2, "hostile raw filename exists in both ZIP headers");
             std::ofstream output(raw, std::ios::binary | std::ios::trunc);
             output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
             Check(static_cast<bool>(output), "raw backslash fixture write");

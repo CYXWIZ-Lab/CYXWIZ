@@ -1,6 +1,8 @@
 #include "trial_runner.h"
 #include "process_id.h"
 
+#include "run_measure.h"
+
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -129,6 +131,10 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
     std::string error;
     if (!TrialConfiguration(setup, changes, config, error)) return finish(error);
 
+    if (MeasuresHeldOutClasses(RunMeasureOf(config)))
+        return finish("a trial is scored by the validation loss or accuracy, and this graph has neither: its Data "
+                      "Split keeps whole classes apart. Set Parts are made of to Rows for the search");
+
     // The trial's checkpoints go to a scratch folder removed after; nothing
     // is kept as the project's model.
     static std::atomic<uint64_t> next{0};
@@ -163,7 +169,7 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
         }
     };
     const EpochCallback on_epoch = [&](int epoch, float train_loss, float, float val_loss, float val_acc, float) {
-        // The executor numbers epochs from 1; val_loss is -1 when validation skipped it.
+        // The executor numbers epochs from 1; val_loss is NaN when validation skipped it.
         if (callbacks.on_epoch) callbacks.on_epoch({epoch, epochs, train_loss, val_loss, val_acc});
     };
     try {

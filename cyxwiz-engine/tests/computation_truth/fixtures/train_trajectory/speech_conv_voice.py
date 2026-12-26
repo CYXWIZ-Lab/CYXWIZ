@@ -1,3 +1,6 @@
+# The model below reads what these steps make of the recordings. The code does not do them; a setting that is not
+# named has its default.
+# - Mel Spectrogram 'Mel': n_fft = 256, hop_length = 128, n_mels = 12
 # Auto-generated PyTorch model from CyxWiz Node Editor
 # Generated at: (not stamped)
 

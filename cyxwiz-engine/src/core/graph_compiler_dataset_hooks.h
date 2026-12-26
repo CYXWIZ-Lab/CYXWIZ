@@ -75,7 +75,8 @@ struct GraphAudioClips {
     AudioClipMode clip_mode = AudioClipMode::Head;
     int64_t shortest = 0;  // the shortest usable recording (0: not known)
     // Its rows as loaded: the split's groups (a labels CSV's group column).
-    std::shared_ptr<const AudioManifest> manifest;
+    std::shared_ptr<const AudioManifest> manifest{};
+    bool unlabeled = false;  // loaded with no labels: noises or rooms, no clips of a run
 };
 
 struct GraphDatasetCatalog {
@@ -114,6 +115,19 @@ std::shared_ptr<const SparseFeatureDataset> GraphSparseDataset(const std::string
 bool GraphDatasetIsKind(const std::string& name, GraphDatasetKind kind);
 std::optional<GraphTextDatasetInfo> GraphTextDatasetInfoFor(const std::string& name);
 std::optional<GraphAudioClips> GraphAudioClipsOf(const std::string& name);
+// While it lives, a graph compiled on this thread that names no data set reads
+// clips like these: a model's stored graph, whose layers' sizes follow from
+// the clips it was trained on (its checkpoint records them).
+class ClipsOfUnnamedDataset {
+public:
+    explicit ClipsOfUnnamedDataset(GraphAudioClips clips);
+    ~ClipsOfUnnamedDataset();
+    ClipsOfUnnamedDataset(const ClipsOfUnnamedDataset&) = delete;
+    ClipsOfUnnamedDataset& operator=(const ClipsOfUnnamedDataset&) = delete;
+
+private:
+    std::optional<GraphAudioClips> before_;
+};
 std::optional<std::string> GraphDatasetSourcePath(const std::string& name);
 // The catalog's answer; nullopt when the installed catalog has no storage_kind.
 std::optional<DatasetStorageKind> GraphDatasetStorageKind(const std::string& name);

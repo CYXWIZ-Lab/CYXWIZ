@@ -415,7 +415,7 @@ GetPipelineFailClosedRuntimeCapabilities() {
         {"Grayscale", "Grayscale is a training image transform: the image batcher runs it on the ArrayFire device between Resize and Normalize; PipelineExecutor image transforms are not implemented",
          gui::NodeType::Grayscale, std::nullopt, false,
          PipelineBackendPrimitiveEvidence::ProvenNodePrimitive},
-        {"AudioAugmentation", "Audio Augmentation is a training audio transform: the audio batcher runs its gain and noise on the waveforms and its masks on the features, on the ArrayFire device, for Train clips only; PipelineExecutor audio transforms are not implemented",
+        {"AudioAugmentation", "Audio Augmentation is a training audio transform: the audio batcher runs its gain, room echo and noise on the waveforms and its masks on the features, on the ArrayFire device, for Train clips only; PipelineExecutor audio transforms are not implemented",
          gui::NodeType::AudioAugmentation, std::nullopt, false,
          PipelineBackendPrimitiveEvidence::ProvenNodePrimitive},
         {"Normalize", "Normalize is a training preprocessing contract node; PipelineExecutor tensor normalization is not implemented",
@@ -428,8 +428,16 @@ GetPipelineFailClosedRuntimeCapabilities() {
          gui::NodeType::MelSpectrogram, std::nullopt, false},
         {"MelToAudio", "MelToAudio runs in Speak only: it turns the Mel a trained speech model makes into sound; a pipeline run has no model",
          gui::NodeType::MelToAudio, std::nullopt, false},
+        {"Pitch", "Pitch is measured for training batches (Train, Validation, Run Test); a pipeline run does not measure it",
+         gui::NodeType::Pitch, std::nullopt, false},
         {"MFCC", "MFCC is computed for training batches (Train, Run Test, Local Debug); a pipeline run does not compute audio features",
          gui::NodeType::MFCC, std::nullopt, false},
+        {"KaldiFilterbank", "KaldiFilterbank is computed for training batches (Train, Run Test, Local Debug); a pipeline run does not compute audio features",
+         gui::NodeType::KaldiFilterbank, std::nullopt, false},
+        {"Chroma", "Chroma is computed for training batches (Train, Run Test, Local Debug); a pipeline run does not compute audio features",
+         gui::NodeType::Chroma, std::nullopt, false},
+        {"VoiceActivity", "VoiceActivity takes the silence out of the recordings when training prepares them (Train, Run Test, Local Debug); a pipeline run does not read recordings",
+         gui::NodeType::VoiceActivity, std::nullopt, false},
         {"ReLU", "ReLU is a training model activation node; PipelineExecutor tensor activation execution is not implemented",
          gui::NodeType::ReLU, std::nullopt, false},
         {"Sigmoid", "Sigmoid is a training model activation node; PipelineExecutor tensor activation execution is not implemented",
@@ -486,6 +494,11 @@ GetPipelineFailClosedRuntimeCapabilities() {
          gui::NodeType::PreferencePairLoss, std::nullopt, false},
         {"CoxLoss", "CoxLoss is a training loss node; PipelineExecutor loss execution is not implemented",
          gui::NodeType::CoxLoss, std::nullopt, false},
+        {"SISDRLoss", "SISDRLoss is a training loss node; PipelineExecutor loss execution is not implemented",
+         gui::NodeType::SISDRLoss, std::nullopt, false},
+        {"MultiResolutionStftLoss",
+         "MultiResolutionStftLoss is a training loss node; PipelineExecutor loss execution is not implemented",
+         gui::NodeType::MultiResolutionStftLoss, std::nullopt, false},
         {"SGD", "SGD is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
          gui::NodeType::SGD, std::nullopt, false},
         {"Adam", "Adam is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
@@ -1255,6 +1268,10 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::GlobalAvgPool, PipelineTrainingSupportRole::ModelLayer,
          "compiled as the ArrayFire global average pool that ends a spatial or Conv1D section with [N,C] rows, "
          "or pools a sequence's steps reading each row's length (mean, or mean + std: [N,2C])"},
+        {gui::NodeType::AttentivePool, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a trainable ArrayFire attentive pool over a sequence's steps reading each row's length: [N,2C]"},
+        {gui::NodeType::CosineDense, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a trainable ArrayFire layer: scale x cosine between each row and each class"},
         {gui::NodeType::AvgPool2D, PipelineTrainingSupportRole::ModelLayer,
          "compiled as an ArrayFire pooling layer"},
         {gui::NodeType::ConvTranspose2D, PipelineTrainingSupportRole::ModelLayer,
@@ -1268,7 +1285,8 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::InstanceNorm, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable instance-normalisation layer"},
         {gui::NodeType::SqueezeExcitation, PipelineTrainingSupportRole::ModelLayer,
-         "compiled as a trainable Squeeze-Excitation layer"},
+         "compiled as a trainable Squeeze-Excitation layer on a feature map, or on a sequence's steps reading each "
+         "row's length"},
         {gui::NodeType::LayerNorm, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable CPU-backed transformer normalization layer"},
         {gui::NodeType::CrossAttention, PipelineTrainingSupportRole::ModelLayer,
@@ -1279,6 +1297,12 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::MonotonicAlignment, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a two-input layer without weights or gradient (Means, Frames) in the graph runtime: it gives "
          "each character's frames"},
+        {gui::NodeType::DurationAverage, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a four-input layer without weights or gradient (Values, Weights, Durations, Predicted) in the "
+         "graph runtime: it gives each character's average"},
+        {gui::NodeType::ApplyMask, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a two-input layer without weights (Mask, Sound) in the graph runtime: it gives the sound with "
+         "the mask on its spectrum"},
         {gui::NodeType::MultiHeadAttention, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable CPU-backed self-attention layer"},
         {gui::NodeType::LinearAttention, PipelineTrainingSupportRole::ModelLayer,
@@ -1427,6 +1451,11 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         // event column as the target.
         {gui::NodeType::CoxLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration over the batch's time and event targets"},
+        // Noise removal (TOFIX251 251.21d): the clean clips are the targets.
+        {gui::NodeType::SISDRLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over the clean clips"},
+        {gui::NodeType::MultiResolutionStftLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over the clean clips"},
         // Metric learning (TOFIX140 A5): the loss splits the stacked
         // [anchors; positives; negatives] embeddings of one model pass.
         {gui::NodeType::TripletLoss, PipelineTrainingSupportRole::Loss,
@@ -1435,6 +1464,8 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled into training loss configuration over the stacked pair embeddings"},
         {gui::NodeType::CosineEmbeddingLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration over the stacked pair embeddings"},
+        {gui::NodeType::AngularMarginLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over a Cosine Dense's output, with its scale"},
 
         {gui::NodeType::SGD, PipelineTrainingSupportRole::Optimizer,
          "compiled into training optimizer configuration"},
@@ -1513,15 +1544,27 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "its cached analysis is judged at compile time; the image batcher leaves the rejected files out"},
         {gui::NodeType::Spectrogram, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
-         "an augmentation's gain or noise), read in Train, Run Test and Local Debug"},
+         "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
         {gui::NodeType::MelSpectrogram, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
-         "an augmentation's gain or noise), read in Train, Run Test and Local Debug"},
+         "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
         {gui::NodeType::MFCC, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
-         "an augmentation's gain or noise), read in Train, Run Test and Local Debug"},
+         "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
+        {gui::NodeType::KaldiFilterbank, PipelineTrainingSupportRole::Preprocessing,
+         "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
+         "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
+        {gui::NodeType::Chroma, PipelineTrainingSupportRole::Preprocessing,
+         "the prepared audio set computes it once on the training device (the audio batcher per batch for a Random window or "
+         "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
+        {gui::NodeType::VoiceActivity, PipelineTrainingSupportRole::Preprocessing,
+         "the prepared audio set takes each recording's silence out once on the training device, before a clip is cut from "
+         "it, read in Train, Run Test and Local Debug"},
+        {gui::NodeType::Pitch, PipelineTrainingSupportRole::Preprocessing,
+         "the prepared audio set measures it once on the training device, one value a Mel frame, and the speech batch "
+         "brings it normalized"},
         {gui::NodeType::AudioAugmentation, PipelineTrainingSupportRole::Preprocessing,
-         "the audio batcher draws it per Train clip on the training device (gain and noise on the waveforms, masks on "
+         "the audio batcher draws it per Train clip on the training device (gain, room echo and noise on the waveforms, masks on "
          "the features), read in Train only; Validation, Test, Run Test and Local Debug's sample are unchanged"},
         {gui::NodeType::DataInput, PipelineTrainingSupportRole::DataSource,
          "compiled as the configured project dataset source for training"},

@@ -28,8 +28,10 @@ public:
 
     // Plays one channel of samples (full scale at -1 and 1) in place of what
     // plays now. `id` names the sound for the screens that share the player.
+    // `from`: the seconds into it where it starts (0 for one not inside it).
     // False: it cannot be played (Error() says why); what played has stopped.
-    bool Play(std::shared_ptr<const std::vector<float>> samples, int sample_rate, const std::string& id);
+    bool Play(std::shared_ptr<const std::vector<float>> samples, int sample_rate, const std::string& id,
+              double from = 0.0);
     void Stop();
 
     // From Play until the sound's end, Stop or an error.

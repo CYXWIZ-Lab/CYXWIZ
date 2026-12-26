@@ -4,10 +4,11 @@
 
 namespace cyxwiz::loaders {
 
-// Handles FileCategory::Audio. Two layouts picked by
+// Handles FileCategory::Audio. The layouts, picked by
 // ApplyContext::audio_labeled_subdirs:
 //   true  — folder/<class>/*.wav (ClassSubdirs in the dialog)
-//   false — folder/*.wav + CSV with filename + label columns
+//   false — folder/*.wav + CSV with filename + label columns; with
+//           audio_unlabeled, every recording under the folder and no labels
 // The audio is decoded per batch at training time and its features made by the
 // graph's feature node (AudioDatasetBatcher); this loader makes the manifest
 // (LoadAudioManifest: every recording checked once, the unusable ones counted)

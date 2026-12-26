@@ -142,6 +142,9 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::Dense:
         case NodeType::LengthRegulator:
         case NodeType::MonotonicAlignment:
+        case NodeType::DurationAverage:
+        case NodeType::ApplyMask:
+        case NodeType::CosineDense:
             return "Core Layers";
 
         // Convolutional
@@ -158,6 +161,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::AvgPool1D:
         case NodeType::GlobalMaxPool:
         case NodeType::GlobalAvgPool:
+        case NodeType::AttentivePool:
         case NodeType::AdaptiveAvgPool:
             return "Pooling";
 
@@ -263,6 +267,9 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::NLLLoss:
         case NodeType::PreferencePairLoss:
         case NodeType::CoxLoss:
+        case NodeType::SISDRLoss:
+        case NodeType::MultiResolutionStftLoss:
+        case NodeType::AngularMarginLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -352,6 +359,24 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "For image classification, use after Flatten layer",
             "Last Dense should match number of classes for classification"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::CosineDense] = {
+        "Cosine Dense",
+        "Says how well the direction of its input fits each class, from -1 to 1, times a scale. How large the "
+        "input is (how loud or long a voice is) does not count.",
+        "output c = scale x cos(x, w_c), no bias. A Softmax over it gives each class's share, as after a Dense.",
+        {
+            {"classes", "One for each Train class (counted from the data when the graph compiles), or typed"},
+            {"num_classes", "The number of classes, when typed"},
+            {"scale", "How sharp the choice between classes is (30 is usual); an Angular Margin Loss reads it from here"}
+        },
+        {
+            "Last in a model that tells people apart: Dense(192) -> Cosine Dense -> Angular Margin Loss",
+            "Comparing two recordings uses the layer before it, not its classes",
+            "Its width has to be the number of Train classes"
         },
         "Core Layers"
     };
@@ -557,6 +582,25 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Pooling"
     };
 
+    docs_[NodeType::AttentivePool] = {
+        "Attentive Pool",
+        "The mean and the spread of each channel over time, where the model learns which moments count: a clear "
+        "vowel more than a breath. Ends a sequence with one row of numbers, the pooling of speaker models such "
+        "as ECAPA-TDNN.",
+        "[steps, C] -> [2C]. Per channel: weights = Softmax over the clip's own steps of Dense(C)(Tanh("
+        "Dense(attention size)(step))); the weighted mean, then sqrt(weighted variance + 1e-5). The padding is "
+        "never read when the batch carries each row's length.",
+        {
+            {"attention_size", "Width of the layer that weighs the moments (128 is usual)"},
+            {"context", "Weigh each moment against the clip's own mean and spread too"}
+        },
+        {
+            "After the last Conv1D block, before the Dense that gives the embedding",
+            "Global Avg Pool with Mean + std is the same with every moment weighing the same"
+        },
+        "Pooling"
+    };
+
     docs_[NodeType::AdaptiveAvgPool] = {
         "Adaptive Average Pooling",
         "Average-pools a feature map to a fixed output_size x output_size, whatever its input size.",
@@ -627,9 +671,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::SqueezeExcitation] = {
         "Squeeze-Excitation",
-        "Scales each channel of a feature map by a learned value between 0 and 1, worked out from the "
-        "channels' means: the model learns which channels matter for each image.",
-        "mean over the map -> Dense(hidden width) -> activation -> Dense(C) -> gate -> multiply.",
+        "Scales each channel of a feature map, or of a sound's steps, by a learned value between 0 and 1, worked "
+        "out from the channels' means: the model learns which channels matter for each image or recording.",
+        "mean over the map (a sequence: over each row's own steps) -> Dense(hidden width) -> activation -> Dense(C) -> gate -> multiply.",
         {
             {"width_mode", "Hidden width from the channels / Reduction, or a typed number"},
             {"reduction", "The gate's hidden width is C / reduction, at least 1"},
@@ -639,7 +683,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"use_bias", "A bias on both Dense steps"}
         },
         {
-            "After a convolution block, before the next one (SENet, MobileNetV3, EfficientNet)",
+            "After a convolution block, before the next one (SENet, MobileNetV3, EfficientNet; Conv1D blocks for sound)",
             "Adds few parameters: about 2 x C x C / reduction"
         },
         "Normalization"
@@ -883,6 +927,73 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "on the Mel node gives more frames"
         },
         "Core Layers"
+    };
+
+    docs_[NodeType::DurationAverage] = {
+        "Duration Average",
+        "Averages the recordings' pitch over each character's frames (FastPitch).",
+        "Values and Weights [frames, 1], Durations [characters] and Predicted [characters, 1] in, Average "
+        "[characters, 1] out. Training, Evaluate and Run Test average the Values over each character's frames, "
+        "weighted by the Weights; a character without a voiced frame gets 0. Speak has no recording and passes "
+        "Predicted on in its place. No gradient flows through it: the pitch head learns through an MSE Loss whose "
+        "Targets are this node's output. The output leads through a Conv1D or a Time Distributed as wide as the "
+        "encodings into an Add with them, and the sum into the decoder's Length Regulator.",
+        {},
+        {
+            "Wire Values and Weights from the Pitch node's two outputs",
+            "The pitch head, the duration head and the aligner's Means read the text before the Add",
+            "Give only the decoder's Length Regulator the sum, not the aligner's prior",
+            "Without Predicted the model trains and Speak refuses it: add the pitch head before a long training",
+            "0.1 is a good first weight for the pitch loss"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::ApplyMask] = {
+        "Apply Mask",
+        "The last step of a model that takes noise out of recordings: the model's mask on the noisy sound's spectrum, "
+        "and back to sound.",
+        "Mask [frames, frequencies] and Sound [samples, 1] in, Sound [samples, 1] out. The sound's short-time Fourier "
+        "transform is multiplied by the mask, and its inverse gives a sound of the same length. The mask says how much "
+        "of each frequency to keep at each moment. N FFT, window, hop and centring come from the Spectrogram the mask "
+        "was made from, so there is one place to set them. No weights: the gradient flows through it into the mask.",
+        {
+            {"mask", "Magnitude: one value for each frequency (N FFT / 2 + 1 a frame), the noisy sound's phase kept. "
+                     "Complex: twice as many, the real parts and then the imaginary ones, which can mend the phase too"}
+        },
+        {
+            "The layer before it: Time Distributed with as many units as the Spectrogram has frequencies, then a "
+            "Sigmoid (a Tanh for Complex)",
+            "Wire Sound from the Audio Augmentation's output, the sound the model hears",
+            "Give the Spectrogram a hop of a quarter of its window: with half of it the end of a clip is rough",
+            "A Mel Spectrogram or an MFCC has no frequencies to put a mask on: use a Spectrogram",
+            "Its output is the Prediction of every loss of the graph"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::Pitch] = {
+        "Pitch",
+        "Measures the pitch of the recordings, one value per Mel frame.",
+        "One input, the Data Loader's audio pin, and two outputs: Pitch (normalized, 0 where unvoiced) and Voiced "
+        "(1 or 0), both [frames, 1] on the frames of the Mel node on the same pin. The pitch is measured once, on "
+        "the training device, and kept in the project's prepared audio set; changing a setting of the range measures "
+        "it again. The mean and std come from the voiced frames of the Train recordings and are kept with the "
+        "checkpoint. The run's log says the usual pitch it found for each speaker.",
+        {
+            {"fmin", "Lowest pitch looked for, Hz"},
+            {"fmax", "Highest pitch looked for, Hz; at most a quarter of the sample rate"},
+            {"voicing_threshold", "How regular a voiced frame must be, above 0 and below 1"},
+            {"normalization", "per_speaker or whole_set"}
+        },
+        {
+            "Wire both outputs to one Duration Average: no other layer may read them",
+            "With several speakers, wire the Data Loader's speaker pin too, or choose Whole set",
+            "If the log's usual pitch looks wrong for a voice, check the range first",
+            "The PyTorch code takes pitch and voiced as two inputs of its forward: it does not measure them",
+            "One Pitch node per graph"
+        },
+        "Audio"
     };
 
     docs_[NodeType::MelToAudio] = {
@@ -1571,6 +1682,65 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Loss Functions"
     };
 
+    docs_[NodeType::SISDRLoss] = {
+        "SI-SDR Loss",
+        "For a model that takes noise out of recordings: how far the clean sound stands above everything else in the "
+        "prediction, in dB with a minus sign.",
+        "With e the prediction, s the clean clip and a = <e, s> / |s|^2, a clip gives -10 log10(|a s|^2 / |e - a s|^2) "
+        "over its own samples, and the loss is the mean over the clips. -12 means 12 dB. A louder or quieter "
+        "prediction gives the same value.",
+        {
+            {"zero_mean", "Takes each clip's mean off both sounds first, for recordings with a constant offset"}
+        },
+        {
+            "Prediction: the Apply Mask's output. Targets: the wire that feeds the Audio Augmentation",
+            "It does not hear the level: add a Multi-Resolution STFT Loss at a weight of about 0.5",
+            "The run is judged by the SI-SDR gain: how much closer to the clean clip the sound is after the model",
+            "A silent clean clip counts 0"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::MultiResolutionStftLoss] = {
+        "Multi-Resolution STFT Loss",
+        "How far the spectrograms of the prediction and the clean sound are apart, at three window lengths at once.",
+        "At each resolution, with S and E the magnitudes of the clean clip and the prediction: |S - E| / |S| (the root "
+        "of the sum of squares) plus the mean of |log S - log E|, each times its weight. A clip gives the mean over the "
+        "three resolutions, over its own samples, and the loss is the mean over the clips.",
+        {
+            {"convergence_weight", "How much the shape of the spectrum counts; 0 leaves it out"},
+            {"magnitude_weight", "How much the log magnitudes count; 0 leaves them out"},
+            {"short_window_ms, short_hop_ms", "The short resolution: when a sound happens"},
+            {"middle_window_ms, middle_hop_ms", "The middle one: what speech recognisers use"},
+            {"long_window_ms, long_hop_ms", "The long one: which notes a sound holds"}
+        },
+        {
+            "Use it beside an SI-SDR Loss, which does not hear the level",
+            "Windows and hops are in milliseconds, so they fit any sample rate",
+            "Clips must be longer than half of the longest FFT (32 ms with the defaults at 16000 Hz)"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::AngularMarginLoss] = {
+        "Angular Margin Loss",
+        "Cross entropy where the right class has to win by an angle, not just win. It pulls one class's rows "
+        "together and pushes classes apart, so the layer before the Cosine Dense also tells apart people, faces or "
+        "products the model never saw.",
+        "Cross entropy with scale x cos(angle + margin) for the right class and scale x cos(angle) for the others "
+        "(ArcFace, AAM-Softmax). The scale is the Cosine Dense's.",
+        {
+            {"margin", "The angle to win by, in radians (0.2 = 11 degrees, usual for voices)"},
+            {"grow_epochs", "The epoch the margin has grown to its value by, from 0 in the first"}
+        },
+        {
+            "Takes a Cosine Dense only",
+            "Validation always reads the whole margin; a resumed run goes on at its own epoch",
+            "Judge the run by a Pair Metrics node's equal error rate, with the Data Split's parts made of whole classes"
+        },
+        "Loss Functions"
+    };
+
     docs_[NodeType::SoftDiceLoss] = {
         "Soft Dice Loss",
         "Dice overlap loss for segmentation-style probability masks. "
@@ -1959,6 +2129,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"train_ratio", "Fraction for training when a role is derived (e.g., 0.8)"},
             {"val_ratio", "Fraction for validation when derived from Train (e.g., 0.1)"},
             {"test_ratio", "Fraction for test when derived from Train (e.g., 0.1)"},
+            {"parts_of", "Rows, or whole classes: a class in one part only, so Validation and Test are about classes "
+                         "the model never saw. A Pair Metrics node over every pair then judges the run"},
             {"stratified", "Preserve class distribution when labels allow (not for text sequences); with a regression loss, each quantile bin of the target"},
             {"shuffle", "Shuffle the rows before splitting them (seeded); off cuts them in file order. "
                         "Time series are always cut in time order"},

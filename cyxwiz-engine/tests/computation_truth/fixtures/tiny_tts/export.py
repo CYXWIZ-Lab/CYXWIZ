@@ -1,4 +1,8 @@
 # Mel to Audio 'Mel to Audio' is left out: it turns the Mel into sound in Speak only and takes no part in training.
+# The model below reads what these steps make of the recordings. The code does not do them; a setting that is not
+# named has its default.
+# - Mel Spectrogram 'Mel Spectrogram': n_fft = 256, hop_length = 128, n_mels = 40
+# - Normalize 'Normalize': statistics = per_bin
 # Auto-generated PyTorch model from CyxWiz Node Editor
 # Generated at: (not stamped)
 

@@ -777,6 +777,117 @@ void CheckEnvironmentRules() {
     Check(!environments.DescribeRules(line, {}, rules, error), "their rules go with them");
 }
 
+// How to test a policy of FakeEnvironments, right or wrong as `answer` says
+class FakeEvaluation final : public cyxwiz::plugin::IEnvironmentEvaluationProvider {
+public:
+    enum class Answer { Right, Silent, Refuse, Throw, Nameless, Twice, Setting, Goal };
+    Answer answer = Answer::Right;
+    std::map<std::string, std::string> last_trained, last_played;
+    bool DescribeEvaluation(const std::string& id, const std::map<std::string, std::string>&,
+                            cyxwiz::plugin::PluginEnvironmentEvaluation& evaluation, std::string& error) override {
+        if (answer == Answer::Throw) throw std::runtime_error("the model is gone");
+        if (answer == Answer::Refuse) {
+            error = "No model for " + id;
+            return false;
+        }
+        if (answer == Answer::Silent) return true;  // it suggests nothing
+        evaluation.conditions = {{"Narrow", "As it was", {}}, {"Wide", "Sees more", {{"wide", "1"}}}};
+        evaluation.goals = {"left the line"};
+        if (answer == Answer::Nameless) evaluation.conditions[0].name.clear();
+        if (answer == Answer::Twice) evaluation.conditions[1].name = "Narrow";
+        if (answer == Answer::Setting) evaluation.conditions[1].settings = {{"wise", "1"}};
+        if (answer == Answer::Goal) evaluation.goals = {"arrived"};
+        return true;
+    }
+    bool CompareWithTraining(const std::string&, const std::map<std::string, std::string>& trained,
+                             const std::map<std::string, std::string>& played,
+                             cyxwiz::plugin::PluginTrainingCoverage& coverage, std::string& error) override {
+        last_trained = trained;
+        last_played = played;
+        if (answer == Answer::Throw) throw std::runtime_error("the model is gone");
+        if (answer == Answer::Refuse) {
+            error = "No record";
+            return false;
+        }
+        coverage = {trained == played, "a narrow line"};
+        return true;
+    }
+};
+
+void CheckEnvironmentEvaluation() {
+    using Answer = FakeEvaluation::Answer;
+    auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
+    const std::string line = "com.example.evaluated:Line-v0", old = "com.example.old:Line-v0";
+    FakeEnvironments fake;
+    FakeEvaluation says;
+    environments.Register("com.example.evaluated", fake.GetEnvironments()[0], &fake, nullptr, nullptr, &says);
+    environments.Register("com.example.old", fake.GetEnvironments()[0], &fake, nullptr);  // offers none
+
+    cyxwiz::plugin::PluginEnvironmentRegistry::Evaluation found;
+    std::string error;
+    Check(environments.DescribeEvaluation(line, {}, found, error) && found.described && found.problem.empty() &&
+              found.evaluation.conditions.size() == 2 && found.evaluation.conditions[1].name == "Wide" &&
+              found.evaluation.conditions[1].text == "Sees more" && found.evaluation.conditions[1].settings.at("wide") == "1" &&
+              found.evaluation.goals == std::vector<std::string>{"left the line"},
+          "a plugin's conditions and goals reach the Engine: " + error + found.problem);
+    Check(environments.DescribeEvaluation(old, {}, found, error) && !found.described && found.problem.empty(),
+          "an older plugin offers none, which is no problem");
+    Check(!environments.DescribeEvaluation(line, {{"wide", "maybe"}}, found, error) && error == "Wide is 1 or 0.",
+          "settings it refuses say why: " + error);
+
+    auto coverage = environments.CompareWithTraining(line, {}, {{"wide", "1"}});
+    Check(coverage.known && !coverage.coverage.covered && coverage.coverage.trained_on == "a narrow line" &&
+              says.last_trained.empty() && says.last_played.at("wide") == "1",
+          "a plugin says what training covered");
+    coverage = environments.CompareWithTraining(line, {{cyxwiz::rl::kEngineTermsSetting, "{}"}}, {});
+    Check(coverage.known && coverage.coverage.covered && says.last_trained.empty(), "it is not told of the Python terms");
+    coverage = environments.CompareWithTraining(old, {}, {});
+    Check(!coverage.known && coverage.problem.empty(), "without the interface nothing is known");
+
+    says.answer = Answer::Silent;
+    Check(environments.DescribeEvaluation(line, {}, found, error) && found.described && found.evaluation.conditions.empty(),
+          "a plugin may suggest nothing");
+    const auto problem = [&](Answer answer, const std::string& words) {
+        says.answer = answer;
+        Check(environments.DescribeEvaluation(line, {}, found, error) && !found.described &&
+                  found.evaluation.conditions.empty() && found.problem.find(words) != std::string::npos,
+              "expected '" + words + "', got '" + found.problem + "' " + error);
+    };
+    problem(Answer::Nameless, "a condition has no name");
+    problem(Answer::Twice, "two conditions are named 'Narrow'");
+    problem(Answer::Setting, "'Wide' sets 'wise', which the environment does not have");
+    problem(Answer::Goal, "the goal 'arrived' is not one of its endings");
+    problem(Answer::Refuse, "did not say how to test Line: No model for Line-v0");
+    coverage = environments.CompareWithTraining(line, {}, {});
+    Check(!coverage.known && coverage.problem.find("covered: No record") != std::string::npos, coverage.problem);
+    problem(Answer::Throw, "failed to say how to test Line");
+    coverage = environments.CompareWithTraining(line, {}, {});
+    Check(!coverage.known && coverage.problem.find("failed to say what a training of Line covered") != std::string::npos,
+          coverage.problem);
+
+    environments.RemoveByPlugin("com.example.evaluated");
+    environments.RemoveByPlugin("com.example.old");
+    Check(!environments.CompareWithTraining(line, {}, {}).known, "the answers go with the plugin");
+
+    // The Engine's own: every condition it suggests can be made, and is told from the training's
+    const std::string cart = "cyxwiz.builtin:CartPole-v1";
+    for (const std::string trained : {"0", "200", "40000"}) {
+        const std::map<std::string, std::string> settings = {{"max_episode_steps", trained}};
+        const bool here = environments.DescribeEvaluation(cart, settings, found, error) && found.described;
+        const size_t expected = trained == "40000" ? 1 : 3;
+        Check(here && found.evaluation.conditions.size() == expected && found.evaluation.goals.empty(),
+              "Cart Pole trained on " + trained + " steps suggests its conditions: " + error + found.problem);
+        for (size_t i = 0; here && i < found.evaluation.conditions.size(); ++i) {
+            auto played = settings;
+            for (const auto& [key, value] : found.evaluation.conditions[i].settings) played[key] = value;
+            cyxwiz::plugin::PluginEnvironmentRegistry::Environment made;
+            const auto told = environments.CompareWithTraining(cart, settings, played);
+            Check(environments.Describe(cart, played, made, error) && told.known && told.coverage.covered == (i == 0),
+                  found.evaluation.conditions[i].name + ": only the training's own length is covered");
+        }
+    }
+}
+
 void CheckTaskRegistry() {
     using namespace cyxwiz::plugin;
     auto& tasks = PluginTaskRegistry::Instance();
@@ -1136,6 +1247,7 @@ int main() {
     CheckSimulationRegistry();
     CheckEnvironmentRegistry();
     CheckEnvironmentRules();
+    CheckEnvironmentEvaluation();
     CheckTaskRegistry();
     CheckBuiltinCartPole();
     CheckEnvironmentQuantities();

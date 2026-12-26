@@ -1,6 +1,6 @@
 ---
 title: Write trainable nodes in C++
-description: Write a C++ plugin whose nodes train inside CyxWiz: the module, its backward step, settings, shapes and checks.
+description: "Write a C++ plugin whose nodes train inside CyxWiz: the module, its backward step, settings, shapes and checks."
 type: how-to
 area: sdk
 audience: plugin-developer

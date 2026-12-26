@@ -5,6 +5,7 @@
 #include "dense_chain_plan.h"
 #include "execution_device_context.h"
 #include "graph_compiler.h"
+#include "loss_node_types.h"
 #include "provider_placement.h"
 #include "rl_device_presentation.h"
 
@@ -459,9 +460,12 @@ inline bool IsArrayFireTrainingLoss(gui::NodeType type) {
         case gui::NodeType::NLLLoss:
         case gui::NodeType::PreferencePairLoss:
         case gui::NodeType::CoxLoss:
+        case gui::NodeType::SISDRLoss:
+        case gui::NodeType::MultiResolutionStftLoss:
         case gui::NodeType::TripletLoss:
         case gui::NodeType::ContrastiveLoss:
         case gui::NodeType::CosineEmbeddingLoss:
+        case gui::NodeType::AngularMarginLoss:
         case gui::NodeType::SoftDiceLoss:
         case gui::NodeType::TverskyLoss:
         case gui::NodeType::JaccardLoss:
@@ -519,6 +523,11 @@ inline bool IsSupportedTrainingMetricContract(
     // A time and an event column: the time-to-event losses (Cox).
     if (config.target.value_kind == TargetValueKind::TimeToEvent) {
         return config.loss_type == gui::NodeType::CoxLoss;
+    }
+    // The clean clips: the sound losses, and the regression ones sample by
+    // sample.
+    if (config.target.value_kind == TargetValueKind::Sound) {
+        return IsSoundLossType(config.loss_type) || IsRegressionTrainingLoss(config.loss_type);
     }
     return false;
 }
@@ -783,6 +792,7 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
                    : (UsesContinuousTargetMetrics(config)
                           ? "Metrics.Regression"
                           : (UsesTimeToEventTargets(config) ? "Metrics.ConcordanceIndex"
+                             : UsesSoundTargets(config)     ? "Metrics.SiSdrGain"
                                                             : "Metrics.Classification"))),
         context,
         supported_metrics ? ExecutionPlacementStatus::ArrayFire

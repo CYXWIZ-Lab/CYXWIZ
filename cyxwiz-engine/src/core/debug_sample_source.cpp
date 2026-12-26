@@ -182,12 +182,12 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
     DebugSample sample;
     try {
         auto& registry = DataRegistry::Instance();
-        if (config.HasFields()) {
-            const auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
-            if (!entry || !entry->paired || RunLosses(config).at(0).target_part.empty()) {
-                sample.unavailable = kMissingDebugFields;
-                return sample;
-            }
+        const auto named = config.HasFields() ? registry.CopyAudioDatasetEntry(config.dataset_name) : std::nullopt;
+        if (config.HasFields() && (!named || RunLosses(config).at(0).target_part.empty())) {
+            sample.unavailable = kMissingDebugFields;
+            return sample;
+        }
+        if (const auto& entry = named; entry && entry->paired) {
             auto source = MakeSpeechTrainingBatcher(*entry, config, 1, AudioTrainingSplit(config));
             ApplyAudioInputShape(source->FeatureShape(), config);
             source->PrepareData(request.stop);
@@ -220,6 +220,8 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
                 return sample;
             }
             ApplyAudioInputShape(batcher->FeatureShape(), config);
+            // The noises and rooms a Validation clip gets, when it gets any.
+            if (config.audio_preprocessing.AugmentsHeldOut()) (void)ReadAugmentationRecordings(*batcher, config);
             // The prepared audio set training reads (made once, or opened).
             batcher->PrepareData(request.stop);
             // Per-bin statistics as a run fits them on the Train clips.

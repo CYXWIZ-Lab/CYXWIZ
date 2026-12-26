@@ -104,6 +104,7 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/interfaces/i_node_provider.h
     plugin/interfaces/i_simulation_provider.h
     plugin/interfaces/i_environment_provider.h
+    plugin/interfaces/i_environment_evaluation_provider.h
     plugin/interfaces/i_environment_rules_provider.h
     plugin/interfaces/i_task_provider.h
     plugin/interfaces/i_panel_provider.h
@@ -247,6 +248,7 @@ set(ENGINE_SOURCES
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
     src/core/speech_batcher.cpp
+    src/core/pitch_statistics_fit.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
     src/core/worker_pool.cpp
@@ -260,8 +262,16 @@ set(ENGINE_SOURCES
     src/core/audio_player.cpp  # the one place miniaudio is compiled
     src/core/clip_preview.cpp
     src/core/sound_presentation.cpp
+    src/core/model_window_presentation.cpp
+    src/core/model_window_session.cpp
     src/core/speak_presentation.cpp
     src/core/speak_session.cpp
+    src/core/sound_spectrum.cpp
+    src/core/clean_presentation.cpp
+    src/core/clean_session.cpp
+    src/core/compare_presentation.cpp
+    src/core/compare_session.cpp
+    src/core/voice_model.cpp
     src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp
@@ -510,6 +520,8 @@ set(ENGINE_SOURCES
     src/gui/rl_check_card.cpp
     src/gui/rl_rules_view.cpp
     src/gui/rl_python_view.cpp
+    src/gui/rl_setting_field.cpp
+    src/gui/rl_evaluate_tab.cpp
     src/gui/node_editor_add_search.cpp
     src/gui/node_editor_icons.cpp
     src/gui/node_documentation.cpp
@@ -559,6 +571,7 @@ set(ENGINE_SOURCES
     src/core/cloud_source_presentation.cpp
     src/core/cloud_connection.cpp
     src/core/test_results_presentation.cpp
+    src/core/pair_scores_chart.cpp
     src/core/test_evaluation_tables.cpp
     src/core/kept_tests.cpp
     src/core/test_results_export.cpp
@@ -567,6 +580,7 @@ set(ENGINE_SOURCES
     src/core/properties_presentation.cpp
     src/core/layer_inside_presentation.cpp
     src/core/audio_input_presentation.cpp  # the audio Data Input, feature nodes and Normalize in words (TOFIX251 251.7)
+    src/core/speaker_presentation.cpp  # the speaker nodes, whole classes apart and Pair Metrics in words (TOFIX251 251.21e)
     src/core/weight_report_presentation.cpp
     src/core/freeze_actions.cpp
     src/core/node_presets.cpp
@@ -798,7 +812,10 @@ set(ENGINE_SOURCES
     src/gui/panels/model_panel_boundary.cpp
     src/gui/model_images.cpp
     src/gui/clip_view.cpp
+    src/gui/model_window.cpp
+    src/gui/sound_reader.cpp
     src/gui/sound_view.cpp
+    src/gui/pair_scores_view.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
     src/gui/panels/studio_debugger_runtime.cpp
@@ -830,6 +847,8 @@ set(ENGINE_SOURCES
     src/gui/panels/optimization_plots.cpp
     src/gui/panels/language_model_generation_panel.cpp
     src/gui/panels/speak_panel.cpp
+    src/gui/panels/clean_panel.cpp
+    src/gui/panels/compare_panel.cpp
     src/gui/panels/language_model_load_dialog.cpp
     src/gui/panels/resume_run_dialog.cpp
     src/core/data_analyzer.cpp
@@ -1120,6 +1139,8 @@ set(ENGINE_HEADERS
     src/gui/panels/optimization_plots.h
     src/gui/panels/language_model_generation_panel.h
     src/gui/panels/speak_panel.h
+    src/gui/panels/clean_panel.h
+    src/gui/panels/compare_panel.h
     src/gui/panels/language_model_load_dialog.h
     src/gui/panels/resume_run_dialog.h
     src/gui/tutorial/tutorial_system.h
@@ -1231,7 +1252,10 @@ add_library(cyxwiz-rl-run STATIC
     src/gui/graph_file.cpp
     src/core/rl/rl_training_run.cpp
     src/core/rl/trained_policy.cpp
+    src/core/rl/policy_evaluation.cpp  # plays policies on chosen conditions, each on the same starts
+    src/core/rl/evaluation_report.cpp  # an evaluation as JSON and CSV
     src/core/rl_playback_presentation.cpp
+    src/core/rl_evaluate_presentation.cpp  # what the Evaluate tab says
     src/core/formats/cyxmodel_format.cpp
     src/core/formats/cyxmodel_archive.cpp
     src/core/preparation_recipe.cpp  # TOFIX101 package B recipe lowering
@@ -1539,7 +1563,7 @@ if(TARGET pycyxwiz)
                     $<TARGET_FILE_DIR:pycyxwiz> $<TARGET_FILE_DIR:cyxwiz-engine>)
         # The samples compute through pycyxwiz on the test device switch's
         # device: a GPU test (cmake/CyxWizTestDeviceSwitch.cmake).
-        set_tests_properties(extension_docs_samples PROPERTIES LABELS gpu)
+        set_tests_properties(extension_docs_samples PROPERTIES LABELS gpu SKIP_RETURN_CODE 77)
     endif()
 endif()
 
@@ -1614,7 +1638,6 @@ add_test(NAME test_plugin_programs COMMAND test_plugin_programs)
 # ===== Test: Sandbox Timeout =====
 # Starts its own interpreter on the Python the build uses.
 if(CYXWIZ_HAS_PYTHON AND Python3_EXECUTABLE)
-get_filename_component(_cyxwiz_sandbox_test_python_home "${Python3_EXECUTABLE}" DIRECTORY)
 add_executable(test_sandbox_timeout
     tests/test_sandbox_timeout.cpp
     src/scripting/python_sandbox.cpp
@@ -1638,7 +1661,7 @@ if(WIN32)
     target_link_libraries(test_sandbox_timeout PRIVATE psapi)
 endif()
 target_compile_definitions(test_sandbox_timeout PRIVATE
-    CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_sandbox_test_python_home}")
+    CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}")
 
 # Set output directory
 set_target_properties(test_sandbox_timeout PROPERTIES
@@ -6288,6 +6311,20 @@ target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speech_conv_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speech_conv_training)
 
+# ===== Test: the recordings' pitch in a run: known pitches, a melody the text does not tell with and without it, resume (TOFIX251 251.20b) =====
+add_executable(test_speech_pitch_training
+    tests/test_speech_pitch_training.cpp
+)
+target_link_libraries(test_speech_pitch_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_pitch_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_pitch_training)
+
+# Writes the Mels a trained speech model makes for its held-out recordings (TOFIX251 251.20b).
+add_executable(tool_held_out_mels tests/tool_held_out_mels.cpp)
+target_link_libraries(tool_held_out_mels PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(tool_held_out_mels PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(tool_held_out_mels)
+
 # ===== Test: the text to speech example: its corpus, 20 steps against PyTorch, trained and speaking (TOFIX251 251.20) =====
 add_executable(test_tiny_tts_example
     tests/test_tiny_tts_example.cpp
@@ -6296,6 +6333,23 @@ target_link_libraries(test_tiny_tts_example PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_tiny_tts_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_tiny_tts_example)
 
+# ===== Test: the same for the example that reads the recordings' pitch (TOFIX251 251.20b) =====
+add_executable(test_tiny_tts_pitch_example
+    tests/test_tiny_tts_example.cpp
+)
+target_compile_definitions(test_tiny_tts_pitch_example PRIVATE CYXWIZ_TINY_TTS_PITCH)
+target_link_libraries(test_tiny_tts_pitch_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_tiny_tts_pitch_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_tiny_tts_pitch_example)
+
+# ===== Test: the noise removal example: trained on its samples, then cleaning a voice and noises it never heard (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_example
+    tests/test_noise_removal_example.cpp
+)
+target_link_libraries(test_noise_removal_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_noise_removal_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_noise_removal_example)
+
 # ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
 add_executable(test_speak_session
     tests/test_speak_session.cpp
@@ -6303,6 +6357,48 @@ add_executable(test_speak_session
 target_link_libraries(test_speak_session PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speak_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speak_session)
+
+# ===== Test: the noise removal model behind Clean a Recording: lengths, pieces, refusals (TOFIX251 251.21d) =====
+add_executable(test_clean_model
+    tests/test_clean_model.cpp
+)
+target_link_libraries(test_clean_model PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_model PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui)
+configure_training_executor_harness(test_clean_model)
+
+# ===== Test: the jobs of the window Clean a Recording: clean, noise left in, compare, cancel, save (TOFIX251 251.21d) =====
+add_executable(test_clean_session
+    tests/test_clean_session.cpp
+)
+target_link_libraries(test_clean_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_clean_session)
+
+# ===== Test: what the window Clean a Recording says (TOFIX251 251.21d) =====
+add_executable(test_clean_presentation
+    tests/test_clean_presentation.cpp
+)
+target_link_libraries(test_clean_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_clean_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_clean_presentation)
+add_test(NAME clean_presentation COMMAND test_clean_presentation)
+
+# ===== Test: the jobs of the window Compare Voices: compare, compare again, refusals, cancel (TOFIX251 251.21e) =====
+add_executable(test_compare_session
+    tests/test_compare_session.cpp
+)
+target_link_libraries(test_compare_session PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_compare_session PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_compare_session)
+
+# ===== Test: what the window Compare Voices says (TOFIX251 251.21e) =====
+add_executable(test_compare_presentation
+    tests/test_compare_presentation.cpp
+)
+target_link_libraries(test_compare_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_compare_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_compare_presentation)
+add_test(NAME compare_presentation COMMAND test_compare_presentation)
 
 # ===== Test: what the Speak window and a recording's preview say and draw (TOFIX251 251.19) =====
 add_executable(test_sound_presentation
@@ -6319,6 +6415,27 @@ add_executable(test_audio_training
 target_link_libraries(test_audio_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_training)
+
+# ===== Test: a graph that tells people apart: what it compiles to and every refusal by its words (TOFIX251 251.21e) =====
+add_executable(test_speaker_graph_compile
+    tests/test_speaker_graph_compile.cpp
+)
+target_link_libraries(test_speaker_graph_compile PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speaker_graph_compile PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speaker_graph_compile)
+
+# ===== Test: the same graph trained against PyTorch, judged by the equal error rate, resumed; people apart end to end (TOFIX251 251.21e) =====
+# fixtures/speaker_graph_pytorch.json, reference/generate_speaker_graph_fixtures.py
+add_executable(test_speaker_graph_training
+    tests/test_speaker_graph_training.cpp
+)
+target_link_libraries(test_speaker_graph_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speaker_graph_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speaker_graph_training)
+if(MSVC)  # the node registry is built on the main thread
+    target_link_options(test_speaker_graph_compile PRIVATE /STACK:4194304)
+    target_link_options(test_speaker_graph_training PRIVATE /STACK:4194304)
+endif()
 
 # ===== Test: the audio clip policy: head, centre, random and whole clips, each clip's frames, lengths, replay (TOFIX251 251.7) =====
 add_executable(test_audio_clip_policy
@@ -6356,6 +6473,38 @@ add_executable(test_audio_deltas
 target_link_libraries(test_audio_deltas PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
 target_link_libraries(test_audio_deltas PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_deltas)
+
+# ===== Test: Kaldi Filterbank and Chroma nodes, pre-emphasis, PCEN, extra values per frame (TOFIX251 251.21a) =====
+add_executable(test_audio_feature_options
+    tests/test_audio_feature_options.cpp
+)
+target_link_libraries(test_audio_feature_options PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_audio_feature_options PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_feature_options)
+
+# ===== Test: the Voice Activity node: the recordings without their silence, before a clip is cut (TOFIX251 251.21b) =====
+add_executable(test_audio_voice_activity
+    tests/test_audio_voice_activity.cpp
+)
+target_link_libraries(test_audio_voice_activity PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_audio_voice_activity PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_voice_activity)
+
+# ===== Test: the Audio Augmentation's recorded noise and rooms, and made rooms, on Train clips (TOFIX251 251.21a) =====
+add_executable(test_audio_augmentation_recordings
+    tests/test_audio_augmentation_recordings.cpp
+)
+target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_audio_augmentation_recordings PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_augmentation_recordings)
+
+# ===== Test: a graph that takes noise out of recordings: its batches' sounds, a draw that stays for Validation and Test, the SI-SDR gain in training and Run Test, resume, one clip through a checkpoint (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_training
+    tests/test_noise_removal_training.cpp
+)
+target_link_libraries(test_noise_removal_training PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_noise_removal_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_noise_removal_training)
 
 # Audio data-path benchmark (TOFIX251 251.8): manifest, prepared set, epochs.
 add_executable(cyxwiz-bench-audio-data tests/tool_bench_audio_data.cpp)
@@ -6908,6 +7057,43 @@ if(WIN32)
     target_compile_definitions(test_computation_truth_length_regulator PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 set_target_properties(test_computation_truth_length_regulator PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ===== Test: the Duration Average (TOFIX251 251.20b) =====
+# DurationAverageModule (cyxwiz/sequential.h): one value per frame averaged over
+# each token's frames, against float64 slices in PyTorch
+# (reference/generate_duration_average_fixtures.py).
+set(CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/duration_average_pytorch.json"
+)
+add_executable(test_computation_truth_duration_average
+    tests/computation_truth/test_computation_truth_duration_average.cpp
+)
+target_include_directories(test_computation_truth_duration_average PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_duration_average PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_duration_average PRIVATE
+    CYXWIZ_DURATION_AVERAGE_FIXTURE="${CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_duration_average_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_duration_average>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_duration_average>/computation_truth_fixtures/duration_average_pytorch.json"
+    SOURCES "${CYXWIZ_DURATION_AVERAGE_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_duration_average copy_test_computation_truth_duration_average_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_duration_average PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_duration_average PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -8490,6 +8676,19 @@ target_link_libraries(test_rl_task_check PRIVATE cyxwiz-plugin-host cyxwiz-backe
 target_include_directories(test_rl_task_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME rl_task_check COMMAND test_rl_task_check)
 
+# Policies and baselines on chosen conditions, each on the same starts
+add_executable(test_rl_policy_evaluation
+    tests/test_rl_policy_evaluation.cpp
+)
+target_link_libraries(test_rl_policy_evaluation PRIVATE cyxwiz-rl-run)
+add_test(NAME rl_policy_evaluation COMMAND test_rl_policy_evaluation)
+
+add_executable(test_rl_evaluate_presentation
+    tests/test_rl_evaluate_presentation.cpp
+)
+target_link_libraries(test_rl_evaluate_presentation PRIVATE cyxwiz-rl-run)
+add_test(NAME rl_evaluate_presentation COMMAND test_rl_evaluate_presentation)
+
 add_executable(test_rl_task_document
     tests/test_rl_task_document.cpp
 )
@@ -8831,15 +9030,13 @@ target_link_libraries(test_oracle_data PRIVATE duckdb cyxwiz-image-cv ${OpenCV_L
 # ===== Oracle: the split with rows kept together (TOFIX251 251.11) =====
 # AssignGroupedSplitPartitions / SplitSamples with groups against its Python
 # port (fixtures/grouped_split_reference.json,
-# reference/generate_grouped_split_fixtures.py). Host only.
+# reference/generate_grouped_split_fixtures.py); whole classes in one part,
+# the same for samples, tables and Parquet files (251.21e). Host only.
 add_executable(test_grouped_split
     tests/test_grouped_split.cpp
 )
 target_link_libraries(test_grouped_split PRIVATE cyxwiz-engine-lib)
-target_include_directories(test_grouped_split PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-set_target_properties(test_grouped_split PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
+configure_training_executor_harness(test_grouped_split)
 
 # ===== Oracle: a resumed run is the run never stopped (TOFIX242 2.6g) =====
 # Every kind of data the executor trains, resumed at every epoch end and
@@ -8885,6 +9082,141 @@ target_link_libraries(test_oracle_audio_synthesis PRIVATE nlohmann_json::nlohman
 target_compile_definitions(test_oracle_audio_synthesis PRIVATE
     CYXWIZ_AUDIO_SYNTHESIS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_synthesis_torchaudio.json")
 set_target_properties(test_oracle_audio_synthesis PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: rooms and recorded noise against torchaudio (TOFIX251 251.21a) =====
+# cyxwiz/audio_dsp.h (Convolve, AddRoomEcho, MakeRoomResponses, RecordingPieces),
+# fixtures/audio_room_torchaudio.json (reference/generate_audio_room_fixtures.py,
+# run from the oracle venv).
+add_executable(test_oracle_audio_room
+    tests/oracle/test_oracle_audio_room.cpp
+)
+target_include_directories(test_oracle_audio_room PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_room PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_room PRIVATE
+    CYXWIZ_AUDIO_ROOM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_room_torchaudio.json")
+set_target_properties(test_oracle_audio_room PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: Kaldi's filterbank features against torchaudio (TOFIX251 251.21c) =====
+# cyxwiz/audio_dsp.h (KaldiFbank, KaldiFrameCount, Preemphasis),
+# fixtures/audio_kaldi_torchaudio.json (reference/generate_audio_kaldi_fixtures.py,
+# run from the oracle venv).
+add_executable(test_oracle_audio_kaldi
+    tests/oracle/test_oracle_audio_kaldi.cpp
+)
+target_include_directories(test_oracle_audio_kaldi PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_kaldi PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_kaldi PRIVATE
+    CYXWIZ_AUDIO_KALDI_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_kaldi_torchaudio.json")
+set_target_properties(test_oracle_audio_kaldi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: PCEN, chroma and values per frame against librosa (TOFIX251 251.21c) =====
+# cyxwiz/audio_dsp.h (Pcen, ChromaFilterbank, ChromaSpectrogram, RmsEnergy,
+# ZeroCrossingRate, SpectralCentroid, SpectralBandwidth, SpectralRolloff),
+# fixtures/audio_measures_librosa.json (reference/generate_audio_measures_fixtures.py,
+# run from the librosa venv).
+add_executable(test_oracle_audio_measures
+    tests/oracle/test_oracle_audio_measures.cpp
+)
+target_include_directories(test_oracle_audio_measures PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_measures PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_measures PRIVATE
+    CYXWIZ_AUDIO_MEASURES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_measures_librosa.json")
+set_target_properties(test_oracle_audio_measures PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: voice activity and silence trimming against the rule in float64 (TOFIX251 251.21b) =====
+# cyxwiz/audio_dsp.h (VoiceActivity, TrimSilence),
+# fixtures/audio_activity_reference.json (reference/generate_audio_activity_fixtures.py).
+add_executable(test_oracle_audio_activity
+    tests/oracle/test_oracle_audio_activity.cpp
+)
+target_include_directories(test_oracle_audio_activity PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_activity PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_activity PRIVATE
+    CYXWIZ_AUDIO_ACTIVITY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_activity_reference.json")
+set_target_properties(test_oracle_audio_activity PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: a mask on a sound's spectrum, back to sound (TOFIX251 251.21d) =====
+# cyxwiz/audio_layers.h (ApplyMaskModule) and, by own lengths, cyxwiz/audio_dsp.h
+# (Stft, StftAdjoint, InverseStft, InverseStftAdjoint, ValidateInverseStft),
+# fixtures/apply_mask_pytorch.json (reference/generate_apply_mask_fixtures.py, run
+# from the oracle venv).
+add_executable(test_oracle_apply_mask
+    tests/oracle/test_oracle_apply_mask.cpp
+)
+target_include_directories(test_oracle_apply_mask PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_apply_mask PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_apply_mask PRIVATE
+    CYXWIZ_APPLY_MASK_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/apply_mask_pytorch.json")
+set_target_properties(test_oracle_apply_mask PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: the losses that compare sounds (TOFIX251 251.21d) =====
+# cyxwiz/losses/audio.h (SISDRLoss, MultiResolutionStftLoss), alone and behind
+# Apply Mask, fixtures/sound_losses_pytorch.json
+# (reference/generate_sound_loss_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_sound_losses
+    tests/oracle/test_oracle_sound_losses.cpp
+)
+target_include_directories(test_oracle_sound_losses PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_sound_losses PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_sound_losses PRIVATE
+    CYXWIZ_SOUND_LOSSES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/sound_losses_pytorch.json")
+set_target_properties(test_oracle_sound_losses PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: a speaker model's layers and loss (TOFIX251 251.21e) =====
+# AttentivePoolModule, CosineDenseModule, SequenceSqueezeExcitationModule
+# (cyxwiz/sequential.h) and AngularMarginLoss (cyxwiz/losses/classification.h),
+# fixtures/speaker_layers_pytorch.json
+# (reference/generate_speaker_layer_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_speaker_layers
+    tests/oracle/test_oracle_speaker_layers.cpp
+)
+target_include_directories(test_oracle_speaker_layers PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_speaker_layers PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_speaker_layers PRIVATE
+    CYXWIZ_SPEAKER_LAYERS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/speaker_layers_pytorch.json")
+set_target_properties(test_oracle_speaker_layers PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: every pair of rows compared (TOFIX251 251.21e) =====
+# ComputePairVerification (core/metric_learning_metrics.h): equal error rate,
+# threshold and detection cost, fixtures/pair_verification_numpy.json
+# (reference/generate_pair_verification_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_pair_verification
+    tests/oracle/test_oracle_pair_verification.cpp
+)
+target_include_directories(test_oracle_pair_verification PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_oracle_pair_verification PRIVATE
+    cyxwiz-training-core nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_pair_verification PRIVATE
+    CYXWIZ_PAIR_VERIFICATION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/pair_verification_numpy.json")
+if(WIN32)
+    target_compile_definitions(test_oracle_pair_verification PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_oracle_pair_verification PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: the pitch of speech (TOFIX251 251.20b) =====
+# audio::MeasurePitch (cyxwiz/audio_dsp.h) against the paper's sums in float64,
+# fixtures/audio_pitch_reference.json (reference/generate_audio_pitch_fixtures.py),
+# and against tones of a known pitch.
+add_executable(test_oracle_audio_pitch
+    tests/oracle/test_oracle_audio_pitch.cpp
+)
+target_include_directories(test_oracle_audio_pitch PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_pitch PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_pitch PRIVATE
+    CYXWIZ_AUDIO_PITCH_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_pitch_reference.json")
+set_target_properties(test_oracle_audio_pitch PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# The same measurement on real speech: examples/datasets/spoken_digits against
+# librosa's pYIN, fixtures/audio_pitch_digits_librosa.json
+# (reference/generate_audio_pitch_digits_fixtures.py).
+add_executable(test_oracle_audio_pitch_digits
+    tests/oracle/test_oracle_audio_pitch_digits.cpp
+)
+target_include_directories(test_oracle_audio_pitch_digits PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_pitch_digits PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_pitch_digits PRIVATE
+    CYXWIZ_AUDIO_PITCH_DIGITS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_pitch_digits_librosa.json")
+set_target_properties(test_oracle_audio_pitch_digits PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # ===== Benchmark: Conv2D provider vs ArrayFire/native (TOFIX140 A1b), not a ctest =====
 add_executable(benchmark_conv2d_provider
@@ -9695,6 +10027,22 @@ target_include_directories(test_training_dashboard_presentation PRIVATE ${CMAKE_
 set_target_properties(test_training_dashboard_presentation PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME test_training_dashboard_presentation COMMAND test_training_dashboard_presentation)
 
+# ===== Test: a run's own measure (C-index, SI-SDR gain, ...) in one mechanism (TOFIX251 251.21d) =====
+add_executable(test_run_measure tests/test_run_measure.cpp)
+target_link_libraries(test_run_measure PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_run_measure PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_run_measure PROPERTIES CXX_STANDARD 20 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME test_run_measure COMMAND test_run_measure)
+
+# ===== Test: the words, figures and picture of a graph that tells people apart (TOFIX251 251.21e) =====
+add_executable(test_speaker_presentation tests/test_speaker_presentation.cpp)
+target_link_libraries(test_speaker_presentation PRIVATE cyxwiz-engine-lib imgui::imgui)
+configure_training_executor_harness(test_speaker_presentation)
+if(MSVC)
+    target_link_options(test_speaker_presentation PRIVATE /STACK:4194304)
+endif()
+add_test(NAME test_speaker_presentation COMMAND test_speaker_presentation)
+
 # ===== Test: Train > Resume a run lists a graph's resumable runs (TOFIX242 2.6h) =====
 add_executable(test_resume_run_presentation tests/test_resume_run_presentation.cpp)
 target_link_libraries(test_resume_run_presentation PRIVATE cyxwiz-engine-lib)
@@ -9899,6 +10247,29 @@ if(MSVC)
 endif()
 add_test(NAME monotonic_alignment_compile COMMAND test_monotonic_alignment_compile)
 
+# ===== Test: the recordings' pitch at Compile: its parts on the Pitch node's pins, the made pitch target, the text's lengths after the average, each refusal by its words (TOFIX251 251.20b) =====
+add_executable(test_speech_pitch_compile tests/test_speech_pitch_compile.cpp)
+target_link_libraries(test_speech_pitch_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_speech_pitch_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME speech_pitch_compile COMMAND test_speech_pitch_compile)
+
+# ===== Test: a graph that takes noise out of recordings at Compile: its parts on the pins the sounds leave by, the mask's frames, the losses' settings, each refusal by its words (TOFIX251 251.21d) =====
+add_executable(test_noise_removal_compile tests/test_noise_removal_compile.cpp)
+target_link_libraries(test_noise_removal_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_noise_removal_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME noise_removal_compile COMMAND test_noise_removal_compile)
+
+# ===== Test: a sound of any length through a model in pieces that fade into each other (TOFIX251 251.21d) =====
+add_executable(test_sound_pieces tests/test_sound_pieces.cpp)
+target_link_libraries(test_sound_pieces PRIVATE cyxwiz-training-core)
+add_test(NAME sound_pieces COMMAND test_sound_pieces)
+
 # ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
 add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
 target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -9972,7 +10343,6 @@ add_test(NAME python_node_provider COMMAND test_python_node_provider)
 # Python nodes train through their bundle's factory (TOFIX125 P4 step 4.3).
 # Starts its own interpreter: the Python the build uses, pycyxwiz as built.
 if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
-    get_filename_component(_cyxwiz_test_python_home "${Python3_EXECUTABLE}" DIRECTORY)
     add_executable(test_python_node_training
         tests/test_python_node_training.cpp
     )
@@ -9982,7 +10352,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_compile_definitions(test_python_node_training PRIVATE
         CYXWIZ_HAS_PYTHON
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}"
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}"
         CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:test_python_node_training>"
         CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
     add_dependencies(test_python_node_training pycyxwiz activation_nodes)
@@ -10000,7 +10370,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_compile_definitions(test_python_task_terms PRIVATE
         CYXWIZ_HAS_PYTHON
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}"
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}"
         CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:test_python_task_terms>"
         CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
     if(MSVC)
@@ -10018,7 +10388,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_compile_definitions(test_python_builtin_layers PRIVATE
         CYXWIZ_HAS_PYTHON
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}"
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}"
         CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:test_python_builtin_layers>"
         CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
     add_dependencies(test_python_builtin_layers pycyxwiz)
@@ -10033,7 +10403,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_link_libraries(test_python_environment_switch PRIVATE pybind11::embed)
     target_compile_definitions(test_python_environment_switch PRIVATE
         CYXWIZ_HAS_PYTHON
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}")
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}")
     add_test(NAME python_environment_switch COMMAND test_python_environment_switch)
 
     # An installed Engine's Python and the Pythons it starts keep bytecode in
@@ -10042,7 +10412,8 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_link_libraries(test_python_pycache_prefix PRIVATE pybind11::embed)
     target_compile_definitions(test_python_pycache_prefix PRIVATE
         CYXWIZ_HAS_PYTHON
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}")
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}"
+        CYXWIZ_TEST_PYTHON_EXECUTABLE="${Python3_EXECUTABLE}")
     add_test(NAME python_pycache_prefix COMMAND test_python_pycache_prefix)
 
     # Cost of a Python node against the C++ plugin's (Part C9). Not a test.
@@ -10055,7 +10426,7 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
     target_compile_definitions(bench_python_node_cost PRIVATE
         CYXWIZ_HAS_PYTHON
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
-        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}"
+        CYXWIZ_TEST_PYTHONHOME="${CYXWIZ_TEST_PYTHON_HOME}"
         CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:bench_python_node_cost>"
         CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
     add_dependencies(bench_python_node_cost pycyxwiz activation_nodes)
@@ -10155,6 +10526,16 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_resume
     test_oracle_audio_dsp
     test_oracle_audio_synthesis
+    test_oracle_audio_room
+    test_oracle_audio_kaldi
+    test_oracle_audio_measures
+    test_oracle_audio_activity
+    test_oracle_apply_mask
+    test_oracle_sound_losses
+    test_oracle_speaker_layers
+    test_oracle_pair_verification
+    test_oracle_audio_pitch
+    test_oracle_audio_pitch_digits
     test_computation_truth_batchnorm1d
     test_computation_truth_classic_ml
     test_computation_truth_clustering
@@ -10176,6 +10557,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
     test_computation_truth_length_regulator
+    test_computation_truth_duration_average
     test_computation_truth_monotonic_alignment
     test_computation_truth_time_to_event
     test_computation_truth_sequence_windows
@@ -10226,11 +10608,24 @@ set(CYXWIZ_ORACLE_TESTS
     test_speak_model
     test_speak_session
     test_speech_conv_training
+    test_speech_pitch_training
     test_tiny_tts_example
+    test_tiny_tts_pitch_example
+    test_noise_removal_example
     test_sound_presentation
     test_audio_training
+    test_speaker_graph_compile
+    test_speaker_graph_training
     test_audio_clip_policy
     test_audio_normalize
+    test_audio_deltas
+    test_audio_feature_options
+    test_audio_voice_activity
+    test_audio_augmentation_recordings
+    test_noise_removal_training
+    test_clean_model
+    test_clean_session
+    test_compare_session
     test_audio_preparation
     test_prepared_audio_set
     test_audio_wired_roles

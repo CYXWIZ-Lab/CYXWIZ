@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -87,4 +87,5 @@ Input: [batch, sequence_length, features]. Output can retain all timesteps or se
 
 Committed graphs in the Engine repository that use this node:
 
+- `examples/cyxgraph/noise_removal/noise_removal.cyxgraph`: audio_noise_removal
 - `examples/data/codefeedback_demo_smoke/codefeedback_lang_classifier_multi.cyxgraph`: CodeFeedback Lang Classifier - Multi-Class Text Demo

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-25
 related:
   - ../user-guide/data-studio/text.md
   - gpu-providers.md
@@ -156,7 +156,8 @@ layer) pools each row over its own real tokens: the mean divides by the row's
 length, the maximum never comes from a pad, and the pads get no gradient.
 With **Statistics** set to **Mean + std**, Global Avg Pool gives each
 feature's mean, then its standard deviation, so the Dense after it reads twice
-the features.
+the features. An **Attentive Pool** gives the same two, weighted by how much the
+model finds each step counts; the pads get no weight.
 
 The lengths reach the pool through the layers that keep each step apart from
 the padding: Embedding, Positional Encoding, Layer Norm, Dropout, Time

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -70,6 +71,21 @@ void FocalLoss::SetGamma(float gamma) {
         throw std::invalid_argument("FocalLoss gamma must be finite and >= 0");
     }
     gamma_ = gamma;
+}
+
+AngularMarginLoss::AngularMarginLoss(float scale, float margin, Reduction reduction, int ignore_index)
+    : Loss(reduction), scale_(scale), ignore_index_(ignore_index) {
+    if (!std::isfinite(scale) || !(scale > 0.0f)) {
+        throw std::invalid_argument("AngularMargin scale must be a finite value above 0");
+    }
+    SetMargin(margin);
+}
+
+void AngularMarginLoss::SetMargin(float margin) {
+    if (!(margin >= 0.0f) || !(static_cast<double>(margin) < std::numbers::pi / 2.0)) {
+        throw std::invalid_argument("AngularMargin margin must be at least 0 and below pi/2 (radians)");
+    }
+    margin_ = margin;
 }
 
 namespace {
@@ -362,11 +378,15 @@ bool SameDeviceBuffer(const af::array& a, const af::array& b) {
     return a.dims() == b.dims() && a.type() == b.type() && af::getRawPtr(a) == af::getRawPtr(b);
 }
 
+// Each position's loss, 0 where it is ignored: a column, in the targets' order.
+af::array ClassIndexCrossEntropyPerPosition(const af::array& logits, const ClassIndexCrossEntropy& prepared) {
+    const af::array target_logit = af::lookup(af::flat(logits), prepared.linear_target);
+    return (af::flat(prepared.log_sum_exp) - target_logit) * prepared.valid;
+}
+
 af::array ClassIndexCrossEntropyLoss(const af::array& logits, const ClassIndexCrossEntropy& prepared,
                                      bool mean) {
-    const af::array target_logit = af::lookup(af::flat(logits), prepared.linear_target);
-    const af::array per_position = (af::flat(prepared.log_sum_exp) - target_logit) * prepared.valid;
-    const af::array total = af::sum(per_position);
+    const af::array total = af::sum(ClassIndexCrossEntropyPerPosition(logits, prepared));
     return mean ? total / prepared.denominator : total;
 }
 
@@ -750,6 +770,123 @@ Tensor FocalLoss::Backward(const Tensor& predictions, const Tensor& targets) {
             predictions.Shape());
     } catch (const af::exception& e) {
         loss_detail::ThrowLossDeviceError("FocalLoss::Backward", e);
+    }
+}
+
+// ============================================================================
+// Angular Margin Loss Implementation
+// ============================================================================
+
+namespace {
+
+// Scores with the margin on each row's true class, and how fast each of them
+// moves with the score it was made from (1 for the other classes).
+struct AngularMarginScores {
+    af::array scores;
+    af::array slope;
+};
+
+// `scores` are scale * cos, in the predictions' own layout. An ignored row has
+// no true class unless the ignored id is a class; its loss and gradient are 0
+// either way.
+AngularMarginScores WithAngularMargin(const af::array& scores, const af::array& targets, size_t rank, float scale,
+                                      float margin) {
+    const int class_axis = static_cast<int>(rank) - 1;
+    af::dim4 tile_dims(1, 1, 1, 1);
+    tile_dims[class_axis] = scores.dims(class_axis);
+    af::dim4 position_dims = scores.dims();
+    position_dims[class_axis] = 1;
+    const af::array ids = af::moddims(af::flat(targets).as(s32), position_dims);
+    const af::array true_class = af::range(scores.dims(), class_axis, s32) == af::tile(ids, tile_dims);
+
+    const double cos_m = std::cos(static_cast<double>(margin));
+    const double sin_m = std::sin(static_cast<double>(margin));
+    // The square of scale * sin(theta), as a product: scale^2 - score^2 would
+    // lose its digits near |cos| = 1, where the slope needs them.
+    const af::array sine_squared = (scale - scores) * (scale + scores);
+    const double floor = 1e-7 * static_cast<double>(scale) * static_cast<double>(scale);
+    const af::array sine = af::sqrt(af::max(sine_squared, floor));
+    const af::array on_curve = scores > static_cast<float>(-static_cast<double>(scale) * cos_m);
+    const af::array moved =
+        af::select(on_curve, scores * static_cast<float>(cos_m) - sine * static_cast<float>(sin_m),
+                   scores - static_cast<float>(static_cast<double>(scale) * static_cast<double>(margin) * sin_m));
+    const af::array curve_slope = af::select(
+        sine_squared > floor, static_cast<float>(cos_m) + static_cast<float>(sin_m) * scores / sine, cos_m);
+    AngularMarginScores result;
+    result.scores = af::select(true_class, moved, scores);
+    result.slope = af::select(true_class && on_curve, curve_slope, 1.0);
+    result.scores.eval();
+    return result;
+}
+
+// A cosine is at most 1: a score beyond the scale means the layer before the
+// loss has another scale (or is not a cosine layer), and every sine above
+// would be wrong. One scalar comes back per step, as for the class ids.
+void ValidateScoresWithinScale(const af::array& scores, float scale) {
+    const ScopedArrayFireHostSyncAttribution validation(ArrayFireHostSyncCategory::LossInputValidation, "AngularMargin");
+    if (!af::anyTrue<bool>(af::abs(scores) > 1.01f * scale)) return;
+    throw std::runtime_error("AngularMargin: a prediction is beyond the scale " + std::to_string(scale) +
+                             ". The predictions are scale * cos from a Cosine Dense layer with the same scale");
+}
+
+}  // namespace
+
+Tensor AngularMarginLoss::Forward(const Tensor& predictions, const Tensor& targets) {
+    has_mean_denominator_ = false;
+    const ClassAxisShape shape = ValidateClassAxisPredictions(predictions, "AngularMargin");
+    ValidateClassIndexTargets(targets, shape, "AngularMargin");
+    try {
+        ValidateClassIndexRange(targets, shape.classes, "AngularMargin", &ignore_index_);
+        const size_t rank = predictions.Shape().size();
+        af::array scores = TensorToAf(predictions);
+        const af::array target_ids = TensorToAf(targets);
+        ValidateScoresWithinScale(scores, scale_);
+        if (margin_ > 0.0f) scores = WithAngularMargin(scores, target_ids, rank, scale_, margin_).scores;
+        const auto prepared = PrepareClassIndexCrossEntropy(scores, target_ids, rank, ignore_index_);
+        if (reduction_ == Reduction::None) {
+            af::array each = ClassIndexCrossEntropyPerPosition(scores, prepared);
+            if (rank == 3) each = af::moddims(each, scores.dims(0), scores.dims(1));
+            each.eval();
+            return Tensor::FromSemanticArray(each, shape.unreduced_shape);
+        }
+        const bool mean = reduction_ == Reduction::Mean;
+        af::array loss = ClassIndexCrossEntropyLoss(scores, prepared, mean);
+        loss.eval();
+        if (mean) {
+            af::array denominator = prepared.denominator;
+            denominator.eval();
+            mean_denominator_ = Tensor::FromSemanticArray(denominator, {1});
+            has_mean_denominator_ = true;
+        }
+        return Tensor::FromSemanticArray(loss, {1});
+    } catch (const af::exception& e) {
+        loss_detail::ThrowLossDeviceError("AngularMarginLoss::Forward", e);
+    }
+}
+
+// Made from its arguments alone: the margin may have changed since Forward.
+Tensor AngularMarginLoss::Backward(const Tensor& predictions, const Tensor& targets) {
+    const ClassAxisShape shape = ValidateClassAxisPredictions(predictions, "AngularMargin");
+    ValidateClassIndexTargets(targets, shape, "AngularMargin");
+    try {
+        const size_t rank = predictions.Shape().size();
+        const bool mean = reduction_ == Reduction::Mean;
+        const af::array scores = TensorToAf(predictions);
+        const af::array target_ids = TensorToAf(targets);
+        af::array gradient;
+        if (margin_ > 0.0f) {
+            const auto moved = WithAngularMargin(scores, target_ids, rank, scale_, margin_);
+            const auto prepared = PrepareClassIndexCrossEntropy(moved.scores, target_ids, rank, ignore_index_);
+            gradient = ClassIndexCrossEntropyGradient(moved.scores, prepared, mean) * moved.slope;
+        } else {
+            auto prepared = PrepareClassIndexCrossEntropy(scores, target_ids, rank, ignore_index_);
+            prepared.log_sum_exp.eval();  // as CrossEntropyLoss's Backward finds it: the same kernels, the same bits
+            gradient = ClassIndexCrossEntropyGradient(scores, prepared, mean);
+        }
+        gradient.eval();
+        return Tensor::FromSemanticArray(gradient, predictions.Shape());
+    } catch (const af::exception& e) {
+        loss_detail::ThrowLossDeviceError("AngularMarginLoss::Backward", e);
     }
 }
 

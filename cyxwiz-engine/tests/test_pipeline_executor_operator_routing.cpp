@@ -1278,8 +1278,12 @@ void CheckSqlPartQueries() {
         cyxwiz::SqlPreviewWorker worker;
         worker.Submit([&](cyxwiz::SqlTransform& active) noexcept {
             started.set_value();
-            const bool released = gate.wait_for(5s) == std::future_status::ready;
-            cancelled.set_value(released && active.Run(sql, {{"input", input}}).cancelled);
+            bool stopped = false;
+            if (gate.wait_for(5s) == std::future_status::ready) {
+                const auto r = active.Run(sql, {{"input", input}});
+                stopped = r.cancelled;
+            }
+            cancelled.set_value(stopped);
         });
         Check(started.get_future().wait_for(5s) == std::future_status::ready, "preview worker started");
         const auto start = std::chrono::steady_clock::now();

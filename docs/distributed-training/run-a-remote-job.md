@@ -5,7 +5,7 @@ type: how-to
 area: remote
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: remote
 last_reviewed: 2026-12-15
 related:

@@ -104,6 +104,7 @@ private:
     void RenderTableChoices();
     void RenderHeader(const TestingMetrics& m);
     void RenderOverview();
+    void RenderPairScores();
     void RenderMatrix();
     void RenderClasses();
     void RenderPositiveClass(const TestingMetrics& m);

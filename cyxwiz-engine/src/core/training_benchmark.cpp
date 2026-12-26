@@ -2,6 +2,7 @@
 
 #include "compute_runtime_paths.h"
 #include "execution_device_preferences.h"
+#include "gcc_diagnostics.h"
 #include "graph_training_job.h"
 #include "training_trace_collector.h"
 #include "training_scratch_directory.h"
@@ -60,6 +61,8 @@ std::string UtcNow() {
 // Seeded token windows in the format the Engine's Token Windows step writes
 // (list<int64> of context + 1 ids, window bounds, frozen vocabulary in the
 // schema metadata). Ids avoid the special tokens.
+// Arrow's builders inlined here: GCC -Warray-bounds false positive.
+CYXWIZ_GCC_IGNORE_BEGIN("-Warray-bounds")
 bool WriteSyntheticTokenWindows(const fs::path& path, int rows, std::string& error) {
     Vocabulary vocabulary;
     vocabulary.SetVocabulary({});  // the special tokens take the first ids
@@ -126,6 +129,7 @@ bool WriteSyntheticTokenWindows(const fs::path& path, int rows, std::string& err
     }
     return (*out)->Close().ok();
 }
+CYXWIZ_GCC_IGNORE_END
 
 json ToJson(const TrainingBenchmarkResult& r) {
     return {{"ok", r.ok},

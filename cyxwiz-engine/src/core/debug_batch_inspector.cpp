@@ -27,6 +27,7 @@ bool IsClassificationLoss(gui::NodeType loss_type) {
            loss_type == gui::NodeType::BCELoss ||
            loss_type == gui::NodeType::BCEWithLogits ||
            loss_type == gui::NodeType::NLLLoss ||
+           loss_type == gui::NodeType::AngularMarginLoss ||
            loss_type == gui::NodeType::PreferencePairLoss;
 }
 

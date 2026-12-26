@@ -422,7 +422,7 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
 std::vector<std::string> ArrowDatasetBatcher::ClassNames() const {
     // A continuous target's columns hold values, not classes.
     if (!target_form_ || (*target_form_ == TargetForm::Float && !label_col_indices_.empty())) return {};
-    if (label_policy_ && !label_policy_->classes.empty()) return label_policy_->classes;
+    if (label_policy_ && !label_policy_->classes.empty()) return label_policy_->AllClassNames();
     // Class numbers from a Text Tokenizer carry their names.
     const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
     const auto field = schema && !label_column_.empty() ? schema->GetFieldByName(label_column_) : nullptr;

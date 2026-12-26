@@ -5,7 +5,7 @@ type: reference
 area: server-and-cloud
 audience: operator
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: server-and-cloud
 last_reviewed: 2026-11-25
 related:
@@ -94,10 +94,10 @@ network:
   p2p_secret_file: p2p.secret                 # relative to this file's folder
   ipc_address: localhost:50054
   p2p_address: 0.0.0.0:50052
-  terminal_address: 0.0.0.0:50053
   node_service_address: 0.0.0.0:50055
-  deployment_address: 0.0.0.0:50056
-  inference_address: 0.0.0.0:50057
+  deployment_address: 127.0.0.1:50056
+  inference_address: 127.0.0.1:50057
+  http_api_address: 127.0.0.1
   http_api_port: 8082
   enable_tls: false
   cert_path: ""
@@ -118,7 +118,7 @@ logging:
 | `network.server_ca_file` | empty | A private CA's certificate; empty trusts the system's roots |
 | `network.central_server`, `network.auth_api_url` | `localhost:50051`, `http://127.0.0.1:3002/api` | Used only while `cyxwiz_server` is empty |
 | `network.p2p_secret_file` | empty (required) | The file holding the P2P secret. A secret written into the config as `network.p2p_secret` is not read; the daemon logs an error. |
-| `network.*_address`, `network.http_api_port` | as above | The services the daemon opens; see [Ports](../ports.md) |
+| `network.*_address`, `network.http_api_port` | as above | The services the daemon opens. `127.0.0.1` answers this machine only, `0.0.0.0` every network; see [Ports](../ports.md) before you open one |
 | `network.enable_tls`, `cert_path`, `key_path`, `ca_path` | off | TLS for the node service (port 50055) |
 | `deployment.models_directory` | `./models` | Where the **Models** page looks for model files |
 | `logging.level`, `logging.file` | `info`, `./logs/server-node.log` | The log level and file |

@@ -16,6 +16,7 @@
 #include "../core/data_input_presentation.h"
 #include "../core/arrow_dataset.h"
 #include "../core/data_registry.h"
+#include "../core/graph_topology_utils.h"
 #include "../core/image_index.h"
 #include "../core/label_column_resolver.h"
 #include "../core/normalize_statistics.h"
@@ -110,7 +111,13 @@ void DataInputDialog::SetSource(const std::string& path) {
                 break;
             case data_input::FolderKind::Audio:
                 file_category_ = FileCategory::Audio;
-                if (folder_scan_.class_names.empty()) audio_layout_ = AudioLayout::FlatWithCSV;
+                // A flat folder: noises or rooms have no labels to ask for.
+                if (folder_scan_.class_names.empty())
+                    audio_layout_ = node_editor_ && node_ &&
+                                            cyxwiz::RecordingsInputIds(node_editor_->GetNodes(), node_editor_->GetLinks())
+                                                .count(node_->id)
+                                        ? AudioLayout::NoLabels
+                                        : AudioLayout::FlatWithCSV;
                 break;
             case data_input::FolderKind::Text:
                 file_category_ = FileCategory::Text;
@@ -702,11 +709,18 @@ void DataInputDialog::RenderImageClassNames() {
 void DataInputDialog::RenderAudioLoading() {
     const auto& t = cyxwiz::ui::CurrentTokens();
     FieldLabel("Labels from");
-    static const char* kFrom[] = {"Class folders", "Flat folder + labels CSV"};
-    int from = audio_layout_ == AudioLayout::FlatWithCSV ? 1 : 0;
-    if (cyxwiz::ui::SegmentedControl("##audio_labels_from", kFrom, 2, &from)) {
-        audio_layout_ = from == 1 ? AudioLayout::FlatWithCSV : AudioLayout::ClassSubdirs;
+    static const char* kFrom[] = {"Class folders", "Flat folder + labels CSV", "No labels"};  // AudioLayout's order
+    int from = static_cast<int>(audio_layout_);
+    if (cyxwiz::ui::SegmentedControl("##audio_labels_from", kFrom, 3, &from)) {
+        audio_layout_ = static_cast<AudioLayout>(from);
         has_changes_ = true;
+    }
+    if (audio_layout_ == AudioLayout::NoLabels) {
+        ImGui::SetCursorPosX(kLabelWidth);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.text_dim, "Every recording in the folder and the folders inside it: for the Noise and Rooms "
+                                       "pins of an Audio Augmentation.");
+        ImGui::PopTextWrapPos();
     }
     if (audio_layout_ == AudioLayout::FlatWithCSV) {
         FieldLabel("Labels CSV");
@@ -813,7 +827,8 @@ void DataInputDialog::RenderAudioLoading() {
                          cyxwiz::kWholeClipLengthReaders + " read.")
                             .c_str());
     // No feature node: the model reads the raw waveform, and the card says so;
-    // a feature node whose settings are wrong gives no frame line.
+    // a feature node whose settings are wrong gives no frame line, and neither
+    // do the recordings of an Audio Augmentation's pin.
     cyxwiz::AudioPreprocessingConfig feature;
     int feature_id = -1;
     const audio_view::FeatureAfterInput after =
@@ -828,7 +843,10 @@ void DataInputDialog::RenderAudioLoading() {
     if (clip_key != audio_clip_view_for_) {
         audio_clip_view_for_ = clip_key;
         audio_clip_view_ = audio_view::MakeClipView(clip_mode_, duration_sec_, sample_rate_, facts,
-                                                    after == audio_view::FeatureAfterInput::Invalid ? nullptr : &feature);
+                                                    after == audio_view::FeatureAfterInput::Invalid ||
+                                                            after == audio_view::FeatureAfterInput::Recordings
+                                                        ? nullptr
+                                                        : &feature);
     }
     const audio_view::ClipView& clip = audio_clip_view_;
     if (clip.shows_length) {
@@ -885,8 +903,28 @@ void DataInputDialog::RenderPreprocessingNodes() {
     if (!node_editor_ || !node_) {
         ImGui::TextDisabled(text ? "A Text Tokenizer node after this input tokenizes the text."
                             : image ? "A Resize node after the Data Loader sets the image size."
-                                    : "A Mel Spectrogram, Spectrogram or MFCC node makes the audio features.");
+                                    : "A feature node (Mel Spectrogram, MFCC, ...) makes the audio features.");
         return;
+    }
+    // Recordings for an Audio Augmentation's pins: no other node prepares them.
+    if (!text && !image) {
+        const auto links = cyxwiz::RecordingsLinks(node_editor_->GetNodes(), node_editor_->GetLinks());
+        const auto link = std::find_if(links.begin(), links.end(), [&](const auto& l) { return l.from->id == node_->id; });
+        if (link != links.end() &&
+            cyxwiz::RecordingsInputIds(node_editor_->GetNodes(), node_editor_->GetLinks()).count(node_->id)) {
+            const int reader = link->to->id;
+            ImGui::TextColored(t.text_dim, "%s", link->pin->name == cyxwiz::kRoomsPin ? "Rooms for" : "Noise for");
+            ImGui::SameLine();
+            ImGui::TextUnformatted(link->to->name.c_str());
+            ImGui::SameLine();
+            const bool focus = cyxwiz::ui::LinkButton("Show on canvas");
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("It reads every recording whole, at the sample rate of the clips it changes. The sample "
+                                "rate and the clip length set here do not change that.");
+            ImGui::PopTextWrapPos();
+            if (focus) node_editor_->FocusNode(reader);
+            return;
+        }
     }
     // What this kind of data needs from its nodes (TOFIX129 B-8, B-9).
     const auto wanted = [&](NodeType type) {
@@ -894,8 +932,7 @@ void DataInputDialog::RenderPreprocessingNodes() {
             return type == NodeType::TextTokenizer || type == NodeType::TFIDFVectorizer ||
                    type == NodeType::CountVectorizer || type == NodeType::WordEmbeddings;
         if (image) return type == NodeType::Resize || type == NodeType::Normalize;
-        return type == NodeType::Spectrogram || type == NodeType::MelSpectrogram || type == NodeType::MFCC ||
-               type == NodeType::Normalize;
+        return cyxwiz::IsAudioFeatureNode(type) || type == NodeType::Normalize;
     };
     const auto& nodes = node_editor_->GetNodes();
     const auto& links = node_editor_->GetLinks();
@@ -964,7 +1001,7 @@ void DataInputDialog::RenderPreprocessingNodes() {
                     facts = "mean " + param(*n, "mean") + ", std " + param(*n, "std");
                 }
                 break;
-            default: {  // Spectrogram, Mel Spectrogram, MFCC
+            default: {  // an audio feature node
                 role = "Features";
                 cyxwiz::AudioPreprocessingConfig feature;
                 if (cyxwiz::ReadAudioFeatureNode(*n, feature).empty())
@@ -996,7 +1033,7 @@ void DataInputDialog::RenderPreprocessingNodes() {
         ImGui::TextColored(t.warning, "No Resize yet: images of different sizes cannot share a batch.");
         if (cyxwiz::ui::LinkButton("Add a Resize")) node_editor_->AddModelInputStepAfter(node_->id, NodeType::Resize);
     } else if (!text && !image && found.empty()) {
-        ImGui::TextColored(t.warning, "No feature node yet: the model cannot read raw audio.");
+        ImGui::TextColored(t.text_dim, "No feature node: the model reads the raw waveform.");
         if (cyxwiz::ui::LinkButton("Add Mel Spectrogram"))
             node_editor_->AddModelInputStepAfter(node_->id, NodeType::MelSpectrogram);
         ImGui::SameLine();

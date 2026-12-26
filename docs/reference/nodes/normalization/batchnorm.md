@@ -5,7 +5,7 @@ type: reference
 area: graph-editor
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: graph-editor
 last_reviewed: 2026-11-25
 generated: true
@@ -87,6 +87,7 @@ Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/cats_dogs_classifier_v2.cyxgraph`: Cats vs Dogs Image Classifier v2
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
+- `examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph`: audio_speaker_verification
 - `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)
 - `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
 

@@ -75,6 +75,21 @@ std::string LinearModule::GetName() const {
 }
 
 // ============================================================================
+// CosineDenseModule Implementation
+// ============================================================================
+
+CosineDenseModule::CosineDenseModule(size_t in_features, size_t classes, float scale)
+    : layer_(std::make_unique<CosineDenseLayer>(in_features, classes, scale)) {}
+
+Tensor CosineDenseModule::Forward(const Tensor& input) {
+    return layer_->Forward(input);
+}
+
+Tensor CosineDenseModule::Backward(const Tensor& grad_output) {
+    return layer_->Backward(grad_output);
+}
+
+// ============================================================================
 // TimeDistributedDenseModule Implementation
 // ============================================================================
 

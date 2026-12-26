@@ -1,8 +1,10 @@
+#include "../core/audio_features.h"
 #include "../core/fitted_state_link.h"
 #include "../core/frozen_layers.h"
 #include "../core/image_cv_steps.h"
 #include "properties_parameter_rules.h"
 #include "../core/normalize_statistics.h"
+#include "../core/speaker_layers.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -145,6 +147,18 @@ bool ShouldHideGenericParameter(
         return !repeats && none;
     }
 
+    if (cyxwiz::IsAudioFeatureNode(type)) {
+        // PCEN's numbers with PCEN, Top dB with dB, the share with the
+        // rolloff (TOFIX251 251.21c mockup). An MFCC has only dB and the log.
+        const auto text = [&node](const char* name) {
+            const auto it = node.parameters.find(name);
+            return it == node.parameters.end() ? std::string() : it->second;
+        };
+        if (param.name.rfind("pcen_", 0) == 0) return text("scale") != cyxwiz::kAudioPcenWord;
+        if (param.name == "top_db") return !text("scale").empty() && text("scale") != "db";
+        if (param.name == "rolloff_share") return text("spectral_rolloff") != "true";
+    }
+
     if (type == NodeType::TD3 && param.name == "action_noise_std") {
         // The noise's std: only with Gaussian noise
         const auto it = node.parameters.find("action_noise");
@@ -164,6 +178,15 @@ bool ShouldHideGenericParameter(
         if (param.name == "reduction") return exact;
         if (param.name == "squeeze_channels") return !exact;
     }
+
+    // Only the rows the chosen mode reads (speaker_layers.h): a typed number of
+    // classes, a split of rows' Stratified, a typed threshold's pairs.
+    if (type == NodeType::CosineDense && param.name == cyxwiz::kCosineClassCountParameter) {
+        const auto it = node.parameters.find(cyxwiz::kCosineClassesParameter);
+        return it == node.parameters.end() || it->second != cyxwiz::kCosineClassesTyped;
+    }
+    if (type == NodeType::DataSplit && param.name == "stratified") return cyxwiz::SplitsWholeClasses(node.parameters);
+    if (type == NodeType::PairMetrics && param.name == "threshold") return cyxwiz::ComparesEveryPair(node.parameters);
 
     if (type == NodeType::AdvancedAugment) {
         // Only the chosen method's fields (TOFIX178 1.6b).

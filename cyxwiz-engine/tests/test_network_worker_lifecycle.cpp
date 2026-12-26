@@ -1,4 +1,6 @@
-// TOFIX254 B9. Real streaming RPCs over a socket-free in-process channel.
+// TOFIX254 B9. Real streaming RPCs over a socket-free in-process channel; the
+// connection retries wait on a client channel nobody answers, because an
+// in-process channel has no connection to wait for and gRPC aborts.
 #include "network/datastream_client.h"
 #include "network/p2p_client.h"
 #include "network/reservation_client.h"
@@ -41,8 +43,8 @@ struct NetworkWorkerTestAccess {
             client.connected_ = true;  // Success racing with cancellation.
         });
     }
-    static void Retry(ReservationClient& client, const std::shared_ptr<grpc::Channel>& channel) {
-        client.BeginConnect("in-process", channel);
+    static void Retry(ReservationClient& client) {
+        client.BeginConnect("nobody", grpc::CreateChannel("127.0.0.1:1", grpc::InsecureChannelCredentials()));
     }
     static void Attach(ReservationClient& client, const std::shared_ptr<grpc::Channel>& channel) {
         client.channel_ = channel;
@@ -176,12 +178,12 @@ void TestBatches(const std::shared_ptr<grpc::Channel>& channel) {
     }
 }
 
-void TestReservations(const std::shared_ptr<grpc::Channel>& channel) {
+void TestReservations() {
     for (bool pending : {false, true}) {
         network::ReservationClient client;
         Access::SeedConnect(client, pending);
-        Access::Retry(client, channel);
-        Access::Retry(client, channel);
+        Access::Retry(client);
+        Access::Retry(client);
         client.Disconnect();
         Check(Access::Joined(client) && !client.IsConnected(), "disconnect after reservation retries");
     }
@@ -261,7 +263,7 @@ int main() {
         auto channel = server->InProcessChannel(grpc::ChannelArguments{});
         TestTraining(channel);
         TestBatches(channel);
-        TestReservations(channel);
+        TestReservations();
         TestReservationShutdown(channel, reservations);
         server->Shutdown();
         Check(!batches.timed_out, "stopped batch RPC must cancel before the peer times out");

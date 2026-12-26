@@ -3,6 +3,7 @@
 #include "frozen_layers.h"
 #include "graph_compiler.h"
 #include "loss_node_types.h"
+#include "noise_removal.h"
 #include "normalization_regularization_configuration_policy.h"
 #include "recurrent_configuration_policy.h"
 #include "sequence_conv_section.h"
@@ -10,6 +11,7 @@
 #include "sequence_pool_layers.h"
 #include "sha256_digest.h"
 #include "spatial_layer_shapes.h"
+#include "speaker_layers.h"
 #include "spatial_sequential_head.h"
 #include "training_parameter_contract.h"
 #include "transformer_configuration_policy.h"
@@ -301,6 +303,17 @@ LayerState StateOf(const TrainingConfiguration& config, const CompiledLayer& lay
             }
             break;
         }
+        case T::AttentivePool: {
+            const AttentivePoolSettings settings = ResolveAttentivePool(layer.parameters);
+            weight("attention_weight", Shape({settings.attention_size, Times(width, size_t{settings.context ? 3u : 1u})}));
+            weight("attention_bias", Shape({settings.attention_size}));
+            weight("score_weight", Shape({width, settings.attention_size}));
+            weight("score_bias", Shape({width}));
+            break;
+        }
+        case T::CosineDense:
+            weight("weight", Shape({Known(layer.units > 0 ? static_cast<size_t>(layer.units) : 0), width}));
+            break;
         default:
             state.known = layer.type != T::PluginCustom && !frozen::LayerNodeHoldsWeights(layer.type);
             break;
@@ -343,6 +356,7 @@ struct Reader {
     size_t unit = 0;
     size_t slot = 0;  // the reading unit's input or loss, by position
     bool gives_gradient = false;
+    bool loss = false;  // a loss in that unit's place, not the unit itself
 };
 
 struct Flow {
@@ -458,6 +472,7 @@ private:
             if (on_paths_ && layer.input_shape.size() == 2 &&
                 (layer.type == T::Conv1D || BuildsSequenceBatchNorm(config_, i)))
                 channels = Known(layer.input_shape[1]);
+            if (spatial::SqueezesSequenceSteps(layer.type, layer.input_shape)) channels = Known(layer.input_shape[1]);
 
             Width width = InputWidth(layer);
             if (const auto rows = i == 0 ? ChainRowsAsSteps(config_) : std::vector<size_t>{}; !rows.empty()) {
@@ -546,8 +561,12 @@ private:
     void ReadBatch(CutValueKind kind, const std::string& part, const Reader& reader) {
         Flow& flow = FlowFor(kind, std::nullopt, 0, part);
         if (kind != CutValueKind::Lengths)
-            if (const CompiledFieldPin* field = config_.FieldNamed(part)) flow.value.dtype = field->dtype;
-        if (kind == CutValueKind::Input && part == kInputPart) flow.value.sample_shape = KnownShape(config_.input_shape);
+            if (const CompiledFieldPin* field = config_.FieldNamed(part)) {
+                flow.value.dtype = field->dtype;
+                flow.value.sample_shape = KnownShape(field->sample_shape);
+            }
+        const bool features = part == kInputPart || (part == kSpeechAudioField && UsesSoundTargets(config_));
+        if (kind == CutValueKind::Input && features) flow.value.sample_shape = KnownShape(config_.input_shape);
         flow.readers.push_back(reader);
     }
 
@@ -555,9 +574,12 @@ private:
     bool GivesGradient(size_t unit, size_t slot) const {
         switch (contract_.units[unit].type) {
             case T::MonotonicAlignment:
+            case T::DurationAverage:
             case T::TensorCompare:
             case T::TensorLogicalMask: return false;
             case T::LengthRegulator: return slot == 0;  // not its durations
+            case T::ApplyMask:  // the sound's only from another Apply Mask
+                return slot == 0 || sources_[unit].layer->parameters.at(kSoundGradientParameter) == "true";
             default: return true;
         }
     }
@@ -584,9 +606,9 @@ private:
                 if (pin == pins.end()) break;
                 return {unit->second, static_cast<size_t>(pin - pins.begin()), {}};
             }
-            if (node_id == config_.field_node_id)
-                for (const auto& field : config_.fields)
-                    if (field.pin_id == pin_id) return {std::nullopt, 0, field.name};
+            // The Data Loader's parts, and a Pitch node's two of its own.
+            for (const auto& field : config_.fields)
+                if (plan.NodeOf(field) == node_id && field.pin_id == pin_id) return {std::nullopt, 0, field.name};
             if (node_id == plan.data_node_id)
                 return {std::nullopt, 0, pin_id == plan.label_pin_id ? kLabelsPart : kInputPart};
             const auto edge = std::find_if(plan.edges.begin(), plan.edges.end(),
@@ -635,11 +657,15 @@ private:
                 FlowFor(CutValueKind::Lengths, unit_of_layer_.at(*made_by[i]), 0, config_.layers[*made_by[i]].frames_part)
                     .readers.push_back({unit, 0, false});
             }
-            // The two layers that take the tokens' and the frames' lengths by
+            // The layers that take the tokens' or the frames' lengths by
             // slot, as RouteSequenceLengths gives them.
             if (layer.type == T::MonotonicAlignment) {
                 for (const char* part : {kSpeechTextField, kSpeechAudioField})
                     if (config_.FieldNamed(part)) ReadLengths(unit, part);
+            } else if (layer.type == T::DurationAverage) {
+                if (text) ReadLengths(unit, kSpeechTextField);
+            } else if (layer.type == T::ApplyMask) {
+                if (config_.FieldNamed(kSoundPart)) ReadLengths(unit, kSoundPart);
             } else if (MakesSequenceLengths(config_, i)) {
                 const auto& reaching = fields[i];
                 const bool reads_text = text && std::find(reaching.begin(), reaching.end(), *text) != reaching.end();
@@ -682,7 +708,7 @@ private:
                 ReadBatch(CutValueKind::Target, loss.target_part, {loss.unit, l, false});
                 if (loss.target_part == kLabelsPart) DescribeLabels(compiled);
             }
-            ReadOutput(loss.prediction_unit, prediction.output, OutputKind(loss.prediction_unit), {loss.unit, l, true});
+            ReadOutput(loss.prediction_unit, prediction.output, OutputKind(loss.prediction_unit), {loss.unit, l, true, true});
 
             loss.reads_target_lengths = compiled.target_padded && LossReadsTargetLengths(compiled.type);
             if (loss.reads_target_lengths)  // made durations are padded as the text is
@@ -720,7 +746,7 @@ private:
                 const auto& from = flow.value.from_unit;
                 if (!from || *from >= u || !trains[*from]) continue;
                 for (const Reader& reader : flow.readers)
-                    if (reader.unit == u && reader.gives_gradient) trains[u] = true;
+                    if (reader.unit == u && reader.gives_gradient && !reader.loss) trains[u] = true;
             }
         }
         return trains;

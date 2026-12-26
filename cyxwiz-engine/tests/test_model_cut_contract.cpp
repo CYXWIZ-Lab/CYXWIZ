@@ -7,6 +7,7 @@
 #include "cross_attention_graph_test_util.h"
 #include "example_graph_test_util.h"
 #include "layer_family_graph_test_util.h"
+#include "noise_removal_graph_test_util.h"
 #include "paired_speech_graph_test_util.h"
 #include "preference_model_test_util.h"
 
@@ -241,8 +242,8 @@ void CheckExamples() {
     // Three need the length of a loaded clip, one the word vectors file.
     Check(outcome["not built"].size() <= 4, "at most 4 examples compile and cannot be built without their data");
     // Analyses without a loss, graphs that are wrong on purpose, an extension that is not installed,
-    // a speech graph whose clips are not loaded.
-    Check(outcome["does not compile"].size() <= 14, "at most 14 examples do not compile without their data");
+    // four audio graphs whose clips are not loaded.
+    Check(outcome["does not compile"].size() <= 17, "at most 17 examples do not compile without their data");
     std::cout << files.size() << " examples, " << tally.tensors << " tensors compared, " << tally.unknown_shapes
               << " of unknown shape\n";
 }
@@ -293,7 +294,8 @@ void CheckEveryLayer() {
     for (const T type : {T::Dense, T::PReLU, T::LSTM, T::GRU, T::RNN, T::TransformerEncoder, T::TransformerDecoder,
                          T::CyxTransformerDecoder, T::MultiHeadAttention, T::LinearAttention, T::PositionalEncoding,
                          T::BatchNorm, T::LayerNorm, T::GroupNorm, T::InstanceNorm, T::Conv1D, T::Conv2D,
-                         T::DepthwiseConv2D, T::ConvTranspose2D, T::SqueezeExcitation})
+                         T::DepthwiseConv2D, T::ConvTranspose2D, T::SqueezeExcitation, T::AttentivePool,
+                         T::CosineDense})
         Check(tally.types.count(type) == 1, "no graph here compares layer type " + std::to_string(static_cast<int>(type)));
     std::cout << tally.tensors << " tensors compared, " << tally.unknown_shapes << " of unknown shape\n";
 }
@@ -476,6 +478,55 @@ void CheckSpeech() {
           "a loss on made targets is where both its sides are");
     Check(Says(MayRecomputeUnit(a, aligner), CutVerdict::WithCare, "makes the targets of 'Duration loss"),
           "the made targets must be kept");
+
+    // Pitch's two parts leave by its own pins, not the Data Loader's; no
+    // gradient goes back through the average of them, so what reads it gets
+    // values nothing is trained by.
+    auto pitch_graph = AlignerGraph();
+    AddPitch(pitch_graph.g, pitch_graph.decoder);
+    const auto pitch_config = test::paired_graph::Compile(pitch_graph.g);
+    Check(!pitch_config.HasErrors(), "the pitch graph compiles: " + ErrorsOf(pitch_config));
+    const auto p = Describe("pitch", pitch_config);
+    const size_t average = UnitNamed(p, "Pitch average");
+    Check(p.units[average].reads_lengths, "the average reads the text's lengths");
+    const auto crossing = [&](size_t unit, const std::string& mention) {
+        std::vector<std::string> lines;
+        for (const auto& value : p.cuts[unit - 1].crossing)
+            if (const std::string text = ValueText(p, value); text.find(mention) != std::string::npos) lines.push_back(text);
+        return Joined(lines);
+    };
+    const std::string into = crossing(average, "'Pitch average'");
+    Check(into.find("input pitch ") != std::string::npos && into.find("input voiced ") != std::string::npos &&
+              into.find("lengths text ") != std::string::npos && into.find("input audio ") == std::string::npos,
+          "the average reads the pitch, the voiced frames and the text's lengths: " + into);
+    const std::string out = crossing(UnitNamed(p, "Pitch conv"), " 'Pitch average' ");
+    Check(!out.empty() && out.find("gradient") == std::string::npos, "nothing before the average is trained by it: " + out);
+}
+
+// Apply Mask reads the noisy sound itself, which no layer before it needs: a
+// cut anywhere before it takes the sound along, and no gradient goes back to it.
+void CheckNoiseRemoval() {
+    using namespace test::noise_graph;
+    InstallRecordings();
+    const NoiseRemoval n = NoiseRemovalGraph();
+    const auto config = test::noise_graph::Compile(n.g);
+    Check(!config.HasErrors(), "the noise removal graph compiles: " + ErrorsOf(config));
+    const auto c = Describe("noise removal", config);
+    const auto crosses = [&](const std::string& before, const std::string& line) {
+        std::vector<std::string> lines;
+        for (const auto& value : c.cuts[UnitNamed(c, before) - 1].crossing) lines.push_back(ValueText(c, value));
+        Check(std::find(lines.begin(), lines.end(), line) != lines.end(),
+              "before '" + before + "' crosses " + line + ": " + Joined(lines));
+    };
+    crosses("Cleaned sound", "activation 'Sigmoid' [63,65] gradient -> 'Cleaned sound'");
+    crosses("Cleaned sound", "lengths sound [] -> 'Cleaned sound'");
+    for (const char* before : {"Bins", "Cleaned sound"}) {
+        crosses(before, "input sound [2000,1] -> 'Cleaned sound'");
+        crosses(before, "target clean [2000,1] -> 'Cleaned sound'");
+    }
+    Check(c.units[UnitNamed(c, "Cleaned sound")].reads_lengths && c.losses.size() == 2 && c.losses[0].reads_target_lengths &&
+              c.losses[1].reads_target_lengths,
+          "the mask and both losses read each clip's own samples");
 }
 
 void CheckFingerprint() {
@@ -581,8 +632,9 @@ int main() {
     run("fingerprint", CheckFingerprint);
     run("refusals", CheckRefusals);
     run("versions", CheckVersions);
-    // Last: it tells the compiler of a speech set under every name.
+    // Last: they tell the compiler of a speech set, and of recordings, under every name.
     run("speech", CheckSpeech);
+    run("noise removal", CheckNoiseRemoval);
     std::cout << checks << " checks, " << failures << " failed\n";
     return failures == 0 ? 0 : 1;
 }

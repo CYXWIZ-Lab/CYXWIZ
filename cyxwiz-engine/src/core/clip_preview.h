@@ -18,6 +18,22 @@
 
 namespace cyxwiz::clip {
 
+// A recording a window was given (Clean a Recording), by its header alone: no
+// sound is decoded.
+struct Recording {
+    std::filesystem::path file;
+    std::string error;    // why it cannot be read, with the way out; the rest but `file` and `name` is empty then
+    std::string name;     // the file's
+    std::string facts;    // "2.63 s · 48000 Hz · stereo"; one channel, and a length the header does not say, are left out
+    AudioFileHeader header;
+    double Seconds() const {  // below 0: the header does not say
+        return header.frames >= 0 && header.sample_rate > 0 ? static_cast<double>(header.frames) / header.sample_rate
+                                                            : -1.0;
+    }
+};
+// Never throws.
+Recording ReadRecording(const std::filesystem::path& file);
+
 // The most of a recording that is decoded, drawn and played.
 inline constexpr int kShownSeconds = 60;
 

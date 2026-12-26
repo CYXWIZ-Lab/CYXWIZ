@@ -103,4 +103,13 @@ TaskCheckResult RunTaskCheck(const TaskCheckSpec& spec, std::stop_token stop = {
 // place of the bounds an action does not have; for discrete actions, the choice.
 std::vector<float> TaskCheckActions(const plugin::PluginEnvironmentInfo& info, int copies, int which);
 
+// An action's bounds as finite numbers. The largest float is how some
+// environments write "no bound"; a learner's first actions for one are around 0
+// and a few units wide, so that is what stands in.
+struct ActionRange {
+    double low = 0.0, high = 0.0;
+    bool stands_in = false;  // a bound is not the environment's
+};
+ActionRange FiniteActionRange(float low, float high);
+
 }  // namespace cyxwiz::rl

@@ -13,6 +13,7 @@
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/resume_run_presentation.h"
+#include "../src/core/sound_gain.h"
 #include "../src/core/training_checkpoint.h"
 
 #include <cyxwiz/optimizers/sgd.h>
@@ -23,6 +24,7 @@
 #include <map>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -69,7 +71,7 @@ std::vector<gui::NodeLink> Links() {
 // planned, batch 8, SGD, seeded and order-exact.
 void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epoch, int next_batch,
           const std::string& fingerprint, std::vector<cyxwiz::TrainingRunPlan::Loss> losses = {},
-          const std::string& graph_json = {}) {
+          const std::string& graph_json = {}, const std::string& measure = {}) {
     auto layers = std::make_shared<cyxwiz::SequentialModel>();
     layers->Add<cyxwiz::LinearModule>(4, 3);
     cyxwiz::SequentialExecutableModel model(layers);
@@ -92,6 +94,12 @@ void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epo
     for (int e = 0; e < completed_epoch; ++e) {
         runtime.loss_history.push_back(1.0f - 0.1f * e);
         runtime.val_loss_history.push_back(1.1f - 0.1f * e);
+    }
+    if (!measure.empty()) {
+        runtime.measure = measure;
+        for (int e = 0; e < completed_epoch; ++e) runtime.val_measure_history.push_back(6.0f + 0.5f * e);
+        runtime.measure_history = runtime.val_measure_history;
+        runtime.best_val_measure = 7.5f;
     }
     // A resume checkpoint names the run's best (a resume adopts it).
     if (kind == cyxwiz::CheckpointKind::Resume) runtime.best = cyxwiz::TrainingBestRecord{"best-0002", "id", "", 2, 0.9f};
@@ -330,6 +338,25 @@ int main() {
         }
     }
 
+    // A run judged by its own measure says how good its best was by it.
+    {
+        const fs::path judged = work / "judged";
+        Save(judged / "train-1" / cyxwiz::TrainingResumeCheckpointName(4, 0), cyxwiz::CheckpointKind::Resume, 3, 0, graph_a,
+             {}, {}, cyxwiz::kSiSdrGainKey);
+        const auto list = cyxwiz::BuildResumeRunList(judged, now);
+        std::string best, last_gain, last_loss;
+        if (!list.rows.empty())
+            for (const auto& [label, value] : list.rows.front().details) {
+                if (label == "Best so far") best = value;
+                if (label == "Last validation SI-SDR gain") last_gain = value;
+                if (label == "Last validation loss") last_loss = value;
+            }
+        Check(best == "best-0002 (validation SI-SDR gain +7.5 dB)",
+              "the best is judged by the run's measure (" + best + ")");
+        Check(last_gain == "+7.0 dB" && !last_loss.empty(),
+              "the last epoch has both its measure and its loss (" + last_gain + ", " + last_loss + ")");
+    }
+
     // The graph changed since: the refusal is the executor's own words.
     {
         cyxwiz::ResumeRunRequest changed = now;
@@ -405,6 +432,55 @@ int main() {
         const auto mismatched = cyxwiz::BuildResumeRunList(forged, opened);
         Check(mismatched.rows.size() == 1 && !mismatched.rows.front().can_resume,
               "a manifest fingerprint that is not its own graph's is compared as recorded");
+    }
+    // A checkpoint saved before a node type gained inputs (an Audio
+    // Augmentation's Noise and Rooms): every pin id after them moved. The
+    // unchanged graph resumes it; one with a link at another input does not.
+    {
+        const auto graph = [](std::vector<int> inputs, int first_after) {
+            std::vector<gui::MLNode> nodes(3);
+            const gui::NodeType types[] = {gui::NodeType::DataInput, gui::NodeType::AudioAugmentation,
+                                           gui::NodeType::Dense};
+            for (int i = 0; i < 3; ++i) nodes[i].id = i + 1, nodes[i].type = types[i], nodes[i].name = "n" + std::to_string(i);
+            nodes[0].parameters["dataset_name"] = "voices";  // counted by the oldest rule only
+            const auto pin = [](int id) { gui::NodePin p; p.id = id; return p; };
+            nodes[0].outputs = {pin(1)};
+            for (const int id : inputs) nodes[1].inputs.push_back(pin(id));
+            nodes[1].outputs = {pin(first_after)};
+            nodes[2].inputs = {pin(first_after + 1)};
+            return nodes;
+        };
+        const auto wires = [](int into, int out) {
+            std::vector<gui::NodeLink> links(2);
+            links[0].id = 1, links[0].from_node = 1, links[0].from_pin = 1, links[0].to_node = 2, links[0].to_pin = into;
+            links[1].id = 2, links[1].from_node = 2, links[1].from_pin = out, links[1].to_node = 3, links[1].to_pin = out + 1;
+            return links;
+        };
+        const auto trained = graph({2}, 3);
+        auto without_pins = trained;  // counts the ids, as the rule before did
+        for (auto& node : without_pins) node.inputs.clear(), node.outputs.clear();
+        auto document = nlohmann::json::parse(GraphJson(trained, wires(2, 3)));
+        for (auto& link : document["links"]) link["from_pin_index"] = 0, link["to_pin_index"] = 0;
+        int run = 0;
+        for (const std::string& recorded :
+             {cyxwiz::TrainingGraphFingerprint(without_pins, wires(2, 3)),
+              cyxwiz::EarlierTrainingGraphFingerprint(trained, wires(2, 3))}) {
+            const fs::path before = work / ("fewer-inputs-" + std::to_string(run++));
+            Save(before / "train-1" / cyxwiz::TrainingResumeCheckpointName(1, 0), cyxwiz::CheckpointKind::Resume, 0, 0,
+                 recorded, {}, document.dump(4));
+            auto opened = cyxwiz::ResumeRequestFromGraph(graph({2, 3, 4}, 5), wires(2, 5));
+            opened.batch_size = 8;  // the checkpoints' (Save)
+            Check(opened.graph_fingerprint != recorded, "the ids moved, so the recorded fingerprint is another");
+            const auto list = cyxwiz::BuildResumeRunList(before, opened);
+            Check(list.rows.size() == 1 && list.rows.front().can_resume,
+                  "a graph whose node type gained inputs resumes its older checkpoint (" +
+                      (list.rows.empty() ? std::string("no row") : list.rows.front().refusal) + ")");
+            auto rewired = cyxwiz::ResumeRequestFromGraph(graph({2, 3, 4}, 5), wires(3, 5));
+            rewired.batch_size = 8;
+            const auto other = cyxwiz::BuildResumeRunList(before, rewired);
+            Check(other.rows.size() == 1 && other.rows.front().refusal == "the checkpoint belongs to a different graph",
+                  "a link at another input is another graph");
+        }
     }
     // Another batch size; fewer epochs than the checkpoint's.
     {
@@ -486,14 +562,33 @@ int main() {
         restored.val_loss_history = {0.9f, 0.55f};
         restored.val_accuracy_history = {0.65f, 0.75f};
         const auto epochs = cyxwiz::ResumedEpochs(restored);
-        Check(epochs.size() == 4 && epochs[0].val_loss < 0.0 && std::abs(epochs[1].val_loss - 0.9) < 1e-6 &&
-                  epochs[2].val_loss < 0.0 && std::abs(epochs[3].val_loss - 0.55) < 1e-6 &&
+        Check(epochs.size() == 4 && !epochs[0].val_loss && epochs[1].val_loss &&
+                  std::abs(*epochs[1].val_loss - 0.9) < 1e-6 && !epochs[2].val_loss && epochs[3].val_loss &&
+                  std::abs(*epochs[3].val_loss - 0.55) < 1e-6 &&
                   std::abs(epochs[3].train_accuracy - 0.8) < 1e-6,
               "the restored epochs draw validation on the epochs that validated");
         restored.plan.validation_freq = 1;
         restored.val_loss_history = {0.9f, 0.7f, 0.6f, 0.55f};
         const auto every = cyxwiz::ResumedEpochs(restored);
-        Check(every.size() == 4 && std::abs(every[0].val_loss - 0.9) < 1e-6, "every epoch validated: one each");
+        Check(every.size() == 4 && every[0].val_loss && std::abs(*every[0].val_loss - 0.9) < 1e-6,
+              "every epoch validated: one each");
+        Check(!every[0].train_measure && !every[0].val_measure, "no measure for a run without one");
+        {
+            // A run with its own measure (SI-SDR gain, below 0 as well): the
+            // values of the epochs that had one, a loss below 0 included.
+            cyxwiz::TrainingResumeRuntime measured = restored;
+            const float none = std::numeric_limits<float>::quiet_NaN();
+            measured.plan.validation_freq = 2;
+            measured.val_loss_history = {-4.0f, -8.0f};
+            measured.measure = "si_sdr_gain";
+            measured.measure_history = {-1.5f, none, 3.0f, 4.5f};
+            measured.val_measure_history = {-0.5f, 4.0f};
+            const auto rows = cyxwiz::ResumedEpochs(measured);
+            Check(rows.size() == 4 && rows[1].val_loss && *rows[1].val_loss == -4.0 && rows[0].train_measure &&
+                      *rows[0].train_measure == -1.5 && !rows[1].train_measure && rows[1].val_measure &&
+                      *rows[1].val_measure == -0.5 && !rows[2].val_measure && *rows[3].val_measure == 4.0,
+                  "the restored epochs draw the measure on the epochs that had one, below 0 included");
+        }
         Check(every[0].train_losses.empty() && every[0].val_losses.empty(), "one loss: no values per loss");
         // A graph with two losses (TOFIX251 251.15): each loss's earlier
         // epochs go back onto the Dashboard, validation where it ran.

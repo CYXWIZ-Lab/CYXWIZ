@@ -67,20 +67,6 @@ const char* CheckedWords(TaskCheckId id) {
 }
 constexpr size_t kChecks = static_cast<size_t>(TaskCheckId::RewardTerms) + 1;
 
-struct Range {
-    double low = 0.0, high = 0.0;
-    bool stands_in = false;  // a bound is not the environment's
-};
-// The largest float is how some environments write "no bound". A learner's first actions for one are
-// around 0 and a few units wide, so that is what stands in.
-Range FiniteRange(float low, float high) {
-    const auto bounds = [](float value) { return std::abs(value) < std::numeric_limits<float>::max(); };
-    if (bounds(low) && bounds(high)) return {low, high, false};
-    if (bounds(low)) return {low, std::max(1.0, low + 1.0), true};
-    if (bounds(high)) return {std::min(-1.0, high - 1.0), high, true};
-    return {-1.0, 1.0, true};
-}
-
 // What is wrong with a row of numbers; empty: nothing
 std::string BadNumber(const float* row, size_t width, const std::string& what) {
     for (size_t k = 0; k < width; ++k) {
@@ -196,7 +182,7 @@ private:
         for (size_t k = 0; k < info_.action_low.size(); ++k) {
             const float low = info_.action_low[k], high = info_.action_high[k];
             if (low <= high && low < kInfinity && high > -kInfinity) {
-                unbounded_ += FiniteRange(low, high).stands_in ? 1 : 0;
+                unbounded_ += FiniteActionRange(low, high).stands_in ? 1 : 0;
                 continue;
             }
             return End(TaskCheckId::Actions, "action[" + std::to_string(k) + "] has no values: its bounds are " +
@@ -570,12 +556,20 @@ TaskCheckVerdict TaskCheckResult::Verdict() const {
                                                                                    : TaskCheckVerdict::Passed;
 }
 
+ActionRange FiniteActionRange(float low, float high) {
+    const auto bounds = [](float value) { return std::abs(value) < std::numeric_limits<float>::max(); };
+    if (bounds(low) && bounds(high)) return {low, high, false};
+    if (bounds(low)) return {low, std::max(1.0, low + 1.0), true};
+    if (bounds(high)) return {std::min(-1.0, high - 1.0), high, true};
+    return {-1.0, 1.0, true};
+}
+
 std::vector<float> TaskCheckActions(const plugin::PluginEnvironmentInfo& info, int copies, int which) {
     const auto size = static_cast<size_t>(info.action_size);
     std::vector<float> actions(static_cast<size_t>(copies) * size, static_cast<float>(which));
     if (info.discrete_actions) return actions;
     for (size_t i = 0; i < actions.size(); ++i) {
-        const Range range = FiniteRange(info.action_low[i % size], info.action_high[i % size]);
+        const ActionRange range = FiniteActionRange(info.action_low[i % size], info.action_high[i % size]);
         actions[i] = static_cast<float>(which == 1 ? range.low : which == 2 ? range.high : 0.5 * (range.low + range.high));
     }
     return actions;

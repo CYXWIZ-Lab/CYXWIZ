@@ -26,6 +26,10 @@ struct AudioPreparation {
     // before them has none.
     AudioDeltas deltas = AudioDeltas::None;
     int delta_win_length = 5;
+    // Pre-emphasis, PCEN, the extra values, and what a Kaldi Filterbank and
+    // Chroma are made with (TOFIX251 251.21c); a record written before them
+    // has none.
+    AudioFeatureOptions options;
     // 0: the recordings are not loaded, so their rate and length are not
     // known. Whole clip mode: the set's longest recording, not compared (each
     // batch has its own length).
@@ -44,6 +48,12 @@ struct AudioPreparation {
     // says so). An older Engine wrote "clip": each clip to mean 0 and
     // standard deviation 1 over its frames and padding, whatever the graph.
     std::string normalization = "none";
+    // The pitch the model reads beside the feature (TOFIX251 251.20b); unset
+    // when it reads none, as in every record written before it.
+    std::optional<AudioPitchConfig> pitch;
+    // The silence taken out of every recording first (TOFIX251 251.21b); unset
+    // when none is, as in every record written before it.
+    std::optional<AudioVoiceActivity> voice_activity;
 };
 
 // The run's; unset when it reads no audio (a graph whose data is not audio).

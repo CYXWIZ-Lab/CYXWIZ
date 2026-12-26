@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <tuple>
 #include <grpcpp/grpcpp.h>
 #include <nlohmann/json.hpp>
 
@@ -35,7 +36,6 @@
 
 #include "deployment_handler.h"
 #include "deployment_manager.h"
-#include "terminal_handler.h"
 #include "node_client.h"
 #include "job_executor.h"
 #include "core/compute_path_evidence.h"
@@ -76,7 +76,7 @@ void PrintUsage(const char* program) {
               << "                       or HOST (central :50051, sign-in :3002)\n"
               << "  --central-server=ADDR Central server address only (default: localhost:50051)\n"
               << "  --http-port=PORT     HTTP REST API port (default: 8082)\n"
-              << "  --inference-addr=ADDR gRPC InferenceService address (default: 0.0.0.0:50057)\n"
+              << "  --inference-addr=ADDR gRPC InferenceService address (default: 127.0.0.1:50057)\n"
               << "  --config=PATH        Config file (default: the first of ./config/server_config.yaml,\n"
               << "                       ./server_config.yaml, ../config/server_config.yaml, then\n"
               << "                       %APPDATA%/CyxWiz or ~/.config/cyxwiz/server_config.yaml)\n"
@@ -114,7 +114,6 @@ struct DaemonConfig {
     std::string benchmark_out;
     std::string ipc_address;
     std::string p2p_address;
-    std::string terminal_address;
     std::string node_service_address;
     std::string deployment_address;
     std::string inference_address;
@@ -122,6 +121,7 @@ struct DaemonConfig {
     std::string auth_api_url;  // where the sign-in is renewed
     std::string server;        // --server: the one server address
     std::string config_path;
+    std::string http_address;
     int http_port = 0;
     std::string group_coordinator;            // join this coordinator's training group
     std::string group_ticket_file;
@@ -139,12 +139,12 @@ struct DaemonConfig {
     void LoadFromNodeConfig(const cyxwiz::servernode::core::NodeConfig& cfg) {
         ipc_address = cfg.ipc_address;
         p2p_address = cfg.p2p_address;
-        terminal_address = cfg.terminal_address;
         node_service_address = cfg.node_service_address;
         deployment_address = cfg.deployment_address;
         inference_address = cfg.inference_address;
         central_server = cfg.CentralAddress();
         auth_api_url = cfg.AuthApiUrl();
+        http_address = cfg.http_api_address;
         http_port = cfg.http_api_port;
         p2p_secret_file = cfg.p2p_secret_file;
         enable_tls = cfg.enable_tls;
@@ -652,6 +652,7 @@ int main(int argc, char** argv) {
         cyxwiz::servernode::core::NodeConfig backend_config;
         backend_config.node_id = node_id;
         backend_config.deployment_enabled = true;
+        backend_config.http_api_address = daemon_config.http_address;
         backend_config.http_api_port = daemon_config.http_port;
 
         auto& backend = cyxwiz::servernode::core::BackendManager::Instance();
@@ -797,27 +798,15 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        // Create terminal handler
-        cyxwiz::servernode::TerminalHandler terminal_handler(daemon_config.terminal_address);
-
-        if (!terminal_handler.Start()) {
-            spdlog::error("Failed to start terminal handler");
-            deployment_handler.Stop();
-            p2p_service->StopServer();
-            node_grpc_server->Shutdown();
-            cyxwiz::Shutdown();
-            return 1;
-        }
-
         // Create and start HTTP REST API server
         auto http_server = std::make_unique<cyxwiz::servernode::OpenAIAPIServer>(
+            daemon_config.http_address,
             daemon_config.http_port,
             deployment_manager.get()
         );
 
         if (!http_server->Start()) {
             spdlog::error("Failed to start HTTP REST API server");
-            terminal_handler.Stop();
             deployment_handler.Stop();
             p2p_service->StopServer();
             node_grpc_server->Shutdown();
@@ -834,7 +823,6 @@ int main(int argc, char** argv) {
         if (!inference_server->Start()) {
             spdlog::error("Failed to start InferenceService");
             http_server->Stop();
-            terminal_handler.Stop();
             deployment_handler.Stop();
             p2p_service->StopServer();
             node_grpc_server->Shutdown();
@@ -883,21 +871,8 @@ int main(int argc, char** argv) {
             g_shutdown = true;
         });
 
-        // Set auth failure callback - notify GUI when re-login is needed
-        auto* daemon_service_ptr = daemon_service.get();
-        node_client->SetAuthFailedCallback([daemon_service_ptr](const std::string& reason) {
-            spdlog::error("========================================");
-            spdlog::error("Authentication failed - user needs to re-login!");
-            spdlog::error("Reason: {}", reason);
-            spdlog::error("========================================");
-            if (daemon_service_ptr) {
-                daemon_service_ptr->SetAuthFailed(true, reason);
-            }
-        });
-
         if (!daemon_service->Start(daemon_config.ipc_address)) {
             spdlog::error("Failed to start IPC daemon service");
-            terminal_handler.Stop();
             deployment_handler.Stop();
             p2p_service->StopServer();
             node_grpc_server->Shutdown();
@@ -911,9 +886,18 @@ int main(int argc, char** argv) {
         spdlog::info("  P2P service (Engine): {}", daemon_config.p2p_address);
         spdlog::info("  Node service:         {}", daemon_config.node_service_address);
         spdlog::info("  Deployment endpoint:  {}", daemon_config.deployment_address);
-        spdlog::info("  Terminal endpoint:    {}", daemon_config.terminal_address);
-        spdlog::info("  HTTP REST API:        http://0.0.0.0:{}", daemon_config.http_port);
+        spdlog::info("  HTTP REST API:        http://{}:{}", daemon_config.http_address, daemon_config.http_port);
         spdlog::info("  Inference gRPC:       {}", daemon_config.inference_address);
+        const cyxwiz::servernode::core::NodeConfig closed;
+        for (const auto& [what, setting, address, closed_address] :
+             {std::tuple{"Model deployment", "deployment_address", &daemon_config.deployment_address, &closed.deployment_address},
+              std::tuple{"Inference", "inference_address", &daemon_config.inference_address, &closed.inference_address},
+              std::tuple{"The HTTP API", "http_api_address", &daemon_config.http_address, &closed.http_api_address}}) {
+            if (!cyxwiz::servernode::core::OnlyThisMachine(*address)) {
+                spdlog::warn("  {} answers other machines on {} and does not check who calls. Set network.{} to {} "
+                             "to close it.", what, *address, setting, *closed_address);
+            }
+        }
         spdlog::info("  TLS encryption:       {}", tls_manager.IsEnabled() ? "ENABLED" : "DISABLED");
         spdlog::info("========================================");
 
@@ -964,8 +948,7 @@ int main(int argc, char** argv) {
         spdlog::info("Stopping NodeService gRPC server...");
         node_grpc_server->Shutdown();
 
-        spdlog::info("Stopping terminal and deployment handlers...");
-        terminal_handler.Stop();
+        spdlog::info("Stopping the deployment handler...");
         deployment_handler.Stop();
 
         spdlog::info("Shutting down BackendManager (stops MetricsCollector)...");

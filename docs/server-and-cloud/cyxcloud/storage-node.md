@@ -1,6 +1,6 @@
 ---
 title: Run a storage node
-description: Lend disk space to CyxCloud with the cyxcloud CLI: set up, start, watch, keep running at boot, and what the node keeps.
+description: "Lend disk space to CyxCloud with the cyxcloud CLI: set up, start, watch, keep running at boot, and what the node keeps."
 type: how-to
 area: server-and-cloud
 audience: operator

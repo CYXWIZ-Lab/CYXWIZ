@@ -94,11 +94,15 @@ bool IsUnreadDataInputSetting(const gui::MLNode& node, const std::string& key) {
     return false;
 }
 
-// Which rule a fingerprint is made by: the Data Input settings Apply writes
-// or drops are not the graph (kAfterApply); before 2026-12 they were
-// (kBeforeApply), so a graph opened from its file and the same graph after
-// its data loaded were two graphs.
-enum class FingerprintRule { kAfterApply, kBeforeApply };
+// Which rule a fingerprint is made by. Today's (kByPlace) names a link's pin
+// by its place among its node's inputs or outputs: a pin's id is a number
+// counted through the whole graph, so a node type that gained an input
+// (Audio Augmentation's Noise and Rooms) moved every id after it, and a graph
+// nobody changed was another one. Checkpoints saved before 2026-12-25 counted
+// the ids (kAfterApply), and before 2026-12 also the Data Input settings Apply
+// writes or drops (kBeforeApply), so a graph opened from its file and the same
+// graph after its data loaded were two graphs.
+enum class FingerprintRule { kByPlace, kAfterApply, kBeforeApply };
 
 bool CountsInFingerprint(const gui::MLNode& node, const std::string& key, const std::string& value,
                          FingerprintRule rule) {
@@ -218,11 +222,21 @@ std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vect
         }
         graph["nodes"].push_back(std::move(entry));
     }
+    std::map<int, const gui::MLNode*> by_id;
+    for (const auto& node : nodes) by_id.emplace(node.id, &node);
+    // The id itself for a pin its node does not list.
+    const auto pin = [&by_id, rule](int node_id, int pin_id, bool output) {
+        const auto node = by_id.find(node_id);
+        if (rule != FingerprintRule::kByPlace || node == by_id.end()) return pin_id;
+        const auto& pins = output ? node->second->outputs : node->second->inputs;
+        const auto it = std::find_if(pins.begin(), pins.end(), [pin_id](const gui::NodePin& p) { return p.id == pin_id; });
+        return it == pins.end() ? pin_id : static_cast<int>(it - pins.begin());
+    };
     std::vector<std::array<int, 5>> sorted_links;
     for (const auto& link : links)
         if (!speak_only.count(link.from_node) && !speak_only.count(link.to_node))
-            sorted_links.push_back(
-                {link.from_node, link.from_pin, link.to_node, link.to_pin, static_cast<int>(link.type)});
+            sorted_links.push_back({link.from_node, pin(link.from_node, link.from_pin, true), link.to_node,
+                                    pin(link.to_node, link.to_pin, false), static_cast<int>(link.type)});
     std::sort(sorted_links.begin(), sorted_links.end());
     for (const auto& link : sorted_links) graph["links"].push_back(link);
     return Sha256Text(graph.dump());
@@ -230,12 +244,24 @@ std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vect
 
 // The nodes and links a graph.cyxgraph holds, as the canvas held them when
 // it was written (NodeEditor::GetGraphJson): its top level and each expanded
-// subgraph's nodes, which are on the canvas too. False when it cannot be read.
+// subgraph's nodes, which are on the canvas too. A node lists the pins its
+// links say the place of. False when it cannot be read.
 bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& nodes,
                        std::vector<gui::NodeLink>& links) {
     try {
         const nlohmann::json document = nlohmann::json::parse(graph_json);
-        const auto read = [&nodes, &links](const nlohmann::json& content) {
+        const auto list_pin = [&nodes](const nlohmann::json& link, const char* place_key, int node_id, int pin_id,
+                                       bool output) {
+            constexpr int kMostPins = 1024;  // of a file that may be broken
+            const int place = link.value(place_key, -1);
+            const auto node =
+                std::find_if(nodes.begin(), nodes.end(), [node_id](const gui::MLNode& n) { return n.id == node_id; });
+            if (place < 0 || place >= kMostPins || node == nodes.end()) return;
+            auto& pins = output ? node->outputs : node->inputs;
+            if (pins.size() <= static_cast<size_t>(place)) pins.resize(static_cast<size_t>(place) + 1);
+            pins[static_cast<size_t>(place)].id = pin_id;
+        };
+        const auto read = [&nodes, &links, &list_pin](const nlohmann::json& content) {
             for (const auto& entry : content.at("nodes")) {
                 gui::MLNode node{};
                 node.id = entry.at("id").get<int>();
@@ -259,6 +285,8 @@ bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& 
                 link.to_node = entry.at("to_node").get<int>();
                 link.to_pin = entry.at("to_pin").get<int>();
                 link.type = static_cast<gui::LinkType>(entry.value("link_type", 0));
+                list_pin(entry, "from_pin_index", link.from_node, link.from_pin, true);
+                list_pin(entry, "to_pin_index", link.to_node, link.to_pin, false);
                 links.push_back(link);
             }
         };
@@ -275,7 +303,7 @@ bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& 
 }  // namespace
 
 std::string TrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
-    return FingerprintBy(nodes, links, FingerprintRule::kAfterApply);
+    return FingerprintBy(nodes, links, FingerprintRule::kByPlace);
 }
 
 std::string EarlierTrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes,
@@ -288,10 +316,12 @@ std::string SavedGraphFingerprint(const std::string& recorded, const std::string
     std::vector<gui::MLNode> nodes;
     std::vector<gui::NodeLink> links;
     if (!ReadGraphSnapshot(graph_json, nodes, links) || nodes.empty()) return recorded;
-    // Only when the recorded fingerprint is the earlier rule's of this very
+    // Only when the recorded fingerprint is an earlier rule's of this very
     // graph: then the graph kept is the one it stands for.
-    if (FingerprintBy(nodes, links, FingerprintRule::kBeforeApply) != recorded) return recorded;
-    return FingerprintBy(nodes, links, FingerprintRule::kAfterApply);
+    for (const FingerprintRule rule : {FingerprintRule::kAfterApply, FingerprintRule::kBeforeApply})
+        if (FingerprintBy(nodes, links, rule) == recorded)
+            return FingerprintBy(nodes, links, FingerprintRule::kByPlace);
+    return recorded;
 }
 
 nlohmann::json WithoutSessionState(nlohmann::json graph_document) {

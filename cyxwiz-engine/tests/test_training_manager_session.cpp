@@ -534,6 +534,40 @@ int main(int argc, char** argv) {
         std::cout << "PASS: a stop before Train is kept; an executor trains once\n";
     }
 
+    // A stopped run keeps its best checkpoint, and says where: the windows
+    // that use a trained model (Speak, Clean a Recording, Compare Voices) read
+    // it from there. The model in use is its state at the stop.
+    {
+        auto config = MakeConfig(work_dir / "stopped_with_best");
+        config.train_ratio = 0.5f;
+        config.val_ratio = 1.0f / 6.0f;
+        config.test_ratio = 1.0f / 3.0f;
+        config.save_best_checkpoint = true;
+        manager.SetOnProgress([&](int epoch, float, float) {
+            if (epoch >= 2) manager.StopTraining();
+        });
+        std::atomic<bool> release_end{false};
+        manager.SetOnTrainingEnd([&](bool, const cyxwiz::TrainingMetrics&) {
+            while (!release_end.load()) std::this_thread::yield();
+        });
+        Check(manager.StartTrainingRecipe(cyxwiz::ArrowTrainingRecipe(MakeDataset(), "label"), config, 50, 2, {}),
+              "the run to stop starts");
+        const uint64_t task_id = manager.GetCurrentTaskId();
+        release_end.store(true);
+        WaitForTerminalTask(manager, tasks, task_id, "stopped with a best checkpoint");
+        manager.SetOnTrainingEnd(nullptr);
+        manager.SetOnProgress(nullptr);
+        const auto metrics = manager.GetCurrentMetrics();
+        const auto info = manager.GetActiveModelSnapshot().info;
+        Check(metrics.terminal_status == "cancelled" && metrics.last_executed_epoch < 50,
+              "the run was stopped (" + metrics.terminal_status + ")");
+        Check(info && info->checkpoint_path.empty() && !info->best_checkpoint_kept.empty() &&
+                  std::filesystem::is_directory(info->best_checkpoint_kept),
+              "a stopped run names the best checkpoint it kept");
+        manager.ClearTrainedModel();
+        std::cout << "PASS: a stopped run names the best checkpoint it kept\n";
+    }
+
     // Load Checkpoint for Testing reads a checkpoint v2 (TOFIX242 2.6c): the
     // run's label policy and Train role transform come with it, and Run Test
     // with them gives the run's own test loss. It once needed metadata.json.

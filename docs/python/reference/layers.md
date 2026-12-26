@@ -1,11 +1,11 @@
 ---
 title: Layers
-description: The layer classes: dense, convolution, pooling, normalization, recurrent and attention layers.
+description: "The layer classes: dense, convolution, pooling, normalization, recurrent and attention layers."
 type: reference
 area: python
 audience: user
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: python
 last_reviewed: 2026-11-25
 generated: true

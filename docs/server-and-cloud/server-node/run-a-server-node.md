@@ -5,7 +5,7 @@ type: how-to
 area: server-and-cloud
 audience: operator
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: server-and-cloud
 last_reviewed: 2026-11-25
 related:
@@ -82,10 +82,10 @@ server address and its own copy of the secret file.
 | `--p2p-secret-file=PATH` | `network.p2p_secret_file`, relative to the config file | The P2P secret; required |
 | `--config=PATH` | the first that exists of `./config/server_config.yaml`, `./server_config.yaml`, `../config/server_config.yaml`, `%APPDATA%\CyxWiz\server_config.yaml` (`~/.config/cyxwiz/` outside Windows) | The config file; the options here override it. A `--config` file that does not exist stops the daemon. |
 | `--ipc-address=ADDR` | `localhost:50054` | Where the GUI connects |
-| `--http-port=PORT` | `8082` | The HTTP API for deployed models |
-| `--inference-addr=ADDR` | `0.0.0.0:50057` | The gRPC inference service |
+| `--http-port=PORT` | `8082` | The HTTP API for deployed models, on this machine only unless `network.http_api_address` says otherwise |
+| `--inference-addr=ADDR` | `127.0.0.1:50057` | The gRPC inference service |
 | `--tls`, `--tls-cert=`, `--tls-key=`, `--tls-ca=`, `--tls-auto` | off | TLS for the node service (port 50055) only; see [Security notes](../security.md#what-is-not-protected-yet) |
-| `--group-coordinator=ADDR`, `--group-ticket-file=PATH` | | Join a training group (both or neither); see [Join a training group](../../distributed-training/join-a-training-group.md) |
+| `--group-coordinator=ADDR`, `--group-ticket-file=PATH` | | For CyxWiz's own tests of training on several nodes (both or neither). Not a user feature |
 | `--verify-devices` | | Check which devices train correctly, save the result, exit |
 | `--doctor` | | Check whether the node can take jobs, then exit |
 | `--benchmark` | | Measure training throughput on each verified route, save it, exit |

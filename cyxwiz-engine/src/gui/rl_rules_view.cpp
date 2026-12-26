@@ -113,20 +113,22 @@ void RenderRows(const std::vector<rules::Row>& rows) {
     ImGui::EndTable();
 }
 
+// Everything the page of GraphRules is made from. Not inside the function: GCC 11
+// leaves the == of a map undefined for a defaulted == of a struct in a function.
+struct Asked {
+    std::string key;
+    std::map<std::string, std::string> settings;
+    std::string problem;
+    NodeType learner = NodeType::Unknown;
+    uint64_t environments = 0;
+    uint64_t engine_terms = 0;
+    bool operator==(const Asked&) const = default;
+};
+
 }  // namespace
 
 const rules::Page& GraphRules(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links, int preferred,
                               bool ask_again) {
-    // Everything the page is made from
-    struct Asked {
-        std::string key;
-        std::map<std::string, std::string> settings;
-        std::string problem;
-        NodeType learner = NodeType::Unknown;
-        uint64_t environments = 0;
-        uint64_t engine_terms = 0;
-        bool operator==(const Asked&) const = default;
-    };
     static std::optional<Asked> asked;
     static rules::Page page;
 

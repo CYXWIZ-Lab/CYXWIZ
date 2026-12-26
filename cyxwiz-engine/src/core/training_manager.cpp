@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include "../plugin/registries/plugin_training_hook_manager.h"
+#include "noise_removal.h"
 #include "normalize_from_training.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
@@ -33,6 +34,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 #include <optional>
 #include <chrono>
@@ -55,8 +57,9 @@ std::vector<TrainingPlotPanel::RunLoss> DashboardLosses(const TrainingConfigurat
         // A padded target is read by each row's length (the loss refuses it
         // otherwise): the audio's frames, or a text part's tokens.
         if (loss.target_padded)
-            shown.scope = loss.target_part == "audio" ? training_dashboard::LossScope::RealFrames
-                                                      : training_dashboard::LossScope::RealTokens;
+            shown.scope = loss.target_part == "audio"      ? training_dashboard::LossScope::RealFrames
+                          : loss.target_part == kCleanPart ? training_dashboard::LossScope::OwnSamples
+                                                           : training_dashboard::LossScope::RealTokens;
         out.push_back(std::move(shown));
     }
     return out;
@@ -309,12 +312,17 @@ bool TrainingManager::StartTrainingCommon(
 
     if (auto panel = plot_panel.lock()) {
         panel->Clear();
-        // Time to event (TOFIX269 269.1): no accuracy from the start; the
-        // C-index cards and curves arrive with the first epoch.
-        const bool time_to_event = UsesTimeToEventTargets(config);
-        panel->ShowAccuracyPlot(!regression_mode && !time_to_event);
-        panel->ShowCustomMetrics(sequence_mode || regression_mode || time_to_event);
-        if (time_to_event) panel->SetTimeToEventFacts(training_dashboard::RunFacts::TimeToEvent{});
+        // The run's own measure (run_measure.h): no accuracy from the start
+        // when it stands in its place; its cards and curves arrive with the
+        // first epoch.
+        const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config);
+        panel->ShowAccuracyPlot(!regression_mode && !TrainMeasuredOnly(measure));
+        panel->ShowCustomMetrics(sequence_mode || regression_mode || measure);
+        if (measure) {
+            training_dashboard::RunFacts::Measure facts;
+            facts.what = measure;
+            panel->SetMeasureFacts(std::move(facts));
+        }
         panel->SetTrainingState(true, 0, epochs, 0.0f, 0.0f);
         panel->SetVisible(true);
     }
@@ -660,6 +668,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             // The groups it kept whole (none in checkpoints before them): the
             // audio recipe's Run Test refuses a Data Input that keeps others.
             trained.dataset_roles.policy.group_column = metadata->split.group_column;
+            trained.dataset_roles.policy.whole_classes = metadata->split.whole_classes;
         }
         last_trained_model_ = std::move(loaded_model);
         last_optimizer_.reset();
@@ -671,10 +680,11 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
     result.resolved_checkpoint_path = resolved.string();
     result.metadata = std::move(built.metadata);
     spdlog::info(
-        "TrainingManager: Loaded checkpoint '{}' for evaluation (epoch={}, val_loss={:.4f})",
+        "TrainingManager: Loaded checkpoint '{}' for evaluation (epoch={}{})",
         result.resolved_checkpoint_path,
         result.metadata.epoch,
-        result.metadata.val_loss);
+        // 0: the run had no validation loss.
+        result.metadata.val_loss != 0.0f ? fmt::format(", val_loss={:.4f}", result.metadata.val_loss) : std::string());
     return result;
 }
 namespace {
@@ -1112,31 +1122,43 @@ void TrainingManager::TrainingThreadFunc(
         restored.reward_accuracy_history = run.reward_accuracy_history;
         restored.val_margin_history = run.val_margin_history;
         restored.val_reward_accuracy_history = run.val_reward_accuracy_history;
-        restored.c_index_history = run.c_index_history;
-        restored.val_c_index_history = run.val_c_index_history;
+        restored.measure_history = run.measure_history;
+        restored.val_measure_history = run.val_measure_history;
         const auto epochs_done = ResumedEpochs(restored);
         const bool regression = UsesRegressionMetrics(exec->GetConfig());
+        const std::shared_ptr<const RunMeasure> measure = run.measure;
+        const bool measured_only = TrainMeasuredOnly(measure);
         {
             std::lock_guard<std::mutex> lock(metrics_mutex_);
+            // One value an epoch, NaN where the pass had nothing to measure.
+            cached_metrics_.measure_history = run.measure_history;
+            cached_metrics_.val_measure_history = run.val_measure_history;
             for (const auto& e : epochs_done) {
                 cached_metrics_.loss_history.push_back(static_cast<float>(e.train_loss));
-                if (regression) {
+                if (measured_only) {
+                    // No accuracy, MAE or RMSE.
+                } else if (regression) {
                     cached_metrics_.mae_history.push_back(static_cast<float>(e.train_mae));
                     cached_metrics_.rmse_history.push_back(static_cast<float>(e.train_rmse));
                 } else {
                     cached_metrics_.accuracy_history.push_back(static_cast<float>(e.train_accuracy));
                 }
-                if (e.val_loss >= 0.0) cached_metrics_.val_loss_history.push_back(static_cast<float>(e.val_loss));
+                if (e.val_loss) cached_metrics_.val_loss_history.push_back(static_cast<float>(*e.val_loss));
             }
         }
         if (auto panel = plot_panel.lock()) {
             for (const auto& e : epochs_done) {
-                panel->AddEpochLoss(e.epoch, e.train_loss, e.val_loss);
+                panel->AddEpochLoss(e.epoch, e.train_loss,
+                                    e.val_loss.value_or(std::numeric_limits<double>::quiet_NaN()));
                 panel->AddEpochLossParts(e.epoch, e.train_losses, e.val_losses);
-                if (regression) {
+                if (measure && e.train_measure) panel->AddMeasurePoint(*measure, false, e.epoch, *e.train_measure);
+                if (measure && e.val_measure) panel->AddMeasurePoint(*measure, true, e.epoch, *e.val_measure);
+                if (measured_only) {
+                    // No accuracy, MAE or RMSE.
+                } else if (regression) {
                     panel->AddCustomMetric("Train MAE", e.epoch, e.train_mae);
                     panel->AddCustomMetric("Train RMSE", e.epoch, e.train_rmse);
-                    if (e.val_loss >= 0.0) {
+                    if (e.val_loss) {
                         panel->AddCustomMetric("Val MAE", e.epoch, e.val_mae);
                         panel->AddCustomMetric("Val RMSE", e.epoch, e.val_rmse);
                     }
@@ -1168,55 +1190,74 @@ void TrainingManager::TrainingThreadFunc(
             exec && exec->GetConfig().sequence_batch.enabled;
         const bool regression_mode =
             exec && UsesRegressionMetrics(exec->GetConfig());
-        const TrainingRunLive objective_metrics = exec
+        TrainingRunLive objective_metrics = exec
             ? exec->GetLiveMetrics()
             : TrainingRunLive{};
+        const bool validated = EpochValidated(val_loss);
+        // A run whose Validation classes are not in Train validates by its
+        // measure, without a loss.
+        const bool measure_validated = validated || (objective_metrics.last_validated_epoch == epoch &&
+                                                     MeasuresHeldOutClasses(objective_metrics.measure));
+        // The run's own measure (run_measure.h), and whether it stands in
+        // place of accuracy, MAE and RMSE.
+        const std::shared_ptr<const RunMeasure> measure = objective_metrics.measure;
+        const bool measured_only = TrainMeasuredOnly(measure);
+        // The run judges this epoch after this callback, by the same rule: the
+        // best shown is not one epoch behind.
+        if (measure && measure->judges_run && measure_validated &&
+            BecomesBest(*measure, objective_metrics.val_measure.value, objective_metrics.best_val_measure)) {
+            objective_metrics.best_val_measure = static_cast<float>(*objective_metrics.val_measure.value);
+            objective_metrics.best_measure_epoch = epoch;
+        }
         {
             std::lock_guard<std::mutex> lock(metrics_mutex_);
             cached_metrics_.current_epoch = epoch;
             cached_metrics_.train_loss = train_loss;
-            if (regression_mode) {
+            if (measure) {
+                const auto measured = [](const RunMeasureValue& v) {
+                    return v.value ? static_cast<float>(*v.value) : std::numeric_limits<float>::quiet_NaN();
+                };
+                cached_metrics_.measure = measure;
+                cached_metrics_.train_measure = objective_metrics.train_measure;
+                cached_metrics_.measure_history.push_back(measured(objective_metrics.train_measure));
+                if (measure_validated) {
+                    cached_metrics_.val_measure = objective_metrics.val_measure;
+                    cached_metrics_.val_measure_history.push_back(measured(objective_metrics.val_measure));
+                }
+                cached_metrics_.best_val_measure = objective_metrics.best_val_measure;
+                cached_metrics_.best_measure_epoch = objective_metrics.best_measure_epoch;
+            }
+            if (measured_only) {
+                // No accuracy, MAE or RMSE.
+            } else if (regression_mode) {
                 cached_metrics_.train_mae = objective_metrics.train_mae;
                 cached_metrics_.train_rmse = objective_metrics.train_rmse;
                 cached_metrics_.mae_history.push_back(
                     objective_metrics.train_mae);
                 cached_metrics_.rmse_history.push_back(
                     objective_metrics.train_rmse);
-            } else if (objective_metrics.time_to_event_metrics) {
-                // Time to event: the C-index, never an accuracy.
-                cached_metrics_.time_to_event_metrics = true;
-                cached_metrics_.train_c_index = objective_metrics.train_c_index;
-                cached_metrics_.train_c_index_text = objective_metrics.train_c_index_text;
-                cached_metrics_.c_index_history.push_back(objective_metrics.train_c_index);
-                if (val_loss >= 0.0f) {
-                    cached_metrics_.val_c_index = objective_metrics.val_c_index;
-                    cached_metrics_.val_c_index_text = objective_metrics.val_c_index_text;
-                    cached_metrics_.val_c_index_history.push_back(objective_metrics.val_c_index);
-                }
-                cached_metrics_.best_val_c_index = objective_metrics.best_val_c_index;
-                cached_metrics_.best_c_index_epoch = objective_metrics.best_c_index_epoch;
-                cached_metrics_.train_batches = objective_metrics.train_batches;
-                cached_metrics_.train_batches_without_event = objective_metrics.train_batches_without_event;
             } else {
                 cached_metrics_.train_accuracy = train_acc;
                 cached_metrics_.accuracy_history.push_back(train_acc);
             }
             cached_metrics_.epoch_time_seconds = epoch_time;
             cached_metrics_.loss_history.push_back(train_loss);
-            if (val_loss >= 0.0f) {
+            if (validated) {
                 cached_metrics_.val_loss = val_loss;
                 cached_metrics_.val_loss_history.push_back(val_loss);
                 cached_metrics_.has_validation_metrics = true;
             }
             if (val_acc >= 0.0f) {
-                if (regression_mode) {
+                if (measured_only) {
+                    // No accuracy, MAE or RMSE.
+                } else if (regression_mode) {
                     cached_metrics_.val_mae = objective_metrics.val_mae;
                     cached_metrics_.val_rmse = objective_metrics.val_rmse;
                     cached_metrics_.val_mae_history.push_back(
                         objective_metrics.val_mae);
                     cached_metrics_.val_rmse_history.push_back(
                         objective_metrics.val_rmse);
-                } else if (!objective_metrics.time_to_event_metrics) {
+                } else {
                     cached_metrics_.val_accuracy = val_acc;
                     cached_metrics_.val_accuracy_history.push_back(val_acc);
                 }
@@ -1245,7 +1286,7 @@ void TrainingManager::TrainingThreadFunc(
                 if (seq_metrics.preference_metrics) {
                     cached_metrics_.margin_history.push_back(seq_metrics.train_margin);
                     cached_metrics_.reward_accuracy_history.push_back(seq_metrics.train_reward_accuracy);
-                    if (val_loss >= 0.0f) {
+                    if (validated) {
                         cached_metrics_.val_margin_history.push_back(seq_metrics.val_margin);
                         cached_metrics_.val_reward_accuracy_history.push_back(seq_metrics.val_reward_accuracy);
                     }
@@ -1263,36 +1304,37 @@ void TrainingManager::TrainingThreadFunc(
             panel->AddEpochLoss(epoch, static_cast<double>(train_loss), static_cast<double>(val_loss));
             // Each loss of several (TOFIX251 251.15), its validation when the epoch validated.
             panel->AddEpochLossParts(epoch, objective_metrics.train_loss_parts,
-                                     val_loss >= 0.0f ? objective_metrics.val_loss_parts : std::vector<float>{});
-            if (regression_mode) {
+                                     validated ? objective_metrics.val_loss_parts : std::vector<float>{});
+            if (measured_only) {
+                panel->ShowAccuracyPlot(false);
+            } else if (regression_mode) {
                 panel->ShowAccuracyPlot(false);
                 panel->AddCustomMetric("Train MAE", epoch,
                     objective_metrics.train_mae);
                 panel->AddCustomMetric("Train RMSE", epoch,
                     objective_metrics.train_rmse);
-                if (val_loss >= 0.0f) {
+                if (validated) {
                     panel->AddCustomMetric("Val MAE", epoch,
                         objective_metrics.val_mae);
                     panel->AddCustomMetric("Val RMSE", epoch,
                         objective_metrics.val_rmse);
                 }
-            } else if (!objective_metrics.time_to_event_metrics) {
+            } else {
                 panel->ShowAccuracyPlot(true);
                 // Convert accuracy from fraction (0-1) to percentage (0-100).
                 panel->AddEpochAccuracy(epoch,
                     static_cast<double>(train_acc) * 100.0,
                     static_cast<double>(val_acc) * 100.0);
             }
-            // Time to event (TOFIX269 269.1): the C-index curves and cards;
-            // the best epoch is the highest validation C-index.
-            if (objective_metrics.time_to_event_metrics) {
-                panel->ShowAccuracyPlot(false);
-                if (objective_metrics.train_c_index >= 0.0f)
-                    panel->AddCustomMetric("Train C-index", epoch, objective_metrics.train_c_index);
-                if (val_loss >= 0.0f && objective_metrics.val_c_index >= 0.0f)
-                    panel->AddCustomMetric("Val C-index", epoch, objective_metrics.val_c_index);
+            // The run's own measure (run_measure.h): its curves and cards.
+            if (measure) {
+                if (objective_metrics.train_measure.value)
+                    panel->AddMeasurePoint(*measure, false, epoch, *objective_metrics.train_measure.value);
+                if (measure_validated && objective_metrics.val_measure.value)
+                    panel->AddMeasurePoint(*measure, true, epoch, *objective_metrics.val_measure.value);
                 const TrainingMetrics run = exec->GetMetrics();
-                training_dashboard::RunFacts::TimeToEvent facts;
+                training_dashboard::RunFacts::Measure facts;
+                facts.what = measure;
                 const auto series = [](const std::vector<float>& values, size_t first_epoch) {
                     training_dashboard::Series out;
                     for (size_t i = 0; i < values.size(); ++i) {
@@ -1301,29 +1343,28 @@ void TrainingManager::TrainingThreadFunc(
                     }
                     return out;
                 };
-                facts.train_c_index = series(run.c_index_history, 1);
+                facts.train = series(run.measure_history, 1);
                 // Validated epochs only: their epochs are the validation history's.
                 const TrainingConfiguration& run_config = exec->GetConfig();
-                for (size_t i = 0; i < run.val_c_index_history.size(); ++i) {
-                    facts.val_c_index.x.push_back(
+                for (size_t i = 0; i < run.val_measure_history.size(); ++i) {
+                    facts.val.x.push_back(
                         static_cast<double>(TrainingRunComparisonValidationHistoryEpoch(run_config, i)));
-                    facts.val_c_index.y.push_back(run.val_c_index_history[i]);
+                    facts.val.y.push_back(run.val_measure_history[i]);
                 }
-                facts.val_text = run.val_c_index_text;
-                facts.strata = run.val_strata;
-                facts.batches = run.train_batches;
-                facts.batches_without_event = run.train_batches_without_event;
-                facts.best_epoch = run.best_c_index_epoch;
-                facts.best_c_index = run.best_val_c_index;
-                panel->SetTimeToEventFacts(std::move(facts));
+                facts.latest_train = run.train_measure;
+                facts.latest_val = run.val_measure;
+                facts.best_epoch = objective_metrics.best_measure_epoch;
+                if (objective_metrics.best_val_measure)
+                    facts.best = static_cast<double>(*objective_metrics.best_val_measure);
+                panel->SetMeasureFacts(std::move(facts));
             }
             // Pair / Retrieval Metrics (TOFIX140 A5), in percent like accuracy.
             {
                 const TrainingRunLive latest = exec->GetLiveMetrics();
-                if (latest.val_pair_metrics && val_loss >= 0.0f) {
+                if (latest.val_pair_metrics && measure_validated) {
                     panel->AddCustomMetric("Val Pair Accuracy", epoch, latest.val_pair_metrics->accuracy * 100.0);
                 }
-                if (latest.val_retrieval_metrics && val_loss >= 0.0f) {
+                if (latest.val_retrieval_metrics && measure_validated) {
                     panel->AddCustomMetric("Val Recall@" + std::to_string(latest.val_retrieval_metrics->k), epoch,
                                            latest.val_retrieval_metrics->recall_at_k * 100.0);
                     panel->AddCustomMetric("Val MRR", epoch,
@@ -1348,13 +1389,13 @@ void TrainingManager::TrainingThreadFunc(
                     panel->AddCustomMetric("Train Margin", epoch, static_cast<double>(seq_metrics.train_margin));
                     panel->AddCustomMetric("Train Reward Accuracy", epoch,
                         static_cast<double>(seq_metrics.train_reward_accuracy) * 100.0);
-                    if (val_loss >= 0.0f) {
+                    if (validated) {
                         panel->AddCustomMetric("Val Margin", epoch, static_cast<double>(seq_metrics.val_margin));
                         panel->AddCustomMetric("Val Reward Accuracy", epoch,
                             static_cast<double>(seq_metrics.val_reward_accuracy) * 100.0);
                     }
                 }
-                if (val_loss >= 0.0f || val_acc >= 0.0f) {
+                if (validated || val_acc >= 0.0f) {
                     panel->AddCustomMetric("Val Token Accuracy", epoch,
                         static_cast<double>(seq_metrics.val_token_accuracy) * 100.0);
                     if (entity_metrics) {
@@ -1374,23 +1415,40 @@ void TrainingManager::TrainingThreadFunc(
             on_progress_(epoch, train_loss, train_acc);
         }
 
-        if (regression_mode) {
+        // An epoch that did not validate reads -1.0000 here; a run with its
+        // own measure, whose loss may be below 0, says so in its own word.
+        const std::string val_loss_text = validated ? fmt::format("{:.4f}", val_loss)
+                                          : measure ? measure->none_log
+                                                    : std::string("-1.0000");
+        // The measure beside accuracy or MAE and RMSE (nothing without one).
+        const std::string beside =
+            (objective_metrics.angular_margin.empty() ? std::string() : ", margin=" + objective_metrics.angular_margin) +
+            (measure && !measured_only
+                 ? MeasureLogWords(*measure, &objective_metrics.train_measure,
+                                   measure_validated ? &objective_metrics.val_measure : nullptr)
+                 : std::string());
+        if (MeasuresHeldOutClasses(measure)) {
+            const bool nothing = !measure_validated || !objective_metrics.val_measure.value;
+            spdlog::info("Epoch {}: loss={:.4f}, acc={:.2f}%{}{} ({:.1f}s)", epoch, train_loss, train_acc * 100, beside,
+                         nothing ? ", val_" + measure->key + "=" + measure->none_log : std::string(), epoch_time);
+        } else if (measured_only) {
+            spdlog::info("Epoch {}: loss={:.4f}, {}={}, val_loss={}, val_{}={} ({:.1f}s)", epoch, train_loss,
+                         measure->key, MeasureLogText(*measure, objective_metrics.train_measure), val_loss_text,
+                         measure->key,
+                         validated ? MeasureLogText(*measure, objective_metrics.val_measure) : measure->none_log,
+                         epoch_time);
+        } else if (regression_mode) {
             spdlog::info(
                 "Epoch {}: loss={:.4f}, mae={:.4f}, rmse={:.4f}, "
-                "val_loss={:.4f}, val_mae={:.4f}, val_rmse={:.4f} ({:.1f}s)",
+                "val_loss={}, val_mae={:.4f}, val_rmse={:.4f}{} ({:.1f}s)",
                 epoch, train_loss, objective_metrics.train_mae,
-                objective_metrics.train_rmse, val_loss,
-                objective_metrics.val_mae, objective_metrics.val_rmse,
+                objective_metrics.train_rmse, val_loss_text,
+                objective_metrics.val_mae, objective_metrics.val_rmse, beside,
                 epoch_time);
-        } else if (objective_metrics.time_to_event_metrics) {
-            // No accuracy: the C-index (val -1: the epoch did not validate).
-            spdlog::info("Epoch {}: loss={:.4f}, c_index={:.4f}, val_loss={:.4f}, val_c_index={:.4f} ({:.1f}s)",
-                         epoch, train_loss, objective_metrics.train_c_index, val_loss,
-                         val_loss >= 0.0f ? objective_metrics.val_c_index : -1.0f, epoch_time);
         } else {
-            spdlog::info("Epoch {}: loss={:.4f}, acc={:.2f}%, val_loss={:.4f}, val_acc={:.2f}% ({:.1f}s)",
-                         epoch, train_loss, train_acc * 100, val_loss,
-                         val_acc * 100, epoch_time);
+            spdlog::info("Epoch {}: loss={:.4f}, acc={:.2f}%, val_loss={}, val_acc={:.2f}%{} ({:.1f}s)",
+                         epoch, train_loss, train_acc * 100, val_loss_text,
+                         val_acc * 100, beside, epoch_time);
         }
     };
 
@@ -1480,8 +1538,7 @@ void TrainingManager::TrainingThreadFunc(
                         // executor's report window), not the epoch's running mean.
                         const TrainingRunLive point = exec ? exec->GetLiveMetrics() : TrainingRunLive{};
                         panel->AddLossPoint(frac_epoch,
-                                            static_cast<double>(exec ? point.report_loss : batch_loss),
-                                            -1.0);
+                                            static_cast<double>(exec ? point.report_loss : batch_loss));
                         panel->AddLossPartPoint(frac_epoch, point.report_loss_parts);
                         if (!regression_mode) {
                             panel->AddAccuracyPoint(
@@ -1680,6 +1737,7 @@ void TrainingManager::TrainingThreadFunc(
             // Training worker thread: its active backend holds the weights.
             info->model_device = CurrentThreadModelDevice();
             info->checkpoint_path = final_metrics.checkpoint_used;
+            if (info->checkpoint_path.empty()) info->best_checkpoint_kept = final_metrics.best_checkpoint;
             const auto& completed_config = current_executor_->GetConfig();
             info->evaluation_config = completed_config;
             info->graph_fingerprint = completed_config.graph_fingerprint;
@@ -1711,6 +1769,9 @@ void TrainingManager::TrainingThreadFunc(
         spdlog::info(
             "TrainingManager: Training completed! Final MAE: {:.4f}, RMSE: {:.4f}",
             final_metrics.train_mae, final_metrics.train_rmse);
+    } else if (success && TrainMeasuredOnly(final_metrics.measure)) {
+        spdlog::info("TrainingManager: Training completed! Final {}: {}", MeasureMidName(*final_metrics.measure),
+                     MeasureWords(*final_metrics.measure, final_metrics.train_measure));
     } else if (success) {
         spdlog::info("TrainingManager: Training completed! Final acc: {:.2f}%",
                      final_metrics.train_accuracy * 100);

@@ -155,6 +155,10 @@ private:
     // The model's lengths contract (TOFIX242 2.5i): every forward of token
     // ids gives the reading modules each row's length.
     ServedSequenceLengths served_lengths_;
+    // The modules up to the layer that gives the embedding; 0: all of them.
+    size_t embedding_modules_ = 0;
+    // One forward for embeddings, up to that layer; model_mutex_ held.
+    Tensor ForwardEmbeddings(const Tensor& input);
     bool sequence_create_causal_lm_targets_ = false;
     size_t sequence_max_sequence_length_ = 0;
     int64_t sequence_word_pad_id_ = 0;

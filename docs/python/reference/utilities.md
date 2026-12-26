@@ -1,6 +1,6 @@
 ---
 title: pycyxwiz.utilities
-description: Tools > Utilities from Python: units, hashes, JSON, regex, seeded random values, UUIDs, the calculator.
+description: "Tools > Utilities from Python: units, hashes, JSON, regex, seeded random values, UUIDs, the calculator."
 type: reference
 area: python
 audience: user

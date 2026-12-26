@@ -16,6 +16,17 @@ sends it to the position holding the maximum (the first one, as torch).
 After a [Conv1D](../ml-layers/conv1d.md) the global pools work over the
 sequence length instead.
 
+## Attentive pooling
+
+**Attentive Pool** ends a sequence as a global pool does, but the model learns
+how much each step counts, for each channel on its own. It gives each channel's
+weighted mean, then each channel's weighted spread (standard deviation), so
+`[L, C]` becomes `2 x C` values. A small layer of **Attention size** units weighs
+the steps; with **Know the whole clip** it also sees the row's plain mean and
+spread. Padded steps get no weight. It is the usual end of a speaker recognition
+model; see [Tell people apart by
+voice](../../../user-guide/training/tell-people-apart-by-voice.md).
+
 ## Pooling along a sequence
 
 [Max Pool 1D](../pooling/max-pool-1d.md) and

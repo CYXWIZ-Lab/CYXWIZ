@@ -27,8 +27,8 @@ WaveformPeaks PeaksOf(const std::vector<float>& samples, size_t columns = kKeptP
 // The same waveform in at most `columns` columns.
 WaveformPeaks FitPeaks(const WaveformPeaks& peaks, size_t columns);
 
-// A Mel as a picture: values 0 (its lowest) to 1 (its highest), row by row,
-// the highest band on top.
+// A Mel, or a spectrum (sound_spectrum.h), as a picture: values 0 (its lowest)
+// to 1 (its highest), row by row, the highest band on top.
 struct MelPicture {
     size_t width = 0, height = 0;
     std::vector<float> values;
@@ -61,8 +61,9 @@ std::vector<TimeMark> TimeMarksOf(double length, size_t most = 6);
 
 // "dB", "natural log", "linear".
 const char* ScaleWord(audio::FeatureScale scale);
-// "n_fft 256, hop 64, 40 HTK bins, dB top 80".
-std::string MelSettingsText(const audio::AudioFeatureSpec& spec);
+// "n_fft 256, hop 64, 40 HTK bins, dB top 80"; `scale`: the word for a scale
+// that is none of the spec's (PCEN).
+std::string MelSettingsText(const audio::AudioFeatureSpec& spec, const char* scale = nullptr);
 
 // "6,405".
 std::string GroupedCount(int64_t value);

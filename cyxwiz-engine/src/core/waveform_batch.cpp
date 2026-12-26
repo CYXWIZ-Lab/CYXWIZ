@@ -1,6 +1,7 @@
 #include "waveform_batch.h"
 
 #include "batch_uploads.h"
+#include "path_text.h"
 
 #include <cyxwiz/audio_dsp.h>
 
@@ -122,6 +123,30 @@ AudioData ReadClipWindow(const std::filesystem::path& file, int file_rate, int64
     const audio::ResampleWindow at = audio::ResampleWindowOf(first, file_rate, sample_rate);
     skip = at.skip;
     return AudioProcessing::ReadAudio(file, at.input_first, samples > 0 ? at.skip + samples : 0, sample_rate);
+}
+
+std::vector<float> ReadWholeRecording(const char* reader, const std::filesystem::path& file, const AudioFileFacts& facts,
+                                      int sample_rate, const std::function<bool(int done, int count)>& go_on) {
+    const std::string name = "'" + PathText(file.filename()) + "'";
+    if (!facts.valid) throw std::runtime_error("Cannot read " + name + ": " + facts.error_message);
+    if (const std::string error = audio::ValidateResample(facts.sample_rate, sample_rate); !error.empty())
+        throw std::runtime_error("Cannot read " + name + " at " + std::to_string(sample_rate) + " Hz: " + error);
+    const int64_t all = audio::ResampledLength(facts.frames, facts.sample_rate, sample_rate);
+    const int64_t minute = int64_t{60} * sample_rate;
+    const auto minutes = static_cast<int>((all + minute - 1) / minute);
+    std::vector<float> sound;
+    sound.reserve(static_cast<size_t>(all));
+    for (int done = 0; done < minutes; ++done) {
+        if (go_on && !go_on(done, minutes)) return {};
+        const int64_t first = done * minute, samples = std::min(minute, all - first);
+        int64_t skip = 0;
+        const AudioData part = ReadClipWindow(file, facts.sample_rate, first, samples, sample_rate, skip);
+        if (!part.valid) throw std::runtime_error("Cannot read " + name + ": " + part.error_message);
+        const WaveformBatch batch = MakeWaveformBatch(reader, {part}, {0}, sample_rate, samples, {skip});
+        const float* values = batch.waveform.ReadData<float>();
+        sound.insert(sound.end(), values, values + samples);
+    }
+    return sound;
 }
 
 }  // namespace cyxwiz

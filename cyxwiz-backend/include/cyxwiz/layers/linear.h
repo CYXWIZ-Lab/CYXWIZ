@@ -139,6 +139,56 @@ private:
 };
 
 /**
+ * @brief Dense layer that scores by angle: output c = scale * cos(x, w_c)
+ *
+ * Rows and class weights are divided by their lengths before the product, so
+ * an output says how near a row points to a class, from -scale to scale, and
+ * not how long either is: the classifier of the margin losses (AngularMarginLoss
+ * takes its output as it is) and of face and speaker embeddings. No bias. The
+ * scale is a setting, not a weight: cosines alone, between -1 and 1, cannot make
+ * a softmax sure of one class among many.
+ *
+ * Length rule: v / max(|v|, kNormFloor), which is
+ * torch.nn.functional.normalize(v, eps=1e-6), for the rows and for the class
+ * weights. A zero vector gives 0 for every class; below the floor the gradient
+ * is that of v / kNormFloor. torch's own default, 1e-12, is not used: a zero
+ * row's gradient would be 1e12 times the others', which is finite and still
+ * ends the training.
+ *
+ * Parameter: weight [classes, in_features], made as LinearLayer's.
+ *
+ * Input: [batch, in_features] or [batch, steps, in_features]
+ * Output: the same with `classes` as its last size
+ */
+class CYXWIZ_API CosineDenseLayer : public Layer {
+public:
+    // The shortest length a vector is divided by.
+    static constexpr float kNormFloor = 1e-6f;
+
+    // Throws std::invalid_argument for a scale that is not a finite value above 0.
+    CosineDenseLayer(size_t in_features, size_t classes, float scale = 30.0f);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override { return {{"weight", weight_}}; }
+    // Throws std::invalid_argument for a weight of another shape.
+    void SetParameters(const std::map<std::string, Tensor>& params) override;
+    std::map<std::string, Tensor> GetGradients() { return {{"weight", weight_grad_}}; }
+    std::string GetName() const override;
+
+    size_t InFeatures() const { return in_features_; }
+    size_t Classes() const { return classes_; }
+    float Scale() const { return scale_; }
+
+private:
+    size_t in_features_;
+    size_t classes_;
+    float scale_;
+    Tensor weight_;       // [classes, in_features]
+    Tensor weight_grad_;  // [classes, in_features]
+};
+
+/**
  * @brief A [rows, cols] weight with orthonormal rows or columns, times gain
  *
  * torch.nn.init.orthogonal_: QR of a standard-normal matrix (the taller way

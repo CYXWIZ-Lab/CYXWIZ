@@ -337,13 +337,15 @@ DataInputDialog::DataInputDialog(MLNode* node)
             text_label_column_[sizeof(text_label_column_) - 1] = '\0';
         }
 
-        // Restore the audio layout strategy from node params (ClassSubdirs
-        // vs FlatWithCSV + label CSV + column overrides). Mirrors image_layout_.
+        // Restore the audio layout strategy from node params (ClassSubdirs,
+        // FlatWithCSV + label CSV + column overrides, or NoLabels).
         if (node_->parameters.count("audio_layout")) {
             try {
                 int raw = std::stoi(node_->parameters["audio_layout"]);
                 if (raw == static_cast<int>(AudioLayout::FlatWithCSV)) {
                     audio_layout_ = AudioLayout::FlatWithCSV;
+                } else if (raw == static_cast<int>(AudioLayout::NoLabels)) {
+                    audio_layout_ = AudioLayout::NoLabels;
                 } else {
                     audio_layout_ = AudioLayout::ClassSubdirs;
                 }

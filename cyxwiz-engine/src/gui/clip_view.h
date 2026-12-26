@@ -5,6 +5,7 @@
 // workers and shows what is there; the file's sound stays when the Mel fails.
 
 #include "../core/clip_preview.h"
+#include "sound_reader.h"
 #include "sound_view.h"
 
 #include <cstdint>
@@ -47,10 +48,9 @@ private:
     bool play_when_read_ = false;
     bool finer_ = false;  // the choice; without a graph Mel the finer one is shown
 
-    // The results come back on the UI thread while their token lives.
-    std::shared_ptr<int> sound_wanted_, mel_wanted_;
-    uint64_t sound_task_ = 0, mel_task_ = 0;
-    std::shared_ptr<const clip::Sound> sound_;
+    SoundReader sound_;
+    std::shared_ptr<int> mel_wanted_;  // the Mel comes back on the UI thread while it lives
+    uint64_t mel_task_ = 0;
     std::optional<clip::Mel> mel_;
     std::string mel_key_;  // what mel_, or the running task, is of
     SoundView view_;

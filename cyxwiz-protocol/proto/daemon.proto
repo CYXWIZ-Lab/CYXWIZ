@@ -55,6 +55,7 @@ service DaemonService {
     rpc Restart(RestartRequest) returns (RestartResponse);
 
     // Resource Allocation & Central Server Connection
+    rpc SignIn(SignInRequest) returns (SignInResponse);
     rpc SetAllocations(SetAllocationsRequest) returns (SetAllocationsResponse);
     rpc DisconnectFromCentral(DisconnectFromCentralRequest) returns (DisconnectFromCentralResponse);
 }
@@ -468,6 +469,16 @@ message DeviceAllocation {
     // Common settings
     AllocationPriority priority = 11;
     int32 max_power_percent = 12;     // 0-100
+}
+
+// The owner signed in. A node that is registered goes on under this sign-in.
+message SignInRequest {
+    string jwt_token = 1;
+}
+
+message SignInResponse {
+    bool success = 1;                 // False: the node kept the account it has
+    string error_message = 2;
 }
 
 message SetAllocationsRequest {

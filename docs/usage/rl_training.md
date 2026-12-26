@@ -354,9 +354,10 @@ It opens with **Train** on an RL graph, and from **Train > RL Training
 Dashboard** at any time (with no run it says how to start one). It uses the
 same parts and words as the [Training Dashboard](../main-window/training-dashboard.md).
 
-The dashboard has three tabs. **Task rules** says what the task is. **Train**
+The dashboard has four tabs. **Task rules** says what the task is. **Train**
 has the run, its figures and its charts, and is selected whenever a run starts.
-**Python SDK** has the scripts for the open graph.
+**Python SDK** has the scripts for the open graph. **Evaluate** plays trained
+policies on conditions you choose.
 
 ### The Task rules tab
 
@@ -532,6 +533,60 @@ last episode reward (best, mean), episode length and policy loss.
 - The topics under the scripts say what a script needs and how to pause,
   change values and step many copies.
 
+### The Evaluate tab
+
+A high return in training says little about ground, wind or starts the policy
+has not met. **Evaluate** plays a trained policy on conditions you choose, with
+its best actions, and shows how it did on each.
+
+1. Under **Policies**, check the policy. It is the last run's, or the one
+   loaded for the graph; **Load...** takes another saved `.cyxmodel`.
+2. Optional: under **Compare with**, load a second policy of the same
+   environment. Tick **No action** or **Random actions** to see what a policy
+   that learned nothing would get.
+3. Under **Conditions**, add what to test. **Suggested by the task** offers
+   conditions from the environment's plugin; **Add** makes your own from a
+   name, the settings that differ from the policy's own, and its use. Choose a
+   name to edit or remove it.
+4. Set **Episodes each** and **First seed**, then choose **Evaluate**.
+
+**Use** says whether training met the condition. The Engine refuses to call one
+**Held out** when one of the policies was trained with its settings, or when the
+environment's plugin says the training of one covered it: a Cart Pole policy
+trained for 500 steps has already met every shorter episode. When a plugin
+cannot tell, the tab says so and you decide. A first seed that a policy was
+trained with is refused too.
+
+Start 1 of a condition is the same start for every policy, so a difference
+comes from the policies and not from luck. The exception is two policies trained
+with different settings: where a condition does not set them, each plays its
+own, and their starts can differ. The tab names those settings; set them in the
+condition to compare like with like.
+
+Compare evaluations with the same number of episodes. The episodes of a
+condition are played together, and up to 8 at a time the network's results are
+rounded a little differently from 9 or more. In a task with contacts, such as a
+walking robot, that is enough for one start to end in another way: with
+5 episodes and with 10, start 3 can have a different return. **Watch** plays as
+many copies as the evaluation did, so it shows the episode in the table.
+
+- **While it runs**, finished conditions appear in the table. **Stop** keeps
+  them. Starting a reinforcement learning run stops an evaluation.
+- **Results** gives the mean return of the seen and the held-out conditions,
+  how many episodes ended early or reached the goal, and a row for each
+  condition with a bar of how its episodes ended. Read the return and the bar
+  together: a policy that hardly moves also falls less.
+- **Choose a condition** to see every start. **Watch** plays that exact start
+  in the Policy Playback panel, again and again, with the second policy as a
+  ghost. The one that ends first waits at a start for the other, then both
+  start again.
+- **Export report...** writes the policies (with their files' SHA-256), the
+  settings, the seeds and every episode: JSON for the whole record, CSV with a
+  row for each episode.
+
+An evaluation stops with an error when an episode passes 100,000 steps: give
+the environment a step limit.
+
 ## Play, save and load the trained policy
 
 When a run finishes, or you stop it after at least one update, the Engine
@@ -644,6 +699,24 @@ others for SAC, TD3 and DQN.
 takes one observation or a row for each copy and gives the best actions;
 `best=False, seed=1` samples them. `rl.Env(policy.environment, policy.settings)`
 makes the environment it was trained in.
+
+**Comparing policies.** `rl.evaluate(policies, conditions)` does what the
+[Evaluate tab](#the-evaluate-tab) does and returns the record the tab exports,
+as a dict:
+
+```python
+from pycyxwiz import rl
+
+policy = rl.load_policy("cartpole.cyxmodel")
+record = rl.evaluate(policy, rl.suggested_conditions(policy), episodes=10, baselines=["random_actions"])
+for part in record["results"]:
+    print(part["player"], part["condition"], part["mean_return"])
+```
+
+`policies` is a policy or a `.cyxmodel` path, a list, or `{name: policy}`. A
+condition is a dict: `name`, `settings` (those that differ from the policy's
+own) and, optional, `held_out`. Calling a condition held out when training
+covered it raises an error.
 
 What a script cannot do:
 

@@ -24,19 +24,15 @@ network:
   # P2P address for Engine connections (training jobs)
   p2p_address: "0.0.0.0:50052"
 
-  # Terminal service address
-  terminal_address: "0.0.0.0:50053"
-
   # Node service address
   node_service_address: "0.0.0.0:50055"
 
-  # Deployment service address
-  deployment_address: "0.0.0.0:50056"
-
-  # Inference gRPC service address
-  inference_address: "0.0.0.0:50057"
-
-  # HTTP REST API port
+  # Model deployment, inference (gRPC) and the HTTP API do not check who calls:
+  # 127.0.0.1 answers this machine only. Change it only for a network you trust
+  # (0.0.0.0 answers every network).
+  deployment_address: "127.0.0.1:50056"
+  inference_address: "127.0.0.1:50057"
+  http_api_address: "127.0.0.1"
   http_api_port: 8082
 
   # TLS settings

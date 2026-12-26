@@ -96,10 +96,20 @@ struct Setting {
     const Truth* truth = nullptr;   // the matching truth, if any
 };
 
+// A line of text among a group's rows: what its settings come to, or why the
+// group does nothing.
+struct GroupNote {
+    enum class Tone { Fact, Muted, Warning };
+    std::string text;
+    Tone tone = Tone::Fact;
+    size_t before_row = 0;  // the row it stands before; the row count: under the last
+};
+
 struct SettingGroup {
     std::string name;   // "" for the flat group
     bool advanced = false;
     std::vector<Setting> rows;
+    std::vector<GroupNote> notes;  // in the order they are drawn
 };
 
 // Data Input: what the panel knows about the data (A7-4).

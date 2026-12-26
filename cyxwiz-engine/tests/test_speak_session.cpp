@@ -13,7 +13,7 @@
 #include "../src/core/async_task_manager.h"
 #include "../src/core/device_label.h"
 #include "../src/core/project_cache_dir.h"
-#include "../src/core/speak_presentation.h"
+#include "../src/core/model_window_presentation.h"
 #include "../src/core/speak_session.h"
 #include "../src/core/training_activity.h"
 #include "../src/gui/loaders/data_loader.h"
@@ -62,6 +62,21 @@ SpeakSession::Status Over(const SpeakSession& session) {
     }
     return session.Now();
 }
+
+// A window's session with a model a test can watch.
+class Plain : public cyxwiz::ModelWindowSession {
+public:
+    explicit Plain(std::weak_ptr<void>& model)
+        : ModelWindowSession(
+              {"Test", "a model"},
+              [&model](const fs::path&, const cyxwiz::ModelCancel&, const cyxwiz::ModelProgress&) {
+                  Loaded loaded{std::make_shared<int>(1), std::make_shared<const int>(2)};
+                  model = loaded.model;
+                  return loaded;
+              },
+              {}) {}
+    State Now() const { return Read().state; }
+};
 
 // Holds the worker at one stage until it is let go.
 class Gate {
@@ -123,13 +138,14 @@ void TestLoadAndSpeak(const fs::path& checkpoint) {
     Check(Has(session.Speak("a cat", "", Quick()), "Load a speech model first"), "speaking needs a model");
     Check(session.Load(checkpoint).empty() && session.Now().job == Job::Loading, "a load starts");
     auto now = Over(session);
-    Check(now.facts && now.facts->characters.size() == 5 && now.path == checkpoint && now.load_error.empty(),
+    Check(now.loaded && now.facts && now.facts->characters.size() == 5 && now.path == checkpoint &&
+              now.load_error.empty(),
           "the model's facts are there");
     const auto device = cyxwiz::test::TrainingTestDevice();
     Check(now.device.rfind(cyxwiz::DeviceTypeLabel(device.type), 0) == 0, "on the test's device: " + now.device);
-    Check(session.Speak("a cat", "", Quick()).empty() && session.Now().job == Job::Speaking, "a sound is asked for");
+    Check(session.Speak("a cat", "", Quick()).empty() && session.Now().job == Job::Running, "a sound is asked for");
     now = Over(session);
-    Check(now.result && now.speak_error.empty(), "and it comes " + now.speak_error);
+    Check(now.result && now.run_error.empty(), "and it comes " + now.run_error);
     if (!now.result) return;
     const auto& spoken = *now.result;
     Check(!spoken.audio.samples.empty() && spoken.audio.samples == by_model.samples && spoken.audio.mel == by_model.mel,
@@ -168,7 +184,7 @@ void TestCancel(const fs::path& checkpoint) {
         session.Cancel();
         gate.Open();
         const auto now = Over(session);
-        Check(first && now.result == first && now.speak_error.empty() && now.facts,
+        Check(first && now.result == first && now.run_error.empty() && now.facts,
               "cancelled there: the sound before stays, and no error");
     }
     Check(session.Speak("a cat", "", Quick()).empty() && Over(session).result != first &&
@@ -209,7 +225,7 @@ void TestOneAtATime(const fs::path& checkpoint) {
     }
     Check(session.Now().facts && session.Now().result, "a refusal changes nothing");
     Check(session.Speak("a cat", "", Quick()).empty(), "and after them it speaks");
-    Check(Over(session).speak_error.empty(), "without an error");
+    Check(Over(session).run_error.empty(), "without an error");
 }
 
 void TestErrors(const fs::path& checkpoint, const fs::path& root) {
@@ -223,11 +239,11 @@ void TestErrors(const fs::path& checkpoint, const fs::path& root) {
     Check(now.facts && now.load_error.empty(), "a good load clears it");
     Check(session.Speak("a cat", "ann", Quick()).empty(), "a speaker the model does not read is asked for");
     now = Over(session);
-    Check(Has(now.speak_error, "reads no speaker") && !now.result && now.facts,
-          "the reason is kept: " + now.speak_error);
+    Check(Has(now.run_error, "reads no speaker") && !now.result && now.facts,
+          "the reason is kept: " + now.run_error);
     Check(session.Speak("a cat", "", Quick()).empty(), "the next one starts");
     now = Over(session);
-    Check(now.result && now.speak_error.empty(), "and comes, without the old reason");
+    Check(now.result && now.run_error.empty(), "and comes, without the old reason");
     session.Load(root / "nothing here");
     now = Over(session);
     Check(!now.facts && !now.result && !now.load_error.empty(), "a load that fails leaves no model and no old sound");
@@ -241,7 +257,7 @@ void TestClosing(const fs::path& checkpoint) {
         session.Load(checkpoint);
         Over(session);
         session.Close();
-        Check(!Over(session).facts, "Close lets the model go");
+        Check(!Over(session).facts && !session.Now().loaded, "Close lets the model go");
         gate.Arm("Building");
         session.Load(checkpoint);
         Check(gate.Reached(), "a load is running");
@@ -283,10 +299,24 @@ void TestClosing(const fs::path& checkpoint) {
     auto& tasks = cyxwiz::AsyncTaskManager::Instance();
     tasks.Shutdown();
     tasks.Initialize(1);
+    std::weak_ptr<void> model;
+    Plain plain(model);
+    plain.Load("one");
+    while (plain.Now().job != Job::None) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    Check(plain.Now().loaded && !model.expired(), "a model is there");
     Gate busy;
-    busy.Arm("busy");
-    tasks.RunAsync("a long task", [&](cyxwiz::LambdaTask&) { busy.Watch("busy"); });
-    busy.Reached();
+    const auto keep_busy = [&] {
+        busy.Arm("busy");
+        tasks.RunAsync("a long task", [&](cyxwiz::LambdaTask&) { busy.Watch("busy"); });
+        busy.Reached();
+    };
+    keep_busy();
+    Check(plain.Load("two").empty() && !model.expired(), "another model waits in the queue");
+    plain.Cancel();
+    busy.Open();
+    while (plain.Now().job != Job::None) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    Check(!plain.Now().loaded && model.expired(), "stopped there, it leaves no model, shown or held");
+    keep_busy();
     const auto start = std::chrono::steady_clock::now();
     {
         SpeakSession session;
@@ -319,12 +349,12 @@ void TestSave(const fs::path& checkpoint, const fs::path& root) {
     Check(written.valid && read.valid && read.samples.size() == samples.size() &&
               read.sample_rate == spoken->audio.sample_rate && off <= 1.0 / 32768.0,
           "read back, it is the sound within one 16-bit step");
-    Check(cyxwiz::speak::SavedText(written, file).rfind("Saved speech.wav", 0) == 0, "and it says so");
+    Check(cyxwiz::model_window::SavedText(written, file).rfind("Saved speech.wav", 0) == 0, "and it says so");
     AudioProcessing::WriteAudioFile(file, samples, spoken->audio.sample_rate, cyxwiz::WavFormat::Float32);
     Check(AudioProcessing::ReadAudio(file).samples == samples, "as 32-bit float, it is the sound exactly");
     const auto nothing = AudioProcessing::WriteAudioFile(root / "empty.wav", {}, 8000);
     Check(!nothing.valid && !fs::exists(root / "empty.wav") &&
-              Has(cyxwiz::speak::SavedText(nothing, root / "empty.wav"), "empty.wav was not saved: "),
+              Has(cyxwiz::model_window::SavedText(nothing, root / "empty.wav"), "empty.wav was not saved: "),
           "no sound: no file, and it says why");
 }
 

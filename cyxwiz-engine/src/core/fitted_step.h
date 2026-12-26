@@ -8,7 +8,9 @@
 //
 // Kinds: Normalize's statistics per feature bin over the real frames of the
 // Train clips (kAudioBinStatistics); Normalize's values measured from the
-// training rows (kNormalizeTrainingStatistics, normalize_from_training.h); a
+// training rows (kNormalizeTrainingStatistics, normalize_from_training.h); the
+// mean and std of the speakers' pitch (kAudioPitchStatistics,
+// pitch_statistics.h, TOFIX251 251.20b); a
 // paired speech source's character vocabulary and speaker map
 // (paired_speech_text.h, TOFIX251 251.11).
 
@@ -32,6 +34,7 @@ struct FittedStep {
 };
 
 inline constexpr const char* kAudioBinStatistics = "audio_bin_statistics";
+inline constexpr const char* kAudioPitchStatistics = "audio_pitch_statistics";
 inline constexpr const char* kNormalizeTrainingStatistics = "normalize_training_statistics";
 
 // Normalize's statistics of each feature bin: the population mean and standard

@@ -5,7 +5,7 @@ type: reference
 area: sdk
 audience: plugin-developer
 status: experimental
-since: 1.0.8
+since: 1.0.7
 owner: sdk
 last_reviewed: 2026-12-03
 generated: true
@@ -29,7 +29,7 @@ Plugin SDK header; [every header](../../index.md).
 - `int total_batches = 0`
 - `float train_loss = 0.0f`
 - `float train_accuracy = 0.0f`
-- `float val_loss = 0.0f`
+- `float val_loss = 0.0f`: at an epoch's end: NaN when the epoch did not validate (a loss may be below 0)
 - `float val_accuracy = 0.0f`
 - `float learning_rate = 0.0f`
 - `std::map<std::string, float> custom_metrics`

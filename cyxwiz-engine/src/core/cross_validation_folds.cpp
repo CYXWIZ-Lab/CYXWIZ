@@ -197,7 +197,8 @@ SplitPartitionOptions SplitOptionsOf(const TrainingSplitPolicy& policy, const ar
     // its own, so a step after the source can still drop or fill it.
     return SplitPartitionOptions{policy.label_column, policy.train,   policy.val, policy.test,
                                  policy.shuffle,      policy.seed,    stratify,   log_context,
-                                 policy.continuous_target, stratify_column, /*missing_is_group=*/true};
+                                 policy.continuous_target, stratify_column, policy.whole_classes,
+                                 /*missing_is_group=*/true};
 }
 
 arrow::Result<TableFoldPlan> FoldPlanOfTable(const std::shared_ptr<arrow::Table>& table, const SplitPartitionOptions& split,

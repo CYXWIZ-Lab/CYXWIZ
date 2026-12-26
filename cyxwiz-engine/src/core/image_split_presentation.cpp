@@ -23,7 +23,9 @@ View Build(const Input& in) {
     const auto& split = in.split;
     v.subtitle = in.dataset + " \xC2\xB7 images \xC2\xB7 " + Ratio(in.train) + " / " + Ratio(in.val) + " / " +
                  Ratio(in.test) + ", " +
-                 (in.shuffle ? std::string(in.stratified ? "stratified" : "one shuffle") + ", seed " +
+                 (in.whole_classes
+                      ? std::string("whole classes") + (in.shuffle ? ", seed " + std::to_string(in.seed) : "")
+                  : in.shuffle ? std::string(in.stratified ? "stratified" : "one shuffle") + ", seed " +
                                    std::to_string(in.seed)
                              : std::string(in.stratified ? "stratified, in file order" : "in file order"));
 
@@ -79,7 +81,9 @@ View Build(const Input& in) {
         }
         v.classes.push_back(std::move(row));
     }
-    v.balance = v.balanced ? "Every part has every class in the same share as the whole set."
+    if (in.whole_classes) v.balanced = true;  // each part has classes of its own, as chosen
+    v.balance = in.whole_classes ? std::string("Each class is whole in one part.")
+              : v.balanced ? "Every part has every class in the same share as the whole set."
                            : "The parts' class shares differ: " + first_off + "." +
                                  (in.stratified ? "" : " Stratified on the Data Split keeps them alike.");
 

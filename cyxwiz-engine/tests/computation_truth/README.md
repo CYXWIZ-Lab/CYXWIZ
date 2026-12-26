@@ -169,6 +169,17 @@ writes), so the export is tested too:
   float64 against torch's own modules run on each recording alone (the outputs
   on the real characters and frames, every gradient, the found durations
   exactly).
+- `speech_pitch`: the aligner's graph with the recordings' pitch averaged per
+  character (TOFIX251 251.20b), 20 steps held to 1e-4 and its first step to
+  1e-5. `pitch` and `voiced` are made here, a value per frame, some characters
+  without a voiced one. The generator holds the export against torch's own
+  modules and each character's mean taken a value at a time.
+- `noise_removal`: noise taken out of whole recordings (TOFIX251 251.21d), 20
+  steps held to 1e-4 and its first step to 1e-5 (each gradient to 1e-4 of its
+  largest). The recordings, the noise and the features are made here, eight
+  recordings read again and again. The generator holds the export in float64
+  against torch's own modules, `torch.stft` and `torch.istft` on each recording
+  alone and the losses of `generate_sound_loss_fixtures.py`.
 
 After changing a zoo model or the export:
 
@@ -412,6 +423,137 @@ own float32 result is from its float64 one (`float32_noise`), and a case may be
 10 times that off (4 times measured). `torch.istft` past the frames is wide too
 (1e-4, 3e-5 measured): the last samples are divided by a window that is nearly 0.
 
+`test_oracle_audio_room` (ctest `oracle_oracle_audio_room_<device>`) checks rooms
+and recorded noise (`fixtures/audio_room_torchaudio.json`,
+`reference/generate_audio_room_fixtures.py`):
+
+- `Convolve` against `torchaudio.functional.fftconvolve`: one tap, a kernel per
+  clip or one for all, more taps than samples, a clip of several transforms.
+- `AddRoomEcho` against the clip plus `fftconvolve` with the response after its
+  direct sound, each clip cut at its own length. A response with nothing after
+  its direct sound gives the clip back bit for bit: a training target stays exact.
+- `MakeRoomResponses` against its formula in numpy float64. The generator checks
+  that a line through Schroeder's backward sum falls 60 dB in `rt60` seconds.
+- `RecordingPieces` against index arithmetic, bit for bit.
+- 5,000,000 samples, 40 clips of 65,536 taps and 2 x 700,000 samples, which are
+  computed in blocks, against the same without blocks; every refusal by name.
+
+`test_oracle_audio_kaldi` (ctest `oracle_oracle_audio_kaldi_<device>`) checks
+`KaldiFbank` against `torchaudio.compliance.kaldi.fbank` without dither
+(`fixtures/audio_kaldi_torchaudio.json`,
+`reference/generate_audio_kaldi_fixtures.py`): every setting of the struct, clips of
+several lengths in a batch against each alone (torchaudio has no lengths) with NaN
+after them, a clip shorter than a frame (torchaudio refuses it; the fixture mirrors
+it first), and ten minutes of sound against cuts of it, below 400 MB of device
+memory; and `Preemphasis` against `torchaudio.functional.preemphasis`.
+
+`test_oracle_audio_measures` (ctest `oracle_oracle_audio_measures_<device>`)
+checks what torchaudio does not have against librosa 1.1
+(`fixtures/audio_measures_librosa.json`,
+`reference/generate_audio_measures_fixtures.py`): `Pcen`, `ChromaFilterbank`,
+`ChromaSpectrogram`, `RmsEnergy`, `ZeroCrossingRate`, `SpectralCentroid`,
+`SpectralBandwidth` and `SpectralRolloff`. Where the Engine does otherwise on
+purpose, the generator asks librosa for the same: PCEN starts from the clip's first
+frame (`zi`; librosa's own start is 1), and the frames of a waveform are padded
+as the spectrogram's (`center=False` on frames numpy has padded). PCEN over 5000
+frames is also compared with the plain recursion, and a later frame must not
+change an earlier one.
+
+`test_oracle_audio_activity` (ctest `oracle_oracle_audio_activity_<device>`)
+checks `VoiceActivity` and `TrimSilence`. No library computes this rule, so the
+reference is the rule written out frame by frame in float64 with none of the
+Engine's shortcuts (`fixtures/audio_activity_reference.json`,
+`reference/generate_audio_activity_fixtures.py`). Twelve thresholds from 0.05 to 3000
+pin every frame's score down from both sides; no threshold lies within 0.1 % of a
+score, so every mark must be equal. Then: a clip is judged on its own samples
+alone, its level does not matter, five minutes of sound are marked right across
+the edge of a block, and the samples left after trimming are compared by a
+checksum of their bytes.
+
+The tolerances of these tests are about ten times the error of the same steps in
+numpy's float32; marks, noise pieces and trimmed clips must be equal.
+
+`test_oracle_apply_mask` (ctest `oracle_oracle_apply_mask_<device>`) checks
+`ApplyMaskModule` and the own-length `Stft`, `StftAdjoint`, `InverseStft` and
+`InverseStftAdjoint` it is made of against `torch.stft`, `torch.istft` and autograd
+in float64 (`fixtures/apply_mask_pytorch.json`,
+`reference/generate_apply_mask_fixtures.py`): six STFT settings, both kinds of mask,
+the output and the gradients of the mask and of the sound. The clips go in as one
+padded batch with NaN behind each, and each must give what torch gives for it
+alone. Then: a mask of ones gives the sound back, clips of 1,100,000 samples cross
+the edge of a block, each gradient is the adjoint of its transform also for n_fft
+257 and 262, and `ValidateInverseStft` refuses the settings `InverseStft` refuses
+for some clip length, no others, in the same words.
+
+`test_oracle_sound_losses` (ctest `oracle_oracle_sound_losses_<device>`) checks
+`SISDRLoss` and `MultiResolutionStftLoss` against their formulas in torch, float64,
+with autograd (`fixtures/sound_losses_pytorch.json`,
+`reference/generate_sound_loss_fixtures.py`): each clip of a padded batch, their
+mean and sum, a silent target, a silent prediction, a prediction equal to the
+target, the three default resolutions, and the gradient of a mask through Apply
+Mask into each loss.
+
+`test_oracle_speaker_layers` (ctest `oracle_oracle_speaker_layers_<device>`)
+checks `AttentivePoolModule`, `CosineDenseModule`,
+`SequenceSqueezeExcitationModule` and `AngularMarginLoss` against their formulas in
+torch, float64, on each row alone, with autograd
+(`fixtures/speaker_layers_pytorch.json`,
+`reference/generate_speaker_layer_fixtures.py`): the output, the gradient of the
+input and of every weight, from a padded batch with NaN behind each row, batch
+first and time first; the edges (a row of one step and of none, a zero vector, a
+cosine of 1 and of -1, the margin's straight line) and the three together in a
+model. Then: slopes measured by moving the input and the weights, a margin of 0
+against `CrossEntropyLoss` bit for bit, and the sequence's squeeze-excitation
+without lengths against the image's.
+
+`test_speaker_graph_training` (ctest `oracle_speaker_graph_training_<device>`)
+trains those layers as one graph against PyTorch: padded token rows through
+Embedding, Conv1D, Squeeze-Excitation, Attentive Pool, Dense and Cosine Dense, 20
+steps of SGD with an Angular Margin Loss whose margin grows with the epoch
+(`fixtures/speaker_graph_pytorch.json`,
+`reference/generate_speaker_graph_fixtures.py`). Every loss and, after each epoch,
+every parameter, the Validation loss and the equal error rate of the Validation and
+Test pairs; the best epoch by that rate is not the one with the lowest loss, and a
+learning rate a tenth higher must not match.
+
+The PyTorch export writes these layers and the loss as classes of its own.
+`reference/verify_speaker_code_export.py` (oracle venv, no build needed) takes their
+text from `core/code_export.cpp` and runs it on the same cases: run it after a change
+to either.
+
+`test_oracle_pair_verification` (ctest
+`oracle_oracle_pair_verification_<device>`) checks `ComputePairVerification`
+(`core/metric_learning_metrics.h`): every pair of rows compared, the equal error
+rate, its threshold and the least detection cost, against counts taken in NumPy
+from the definition (`fixtures/pair_verification_numpy.json`,
+`reference/generate_pair_verification_fixtures.py`): overlapping classes, equal
+scores, classes apart and reversed, one pair, a zero row, and 4096 rows (8.4 M
+pairs).
+
+The fixtures of the mask, the sound losses and the speaker layers record how far
+torch's own float32 result is from its float64 one, and a case may be ten times
+that off. It is widest for the STFT loss's gradient (6e-4): the logarithm divides
+by the magnitude, so a bin that is nearly 0 carries its rounding, enlarged, into
+every sample of its frame.
+
+`test_oracle_audio_pitch` (ctest `oracle_oracle_audio_pitch_<device>`) checks
+`MeasurePitch` against YIN's sums and the path over the frames, written as
+straight loops in float64 (`fixtures/audio_pitch_reference.json`,
+`reference/generate_audio_pitch_fixtures.py`, plain Python): the same frames
+voiced and the same period, Hz within 1e-3. Then against tones of a known pitch
+at four sample rates, a glide that shows where each frame lies, a jump of an
+octave, sounds without a pitch, a clip alone and in a batch, and the mel spectrogram's frame counts.
+
+`test_oracle_audio_pitch_digits` (ctest
+`oracle_oracle_audio_pitch_digits_<device>`) compares it with librosa's pYIN on
+the 400 clips of `examples/datasets/spoken_digits`
+(`fixtures/audio_pitch_digits_librosa.json`,
+`reference/generate_audio_pitch_digits_fixtures.py`, in a venv with librosa
+1.1.0): how many frames are far apart, and how many of those pYIN is sure of
+are voiced wrongly, with a bound on each: for the two speakers the path's costs
+were chosen on, the two held out, and all. With `--score` the generator
+does the same with the straight loops, without the Engine.
+
 `test_audio_ingress` (ctest `oracle_audio_ingress_<device>`) checks what comes
 before: `AudioProcessing::ReadAudio` against `scipy.io.wavfile`
 (`fixtures/audio_decode_scipy.json`, same generator: 8, 16, 24 and 32 bit and
@@ -446,8 +588,19 @@ py -3.12 -m venv <venv>
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_dsp_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_node_fixtures.py
 <venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_synthesis_fixtures.py
-py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_room_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_kaldi_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_apply_mask_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_sound_loss_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_layer_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_pair_verification_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_speaker_graph_fixtures.py
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json audio_synthesis_torchaudio.json audio_room_torchaudio.json audio_kaldi_torchaudio.json apply_mask_pytorch.json sound_losses_pytorch.json speaker_layers_pytorch.json pair_verification_numpy.json speaker_graph_pytorch.json
 ```
+
+`generate_audio_measures_fixtures.py` needs librosa: a venv of its own with
+Python 3.14.0, librosa 1.1.0, numpy 2.5.5 and scipy 1.18.1.
+`generate_audio_activity_fixtures.py` runs in any Python 3 with numpy.
 
 Initial target cases:
 
@@ -496,6 +649,14 @@ Initial target cases:
   + 1e-4 relative); then four texts spoken by the trained model from a
   checkpoint: each character's frames, and the Mel within 1e-5 of its largest
   value. A learning rate 1.1 times as large must miss.
+- The same model with the recordings' pitch (Pitch, Duration Average, a Conv1D
+  and an Add before the decoder's Length Regulator, a pitch head whose target is
+  the average), 20 steps. Consumes `fixtures/speech_pitch_pytorch.json`,
+  generated by `reference/generate_speech_pitch_fixtures.py`: also each
+  character's average at every step, and the fourth loss. Frames marked unvoiced
+  hold 40, and one recording has no voiced frame. The trained model then speaks
+  four texts with the pitch its own head predicts, as it is and moved by 4, -7
+  and 12 semitones in each speaker's scale: the Mel within the same 1e-5.
 - Not against a reference: what the padding holds, and Local Debug.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
 
@@ -523,6 +684,22 @@ Initial target cases:
   the generator, then `check_oracle_fixtures.py . --update tiny_tts_pytorch.json`.
   `--seeds 1 2 3` trains with other seeds and prints the figures behind the
   bounds.
+- Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
+
+`test_tiny_tts_pitch_example` (ctest `oracle_tiny_tts_pitch_example_<device>`)
+
+- The same source, checks and generator for
+  `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`, which also reads the
+  recordings' pitch. Consumes `fixtures/tiny_tts_pitch_pytorch.json` and
+  `fixtures/tiny_tts_pitch/` (`generate_tiny_tts_fixtures.py tiny_tts_pitch`).
+- In the reference, the pitch of each recording is measured by the straight
+  loops of `generate_audio_pitch_fixtures.py` and scaled by its speaker's voiced
+  Train frames in float64, so the 20 steps also hold the Engine's measurement,
+  scale, averages and pitch loss on whole recordings.
+- Not against a reference: the held-out pitch loss below its bound, and the
+  texts spoken 4 semitones up (other samples, every character as long). How far
+  the tones move is printed only: in this corpus the letter fixes the tone. The
+  corpus itself is checked by `test_tiny_tts_example`.
 - Device-selectable (`CYXWIZ_TEST_ARRAYFIRE_BACKEND`).
 
 `test_normalize_from_checkpoint` (ctest `oracle_normalize_from_checkpoint_<device>`)

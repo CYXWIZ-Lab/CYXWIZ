@@ -114,7 +114,7 @@ struct PluginPermissionFacts {
     std::string description;   // "Hook into the training pipeline"
     bool needs_answer = false; // a dangerous permission: the user decides
     PermissionAnswer answer = PermissionAnswer::NotAsked;
-    std::string help;          // for a hover: what it lets through, and what happens without it
+    std::string help{};        // for a hover: what it lets through, and what happens without it
 };
 
 struct PluginPermissionRow {

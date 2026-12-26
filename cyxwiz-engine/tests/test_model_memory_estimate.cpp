@@ -14,6 +14,7 @@
 // the figures repeat. Without it the table is printed and not checked.
 #include "computation_truth/test_device_selection.h"
 #include "layer_family_graph_test_util.h"
+#include "noise_removal_graph_test_util.h"
 #include "preference_model_test_util.h"
 
 #include "../src/core/execution_device_context.h"
@@ -506,6 +507,9 @@ void CheckMeasured() {
     twice("attention, dropout", T::MultiHeadAttention, {{"num_heads", "8"}, {"dropout", "0.1"}}, many_steps, few_steps);
     twice("linear attention", T::LinearAttention, {{"num_heads", "4"}}, many_steps, few_steps);
     twice("linear attention, causal", T::LinearAttention, {{"num_heads", "8"}, {"causal", "true"}}, many_steps, few_steps);
+    // The order in which the terms of the input's gradient are made is the
+    // compiler's: GCC's holds one [batch, steps, width] less than the estimate's
+    for (size_t i = cases.size() - 4; i < cases.size(); ++i) cases[i].at_most = 1.12;
     const Settings block{{"num_heads", "4"}, {"dim_feedforward", "384"}};
     const auto with = [&](Settings more) {
         more.insert(block.begin(), block.end());
@@ -692,6 +696,25 @@ void CheckLargeImages() {
           "a convolution's own buffers: within the provider's bound, or two column matrices on ArrayFire");
 }
 
+// A batch of recordings with noise to take out holds the noisy and the clean
+// sound beside the features; what is made for a moment is named, not guessed.
+void CheckSounds() {
+    namespace noisy = test::noise_graph;
+    noisy::InstallRecordings();
+    auto config = noisy::Compile(noisy::NoiseRemovalGraph().g);
+    const auto estimate = EstimateTrainingMemory(config);
+    for (CompiledFieldPin& field : config.fields) field.sample_shape.clear();
+    const auto features_only = EstimateTrainingMemory(config);
+    Check(estimate.available && features_only.available, "a noise removal graph has an estimate: " +
+                                                             estimate.unavailable_reason);
+    Check(estimate.activation_elements_per_sample == features_only.activation_elements_per_sample + 2 * noisy::kSamples &&
+              estimate.output_elements_per_sample == features_only.output_elements_per_sample,
+          "the two sounds of each clip count beside the features");
+    Check(std::any_of(estimate.not_counted.begin(), estimate.not_counted.end(),
+                      [](const std::string& line) { return line.find("the spectra that Apply Mask") != std::string::npos; }),
+          "what the mask and the losses make for a moment is said not to be in it");
+}
+
 }  // namespace
 
 int main() {
@@ -716,6 +739,7 @@ int main() {
     run("measured steps", CheckMeasured);
     run("every layer", CheckFamilies);
     run("examples", CheckExamples);
+    run("sounds", CheckSounds);  // last: it tells the compiler of recordings under every name
     std::cout << checks << " checks, " << failures << " failed\n";
     return failures == 0 ? 0 : 1;
 }

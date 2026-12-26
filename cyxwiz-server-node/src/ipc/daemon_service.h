@@ -155,6 +155,10 @@ public:
         cyxwiz::daemon::RestartResponse* response) override;
 
     // Resource Allocation & Central Server Connection
+    grpc::Status SignIn(grpc::ServerContext* context,
+        const daemon::SignInRequest* request,
+        daemon::SignInResponse* response) override;
+
     grpc::Status SetAllocations(grpc::ServerContext* context,
         const cyxwiz::daemon::SetAllocationsRequest* request,
         cyxwiz::daemon::SetAllocationsResponse* response) override;
@@ -184,20 +188,8 @@ private:
     std::mutex log_mutex_;
     static constexpr size_t MAX_LOG_BUFFER = 1000;
 
-    // Auth failure state - when true, GUI should prompt re-login
-    std::atomic<bool> auth_failed_{false};
-    std::string auth_failure_reason_;
-    std::mutex auth_mutex_;
-
-public:
-    // Called by NodeClient when auth fails
-    void SetAuthFailed(bool failed, const std::string& reason = "") {
-        std::lock_guard<std::mutex> lock(auth_mutex_);
-        auth_failed_ = failed;
-        auth_failure_reason_ = reason;
-    }
-
-    bool IsAuthFailed() const { return auth_failed_; }
+    // One at a time: signing in, registering and leaving the central server.
+    std::mutex account_mutex_;
 };
 
 } // namespace ipc
