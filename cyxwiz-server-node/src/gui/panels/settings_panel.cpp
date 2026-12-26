@@ -30,16 +30,16 @@ void SettingsPanel::Render() {
     if (ImGui::BeginTabBar("SettingsTabs")) {
         if (ImGui::BeginTabItem("General")) {
             ImGui::Text("Node Name");
-            char name_buf[256];
-            strncpy(name_buf, config_.node_name.c_str(), sizeof(name_buf));
+            char name_buf[256] = {};
+            strncpy(name_buf, config_.node_name.c_str(), sizeof(name_buf) - 1);
             if (ImGui::InputText("##NodeName", name_buf, sizeof(name_buf))) {
                 config_.node_name = name_buf;
                 config_changed_ = true;
             }
 
             ImGui::Text("Region");
-            char region_buf[64];
-            strncpy(region_buf, config_.region.c_str(), sizeof(region_buf));
+            char region_buf[64] = {};
+            strncpy(region_buf, config_.region.c_str(), sizeof(region_buf) - 1);
             if (ImGui::InputText("##Region", region_buf, sizeof(region_buf))) {
                 config_.region = region_buf;
                 config_changed_ = true;
