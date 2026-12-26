@@ -59,14 +59,14 @@ is still pending. A late reply cannot change a newer sign-in.
 | `node.proto` | `cyxwiz.protocol` | `JobStatusService` | CyxWiz server | Server node (`node_client.cpp`) |
 | `reservation.proto` | `cyxwiz.protocol` | `JobReservationService` | CyxWiz server | Engine (`network/reservation_client.cpp`), server node (`node_client.cpp`) |
 | `execution.proto` | `cyxwiz.protocol` | `JobExecutionService` | Server node (`job_execution_service.h`) | Engine (`network/p2p_client.cpp`) |
-| `deployment.proto` | `cyxwiz.protocol` | `DeploymentService`, `TerminalService` | Server node (`deployment_handler.h`, `terminal_handler.h`) | Engine (`network/deployment_client.cpp`) |
+| `deployment.proto` | `cyxwiz.protocol` | `DeploymentService` | Server node (`deployment_handler.h`) | Engine (`network/deployment_client.cpp`) |
 | `inference.proto` | `cyxwiz.protocol` | `InferenceService` | Server node (`inference_handler.h`) | Clients of a deployed model |
 | `daemon.proto` | `cyxwiz.daemon` | `DaemonService` | Server node daemon (`ipc/daemon_service.h`) | Server node GUI and TUI (`ipc/daemon_client.cpp`) |
 | `datastream.proto` | `cyxcloud.datastream` | `DataStreamService` | CyxCloud gateway | Engine (`network/datastream_client.cpp`) |
 | `cyxcloud_data.proto` | `cyxcloud.data` | `DataService` | CyxCloud gateway | Server node (`cloud_dataset_fetcher.cpp`) |
 | `compute.proto` | `cyxwiz.protocol` | `ComputeService` | none in this repository | none |
 | `reservation.proto` | `cyxwiz.protocol` | `P2PTrainingService` | none in this repository | none; the same calls are on `JobExecutionService` |
-| `deployment.proto` | `cyxwiz.protocol` | `ModelService` | none in this repository | none |
+| `deployment.proto` | `cyxwiz.protocol` | `ModelService`, `TerminalService` | none in this repository | none |
 
 `datastream.proto` and `cyxcloud_data.proto` are copies of the gateway's own
 files. gRPC routes by package and service name, so their package and service
@@ -147,12 +147,11 @@ the node's configuration file:
 | Port | Service |
 | --- | --- |
 | 50052 | `JobExecutionService` (Engine connections) |
-| 50053 | `TerminalService` |
 | 50054 | `DaemonService` (IPC; on `localhost` by default) |
 | 50055 | `NodeService` (job assignment) |
-| 50056 | `DeploymentService` |
-| 50057 | `InferenceService` |
-| 8082 | HTTP REST API for deployed models |
+| 50056 | `DeploymentService` (this machine only by default) |
+| 50057 | `InferenceService` (this machine only by default) |
+| 8082 | HTTP REST API for deployed models (this machine only by default) |
 
 The CyxWiz server's gRPC interface listens on 50051 and its sign-in API on
 3002 by default.

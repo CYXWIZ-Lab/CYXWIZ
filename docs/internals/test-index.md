@@ -34,7 +34,7 @@ Python, an optional library).
 | --- | --- | --- |
 | Engine tests | 548 | 407 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
-| Server node tests | 12 | 11 |
+| Server node tests | 14 | 13 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
@@ -778,6 +778,8 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
 | `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "JobExecutionService - SendJob" and 17 more | yes |
 | `test_node_job_route` | The route a node trains on comes from what the process chose, on any thread. | yes |
+| `test_node_open_ports` | Model deployment, inference and the HTTP API check no caller, so a node nobody configured, and the config file that ships with it, open them to this machine only. | yes |
+| `test_node_sign_in` | A running node whose sign-in ran out goes on after its owner signs in again, without a restart. | yes |
 | `test_onnx_loader` | Tests for ONNXLoader class in model_loader.cpp Verifies loading, inference, and resource management for ONNX models. | yes |
 | `test_secret_file` | The P2P secret comes from a file kept to its owner, never the command line. | yes |
 | `test_security` | Tests API key management, rate limiting, audit logging, TLS config | yes |

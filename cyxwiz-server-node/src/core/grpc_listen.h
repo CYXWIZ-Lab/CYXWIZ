@@ -26,4 +26,11 @@ inline void ListenExclusively(grpc::ServerBuilder& builder, const std::string& a
     builder.AddListeningPort(address, std::move(credentials), selected_port);
 }
 
+// Whether a listening address ("127.0.0.1:50056", "localhost", "[::1]:8082")
+// answers this machine only.
+inline bool OnlyThisMachine(const std::string& address) {
+    const auto starts = [&](const char* text) { return address.rfind(text, 0) == 0; };
+    return starts("127.") || address == "localhost" || starts("localhost:") || address == "::1" || starts("[::1]");
+}
+
 }  // namespace cyxwiz::servernode::core

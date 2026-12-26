@@ -18,12 +18,12 @@ A server node serves the models deployed on it (the **Deploy** page of the
 GUI, or **Deploy > Deploy to Server Node...** in the Engine) over HTTP on
 port 8082 (`--http-port`, or `network.http_api_port`).
 
-> **Experimental, and open.** The HTTP API listens on every network
-> interface, answers any caller (no key is checked, whatever **Settings >
-> API > Require Authentication** says), allows every web origin, and has no
-> TLS. Keep port 8082 closed to other machines unless you mean to serve
-> anyone who can reach it. Deployment and serving have not been checked end
-> to end for this release.
+> **Experimental, and without a sign-in.** The HTTP API answers any caller
+> on this machine (no key is checked, whatever **Settings > API > Require
+> Authentication** says), allows every web origin, and has no TLS. Other
+> machines cannot reach it unless you set `network.http_api_address` to a
+> network's address; do that only for a network you trust. Deployment and
+> serving have not been checked end to end for this release.
 
 ## Routes
 

@@ -9,7 +9,6 @@ node:
 network:
   central_server: "localhost:50051"
   p2p_port: 50052
-  terminal_port: 50053
   node_service_port: 50054
   deployment_port: 50055
   http_api_port: 8082

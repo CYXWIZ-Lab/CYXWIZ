@@ -27,12 +27,18 @@ or by the daemon's options.
 | Port | Listens on | Service | Used by | Open to the network |
 | --- | --- | --- | --- | --- |
 | 50052 | `0.0.0.0` | P2P job service: training jobs and their data | The Engine of the user who reserved the node | **Yes**, to the Engines that train here |
-| 50053 | `0.0.0.0` | Terminal sessions | Nothing in this release | **No**: it does not check who calls |
 | 50054 | `localhost` | IPC for the GUI | `cyxwiz-server-gui` on this machine | No |
 | 50055 | `0.0.0.0` | Node service: job assignments | The central server | Only to the central server |
-| 50056 | `0.0.0.0` | Model deployment (gRPC) | **Deploy > Deploy to Server Node...** in the Engine | Only if you serve models; no sign-in is checked |
-| 50057 | `0.0.0.0` | Inference (gRPC) | Clients of deployed models | Only if you serve models; no sign-in is checked |
-| 8082 | `0.0.0.0` | [HTTP API](server-node/http-api.md) for deployed models | Clients of deployed models | Only if you serve models; no key is checked |
+| 50056 | `127.0.0.1` | Model deployment (gRPC) | **Deploy > Deploy to Server Node...** in an Engine on this machine | No: no sign-in is checked |
+| 50057 | `127.0.0.1` | Inference (gRPC) | Clients of deployed models on this machine | No: no sign-in is checked |
+| 8082 | `127.0.0.1` | [HTTP API](server-node/http-api.md) for deployed models | Clients of deployed models on this machine | No: no key is checked |
+
+The last three answer this machine only, because they do not check who
+calls. To serve models to a network you trust, set
+`network.deployment_address`, `network.inference_address` or
+`network.http_api_address` to an address of that network, or to `0.0.0.0`
+for all of them; the daemon's log then warns at every start. A config file
+written by an earlier version may still hold `0.0.0.0`: change it there.
 
 The node dials out to the central server, sign-in and, for CyxCloud
 datasets, the gateway named in each job.
