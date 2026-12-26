@@ -48,6 +48,7 @@ struct Input {
     std::string connect_error;  // the last connect failure's words, "" when none
     bool loading_datasets = false;
     std::string datasets_error;
+    std::string missing;  // why the node's own dataset is not among `datasets`
     // Borrow the dialog's lists only until Build returns. View owns its rows.
     std::span<const DatasetIn> datasets;
     std::string selected_dataset_id;
@@ -107,7 +108,7 @@ struct View {
 
 View Build(const Input& in);
 
-// "Self", "Signed", "Verified", "Attested", "Unverified".
+// "Self", "Signed", "Verified", "Attested", "Unknown source".
 std::string TrustWord(int trust);
 // "Parquet · 149.6 MB", with " · not for remote training" for other formats.
 std::string FileMeta(const FileIn& file);

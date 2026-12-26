@@ -3,9 +3,9 @@
 // can be done with it, and every sentence it says. Plain data in, words out;
 // gui/panels/cloud_browser_view.cpp draws it.
 //
-// `now` is Unix time on this computer. It words the time left to undo; what a
-// deletion does is read from the gateway's own answer, because this computer's
-// clock may be wrong.
+// `now` is Unix time on this computer. It only words the time left to undo:
+// whether there is an undo, and what a deletion does, is read from the
+// gateway's own answer, because this computer's clock may be wrong.
 
 #include "network/cloud_dataset_types.h"
 
@@ -37,6 +37,9 @@ std::string DayText(int64_t unix_time);
 // "1.8 GB of 5 GB used"; empty when the gateway does not say.
 Cell StorageCell(const network::CloudStorage& storage);
 Cell TrustCell(network::TrustLevel level);
+// The dataset's trust for the signed-in account. The gateway stores every
+// upload as "Self", its owner's; to anybody else that is an unknown source.
+network::TrustLevel TrustOf(const network::CloudDatasetInfo& dataset);
 
 // ---- My Datasets
 
@@ -45,10 +48,10 @@ enum class Access {
     OnlyYou,
     YouAndOthers,
     SharedWithYou,
-    PublicUndo,     // for everyone, and the 24 hours still run
+    PublicUndo,     // for everyone, and CyxCloud still takes it back
     Public
 };
-Access AccessOf(const network::CloudDatasetInfo& dataset, int64_t now);
+Access AccessOf(const network::CloudDatasetInfo& dataset);
 Cell WhoCell(const network::CloudDatasetInfo& dataset, int64_t now);
 
 struct Row {
@@ -77,7 +80,9 @@ struct Filter {
     bool ascending = true;
 };
 // The rows to draw, as positions in `datasets`.
-std::vector<size_t> Pick(std::span<const network::CloudDatasetInfo> datasets, const Filter& filter, int64_t now);
+std::vector<size_t> Pick(std::span<const network::CloudDatasetInfo> datasets, const Filter& filter);
+// The account has more datasets than the screen lists; empty: it lists them all.
+std::string CutListText(size_t listed, size_t left_out);
 
 // View details
 std::vector<Fact> DetailFacts(const network::CloudDatasetInfo& dataset, int64_t now);
@@ -92,7 +97,7 @@ struct Verified {
     std::string headline;
     std::vector<Fact> facts;
 };
-Verified MakeVerified(const std::string& name, const network::DatasetVerificationResult& result);
+Verified MakeVerified(const network::CloudDatasetInfo& dataset, const network::DatasetVerificationResult& result);
 
 // ---- Public Datasets
 
@@ -162,7 +167,7 @@ struct AccessForm {
 // How the dialog opens for a dataset.
 AccessForm FirstForm(const network::CloudDatasetInfo& dataset);
 
-enum class SaveStep { Nothing, StopSharing, Share, Publish };
+enum class SaveStep { OnlyMe, Share, Publish };
 struct AccessView {
     std::string title;
     std::string only_me_hint;
@@ -171,7 +176,7 @@ struct AccessView {
     bool can_save = false;
     std::string blocked_reason;  // why Save is off
     std::string save_label;      // Save, or Make public
-    SaveStep step = SaveStep::Nothing;
+    SaveStep step = SaveStep::OnlyMe;
 };
 // `shares`: how many people the dataset is shared with now.
 AccessView MakeAccess(const network::CloudDatasetInfo& dataset, const AccessForm& form, size_t shares,
@@ -200,6 +205,8 @@ Removal MakeRemoval(const network::CloudDatasetInfo& dataset, int64_t limit_byte
 // ---- What the screen says after an action
 
 std::string SavedNotice(const std::string& name, SaveStep step, const std::string& email);
+// Why "Only me" is not true, for a dataset made public from elsewhere; empty: it is not public.
+std::string StillPublicNotice(const network::CloudDatasetInfo& dataset);
 std::string PublishedNotice(const network::CloudDatasetInfo& dataset, int64_t now);
 std::string PrivateAgainNotice(const network::CloudDatasetInfo& dataset);
 std::string RemovedNotice(const network::CloudDatasetInfo& dataset, bool still_public);

@@ -122,6 +122,10 @@ void CheckPickingRules() {
     in.loading_datasets = false;
     in.datasets_error = "deadline exceeded";
     Check(Contains(Build(in).datasets_hint, "deadline exceeded"), "list error shown");
+    in.datasets_error.clear();
+    in.missing = "This dataset does not exist.";
+    Check(Build(in).datasets_hint == "The dataset of this Data Input is not available. This dataset does not exist.",
+          "a dataset that is gone says so: " + Build(in).datasets_hint);
 }
 
 void CheckNotConnected() {
@@ -160,7 +164,7 @@ void CheckNotConnected() {
 }
 
 void CheckWords() {
-    Check(TrustWord(0) == "Self" && TrustWord(3) == "Attested" && TrustWord(4) == "Unverified" && TrustWord(9) == "Unverified",
+    Check(TrustWord(0) == "Self" && TrustWord(3) == "Attested" && TrustWord(4) == "Unknown source" && TrustWord(9) == "Unknown source",
           "trust words");
     Check(ShortId("2f1c7f8e-7d3a") == "2f1c7f8e" && ShortId("abc") == "abc", "short ids");
     Remembered chosen{"tiny-causal-lm", "f8", "tokens.parquet", "fa02", 3117};

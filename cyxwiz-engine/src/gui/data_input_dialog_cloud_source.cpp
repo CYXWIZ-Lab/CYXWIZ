@@ -9,6 +9,7 @@
 #include "../auth/auth_client.h"
 #include "../core/cloud_connection.h"
 #include "../core/cloud_dataset_file_format.h"
+#include "../core/cloud_datasets_presentation.h"
 #include "data_input_capabilities.h"
 #include "../core/engine_config.h"
 #include "../network/datastream_client.h"
@@ -33,6 +34,16 @@ void FieldLabel(const char* label) {
     ImGui::TextColored(t.text_dim, "%s", label);
 }
 
+view::DatasetIn Listed(const network::CloudDatasetInfo& dataset) {
+    view::DatasetIn in;
+    in.id = dataset.id;
+    in.name = dataset.name;
+    in.trust = static_cast<int>(cyxwiz::cloud_datasets_view::TrustOf(dataset));
+    in.size_bytes = dataset.total_size_bytes;
+    in.file_count = dataset.file_count;
+    return in;
+}
+
 ImVec4 ToneColor(view::Tone tone) {
     const auto& t = cyxwiz::ui::CurrentTokens();
     switch (tone) {
@@ -52,6 +63,7 @@ struct DataInputDialog::CloudListTask {
     bool done = false;
     bool ok = false;
     std::string error;
+    std::string missing;     // why a dataset of the node could not be added to the list
     std::string dataset_id;  // for a file listing
     std::vector<view::DatasetIn> datasets;
     std::vector<view::FileIn> files;
@@ -65,20 +77,26 @@ void DataInputDialog::RefreshCloudDatasets() {
     auto task = std::make_shared<CloudListTask>();
     cloud_datasets_task_ = task;
     cloud_listed_ = true;
-    std::thread([client, task] {
+    // The list is the first page of the account's own and shared datasets. The
+    // node's dataset may be another account's public one, or on a later page.
+    const std::string node_datasets[] = {cloud_remembered_.dataset_id, cloud_selected_dataset_};
+    std::thread([client, task, node_datasets] {
         std::vector<network::CloudDatasetInfo> datasets;
         const bool ok = static_cast<bool>(client->ListDatasets(datasets, 100, 0, /*include_shared=*/true));
+        std::string missing;
+        for (const std::string& id : node_datasets) {
+            const auto is_it = [&id](const network::CloudDatasetInfo& d) { return d.id == id; };
+            if (!ok || id.empty() || std::any_of(datasets.begin(), datasets.end(), is_it)) continue;
+            network::CloudDatasetInfo dataset;
+            std::vector<network::CloudFileInfo> files;
+            const auto found = client->GetDatasetInfo(id, dataset, files);
+            if (found) datasets.push_back(std::move(dataset));
+            else missing = cyxwiz::cloud_datasets_view::Sentence(found);
+        }
         std::lock_guard<std::mutex> lock(task->mutex);
         if (ok) {
-            for (const auto& d : datasets) {
-                view::DatasetIn in;
-                in.id = d.id;
-                in.name = d.name;
-                in.trust = static_cast<int>(d.trust_level);
-                in.size_bytes = d.total_size_bytes;
-                in.file_count = d.file_count;
-                task->datasets.push_back(std::move(in));
-            }
+            for (const auto& d : datasets) task->datasets.push_back(Listed(d));
+            task->missing = std::move(missing);
         } else {
             task->error = client->GetLastError();
         }
@@ -127,7 +145,10 @@ void DataInputDialog::PollCloudLists() {
             done = task->done;
             if (done) {
                 cloud_datasets_error_ = task->ok ? std::string() : task->error;
-                if (task->ok) cloud_datasets_ = std::move(task->datasets);
+                if (task->ok) {
+                    cloud_datasets_ = std::move(task->datasets);
+                    cloud_missing_ = std::move(task->missing);
+                }
             }
         }
         if (done) {
@@ -177,6 +198,7 @@ view::Input DataInputDialog::CloudInput() const {
     in.connect_error = cyxwiz::cloud::LastConnectError();
     in.loading_datasets = cloud_datasets_task_ != nullptr;
     in.datasets_error = cloud_datasets_error_;
+    in.missing = cloud_missing_;
     in.datasets = cloud_datasets_;
     in.selected_dataset_id = cloud_selected_dataset_;
     in.loading_files = cloud_files_task_ != nullptr;

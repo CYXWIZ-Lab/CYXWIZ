@@ -21,7 +21,7 @@ std::string TrustWord(int trust) {
         case 1: return "Signed";
         case 2: return "Verified";
         case 3: return "Attested";
-        default: return "Unverified";
+        default: return "Unknown source";
     }
 }
 
@@ -74,10 +74,13 @@ View Build(const Input& in) {
             v.datasets_hint = "Loading your datasets...";
         } else if (!in.datasets_error.empty()) {
             v.datasets_hint = "Could not list datasets: " + in.datasets_error;
+        } else if (!in.missing.empty()) {
+            v.datasets_hint = "The dataset of this Data Input is not available. " + in.missing;
         } else if (in.datasets.empty()) {
             v.datasets_hint = "No datasets yet. Upload files in the Cloud browser, then Refresh.";
         } else {
-            v.datasets_hint = "Your datasets and the ones shared with you; Refresh in the Cloud browser after an upload.";
+            v.datasets_hint = "Your datasets and the ones shared with you; Refresh after an upload. Public datasets: Cloud "
+                              "Browser, Use for training.";
         }
         for (const auto& d : in.datasets) {
             DatasetRow row;

@@ -215,7 +215,7 @@ void CloudBrowserPanel::Render() {
 
         if (std::exchange(rows_changed_, false)) {
             filter_.text = search_;
-            mine_rows_ = view::Pick(mine_, filter_, std::time(nullptr));
+            mine_rows_ = view::Pick(mine_, filter_);
             public_rows_ = view::PickPublic(public_, search_);
             public_details_ = std::any_of(public_rows_.begin(), public_rows_.end(), [this](size_t i) {
                 const view::PublicRow row = view::MakePublicRow(public_[i], account_.username, false);
@@ -229,6 +229,8 @@ void CloudBrowserPanel::Render() {
                 public_tab_ = is_public;
                 if (account_.signed_in && connected_) DrawToolbar(is_public);
                 ImGui::Spacing();
+                if (const std::string cut = view::CutListText(mine_.size(), mine_left_out_); !is_public && !cut.empty())
+                    ui::NoticeLine(cut, ui::CurrentTokens().warning);
                 if (const auto message = view::InsteadOfRows(StateOf(is_public))) DrawInstead(*message);
                 else if (is_public) DrawPublic();
                 else DrawMine();
@@ -323,7 +325,7 @@ void CloudBrowserPanel::DrawMine() {
     if (!BeginRows("##mine",
                    {{"Name", nullptr},
                     {"Who can see it", "Everyone, undo for 24 hours"},
-                    {"Trust", "Untrusted"},
+                    {"Trust", "Unknown source"},
                     {"Size", "999 MB", true},
                     {"Files", "999,999", true},
                     {"Created", "28 Mar 2026"}},
@@ -576,7 +578,8 @@ void CloudBrowserPanel::DrawVerify() {
 
 void CloudBrowserPanel::DrawAccess() {
     const ui::Tokens& t = ui::CurrentTokens();
-    const view::AccessView access = view::MakeAccess(dialog_.dataset, dialog_.form, SharesNow(), account_.email);
+    const view::AccessView access =
+        view::MakeAccess(dialog_.dataset, dialog_.form, dialog_.shares.size(), account_.email);
     const std::string title = DialogTitle(access.title, "###cloud_access");
     if (std::exchange(dialog_.ask, false)) ImGui::OpenPopup(title.c_str());
     if (!ui::BeginDialog(title.c_str(), DialogSize(520.0f, 540.0f))) {
@@ -616,13 +619,9 @@ void CloudBrowserPanel::DrawAccessPerson() {
     ImGui::Checkbox("Train on it", &form.train);
     ui::Tooltip("Their training jobs can read the data.");
 
-    if (SharesNow() == 0) return;
+    if (dialog_.shares.empty()) return;
     ImGui::Spacing();
     ui::FieldLabel("Shared with now");
-    if (dialog_.shares.empty()) {
-        if (dialog_.error.empty()) ImGui::TextColored(t.text_dim, "Loading...");
-        return;
-    }
     const float stop = SmallWidth("Stop sharing");
     std::optional<network::DatasetShare> stopped;
     for (const network::DatasetShare& share : dialog_.shares) {

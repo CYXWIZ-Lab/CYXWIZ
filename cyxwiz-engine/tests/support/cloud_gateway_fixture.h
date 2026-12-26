@@ -30,6 +30,8 @@ struct Dataset {
     std::string verified_by, official_url;
     int64_t bytes = 0;
     int32_t files = 1;
+    // Every upload is stored as its owner's, and everybody is told so.
+    pb::TrustLevel trust = pb::TRUST_SELF;
     bool is_public = false, removed = false;
     int64_t undo_until = 0;
     std::map<std::string, pb::DatasetShareInfo> shares;  // by the account's id
@@ -90,7 +92,7 @@ public:
         if (auto status = Enter(context, "ListDatasets", lock, who); !status.ok()) return status;
         int total = 0;
         for (const Dataset& d : then) {
-            const bool shared = d.shares.count(who) > 0;
+            const bool shared = request->include_shared() && d.shares.count(who) > 0;
             if (d.removed || (d.owner != who && !shared)) continue;
             ++total;
             if (total <= request->offset() || response->datasets_size() >= request->limit()) continue;
@@ -166,8 +168,10 @@ public:
         std::unique_lock<std::mutex> lock(mutex_);
         std::string who;
         if (auto status = Enter(context, "VerifyDataset", lock, who); !status.ok()) return status;
-        if (!Find(request->dataset_id())) return NotFound();
+        const Dataset* d = Find(request->dataset_id());
+        if (!d) return NotFound();
         last_verify_full = request->full_verification();
+        response->set_computed_trust_level(d->trust);
         response->set_dataset_id(request->dataset_id());
         response->set_manifest_valid(true);
         response->set_all_files_valid(true);
@@ -309,7 +313,8 @@ private:
         info.set_file_count(d.files);
         info.set_version(1);
         info.set_created_at(1798113600);
-        info.set_trust_level(own ? pb::TRUST_SELF : pb::TRUST_SIGNED);
+        info.set_trust_level(d.trust);
+        if (own || older) info.set_owner_id(d.owner);
         if (older) return;
         info.set_visibility(d.is_public ? "public" : "private");
         info.set_owned(own);
@@ -319,7 +324,6 @@ private:
             if (d.undo_until > std::time(nullptr)) info.set_undo_until(d.undo_until);
         }
         if (own) {
-            info.set_owner_id(d.owner);
             info.set_share_count(static_cast<int32_t>(d.shares.size()));
             info.set_source_path(d.source_path);
         }
@@ -387,6 +391,7 @@ inline std::vector<Dataset> Examples() {
     all[4].license = "CC BY 4.0";
     all[4].bytes = 640 * kMb;
     all[4].is_public = true;
+    all[4].paths = {File("f5", "readings.parquet", 5000)};
     all[5].id = "notes";
     all[5].name = "example-notes";
     all[5].owner = "ana";

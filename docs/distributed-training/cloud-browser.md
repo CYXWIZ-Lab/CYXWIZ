@@ -40,11 +40,19 @@ you. **Who can see it** says:
 | You and 2 people | You and the people you share it with |
 | Shared with you | It belongs to another account |
 | Everyone, undo for 5 hours | Every signed-in account; you can still take it back |
+| Everyone, undo may be over | Every signed-in account; this computer's clock says the 24 hours are over, but CyxCloud's clock counts |
 | Everyone with an account | Every signed-in account; it stays public |
 | Not known | This CyxCloud server is older and does not say |
 
+**Trust** says what is known about where the data comes from: **Self** is
+your own upload, **Signed**, **Verified** and **Attested** were checked, and
+**Unknown source** is data from another account that nobody has checked. Use
+that only when you trust the account that uploaded it.
+
 - Search looks at names and descriptions. The trust list shows one trust
   level at a time. Clear **Show shared** to see only your own datasets.
+- The list holds up to 5,000 datasets. With more, a line above it says how
+  many are left out; search and filters do not look at those.
 - Click a column title to sort; click it again to turn the order around, and
   a third time to go back to the server's order.
 - **Actions** (or a right-click on the row) opens the row's menu. **View
@@ -64,7 +72,9 @@ you. **Who can see it** says:
    cannot share it with others.
 5. Select **Save**. Repeat the steps for another person.
 
-The same window lists the people you share the dataset with. **Stop sharing**
+The window opens once CyxCloud has said who can see the dataset now, which
+may have changed on the website since the list was loaded. It also lists the
+people you share the dataset with. **Stop sharing**
 takes one of them away; **Only me** and **Save** takes all of them away. It
 does not take back what they have already downloaded.
 
@@ -83,7 +93,8 @@ never your email address. Data encrypted with your own key cannot be made
 public, because nobody else could read it.
 
 **You have 24 hours to undo it**: select **Actions > Make private again**.
-After that the data stays public, and you cannot take it down.
+After that the data stays public, and you cannot take it down. CyxCloud's
+clock decides; it says so when the 24 hours are over.
 
 ## Delete a dataset
 
@@ -121,3 +132,11 @@ which address they signed up with.
 
 **CyxCloud did not answer**: the rows on the screen may be old. Check your
 connection, then select **Refresh**.
+
+**CyxCloud took too long to answer. This may have been done**: you changed
+something (published, shared, deleted), and the answer did not arrive in
+time. Select **Refresh** and look at the row before you try again.
+
+**<name> is public. To take it back, choose Actions > Make private again**:
+the dataset was made public from somewhere else, such as the website, while
+your list still showed it as private.

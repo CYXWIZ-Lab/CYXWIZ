@@ -9,7 +9,10 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
+#include <future>
+#include <thread>
 #include <utility>
 
 namespace gui {
@@ -48,9 +51,13 @@ CloudBrowserPanel::~CloudBrowserPanel() {
     cyxwiz::cloud::ClearClient(client_.get());
     // The running calls end now and their answers are dropped; a task keeps
     // the client for as long as it needs it.
+    EndCalls();
+    cyxwiz::AsyncTaskManager::Instance().CancelOwnedBy(session_);
+}
+
+void CloudBrowserPanel::EndCalls() {
     calls_->Cancel();
     if (dialog_.verify_calls) dialog_.verify_calls->Cancel();
-    cyxwiz::AsyncTaskManager::Instance().CancelOwnedBy(session_);
 }
 
 // ---- Sign-in and connection
@@ -105,6 +112,7 @@ void CloudBrowserPanel::Forget() {
     mine_.clear();
     public_.clear();
     own_ids_.clear();
+    mine_left_out_ = 0;
     storage_ = {};
     mine_result_ = public_result_ = {};
     mine_loaded_ = public_loaded_ = false;
@@ -162,8 +170,8 @@ CloudBrowserPanel::MineAnswer CloudBrowserPanel::FetchMine(const Cloud& cloud) {
         for (auto& dataset : page)
             if (seen.insert(dataset.id).second) answer.datasets.push_back(std::move(dataset));
     }
-    if (static_cast<size_t>(std::max(total, 0)) > answer.datasets.size())
-        spdlog::warn("Cloud Browser: showing {} of {} datasets", answer.datasets.size(), total);
+    const size_t listed = answer.datasets.size();
+    if (listed >= kMaxRows && static_cast<size_t>(total) > listed) answer.left_out = static_cast<size_t>(total) - listed;
     return answer;
 }
 
@@ -172,6 +180,26 @@ CloudBrowserPanel::PublicAnswer CloudBrowserPanel::FetchPublic(const Cloud& clou
     answer.number = ++*cloud.listings;
     answer.result = cloud.client->ListPublicDatasets(answer.datasets, {}, cloud.calls.get());
     return answer;
+}
+
+network::CloudResult CloudBrowserPanel::FetchNow(const Cloud& cloud, network::CloudDatasetInfo& dataset,
+                                                 std::vector<network::CloudFileInfo>& files) {
+    network::CloudDatasetInfo now;
+    auto result = cloud.client->GetDatasetInfo(dataset.id, now, files, cloud.calls.get());
+    if (!result) return result;
+    if (now.visibility.empty()) now.owned = dataset.owned;  // an older gateway tells it in its list only
+    dataset = std::move(now);
+    return result;
+}
+
+// A lookup that has started cannot be ended, but waiting for it can.
+cyxwiz::auth::UserLookup CloudBrowserPanel::FindUser(const Cloud& cloud, const std::string& email) {
+    std::packaged_task<cyxwiz::auth::UserLookup()> lookup([find = cloud.find_user, email] { return find(email); });
+    auto answer = lookup.get_future();
+    std::thread(std::move(lookup)).detach();
+    while (answer.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready)
+        if (cloud.calls->Cancelled()) return {};
+    return answer.get();
 }
 
 void CloudBrowserPanel::RefreshMine() {
@@ -196,6 +224,7 @@ void CloudBrowserPanel::Take(MineAnswer answer) {
         return;
     }
     mine_ = std::move(answer.datasets);
+    mine_left_out_ = answer.left_out;
     storage_ = answer.storage;
     mine_loaded_ = true;
     own_ids_.clear();
@@ -247,10 +276,7 @@ void CloudBrowserPanel::DialogClosed() {
     dialog_.serial = serial;
 }
 
-size_t CloudBrowserPanel::SharesNow() const {
-    // The list arrives after the dialog opened; until then the row's count.
-    return std::max(dialog_.shares.size(), static_cast<size_t>(std::max(dialog_.dataset.share_count, 0)));
-}
+
 
 void CloudBrowserPanel::Finish(uint64_t dialog, Outcome outcome) {
     if (outcome.mine) Take(std::move(*outcome.mine));
@@ -290,18 +316,18 @@ void CloudBrowserPanel::ShowDetails(const network::CloudDatasetInfo& dataset) {
     Say({});
     OpenDialog(DialogKind::Details, dataset);
     dialog_.busy = true;
-    Start([this, id = dataset.id, serial = dialog_.serial](const Cloud& cloud) -> Apply {
-        network::CloudDatasetInfo info;
+    Start([this, dataset, serial = dialog_.serial](const Cloud& cloud) -> Apply {
+        network::CloudDatasetInfo now = dataset;
         std::vector<network::CloudFileInfo> files;
-        const auto result = cloud.client->GetDatasetInfo(id, info, files, cloud.calls.get());
-        return [this, serial, result, info = std::move(info), files = std::move(files)]() mutable {
+        const auto result = FetchNow(cloud, now, files);
+        return [this, serial, result, now = std::move(now), files = std::move(files)]() mutable {
             if (!IsOpen(serial)) return;
             dialog_.busy = false;
             if (!result) {
                 dialog_.error = view::Sentence(result);
                 return;
             }
-            dialog_.dataset = std::move(info);
+            dialog_.dataset = std::move(now);
             dialog_.files = std::move(files);
         };
     });
@@ -313,15 +339,14 @@ void CloudBrowserPanel::Verify(const network::CloudDatasetInfo& dataset) {
     dialog_.busy = true;
     // Its own canceller: closing the dialog ends the check, which looks at every file.
     dialog_.verify_calls = std::make_shared<network::CallCanceller>();
-    Start([this, id = dataset.id, name = dataset.name, serial = dialog_.serial,
-           calls = dialog_.verify_calls](const Cloud& cloud) -> Apply {
+    Start([this, id = dataset.id, serial = dialog_.serial, calls = dialog_.verify_calls](const Cloud& cloud) -> Apply {
         network::DatasetVerificationResult checked;
         // Fully: without it the gateway says that the files are valid without looking.
         const auto result = cloud.client->VerifyDataset(id, checked, true, true, calls.get());
-        return [this, serial, result, name, checked = std::move(checked)] {
+        return [this, serial, result, checked = std::move(checked)] {
             if (!IsOpen(serial)) return;
             dialog_.busy = false;
-            if (result) dialog_.verified = view::MakeVerified(name, checked);
+            if (result) dialog_.verified = view::MakeVerified(dialog_.dataset, checked);
             else dialog_.error = view::Sentence(result);
         };
     });
@@ -330,49 +355,55 @@ void CloudBrowserPanel::Verify(const network::CloudDatasetInfo& dataset) {
 void CloudBrowserPanel::AskWhoCanSee(const network::CloudDatasetInfo& dataset) {
     if (dataset.visibility.empty()) return Say(view::Sentence({network::CloudProblem::Unsupported, {}}), true);
     Say({});
-    OpenDialog(DialogKind::Access, dataset);
-    dialog_.form = view::FirstForm(dataset);
-    if (dataset.share_count == 0) return;
-    Start([this, id = dataset.id, serial = dialog_.serial](const Cloud& cloud) -> Apply {
+    // The list may be old: the dataset may have been published or shared from elsewhere.
+    Start([this, dataset](const Cloud& cloud) -> Apply {
+        network::CloudDatasetInfo now = dataset;
+        std::vector<network::CloudFileInfo> files;
         std::vector<network::DatasetShare> shares;
-        const auto result = cloud.client->ListDatasetShares(id, shares, cloud.calls.get());
-        return [this, serial, result, shares = std::move(shares)]() mutable {
-            if (!IsOpen(serial)) return;
-            if (result) dialog_.shares = std::move(shares);
-            else dialog_.error = view::Sentence(result);
+        auto result = FetchNow(cloud, now, files);
+        if (result) result = cloud.client->ListDatasetShares(now.id, shares, cloud.calls.get());
+        if (!result) return [this, result] { Say(view::Sentence(result), true); };
+        if (std::string changed = view::StillPublicNotice(now); !changed.empty()) {
+            Outcome outcome{std::move(changed), {}, FetchMine(cloud), FetchPublic(cloud)};
+            return [this, outcome = std::move(outcome)]() mutable { Finish(0, std::move(outcome)); };
+        }
+        return [this, now = std::move(now), shares = std::move(shares)]() mutable {
+            if (AnyOpen()) return;  // another one was opened meanwhile
+            OpenDialog(DialogKind::Access, now);
+            dialog_.form = view::FirstForm(now);
+            dialog_.shares = std::move(shares);
         };
     });
 }
 
 void CloudBrowserPanel::SaveWhoCanSee() {
-    const view::AccessView access = view::MakeAccess(dialog_.dataset, dialog_.form, SharesNow(), account_.email);
+    const view::AccessView access =
+        view::MakeAccess(dialog_.dataset, dialog_.form, dialog_.shares.size(), account_.email);
     if (!access.can_save || dialog_.busy) return;
     dialog_.error.clear();
-    const std::string id = dialog_.dataset.id;
-    const std::string name = dialog_.dataset.name;
-    const std::string email = view::Trimmed(dialog_.form.email);
-    if (access.step == view::SaveStep::Nothing) {
-        CloseDialog();
-        return Say(view::SavedNotice(name, access.step, email));
-    }
     dialog_.busy = true;
-    Start([this, id, name, email, form = dialog_.form, step = access.step,
+    Start([this, dataset = dialog_.dataset, form = dialog_.form, step = access.step,
            serial = dialog_.serial](const Cloud& cloud) -> Apply {
         network::CallCanceller* calls = cloud.calls.get();
+        const std::string& id = dataset.id;
+        const std::string email = view::Trimmed(form.email);
         Outcome outcome;
-        outcome.notice = view::SavedNotice(name, step, email);
+        outcome.notice = view::SavedNotice(dataset.name, step, email);
         switch (step) {
-            case view::SaveStep::Nothing: break;
-            case view::SaveStep::StopSharing: {
+            case view::SaveStep::OnlyMe: {
                 std::vector<network::DatasetShare> people;
                 auto result = cloud.client->ListDatasetShares(id, people, calls);
                 for (size_t i = 0; result && i < people.size(); ++i)
                     result = cloud.client->RemoveDatasetShare(id, people[i].id, calls);
-                outcome.error = view::Sentence(result);
+                // It may have been published from elsewhere since the dialog opened.
+                network::CloudDatasetInfo now = dataset;
+                std::vector<network::CloudFileInfo> files;
+                if (result) result = FetchNow(cloud, now, files);
+                outcome.error = result ? view::StillPublicNotice(now) : view::Sentence(result);
                 break;
             }
             case view::SaveStep::Share: {
-                const cyxwiz::auth::UserLookup person = cloud.find_user(email);
+                const cyxwiz::auth::UserLookup person = FindUser(cloud, email);
                 outcome.error = view::LookupSentence(person.status, person.error);
                 if (outcome.error.empty())
                     outcome.error =
@@ -384,15 +415,13 @@ void CloudBrowserPanel::SaveWhoCanSee() {
                 const auto result = cloud.client->PublishDataset(id, view::Trimmed(form.about), form.license,
                                                                  form.rights, now, calls);
                 outcome.error = view::Sentence(result);
-                if (result) {
-                    outcome.notice = view::PublishedNotice(now, std::time(nullptr));
-                    outcome.publics = FetchPublic(cloud);
-                }
+                if (result) outcome.notice = view::PublishedNotice(now, std::time(nullptr));
                 break;
             }
         }
-        // Also after a failure: some of the people may be gone already.
+        // Also after a failure: it may have been done, or a part of it.
         outcome.mine = FetchMine(cloud);
+        if (step != view::SaveStep::Share) outcome.publics = FetchPublic(cloud);
         return [this, serial, outcome = std::move(outcome)]() mutable { Finish(serial, std::move(outcome)); };
     });
 }
@@ -412,10 +441,8 @@ void CloudBrowserPanel::StopSharing(const network::DatasetShare& share) {
             if (IsOpen(serial)) {
                 dialog_.busy = false;
                 dialog_.error = view::Sentence(result);
-                if (listed) {
-                    dialog_.dataset.share_count = static_cast<int32_t>(left.size());
-                    dialog_.shares = std::move(left);
-                }
+                if (listed) dialog_.shares = std::move(left);
+                else if (result) std::erase_if(dialog_.shares, [&share](const auto& s) { return s.id == share.id; });
             }
             if (result) Say(view::StoppedSharingNotice(name, view::MakeShareRow(share).who));
             else if (!IsOpen(serial)) Say(view::Sentence(result), true);
@@ -440,13 +467,13 @@ void CloudBrowserPanel::MakePrivateAgain(const network::CloudDatasetInfo& datase
 void CloudBrowserPanel::AskRemove(const network::CloudDatasetInfo& dataset) {
     Say({});
     // What a deletion does depends on the gateway's clock, and the list may be old.
-    Start([this, id = dataset.id](const Cloud& cloud) -> Apply {
-        network::CloudDatasetInfo now;
+    Start([this, dataset](const Cloud& cloud) -> Apply {
+        network::CloudDatasetInfo now = dataset;
         std::vector<network::CloudFileInfo> files;
-        const auto result = cloud.client->GetDatasetInfo(id, now, files, cloud.calls.get());
+        const auto result = FetchNow(cloud, now, files);
         return [this, result, now = std::move(now)] {
             if (!result) return Say(view::Sentence(result), true);
-            if (dialog_.kind != DialogKind::None && !dialog_.close) return;  // another one was opened meanwhile
+            if (AnyOpen()) return;  // another one was opened meanwhile
             OpenDialog(DialogKind::Removal, now);
             dialog_.removal = view::MakeRemoval(now, storage_.limit_bytes);
         };

@@ -60,7 +60,6 @@ std::vector<CloudDatasetInfo> Datasets() {
     all[3] = all[0];
     all[3].id = "pumps";
     all[3].name = "pump-sounds";
-    all[3].trust_level = TrustLevel::Signed;
     all[3].total_size_bytes = 830 * kMb;
     all[3].file_count = 620;
     all[3].created_at = kNow - 13 * 24 * kHour;
@@ -96,6 +95,8 @@ void CheckRows() {
 
     const Row pumps = MakeRow(all[3], kNow);
     Same(pumps.who.text, "Shared with you");
+    Same(pumps.trust.text, "Unknown source");  // the gateway says Self, but it is not one's own
+    Check(pumps.trust.tone == Tone::Warning, "an unknown source stands out");
     Check(!pumps.can_change_who && !pumps.can_make_private && !pumps.can_remove && pumps.remove_label.empty(),
           "somebody else's row can only be used, looked at and verified");
     auto theirs_public = all[3];
@@ -116,24 +117,33 @@ void CheckUndo() {
     Same(MakeRow(d, kNow + 23 * kHour).who.text, "Everyone, undo for 1 hour");
     Same(MakeRow(d, kNow + 23 * kHour + 15 * 60).who.text, "Everyone, undo for 45 minutes");
     Same(MakeRow(d, kNow + 24 * kHour - 1).who.text, "Everyone, undo for 1 minute");
-    const Row over = MakeRow(d, kNow + 24 * kHour);
+    // CyxCloud says whether there is an undo. A fast clock here does not take it away...
+    for (const int64_t later : {24 * kHour, 1000 * kHour}) {
+        const Row late = MakeRow(d, kNow + later);
+        Same(late.who.text, "Everyone, undo may be over");
+        Check(late.can_make_private && !late.can_change_who, "the undo stays for as long as CyxCloud offers it");
+        Same(late.remove_label, "Delete everywhere");
+        Same(PublishedNotice(d, kNow + later), "short-commands is public. You can undo this for 24 hours.");
+    }
+    Same(MakeRow(d, kNow - 100 * kHour).who.text, "Everyone, undo for 24 hours");  // ...and a slow one promises no more
+    d.undo_until = 0;
+    const Row over = MakeRow(d, kNow);
     Same(over.who.text, "Everyone with an account");
-    Check(!over.can_make_private, "at 24 hours the undo is gone");
+    Check(!over.can_make_private, "CyxCloud says that the undo is gone");
     Same(over.remove_label, "Remove from my list");
-    Same(MakeRow(d, kNow - 100 * kHour).who.text, "Everyone, undo for 24 hours");  // a slow clock promises no more
 }
 
 void CheckOlderServer() {
     auto d = Datasets()[0];
     d.visibility.clear();
-    d.owned = false;
     const Row row = MakeRow(d, kNow);
     Same(row.who.text, "Not known");
     Same(row.remove_label, "Delete");
-    Check(row.can_change_who && row.can_remove && !row.can_make_private, "an older server: own rows by trust, as before");
-    d.trust_level = TrustLevel::Signed;
-    Check(!MakeRow(d, kNow).can_remove && !MakeRow(d, kNow).can_change_who, "an older server: a shared row stays the owner's");
-    d.trust_level = TrustLevel::Self;
+    Check(row.can_change_who && row.can_remove && !row.can_make_private, "an older server: what one's own rows offer");
+    auto shared = d;
+    shared.owned = false;  // still "Self" for the server
+    Check(!MakeRow(shared, kNow).can_remove && !MakeRow(shared, kNow).can_change_who, "an older server: a shared row stays the owner's");
+    Same(MakeRow(shared, kNow).trust.text, "Unknown source");
     const Removal removal = MakeRemoval(d, 0);
     Same(removal.button, "Delete");
     Check(removal.text.find("erased everywhere") == std::string::npos, "an older server keeps the files: no promise to erase");
@@ -142,10 +152,10 @@ void CheckOlderServer() {
 }
 
 void CheckFilterAndSort() {
-    const auto all = Datasets();
+    auto all = Datasets();
     const auto names = [&](const Filter& filter) {
         std::string text;
-        for (size_t i : Pick(all, filter, kNow)) text += (text.empty() ? "" : ",") + all[i].id;
+        for (size_t i : Pick(all, filter)) text += (text.empty() ? "" : ",") + all[i].id;
         return text;
     };
     Filter filter;
@@ -155,10 +165,19 @@ void CheckFilterAndSort() {
     filter.text = "voice";  // the description counts
     Same(names(filter), "words");
     filter = {};
-    filter.trust = TrustLevel::Signed;
-    Same(names(filter), "pumps");
+    filter.trust = TrustLevel::Self;
+    Same(names(filter), "valves,leaves,words");  // not what others uploaded
     filter.trust = TrustLevel::Untrusted;
+    Same(names(filter), "pumps");
+    filter.trust = TrustLevel::Verified;
     Same(names(filter), "");
+    all[3].trust_level = TrustLevel::Verified;  // a level that says something about the data stays
+    Same(names(filter), "pumps");
+    all[3].trust_level = TrustLevel::Self;
+    filter = {};
+    filter.sort = Column::Trust;
+    filter.ascending = false;
+    Same(names(filter), "pumps,valves,leaves,words");
     filter = {};
     filter.shared = false;
     Same(names(filter), "valves,leaves,words");
@@ -174,6 +193,9 @@ void CheckFilterAndSort() {
     Same(names(filter), "valves,leaves,pumps,words");
     filter.sort = Column::Name;
     Same(names(filter), "valves,leaves,pumps,words");
+    Same(CutListText(250, 0), "");
+    Same(CutListText(5000, 1234), "Only 5,000 of your 6,234 datasets are listed here. The search and the filters look at "
+                                  "these only.");
 }
 
 void CheckStorageAndSizes() {
@@ -193,7 +215,7 @@ void CheckDialog() {
     AccessForm form = FirstForm(all[0]);
     AccessView view = MakeAccess(all[0], form, 0, "me@example.com");
     Same(view.title, "Who can see factory-valves?");
-    Check(view.can_save && view.step == SaveStep::Nothing && view.save_label == "Save", "private stays private: nothing to send");
+    Check(view.can_save && view.step == SaveStep::OnlyMe && view.save_label == "Save", "private stays private");
 
     form.who = Who::OnePerson;
     const auto person = [&](const char* email) {
@@ -243,7 +265,7 @@ void CheckDialog() {
     Check(form.who == Who::OnePerson, "a shared dataset opens on One person");
     form.who = Who::OnlyMe;
     view = MakeAccess(all[1], form, 2, "");
-    Check(view.can_save && view.step == SaveStep::StopSharing, "Only me stops sharing");
+    Check(view.can_save && view.step == SaveStep::OnlyMe, "Only me stops sharing");
     Same(view.only_me_hint, "Private. Saving stops sharing it with 2 people.");
 
     const ShareRow share = MakeShareRow({"s1", "ana@example.com", {"read", "stream"}, kNow});
@@ -372,6 +394,8 @@ void CheckSentences() {
     Same(Sentence({CloudProblem::Unsupported, "unknown method SetDatasetVisibility"}), "This CyxCloud server does not support this yet.");
     Same(Sentence({CloudProblem::Refused, "The 24 hours to undo are over"}), "The 24 hours to undo are over.");
     Same(Sentence({CloudProblem::Refused, "factory-valves is already used."}), "factory-valves is already used.");
+    Same(Sentence({CloudProblem::MayBeDone, "Deadline Exceeded"}),
+         "CyxCloud took too long to answer. This may have been done: check the list before you try again.");
     Check(!Sentence({CloudProblem::Refused, " "}).empty() && !Sentence({CloudProblem::Other, ""}).empty() &&
               !Sentence({CloudProblem::SignIn, ""}).empty(), "never an empty message");
     Same(LookupSentence(404, "No CyxWiz account uses this email."), "No CyxWiz account uses this email.");
@@ -383,7 +407,8 @@ void CheckSentences() {
 
 void CheckNotices() {
     auto d = Datasets()[0];
-    Same(SavedNotice(d.name, SaveStep::StopSharing, ""), "factory-valves is private.");
+    Same(SavedNotice(d.name, SaveStep::OnlyMe, ""), "factory-valves is private.");
+    Same(StillPublicNotice(d), "");
     Same(SavedNotice(d.name, SaveStep::Share, " ana@example.com "), "factory-valves is shared with ana@example.com.");
     Same(PrivateAgainNotice(d), "factory-valves is private again.");
     d.share_count = 1;
@@ -391,8 +416,10 @@ void CheckNotices() {
     d.visibility = "public";
     d.undo_until = kNow + 24 * kHour;
     Same(PublishedNotice(d, kNow), "factory-valves is public. You can undo this for 24 hours.");
+    Same(StillPublicNotice(d), "factory-valves is public. To take it back, choose Actions > Make private again on its row.");
     d.undo_until = 0;
     Same(PublishedNotice(d, kNow), "factory-valves is public.");
+    Same(StillPublicNotice(d), "factory-valves is public, and it stays public. Only CYXWIZ can take it down.");
 }
 
 // A path inside a dataset starts with the bucket's name on an older gateway
@@ -431,14 +458,22 @@ void CheckVerified() {
     result.public_match_name = "MNIST";
     result.public_match_confidence = 0.984;
     result.message = "checked 3 files";
-    const Verified good = MakeVerified("leaf-photos", result);
+    const auto leaves = Datasets()[1];
+    const auto pumps = Datasets()[3];
+    const Verified good = MakeVerified(leaves, result);
     Check(good.passed && good.headline == "leaf-photos: every file matches its record.", "passed");
+    Same(good.facts[2].value, "Verified");
+    result.computed_trust_level = TrustLevel::Self;  // what CyxCloud answers for every upload it does not know
+    Same(MakeVerified(leaves, result).facts[2].value, "Self");
+    Same(MakeVerified(pumps, result).facts[2].value, "Unknown source");
+    for (const Fact& fact : DetailFacts(pumps, kNow))
+        if (fact.key == "Trust") Same(fact.value, "Unknown source");
     Check(good.facts.size() == 5 && good.facts[3].value == "MNIST (98% sure)" && good.facts[4].value == "checked 3 files.", "every fact of the check is kept");
     result.all_files_valid = false;
-    Check(!MakeVerified("leaf-photos", result).passed, "one damaged file fails it");
+    Check(!MakeVerified(leaves, result).passed, "one damaged file fails it");
     result.all_files_valid = true;
     result.manifest_valid = false;
-    Check(!MakeVerified("leaf-photos", result).passed, "a file list that was changed fails it too");
+    Check(!MakeVerified(leaves, result).passed, "a file list that was changed fails it too");
     auto from_drive = Datasets()[2];
     from_drive.source_path = "words/short";
     bool says_where = false;

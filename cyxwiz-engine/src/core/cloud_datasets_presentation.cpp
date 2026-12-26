@@ -81,11 +81,8 @@ bool LooksLikeEmail(const std::string& text) {
 }
 
 bool IsPublic(const CloudDatasetInfo& dataset) { return dataset.visibility == "public"; }
-// An older gateway does not say who can see a dataset, nor whose it is.
+// An older gateway does not say who can see a dataset.
 bool IsOlder(const CloudDatasetInfo& dataset) { return dataset.visibility.empty(); }
-bool IsOwn(const CloudDatasetInfo& dataset) {
-    return IsOlder(dataset) ? dataset.trust_level == TrustLevel::Self : dataset.owned;
-}
 
 // Made from files in the account's Drive: a deletion takes the dataset, never
 // the files, so nothing may promise that they are erased.
@@ -157,28 +154,40 @@ Cell TrustCell(TrustLevel level) {
         case TrustLevel::Signed: return {"Signed", "Cryptographically signed by a trusted party.", Tone::Info};
         case TrustLevel::Verified: return {"Verified", "Its files match a known good source.", Tone::Good};
         case TrustLevel::Attested: return {"Attested", "Attested by hardware (TEE or SGX).", Tone::Accent};
-        case TrustLevel::Untrusted: return {"Untrusted", "Unknown source - verify it before you use it.", Tone::Bad};
+        case TrustLevel::Untrusted: break;
     }
-    return {"Unknown", "Unknown trust level.", Tone::Dim};
+    return {"Unknown source",
+            "Nobody has checked where this data comes from. Use it only when you trust the account that uploaded it.",
+            Tone::Warning};
+}
+
+TrustLevel TrustOf(const CloudDatasetInfo& dataset) {
+    return !dataset.owned && dataset.trust_level == TrustLevel::Self ? TrustLevel::Untrusted : dataset.trust_level;
 }
 
 // ---- My Datasets
 
-Access AccessOf(const CloudDatasetInfo& dataset, int64_t now) {
+Access AccessOf(const CloudDatasetInfo& dataset) {
     if (IsOlder(dataset)) return Access::NotSaid;
     if (!dataset.owned) return Access::SharedWithYou;
-    if (IsPublic(dataset)) return dataset.undo_until > now ? Access::PublicUndo : Access::Public;
+    // The gateway answers 0 once the 24 hours are over; this computer's clock has no say.
+    if (IsPublic(dataset)) return dataset.undo_until != 0 ? Access::PublicUndo : Access::Public;
     return dataset.share_count > 0 ? Access::YouAndOthers : Access::OnlyYou;
 }
 
 Cell WhoCell(const CloudDatasetInfo& dataset, int64_t now) {
-    switch (AccessOf(dataset, now)) {
+    switch (AccessOf(dataset)) {
         case Access::OnlyYou: return {"Only you", "Private. This is how every upload starts.", Tone::Normal};
         case Access::YouAndOthers:
             return {"You and " + People(static_cast<size_t>(dataset.share_count)),
                     "Private, and shared. Actions > Who can see it... shows with whom.", Tone::Accent};
         case Access::SharedWithYou: return {"Shared with you", "It belongs to another account.", Tone::Accent};
         case Access::PublicUndo:
+            if (dataset.undo_until <= now)
+                return {"Everyone, undo may be over",
+                        "Public: everyone with a CyxWiz account can use it. By this computer's clock the 24 hours to "
+                        "undo it are over, but CyxCloud's clock counts: Actions > Make private again asks it.",
+                        Tone::Good};
             return {"Everyone, undo for " + TimeLeft(dataset.undo_until - now),
                     "Public: everyone with a CyxWiz account can use it. Until this time is over, Actions > Make "
                     "private again takes it back.",
@@ -192,20 +201,20 @@ Cell WhoCell(const CloudDatasetInfo& dataset, int64_t now) {
 }
 
 Row MakeRow(const CloudDatasetInfo& dataset, int64_t now) {
-    const Access access = AccessOf(dataset, now);
+    const Access access = AccessOf(dataset);
     Row row;
     row.id = dataset.id;
     row.name = dataset.name;
     row.about = dataset.description;
     row.who = WhoCell(dataset, now);
-    row.trust = TrustCell(dataset.trust_level);
+    row.trust = TrustCell(TrustOf(dataset));
     row.size = SizeText(dataset.total_size_bytes);
     row.files = Thousands(dataset.file_count);
     row.created = DayText(dataset.created_at);
     // On an older gateway the item stays, and says that the server cannot.
-    row.can_change_who = IsOwn(dataset) && access != Access::PublicUndo && access != Access::Public;
+    row.can_change_who = dataset.owned && access != Access::PublicUndo && access != Access::Public;
     row.can_make_private = access == Access::PublicUndo;
-    row.can_remove = IsOwn(dataset);
+    row.can_remove = dataset.owned;
     if (row.can_remove)
         row.remove_label = access == Access::Public                            ? "Remove from my list"
                            : access == Access::NotSaid || IsFromDrive(dataset) ? "Delete"
@@ -213,13 +222,13 @@ Row MakeRow(const CloudDatasetInfo& dataset, int64_t now) {
     return row;
 }
 
-std::vector<size_t> Pick(std::span<const CloudDatasetInfo> datasets, const Filter& filter, int64_t now) {
+std::vector<size_t> Pick(std::span<const CloudDatasetInfo> datasets, const Filter& filter) {
     const std::string text = Lower(Trimmed(filter.text));
     std::vector<size_t> rows;
     for (size_t i = 0; i < datasets.size(); ++i) {
         const CloudDatasetInfo& d = datasets[i];
-        if (filter.trust && d.trust_level != *filter.trust) continue;
-        if (!filter.shared && !IsOwn(d)) continue;
+        if (filter.trust && TrustOf(d) != *filter.trust) continue;
+        if (!filter.shared && !d.owned) continue;
         if (!text.empty() && !Holds(d.name, text) && !Holds(d.description, text)) continue;
         rows.push_back(i);
     }
@@ -230,10 +239,10 @@ std::vector<size_t> Pick(std::span<const CloudDatasetInfo> datasets, const Filte
         switch (*filter.sort) {
             case Column::Name: return Lower(a.name) < Lower(b.name);
             case Column::Who: {
-                const auto x = AccessOf(a, now), y = AccessOf(b, now);
+                const auto x = AccessOf(a), y = AccessOf(b);
                 return x != y ? x < y : a.share_count < b.share_count;
             }
-            case Column::Trust: return a.trust_level < b.trust_level;
+            case Column::Trust: return TrustOf(a) < TrustOf(b);
             case Column::Size: return a.total_size_bytes < b.total_size_bytes;
             case Column::Files: return a.file_count < b.file_count;
             case Column::Created: return a.created_at < b.created_at;
@@ -245,6 +254,13 @@ std::vector<size_t> Pick(std::span<const CloudDatasetInfo> datasets, const Filte
     return rows;
 }
 
+std::string CutListText(size_t listed, size_t left_out) {
+    if (left_out == 0) return {};
+    return "Only " + Thousands(static_cast<int64_t>(listed)) + " of your " +
+           Thousands(static_cast<int64_t>(listed + left_out)) +
+           " datasets are listed here. The search and the filters look at these only.";
+}
+
 std::vector<Fact> DetailFacts(const CloudDatasetInfo& dataset, int64_t now) {
     std::vector<Fact> facts;
     AddFact(facts, "Description", dataset.description);
@@ -252,7 +268,7 @@ std::vector<Fact> DetailFacts(const CloudDatasetInfo& dataset, int64_t now) {
     AddFact(facts, "License", dataset.license);
     AddFact(facts, "Shared by", dataset.published_by);
     AddFact(facts, "In your Drive", dataset.source_path);
-    AddFact(facts, "Trust", TrustCell(dataset.trust_level).text);
+    AddFact(facts, "Trust", TrustCell(TrustOf(dataset)).text);
     AddFact(facts, "Size", SizeText(dataset.total_size_bytes));
     AddFact(facts, "Files", Thousands(dataset.file_count));
     AddFact(facts, "Version", std::to_string(dataset.version));
@@ -270,14 +286,17 @@ std::optional<size_t> TrainingFile(std::span<const network::CloudFileInfo> files
     return best;
 }
 
-Verified MakeVerified(const std::string& name, const network::DatasetVerificationResult& result) {
+Verified MakeVerified(const CloudDatasetInfo& dataset, const network::DatasetVerificationResult& result) {
+    const std::string& name = dataset.name;
+    CloudDatasetInfo checked = dataset;
+    checked.trust_level = result.computed_trust_level;
     Verified view;
     view.passed = result.manifest_valid && result.all_files_valid;
     // The gateway compares what it recorded; it does not read the stored data here.
     view.headline = view.passed ? name + ": every file matches its record." : name + " did not pass the check.";
     AddFact(view.facts, "File list", result.manifest_valid ? "As it was recorded" : "Not as it was recorded");
     AddFact(view.facts, "Files", result.all_files_valid ? "As recorded at the upload" : "Some do not match their record");
-    AddFact(view.facts, "Trust now", TrustCell(result.computed_trust_level).text);
+    AddFact(view.facts, "Trust now", TrustCell(TrustOf(checked)).text);
     if (!result.public_match_name.empty()) {
         char sure[32];
         std::snprintf(sure, sizeof(sure), " (%.0f%% sure)", result.public_match_confidence * 100.0);
@@ -390,7 +409,7 @@ AccessView MakeAccess(const CloudDatasetInfo& dataset, const AccessForm& form, s
 
     switch (form.who) {
         case Who::OnlyMe:
-            view.step = shares == 0 ? SaveStep::Nothing : SaveStep::StopSharing;
+            view.step = SaveStep::OnlyMe;
             break;
         case Who::OnePerson: {
             view.step = SaveStep::Share;
@@ -447,8 +466,7 @@ Removal MakeRemoval(const CloudDatasetInfo& dataset, int64_t limit_bytes) {
         return {"Delete " + dataset.name + "?",
                 "It leaves CyxCloud's list of datasets, with its shares and access tokens. This cannot be undone.",
                 "Delete"};
-    // The gateway answers 0 once the 24 hours are over; this computer's clock has no say.
-    if (IsPublic(dataset) && dataset.undo_until == 0)
+    if (AccessOf(dataset) == Access::Public)
         return {"Remove " + dataset.name + " from your list?",
                 "It is public, so it stays available to everyone with an account and still counts towards your " +
                     (limit_bytes > 0 ? SizeText(limit_bytes) : std::string("storage")) +
@@ -469,9 +487,18 @@ std::string SavedNotice(const std::string& name, SaveStep step, const std::strin
     return step == SaveStep::Share ? name + " is shared with " + Trimmed(email) + "." : name + " is private.";
 }
 
+std::string StillPublicNotice(const CloudDatasetInfo& dataset) {
+    if (!IsPublic(dataset)) return {};
+    return dataset.name + (AccessOf(dataset) == Access::PublicUndo
+                               ? " is public. To take it back, choose Actions > Make private again on its row."
+                               : " is public, and it stays public. Only CYXWIZ can take it down.");
+}
+
 std::string PublishedNotice(const CloudDatasetInfo& dataset, int64_t now) {
-    if (AccessOf(dataset, now) != Access::PublicUndo) return dataset.name + " is public.";
-    return dataset.name + " is public. You can undo this for " + TimeLeft(dataset.undo_until - now) + ".";
+    if (AccessOf(dataset) != Access::PublicUndo) return dataset.name + " is public.";
+    // It was made public now: a clock that says the 24 hours are over is wrong.
+    const int64_t left = dataset.undo_until > now ? dataset.undo_until - now : 24 * kHour;
+    return dataset.name + " is public. You can undo this for " + TimeLeft(left) + ".";
 }
 
 std::string PrivateAgainNotice(const CloudDatasetInfo& dataset) {
@@ -505,6 +532,8 @@ std::string Sentence(const CloudResult& result) {
             return "CyxCloud did not accept your sign-in. Sign out and sign in again (Account, top right).";
         case CloudProblem::Unsupported: return "This CyxCloud server does not support this yet.";
         case CloudProblem::Unreachable: return "CyxCloud did not answer. Check your connection and try again.";
+        case CloudProblem::MayBeDone:
+            return "CyxCloud took too long to answer. This may have been done: check the list before you try again.";
         case CloudProblem::Refused:
             return Trimmed(result.words).empty() ? "CyxCloud refused this and did not say why."
                                                  : AsSentence(result.words);

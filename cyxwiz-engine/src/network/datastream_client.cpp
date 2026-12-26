@@ -12,11 +12,7 @@ namespace {
 // Avoid touching the owner's thread handle from an early or concurrent callback.
 thread_local DataStreamClient* batch_worker = nullptr;
 
-// How long a call may take before it counts as unanswered.
-constexpr int kListSeconds = 20;
-constexpr int kChangeSeconds = 60;
-constexpr int kDeleteSeconds = 120;  // erases the data on every storage computer
-constexpr int kVerifySeconds = 300;  // looks at every file
+
 
 CloudProblem ProblemOf(grpc::StatusCode code) {
     switch (code) {
@@ -41,6 +37,11 @@ void CallCanceller::Cancel() {
     std::lock_guard<std::mutex> lock(mutex_);
     cancelled_ = true;
     for (grpc::ClientContext* call : running_) call->TryCancel();
+}
+
+bool CallCanceller::Cancelled() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cancelled_;
 }
 
 // Helper: format bytes as human-readable
@@ -157,7 +158,7 @@ void DataStreamClient::SetLastError(std::string text) {
 }
 
 template <typename Request, typename Response>
-CloudResult DataStreamClient::Call(const char* name, int seconds,
+CloudResult DataStreamClient::Call(const char* name, Limit limit,
                                    grpc::Status (Stub::*method)(grpc::ClientContext*, const Request&, Response*),
                                    const Request& request, Response& response, CallCanceller* canceller) {
     std::shared_ptr<Stub> stub;
@@ -171,7 +172,7 @@ CloudResult DataStreamClient::Call(const char* name, int seconds,
     }
 
     grpc::ClientContext context;
-    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(seconds));
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(limit.seconds));
     AddAuthMetadata(context);
     if (canceller) {
         std::lock_guard<std::mutex> lock(canceller->mutex_);
@@ -185,7 +186,8 @@ CloudResult DataStreamClient::Call(const char* name, int seconds,
     }
     if (status.ok()) return {};
     SetLastError(std::string(name) + " failed: " + status.error_message());
-    return {ProblemOf(status.error_code()), status.error_message()};
+    const bool late = status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED;
+    return {late && limit.change ? CloudProblem::MayBeDone : ProblemOf(status.error_code()), status.error_message()};
 }
 
 TrustLevel DataStreamClient::ConvertTrustLevel(cyxcloud::datastream::TrustLevel proto) {
@@ -281,7 +283,7 @@ CloudResult DataStreamClient::ListDatasets(std::vector<CloudDatasetInfo>& out_da
     request.set_max_trust_level(static_cast<int32_t>(TrustLevel::Untrusted));  // every level
 
     cyxcloud::datastream::ListDatasetsResponse response;
-    const CloudResult result = Call("ListDatasets", kListSeconds, &Stub::ListDatasets, request, response, canceller);
+    CloudResult result = Call("ListDatasets", kList, &Stub::ListDatasets, request, response, canceller);
     if (!result) return result;
 
     out_datasets.clear();
@@ -292,6 +294,17 @@ CloudResult DataStreamClient::ListDatasets(std::vector<CloudDatasetInfo>& out_da
     }
     if (out_storage) *out_storage = {response.storage_used_bytes(), response.storage_limit_bytes()};
     if (out_total) *out_total = response.total_count();
+    if (!out_datasets.empty() && out_datasets.front().visibility.empty()) {
+        // An older gateway does not say whose a dataset is, but it names every
+        // owner: one dataset of the caller's own tells which name is theirs.
+        request.set_include_shared(false);
+        request.set_offset(0);
+        request.set_limit(1);
+        cyxcloud::datastream::ListDatasetsResponse own;
+        result = Call("ListDatasets", kList, &Stub::ListDatasets, request, own, canceller);
+        for (auto& dataset : out_datasets)
+            dataset.owned = own.datasets_size() > 0 && dataset.owner_id == own.datasets(0).owner_id();
+    }
     return result;
 }
 
@@ -303,7 +316,7 @@ CloudResult DataStreamClient::GetDatasetInfo(const std::string& dataset_id,
     request.set_dataset_id(dataset_id);
 
     cyxcloud::datastream::DatasetInfoResponse response;
-    const CloudResult result = Call("GetDatasetInfo", kListSeconds, &Stub::GetDatasetInfo, request, response, canceller);
+    const CloudResult result = Call("GetDatasetInfo", kList, &Stub::GetDatasetInfo, request, response, canceller);
     if (!result) return result;
 
     out_info = ConvertDatasetInfo(response.dataset());
@@ -324,7 +337,7 @@ CloudResult DataStreamClient::ListPublicDatasets(std::vector<PublicDatasetInfo>&
 
     cyxcloud::datastream::ListPublicDatasetsResponse response;
     const CloudResult result =
-        Call("ListPublicDatasets", kListSeconds, &Stub::ListPublicDatasets, request, response, canceller);
+        Call("ListPublicDatasets", kList, &Stub::ListPublicDatasets, request, response, canceller);
     if (!result) return result;
 
     out_datasets.clear();
@@ -379,7 +392,7 @@ CloudResult DataStreamClient::DeleteDataset(const std::string& dataset_id, bool&
     request.set_dataset_id(dataset_id);
 
     cyxcloud::datastream::DeleteDatasetResponse response;
-    const CloudResult result = Call("DeleteDataset", kDeleteSeconds, &Stub::DeleteDataset, request, response, canceller);
+    const CloudResult result = Call("DeleteDataset", kDelete, &Stub::DeleteDataset, request, response, canceller);
     if (!result) return result;
     if (!response.success()) {
         SetLastError(response.error());
@@ -401,7 +414,7 @@ CloudResult DataStreamClient::PublishDataset(const std::string& dataset_id, cons
 
     cyxcloud::datastream::SetDatasetVisibilityResponse response;
     const CloudResult result =
-        Call("SetDatasetVisibility", kChangeSeconds, &Stub::SetDatasetVisibility, request, response, canceller);
+        Call("SetDatasetVisibility", kChange, &Stub::SetDatasetVisibility, request, response, canceller);
     if (result) out_dataset = ConvertDatasetInfo(response.dataset());
     return result;
 }
@@ -414,7 +427,7 @@ CloudResult DataStreamClient::UnpublishDataset(const std::string& dataset_id, Cl
 
     cyxcloud::datastream::SetDatasetVisibilityResponse response;
     const CloudResult result =
-        Call("SetDatasetVisibility", kChangeSeconds, &Stub::SetDatasetVisibility, request, response, canceller);
+        Call("SetDatasetVisibility", kChange, &Stub::SetDatasetVisibility, request, response, canceller);
     if (result) out_dataset = ConvertDatasetInfo(response.dataset());
     return result;
 }
@@ -431,7 +444,7 @@ CloudResult DataStreamClient::ShareDataset(const std::string& dataset_id, const 
     request.set_label(label);
 
     cyxcloud::datastream::ShareDatasetResponse response;
-    const CloudResult result = Call("ShareDataset", kChangeSeconds, &Stub::ShareDataset, request, response, canceller);
+    const CloudResult result = Call("ShareDataset", kChange, &Stub::ShareDataset, request, response, canceller);
     if (result && !response.success()) return {CloudProblem::Refused, {}};
     return result;
 }
@@ -443,7 +456,7 @@ CloudResult DataStreamClient::ListDatasetShares(const std::string& dataset_id, s
 
     cyxcloud::datastream::ListDatasetSharesResponse response;
     const CloudResult result =
-        Call("ListDatasetShares", kListSeconds, &Stub::ListDatasetShares, request, response, canceller);
+        Call("ListDatasetShares", kList, &Stub::ListDatasetShares, request, response, canceller);
     if (!result) return result;
 
     out_shares.clear();
@@ -462,7 +475,7 @@ CloudResult DataStreamClient::RemoveDatasetShare(const std::string& dataset_id, 
 
     cyxcloud::datastream::RemoveDatasetShareResponse response;
     const CloudResult result =
-        Call("RemoveDatasetShare", kChangeSeconds, &Stub::RemoveDatasetShare, request, response, canceller);
+        Call("RemoveDatasetShare", kChange, &Stub::RemoveDatasetShare, request, response, canceller);
     if (result && !response.success()) return {CloudProblem::Refused, {}};
     return result;
 }
@@ -474,7 +487,7 @@ CloudResult DataStreamClient::ReportDataset(const std::string& dataset_id, const
     request.set_reason(reason);
 
     cyxcloud::datastream::ReportDatasetResponse response;
-    const CloudResult result = Call("ReportDataset", kChangeSeconds, &Stub::ReportDataset, request, response, canceller);
+    const CloudResult result = Call("ReportDataset", kReport, &Stub::ReportDataset, request, response, canceller);
     if (result && !response.success()) return {CloudProblem::Refused, {}};
     return result;
 }
@@ -613,7 +626,7 @@ CloudResult DataStreamClient::VerifyDataset(const std::string& dataset_id,
     request.set_full_verification(full_verification);
 
     cyxcloud::datastream::VerificationResult response;
-    const CloudResult result = Call("VerifyDataset", kVerifySeconds, &Stub::VerifyDataset, request, response, canceller);
+    const CloudResult result = Call("VerifyDataset", kVerify, &Stub::VerifyDataset, request, response, canceller);
     if (!result) return result;
 
     out_result = {};

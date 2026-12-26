@@ -46,6 +46,7 @@ using UploadProgressCallback = std::function<void(int64_t bytes_sent, int64_t to
 class CallCanceller {
 public:
     void Cancel();
+    bool Cancelled();
 
 private:
     friend class DataStreamClient;
@@ -93,7 +94,8 @@ public:
     // ended (CloudResult reads as true when it worked).
 
     // One page of the account's datasets, and what the account stores.
-    // `out_total` counts every page.
+    // `out_total` counts every page. Says which are the caller's own (`owned`)
+    // on an older gateway too.
     CloudResult ListDatasets(std::vector<CloudDatasetInfo>& out_datasets,
                              int limit = 100,
                              int offset = 0,
@@ -244,13 +246,24 @@ public:
 private:
     friend struct NetworkWorkerTestAccess;
     using Stub = cyxcloud::datastream::DataStreamService::Stub;
+    // How long a call may take before it counts as unanswered, and whether it
+    // changes something in CyxCloud.
+    struct Limit {
+        int seconds;
+        bool change;
+    };
+    static constexpr Limit kList{20, false};
+    static constexpr Limit kChange{60, true};
+    static constexpr Limit kDelete{120, true};   // erases the data on every storage computer
+    static constexpr Limit kVerify{300, false};  // looks at every file
+    static constexpr Limit kReport{60, false};   // sending it twice does no harm
     // Helper to add auth metadata
     void AddAuthMetadata(grpc::ClientContext& context);
     void SetLastError(std::string text);
     // One unary call: the sign-in, a time limit and the canceller, then how it
     // ended. `name` is for GetLastError and the log.
     template <typename Request, typename Response>
-    CloudResult Call(const char* name, int seconds,
+    CloudResult Call(const char* name, Limit limit,
                      grpc::Status (Stub::*method)(grpc::ClientContext*, const Request&, Response*),
                      const Request& request, Response& response, CallCanceller* canceller);
 

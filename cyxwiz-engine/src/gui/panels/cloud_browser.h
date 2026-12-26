@@ -43,6 +43,9 @@ public:
 
     void Render() override;
 
+    // The Engine is closing: ends the running calls now, and every later one.
+    void EndCalls();
+
     // Use for training: the dataset and its largest trainable file.
     using DatasetSelectedCallback =
         std::function<void(const network::CloudDatasetInfo& dataset, const network::CloudFileInfo& file)>;
@@ -82,6 +85,7 @@ private:
         uint64_t number = 0;
         network::CloudResult result;
         std::vector<network::CloudDatasetInfo> datasets;
+        size_t left_out = 0;  // the account has more than the screen lists
         network::CloudStorage storage;
     };
     struct PublicAnswer {
@@ -98,6 +102,10 @@ private:
     };
     static MineAnswer FetchMine(const Cloud& cloud);
     static PublicAnswer FetchPublic(const Cloud& cloud);
+    // `dataset` as CyxCloud has it now; the row it comes from may be old.
+    static network::CloudResult FetchNow(const Cloud& cloud, network::CloudDatasetInfo& dataset,
+                                         std::vector<network::CloudFileInfo>& files);
+    static cyxwiz::auth::UserLookup FindUser(const Cloud& cloud, const std::string& email);
 
     enum class DialogKind { None, Details, Verify, Access, Removal };
     struct Dialog {
@@ -146,8 +154,8 @@ private:
     void OpenDialog(DialogKind kind, const network::CloudDatasetInfo& dataset);
     void CloseDialog();   // at the next draw, from outside the dialog
     void DialogClosed();  // ImGui has closed it
-    size_t SharesNow() const;  // people the dialog's dataset is shared with
-    bool IsOpen(uint64_t serial) const { return dialog_.serial == serial && dialog_.kind != DialogKind::None && !dialog_.close; }
+    bool AnyOpen() const { return dialog_.kind != DialogKind::None && !dialog_.close; }
+    bool IsOpen(uint64_t serial) const { return dialog_.serial == serial && AnyOpen(); }
     void Finish(uint64_t dialog, Outcome outcome);
     void Say(std::string text, bool bad = false);
 
@@ -191,6 +199,7 @@ private:
     std::vector<network::CloudDatasetInfo> mine_;
     std::vector<network::PublicDatasetInfo> public_;
     std::unordered_set<std::string> own_ids_;
+    size_t mine_left_out_ = 0;
     network::CloudStorage storage_;
     network::CloudResult mine_result_, public_result_;
     bool mine_loaded_ = false, public_loaded_ = false;

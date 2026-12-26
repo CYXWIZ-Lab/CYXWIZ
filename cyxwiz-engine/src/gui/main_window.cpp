@@ -3033,6 +3033,10 @@ bool MainWindow::SoundPlaying() const { return audio_player_ && audio_player_->P
 void MainWindow::PrepareForShutdown() {
     spdlog::info("MainWindow: Preparing for shutdown...");
 
+    // The background tasks of the Cloud Browser wait for these calls, and
+    // the shutdown waits for the tasks
+    if (cloud_browser_panel_) cloud_browser_panel_->EndCalls();
+
     // The project remembers what was open (scripts, the graph) for the next
     // time it opens, also when the Engine reopens it at start
     if (cyxwiz::ProjectManager::Instance().HasActiveProject()) SaveProjectSettings();

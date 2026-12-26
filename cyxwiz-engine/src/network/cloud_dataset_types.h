@@ -38,7 +38,7 @@ struct CloudDatasetInfo {
     int64_t undo_until = 0;   // Unix time; 0: cannot be made private again, or is not public
     std::string published_by; // username
     int32_t share_count = 0;  // told to the owner only
-    bool owned = false;       // the caller's own
+    bool owned = false;       // the caller's own; an older gateway tells it only through ListDatasets
     std::string source_path;  // told to the owner only; not empty: made from files in the account's Drive
 
     // Computed fields
@@ -105,6 +105,7 @@ enum class CloudProblem {
     Unsupported,  // an older server without this call
     Refused,      // the server said no; its words say why
     Unreachable,  // no answer
+    MayBeDone,    // no answer in time to a change: it may have been done all the same
     Other
 };
 struct CloudResult {

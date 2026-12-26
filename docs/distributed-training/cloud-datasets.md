@@ -48,7 +48,10 @@ Data Input at the file.
    the Cloud Browser (sidebar, **Network** group) once you are signed in;
    open it once per session if the dialog says it is not connected.
 4. In **Dataset**, pick one of your datasets or one shared with you (with
-   its trust word, file count and size). **Refresh** after an upload.
+   its trust word, file count and size). **Refresh** after an upload. The
+   list holds the first 100, and the dataset this Data Input already uses.
+   For a public dataset, or one that is not listed, start
+   [from the Cloud Browser](#from-the-cloud-browser).
 5. In **File in the dataset**, pick the file. Files that are not Arrow IPC
    or Parquet are greyed with "not for remote training". If the file list
    fails to load, choose **Refresh** to retry. You can also select another
@@ -69,7 +72,12 @@ token until it is connected.
 Select **Use** on a dataset's row, or **Use for training** on a public
 dataset. A Data Input appears on the canvas on the dataset's largest Arrow
 IPC or Parquet file, with its dialog open so you can pick another file. A
-dataset without such a file says so beside the search.
+dataset without such a file says so beside the search. Select **Apply** in
+the dialog to finish: a job cannot use the Data Input before that.
+
+**The dataset of this Data Input is not available** under the picker means
+that CyxCloud no longer gives you the dataset, for example because its owner
+deleted it or stopped sharing it. The reason follows; pick another one.
 
 What else the Cloud Browser does, such as sharing, publishing and deleting,
 is on [See and share your cloud datasets](cloud-browser.md).
