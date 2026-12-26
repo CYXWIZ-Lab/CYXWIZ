@@ -13,10 +13,22 @@ namespace {
 
 constexpr std::size_t kEndedKept = 200;
 constexpr std::size_t kCurvePoints = 200;
+// A job writes a line when it comes, when it trains and when it ends
+constexpr std::size_t kHistoryLines = 4 * kEndedKept;
+// Texts come from whoever sent the job; the whole list must fit in one message
+constexpr std::size_t kLongestText = 200;
+constexpr std::size_t kLongestReason = 1000;
+constexpr const char* kCancelled = "CANCELLED";  // TrainingFailureCode, which the window does not link
 constexpr const char* kPhases[] = {"waiting", "loading data", "training", "paused", "finished", "stopped", "failed"};
 
 std::int64_t Now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+void Cut(NodeJob& job) {
+    for (auto* text : {&job.name, &job.reservation, &job.sender}) {
+        if (text->size() > kLongestText) text->resize(kLongestText);
+    }
 }
 
 nlohmann::json ToJson(const NodeJob& job) {
@@ -28,6 +40,7 @@ nlohmann::json ToJson(const NodeJob& job) {
             {"loss", number(job.last.loss)}, {"accuracy", number(job.last.accuracy)},
             {"validation_loss", number(job.last.validation_loss)},
             {"validation_accuracy", number(job.last.validation_accuracy)}, {"losses", job.losses},
+            {"losses_from", job.losses_from}, {"losses_step", job.losses_step},
             {"received_at", job.received_at}, {"started_at", job.started_at}, {"ended_at", job.ended_at},
             {"data_seconds", job.data_seconds}};
 }
@@ -47,7 +60,6 @@ NodeJob FromJson(const nlohmann::json& json) {
     const auto phase = std::find(std::begin(kPhases), std::end(kPhases), json.at("phase").get<std::string>());
     if (phase == std::end(kPhases)) throw std::runtime_error("unknown phase");
     job.phase = static_cast<JobPhase>(phase - std::begin(kPhases));
-    if (!HasEnded(job.phase)) throw std::runtime_error("not an ended job");
     job.reason_code = json.value("reason_code", "");
     job.reason = json.value("reason", "");
     job.last = {json.value("epoch", 0), number("loss"), number("accuracy"), number("validation_loss"),
@@ -57,6 +69,8 @@ NodeJob FromJson(const nlohmann::json& json) {
     for (const auto& loss : json.value("losses", nlohmann::json::array())) {
         job.losses.push_back(loss.is_number() ? loss.get<float>() : std::nanf(""));
     }
+    job.losses_from = json.value("losses_from", 0);
+    job.losses_step = json.value("losses_step", 1);
     job.received_at = json.value("received_at", std::int64_t{0});
     job.started_at = json.value("started_at", std::int64_t{0});
     job.ended_at = json.value("ended_at", std::int64_t{0});
@@ -75,28 +89,57 @@ const char* JobPhaseName(JobPhase phase) { return kPhases[static_cast<int>(phase
 
 void NodeJobs::KeepHistoryIn(const std::filesystem::path& file) {
     std::lock_guard<std::mutex> lock(mutex_);
-    history_ = file;
-    std::vector<NodeJob> ended;
-    history_lines_ = 0;
-    {
-        std::ifstream in(file);
-        std::string line;
-        while (std::getline(in, line)) {
-            ++history_lines_;
-            try {
-                ended.push_back(FromJson(nlohmann::json::parse(line)));
-            } catch (const std::exception& e) {
-                // The last line of a node that lost its power, or a hand's edit
-                spdlog::warn("Job history {}: line {} is not a job ({}); it is left out", file.string(),
-                             history_lines_, e.what());
-            }
+    std::vector<NodeJob> known;  // in the order they ended
+    std::size_t line_number = 0;
+    std::ifstream in(file);
+    std::error_code ec;
+    if (!in && std::filesystem::exists(file, ec)) {
+        spdlog::warn("The job history {} cannot be read; the jobs of this run are not kept", file.string());
+        return;
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+        ++line_number;
+        try {
+            auto job = FromJson(nlohmann::json::parse(line));
+            // What an earlier line said of the same job; an ended one of its id is another job
+            std::erase_if(known, [&](const NodeJob& j) { return j.id == job.id && !HasEnded(j.phase); });
+            known.push_back(std::move(job));
+        } catch (const std::exception& e) {
+            // The last line of a node that lost its power, or a hand's edit
+            spdlog::warn("Job history {}: line {} is not a job ({}); it is left out", file.string(), line_number,
+                         e.what());
         }
     }
-    if (ended.size() > kEndedKept) ended.erase(ended.begin(), ended.end() - kEndedKept);
-    for (auto& job : ended) job.change = ++change_;
-    jobs_.insert(jobs_.begin(), std::make_move_iterator(ended.begin()), std::make_move_iterator(ended.end()));
+    in.close();
+    for (auto& job : known) {
+        if (HasEnded(job.phase)) continue;
+        job.phase = JobPhase::Stopped;
+        job.reason_code = kCancelled;
+        job.reason = "The node stopped without warning (a crash, or no power).";
+    }
+    if (known.size() > kEndedKept) known.erase(known.begin(), known.end() - kEndedKept);
+    for (auto& job : known) job.change = ++change_;
+    std::stable_sort(known.begin(), known.end(),
+                     [](const NodeJob& a, const NodeJob& b) { return a.received_at < b.received_at; });
+    jobs_.insert(jobs_.begin(), std::make_move_iterator(known.begin()), std::make_move_iterator(known.end()));
+    history_ = file;
     // Also when its last line has no end: the next job would join it
     WriteHistory();
+}
+
+void NodeJobs::NodeStops() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> open;
+    for (const auto& job : jobs_) {
+        if (!HasEnded(job.phase)) open.push_back(job.id);
+    }
+    for (const auto& id : open) {
+        auto* job = Current(id, false);
+        if (!job) job = Current(id, true);
+        EndLocked(*job, JobPhase::Stopped, kCancelled,
+                  "The node was stopped.");
+    }
 }
 
 // The whole file, with the jobs that are still kept.
@@ -104,21 +147,32 @@ void NodeJobs::WriteHistory() {
     const auto fresh = std::filesystem::path(history_).concat(".new");
     std::error_code ec;
     std::filesystem::create_directories(history_.parent_path(), ec);
-    std::size_t lines = 0;
+    std::vector<const NodeJob*> by_end;
+    for (const auto& job : jobs_) by_end.push_back(&job);
+    std::sort(by_end.begin(), by_end.end(), [](const NodeJob* a, const NodeJob* b) { return a->change < b->change; });
     std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
-    for (const auto& job : jobs_) {
-        if (!HasEnded(job.phase)) continue;
-        out << Line(job);
-        ++lines;
-    }
+    for (const auto* job : by_end) out << Line(*job);
     out.close();
     ec.clear();
     if (out) std::filesystem::rename(fresh, history_, ec);
     if (!out || ec) {
         spdlog::warn("The job history {} could not be written", history_.string());
     } else {
-        history_lines_ = lines;
+        history_lines_ = by_end.size();
     }
+}
+
+void NodeJobs::AppendHistory(const NodeJob& job) {
+    if (history_.empty()) return;
+    if (history_lines_ >= kHistoryLines) {
+        WriteHistory();
+        return;
+    }
+    std::ofstream out(history_, std::ios::binary | std::ios::app);
+    out << Line(job);
+    out.flush();
+    ++history_lines_;
+    if (!out) spdlog::warn("The job history {} could not be written", history_.string());
 }
 
 // The job of this id that has not ended, when it does (or does not) run.
@@ -143,16 +197,20 @@ void NodeJobs::AddLocked(NodeJob job) {
 
 void NodeJobs::Add(NodeJob job) {
     std::lock_guard<std::mutex> lock(mutex_);
+    Cut(job);
     AddLocked(std::move(job));
+    AppendHistory(jobs_.back());
 }
 
 void NodeJobs::AddRefused(NodeJob job, const std::string& reason_code, const std::string& reason) {
     std::lock_guard<std::mutex> lock(mutex_);
+    Cut(job);
+    job.id = job.id.substr(0, kLongestText);  // too long an id is one reason to refuse it
     const auto earlier = std::find_if(jobs_.rbegin(), jobs_.rend(), [&](const NodeJob& j) { return j.id == job.id; });
     if (earlier != jobs_.rend()) {
         // It is on the node already, or was refused for the same reason
         if (!HasEnded(earlier->phase)) return;
-        if (earlier->phase == JobPhase::Failed && earlier->reason == reason && earlier->started_at == 0) return;
+        if (earlier->phase == JobPhase::Failed && earlier->reason == reason.substr(0, kLongestReason) && earlier->started_at == 0) return;
     }
     AddLocked(std::move(job));
     EndLocked(jobs_.back(), JobPhase::Failed, reason_code, reason);
@@ -186,6 +244,7 @@ void NodeJobs::RunStarted(const std::string& id, const std::string& name, int ep
         NodeJob job;  // from the central server: nothing came before its run
         job.id = id;
         job.name = name;
+        Cut(job);
         AddLocked(std::move(job));
     }
     auto* job = Current(id, false);
@@ -193,6 +252,7 @@ void NodeJobs::RunStarted(const std::string& id, const std::string& name, int ep
     job->epochs = epochs;
     job->started_at = Now();
     Touch(*job);
+    AppendHistory(*job);
 }
 
 void NodeJobs::RunChange(const std::string& id, const std::function<void(NodeJob&)>& change) {
@@ -207,12 +267,13 @@ void NodeJobs::EpochDone(const std::string& id, const JobEpoch& epoch) {
     RunChange(id, [&](NodeJob& job) {
         if (epoch.epoch <= job.last.epoch) return;
         job.last = epoch;
+        if (job.losses.empty()) job.losses_from = epoch.epoch;
+        if ((epoch.epoch - job.losses_from) % job.losses_step != 0) return;
         job.losses.push_back(static_cast<float>(epoch.loss));
         if (job.losses.size() > kCurvePoints) {
-            // Every second point, and always the newest
-            std::vector<float> thin;
-            for (std::size_t i = (job.losses.size() - 1) % 2; i < job.losses.size(); i += 2) thin.push_back(job.losses[i]);
-            job.losses = std::move(thin);
+            for (std::size_t i = 0; 2 * i < job.losses.size(); ++i) job.losses[i] = job.losses[2 * i];
+            job.losses.resize((job.losses.size() + 1) / 2);
+            job.losses_step *= 2;
         }
     });
 }
@@ -229,24 +290,16 @@ void NodeJobs::RunEnded(const std::string& id, JobPhase phase, const std::string
 void NodeJobs::EndLocked(NodeJob& job, JobPhase phase, const std::string& reason_code, const std::string& reason) {
     job.phase = phase;
     job.reason_code = reason_code;
-    job.reason = reason;
+    job.reason = reason.substr(0, kLongestReason);
     job.ended_at = Now();
     Touch(job);
-    const std::string line = Line(job);
+    AppendHistory(job);
     const auto ended = std::count_if(jobs_.begin(), jobs_.end(), [](const NodeJob& j) { return HasEnded(j.phase); });
-    if (static_cast<std::size_t>(ended) > kEndedKept) {
-        jobs_.erase(std::find_if(jobs_.begin(), jobs_.end(), [](const NodeJob& j) { return HasEnded(j.phase); }));
-    }
-    if (history_.empty()) return;
-    if (history_lines_ >= 2 * kEndedKept) {
-        WriteHistory();
-        return;
-    }
-    std::ofstream out(history_, std::ios::binary | std::ios::app);
-    out << line;
-    out.flush();
-    ++history_lines_;
-    if (!out) spdlog::warn("The job history {} could not be written", history_.string());
+    if (static_cast<std::size_t>(ended) <= kEndedKept) return;
+    // The one that ended first, which a long job is not
+    const auto key = [](const NodeJob& j) { return HasEnded(j.phase) ? j.change : ~std::uint64_t{0}; };
+    jobs_.erase(std::min_element(jobs_.begin(), jobs_.end(),
+                                 [&](const NodeJob& a, const NodeJob& b) { return key(a) < key(b); }));
 }
 
 std::vector<NodeJob> NodeJobs::List(bool with_ended) const {

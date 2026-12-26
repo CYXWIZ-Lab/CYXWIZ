@@ -241,18 +241,6 @@ std::vector<char> JobExecutor::GetCurrentWeights(const std::string& job_id) {
     }
 }
 
-bool JobExecutor::IsJobRunning(const std::string& job_id) const {
-    std::lock_guard<std::mutex> lock(jobs_mutex_);
-    auto it = active_jobs_.find(job_id);
-    return it != active_jobs_.end() && it->second->is_running;
-}
-
-bool JobExecutor::IsJobPaused(const std::string& job_id) const {
-    std::lock_guard<std::mutex> lock(jobs_mutex_);
-    auto it = active_jobs_.find(job_id);
-    return it != active_jobs_.end() && it->second->is_paused;
-}
-
 size_t JobExecutor::GetActiveJobCount() const {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
     return active_jobs_.size();
@@ -521,10 +509,12 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
     // Train on the route admission checked: this thread starts on ArrayFire's
     // default backend, not the one the daemon activated (see NodeJobRoute).
     if (const auto route = NodeJobRoute()) {
+        const auto path = fmt::format("{} device {}", cyxwiz::ExecutionDeviceSelectionBackendName(route->type),
+                                      route->device_id);
+        const auto device = cyxwiz::Device(route->type, route->device_id).GetInfo().name;
         core::JobsOfThisNode().RunChange(job_id, [&](core::NodeJob& job) {
-            job.path = fmt::format("{} device {}", cyxwiz::ExecutionDeviceSelectionBackendName(route->type),
-                                   route->device_id);
-            job.device = cyxwiz::Device(route->type, route->device_id).GetInfo().name;
+            job.path = path;
+            job.device = device;
         });
         const auto activation = cyxwiz::Device(route->type, route->device_id).ActivateExact(false);
         if (!activation.success) {

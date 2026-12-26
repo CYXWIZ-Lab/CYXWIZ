@@ -1198,6 +1198,20 @@ TEST_CASE("The node's owner stops a job", "[p2p][resume]") {
     }
 }
 
+TEST_CASE("The node's owner stops a job before it starts, its data already there", "[p2p][resume]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files;
+    auto config = FreshRemoteJob("never_starts", 500, files, kLongEpochs);
+    config.set_dataset_uri("file://" + (files.work / "tokens.parquet").generic_string());
+    REQUIRE(SendJobAs(test, config) == "");
+    REQUIRE(test.service->StopForOwner("never_starts"));
+    EngineStream engine(test, "never_starts");
+    REQUIRE(engine.Until(files, Ended));
+    CHECK(engine.update.error().error_message().find("The node's owner stopped this job") == 0);
+    CHECK(ListedState("never_starts") == "stopped: It was stopped on this node.");
+    CHECK(Listed("never_starts").started_at == 0);
+}
+
 TEST_CASE("The owner stops a job from the central server", "[p2p][job]") {
     JobExecutionServiceTest test;
     RemoteGraphJob files;

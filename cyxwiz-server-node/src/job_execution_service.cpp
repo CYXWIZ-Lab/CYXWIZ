@@ -323,6 +323,7 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
         if (node_stops_) return refuse("This node is stopping.");
         if (cyxwiz::servernode::NodeInGroup().load()) return refuse(cyxwiz::servernode::kNodeInGroupRefusal);
         if (!limits.takes_jobs) return refuse(cyxwiz::servernode::kNodeTakesNoJobsRefusal);
+        if (config.job_id().size() > 128) return refuse("The job's id is longer than 128 characters.");
     }
 
     std::size_t busy = 0;
@@ -411,7 +412,7 @@ cyxwiz::servernode::core::NodeJob ListedJob(const cyxwiz::protocol::JobConfig& c
                                             const std::string& engine) {
     cyxwiz::servernode::core::NodeJob job;
     job.id = config.job_id();
-    job.name = config.name().substr(0, 200);
+    job.name = config.name();
     job.reservation = reservation_id;
     job.sender = engine;
     job.epochs = config.epochs();
@@ -486,7 +487,6 @@ grpc::Status JobExecutionServiceImpl::SendJob(
     session->engine_address = context->peer();
     session->job_config = request->config();
     session->is_running = false;
-    session->is_paused = false;
     session->should_stop = false;
 
     // HOTEL ROOM MODEL: the reservation and its end come from the Central
@@ -704,7 +704,6 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         cyxwiz::protocol::TrainingCommand command;
         while (stream->Read(&command)) {
             if (command.has_pause()) {
-                session->is_paused = command.pause();
                 // The executor holds training between batches (TOFIX118 P4d).
                 if (job_executor_) {
                     if (command.pause()) {
@@ -873,7 +872,6 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         double final_loss = 0.0;
         double final_accuracy = 0.0;
         int epochs_completed = 0;
-        session->is_paused = false;
 
         // Progress update queue for streaming to Engine
         std::queue<cyxwiz::protocol::TrainingUpdate> update_queue;
@@ -943,12 +941,6 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             training_error = refusal.reason;
             failure = refusal.kind;
         }
-    }
-    // Whoever wanted it stopped asked before it ran, or its time ended first
-    if (session->should_stop || session->reservation_expired) job_ready = false;
-    if (!job_ready) {
-        training_success = false;
-        training_complete = true;
     }
 
     if (job_ready) {
@@ -1076,22 +1068,35 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 spdlog::info("Job {} training completed: success={}", current_job_id, success);
             };
 
-        // Start real training
-        session->is_running = true;
-        session->waiting_for_new_job = false;
-        callbacks_set = job_executor_->SetJobCallbacks(current_job_id, std::move(job_callbacks));
-        job_runs = job_executor_->ExecuteJobAsync(run_config);
-        if (!job_runs) {
+        // Start real training, unless whoever wanted it stopped asked before,
+        // its time ended, or its Engine sent it again: under the lock that a
+        // new session takes this one's place with
+        {
+            std::lock_guard<std::mutex> lock(jobs_mutex_);
+            job_ready = !session->should_stop && !session->reservation_expired && !session->replaced;
+            if (job_ready) {
+                session->is_running = true;
+                session->waiting_for_new_job = false;
+                callbacks_set = job_executor_->SetJobCallbacks(current_job_id, std::move(job_callbacks));
+                job_runs = job_executor_->ExecuteJobAsync(run_config);
+            }
+        }
+        if (!job_ready) {
+            // Said below
+        } else if (!job_runs) {
             std::lock_guard<std::mutex> lock(error_mutex);
             training_error = "the node could not start the job";
             failure = cyxwiz::TrainingFailureKind::Internal;
-            training_complete = true;
         } else if (session->should_stop && !session->stopped_by_owner) {
             // In the moment it started
             job_executor_->CancelJob(current_job_id, WhyStopped(*session));
         } else if (session->replaced || session->reservation_expired || session->stopped_by_owner) {
             job_executor_->StopJobWithCheckpoint(current_job_id, WhyStopped(*session));
         }
+    }
+    if (!job_runs) {
+        training_success = false;
+        training_complete = true;
     }
 
     // Stream updates to Engine
@@ -1644,7 +1649,6 @@ void JobExecutionServiceImpl::CleanupJob(const std::string& job_id, const JobSes
         // Mark job as stopped
         session->should_stop = true;
         session->is_running = false;
-        session->is_paused = false;
     }
 
     if (session) {

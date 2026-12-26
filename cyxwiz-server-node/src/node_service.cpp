@@ -1,6 +1,8 @@
 #include "node_service.h"
 #include "node_group_state.h"
 #include "job_limits.h"
+#include "core/node_jobs.h"
+#include "core/training_failure.h"
 #include <spdlog/spdlog.h>
 
 namespace cyxwiz {
@@ -28,35 +30,26 @@ grpc::Status NodeServiceImpl::AssignJob(
         // TODO: In production, verify node IDs match or implement proper UUID-based node registration
     }
 
-    if (NodeInGroup().load()) {
+    const auto refuse = [&](int code, const std::string& reason) {
+        spdlog::warn("Assigned job {} refused: {}", request->job().job_id(), reason);
+        core::NodeJob job;
+        job.id = request->job().job_id();
+        job.name = request->job().name();
+        job.epochs = request->job().epochs();
+        core::JobsOfThisNode().AddRefused(std::move(job), TrainingFailureCode(TrainingFailureKind::Refused), reason);
         response->set_status(protocol::STATUS_FAILED);
         response->set_accepted(false);
-        auto* error = response->mutable_error();
-        error->set_code(409);  // Conflict
-        error->set_message(kNodeInGroupRefusal);
+        response->mutable_error()->set_code(code);
+        response->mutable_error()->set_message(reason);
         return grpc::Status::OK;
-    }
+    };
 
-    if (!JobLimits().takes_jobs) {
-        response->set_status(protocol::STATUS_FAILED);
-        response->set_accepted(false);
-        auto* error = response->mutable_error();
-        error->set_code(409);  // Conflict
-        error->set_message(kNodeTakesNoJobsRefusal);
-        return grpc::Status::OK;
-    }
+    if (NodeInGroup().load()) return refuse(409, kNodeInGroupRefusal);      // Conflict
+    if (!JobLimits().takes_jobs) return refuse(409, kNodeTakesNoJobsRefusal);
 
     // Validate job configuration
     std::string validation_error;
-    if (!ValidateJobConfig(request->job(), &validation_error)) {
-        spdlog::error("Job validation failed: {}", validation_error);
-        response->set_status(protocol::STATUS_FAILED);
-        response->set_accepted(false);
-        auto* error = response->mutable_error();
-        error->set_code(400);  // Bad Request
-        error->set_message(validation_error);
-        return grpc::Status::OK;
-    }
+    if (!ValidateJobConfig(request->job(), &validation_error)) return refuse(400, validation_error);  // Bad Request
 
     // Check if this is a remote dataset job (requires P2P connection from Engine)
     const std::string& dataset_uri = request->job().dataset_uri();
@@ -92,21 +85,13 @@ grpc::Status NodeServiceImpl::AssignJob(
 
     // Local dataset jobs start immediately, if the node has room for them
     const std::string refusal = start_job_(request->job());
-    if (refusal.empty()) {
-        spdlog::info("Job {} accepted for execution", request->job().job_id());
-        response->set_status(protocol::STATUS_SUCCESS);
-        response->set_accepted(true);
-        response->set_job_id(request->job().job_id());
-        response->set_estimated_start_time("immediate");
-    } else {
-        spdlog::warn("Assigned job {} refused: {}", request->job().job_id(), refusal);
-        response->set_status(protocol::STATUS_FAILED);
-        response->set_accepted(false);
-        auto* error = response->mutable_error();
-        error->set_code(429);  // Too Many Requests / Resource Exhausted
-        error->set_message(refusal);
-    }
+    if (!refusal.empty()) return refuse(429, refusal);  // Too Many Requests / Resource Exhausted
 
+    spdlog::info("Job {} accepted for execution", request->job().job_id());
+    response->set_status(protocol::STATUS_SUCCESS);
+    response->set_accepted(true);
+    response->set_job_id(request->job().job_id());
+    response->set_estimated_start_time("immediate");
     return grpc::Status::OK;
 }
 

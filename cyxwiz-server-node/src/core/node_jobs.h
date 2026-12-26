@@ -43,7 +43,9 @@ struct NodeJob {
     JobEpoch last;  // the last whole epoch
     int epochs = 0;
     double progress = 0.0;  // 0 to 1
-    std::vector<float> losses;       // the curve over the epochs, thinned out when long
+    std::vector<float> losses;       // the curve: of epoch losses_from, and of every losses_step-th after it
+    int losses_from = 0;
+    int losses_step = 1;             // grows with a long run, so that the curve stays short
     std::int64_t received_at = 0;    // seconds since 1970; 0: not yet
     std::int64_t started_at = 0;     // of the training
     std::int64_t ended_at = 0;
@@ -53,8 +55,11 @@ struct NodeJob {
 
 class NodeJobs {
 public:
-    // Ended jobs are kept in `file`, one JSON object a line, and read from it now.
+    // The jobs are kept in `file`, one JSON object a line, and read from it now.
+    // One that had not ended there was cut off with its node.
     void KeepHistoryIn(const std::filesystem::path& file);
+    // The node stops: whatever has not ended ends here.
+    void NodeStops();
 
     // A job that came; one with the same id came again and starts over.
     void Add(NodeJob job);
@@ -84,6 +89,7 @@ public:
 private:
     NodeJob* Current(const std::string& id, bool runs);
     void AddLocked(NodeJob job);
+    void AppendHistory(const NodeJob& job);
     void WriteHistory();
     void EndLocked(NodeJob& job, JobPhase phase, const std::string& reason_code, const std::string& reason);
     void Touch(NodeJob& job);

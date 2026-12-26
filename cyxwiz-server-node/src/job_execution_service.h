@@ -142,7 +142,6 @@ private:
         std::string engine_address;
         cyxwiz::protocol::JobConfig job_config;
         std::atomic<bool> is_running{false};
-        std::atomic<bool> is_paused{false};
         std::atomic<bool> should_stop{false};
         std::atomic<bool> stopped_by_owner{false};  // with should_stop
         std::atomic<bool> stream_started{false};  // True when StreamTrainingMetrics is called

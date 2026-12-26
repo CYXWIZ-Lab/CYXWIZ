@@ -12,6 +12,7 @@
 #include <ftxui/dom/table.hpp>
 #include <spdlog/spdlog.h>
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <ctime>
@@ -35,6 +36,9 @@ static std::string FormatBytes(int64_t bytes) {
 }
 
 // Helper to format time
+// A loss or an accuracy that is not known yet is not a number
+static std::string Number(double value) { return std::isfinite(value) ? std::to_string(value) : "-"; }
+
 static std::string GetCurrentTime() {
     auto now = std::chrono::system_clock::now();
     auto time = std::chrono::system_clock::to_time_t(now);
@@ -720,7 +724,7 @@ Element TUIApplication::RenderActiveJobs() {
                 text(job.type) | size(WIDTH, EQUAL, 10),
                 gauge(job.progress) | flex | color(Color::Cyan),
                 text(std::to_string(job.current_epoch) + "/" + std::to_string(job.total_epochs)) | size(WIDTH, EQUAL, 10),
-                text(std::to_string(job.loss).substr(0, 8)) | size(WIDTH, EQUAL, 10),
+                text(Number(job.loss).substr(0, 8)) | size(WIDTH, EQUAL, 10),
             }));
         }
     }
@@ -822,8 +826,8 @@ Element TUIApplication::RenderJobsList() {
             text(job.status) | color(status_color) | size(WIDTH, EQUAL, 10),
             gauge(job.progress) | size(WIDTH, EQUAL, 20) | color(Color::Cyan),
             text(std::to_string(job.current_epoch) + "/" + std::to_string(job.total_epochs)) | size(WIDTH, EQUAL, 10),
-            text(std::to_string(job.loss).substr(0, 10)) | size(WIDTH, EQUAL, 12),
-            text(std::to_string(job.accuracy).substr(0, 8)) | flex,
+            text(Number(job.loss).substr(0, 10)) | size(WIDTH, EQUAL, 12),
+            text(Number(job.accuracy).substr(0, 8)) | flex,
         });
 
         if (selected) {
@@ -854,7 +858,7 @@ Element TUIApplication::RenderJobDetails() {
             vbox({
                 hbox({text("Progress: ") | bold, text(std::to_string(static_cast<int>(job.progress * 100)) + "%")}),
                 hbox({text("Epoch: ") | bold, text(std::to_string(job.current_epoch) + "/" + std::to_string(job.total_epochs))}),
-                hbox({text("Loss: ") | bold, text(std::to_string(job.loss))}),
+                hbox({text("Loss: ") | bold, text(Number(job.loss))}),
             }) | flex,
         }),
     }) | border;

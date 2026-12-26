@@ -5,6 +5,7 @@
 #include <implot.h>
 #include <spdlog/spdlog.h>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 
 namespace cyxwiz::servernode::gui {
@@ -76,11 +77,12 @@ void JobMonitorPanel::Render() {
 }
 
 void JobMonitorPanel::RenderJobCard(const core::NodeJob& job) {
-    ImGui::PushID(job.id.c_str());
+    // A job sent again after it ended has two cards
+    ImGui::PushID((job.id + std::to_string(job.received_at) + std::to_string(job.ended_at)).c_str());
 
     // Create a visual card
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 5.0f);
-    ImGui::BeginChild(("JobCard_" + job.id).c_str(), ImVec2(-1, 180), true);
+    ImGui::BeginChild("JobCard", ImVec2(-1, 180), true);
 
     // Header: Job ID and Status
     ImGui::Text("%s %s", ICON_FA_CUBE, job.name.empty() ? job.id.c_str() : job.name.c_str());
@@ -101,11 +103,13 @@ void JobMonitorPanel::RenderJobCard(const core::NodeJob& job) {
     ImGui::Columns(2, nullptr, false);
 
     ImGui::Text("Loss");
-    ImGui::TextColored(ImVec4(0.8f, 0.6f, 0.3f, 1.0f), "%.6f", job.last.loss);
+    if (std::isfinite(job.last.loss)) ImGui::TextColored(ImVec4(0.8f, 0.6f, 0.3f, 1.0f), "%.6f", job.last.loss);
+    else ImGui::TextDisabled("-");
     ImGui::NextColumn();
 
     ImGui::Text("Accuracy");
-    ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f), "%.2f%%", job.last.accuracy * 100);
+    if (std::isfinite(job.last.accuracy)) ImGui::TextColored(ImVec4(0.3f, 0.8f, 0.3f, 1.0f), "%.2f%%", job.last.accuracy * 100);
+    else ImGui::TextDisabled("-");
     ImGui::Columns(1);
 
     if (!job.losses.empty()) {
@@ -114,7 +118,7 @@ void JobMonitorPanel::RenderJobCard(const core::NodeJob& job) {
                              ImPlotFlags_NoMouseText | ImPlotFlags_NoInputs | ImPlotFlags_NoMenus)) {
             ImPlot::SetupAxes(nullptr, nullptr, ImPlotAxisFlags_NoDecorations, ImPlotAxisFlags_NoDecorations);
             ImPlot::SetNextLineStyle(ImVec4(0.8f, 0.6f, 0.3f, 1.0f));
-            ImPlot::PlotLine("Loss", job.losses.data(), static_cast<int>(job.losses.size()));
+            ImPlot::PlotLine("Loss", job.losses.data(), static_cast<int>(job.losses.size()), job.losses_step, job.losses_from);
             ImPlot::EndPlot();
         }
         ImPlot::PopStyleVar();
@@ -132,7 +136,7 @@ void JobMonitorPanel::RenderJobCard(const core::NodeJob& job) {
         }
     }
 
-    if (job.started_at > 0) {
+    if (job.started_at > 0 && (job.ended_at > 0 || !core::HasEnded(job.phase))) {
         const auto now = job.ended_at ? std::chrono::system_clock::from_time_t(job.ended_at) : std::chrono::system_clock::now();
         auto started = std::chrono::system_clock::from_time_t(job.started_at);
         auto duration = std::chrono::duration_cast<std::chrono::seconds>(now - started).count();

@@ -33,7 +33,11 @@
 #include <shlobj.h>
 #else
 #include <sys/stat.h>  // For mkdir on POSIX
+#include <fcntl.h>
 #include <unistd.h>    // For execv
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
 #endif
 
 #include "deployment_handler.h"
@@ -73,6 +77,7 @@ std::atomic<bool> g_start_again{false};
 void SignalHandler(int signal) {
     if (signal == SIGINT || signal == SIGTERM) {
         spdlog::info("Received shutdown signal");
+        g_start_again = false;  // also while it restarts
         g_shutdown = true;
     }
 }
@@ -228,7 +233,8 @@ void SaveNodeId(const std::string& central_server_node_id, const std::string& lo
 // Global callback for node_id persistence (called by DaemonServiceImpl)
 std::function<void(const std::string&, const std::string&)> g_save_node_id_callback;
 
-// This executable, to run a route's benchmark in a child process.
+// This executable, to run a route's benchmark in a child process, and to start
+// again. Asked at the start: an update can put another file in its place later.
 std::filesystem::path CurrentExecutablePath(const char* argv0) {
 #ifdef _WIN32
     wchar_t path[MAX_PATH] = {};
@@ -238,26 +244,47 @@ std::filesystem::path CurrentExecutablePath(const char* argv0) {
     std::error_code ec;
     const auto path = std::filesystem::read_symlink("/proc/self/exe", ec);
     if (!ec) return path;
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (size > 0 && _NSGetExecutablePath(path.data(), &size) == 0) return std::filesystem::path(path.c_str());
 #endif
     return std::filesystem::absolute(argv0);
 }
 
 // Starts this program anew with the same options, folder and output; called
 // when all it did has ended and its ports are free.
-int StartAgain(char** argv) {
-    const auto program = CurrentExecutablePath(argv[0]);
+int StartAgain(const std::filesystem::path& program, char** argv) {
 #ifdef _WIN32
     (void)argv;
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    STARTUPINFOEXW startup = {};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    // Only these go on. With the open log file the new process could not
+    // rename it when it is full.
+    std::vector<HANDLE> passed_on;
+    for (const HANDLE handle : {startup.StartupInfo.hStdInput, startup.StartupInfo.hStdOutput,
+                                startup.StartupInfo.hStdError}) {
+        if (!handle || handle == INVALID_HANDLE_VALUE) continue;
+        if (std::find(passed_on.begin(), passed_on.end(), handle) != passed_on.end()) continue;
+        if (SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) passed_on.push_back(handle);
+    }
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    std::vector<std::byte> attributes(size);
+    startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
     std::wstring command_line = GetCommandLineW();
     PROCESS_INFORMATION process = {};
-    if (!CreateProcessW(program.c_str(), command_line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup,
-                        &process)) {
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size) ||
+        (!passed_on.empty() &&
+         !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, passed_on.data(),
+                                    passed_on.size() * sizeof(HANDLE), nullptr, nullptr)) ||
+        !CreateProcessW(program.c_str(), command_line.data(), nullptr, nullptr, !passed_on.empty(),
+                        EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startup.StartupInfo, &process)) {
         spdlog::error("The node could not start again (Windows error {})", GetLastError());
         return 1;
     }
@@ -268,6 +295,7 @@ int StartAgain(char** argv) {
 #else
     spdlog::info("The node starts again");
     spdlog::default_logger()->flush();
+    for (int fd = 3; fd < 1024; ++fd) fcntl(fd, F_SETFD, FD_CLOEXEC);  // the log file and what else is open
     execv(program.c_str(), argv);
     spdlog::error("The node could not start again: {}", std::strerror(errno));
     return 1;
@@ -476,6 +504,7 @@ DaemonConfig ParseArgs(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+    const auto program = CurrentExecutablePath(argv[0]);
     spdlog::info("CyxWiz Server Daemon v{}", cyxwiz::GetVersionString());
     spdlog::info("========================================");
 
@@ -756,11 +785,6 @@ int main(int argc, char** argv) {
         // Create JobExecutor
         auto job_executor = std::make_shared<cyxwiz::servernode::JobExecutor>(node_id);
 
-        // The jobs of earlier runs of this node
-        if (const auto user_dir = cyxwiz::servernode::NodeUserDir(); !user_dir.empty()) {
-            cyxwiz::servernode::core::JobsOfThisNode().KeepHistoryIn(user_dir / "jobs.jsonl");
-        }
-
         // Create deployment manager
         auto deployment_manager = std::make_shared<cyxwiz::servernode::DeploymentManager>(node_id);
 
@@ -893,6 +917,12 @@ int main(int argc, char** argv) {
             return 1;
         }
 
+        // The jobs of earlier runs of this node. Now that the ports are its
+        // own: a second node started by mistake leaves the file alone.
+        if (const auto user_dir = cyxwiz::servernode::NodeUserDir(); !user_dir.empty()) {
+            cyxwiz::servernode::core::JobsOfThisNode().KeepHistoryIn(user_dir / "jobs.jsonl");
+        }
+
         spdlog::info("========================================");
         spdlog::info("Server Daemon is ready!");
         spdlog::info("  IPC service (GUI):    {}", daemon_config.ipc_address);
@@ -971,6 +1001,7 @@ int main(int argc, char** argv) {
         // Before the state they report to is gone
         spdlog::info("Stopping the jobs that still run...");
         job_executor->StopAllWithCheckpoint();
+        cyxwiz::servernode::core::JobsOfThisNode().NodeStops();  // those that never ran
 
         spdlog::info("Shutting down BackendManager (stops MetricsCollector)...");
         backend.Shutdown();
@@ -984,5 +1015,5 @@ int main(int argc, char** argv) {
     }
 
     cyxwiz::Shutdown();
-    return g_start_again ? StartAgain(argv) : 0;
+    return g_start_again ? StartAgain(program, argv) : 0;
 }

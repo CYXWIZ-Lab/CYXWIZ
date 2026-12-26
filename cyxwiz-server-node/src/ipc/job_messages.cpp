@@ -67,7 +67,11 @@ void FillJobInfo(const core::NodeJob& job, bool with_curve, cyxwiz::daemon::JobI
     message.set_reason_code(job.reason_code);
     message.set_reason(Utf8(job.reason));
     message.clear_loss_history();
-    if (with_curve) message.mutable_loss_history()->Add(job.losses.begin(), job.losses.end());
+    if (with_curve) {
+        message.mutable_loss_history()->Add(job.losses.begin(), job.losses.end());
+        message.set_loss_history_from(job.losses_from);
+        message.set_loss_history_step(job.losses_step);
+    }
 }
 
 core::NodeJob ReadJobInfo(const cyxwiz::daemon::JobInfo& message) {
@@ -92,6 +96,8 @@ core::NodeJob ReadJobInfo(const cyxwiz::daemon::JobInfo& message) {
     job.reason_code = message.reason_code();
     job.reason = message.reason();
     job.losses.assign(message.loss_history().begin(), message.loss_history().end());
+    job.losses_from = message.loss_history_from();
+    job.losses_step = message.loss_history_step();
     return job;
 }
 

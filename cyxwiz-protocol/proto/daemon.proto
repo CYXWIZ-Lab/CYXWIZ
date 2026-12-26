@@ -149,7 +149,9 @@ message JobInfo {
     double data_seconds = 21;      // fetching its data
     float validation_loss = 22;    // not a number when it is not known, as loss and accuracy
     float validation_accuracy = 23;
-    repeated float loss_history = 24;  // over the epochs, thinned out when long
+    repeated float loss_history = 24;  // of epoch loss_history_from, and of every loss_history_step-th after it
+    int32 loss_history_from = 25;
+    int32 loss_history_step = 26;      // grows with a long run
 }
 
 message DeploymentInfo {

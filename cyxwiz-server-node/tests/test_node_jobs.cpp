@@ -147,16 +147,102 @@ TEST_CASE("A job that did not get in is in the list once", "[node_jobs]") {
     CHECK(jobs.List(true).size() == 3);
 }
 
-TEST_CASE("A long curve is thinned out, not cut", "[node_jobs]") {
+TEST_CASE("A long curve is thinned out evenly, not cut", "[node_jobs]") {
+    for (const int first : {1, 41}) {  // 41: the job goes on from a checkpoint
+        for (const int last : {200, 201, 1000, 5000}) {
+            CAPTURE(first, last);
+            NodeJobs jobs;
+            jobs.RunStarted("a", "", last);
+            for (int epoch = first; epoch <= last; ++epoch) jobs.EpochDone("a", Epoch(epoch, epoch));
+            const auto job = *jobs.Find("a");
+            CHECK(job.losses.size() <= 200);
+            CHECK(job.losses.size() >= 100);
+            CHECK(job.losses_from == first);
+            for (std::size_t i = 0; i < job.losses.size(); ++i) {
+                REQUIRE(job.losses[i] == static_cast<float>(first + static_cast<int>(i) * job.losses_step));
+            }
+            CHECK(job.losses_from + static_cast<int>(job.losses.size()) * job.losses_step > last);  // up to the end
+            CHECK(job.last.loss == last);
+        }
+    }
+}
+
+TEST_CASE("A long job stays in the list when it ends", "[node_jobs]") {
+    HistoryFile file;
+    {
+        NodeJobs jobs;
+        jobs.KeepHistoryIn(file.path);
+        jobs.Add(Job("three days"));
+        jobs.RunStarted("three days", "", 1);
+        for (int i = 0; i < 1000; ++i) Finished(jobs, "short" + std::to_string(i));
+        jobs.RunEnded("three days", JobPhase::Finished);
+        REQUIRE(jobs.Find("three days"));
+        CHECK(jobs.Find("three days")->phase == JobPhase::Finished);
+        CHECK(jobs.List(true).size() == 200);
+        CHECK_FALSE(jobs.Find("short800"));  // the one that ended first
+        CHECK(jobs.Find("short801"));
+    }
     NodeJobs jobs;
-    jobs.RunStarted("a", "", 5000);
-    for (int epoch = 1; epoch <= 5000; ++epoch) jobs.EpochDone("a", Epoch(epoch, 10000.0 - epoch));
-    const auto losses = jobs.Find("a")->losses;
-    CHECK(losses.size() <= 200);
-    CHECK(losses.size() >= 100);
-    CHECK(losses.back() == 5000.0f);
-    CHECK(losses.front() > 9900.0f);
-    for (std::size_t i = 1; i < losses.size(); ++i) REQUIRE(losses[i] < losses[i - 1]);
+    jobs.KeepHistoryIn(file.path);
+    CHECK(jobs.Find("three days"));
+    CHECK(jobs.List(true).size() == 200);
+}
+
+TEST_CASE("Long texts are cut", "[node_jobs]") {
+    NodeJobs jobs;
+    const std::string megabyte(1024 * 1024, 'x');
+    auto job = Job("long");
+    job.name = job.sender = job.reservation = megabyte;
+    jobs.Add(job);
+    jobs.RunStarted("long", "", 1);
+    jobs.RunEnded("long", JobPhase::Failed, "DATA_ERROR", "no file " + megabyte);
+    job.id = megabyte;
+    for (int i = 0; i < 2; ++i) jobs.AddRefused(job, "REFUSED", "the id is too long: " + megabyte);
+    jobs.RunStarted("assigned", megabyte, 1);
+    REQUIRE(jobs.List(true).size() == 3);
+    for (const auto& listed : jobs.List(true)) {
+        CHECK(listed.id.size() + listed.name.size() + listed.sender.size() + listed.reservation.size() <= 800);
+        CHECK(listed.reason.size() <= 1000);
+    }
+}
+
+TEST_CASE("A job that its node cut off says so", "[node_jobs]") {
+    HistoryFile file;
+    {
+        NodeJobs jobs;
+        jobs.KeepHistoryIn(file.path);
+        Finished(jobs, "done");
+        jobs.Add(Job("trained"));
+        jobs.RunStarted("trained", "", 9);
+        jobs.Add(Job("sent again"));
+        jobs.RunStarted("sent again", "", 9);
+        jobs.Add(Job("sent again"));
+        // The power goes
+    }
+    {
+        NodeJobs jobs;
+        jobs.KeepHistoryIn(file.path);
+        REQUIRE(jobs.List(true).size() == 3);
+        CHECK(jobs.List(false).empty());
+        CHECK(jobs.Find("done")->phase == JobPhase::Finished);
+        for (const char* id : {"trained", "sent again"}) {
+            CHECK(jobs.Find(id)->phase == JobPhase::Stopped);
+            CHECK(jobs.Find(id)->reason_code == "CANCELLED");
+            CHECK(jobs.Find(id)->reason.find("The node stopped without warning") == 0);
+            CHECK(jobs.Find(id)->ended_at == 0);  // nobody knows
+        }
+        CHECK(jobs.Find("trained")->started_at > 0);
+
+        jobs.Add(Job("waits"));
+        jobs.Add(Job("trains"));
+        jobs.RunStarted("trains", "", 9);
+        jobs.NodeStops();
+    }
+    NodeJobs jobs;
+    jobs.KeepHistoryIn(file.path);
+    CHECK(jobs.List(true).size() == 5);
+    for (const char* id : {"waits", "trains"}) CHECK(jobs.Find(id)->reason == "The node was stopped.");
+    CHECK(jobs.Find("trained")->reason.find("The node stopped without warning") == 0);
 }
 
 TEST_CASE("Ended jobs survive a restart of the node", "[node_jobs]") {
@@ -182,8 +268,9 @@ TEST_CASE("Ended jobs survive a restart of the node", "[node_jobs]") {
         NodeJobs jobs;
         jobs.KeepHistoryIn(file.path);
         CHECK(jobs.List(true).size() == 200);
-        CHECK_FALSE(jobs.Find("still running"));
-        CHECK(jobs.List(true).front().id == "job229");
+        CHECK(jobs.List(true).front().id == "still running");
+        CHECK(jobs.Find("still running")->phase == JobPhase::Stopped);
+        CHECK(jobs.List(true)[1].id == "job229");
         const auto failed = jobs.Find("job228");
         REQUIRE(failed);
         CHECK(failed->phase == JobPhase::Failed);
@@ -208,7 +295,7 @@ TEST_CASE("The history file does not grow without end", "[node_jobs]") {
     jobs.KeepHistoryIn(file.path);
     for (int i = 0; i < 1000; ++i) {
         Finished(jobs, "j" + std::to_string(i));
-        if (i % 50 == 0) REQUIRE(file.Lines() <= 401);
+        if (i % 50 == 0) REQUIRE(file.Lines() <= 801);
     }
     CHECK(file.Lines() >= 200);
     NodeJobs again;

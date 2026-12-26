@@ -582,6 +582,28 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_node_jobs PRIVATE cxx_std_20)
     add_test(NAME test_node_jobs COMMAND test_node_jobs)
 
+    # What the daemon answers the window: its jobs, a stop, a restart
+    add_executable(test_daemon_service
+        tests/test_daemon_service.cpp
+        ${IPC_SERVER_SOURCES}
+        src/core/node_jobs.cpp
+        src/ipc/daemon_client.cpp
+        src/core/lent_devices.cpp
+        src/core/node_log.cpp
+        src/deployment_manager.cpp
+        src/model_loader.cpp
+        src/node_client.cpp
+        ${SHARED_CORE_SOURCES}
+    )
+    target_include_directories(test_daemon_service PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_daemon_service PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(test_daemon_service PRIVATE cyxwiz-training-core cyxwiz-backend cyxwiz-protocol
+        gRPC::grpc++ protobuf::libprotobuf fmt::fmt spdlog::spdlog nlohmann_json::nlohmann_json yaml-cpp::yaml-cpp
+        unofficial::sqlite3::sqlite3 jwt-cpp::jwt-cpp httplib::httplib Threads::Threads
+        Catch2::Catch2 Catch2::Catch2WithMain ${SHARED_CORE_PLATFORM_LIBS})
+    target_compile_features(test_daemon_service PRIVATE cxx_std_20)
+    add_test(NAME test_daemon_service COMMAND test_daemon_service)
+
     # A daemon's gRPC ports are its own: a second daemon cannot share them
     add_executable(test_grpc_listen tests/test_grpc_listen.cpp)
     target_include_directories(test_grpc_listen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

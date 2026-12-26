@@ -91,12 +91,6 @@ public:
     // Get current model weights (for checkpointing)
     std::vector<char> GetCurrentWeights(const std::string& job_id);
 
-    // Check if a job is running
-    bool IsJobRunning(const std::string& job_id) const;
-
-    // Check if a job is paused
-    bool IsJobPaused(const std::string& job_id) const;
-
     // Get active job count
     size_t GetActiveJobCount() const;
 
