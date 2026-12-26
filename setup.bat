@@ -112,8 +112,21 @@ REM Setup vcpkg
 REM ============================================================================
 echo [4/4] Setting up vcpkg...
 
+REM The vcpkg commit the libraries are pinned to. A newer vcpkg brings a newer
+REM CMake, which some of the pinned libraries do not build with.
+set "VCPKG_COMMIT="
+for /f "tokens=2 delims=:, " %%a in ('findstr /c:"builtin-baseline" vcpkg.json') do set "VCPKG_COMMIT=%%~a"
+
 if exist "vcpkg\.git" (
     echo [OK] vcpkg repository already exists
+    set "VCPKG_HEAD="
+    for /f %%a in ('git -C vcpkg rev-parse HEAD') do set "VCPKG_HEAD=%%a"
+    if not "!VCPKG_HEAD!"=="!VCPKG_COMMIT!" (
+        echo [WARNING] vcpkg is not at the commit vcpkg.json names. If a library fails to build, run:
+        echo     git -C vcpkg checkout !VCPKG_COMMIT!
+        echo     vcpkg\bootstrap-vcpkg.bat
+        set /a WARNING_COUNT+=1
+    )
 ) else (
     echo [INFO] Cloning vcpkg repository...
     git clone https://github.com/microsoft/vcpkg.git
@@ -121,6 +134,12 @@ if exist "vcpkg\.git" (
         echo [ERROR] Failed to clone vcpkg repository
         echo.
         echo Make sure git is installed and accessible
+        set /a ERROR_COUNT+=1
+        goto :summary
+    )
+    git -C vcpkg checkout --quiet !VCPKG_COMMIT!
+    if !ERRORLEVEL! neq 0 (
+        echo [ERROR] Failed to check out vcpkg commit !VCPKG_COMMIT!
         set /a ERROR_COUNT+=1
         goto :summary
     )

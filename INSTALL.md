@@ -107,7 +107,7 @@ cd CYXWIZ
 .\setup.bat          # Linux/macOS: chmod +x setup.sh build.sh && ./setup.sh
 ```
 
-The setup script checks the toolchain and clones and bootstraps vcpkg in the repository root when necessary; it does not install the dependency manifest into a second global tree. The first CMake configure for a build directory validates the manifest and restores packages into that build tree. A populated vcpkg binary cache avoids rebuilding dependency sources, although restoring large cached packages can still take several minutes.
+The setup script checks the toolchain, and clones and bootstraps vcpkg in the repository root when necessary. It takes vcpkg at the `builtin-baseline` commit in [vcpkg.json](vcpkg.json), which fixes the CMake that builds the libraries (3.31). A `vcpkg` folder you already have is left as it is, with a warning when it is at another commit. The script does not install the dependency manifest into a second global tree. The first CMake configure for a build directory validates the manifest and restores packages into that build tree. A populated vcpkg binary cache avoids rebuilding dependency sources, although restoring large cached packages can still take several minutes.
 
 ## Wrapper scripts
 
@@ -292,6 +292,7 @@ Specific messages:
 
 - **"detected dubious ownership in repository"** from Git on Windows: the drive is exFAT or FAT32, which record no owner. Clone to an NTFS drive, or run the `git config --global --add safe.directory <path>` line Git prints.
 - **"could not find any instance of Visual Studio"** after vcpkg has built its libraries: the build tree asks for a Visual Studio that is not installed. Run `build.bat --clean`; the libraries come back from vcpkg's cache.
+- **"building boost-locale:x64-windows failed with: BUILD_FAILED"**, with "source_group ... is not a prefix of file" in its log: vcpkg is newer than the project's libraries and used CMake 4.5. Run `git -C vcpkg checkout 594ad8871e1e8e45f8e626c015fd611163430207`, then `vcpkg\bootstrap-vcpkg.bat` (`./vcpkg/bootstrap-vcpkg.sh` on Linux and macOS), and build again with `--clean`.
 - **"CMake was unable to find a build program corresponding to "Ninja""** right after `-- Running vcpkg install - failed`: not a Ninja problem. A vcpkg library failed to build; scroll up to `error: building <library>:x64-linux failed` and read the log it names under `vcpkg/buildtrees/<library>/`.
 - **"'partial_ordering' has not been declared in 'std'"** in `absl/types/compare.h` while building ONNX Runtime: Abseil was built as C++20 (GCC 16's default) without the project triplet. Build through `build.sh`, or pass `-DVCPKG_OVERLAY_TRIPLETS=$PWD/vcpkg-triplets`; vcpkg then rebuilds the libraries once.
 - **Arch: "invalid or corrupted package (PGP signature)"**: the package keyring is older than the package. Run `sudo pacman -Sy archlinux-keyring`, then `sudo pacman -Syu`.

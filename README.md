@@ -122,7 +122,7 @@ Limits today: one tensor in and one out (a loss takes predictions and targets), 
 
 ## Build from source
 
-Builds use CMake presets and vcpkg for dependencies; ArrayFire 3.10 is installed separately. The setup scripts check the toolchain and clone and bootstrap vcpkg in the repository root; the first configure then installs dependencies into the build tree, which can take a long time on a cold cache.
+Builds use CMake presets and vcpkg for dependencies; ArrayFire 3.10 is installed separately. The setup scripts check the toolchain, then clone vcpkg into the repository root at the commit [vcpkg.json](vcpkg.json) names and bootstrap it; the first configure then installs dependencies into the build tree, which can take a long time on a cold cache.
 
 ### Requirements
 

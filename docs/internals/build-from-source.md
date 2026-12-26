@@ -37,14 +37,18 @@ short path through it.
 
 ## Steps
 
-1. Clone and set up vcpkg. The setup script checks the toolchain and
-   bootstraps vcpkg in the repository root:
+1. Clone the project and run its setup script. It checks the toolchain, then
+   clones and bootstraps vcpkg at the commit `vcpkg.json` names as
+   `builtin-baseline`:
 
    ```powershell
    git clone https://github.com/CYXWIZ-Lab/CYXWIZ.git
    cd CYXWIZ
    .\setup.bat
    ```
+
+   The commit fixes the CMake that builds the libraries (3.31). With the
+   newest vcpkg, which brings CMake 4.5, `boost-locale` 1.89 does not build.
 
    On Linux and macOS run `chmod +x setup.sh build.sh && ./setup.sh`. On
    Windows, work in your Visual Studio's **Developer Command Prompt** so the

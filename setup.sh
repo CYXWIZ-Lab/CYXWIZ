@@ -120,8 +120,18 @@ echo ""
 # ============================================================================
 echo "[4/4] Setting up vcpkg..."
 
+# The vcpkg commit the libraries are pinned to. A newer vcpkg brings a newer
+# CMake, which some of the pinned libraries do not build with.
+VCPKG_COMMIT=$(sed -n 's/.*"builtin-baseline": *"\([0-9a-f]*\)".*/\1/p' vcpkg.json)
+
 if [ -d "vcpkg/.git" ]; then
     echo "[OK] vcpkg repository already exists"
+    if [ "$(git -C vcpkg rev-parse HEAD)" != "$VCPKG_COMMIT" ]; then
+        echo "[WARNING] vcpkg is not at the commit vcpkg.json names. If a library fails to build, run:"
+        echo "    git -C vcpkg checkout $VCPKG_COMMIT"
+        echo "    ./vcpkg/bootstrap-vcpkg.sh"
+        WARNING_COUNT=$((WARNING_COUNT + 1))
+    fi
 else
     echo "[INFO] Cloning vcpkg repository..."
     git clone https://github.com/microsoft/vcpkg.git
@@ -129,6 +139,9 @@ else
         echo "[ERROR] Failed to clone vcpkg repository"
         echo ""
         echo "Make sure git is installed and accessible"
+        ERROR_COUNT=$((ERROR_COUNT + 1))
+    elif ! git -C vcpkg checkout --quiet "$VCPKG_COMMIT"; then
+        echo "[ERROR] Failed to check out vcpkg commit $VCPKG_COMMIT"
         ERROR_COUNT=$((ERROR_COUNT + 1))
     else
         echo "[OK] vcpkg cloned successfully"
