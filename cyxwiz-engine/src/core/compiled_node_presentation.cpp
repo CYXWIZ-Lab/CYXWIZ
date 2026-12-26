@@ -206,16 +206,23 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         const bool dqn = rl.algorithm == RLAlgorithm::DQN;
         const bool twin_q = UsesTwinQ(rl.algorithm);
         const std::string learner = RLAlgorithmName(rl.algorithm);
-        const std::string inputs_text = std::to_string(rl.observation_size) + " observation values";
+        // "1 action mean", "6 action means"
+        const auto counted = [](size_t count, const char* one, const char* many) {
+            return std::to_string(count) + " " + (count == 1 ? one : many);
+        };
+        const std::string inputs_text = counted(rl.observation_size, "observation value", "observation values");
         if (node_id == rl.environment_node_id) {
             card.role = "The environment " + learner + " trains in: " + rl.environment.id + " x " +
                         std::to_string(rl.copies);
         } else if (node_id == rl.policy_head_node_id) {
-            card.role = "Ends the policy network: " + std::to_string(rl.policy_outputs) +
-                        (rl.environment.OneChoice() ? " logits"
-                         : sac                           ? " action means and log standard deviations, tanh-squashed"
-                         : td3                           ? " actions, deterministic through tanh"
-                                                         : " action means");
+            const size_t outputs = rl.policy_outputs;
+            card.role = "Ends the policy network: " +
+                        (rl.environment.OneChoice() ? counted(outputs, "logit", "logits")
+                         : sac ? counted(outputs, "action mean and log standard deviation",
+                                         "action means and log standard deviations") +
+                                     ", tanh-squashed"
+                         : td3 ? counted(outputs, "action", "actions") + ", deterministic through tanh"
+                               : counted(outputs, "action mean", "action means"));
         } else if (node_id == rl.value_head_node_id) {
             card.role = "Ends the value network: 1 value";
         } else if (node_id == rl.q_head_node_id) {
@@ -247,12 +254,13 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         card.no_shapes_text =
             dqn ? "The Q network takes the " + inputs_text + " of a copy and gives " +
                       std::to_string(rl.policy_outputs) + " values, one per choice of action."
-            : twin_q ? "The policy takes the " + inputs_text + " of a copy and gives " + std::to_string(rl.policy_outputs) +
-                      " actions; each Q network takes them with the " + std::to_string(rl.policy_outputs) +
-                      " action values and gives 1 value."
+            : twin_q ? "The policy takes the " + inputs_text + " of a copy and gives " +
+                      counted(rl.policy_outputs, "action", "actions") + "; each Q network takes them with the " +
+                      counted(rl.policy_outputs, "action value", "action values") + " and gives 1 value."
                 : "Each network takes the " + inputs_text + " of a copy; the policy gives " +
-                      std::to_string(rl.policy_outputs) +
-                      (rl.environment.OneChoice() ? " logits" : " action means") + ", the value network 1 value.";
+                      (rl.environment.OneChoice() ? counted(rl.policy_outputs, "logit", "logits")
+                                                  : counted(rl.policy_outputs, "action mean", "action means")) +
+                      ", the value network 1 value.";
         return card;
     }
 
