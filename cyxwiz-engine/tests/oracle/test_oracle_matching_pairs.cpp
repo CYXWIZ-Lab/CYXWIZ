@@ -199,7 +199,8 @@ void CheckSameItem() {
     Expect(HostOf(cleared.Forward(pairs, padded)) == first_two[0] && HostOf(cleared.Forward(pairs, padded)) == first_two[0],
            "the lengths stay until others are set");
     cleared.SetSequenceLengths(nullptr);
-    Expect(HostOf(cleared.Forward(pairs, padded)) == of_ids({0, 1, 2, 3, 4, 5})[0], "null clears the lengths");
+    // Whole rows now: 0 and 3 hold the same three numbers, 0 and 1 do not.
+    Expect(HostOf(cleared.Forward(pairs, padded)) == of_ids({0, 1, 2, 0, 4, 5})[0], "null clears the lengths");
 
     // More numbers than are compared at once: 96 rows of 600 are 5.5 million
     // compares, and 16 rows of 300000 are more than one part's in a single row.

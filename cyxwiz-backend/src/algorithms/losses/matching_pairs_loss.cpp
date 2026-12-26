@@ -129,7 +129,9 @@ Tensor MatchingPairsLoss::Forward(const Tensor& predictions, const Tensor& targe
         af::array per_row;
         if (form_ == MatchingPairsForm::Softmax) {
             const af::array choices = Choices(s);
-            per_row = 0.5f * (LogSumExp(choices, 1) + LogSumExp(choices, 0)) - af::diag(s.scores);
+            // Not af::diag: it refuses the one score of a batch of one row.
+            const af::array own = af::sum(af::select(s.partner, s.scores, 0.0), 1);
+            per_row = 0.5f * (LogSumExp(choices, 1) + LogSumExp(choices, 0)) - own;
         } else {
             per_row = af::sum(af::select(s.left_out, 0.0, Softplus(Against(s))), 1);
         }
