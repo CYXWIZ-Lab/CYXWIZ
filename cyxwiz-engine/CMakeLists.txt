@@ -3314,6 +3314,36 @@ add_dependencies(test_plugin_fingerprint fingerprint_ok_plugin fingerprint_other
 set_target_properties(test_plugin_fingerprint PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME plugin_fingerprint COMMAND test_plugin_fingerprint)
 
+# ===== Test: how a plugin's environments cross to the Engine, and plugins that are only that (TOFIX262) =====
+# One in C, with warnings as errors: the frozen header is a C header
+add_library(environment_plugin_c SHARED tests/environment_plugin_c.c)
+set_target_properties(environment_plugin_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_compile_options(environment_plugin_c PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W4;/WX,-Wall;-Wextra;-Werror>)
+if(UNIX)
+    target_link_libraries(environment_plugin_c PRIVATE m)
+endif()
+add_library(environment_plugin_cpp SHARED tests/environment_plugin_cpp.cpp)
+target_compile_features(environment_plugin_cpp PRIVATE cxx_std_20)
+foreach(_environment_plugin environment_plugin_c environment_plugin_cpp)
+    target_include_directories(${_environment_plugin} PRIVATE "${CYXWIZ_PLUGIN_SDK_INCLUDE_DIR}")
+    set_target_properties(${_environment_plugin} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins")
+endforeach()
+add_executable(test_plugin_environment_api
+    tests/test_plugin_environment_api.cpp
+)
+target_link_libraries(test_plugin_environment_api PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_plugin_environment_api PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
+    nlohmann_json::nlohmann_json)
+target_include_directories(test_plugin_environment_api PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_compile_definitions(test_plugin_environment_api PRIVATE
+    C_PLUGIN="$<TARGET_FILE:environment_plugin_c>"
+    CPP_PLUGIN="$<TARGET_FILE:environment_plugin_cpp>")
+add_dependencies(test_plugin_environment_api environment_plugin_c environment_plugin_cpp)
+set_target_properties(test_plugin_environment_api PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME plugin_environment_api COMMAND test_plugin_environment_api)
+
 # ===== Test: an installed add-on is checked against its signed inventory before it loads =====
 add_executable(test_plugin_pack_load
     tests/test_plugin_pack_load.cpp

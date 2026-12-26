@@ -1,0 +1,551 @@
+// How a plugin's environments cross to the Engine (plugin/environment_api.h).
+//
+// The keys: every description as JSON, held against the text written down
+// here and read back, with nlohmann as the second reader. This text is the
+// frozen one: a check that fails after a change means plugins already built
+// would be read wrongly.
+// The Engine's side: plugins that answer wrongly, and libraries that are only
+// environments (one in C, one in C++) which load, are checked and train.
+#include "../src/core/executable_model.h"
+#include "../src/core/rl/ppo_trainer.h"
+#include "../src/core/rl/task_check.h"
+#include "../src/plugin/environment_client.h"
+#include "../src/plugin/environment_plugin.h"
+#include "../src/plugin/plugin_manager.h"
+#include "../src/plugin/registries/plugin_environment_registry.h"
+#include "algorithms/arrayfire_backend_utils.h"
+
+#include <cyxwiz/sequential.h>
+#include <nlohmann/json.hpp>
+
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#ifndef C_PLUGIN
+#error "C_PLUGIN and CPP_PLUGIN must name the test plugin libraries"
+#endif
+
+namespace fs = std::filesystem;
+using namespace cyxwiz::plugin;
+using nlohmann::json;
+
+namespace {
+
+int failures = 0;
+
+void Check(bool ok, const std::string& what) {
+    if (ok) return;
+    ++failures;
+    std::printf("FAIL %s\n", what.c_str());
+}
+
+// ---------------------------------------------------------------- the keys
+
+// `value` is written as `expected`, and `expected` is read as `value`
+template <class T> void BothWays(const char* what, const T& value, const char* expected) {
+    const json wanted = json::parse(expected);
+    const std::string written = text::Writer::Text(value);
+    const json got = json::parse(written, nullptr, false);
+    Check(got == wanted, std::string(what) + " is written as " + written);
+    T read;
+    std::string error;
+    Check(text::Reader::Read(expected, read, error), std::string(what) + " is not read: " + error);
+    Check(text::Writer::Text(read) == written, std::string(what) + " is read as " + text::Writer::Text(read));
+}
+
+void CheckKeys() {
+    // A member added to one of these does not compile here: give it a key in
+    // environment_text.h, and its key and value below
+    PluginEnvironmentSetting setting{"speed", "Speed", "0.5", "How fast", PluginSettingKind::Choice, {{"a", "A"}}, "More",
+                                     -1.5, 2.5, "m/s"};
+    [[maybe_unused]] const auto& [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10] = setting;
+    PluginObservationGroup group{"Joints", 6, "rad", false};
+    [[maybe_unused]] const auto& [g1, g2, g3, g4] = group;
+    PluginEnvironmentAction push{"Push", "N", -1.0f, 1.0f, 0, {}}, side{"Side", "", push.low, push.high, 2, {"left", "right"}};
+    [[maybe_unused]] const auto& [a1, a2, a3, a4, a5, a6] = push;
+    PluginEnvironmentQuantity quantity{"cart.x", "Cart", "Carts", "Where", 3, "m"};
+    [[maybe_unused]] const auto& [q1, q2, q3, q4, q5, q6] = quantity;
+
+    PluginEnvironmentInfo info;
+    info.id = "Line-v0";
+    info.name = "Line \"1\"\\\n\t\x01 \xC3\xA9";
+    info.description = "D";
+    info.category = "C";
+    info.observation = {{"Place", 1}, group};
+    info.actions = {push, side, {}};
+    info.max_episode_steps = 500;
+    info.step_seconds = 0.02;
+    info.view_panel_id = "panel";
+    info.settings = {setting};
+    info.reward_terms = {{"reach", "n"}};
+    info.endings = {"fell"};
+    info.task_setting = "task";
+    info.quantities = {quantity};
+    info.restarts_copies = true;
+    const char* line = R"({"id":"Line-v0","name":"Line \"1\"\\\n\t\u0001 é","description":"D","category":"C",
+        "observation":[{"name":"Place","size":1,"unit":"","policy_sees":true},
+                       {"name":"Joints","size":6,"unit":"rad","policy_sees":false}],
+        "actions":[{"name":"Push","unit":"N","low":-1.0,"high":1.0,"choices":0,"choice_names":[]},
+                   {"name":"Side","unit":"","low":-1.0,"high":1.0,"choices":2,"choice_names":["left","right"]},
+                   {"name":"","unit":"","low":null,"high":null,"choices":0,"choice_names":[]}],
+        "max_episode_steps":500,"step_seconds":0.02,"view_panel":"panel",
+        "settings":[{"key":"speed","label":"Speed","default":"0.5","description":"How fast","kind":"choice",
+                     "options":[{"value":"a","label":"A"}],"section":"More","min":-1.5,"max":2.5,"unit":"m/s"}],
+        "reward_terms":[{"name":"reach","note":"n"}],"endings":["fell"],"task_setting":"task",
+        "quantities":[{"name":"cart.x","label":"Cart","group":"Carts","description":"Where","size":3,"unit":"m"}],
+        "restarts_copies":true})";
+    BothWays("an environment", info, line);
+    BothWays("the list of environments", text::EnvironmentList{{info}},
+             (std::string("{\"environments\":[") + line + "]}").c_str());
+    // Each one's size, as far as the compiler tells: a member added to it
+    static_assert(sizeof(PluginEnvironmentInfo) == 5 * sizeof(std::string) + 6 * sizeof(std::vector<int>) + 24,
+                  "a member was added to PluginEnvironmentInfo: give it a key, and its value above");
+
+    PluginEnvironmentRules rules{"Physics", "Source", {}};
+    const char* kinds[] = {"start", "observation", "action", "reward", "ending", "during"};
+    json rule_list = json::array();
+    for (int k = 0; k < 6; ++k) {
+        rules.rules.push_back({static_cast<PluginRuleKind>(k), "N", "T", "m", k + 1});
+        rule_list.push_back({{"kind", kinds[k]}, {"name", "N"}, {"text", "T"}, {"unit", "m"}, {"size", k + 1}});
+    }
+    BothWays("rules", rules, json({{"physics", "Physics"}, {"source", "Source"}, {"rules", rule_list}}).dump().c_str());
+
+    BothWays("an evaluation", PluginEnvironmentEvaluation{{{"Wide", "Sees more", {{"wide", "1"}, {"a b", "\""}}}}, {"fell"}},
+             R"({"conditions":[{"name":"Wide","text":"Sees more","settings":{"a b":"\"","wide":"1"}}],"goals":["fell"]})");
+    BothWays("a coverage", PluginTrainingCoverage{true, "flat ground"}, R"({"covered":true,"trained_on":"flat ground"})");
+
+    PluginTaskDescription tasks;
+    const char* groups[] = {"observations", "rewards", "ends", "start", "actions"};
+    const char* parameters[] = {"number", "numbers", "choice", "flag", "part", "parts", "text"};
+    json kind_list = json::array();
+    for (int g = 0; g < kPluginTaskGroupCount; ++g) {
+        PluginTaskTermKind kind{static_cast<PluginTaskGroup>(g), "speed", "Speed", "How fast", {}};
+        json parameter_list = json::array();
+        for (int p = 0; g == 0 && p < 7; ++p) {
+            kind.parameters.push_back({"axis", "Axis", "Which", static_cast<PluginTaskParameterKind>(p), "body", {{"x", "X"}}, 3,
+                                       "m", true, "x"});
+            parameter_list.push_back({{"key", "axis"}, {"label", "Axis"}, {"description", "Which"}, {"kind", parameters[p]},
+                                      {"part_kind", "body"}, {"options", {{{"value", "x"}, {"label", "X"}}}}, {"count", 3},
+                                      {"unit", "m"}, {"required", true}, {"default", "x"}});
+        }
+        tasks.kinds.push_back(kind);
+        kind_list.push_back({{"group", groups[g]}, {"kind", "speed"}, {"label", "Speed"}, {"description", "How fast"},
+                             {"parameters", parameter_list}});
+    }
+    tasks.file_extension = ".task.json";
+    tasks.file_label = "Task";
+    tasks.models_panel_id = "robots";
+    BothWays("tasks", tasks,
+             json({{"kinds", kind_list}, {"fields", json::array()}, {"file_extension", ".task.json"}, {"file_label", "Task"},
+                   {"models_panel", "robots"}})
+                 .dump()
+                 .c_str());
+    BothWays("task models", text::TaskModels{{{"go1.xml", "Go1"}}}, R"({"models":[{"reference":"go1.xml","label":"Go1"}]})");
+    PluginTaskCheck check;
+    check.fits = true;
+    check.message = "Fits";
+    check.group = 1;
+    check.term = 2;
+    check.key = "body";
+    check.terms = {{}, {{"n", "v", "d"}}};
+    check.group_notes = {"", "46"};
+    check.parts = {{"body", {"trunk"}, "From the model"}};
+    check.advice = "A";
+    BothWays("a checked task", check,
+             R"({"fits":true,"message":"Fits","group":1,"term":2,"key":"body","terms":[[],[{"note":"n","value":"v","detail":"d"}]],
+                 "group_notes":["","46"],"parts":[{"kind":"body","names":["trunk"],"note":"From the model"}],"advice":"A"})");
+
+    BothWays("stats", text::Stats{{{"Level", "2", "rising"}}}, R"({"stats":[{"label":"Level","value":"2","note":"rising"}]})");
+    BothWays("a label", PluginShownCopyLabel{"Update 3", "Training", {{"Networks of", "3"}}, true},
+             R"({"subtitle":"Update 3","status":"Training","rows":[["Networks of","3"]],"watch_only":true})");
+    BothWays("a selection", text::Selected{7}, R"({"width":7})");
+    BothWays("a question", text::Question{"Line-v0", {{"a", "1"}}, {{"b", "2"}}, {{"c", "3"}}, 4, "t", "p"},
+             R"({"environment":"Line-v0","settings":{"a":"1"},"trained":{"b":"2"},"played":{"c":"3"},"count":4,"task":"t","path":"p"})");
+    BothWays("a question to a batch", text::BatchQuestion{{"x", "y"}, 2, "Best"}, R"({"names":["x","y"],"copy":2,"name":"Best"})");
+}
+
+void CheckReading() {
+    const auto refused = [](const std::string& given, const std::string& reason) {
+        text::EnvironmentList list;
+        std::string error;
+        const bool read = text::Reader::Read(given, list, error);
+        Check(!read && error == reason, given + ": expected '" + reason + "', got '" + error + "'");
+    };
+    refused(R"({"environments":[{},{},{"settings":[{"min":"a"}]}]})", "environments[2].settings[0].min is not a number");
+    refused(R"({"environments":{}})", "environments is not a list");
+    refused("[]", "the text is not an object");
+    refused(R"({"environments":[{"id":3}]})", "environments[0].id is not text");
+    refused(R"({"environments":[{"restarts_copies":1}]})", "environments[0].restarts_copies is not true or false");
+    refused(R"({"environments":[{"max_episode_steps":1.5}]})", "environments[0].max_episode_steps is not a whole number in range");
+    refused(R"({"environments":[{"max_episode_steps":3e9}]})", "environments[0].max_episode_steps is not a whole number in range");
+    refused(R"({"environments":[{"step_seconds":1e999}]})",
+            "environments[0].step_seconds is a number too large or too small to hold");
+    refused(R"({"environments":[{"settings":[{"kind":"slider"}]}]})",
+            "environments[0].settings[0].kind is 'slider', a kind this side does not know");
+    refused("{\"environments\":[{\"name\":\"caf\xE9\"}]}", "environments[0].name is not UTF-8");
+    refused("", "it is not JSON at byte 0");
+    refused("{} {}", "it is not JSON at byte 3");
+    refused(R"({"environments":[{}],})", "it is not JSON at byte 21");
+    refused(R"({"later":)" + std::string(100, '[') + std::string(100, ']') + "}", "later" + [] {
+        std::string places;
+        for (int i = 0; i < 63; ++i) places += "[0]";
+        return places;
+    }() + " is too deep");
+
+    const auto info = [](const std::string& given) {
+        text::EnvironmentList list;
+        std::string error;
+        const bool read = text::Reader::Read(R"({"environments":[)" + given + "]}", list, error);
+        Check(read && list.environments.size() == 1, given + ": " + error);
+        return read && !list.environments.empty() ? list.environments[0] : PluginEnvironmentInfo{};
+    };
+    const auto later = info(R"({"a":{"b":[1,-2.5e-3,true,false,null,"x",{"c":[]}]},"id":"Line","max_episode_steps":null})");
+    Check(later.id == "Line" && later.max_episode_steps == 0, "keys it does not know are skipped, null is the default");
+    const auto spoken = info(R"({"name":"\u0041\u00e9\u20ac\ud83d\ude00\/\b\f"})");
+    Check(spoken.name == "A\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80/\b\f", "escaped characters are read");
+    // A limit keeps its bits, whatever they are
+    for (const float limit : {0.1f, 1.0f / 3.0f, std::numeric_limits<float>::max(), std::numeric_limits<float>::min(),
+                              std::numeric_limits<float>::denorm_min(), -0.0f, 16777217.0f}) {
+        PluginEnvironmentInfo one;
+        one.actions = {{.low = -limit, .high = limit}};
+        const auto back = info(text::Writer::Text(one));
+        Check(back.actions.size() == 1 && back.actions[0].low == -limit && back.actions[0].high == limit &&
+                  std::signbit(back.actions[0].high) == std::signbit(limit),
+              "the limit " + std::to_string(limit) + " keeps its bits");
+    }
+    const auto open = info(R"({"actions":[{"low":-2}]})");
+    Check(open.actions[0].low == -2.0f && open.actions[0].high == std::numeric_limits<float>::infinity(),
+          "a limit that is not given is none");
+}
+
+// Damaged text: nothing is accepted that is not JSON, and nothing breaks
+void CheckDamagedText() {
+    PluginEnvironmentInfo info;
+    info.id = "Line-v0";
+    info.name = "\xC3\xA9 \"x\"";
+    info.observation = {{"State", 2, "m"}};
+    info.actions = {{.low = -1.25f, .high = 1e6f}};
+    info.settings = {{"a", "A", "1", "D", PluginSettingKind::Flag, {{"v", "l"}}}};
+    const std::string whole = text::Writer::Text(text::EnvironmentList{{info}});
+    text::EnvironmentList list;
+    std::string error;
+    for (size_t size = 0; size < whole.size(); ++size)
+        Check(!text::Reader::Read(std::string_view(whole).substr(0, size), list, error) && !error.empty(),
+              "text cut at " + std::to_string(size) + " is refused");
+    std::mt19937 random(1);
+    const std::string bytes = "\"\\{}[],:0123456789eE+-.untrfalse \n\x01\xC3\xA9\xFF";
+    int accepted = 0;
+    for (int n = 0; n < 60000; ++n) {
+        std::string damaged = whole;
+        for (uint32_t change = random() % 3 + 1; change > 0; --change) {
+            const size_t at = random() % damaged.size();
+            const char byte = bytes[random() % bytes.size()];
+            switch (random() % 3) {
+                case 0: damaged[at] = byte; break;
+                case 1: damaged.insert(at, 1, byte); break;
+                default: damaged.erase(at, random() % 4 + 1);
+            }
+        }
+        const bool read = text::Reader::Read(damaged, list, error);
+        accepted += read;
+        if (read != error.empty() || (read && !json::accept(damaged))) {
+            Check(false, "damaged text is read, though it is not JSON: " + damaged);
+            break;
+        }
+        if (!read && error.find("not JSON") != std::string::npos && json::accept(damaged)) {
+            Check(false, "JSON is refused as not JSON (" + error + "): " + damaged);
+            break;
+        }
+    }
+    Check(accepted > 1000, "some damage leaves it readable: " + std::to_string(accepted));
+}
+
+// ---------------------------------------------------------------- plugins that answer wrongly
+
+// A plugin whose functions the test sets
+struct Wrong {
+    std::function<int32_t(const std::string& question, const CyxwizText* say)> answer;
+    CyxwizEnvironmentBatch batch{};
+    int released = 0;
+    CyxwizEnvironmentApi api{CYXWIZ_ENVIRONMENT_API_VERSION, sizeof(CyxwizEnvironmentApi), this, &Ask, &Create, &Extension, &Close};
+
+    static int32_t Ask(void* self, const char* question, const char*, const CyxwizText* say) {
+        return static_cast<Wrong*>(self)->answer(question, say);
+    }
+    static int32_t Create(void* self, const char*, const CyxwizEnvironmentBatch** batch, const CyxwizText* say) {
+        auto& wrong = *static_cast<Wrong*>(self);
+        const int32_t reply = wrong.answer("create", say);
+        if (reply == CYXWIZ_DONE && wrong.batch.size) *batch = &wrong.batch;
+        return reply;
+    }
+    static const void* Extension(void*, const char*) { return nullptr; }
+    static void Close(void*) {}
+};
+
+int32_t Say(const CyxwizText* say, const std::string& words, int32_t reply = CYXWIZ_DONE) {
+    say->write(say->to, words.data(), words.size());
+    return reply;
+}
+
+constexpr const char* kId = "com.example.wrong";
+constexpr const char* kLine = R"({"id":"Line-v0","name":"Line","observation":[{"name":"x"}],"actions":[{}]})";
+
+void CheckWrongPlugins() {
+    auto& registry = PluginEnvironmentRegistry::Instance();
+    const size_t before = registry.GetCount();
+    const auto offered = [&](const CyxwizEnvironmentApi* api, PluginReply reply, const std::string& words) {
+        const auto offer = registry.Register(kId, api, nullptr);
+        Check(offer.reply == reply && offer.words.find(words) != std::string::npos && offer.listed == 0,
+              "expected '" + words + "', got '" + offer.words + "'");
+    };
+    Wrong wrong;
+    offered(nullptr, PluginReply::Refused, "It gives none.");
+    auto api = wrong.api;
+    api.version = 2;
+    offered(&api, PluginReply::Refused, "They are for version 2 of plugin/environment_api.h, and this Engine reads version 1.");
+    api = wrong.api;
+    api.size = 16;
+    offered(&api, PluginReply::Refused, "Not all of their functions are there.");
+    api = wrong.api;
+    api.create = nullptr;
+    offered(&api, PluginReply::Refused, "Not all of their functions are there.");
+
+    wrong.answer = [](const std::string&, const CyxwizText* say) { return Say(say, R"({"environments":[{"id":7}]})"); };
+    offered(&wrong.api, PluginReply::Refused,
+            "The plugin com.example.wrong gives an answer that cannot be read: environments[0].id is not text.");
+    wrong.answer = [](const std::string&, const CyxwizText* say) { return Say(say, "No licence.", CYXWIZ_REFUSED); };
+    offered(&wrong.api, PluginReply::Refused, "No licence.");
+    wrong.answer = [](const std::string&, const CyxwizText* say) { return Say(say, "Why 7?", 7); };
+    offered(&wrong.api, PluginReply::Refused, "Why 7?");
+    wrong.answer = [](const std::string&, const CyxwizText*) { return CYXWIZ_UNKNOWN; };
+    offered(&wrong.api, PluginReply::NotOffered, "");
+    wrong.answer = [](const std::string&, const CyxwizText* say) {
+        const std::string much(size_t{1} << 20, ' ');
+        for (int i = 0; i < 80; ++i) Say(say, much);
+        return Say(say, "{}");
+    };
+    offered(&wrong.api, PluginReply::Refused, "says more than 64 MB at once");
+    wrong.answer = [](const std::string&, const CyxwizText*) -> int32_t {
+        volatile int* nowhere = nullptr;
+        *nowhere = 1;
+        return CYXWIZ_DONE;
+    };
+    offered(&wrong.api, PluginReply::Failed, "crashed during environments");
+    Check(registry.GetCount() == before, "none of them adds an environment");
+
+    // Copies that are not as described
+    const auto listed = [](const std::string& question, const CyxwizText* say) {
+        if (question == "environments") return Say(say, std::string(R"({"environments":[)") + kLine + "]}");
+        if (question == "describe") return Say(say, kLine);
+        return question == "create" ? CYXWIZ_DONE : CYXWIZ_UNKNOWN;
+    };
+    wrong.answer = listed;
+    Check(registry.Register(kId, &wrong.api, nullptr).listed == 1, "a right one is added");
+    const auto made = [&](const std::string& words) {
+        std::string error;
+        const bool none = registry.Create(std::string(kId) + ":Line-v0", {}, 2, error) == nullptr;
+        Check(none && error.find(words) != std::string::npos, "expected '" + words + "', got '" + error + "'");
+    };
+    made("could not create Line");  // done, with no copies
+    const CyxwizEnvironmentBatch good{
+        sizeof(CyxwizEnvironmentBatch), &wrong, 2, 1, 1, 0, 0, 0,
+        [](void*, uint64_t, float* out, const CyxwizText*) -> int32_t { return out[0] = out[1] = 0.0f, CYXWIZ_DONE; },
+        [](void*, const CyxwizEnvironmentStep*, const CyxwizText* say) -> int32_t {
+            return Say(say, "The rail is wet.", CYXWIZ_REFUSED);
+        },
+        [](void*, const uint8_t*, float*, const CyxwizText*) -> int32_t { return CYXWIZ_UNKNOWN; },
+        [](void*, float*, float*, const CyxwizText*) -> int32_t { return CYXWIZ_UNKNOWN; },
+        [](void*, const char*, const char*, const CyxwizText*) -> int32_t { return CYXWIZ_UNKNOWN; },
+        [](void*, const char*) -> const void* { return nullptr; },
+        [](void* self) { ++static_cast<Wrong*>(self)->released; }};
+    wrong.batch = good;
+    wrong.batch.step = nullptr;
+    made("copies without all of their functions");
+    wrong.batch = good;
+    wrong.batch.size = 40;
+    made("copies without all of their functions");
+    wrong.batch = good;
+    wrong.batch.observation_size = 2;
+    made("do not match the environment it describes");
+    Check(wrong.released == 1, "copies that do not match are released");
+    wrong.batch = good;
+    wrong.batch.reward_terms = 3;
+    made("write 3 reward terms and 0 endings, but it describes 0 and 0");
+    wrong.batch = good;
+    std::string error;
+    {
+        auto batch = registry.Create(std::string(kId) + ":Line-v0", {}, 2, error);
+        Check(batch != nullptr, "right copies are made: " + error);
+        float x[2], rewards[2];
+        uint8_t ended[2], cut[2];
+        const float push[2] = {};
+        PluginEnvironmentStepBuffers out;
+        out.observations = x;
+        out.rewards = rewards;
+        out.terminated = ended;
+        out.truncated = cut;
+        out.final_observations = x;
+        Check(batch && batch->Reset(1, x, error) && !batch->Step(push, out, error) && error == "The rail is wet.",
+              "a step that is refused says why: " + error);
+        Check(batch && !batch->ShowCopy(0, error) && batch->Stats().empty(), "what they do not know is not offered");
+        const uint8_t which[2] = {1, 0};
+        Check(batch && !batch->RestartCopies(which, x, error) &&
+                  error == "The plugin com.example.wrong did not restart copies of Line.",
+              "nor started again: " + error);
+    }
+    Check(wrong.released == 3, "and they are released once");
+    registry.RemoveByPlugin(kId);
+}
+
+// ---------------------------------------------------------------- libraries that are only environments
+
+fs::path PluginFolder(const std::string& name, const fs::path& library, const std::string& permissions) {
+    const fs::path folder = fs::temp_directory_path() / "cyxwiz_test_plugin_environment_api" / name;
+    fs::create_directories(folder);
+    fs::copy_file(library, folder / library.filename(), fs::copy_options::overwrite_existing);
+    const json file = {{"library", library.filename().string()}};
+    std::ofstream(folder / "plugin.json") << json({{"id", "com.test." + name}, {"name", name}, {"version", "1.0.0"},
+                                                   {"api_version", "1.9.0"}, {"permissions", json::parse(permissions)},
+                                                   {"platforms", {{"windows", file}, {"linux", file}, {"macos", file}}}});
+    return folder;
+}
+
+void CheckTask(const std::string& key) {
+    cyxwiz::rl::TaskCheckSpec spec;
+    spec.environment_key = key;
+    const auto result = cyxwiz::rl::RunTaskCheck(spec);
+    std::string wrong;
+    for (const auto& finding : result.findings)
+        if (finding.outcome == cyxwiz::rl::TaskCheckOutcome::Failed) wrong += finding.checked + ": " + finding.text + " ";
+    Check(result.Verdict() == cyxwiz::rl::TaskCheckVerdict::Passed, key + " passes the task check: " + wrong);
+}
+
+std::unique_ptr<cyxwiz::IExecutableModel> Mlp(size_t in, size_t out, float output_gain) {
+    auto model = std::make_shared<cyxwiz::SequentialModel>();
+    model->Add<cyxwiz::LinearModule>(in, 32);
+    model->Add<cyxwiz::TanhModule>();
+    model->Add<cyxwiz::LinearModule>(32, out);
+    auto executable = std::make_unique<cyxwiz::SequentialExecutableModel>(model);
+    cyxwiz::rl::InitializeLikeStableBaselines3(*executable, output_gain);
+    return executable;
+}
+
+// PPO finds which side the light is on: 25 of 25, where guessing gives 12.5
+void CheckTrains(const std::string& key) {
+    std::string error;
+    const std::shared_ptr<EnvironmentBatch> batch = PluginEnvironmentRegistry::Instance().Create(key, {}, 8, error);
+    Check(batch != nullptr, key + ": " + error);
+    if (!batch) return;
+    cyxwiz::SeedCurrentArrayFireRandomEngine(1);
+    cyxwiz::rl::TrainingEnvironment environment;
+    environment.info = batch->Info();
+    environment.count = batch->Count();
+    environment.reset = [batch](uint64_t seed, float* out, std::string& why) { return batch->Reset(seed, out, why); };
+    environment.step = [batch](const float* actions, const PluginEnvironmentStepBuffers& out, std::string& why) {
+        return batch->Step(actions, out, why);
+    };
+    cyxwiz::rl::PpoConfig config;
+    config.n_steps = 128;
+    config.batch_size = 64;
+    config.total_timesteps = 16384;
+    config.learning_rate = 3e-3f;
+    config.seed = 1;
+    float first = -1.0f, last = -1.0f;
+    cyxwiz::rl::PpoTrainer trainer(environment, Mlp(1, 2, 0.01f), Mlp(1, 1, 1.0f), config);
+    const bool trained = trainer.Train(
+        [&](const cyxwiz::rl::PpoUpdateMetrics& m) {
+            last = m.mean_episode_return;
+            if (first < 0.0f) first = last;
+        },
+        error);
+    Check(trained && first < 18.0f && last > 23.0f,
+          "PPO learns it: from " + std::to_string(first) + " to " + std::to_string(last) + " of 25. " + error);
+}
+
+void CheckEnvironmentOnlyPlugins() {
+    auto& manager = PluginManager::Instance();
+    auto& registry = PluginEnvironmentRegistry::Instance();
+    const auto start = [&](const std::string& name, const fs::path& folder) {
+        const bool started = manager.LoadPlugin(folder) && manager.InitializePlugin("com.test." + name);
+        const auto* plugin = manager.GetLoadedPlugin("com.test." + name);
+        Check(plugin != nullptr, name + " is loaded");
+        return std::pair(started, plugin);
+    };
+    {
+        const auto [started, plugin] = start("rail", PluginFolder("rail", C_PLUGIN, R"(["Training"])"));
+        Check(started && plugin && plugin->skipped_nodes.empty(), "a plugin written in C starts, with no fingerprint asked");
+        CheckTask("com.test.rail:Rail-v0");
+        std::string error;
+        auto batch = registry.Create("com.test.rail:Rail-v0", {}, 3, error);
+        manager.UnloadPlugin("com.test.rail");
+        PluginEnvironmentRegistry::Environment gone;
+        Check(!registry.Find("com.test.rail:Rail-v0", gone), "its environment goes with it");
+        float places[3] = {9.0f, 9.0f, 9.0f};
+        Check(batch && batch->Reset(3, places, error) && places[0] <= 0.5f && places[2] >= -0.5f,
+              "copies that still run keep its library: " + error);
+    }
+    const fs::path folder = PluginFolder("lights", CPP_PLUGIN, R"(["Training"])");
+    {
+        const auto [started, plugin] = start("lights", folder);
+        Check(!started && plugin && plugin->state == PluginState::Failed,
+              "a plugin whose class throws at its start does not start");
+        manager.UnloadPlugin("com.test.lights");
+    }
+    std::ofstream(folder / "lights.txt") << 25;
+    for (int time = 0; time < 2; ++time) {  // started, stopped and started again
+        const auto [started, plugin] = start("lights", folder);
+        Check(started && plugin && plugin->skipped_nodes.empty(), "a plugin written in C++ starts, and reads its own folder");
+        CheckTask("com.test.lights:Lights-v0");
+        std::string error;
+        const float third[1] = {3.0f};
+        float light[1], rewards[1];
+        uint8_t ended[1], cut[1];
+        PluginEnvironmentStepBuffers out;
+        out.observations = out.final_observations = light;
+        out.rewards = rewards;
+        out.terminated = ended;
+        out.truncated = cut;
+        auto batch = registry.Create("com.test.lights:Lights-v0", {}, 1, error);
+        Check(batch && batch->Reset(1, light, error) && !batch->Step(third, out, error) && error == "Say 0 (left) or 1 (right).",
+              "what its code throws is the reason: " + error);
+        batch.reset();
+        if (time == 1) CheckTrains("com.test.lights:Lights-v0");
+        manager.UnloadPlugin("com.test.lights");
+    }
+    {
+        const auto [started, plugin] = start("quiet", PluginFolder("quiet", C_PLUGIN, "[]"));
+        Check(started && plugin && plugin->skipped_nodes.size() == 1 &&
+                  plugin->skipped_nodes[0] == "Environments: the plugin does not ask for the Training permission",
+              "without the permission in plugin.json its environments are left out, with the reason");
+        manager.UnloadPlugin("com.test.quiet");
+    }
+}
+
+}  // namespace
+
+int main() {
+    CheckKeys();
+    CheckReading();
+    CheckDamagedText();
+    CheckWrongPlugins();
+    CheckEnvironmentOnlyPlugins();
+    std::error_code ignored;
+    fs::remove_all(fs::temp_directory_path() / "cyxwiz_test_plugin_environment_api", ignored);
+    if (failures) {
+        std::printf("%d check(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("test_plugin_environment_api: all checks passed\n");
+    return 0;
+}
