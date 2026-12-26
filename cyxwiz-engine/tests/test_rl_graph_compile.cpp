@@ -676,7 +676,7 @@ void CheckSac() {
         // networks, batch 256): fused on CUDA; on OpenCL above the provider's
         // ceiling, so on ArrayFire, the actor named with the provider's detail
         auto cheetah = rl;
-        cheetah.observation = {{"State", 17}};
+        cheetah.observation_size = 17;
         cheetah.policy_outputs = 6;
         const auto [policy_units, q_units] = cyxwiz::RLNetworkUnits(cheetah);
         for (const auto device : {cyxwiz::DeviceType::OPENCL, cyxwiz::DeviceType::CUDA}) {
@@ -859,7 +859,7 @@ void CheckTd3() {
             // fused networks' size limit on CUDA, whether or not a provider
             // serves it: ArrayFire by design, said without a refusal
             auto cheetah = rl;
-            cheetah.observation = {{"State", 17}};
+            cheetah.observation_size = 17;
             cheetah.policy_outputs = 6;
             for (auto* layers : {&cheetah.policy_layers, &cheetah.q_layers}) {
                 int dense = 0;
