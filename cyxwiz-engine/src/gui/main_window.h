@@ -214,9 +214,12 @@ private:
     void TrainCanvasGraph();
 
     // Testing from node graph
-    void StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    // batch_limit: the first batches of the test part only (Run Quick Test);
+    // 0 = the whole test part.
+    void StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                               int batch_limit = 0);
     void StartTestingWithConfig(const std::vector<MLNode>& nodes,
-        const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config);
+        const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config, int batch_limit);
     std::shared_ptr<cyxwiz::AsyncTask> test_preparation_task_;
     uint64_t test_model_serial_ = 0;  // the tested model (ActiveModelInfo::serial), kept with its rows
     std::string test_checkpoint_;     // its checkpoint; empty: the model was not saved

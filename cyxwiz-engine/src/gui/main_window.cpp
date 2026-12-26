@@ -1574,8 +1574,7 @@ MainWindow::MainWindow()
     // (TOFIX129 G3); the result says it is partial.
     toolbar_->SetRunQuickTestCallback([this]() {
         if (node_editor_) {
-            cyxwiz::TestManager::Instance().SetNextRunBatchLimit(10);
-            StartTestingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+            StartTestingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks(), 10);
         }
     });
     // A test's results are Data Studio > Results > Test (TOFIX129 D4).
@@ -6770,7 +6769,8 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
     }
 }
 
-void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                       int batch_limit) {
     auto& training = cyxwiz::TrainingManager::Instance();
     if (test_preparation_task_ || training.IsTrainingActive() ||
         cyxwiz::TestManager::Instance().IsTestingActive()) {
@@ -6802,7 +6802,7 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
     auto graph = std::make_shared<const cyxwiz::GraphCompileSnapshot>(
         cyxwiz::GraphCompileSnapshot{nodes, links});
     test_preparation_task_ = cyxwiz::SubmitGraphCompileSnapshot(graph,
-        [this, lifetime, graph, model, fingerprint](bool success,
+        [this, lifetime, graph, model, fingerprint, batch_limit](bool success,
             const std::string& error, cyxwiz::TrainingConfiguration config) {
             if (lifetime.expired()) return;
             test_preparation_task_.reset();
@@ -6820,13 +6820,13 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
                 ShowOperationError("Cannot run test", busy + ". Run Test again when it has finished.");
                 return;
             }
-            try { StartTestingWithConfig(graph->nodes, graph->links, std::move(config)); }
+            try { StartTestingWithConfig(graph->nodes, graph->links, std::move(config), batch_limit); }
             catch (const std::exception& error) { spdlog::error("Run Test launch failed: {}", error.what()); }
         });
 }
 
 void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
-    const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config) {
+    const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config, int batch_limit) {
     if (!config.is_valid) {
         spdlog::error("Graph compilation failed: {}", config.error_message);
         return;
@@ -7007,6 +7007,9 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
                                                   : recipe.error);
         return;
     }
+    // Set here, where the test starts: a test refused on the way never
+    // leaves a quick test's limit for the next full one.
+    cyxwiz::TestManager::Instance().SetNextRunBatchLimit(batch_limit);
     const bool started = cyxwiz::TestManager::Instance().StartTesting(
         std::move(config), recipe.make_test, test_batch_size, model, nullptr, active_model_info.model_device,
         std::move(trained_run));
