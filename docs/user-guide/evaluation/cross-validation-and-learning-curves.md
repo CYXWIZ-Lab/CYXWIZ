@@ -103,7 +103,10 @@ leaves the project's prepared data as it is.
 - There are no epochs, so there is no **Validation part** (the setting is
   not shown) and the results have no best-epoch or epoch columns.
 - **Keep event shares** keeps the table's share of events in each fold, by
-  the Cox Model's **Event column**.
+  the Cox Model's **Event column**. When a data step makes that column (a
+  **Rename Columns** before the Cox Model), the folds keep the shares of the
+  Data Input's own **Event column**; when the Data Input names none, the
+  folds are not stratified.
 - **Strata column** is the setting's alone (there is no Cox Loss to take one
   from): **None** gives one C-index per fold.
 - A fold too small for its events is refused as above (*Too few events for

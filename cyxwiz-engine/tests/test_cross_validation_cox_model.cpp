@@ -19,6 +19,9 @@
 //  - A Data Split that names its own Label Column (a classifier after it)
 //    is stratified by that label, not the Cox Model's event; its own Event
 //    column, when set, by that column.
+//  - A Rename step makes the Cox Model's event from the source's 'status'
+//    (the Data Input's Event column): the graph's split and the folds keep
+//    the shares of 'status'.
 //  - The committed example graph: the graph's test rows stay out, no
 //    validation part, no epochs, the published table and CSV hold no
 //    best-epoch, validation-part, epoch or accuracy columns, repeats draw new
@@ -671,6 +674,48 @@ int main() {
         const auto event_policy = cyxwiz::TrainingSplitPolicyOf(by_event.nodes, by_event.links);
         Check(event_policy && event_policy->stratify_column == "event",
               "the Data Split's own Event column keeps the event shares, over its label");
+    }
+    std::cout << "Columns the steps rename: the Data Input's Event column keeps the shares\n";
+    {
+        // The Cox Model reads 'event', which a Rename step makes from the
+        // source's 'status' (the Data Input's Event column): the graph's split
+        // and the folds keep the shares of 'status' rather than none.
+        auto graph = StepsGraph("cox_renamed",
+                                {{gui::NodeType::RenameColumns, "Rename", {{"mapping", "days:duration,status:event,kind:variant"}}},
+                                 CoxStep("x1,x2,x3", 0.1)},
+                                {{"stratified", "true"}, {"seed", "42"}});
+        graph["nodes"][0]["parameters"]["label_column"] = "days";
+        graph["nodes"][0]["parameters"]["event_column"] = "status";
+        const auto document = Parse(graph);
+        constexpr int kCoxNode = 3;
+        const auto prepared = cyxwiz::PrepareStepResult(document.nodes, document.links, kCoxNode, registry, roots,
+                                                        cyxwiz::MaterializationCacheConfig{});
+        const auto made = prepared.ok ? registry.GetArrowDataset(prepared.dataset) : nullptr;
+        const auto parts = Doubles(made ? made->GetArrowTable() : nullptr, cyxwiz::kSplitPartitionColumn);
+        const auto events = Doubles(made ? made->GetArrowTable() : nullptr, "event");
+        const double share[3] = {0.8, 0.1, 0.1};
+        double in_part[2][3] = {{0, 0, 0}, {0, 0, 0}}, of_kind[2] = {0, 0};
+        for (size_t i = 0; i < parts.size() && i < events.size(); ++i) {
+            const int kind = events[i] == 1.0 ? 1 : 0;
+            in_part[kind][static_cast<size_t>(parts[i])] += 1;
+            of_kind[kind] += 1;
+        }
+        bool kept = !parts.empty();
+        for (int kind = 0; kind < 2; ++kind)
+            for (int p = 0; p < 3; ++p) kept = kept && std::abs(in_part[kind][p] - of_kind[kind] * share[p]) <= 1.0;
+        Check(kept, "the graph's split keeps each part's share of events by the Data Input's 'status' (events " +
+                        Num(in_part[1][0], 0) + " / " + Num(in_part[1][1], 0) + " / " + Num(in_part[1][2], 0) + " of " +
+                        Num(of_kind[1], 0) + ")" + (prepared.error.empty() ? "" : ": " + prepared.error));
+        const auto r = cyxwiz::RunFittedModelCrossValidation(cyxwiz::CrossValidationGraph{document.nodes, document.links, roots},
+                                                             cyxwiz::CrossValidationSettings{});
+        bool even = r.ok && r.runs.size() == 5;
+        std::string held;
+        for (const auto& run : r.runs) {
+            even = even && std::abs(static_cast<double>(run.val.events) - static_cast<double>(r.events) / 5.0) <= 1.0;
+            held += " " + std::to_string(run.val.events);
+        }
+        Check(even, "and each fold holds out its share of the " + std::to_string(r.events) + " events:" + held +
+                        (r.error.empty() ? "" : ": " + r.error));
     }
     std::cout << "Missing events dropped or filled before the Cox Model, Data Split stratified\n";
     {

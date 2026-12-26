@@ -78,8 +78,13 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         // Loss graph is by its event column (owner D7; TOFIX272 272.3).
         if (const std::string split_event = EventColumnOf(*split, nullptr); !split_event.empty())
             policy.stratify_column = split_event;
-        else if (param(*split, "label_column").empty())
+        else if (param(*split, "label_column").empty()) {
             policy.stratify_column = EventColumnOf(*models.front(), nullptr);
+            // A Cox Model event the steps make (a Rename Columns before it):
+            // the Data Input's own event column, when the source has it.
+            if (last_source) policy.stratify_fallback_column = EventColumnOf(*last_source, nullptr);
+            if (policy.stratify_fallback_column == policy.stratify_column) policy.stratify_fallback_column.clear();
+        }
     }
 
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2

@@ -84,7 +84,8 @@ struct SplitPartitionOptions;
 // The shared split rule's options for a table under the graph's policy, as
 // the pipeline run marks the table's rows: stratified by the policy's column
 // (a time-to-event graph's event column, else the label) only when the table
-// has it.
+// has it; by its fallback (stratify_fallback_column) when the table has only
+// that.
 SplitPartitionOptions SplitOptionsOf(const TrainingSplitPolicy& policy, const arrow::Table& table,
                                      const std::string& log_context);
 

@@ -852,6 +852,15 @@ std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>&
     return step;
 }
 
+std::string FittedFoldEventsColumn(const arrow::Table& table, const FittedModelStep& step, const gui::MLNode& source) {
+    const auto has = [&table](const std::string& column) {
+        return !column.empty() && table.schema()->GetFieldIndex(column) >= 0;
+    };
+    if (has(step.event_column)) return step.event_column;
+    const std::string own = training_input::EventColumnOf(source, nullptr);
+    return has(own) ? own : std::string();
+}
+
 namespace {
 
 // The fitted-model cross-validation (see RunFittedModelCrossValidation).
@@ -905,13 +914,19 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     // The source's rows are marked for the folds, so only the event column
     // is read here (the folds' event shares and counts); the time and strata
     // columns are read from each fold's table, which a step may have made.
-    // An event column the steps make: the folds keep no event shares (as
-    // the pipeline run marks them) and each fold counts its own events.
+    // An event column the steps make: the folds keep the shares of the Data
+    // Input's own event column (as the pipeline run marks the split), else
+    // none, and each fold counts its own events.
     const bool events_at_source = table->GetColumnByName(event_column) != nullptr;
-    if (!events_at_source)
+    const std::string strata_events_column = FittedFoldEventsColumn(*table, *step, *source);
+    if (!events_at_source && strata_events_column.empty())
         spdlog::warn("Cross-validation of '{}': the event column '{}' is made by the data steps, not in the Data Input: "
                      "the folds are not stratified, and each fold's events are counted after its steps",
                      source->name, event_column);
+    else if (!events_at_source)
+        spdlog::info("Cross-validation of '{}': the event column '{}' is made by the data steps: the folds keep the "
+                     "shares of the Data Input's event column '{}', and each fold's events are counted after its steps",
+                     source->name, event_column, strata_events_column);
     result.strata_column = settings.strata_column.value_or(std::string());
 
     // The graph's split (a Data Split that keeps its rows' order too) with the
@@ -928,7 +943,7 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     fold_plan.seed = settings.seed;
     fold_plan.given_folds = settings.fold_of_row;
     const TrainingSplitPolicy policy =
-        FoldBlockPolicy(*own, fold_plan, settings.stratified && events_at_source ? event_column : std::string(), std::string());
+        FoldBlockPolicy(*own, fold_plan, settings.stratified ? strata_events_column : std::string(), std::string());
 
     // Each repeat's folds of the source rows, before any fold runs: the rows
     // used, the graph's test rows left out and (an event column in the

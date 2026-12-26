@@ -185,11 +185,17 @@ arrow::Result<std::vector<char>> EventsOfColumn(const std::shared_ptr<arrow::Tab
 
 SplitPartitionOptions SplitOptionsOf(const TrainingSplitPolicy& policy, const arrow::Table& table,
                                      const std::string& log_context) {
-    const std::string& column = policy.stratify_column.empty() ? policy.label_column : policy.stratify_column;
-    const bool stratify = policy.stratified && table.schema()->GetFieldIndex(column) >= 0;
+    const auto has = [&table](const std::string& column) {
+        return !column.empty() && table.schema()->GetFieldIndex(column) >= 0;
+    };
+    const std::string stratify_column = !has(policy.stratify_column) && has(policy.stratify_fallback_column)
+                                            ? policy.stratify_fallback_column
+                                            : policy.stratify_column;
+    const std::string& column = stratify_column.empty() ? policy.label_column : stratify_column;
+    const bool stratify = policy.stratified && has(column);
     return SplitPartitionOptions{policy.label_column, policy.train,   policy.val, policy.test,
                                  policy.shuffle,      policy.seed,    stratify,   log_context,
-                                 policy.continuous_target, policy.stratify_column};
+                                 policy.continuous_target, stratify_column};
 }
 
 arrow::Result<TableFoldPlan> FoldPlanOfTable(const std::shared_ptr<arrow::Table>& table, const SplitPartitionOptions& split,

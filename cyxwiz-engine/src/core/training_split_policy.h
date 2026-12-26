@@ -66,6 +66,10 @@ struct TrainingSplitPolicy {
     // time-to-event graph (Cox Loss) keeps each part's share of events, by
     // its event column (owner D7, TOFIX272). Empty: the label.
     std::string stratify_column;
+    // When the source table lacks stratify_column (a data step makes it: a
+    // Rename Columns before a Cox Model), this column instead: the Data
+    // Input's own event column (TOFIX272 272.3). Empty: none.
+    std::string stratify_fallback_column;
     // A cross-validation's fold: the rows are marked by it (see above).
     std::optional<TrainingSplitFold> fold;
     bool Supplies() const { return validation_input >= 0 || test_input >= 0; }
@@ -78,6 +82,7 @@ inline nlohmann::json TrainingSplitPolicyJson(const TrainingSplitPolicy& policy)
                         {"shuffle", policy.shuffle}};
     if (policy.continuous_target) j["continuous_target"] = true;
     if (!policy.stratify_column.empty()) j["stratify_column"] = policy.stratify_column;
+    if (!policy.stratify_fallback_column.empty()) j["stratify_fallback_column"] = policy.stratify_fallback_column;
     if (policy.Supplies()) {
         j["training_input"] = policy.training_input;
         j["validation_input"] = policy.validation_input;
@@ -109,6 +114,7 @@ inline std::optional<TrainingSplitPolicy> TrainingSplitPolicyFromJson(const nloh
     policy.shuffle = it->value("shuffle", policy.shuffle);
     policy.continuous_target = it->value("continuous_target", false);
     policy.stratify_column = it->value("stratify_column", std::string());
+    policy.stratify_fallback_column = it->value("stratify_fallback_column", std::string());
     policy.training_input = it->value("training_input", policy.training_input);
     policy.validation_input = it->value("validation_input", policy.validation_input);
     policy.test_input = it->value("test_input", policy.test_input);

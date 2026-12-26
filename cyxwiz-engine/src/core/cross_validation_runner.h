@@ -236,6 +236,13 @@ struct FittedModelStep {
 std::optional<FittedModelStep> FittedModelStepOf(const std::vector<gui::MLNode>& nodes,
                                                  const std::vector<gui::NodeLink>& links);
 
+// The column whose shares a fitted-model cross-validation's folds keep when
+// stratified, read from the Data Input's table: the Cox Model's event column
+// when the table has it, else the Data Input's own Event column when it has
+// that (a data step renames the event), else "" (the steps make the event:
+// the folds keep no event shares).
+std::string FittedFoldEventsColumn(const arrow::Table& table, const FittedModelStep& step, const gui::MLNode& source);
+
 // Cross-validates a fitted-model graph (FittedModelStepOf) without training:
 // for each fold the steps before the Data Split run again with its marks
 // (PrepareStepResult with a StepRunOverride: no prepared-data cache, every
