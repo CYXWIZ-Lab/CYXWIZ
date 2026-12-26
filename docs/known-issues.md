@@ -88,6 +88,19 @@ limits of a feature are described on the feature's page.
   the workaround stays for now. The reproducer is in the source repository:
   `scripts/arrayfire_probes/oneapi_slice_index`.
 
+### ArrayFire oneAPI: a real Fourier transform queued behind other work can return garbage
+
+- **Affects:** the oneAPI compute route, ArrayFire 3.10.0. Seen on Intel
+  Iris Xe. OpenCL on the same GPU is not affected.
+- **What happens:** `af::fftR2C` started while earlier work still runs on the
+  device sometimes returns wrong values for its whole batch, without an
+  error. It can also end in "UR_RESULT_ERROR_OUT_OF_RESOURCES" and a reset
+  of the display driver.
+- **Effect in CyxWiz:** none. The Engine waits for the device to finish
+  before each transform on oneAPI.
+- **If you write your own ArrayFire code** for oneAPI: call `af::sync()`
+  before a real transform, or use the complex transform (`af::fft`).
+
 ### ArrayFire OpenCL and oneAPI: an index array that is a slice is read from its start
 
 - **Affects:** the OpenCL and oneAPI compute routes, ArrayFire 3.10.0. Seen

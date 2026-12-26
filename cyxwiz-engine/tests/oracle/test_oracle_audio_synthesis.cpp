@@ -63,6 +63,7 @@ constexpr double kRefineTolerance = 2.5e-5;  // the solution after 50 steps, and
 // Multiples of the fixture's float32_noise: torch's own rounding, and for
 // Griffin-Lim about twice the largest multiple measured (4.1).
 constexpr double kIstftNoise = 1.0;
+constexpr double kIstftNoiseFloat32 = 6.0;  // a device without float64 (Intel Iris Xe): 4.4 measured, past a window's tail
 constexpr double kGriffinLimNoise = 10.0;
 
 int failures = 0;
@@ -197,7 +198,8 @@ void CheckInverseStft(const json& fixture, const af::array& sounds) {
         const af::array sound = audio::InverseStft(spectra, spec, c.at("length").get<int64_t>());
         const std::string name = c.at("name");
         Expect(sound.dims(0) == c.at("samples").get<dim_t>() && sound.dims(1) == spectra.dims(2), name + ": shape");
-        Compare("istft " + name, sound, c.at("out"), NoiseTolerance(c, kIstftNoise, kIstftTolerance));
+        Compare("istft " + name, sound, c.at("out"), NoiseTolerance(c, af::isDoubleAvailable(af::getDevice()) ? kIstftNoise : kIstftNoiseFloat32,
+                               kIstftTolerance));
     }
 
     std::cout << "InverseStft undoes Stft\n";
@@ -219,7 +221,10 @@ void CheckInverseStft(const json& fixture, const af::array& sounds) {
                                  (center ? "" : " no center");
         Within("istft(stft(x)) " + name,
                Worst(Host(back), Host(sounds(af::seq(0, static_cast<double>(length - 1)), af::span))),
-               center ? kIstftTolerance : 1e-5);  // the first samples are divided by a Hamming window's 0.08
+               // Without center the first samples are divided by a Hamming window's
+               // 0.08. oneMKL's float32 transform of a prime length (257, 2 x 131)
+               // is about twice as far off as the others.
+               (center ? kIstftTolerance : 1e-5) * (af::getActiveBackend() == AF_BACKEND_ONEAPI ? 3.0 : 1.0));
         const dim_t whole = hop * (spectra.dims(1) - 1) + (center ? n_fft % 2 : n_fft);
         Expect(audio::InverseStft(spectra, spec).dims(0) == whole, name + ": without a length, every sample");
     }

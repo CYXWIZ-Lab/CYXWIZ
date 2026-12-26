@@ -5,7 +5,7 @@ CyxWiz documentation: `docs/known-issues.md` in the source repository
 (https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
 release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-12-23.
+Last updated: 2026-12-26.
 
 ## GPU runtimes
 
@@ -16,6 +16,9 @@ Last updated: 2026-12-23.
   GPUs, oneAPI, ArrayFire 3.10.0). No effect in CyxWiz. In your own code, use `af::lookup` or
   `copy()` the slice first. Upstream: arrayfire/arrayfire#3733, fixed in ArrayFire 3.10.1; CyxWiz
   still ships 3.10.0.
+- **ArrayFire oneAPI: a real Fourier transform queued behind other work can return garbage** (Intel
+  GPUs, oneAPI, ArrayFire 3.10.0). No effect in CyxWiz, which waits for the device first. In your own
+  code, call `af::sync()` before `af::fftR2C`.
 - **ArrayFire OpenCL and oneAPI: an index array that is a slice is read from its start** (Intel
   GPUs, OpenCL and oneAPI, ArrayFire 3.10.0). No effect found in CyxWiz. In your own code, use
   `af::lookup` or `copy()` the index slice first, for example when you cut minibatches out of a

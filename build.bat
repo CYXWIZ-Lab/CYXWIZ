@@ -2,7 +2,8 @@
 REM ============================================================================
 REM CyxWiz Build Script for Windows
 REM ============================================================================
-REM This script builds the CyxWiz project components with Visual Studio 18 2026.
+REM This script builds the CyxWiz project components with the newest Visual Studio
+REM installed (2022 or 2026).
 REM
 REM Usage: build.bat [options]
 REM
@@ -13,7 +14,7 @@ REM   --clean              Clean build directory before building
 REM   --engine             Build only Engine component
 REM   --server-node        Build only Server Node component
 REM   --build-dir PATH     Use a compatible existing or custom build tree
-REM   -j N                 Use N parallel jobs (default: 8)
+REM   -j N                 Use N parallel jobs, for the vcpkg libraries too (default: 8)
 REM ============================================================================
 
 setlocal enabledelayedexpansion
@@ -67,6 +68,7 @@ if /i "%~1"=="--build-dir" (
 )
 if /i "%~1"=="-j" (
     set PARALLEL_JOBS=%~2
+    if not defined VCPKG_MAX_CONCURRENCY set VCPKG_MAX_CONCURRENCY=%~2
     shift
     shift
     goto parse_args
@@ -90,7 +92,7 @@ echo   --clean              Clean build directory before building
 echo   --engine             Build only Engine component
 echo   --server-node        Build only Server Node component
 echo   --build-dir PATH     Use a compatible existing or custom build tree
-echo   -j N                 Use N parallel jobs (default: 8)
+echo   -j N                 Use N parallel jobs, for the vcpkg libraries too (default: 8)
 echo.
 echo Examples:
 echo   build.bat                    Build all components in Release mode
@@ -166,11 +168,23 @@ echo.
 
 set "CMAKE_GENERATOR_ARGS="
 set "CMAKE_TOOLCHAIN_ARGS="
+set "CMAKE_TRIPLET_ARGS="
 if exist "%BUILD_DIR%\CMakeCache.txt" (
     echo [INFO] Reusing generator and platform from %BUILD_DIR%\CMakeCache.txt
 ) else (
-    set "CMAKE_GENERATOR_ARGS=-G "Visual Studio 18 2026" -A x64"
+    REM No -G: CMake takes the newest Visual Studio installed. One that is not
+    REM installed is only refused after vcpkg has built every library.
+    set "CMAKE_GENERATOR_ARGS=-A x64"
     set "CMAKE_TOOLCHAIN_ARGS=-DCMAKE_TOOLCHAIN_FILE=vcpkg/scripts/buildsystems/vcpkg.cmake"
+    REM A new Release tree takes release libraries only: vcpkg builds each one
+    REM twice otherwise. A tree that exists keeps the libraries it has.
+    if /i "%BUILD_TYPE%"=="Release" set CMAKE_TRIPLET_ARGS=-DVCPKG_OVERLAY_TRIPLETS="%CD%\vcpkg-triplets\release-only"
+    call :free_space_gb
+    if !FREE_GB! LSS 25 (
+        echo [WARNING] This drive has !FREE_GB! GB free. A first build of a fresh clone needs
+        echo           about 25 GB, most of it for the vcpkg libraries.
+        echo.
+    )
 )
 
 REM The overlay folder as an absolute path: CMake keeps it as given, and a
@@ -178,6 +192,7 @@ REM rebuild that re-runs CMake by itself does so from the build folder.
 cmake -B "%BUILD_DIR%" -S . ^
     %CMAKE_GENERATOR_ARGS% ^
     %CMAKE_TOOLCHAIN_ARGS% ^
+    %CMAKE_TRIPLET_ARGS% ^
     -DCMAKE_BUILD_TYPE=%BUILD_TYPE% ^
     -DVCPKG_OVERLAY_PORTS="%CD%\vcpkg-ports" ^
     -DCYXWIZ_BUILD_ENGINE=%BUILD_ENGINE% ^
@@ -188,9 +203,16 @@ if %ERRORLEVEL% NEQ 0 (
     echo.
     echo [ERROR] CMake configuration failed!
     echo.
+    call :free_space_gb
+    if !FREE_GB! LSS 5 (
+        echo [ERROR] This drive has !FREE_GB! GB free, which is probably why: a library that
+        echo         runs out of space is reported as failed to build. Free some space and
+        echo         run the same command again; the libraries built so far are kept.
+        echo.
+    )
     echo Common fixes:
     echo   1. Run setup.bat to ensure vcpkg is installed
-    echo   2. Check that Visual Studio 2026 is installed
+    echo   2. Check that Visual Studio 2022 or 2026 is installed
     echo   3. Try: build.bat --clean
     echo.
     exit /b 1
@@ -289,35 +311,29 @@ echo ===========================================================================
 goto :eof
 
 REM ============================================================================
+REM Helper function: the free space of this drive
+REM ============================================================================
+:free_space_gb
+REM FREE_GB in whole GB, 999 when it cannot be read
+set FREE_GB=999
+for /f %%F in ('powershell -NoProfile -Command "$f=(Get-Item -LiteralPath .).PSDrive.Free; if($f -eq $null){999}else{[math]::Floor($f/1GB)}" 2^>nul') do set FREE_GB=%%F
+exit /b 0
+
+REM ============================================================================
 REM Helper function to calculate time difference
 REM ============================================================================
 :calculate_time
+REM %3 = the time from %1 to %2, two values of TIME ("17:05:09.41", " 8:05:09.41").
+REM 100 before each part keeps 08 and 09 from being read as octal numbers.
 setlocal
-set start=%~1
-set end=%~2
-
-REM Remove colons and decimals to get pure numbers
-set start=%start::=%
-set start=%start:.=%
-set start=%start: =0%
-
-set end=%end::=%
-set end=%end:.=%
-set end=%end: =0%
-
-REM Calculate difference in centiseconds
-set /a diff=%end%-%start%
-
-if %diff% LSS 0 set /a diff=%diff%+24000000
-
-REM Convert to seconds and minutes
-set /a seconds=%diff%/100
-set /a minutes=%seconds%/60
-set /a seconds=%seconds%%%60
-
-if %minutes% GTR 0 (
-    endlocal & set "%~3=%minutes% min %seconds% sec"
-) else (
-    endlocal & set "%~3=%seconds% sec"
-)
+set /a from=0, to=0
+for /f "tokens=1-3 delims=:., " %%a in ("%~1") do set /a "from=(100%%a %% 100)*3600 + (100%%b %% 100)*60 + 100%%c %% 100"
+for /f "tokens=1-3 delims=:., " %%a in ("%~2") do set /a "to=(100%%a %% 100)*3600 + (100%%b %% 100)*60 + 100%%c %% 100"
+set /a diff=to-from
+if %diff% LSS 0 set /a diff+=86400
+set /a hours=diff/3600, minutes=diff/60%%60, seconds=diff%%60
+set "text=%seconds% sec"
+if %diff% GEQ 60 set "text=%minutes% min %text%"
+if %hours% GTR 0 set "text=%hours% h %text%"
+endlocal & set "%~3=%text%"
 goto :eof

@@ -3,6 +3,7 @@
 // never as __pycache__ beside the imported .py files: the bundled Python in
 // the base is read-only and inventoried.
 #include "../src/core/user_folders.h"
+#include "shell_command_test_util.h"
 
 #include <pybind11/embed.h>
 
@@ -54,12 +55,11 @@ int main() {
 #ifdef _WIN32
     _putenv_s("PYTHONHOME", CYXWIZ_TEST_PYTHONHOME);
     _putenv_s("PYTHONDONTWRITEBYTECODE", "");
-    const fs::path python = fs::path(CYXWIZ_TEST_PYTHONHOME) / "python.exe";
 #else
     setenv("PYTHONHOME", CYXWIZ_TEST_PYTHONHOME, 1);
     unsetenv("PYTHONDONTWRITEBYTECODE");
-    const fs::path python = fs::path(CYXWIZ_TEST_PYTHONHOME) / "python3";
 #endif
+    const fs::path python = CYXWIZ_TEST_PYTHON_EXECUTABLE;
     {
         cyxwiz::ScopedUserFoldersOverrideForTesting folders(work / "profile");
         const fs::path prefix = cyxwiz::PythonBytecodeDir();
@@ -84,12 +84,9 @@ int main() {
         Check(HasBytecodeOf(prefix, "cyxwiz_pycache_probe"), "its bytecode is in the bytecode folder");
 
         // A Python the Engine starts (the Python check, venv, pip) inherits it.
-        std::string command = "\"" + python.string() + "\" \"" + (work / "child.py").string() + "\" \"" +
+        const std::string command = "\"" + python.string() + "\" \"" + (work / "child.py").string() + "\" \"" +
                               child_modules.string() + "\"";
-#ifdef _WIN32
-        command = "\"" + command + "\"";  // cmd /c drops the outer quotes
-#endif
-        Check(std::system(command.c_str()) == 0, "a child Python runs: " + python.string());
+        Check(cyxwiz::test::RunShellCommand(command) == 0, "a child Python runs: " + python.string());
         Check(!fs::exists(child_modules / "__pycache__"), "no __pycache__ beside the module a child Python imported");
         Check(HasBytecodeOf(prefix, "cyxwiz_child_probe"), "the child's bytecode is in the bytecode folder");
     }
