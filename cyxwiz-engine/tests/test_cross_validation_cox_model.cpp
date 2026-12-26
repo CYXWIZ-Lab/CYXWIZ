@@ -844,6 +844,18 @@ int main() {
         }
     }
     {
+        // A Data Split whose parts are made of whole classes: the folds are
+        // drawn from the rows, so it is refused, as a graph that trains is.
+        const auto document = Parse(StepsGraph("cox_rows", {CoxStep("x1,x2,x3", 0.1)},
+                                               {{"seed", "42"}, {"label_column", "variant"}, {"parts_of", "classes"}}));
+        const auto r =
+            cyxwiz::RunFittedModelCrossValidation(cyxwiz::CrossValidationGraph{document.nodes, document.links, roots}, {});
+        Check(!r.ok && r.error.find("keeps whole classes apart") != std::string::npos &&
+                  r.error.find("Parts are made of to Rows") != std::string::npos &&
+                  r.error.find("train the graph") == std::string::npos,
+              "a Data Split of whole classes: " + r.error);
+    }
+    {
         // A graph that trains (a loss after the Split) is not a fitted-model graph.
         auto hybrid = StepsGraph("cox_rows", {CoxStep("x1,x2,x3", 0.1)}, {{"seed", "42"}});
         hybrid["nodes"].push_back({{"id", 10}, {"type", static_cast<int>(gui::NodeType::CoxLoss)}, {"name", "Cox Loss"},

@@ -123,6 +123,15 @@ std::string FoldSettingsRefusal(const CrossValidationSettings& settings) {
     return "";
 }
 
+// A Data Split whose parts are made of whole classes: the folds are drawn
+// from the rows, so every class would be in every fold. `otherwise`: what
+// else the user can do, after the first way out.
+std::string WholeClassesFoldsRefusal(const char* otherwise) {
+    return std::string("this Data Split keeps whole classes apart, and cross-validation draws its folds from the rows, so "
+                       "every class would be in every fold: set the Data Split's Parts are made of to Rows") +
+           otherwise;
+}
+
 // The graph's split with the fold block of `plan`: a separate Test input
 // stays out of every fold (owner D10); the folds keep the shares of
 // `stratify_column` ("" none), their validation parts those of
@@ -382,11 +391,7 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
     if (!dataset || !dataset->GetArrowTable()) return fail("the prepared table is not in memory");
     if (config.sequence_batch.enabled)
         return fail("cross-validation trains tables of rows; token and sequence graphs are not supported yet");
-    // Folds are drawn from the rows: every class would be in every fold.
-    if (config.dataset_roles.policy.whole_classes)
-        return fail("this Data Split keeps whole classes apart, and cross-validation draws its folds from the rows, so "
-                    "every class would be in every fold: set the Data Split's Parts are made of to Rows, or train the "
-                    "graph once");
+    if (config.dataset_roles.policy.whole_classes) return fail(WholeClassesFoldsRefusal(", or train the graph once"));
     if (const std::string refusal = FoldSettingsRefusal(settings); !refusal.empty()) return fail(refusal);
     for (const double share : settings.train_shares)
         if (!(share > 0.0 && share <= 1.0)) return fail("each share of the training rows must be above 0 and at most 1");
@@ -940,6 +945,7 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     // fold block; a supplied Test input stays out of every fold.
     auto own = TrainingSplitPolicyOf(graph.nodes, graph.links, /*in_order_too=*/true);
     if (!own) return fail("the Data Split's rows cannot be marked for the folds (a supplied input with several Data Inputs)");
+    if (own->whole_classes) return fail(WholeClassesFoldsRefusal(""));
     if (own->validation_input >= 0)
         return fail("cross-validation carves each fold's rows from the training rows, and this Data Split takes a "
                     "separate Validation input: remove that input to cross-validate the graph (a separate Test input "

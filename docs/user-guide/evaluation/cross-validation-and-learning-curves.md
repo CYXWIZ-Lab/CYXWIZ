@@ -26,6 +26,9 @@ views of Data Studio's **Results** job.
 - The graph compiles and trains with **Train** (F5), or it trains nothing
   and its Data Split's rows come through a Cox Model (see
   [A Cox Model graph](#a-cox-model-graph)).
+- The Data Split's **Parts are made of** is **Rows**. With **Whole
+  classes** the run is refused: the folds are drawn from the rows, so every
+  class would be in every fold.
 - Train is not running: a cross-validation or learning-curve run waits
   while Train runs, and Train waits while one of them runs.
 
