@@ -591,6 +591,29 @@ void CheckEnvironmentOnlyPlugins() {
     }
 }
 
+// A plugin the Engine holds by its C++ class, which gives its environments through the same functions
+void CheckMixedPlugin() {
+    auto& manager = PluginManager::Instance();
+    const fs::path folder = PluginFolder("mixed", MIXED_PLUGIN, R"(["Training"])");
+    for (const bool old_way : {false, true}) {
+        if (old_way) std::ofstream(folder / "old_way.txt") << "yes";
+        const bool started = manager.LoadPlugin(folder) && manager.InitializePlugin("com.test.mixed");
+        const auto* plugin = manager.GetLoadedPlugin("com.test.mixed");
+        Check(started && plugin, "a plugin with environments beside its other parts starts");
+        PluginEnvironmentRegistry::Environment found;
+        const bool offered = PluginEnvironmentRegistry::Instance().Find("com.test.mixed:Counter-v0", found);
+        if (!old_way) {
+            Check(offered && plugin && plugin->skipped_nodes.empty(), "and offers its environment");
+            CheckTask("com.test.mixed:Counter-v0");
+        } else {
+            Check(!offered && plugin && plugin->skipped_nodes.size() == 1 &&
+                      plugin->skipped_nodes[0].find("not as an IEnvironmentProvider") != std::string::npos,
+                  "one that gives them as before plugin API 1.9 is told how to give them now");
+        }
+        manager.UnloadPlugin("com.test.mixed");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -599,6 +622,7 @@ int main() {
     CheckDamagedText();
     CheckWrongPlugins();
     CheckEnvironmentOnlyPlugins();
+    CheckMixedPlugin();
     std::error_code ignored;
     fs::remove_all(fs::temp_directory_path() / "cyxwiz_test_plugin_environment_api", ignored);
     if (failures) {

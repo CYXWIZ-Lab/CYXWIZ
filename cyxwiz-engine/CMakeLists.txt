@@ -3330,6 +3330,12 @@ foreach(_environment_plugin environment_plugin_c environment_plugin_cpp)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins")
 endforeach()
+# And one whose C++ class the Engine holds, as a plugin with panels or nodes
+add_library(environment_plugin_mixed SHARED tests/environment_plugin_mixed.cpp)
+target_link_libraries(environment_plugin_mixed PRIVATE cyxwiz-plugin-sdk)
+set_target_properties(environment_plugin_mixed PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins")
 add_executable(test_plugin_environment_api
     tests/test_plugin_environment_api.cpp
 )
@@ -3339,8 +3345,9 @@ target_link_libraries(test_plugin_environment_api PRIVATE cyxwiz-training-core c
 target_include_directories(test_plugin_environment_api PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
 target_compile_definitions(test_plugin_environment_api PRIVATE
     C_PLUGIN="$<TARGET_FILE:environment_plugin_c>"
-    CPP_PLUGIN="$<TARGET_FILE:environment_plugin_cpp>")
-add_dependencies(test_plugin_environment_api environment_plugin_c environment_plugin_cpp)
+    CPP_PLUGIN="$<TARGET_FILE:environment_plugin_cpp>"
+    MIXED_PLUGIN="$<TARGET_FILE:environment_plugin_mixed>")
+add_dependencies(test_plugin_environment_api environment_plugin_c environment_plugin_cpp environment_plugin_mixed)
 set_target_properties(test_plugin_environment_api PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME plugin_environment_api COMMAND test_plugin_environment_api)
 

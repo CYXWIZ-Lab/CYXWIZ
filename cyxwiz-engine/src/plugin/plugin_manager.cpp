@@ -596,6 +596,10 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
             if (!added("environments", PluginEnvironmentRegistry::Instance().Register(plugin_id, environments, lease)) ||
                 !added("task term kinds", PluginTaskRegistry::Instance().Register(plugin_id, environments, lease)))
                 return false;
+        } else if (!environments && instance->QueryInterface("IEnvironmentProvider")) {
+            // The author did as for the other interfaces: without this, nothing would show and nothing say why
+            plugin->skipped_nodes.push_back("Its environments: QueryInterface must return them through PluginEnvironments "
+                                            "(plugin/environment_plugin.h), not as an IEnvironmentProvider");
         }
 
         // Register nodes (with crash isolation)
