@@ -19,6 +19,7 @@ CyxWiz is free and open-source software under the [GNU Affero General Public Lic
 - [Current capability scope](#current-capability-scope)
 - [Current limitations](#current-limitations)
 - [Contributing and documentation](#contributing-and-documentation)
+- [Sponsor the project](#sponsor-the-project)
 - [Licence](#licence)
 
 ## What CyxWiz is
@@ -302,6 +303,10 @@ Keep changes scoped, preserve component boundaries (extend the shared backend in
 - [Known issues](KNOWN_ISSUES.md)
 - [Security policy](SECURITY.md)
 - [Support](SUPPORT.md)
+
+## Sponsor the project
+
+CyxWiz is free, and it stays the same for everyone: no feature is kept for sponsors. [Sponsors](https://github.com/sponsors/CYXWIZ-Lab) pay for test machines, hosting and development time, and get their name or logo on the project.
 
 ## Licence
 
