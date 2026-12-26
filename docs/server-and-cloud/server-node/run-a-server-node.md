@@ -122,6 +122,24 @@ Windows, Linux and macOS while the CMake option `CYXWIZ_BUILD_TUI` is on
 (the default). A client built with only one of the two interfaces starts
 that one, whichever is asked for.
 
+## How the node is doing
+
+The node says its state in one line, the same at the bottom left of the window
+and in the header of the terminal interface. Hover it in the window (or open
+**Settings** in the terminal) for the reason and what to do.
+
+| State | What it means | What to do |
+| --- | --- | --- |
+| Online and free | The central server answers; anyone with an account can reserve the machine | Nothing |
+| Training for someone | A job is here, or someone has the machine reserved, with the time it ends | Nothing; the job goes on also while the server is away |
+| Offline | The central server does not answer, with the time since when | Nothing: the node tries again every 10 seconds by itself |
+| Needs attention | No checked device, training switched off in the settings, or the central server refused the node, with its reason | What the state says: check the devices, change the setting, or **Apply** again |
+| Not set up | Signed in, and the machine is not offered to others: nothing lent yet, **Disconnect** was pressed, or the first try did not reach the server | Choose what you lend, then **Apply** |
+| Signed out | Nobody signed in, or the sign-in ran out | Sign in |
+
+"Online" is the server's last answer, at most 10 seconds old. While the server
+is away the log says so once, and then once an hour.
+
 ## How a reserved job runs
 
 1. A user reserves the node in the Engine (**Deploy > Connect to

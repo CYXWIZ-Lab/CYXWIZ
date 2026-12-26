@@ -199,6 +199,7 @@ void LoginPanel::PollDaemonStatus() {
         if (GetDaemonClient()->GetStatus(status)) {  // 3 s deadline inside
             cached_connected_to_central_ = status.connected_to_central;
             daemon_version_ = status.version;
+            node_status_ = status.node;
             if (status.auth_required && !cached_auth_required_) {
                 // The node may have missed this sign-in (it was not reachable then).
                 const std::string token = auth.GetJwtToken();
@@ -219,6 +220,7 @@ void LoginPanel::PollDaemonStatus() {
         }
     }
     cached_connected_to_central_ = false;
+    node_status_ = {};
 }
 
 void LoginPanel::PollHeartbeat() {

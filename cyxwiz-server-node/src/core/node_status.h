@@ -1,0 +1,79 @@
+// node_status.h - how this node is doing, in the words that its window, its
+// terminal and its commands all show, so that they never contradict each other.
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace cyxwiz::servernode::core {
+
+// What the node knows of its central server. "Connected" is the last answer,
+// not that it registered once.
+struct ServerLink {
+    enum class State {
+        NotJoined,     // it does not take part yet, or its owner took it out
+        Connected,
+        NotAnswering,  // unreachable, or too slow
+        SignInNeeded,  // the owner's sign-in ran out or was refused
+        Refused,       // it answers, and says no
+    };
+    State state = State::NotJoined;
+    std::string reason;      // the server's or the network's own words
+    std::int64_t since = 0;  // when this state began, in seconds since 1970; 0: from the start
+    bool operator==(const ServerLink&) const = default;
+};
+
+struct NodeFacts {
+    ServerLink link;
+    std::string server;           // its address, as the owner set it
+    bool signed_in = false;
+    bool training_allowed = true; // the owner's setting
+    std::string device;           // what the next job trains on; empty: none is known
+    bool device_verified = false; // and whether it passed this machine's check
+    int jobs = 0;                 // that wait, load their data or train
+    std::int64_t reserved_until = 0;  // 0: nobody has it reserved
+};
+
+enum class NodeState {
+    SignedOut,
+    NotSetUp,        // signed in, and nothing lent yet
+    NeedsAttention,  // only its owner can go on
+    Offline,         // goes on by itself
+    Online,          // and free
+    Training,        // for someone, or reserved by them
+};
+
+struct NodeStatus {
+    NodeState state = NodeState::SignedOut;
+    std::string title;      // "Online and free"
+    std::string text;       // why, and what it means
+    std::string next_step;  // what the owner can do; empty: nothing to do
+    std::int64_t since = 0;
+};
+
+NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now);
+
+// "20:52" of today, "25 Dec 20:52" of another day, in this machine's time
+std::string ClockTime(std::int64_t at, std::int64_t now);
+
+// "cloud.example.com" of "https://cloud.example.com:443"
+std::string ServerName(const std::string& address);
+
+// How often one thing is said while it lasts: when it begins, when its words
+// change, and once an hour.
+class SaidOnce {
+public:
+    bool Say(const std::string& words, std::int64_t now) {
+        if (words == words_ && now - said_ < 3600) return false;
+        words_ = words;
+        said_ = now;
+        return true;
+    }
+    void Over() { words_.clear(); }
+
+private:
+    std::string words_;
+    std::int64_t said_ = 0;
+};
+
+}  // namespace cyxwiz::servernode::core

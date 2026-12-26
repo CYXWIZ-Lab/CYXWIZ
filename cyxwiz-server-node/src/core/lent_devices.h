@@ -72,9 +72,11 @@ struct NodeDeviceMemory {
     cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
     int device_id = 0;
     std::uint64_t bytes = 0;
+    std::string name;
 };
 void SetNodeDeviceMemory(std::vector<NodeDeviceMemory> devices);
 std::uint64_t NodeDeviceBytes(cyxwiz::DeviceType type, int device_id);  // 0: not known
+std::string NodeDeviceName(cyxwiz::DeviceType type, int device_id);     // empty: not known
 
 // What the owner lends of that memory; all of it while nothing is chosen.
 std::uint64_t LentDeviceBytes(cyxwiz::DeviceType type, int device_id);

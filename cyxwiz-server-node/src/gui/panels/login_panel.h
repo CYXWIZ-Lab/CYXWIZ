@@ -4,6 +4,7 @@
 #pragma once
 
 #include "auth/auth_manager.h"
+#include "core/node_status.h"
 #include "core/sign_in_presentation.h"
 #include "gui/server_panel.h"
 #include "gui/server_probe.h"
@@ -20,6 +21,8 @@ public:
     LoginPanel();
     void Render() override;
     void Update() override;
+    // How the node is doing, as its daemon last said; no title: it did not answer
+    const core::NodeStatus& Status() const { return node_status_; }
 
     // Signed in, or working offline: the dashboard may show.
     bool IsLoggedIn() const;
@@ -113,6 +116,7 @@ private:
     bool cached_auth_required_ = false;
     std::string token_handed_over_;  // to a node that waits for a sign-in, once
     std::string daemon_version_;
+    core::NodeStatus node_status_;
 };
 
 }  // namespace cyxwiz::servernode::gui

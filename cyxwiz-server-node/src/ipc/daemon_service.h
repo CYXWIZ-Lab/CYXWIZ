@@ -1,6 +1,8 @@
 // daemon_service.h - gRPC service for daemon management (IPC)
 #pragma once
 
+#include "core/node_status.h"
+
 #include <grpcpp/grpcpp.h>
 #include <daemon.grpc.pb.h>
 #include <memory>
@@ -28,12 +30,15 @@ namespace ipc {
 using EndDaemon = std::function<void(bool again)>;
 // Stops a job for the node's owner; false: there is no such job
 using StopJob = std::function<bool(const std::string& job_id)>;
+// When the last running reservation ends (Unix time); 0: none runs
+using ReservedUntil = std::function<std::int64_t()>;
 
 class DaemonServiceImpl final : public cyxwiz::daemon::DaemonService::Service {
 public:
     DaemonServiceImpl(
         const std::string& node_id,
         StopJob stop_job,
+        ReservedUntil reserved_until,
         DeploymentManager* deployment_manager,
         NodeClient* node_client,
         core::MetricsCollector* metrics,
@@ -44,6 +49,9 @@ public:
     ~DaemonServiceImpl();
 
     void SetEndDaemon(EndDaemon end);
+
+    // How the node is doing now
+    core::NodeStatus Status() const;
 
     // Start the gRPC server
     bool Start(const std::string& address);
@@ -171,6 +179,7 @@ public:
 private:
     std::string node_id_;
     StopJob stop_job_;
+    ReservedUntil reserved_until_;
     DeploymentManager* deployment_manager_;
     NodeClient* node_client_;
     core::MetricsCollector* metrics_;

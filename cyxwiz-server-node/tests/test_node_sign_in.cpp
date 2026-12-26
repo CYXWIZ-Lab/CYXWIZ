@@ -9,12 +9,15 @@
 
 #include <grpcpp/grpcpp.h>
 #include <node.grpc.pb.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 
@@ -39,6 +42,7 @@ public:
     std::atomic<int> accepted{0};
     std::atomic<int> refused{0};
     std::atomic<bool> other_owner{false};  // the machine belongs to another account
+    std::atomic<bool> unknown{false};      // it lost its list of nodes
     // While held, a heartbeat waits before it is answered.
     std::atomic<bool> hold{false};
     std::atomic<bool> waiting{false};
@@ -65,6 +69,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             ok = token == "Bearer " + good;
         }
+        if (unknown) return {grpc::StatusCode::NOT_FOUND, "Node node-1 is not registered"};
         while (hold) {
             waiting = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -96,9 +101,9 @@ struct RunningCentral {
     FakeCentral service;
     int port = 0;
     std::unique_ptr<grpc::Server> server;
-    RunningCentral() {
+    explicit RunningCentral(int on_port = 0) {
         grpc::ServerBuilder builder;
-        builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+        builder.AddListeningPort("127.0.0.1:" + std::to_string(on_port), grpc::InsecureServerCredentials(), &port);
         builder.RegisterService(&service);
         server = builder.BuildAndStart();
     }
@@ -128,7 +133,7 @@ TEST_CASE("A node goes back online after its owner signs in again", "[sign_in]")
     NodeClient node(central.Address(), "node-1");
     node.SetAuthApiUrl("http://127.0.0.1:1/api");
     REQUIRE(node.SignIn(first));
-    REQUIRE(node.Register());
+    REQUIRE(node.RegisterWithAllocations({}));
     REQUIRE(node.StartHeartbeat(1));
     REQUIRE(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));
     CHECK_FALSE(node.NeedsSignIn());
@@ -154,7 +159,7 @@ TEST_CASE("A sign-in that ran out is said once and not sent", "[sign_in]") {
     node.SetAuthToken(Token("ada", std::chrono::hours(-1)));
     CHECK_FALSE(node.RefreshAuthTokenIfDue());
     CHECK(node.NeedsSignIn());
-    REQUIRE(node.Register());
+    REQUIRE(node.RegisterWithAllocations({}));
     REQUIRE(node.StartHeartbeat(1));
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
     CHECK(central.service.refused == 0);
@@ -166,7 +171,7 @@ TEST_CASE("A late refusal of the old sign-in does not undo the new one", "[sign_
     RunningCentral central;
     NodeClient node(central.Address(), "node-1");
     node.SetAuthToken(Token("ada"));
-    REQUIRE(node.Register());
+    REQUIRE(node.RegisterWithAllocations({}));
     central.service.hold = true;
     std::thread beat([&] { node.SendHeartbeat(); });
     REQUIRE(Within(std::chrono::seconds(5), [&] { return central.service.waiting.load(); }));
@@ -194,7 +199,7 @@ TEST_CASE("Another account's sign-in does not take a working node", "[sign_in]")
     central.service.Accept(ada);
     NodeClient node(central.Address(), "node-1");
     REQUIRE(node.SignIn(ada));
-    REQUIRE(node.Register());
+    REQUIRE(node.RegisterWithAllocations({}));
 
     CHECK_FALSE(node.SignIn(Token("bob")));
     CHECK(node.CurrentToken() == ada);
@@ -219,11 +224,93 @@ TEST_CASE("Why the server refused a node reaches its owner", "[sign_in]") {
         CHECK_FALSE(node.RegisterWithAllocations({}, &refusal));
         CHECK(refusal == "This node is registered to another account");
         CHECK_FALSE(node.IsRegistered());
+        CHECK(node.Link().state == cyxwiz::servernode::core::ServerLink::State::Refused);
+        CHECK(node.Link().reason == refusal);
     }
     refusal.clear();
     NodeClient alone("127.0.0.1:1", "node-1");  // nobody answers: no refusal
     CHECK_FALSE(alone.RegisterWithAllocations({}, &refusal));
     CHECK(refusal.empty());
+    CHECK(alone.Link().state == cyxwiz::servernode::core::ServerLink::State::NotJoined);
+    CHECK(alone.Link().reason == "127.0.0.1 did not answer.");
+}
+
+TEST_CASE("The node knows when its server is away, and says it once", "[sign_in]") {
+    using Link = cyxwiz::servernode::core::ServerLink::State;
+    std::ostringstream log;
+    const auto before = spdlog::default_logger();
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>("test", std::make_shared<spdlog::sinks::ostream_sink_mt>(log)));
+    const auto ada = Token("ada");
+    int port = 0;
+    {
+        auto central = std::make_unique<RunningCentral>();
+        port = central->port;
+        central->service.Accept(ada);
+        NodeClient node(central->Address(), "node-1");
+        node.SetAuthApiUrl("http://127.0.0.1:1/api");
+        CHECK(node.Link().state == Link::NotJoined);
+        std::atomic<int> lost{0};
+        node.SetConnectionLostCallback([&] { ++lost; });
+        node.SetAuthToken(ada);
+        REQUIRE(node.RegisterWithAllocations({}));
+        CHECK(node.Link().state == Link::Connected);
+        CHECK(node.Link().since > 0);
+        REQUIRE(node.StartHeartbeat(1));
+        REQUIRE(Within(std::chrono::seconds(5), [&] { return central->service.accepted > 1; }));
+
+        central.reset();
+        REQUIRE(Within(std::chrono::seconds(8), [&] { return node.Link().state == Link::NotAnswering; }));
+        CHECK(node.IsRegistered());  // it goes on by itself
+        const auto since = node.Link().since;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        CHECK(node.Link().since == since);
+        CHECK(lost == 1);
+
+        central = std::make_unique<RunningCentral>(port);
+        REQUIRE(central->server);
+        central->service.Accept(ada);
+        CHECK(Within(std::chrono::seconds(20), [&] { return node.Link().state == Link::Connected; }));
+
+        central->service.unknown = true;
+        CHECK(Within(std::chrono::seconds(5), [&] { return node.Link().state == Link::Refused; }));
+        CHECK(node.Link().reason == "Node node-1 is not registered");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        node.Disconnect();
+        CHECK(node.Link().state == Link::NotJoined);
+    }
+    spdlog::set_default_logger(before);
+    const auto count = [text = log.str()](const std::string& words) {
+        int found = 0;
+        for (auto at = text.find(words); at != std::string::npos; at = text.find(words, at + 1)) ++found;
+        return found;
+    };
+    CHECK(count("does not answer") == 1);
+    CHECK(count("answers again") == 1);
+    CHECK(count("refused this node: Node node-1 is not registered") == 1);
+}
+
+TEST_CASE("A new sign-in counts at once", "[sign_in]") {
+    using Link = cyxwiz::servernode::core::ServerLink::State;
+    RunningCentral central;
+    const auto first = Token("ada");
+    central.service.Accept(first);
+    NodeClient node(central.Address(), "node-1");
+    node.SetAuthApiUrl("http://127.0.0.1:1/api");
+    node.SetAuthToken(first);
+    REQUIRE(node.RegisterWithAllocations({}));
+    REQUIRE(node.StartHeartbeat(60));
+    REQUIRE(Within(std::chrono::seconds(5), [&] { return central.service.accepted == 1; }));
+    central.service.Accept("nothing");
+    CHECK_FALSE(node.SendHeartbeat());
+    CHECK(node.Link().state == Link::SignInNeeded);
+
+    const auto second = Token("ada");
+    central.service.Accept(second);
+    REQUIRE(node.SignIn(second));
+    CHECK(Within(std::chrono::seconds(5), [&] { return node.Link().state == Link::Connected; }));  // not after a minute
+    const auto start = std::chrono::steady_clock::now();
+    node.Disconnect();  // and it does not wait for the next one either
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
 }
 
 TEST_CASE("Going online twice keeps one heartbeat", "[sign_in]") {
@@ -232,7 +319,7 @@ TEST_CASE("Going online twice keeps one heartbeat", "[sign_in]") {
     central.service.Accept(ada);
     NodeClient node(central.Address(), "node-1");
     node.SetAuthToken(ada);
-    REQUIRE(node.Register());
+    REQUIRE(node.RegisterWithAllocations({}));
     REQUIRE(node.StartHeartbeat(1));
     CHECK(node.StartHeartbeat(1));  // a second Apply; this ended the daemon before
     CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));

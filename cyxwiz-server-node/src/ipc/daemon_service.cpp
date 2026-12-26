@@ -24,6 +24,7 @@
 
 #include <spdlog/spdlog.h>
 #include <chrono>
+#include <ctime>
 #include <thread>
 #include <functional>
 
@@ -37,6 +38,7 @@ using namespace cyxwiz::daemon;
 DaemonServiceImpl::DaemonServiceImpl(
     const std::string& node_id,
     StopJob stop_job,
+    ReservedUntil reserved_until,
     DeploymentManager* deployment_manager,
     NodeClient* node_client,
     core::MetricsCollector* metrics,
@@ -44,6 +46,7 @@ DaemonServiceImpl::DaemonServiceImpl(
     core::ConfigManager* config)
     : node_id_(node_id)
     , stop_job_(std::move(stop_job))
+    , reserved_until_(std::move(reserved_until))
     , deployment_manager_(deployment_manager)
     , node_client_(node_client)
     , metrics_(metrics)
@@ -98,6 +101,24 @@ void DaemonServiceImpl::Stop() {
 // Status & Metrics
 // ============================================================================
 
+core::NodeStatus DaemonServiceImpl::Status() const {
+    core::NodeFacts facts;
+    if (node_client_) {
+        facts.link = node_client_->Link();
+        facts.server = node_client_->ServerAddress();
+        facts.signed_in = node_client_->HasAuthToken();
+    }
+    facts.training_allowed = JobLimits().takes_jobs;
+    if (const auto route = NodeJobRoute()) {
+        facts.device = core::NodeDeviceName(route->type, route->device_id);
+        if (facts.device.empty()) facts.device = cyxwiz::ExecutionDeviceSelectionBackendName(route->type);
+        facts.device_verified = JobRouteVerified(*route);
+    }
+    facts.jobs = static_cast<int>(core::JobsOfThisNode().List(false).size());
+    if (reserved_until_) facts.reserved_until = reserved_until_();
+    return core::StatusOf(facts, static_cast<std::int64_t>(std::time(nullptr)));
+}
+
 grpc::Status DaemonServiceImpl::GetStatus(
     grpc::ServerContext* /*context*/,
     const GetStatusRequest* /*request*/,
@@ -106,14 +127,22 @@ grpc::Status DaemonServiceImpl::GetStatus(
     response->set_node_id(node_id_);
     response->set_version(cyxwiz::GetVersionString());
 
-    // A refused sign-in comes first: a registered node is offline without one
-    if (node_client_ && node_client_->NeedsSignIn()) {
-        response->set_central_server_status(ConnectionStatus::CONNECTION_STATUS_AUTH_REQUIRED);
-    } else if (node_client_ && node_client_->IsRegistered()) {
-        response->set_central_server_status(ConnectionStatus::CONNECTION_STATUS_CONNECTED);
-    } else {
-        response->set_central_server_status(ConnectionStatus::CONNECTION_STATUS_DISCONNECTED);
-    }
+    const auto link = node_client_ ? node_client_->Link().state : core::ServerLink::State::NotJoined;
+    response->set_central_server_status(
+        link == core::ServerLink::State::SignInNeeded ? ConnectionStatus::CONNECTION_STATUS_AUTH_REQUIRED
+        : link == core::ServerLink::State::Connected  ? ConnectionStatus::CONNECTION_STATUS_CONNECTED
+                                                      : ConnectionStatus::CONNECTION_STATUS_DISCONNECTED);
+
+    const auto status = Status();
+    auto* node = response->mutable_node();
+    // The message's states are these, after "unspecified"
+    static_assert(static_cast<int>(core::NodeState::SignedOut) + 1 == NODE_STATE_SIGNED_OUT &&
+                  static_cast<int>(core::NodeState::Training) + 1 == NODE_STATE_TRAINING);
+    node->set_state(static_cast<NodeState>(static_cast<int>(status.state) + 1));
+    node->set_title(status.title);
+    node->set_text(status.text);
+    node->set_next_step(status.next_step);
+    node->set_since(status.since);
 
     // Uptime
     auto now = std::chrono::system_clock::now().time_since_epoch().count();

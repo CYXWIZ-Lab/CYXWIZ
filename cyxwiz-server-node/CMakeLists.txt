@@ -91,6 +91,7 @@ set(DAEMON_SOURCES
     src/model_loader.cpp
     src/core/lent_devices.cpp
     src/core/node_jobs.cpp
+    src/core/node_status.cpp
     src/node_client.cpp
     src/node_service.cpp
     src/job_execution_service.cpp
@@ -420,6 +421,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/job_executor.cpp
         src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
+        src/core/node_status.cpp
         src/node_client.cpp
         src/node_doctor.cpp
         src/node_service.cpp
@@ -582,7 +584,14 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_features(test_node_jobs PRIVATE cxx_std_20)
     add_test(NAME test_node_jobs COMMAND test_node_jobs)
 
-    # What the daemon answers the window: its jobs, a stop, a restart
+    # How the node says it is doing
+    add_executable(test_node_status tests/test_node_status.cpp src/core/node_status.cpp)
+    target_include_directories(test_node_status PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(test_node_status PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
+    target_compile_features(test_node_status PRIVATE cxx_std_20)
+    add_test(NAME test_node_status COMMAND test_node_status)
+
+    # What the daemon answers the window: its state, its jobs, a stop, a restart
     add_executable(test_daemon_service
         tests/test_daemon_service.cpp
         ${IPC_SERVER_SOURCES}
@@ -592,6 +601,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/core/node_log.cpp
         src/deployment_manager.cpp
         src/model_loader.cpp
+        src/core/node_status.cpp
         src/node_client.cpp
         ${SHARED_CORE_SOURCES}
     )
@@ -649,6 +659,7 @@ if(CYXWIZ_BUILD_TESTS)
         tests/test_node_sign_in.cpp
         src/core/lent_devices.cpp
         src/core/node_jobs.cpp
+        src/core/node_status.cpp
         src/node_client.cpp
         src/node_doctor.cpp
         ${SHARED_CORE_SOURCES}
@@ -735,6 +746,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/job_executor.cpp
         src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
+        src/core/node_status.cpp
         src/node_client.cpp
         src/auth/p2p_jwt_validator.cpp
         ${SHARED_CORE_SOURCES}

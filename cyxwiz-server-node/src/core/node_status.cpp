@@ -1,0 +1,140 @@
+#include "core/node_status.h"
+
+#include <ctime>
+
+namespace cyxwiz::servernode::core {
+
+namespace {
+
+std::tm Local(std::int64_t at) {
+    const auto time = static_cast<std::time_t>(at);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &time);
+#else
+    localtime_r(&time, &local);
+#endif
+    return local;
+}
+
+// "it said no" and "it said no." both end as one sentence
+std::string Sentence(std::string words) {
+    if (!words.empty() && words.back() != '.' && words.back() != '!' && words.back() != '?') words += '.';
+    return words;
+}
+
+std::string NotAnswering(const NodeFacts& facts, std::int64_t now) {
+    std::string text = ServerName(facts.server) + " does not answer";
+    if (facts.link.since > 0) text += " since " + ClockTime(facts.link.since, now);
+    return text + ".";
+}
+
+}  // namespace
+
+std::string ClockTime(std::int64_t at, std::int64_t now) {
+    const auto then = Local(at), today = Local(now);
+    char text[32];
+    const bool same_day = then.tm_yday == today.tm_yday && then.tm_year == today.tm_year;
+    std::strftime(text, sizeof(text), same_day ? "%H:%M" : "%d %b %H:%M", &then);
+    return text;
+}
+
+std::string ServerName(const std::string& address) {
+    const auto scheme = address.find("://");
+    std::string name = scheme == std::string::npos ? address : address.substr(scheme + 3);
+    name = name.substr(0, name.find('/'));
+    if (name.rfind('[', 0) == 0) return name.substr(0, name.find(']') + 1);  // [::1]:50051
+    const auto colon = name.find(':');
+    if (colon != std::string::npos && name.find(':', colon + 1) == std::string::npos) name.resize(colon);
+    return name.empty() ? "The server" : name;
+}
+
+NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
+    using Link = ServerLink::State;
+    const auto& link = facts.link;
+    NodeStatus status;
+    status.since = link.since;
+
+    // Someone's job goes on whatever happens to the server, so it comes first
+    if (facts.jobs > 0 || facts.reserved_until > now) {
+        status.state = NodeState::Training;
+        status.title = "Training for someone";
+        status.since = 0;
+        if (facts.reserved_until > now) {
+            status.text = "This machine is reserved until " + ClockTime(facts.reserved_until, now) + " and " +
+                          (facts.jobs == 0   ? "waits for its next job."
+                           : facts.jobs == 1 ? "has one job."
+                                             : "has " + std::to_string(facts.jobs) + " jobs.");
+        } else {
+            status.text = facts.jobs == 1 ? "One job is on this machine."
+                                          : std::to_string(facts.jobs) + " jobs are on this machine.";
+        }
+        if (link.state == Link::NotAnswering) {
+            status.text += " " + NotAnswering(facts, now) + " The job goes on.";
+        } else if (link.state == Link::SignInNeeded) {
+            status.text += " Your sign-in ran out; the job goes on.";
+            status.next_step = "Sign in again.";
+        }
+        return status;
+    }
+
+    if (link.state == Link::SignInNeeded) {
+        status.state = NodeState::SignedOut;
+        status.title = "Signed out";
+        status.text = "Your sign-in ran out, so nobody can reserve this machine.";
+        status.next_step = "Sign in again.";
+        return status;
+    }
+    if (!facts.signed_in) {
+        status.state = NodeState::SignedOut;
+        status.title = "Signed out";
+        status.text = "Nobody can reserve this machine.";
+        status.next_step = "Sign in with your CyxWiz account.";
+        return status;
+    }
+
+    status.state = NodeState::NeedsAttention;
+    status.title = "Needs attention";
+    if (!facts.training_allowed) {
+        status.text = "Training is switched off in the settings, so this node refuses every job.";
+        status.next_step = "Switch it on in the settings.";
+        return status;
+    }
+    if (!facts.device_verified) {
+        status.text = facts.device.empty()
+                          ? "No device of this machine passed its check yet, so this node refuses every job."
+                          : "Jobs would train on " + facts.device +
+                                ", which has not passed its check on this machine. Until then this node refuses them.";
+        status.next_step = "Check the devices.";
+        return status;
+    }
+    if (link.state == Link::Refused) {
+        status.text = ServerName(facts.server) + " refused this node: " + Sentence(link.reason);
+        status.next_step = "Apply your choice of devices again.";
+        return status;
+    }
+
+    switch (link.state) {
+        case Link::NotAnswering:
+            status.state = NodeState::Offline;
+            status.title = "Offline";
+            status.text = NotAnswering(facts, now) +
+                          " The node tries again by itself. Nobody can reserve this machine until it answers.";
+            break;
+        case Link::Connected:
+            status.state = NodeState::Online;
+            status.title = "Online and free";
+            status.text = "Ready for the next job. People with a CyxWiz account can reserve this machine; the node takes "
+                          "their job by itself.";
+            break;
+        default:
+            status.state = NodeState::NotSetUp;
+            status.title = "Not set up";
+            status.text = "This machine is not offered to others.";
+            if (!link.reason.empty()) status.text += " The last try failed: " + Sentence(link.reason);
+            status.next_step = "Choose what you lend, then apply it.";
+    }
+    return status;
+}
+
+}  // namespace cyxwiz::servernode::core

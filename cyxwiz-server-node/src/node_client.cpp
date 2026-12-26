@@ -415,54 +415,31 @@ NodeClient::~NodeClient() {
     StopHeartbeat();
 }
 
-bool NodeClient::Register() {
-    spdlog::info("Registering node {} with Central Server...", node_id_);
-
-    // Detect hardware capabilities
-    auto node_info = HardwareDetector::DetectHardwareInfo(node_id_);
-
-    // Create registration request
-    protocol::RegisterNodeRequest request;
-    *request.mutable_info() = node_info;
-    request.set_authentication_token(CurrentToken());  // JWT from user login
-    request.set_public_key("");            // TODO: Implement crypto
-
-    // Send registration request
-    protocol::RegisterNodeResponse response;
-    grpc::ClientContext context;
-
-    // Set timeout
-    auto deadline = std::chrono::system_clock::now() + std::chrono::seconds(10);
-    context.set_deadline(deadline);
-
-    // Add auth header to gRPC metadata
-    AddAuthMetadata(context);
-
-    grpc::Status status = stub_->RegisterNode(&context, request, &response);
-
-    if (status.ok()) {
-        if (response.status() == protocol::STATUS_SUCCESS) {
-            {
-                std::lock_guard<std::mutex> lock(node_id_mutex_);
-                node_id_ = response.node_id();
-            }
-            session_token_ = response.session_token();
-            is_registered_ = true;
-
-            spdlog::info("Node registered successfully!");
-            spdlog::info("  Node ID: {}", node_id_);
-            spdlog::info("  Session token: received ({} characters)", session_token_.size());
-            return true;
-        } else {
-            spdlog::error("Registration failed: {}",
-                         response.has_error() ? response.error().message() : "Unknown error");
-            return false;
+void NodeClient::SetAuthToken(const std::string& token) {
+    {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        auth_token_ = token;
+        needs_sign_in_ = false;
+        if (Link().state == core::ServerLink::State::SignInNeeded) {
+            SetLink(is_registered_ ? core::ServerLink::State::NotAnswering : core::ServerLink::State::NotJoined);
         }
-    } else {
-        spdlog::error("gRPC error during registration: {} (code: {})",
-                     status.error_message(), static_cast<int>(status.error_code()));
-        return false;
     }
+    BeatNow();
+}
+
+void NodeClient::SetLink(core::ServerLink::State state, const std::string& reason) {
+    std::lock_guard<std::mutex> lock(link_mutex_);
+    if (link_.state != state) link_.since = static_cast<std::int64_t>(std::time(nullptr));
+    link_.state = state;
+    link_.reason = reason;
+}
+
+void NodeClient::BeatNow() {
+    {
+        std::lock_guard<std::mutex> lock(heartbeat_due_mutex_);
+        heartbeat_due_now_ = true;
+    }
+    heartbeat_due_.notify_all();
 }
 
 bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& allocations, std::string* refusal) {
@@ -546,6 +523,7 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
     context.set_deadline(deadline);
 
     // Add auth header to gRPC metadata
+    const std::string token = CurrentToken();
     AddAuthMetadata(context);
 
     grpc::Status status = stub_->RegisterNode(&context, request, &response);
@@ -558,6 +536,7 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
             }
             session_token_ = response.session_token();
             is_registered_ = true;
+            if (!NeedsSignIn()) SetLink(core::ServerLink::State::Connected);
 
             spdlog::info("Node registered successfully with device allocations!");
             spdlog::info("  Node ID: {}", node_id_);
@@ -566,16 +545,23 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
         } else {
             const std::string reason = response.has_error() ? response.error().message() : "Unknown error";
             spdlog::error("Registration with allocations failed: {}", reason);
+            if (!is_registered_) SetLink(core::ServerLink::State::Refused, reason);
             if (refusal) *refusal = reason;
             return false;
         }
     } else {
         spdlog::error("gRPC error during registration with allocations: {} (code: {})",
                      status.error_message(), static_cast<int>(status.error_code()));
-        if (refusal && status.error_code() != grpc::StatusCode::UNAVAILABLE &&
-            status.error_code() != grpc::StatusCode::DEADLINE_EXCEEDED) {
-            *refusal = status.error_message();
+        const bool answered = status.error_code() != grpc::StatusCode::UNAVAILABLE &&
+                              status.error_code() != grpc::StatusCode::DEADLINE_EXCEEDED;
+        if (status.error_code() == grpc::StatusCode::UNAUTHENTICATED) {
+            SignInRefused(token, status.error_message());
+        } else if (!is_registered_) {
+            // It does not try again by itself, so this is not "offline"
+            SetLink(answered ? core::ServerLink::State::Refused : core::ServerLink::State::NotJoined,
+                    answered ? status.error_message() : core::ServerName(central_server_address_) + " did not answer.");
         }
+        if (refusal && answered) *refusal = status.error_message();
         return false;
     }
 }
@@ -590,6 +576,10 @@ bool NodeClient::StartHeartbeat(int interval_seconds) {
 
     heartbeat_interval_seconds_ = interval_seconds;
     should_stop_heartbeat_ = false;
+    {
+        std::lock_guard<std::mutex> due(heartbeat_due_mutex_);
+        heartbeat_due_now_ = false;
+    }
 
     heartbeat_thread_ = std::thread([this]() { HeartbeatLoop(); });
 
@@ -600,9 +590,9 @@ bool NodeClient::StartHeartbeat(int interval_seconds) {
 void NodeClient::StopHeartbeat() {
     std::lock_guard<std::mutex> lock(heartbeat_mutex_);
     should_stop_heartbeat_ = true;
-    if (heartbeat_thread_.joinable()) {
-        heartbeat_thread_.join();
-    }
+    if (!heartbeat_thread_.joinable()) return;
+    BeatNow();
+    heartbeat_thread_.join();
     spdlog::info("Heartbeat stopped");
 }
 
@@ -610,6 +600,7 @@ void NodeClient::Disconnect() {
     StopHeartbeat();
     is_registered_ = false;
     session_token_.clear();
+    SetLink(core::ServerLink::State::NotJoined);
     spdlog::info("NodeClient disconnected from Central Server");
 }
 
@@ -650,21 +641,31 @@ bool NodeClient::SendHeartbeat() {
 
     grpc::Status status = stub_->Heartbeat(&context, request, &response);
 
-    if (status.ok() && response.status() == protocol::STATUS_SUCCESS) {
-        spdlog::debug("Heartbeat sent successfully");
-        {
-            std::lock_guard<std::mutex> lock(token_mutex_);
-            if (auth_token_ == token) needs_sign_in_ = false;
-        }
-        return response.keep_alive();
-    } else {
-        if (status.error_code() == grpc::StatusCode::UNAUTHENTICATED) {
-            SignInRefused(token, status.error_message());
-        } else {
-            spdlog::warn("Heartbeat failed: {}", status.error_message());
-        }
-        return false;
+    if (status.ok() && response.status() == protocol::STATUS_SUCCESS && response.keep_alive()) {
+        std::lock_guard<std::mutex> lock(token_mutex_);
+        if (auth_token_ == token) needs_sign_in_ = false;
+        if (!needs_sign_in_) SetLink(core::ServerLink::State::Connected);
+        return true;
     }
+    switch (status.error_code()) {
+        case grpc::StatusCode::UNAUTHENTICATED:
+            SignInRefused(token, status.error_message());
+            break;
+        case grpc::StatusCode::OK:
+            SetLink(core::ServerLink::State::Refused,
+                    response.has_error() ? response.error().message() : "It does not keep this node.");
+            break;
+        case grpc::StatusCode::NOT_FOUND:
+        case grpc::StatusCode::PERMISSION_DENIED:
+        case grpc::StatusCode::INVALID_ARGUMENT:
+        case grpc::StatusCode::FAILED_PRECONDITION:
+        case grpc::StatusCode::UNIMPLEMENTED:
+            SetLink(core::ServerLink::State::Refused, status.error_message());
+            break;
+        default:  // away, too slow, or in trouble itself: that passes
+            SetLink(core::ServerLink::State::NotAnswering, status.error_message());
+    }
+    return false;
 }
 
 void NodeClient::SetActiveJobs(const std::vector<std::string>& job_ids) {
@@ -696,6 +697,7 @@ void NodeClient::SignInRefused(const std::string& token, const std::string& reas
         // An answer to a token the owner has replaced since, or said already.
         if (auth_token_ != token || needs_sign_in_) return;
         needs_sign_in_ = true;
+        SetLink(core::ServerLink::State::SignInNeeded, reason);
     }
     spdlog::error("The sign-in is no longer valid ({}). The node is offline until you sign in again in the Server Node app.",
                   reason);
@@ -725,58 +727,34 @@ bool NodeClient::RefreshAuthTokenIfDue() {
 }
 
 void NodeClient::HeartbeatLoop() {
-    spdlog::debug("Heartbeat loop started");
-
-    bool was_connected = true;  // Track previous connection state
-    int consecutive_failures = 0;
+    using Link = core::ServerLink::State;
+    const std::string server = core::ServerName(central_server_address_);
+    bool was_connected = true;
+    core::SaidOnce said;
 
     while (!should_stop_heartbeat_) {
         const bool worth_sending = RefreshAuthTokenIfDue() || !HasAuthToken();
-        bool heartbeat_success = worth_sending && SendHeartbeat();
-
-        if (!heartbeat_success) {
-            consecutive_failures++;
-
-            // First failure - connection lost
-            if (was_connected) {
-                spdlog::error("Connection to Central Server lost!");
-                spdlog::warn("Attempting to reconnect...");
-                was_connected = false;
-
-                // Notify listeners that connection was lost
-                if (connection_lost_callback_) {
-                    spdlog::info("Notifying listeners of connection loss...");
-                    connection_lost_callback_();
-                }
-            } else {
-                // Subsequent failures - only log periodically to avoid spam
-                if (consecutive_failures % 6 == 0 && !NeedsSignIn()) {  // Every minute (6 x 10s)
-                    spdlog::warn("Still attempting to reconnect to Central Server... ({} attempts)", consecutive_failures);
-                }
-            }
+        if (worth_sending && SendHeartbeat()) {
+            if (!was_connected) spdlog::info("{} answers again; this node is online", server);
+            was_connected = true;
+            said.Over();
         } else {
-            // Heartbeat succeeded
-            if (!was_connected) {
-                // Connection restored!
-                spdlog::info("========================================");
-                spdlog::info("Connection to Central Server RESTORED!");
-                spdlog::info("  Node ID: {}", node_id_);
-                spdlog::info("  Server: {}", central_server_address_);
-                spdlog::info("  After {} failed attempts", consecutive_failures);
-                spdlog::info("========================================");
-                was_connected = true;
-                consecutive_failures = 0;
-            }
+            if (was_connected && connection_lost_callback_) connection_lost_callback_();
+            was_connected = false;
+            const auto link = this->Link();
+            const auto now = static_cast<std::int64_t>(std::time(nullptr));
+            if (link.state == Link::NotAnswering && said.Say("away", now)) {
+                spdlog::warn("{} does not answer ({}). Trying again every {} seconds", server, link.reason,
+                             heartbeat_interval_seconds_);
+            } else if (link.state == Link::Refused && said.Say(link.reason, now)) {
+                spdlog::error("{} refused this node: {}", server, link.reason);
+            }  // SignInRefused has said the third case
         }
 
-        // Sleep for interval
-        for (int i = 0; i < heartbeat_interval_seconds_; ++i) {
-            if (should_stop_heartbeat_) break;
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-        }
+        std::unique_lock<std::mutex> lock(heartbeat_due_mutex_);
+        heartbeat_due_.wait_for(lock, std::chrono::seconds(heartbeat_interval_seconds_), [this] { return heartbeat_due_now_; });
+        heartbeat_due_now_ = false;
     }
-
-    spdlog::debug("Heartbeat loop stopped");
 }
 
 // ============================================================================

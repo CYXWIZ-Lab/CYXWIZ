@@ -1,9 +1,10 @@
 // The daemon's own answers to the window, the terminal and the commands, asked
-// through the client they use: the node's jobs, a stop, and a restart.
+// through the client they use: how it is doing, its jobs, a stop, a restart.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -13,6 +14,7 @@
 #include "core/node_jobs.h"
 #include "ipc/daemon_client.h"
 #include "ipc/daemon_service.h"
+#include "node_client.h"
 
 // daemon_main.cpp has the real one
 std::function<void(const std::string&, const std::string&)> g_save_node_id_callback;
@@ -43,19 +45,21 @@ void Trains(const std::string& id, int epochs) {
 
 // A daemon without a central server, models or settings, and its client.
 struct Daemon {
+    NodeClient server;  // the central server, as the daemon knows it
+    std::int64_t reserved_until = 0;
     std::vector<std::string> stopped;
     int ended = 0, again = 0;
     ipc::DaemonServiceImpl service;
     ipc::DaemonClient client;
 
     Daemon()
-        : service("node", [this](const std::string& id) {
+        : server("127.0.0.1:1", "node"), service("node", [this](const std::string& id) {
               const auto job = core::JobsOfThisNode().Find(id);
               if (!job || core::HasEnded(job->phase)) return false;
               stopped.push_back(id);
               core::JobsOfThisNode().RunEnded(id, JobPhase::Stopped, "CANCELLED", "It was stopped on this node.");
               return true;
-          }, nullptr, nullptr, nullptr, nullptr, nullptr) {
+          }, [this] { return reserved_until; }, nullptr, &server, nullptr, nullptr, nullptr) {
         service.SetEndDaemon([this](bool start_again) { ++(start_again ? again : ended); });
         std::string address;
         for (int port = 47150; port < 47200; ++port) {
@@ -67,6 +71,7 @@ struct Daemon {
     ~Daemon() {
         client.Disconnect();
         service.Stop();
+        core::JobsOfThisNode().NodeStops();  // the list is the process's: the next case starts without a running job
     }
 };
 
@@ -80,6 +85,21 @@ bool Within(std::chrono::seconds limit, const std::function<bool()>& done) {
 }
 
 }  // namespace
+
+TEST_CASE("The window reads how the node is doing", "[daemon_service]") {
+    Daemon daemon;
+    ipc::DaemonStatus status;
+    REQUIRE(daemon.client.GetStatus(status));
+    CHECK(status.node.state == core::NodeState::SignedOut);
+    CHECK(status.node.title == "Signed out");
+    CHECK(status.node.next_step == "Sign in with your CyxWiz account.");
+    CHECK_FALSE(status.connected_to_central);
+
+    daemon.reserved_until = static_cast<std::int64_t>(std::time(nullptr)) + 3600;
+    REQUIRE(daemon.client.GetStatus(status));
+    CHECK(status.node.state == core::NodeState::Training);
+    CHECK(status.node.text.find("reserved until") != std::string::npos);
+}
 
 TEST_CASE("The window reads the node's jobs", "[daemon_service]") {
     Daemon daemon;

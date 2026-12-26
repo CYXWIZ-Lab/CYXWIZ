@@ -778,7 +778,9 @@ int main(int argc, char** argv) {
             const auto devices = cyxwiz::Device::GetAvailableDevices();
             ApplyVerifiedProviderChecks(devices);
             std::vector<cyxwiz::servernode::core::NodeDeviceMemory> memory;
-            for (const auto& device : devices) memory.push_back({device.type, device.device_id, device.memory_total});
+            for (const auto& device : devices) {
+                memory.push_back({device.type, device.device_id, device.memory_total, device.name});
+            }
             cyxwiz::servernode::core::SetNodeDeviceMemory(std::move(memory));
         }
 
@@ -896,6 +898,7 @@ int main(int argc, char** argv) {
         auto daemon_service = std::make_unique<cyxwiz::servernode::ipc::DaemonServiceImpl>(
             node_id,
             [&p2p_service](const std::string& job_id) { return p2p_service->StopForOwner(job_id); },
+            [&p2p_service] { return p2p_service->ReservedUntil(); },
             deployment_manager.get(),
             node_client.get(),
             metrics_collector,

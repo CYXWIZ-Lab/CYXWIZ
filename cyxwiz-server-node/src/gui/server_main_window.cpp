@@ -214,13 +214,18 @@ void ServerMainWindow::RenderSidebar() {
         // Connection status indicator - use daemon_client if available
         ImVec4 status_color;
         const char* status_text;
+        std::string status_details;
 
-        if (daemon_client_ && daemon_client_->IsConnected()) {
-            status_color = ImVec4(0.2f, 0.8f, 0.2f, 1.0f);
-            status_text = "Daemon Connected";
+        if (daemon_client_ && daemon_client_->IsConnected() && !login_->Status().title.empty()) {
+            const auto& node = login_->Status();
+            const bool good = node.state == core::NodeState::Online || node.state == core::NodeState::Training;
+            status_color = good ? ImVec4(0.2f, 0.8f, 0.2f, 1.0f) : ImVec4(1.0f, 0.8f, 0.0f, 1.0f);
+            status_text = node.title.c_str();
+            status_details = node.text + (node.next_step.empty() ? "" : "\n" + node.next_step);
         } else if (daemon_client_) {
             status_color = ImVec4(0.8f, 0.2f, 0.2f, 1.0f);
-            status_text = "Daemon Disconnected";
+            status_text = "Node not running";
+            status_details = "The node's own program does not answer. Start cyxwiz-server-daemon.";
         } else {
             // Fallback to state manager (single-process mode)
             auto* state_manager = core::BackendManager::Instance().GetStateManager();
@@ -250,6 +255,7 @@ void ServerMainWindow::RenderSidebar() {
         ImGui::TextColored(status_color, ICON_FA_CIRCLE);
         ImGui::SameLine();
         ImGui::Text("%s", status_text);
+        if (!status_details.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", status_details.c_str());
     }
     ImGui::End();
 
@@ -340,9 +346,6 @@ void ServerMainWindow::RenderStatusBar() {
 
     if (ImGui::Begin("##StatusBar", nullptr, flags)) {
         // Left side - Status
-        ImGui::Text("%s Ready", ICON_FA_CIRCLE_CHECK);
-
-        ImGui::SameLine(150);
         ImGui::Text("%s Models: %d", ICON_FA_CUBE, deployed_models_count_);
 
         // Right side - Version

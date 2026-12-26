@@ -187,6 +187,14 @@ std::uint64_t NodeDeviceBytes(cyxwiz::DeviceType type, int device_id) {
     return 0;
 }
 
+std::string NodeDeviceName(cyxwiz::DeviceType type, int device_id) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (const auto& device : g_memory) {
+        if (device.type == type && device.device_id == device_id) return device.name;
+    }
+    return {};
+}
+
 std::uint64_t LentDeviceBytes(cyxwiz::DeviceType type, int device_id) {
     const auto bytes = NodeDeviceBytes(type, device_id);
     if (const auto paths = GetLentPaths()) {

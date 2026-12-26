@@ -1,6 +1,8 @@
 // tui_application.h - FTXUI-based terminal user interface with tab navigation
 #pragma once
 
+#include "core/node_status.h"
+
 #include <atomic>
 #include <thread>
 #include <memory>
@@ -169,6 +171,7 @@ private:
     float ram_total_gb_ = 0.0f;
     float vram_usage_ = 0.0f;
     bool connected_ = false;
+    core::NodeStatus node_status_;  // written and read on the screen's thread
     std::string node_id_ = "unknown";
 
     // Multi-GPU data

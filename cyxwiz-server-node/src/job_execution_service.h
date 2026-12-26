@@ -70,6 +70,9 @@ public:
     // the reservations; else says why not.
     std::string StartAssignedJob(const cyxwiz::protocol::JobConfig& config);
 
+    // When the last running reservation ends (Unix time); 0: none runs
+    std::int64_t ReservedUntil() const;
+
     // ========== gRPC Service Methods ==========
 
     /**

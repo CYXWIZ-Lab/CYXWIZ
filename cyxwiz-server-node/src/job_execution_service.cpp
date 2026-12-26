@@ -239,19 +239,11 @@ std::uint64_t MemoryOf(const cyxwiz::protocol::JobConfig& job) {
 cyxwiz::AdmissionFacts JobExecutionServiceImpl::GatherAdmissionFacts(
     const cyxwiz::protocol::JobConfig& config, std::uint64_t in_use) const {
     cyxwiz::AdmissionFacts facts;
-    cyxwiz::DeviceType type = cyxwiz::DeviceType::CPU;
-    int device_id = 0;
-    if (const auto route = cyxwiz::servernode::NodeJobRoute()) {
-        type = route->type;
-        device_id = route->device_id;
-    }
+    const auto route = cyxwiz::servernode::NodeJobRoute().value_or(
+        cyxwiz::ProcessDeviceSelection{cyxwiz::DeviceType::CPU, 0});
+    const auto [type, device_id] = std::pair{route.type, route.device_id};
     facts.route = cyxwiz::ExecutionDeviceSelectionBackendName(type) + ":" + std::to_string(device_id);
-    if (const auto snapshot = cyxwiz::GetRouteQualificationSnapshot()) {
-        for (const auto& route : snapshot->routes) {
-            facts.route_verified =
-                facts.route_verified || (route.certified && route.type == type && route.device_id == device_id);
-        }
-    }
+    facts.route_verified = cyxwiz::servernode::JobRouteVerified(route);
     facts.job_memory = MemoryOf(config);
     const auto whole = cyxwiz::servernode::core::NodeDeviceBytes(type, device_id);
     const auto lent = cyxwiz::servernode::core::LentDeviceBytes(type, device_id);
@@ -263,6 +255,16 @@ cyxwiz::AdmissionFacts JobExecutionServiceImpl::GatherAdmissionFacts(
         facts.memory_note = " lent by its owner";
     }
     return facts;
+}
+
+std::int64_t JobExecutionServiceImpl::ReservedUntil() const {
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    std::int64_t until = 0;
+    for (const auto& [id, latest] : reservations_) {
+        const auto session = latest.lock();
+        if (session && !session->reservation_expired) until = std::max(until, session->reservation_expires.load());
+    }
+    return until;
 }
 
 bool JobExecutionServiceImpl::WaitForEarlierRuns(JobSession& session, const std::string& job_id) {

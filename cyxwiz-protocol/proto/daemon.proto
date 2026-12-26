@@ -215,6 +215,26 @@ message EarningsInfo {
 // Status
 message GetStatusRequest {}
 
+// How the node is doing, in the words that its window, its terminal and its
+// commands show.
+enum NodeState {
+    NODE_STATE_UNSPECIFIED = 0;      // a daemon that does not say it yet
+    NODE_STATE_SIGNED_OUT = 1;
+    NODE_STATE_NOT_SET_UP = 2;       // signed in, and nothing lent yet
+    NODE_STATE_NEEDS_ATTENTION = 3;  // only its owner can go on
+    NODE_STATE_OFFLINE = 4;          // the server does not answer; goes on by itself
+    NODE_STATE_ONLINE = 5;           // and free
+    NODE_STATE_TRAINING = 6;         // for someone, or reserved by them
+}
+
+message NodeStatus {
+    NodeState state = 1;
+    string title = 2;
+    string text = 3;        // why, and what it means
+    string next_step = 4;   // what the owner can do; empty: nothing to do
+    int64 since = 5;        // Unix seconds; 0: not known
+}
+
 message GetStatusResponse {
     string node_id = 1;
     string version = 2;
@@ -225,6 +245,7 @@ message GetStatusResponse {
     SystemMetrics metrics = 7;
     string gpu_name = 8;
     int32 gpu_count = 9;
+    NodeStatus node = 10;
 }
 
 // Metrics

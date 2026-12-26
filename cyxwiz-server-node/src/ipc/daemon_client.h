@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/node_jobs.h"
+#include "core/node_status.h"
 
 #include <grpcpp/grpcpp.h>
 #include <memory>
@@ -58,6 +59,7 @@ struct DaemonStatus {
     SystemMetrics metrics;
     std::string gpu_name;
     int gpu_count = 0;
+    core::NodeStatus node;  // how the node is doing, in words; no title: it did not say
 };
 
 struct DeploymentInfo {

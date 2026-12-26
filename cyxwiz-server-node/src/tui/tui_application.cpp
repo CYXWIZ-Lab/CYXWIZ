@@ -142,7 +142,9 @@ void TUIApplication::RefreshLoop() {
 void TUIApplication::RefreshMetrics() {
     if (daemon_client_ && daemon_client_->IsConnected()) {
         ipc::DaemonStatus status;
-        if (daemon_client_->GetStatus(status)) {
+        const bool answered = daemon_client_->GetStatus(status);
+        if (screen_) screen_->Post([this, node = status.node] { node_status_ = node; });
+        if (answered) {
             cpu_usage_ = status.metrics.cpu_usage;
             gpu_usage_ = status.metrics.gpu_usage;
             ram_usage_ = status.metrics.ram_usage;
@@ -549,7 +551,7 @@ Component TUIApplication::CreateUI() {
                 text(" CyxWiz Server Node ") | bold | color(Color::Cyan) | bgcolor(Color::Blue),
                 filler(),
                 text(" " + node_id_ + " ") | dim,
-                text(connected_ ? " Connected " : " Standalone ") |
+                text(" " + (node_status_.title.empty() ? "Node not running" : node_status_.title) + " ") |
                     (connected_ ? color(Color::Green) : color(Color::Yellow)),
                 text(" " + GetCurrentTime() + " "),
             }) | bgcolor(Color::GrayDark),
@@ -1197,6 +1199,8 @@ Component TUIApplication::CreateSettingsView() {
                     text(connected_ ? "Connected" : "Not connected") |
                         (connected_ ? color(Color::Green) : color(Color::Yellow)),
                 }),
+                paragraph(node_status_.text),
+                paragraph(node_status_.next_step),
             }) | border,
 
             // Action Buttons

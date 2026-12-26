@@ -131,7 +131,9 @@ with `Infer` and read a model's inputs with `GetModelInfo`. No node serves
 **Operator IPC** (`daemon.proto`): status, metrics and log streams, jobs,
 deployments, local models, API keys, configuration, resource allocation,
 the connection to the CyxWiz server, shutdown and restart, between the
-daemon and its GUI or TUI on the same machine. `ListJobs` and `GetJob` answer
+daemon and its GUI or TUI on the same machine. `GetStatus` carries the node's
+state in words (`NodeStatus`, made in `core/node_status.h`), so every client
+shows the same. `ListJobs` and `GetJob` answer
 from the node's one list of jobs (`core/node_jobs.h`), with the reason a job
 was stopped or failed; `StreamJobUpdates` sends the jobs that have not ended,
 then every job each time it changes.

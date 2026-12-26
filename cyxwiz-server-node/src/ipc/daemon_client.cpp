@@ -299,6 +299,10 @@ bool DaemonClient::GetStatus(DaemonStatus& status) {
     status.active_deployments = response.active_deployments();
     status.gpu_name = response.gpu_name();
     status.gpu_count = response.gpu_count();
+    const auto& node = response.node();
+    status.node = {node.state() == NODE_STATE_UNSPECIFIED ? core::NodeState::SignedOut
+                                                          : static_cast<core::NodeState>(static_cast<int>(node.state()) - 1),
+                   node.title(), node.text(), node.next_step(), node.since()};
 
     if (response.has_metrics()) {
         auto& m = response.metrics();

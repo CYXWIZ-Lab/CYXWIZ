@@ -1,0 +1,152 @@
+// How the node says it is doing: one state, why, and what its owner can do.
+#include <catch2/catch_test_macros.hpp>
+
+#include "core/node_status.h"
+
+#include <ctime>
+#include <string>
+
+using namespace cyxwiz::servernode::core;
+using Link = ServerLink::State;
+
+namespace {
+
+constexpr std::int64_t kNow = 1'800'000'000;
+
+// Signed in, checked, and the server answers
+NodeFacts Working() {
+    NodeFacts facts;
+    facts.link = {Link::Connected, "", kNow - 60};
+    facts.server = "https://cloud.example.com:443";
+    facts.signed_in = true;
+    facts.device = "Fast Card";
+    facts.device_verified = true;
+    return facts;
+}
+
+bool Says(const std::string& text, const std::string& words) { return text.find(words) != std::string::npos; }
+
+}  // namespace
+
+TEST_CASE("A node that works is online and free", "[node_status]") {
+    const auto status = StatusOf(Working(), kNow);
+    CHECK(status.state == NodeState::Online);
+    CHECK(status.title == "Online and free");
+    CHECK(status.next_step.empty());
+    CHECK(status.since == kNow - 60);
+}
+
+TEST_CASE("A server that does not answer is said, with its name and the time", "[node_status]") {
+    auto facts = Working();
+    facts.link = {Link::NotAnswering, "Deadline Exceeded", kNow - 60};
+    const auto status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Offline);
+    CHECK(Says(status.text, "cloud.example.com does not answer since " + ClockTime(kNow - 60, kNow)));
+    CHECK(Says(status.text, "tries again by itself"));
+    CHECK(status.next_step.empty());
+}
+
+TEST_CASE("What only the owner can solve comes with the next step", "[node_status]") {
+    auto facts = Working();
+    std::string title = "Needs attention", text, step;
+    SECTION("no device is checked") {
+        facts.device_verified = false;
+        facts.device.clear();
+        text = "No device of this machine passed its check";
+        step = "Check the devices.";
+    }
+    SECTION("the device jobs would use is not checked") {
+        facts.device_verified = false;
+        text = "Fast Card, which has not passed its check";
+        step = "Check the devices.";
+    }
+    SECTION("training is switched off") {
+        facts.training_allowed = false;
+        text = "switched off in the settings";
+        step = "Switch it on in the settings.";
+    }
+    SECTION("the server says no") {
+        facts.link = {Link::Refused, "This node is not registered", kNow};
+        text = "cloud.example.com refused this node: This node is not registered.";
+        step = "Apply your choice of devices again.";
+    }
+    SECTION("nobody signed in") {
+        facts.signed_in = false;
+        facts.link = {};
+        title = "Signed out";
+        text = "Nobody can reserve this machine";
+        step = "Sign in with your CyxWiz account.";
+    }
+    SECTION("the sign-in ran out") {
+        facts.link = {Link::SignInNeeded, "expired", kNow};
+        title = "Signed out";
+        text = "ran out";
+        step = "Sign in again.";
+    }
+    SECTION("nothing is lent yet") {
+        facts.link = {};
+        title = "Not set up";
+        text = "is not offered to others";
+        step = "Choose what you lend, then apply it.";
+    }
+    SECTION("the first try did not reach the server") {
+        facts.link = {Link::NotJoined, "cloud.example.com did not answer.", kNow};
+        title = "Not set up";
+        text = "The last try failed: cloud.example.com did not answer.";
+        step = "Choose what you lend, then apply it.";
+    }
+    const auto status = StatusOf(facts, kNow);
+    CHECK(status.title == title);
+    INFO(status.text);
+    CHECK(Says(status.text, text));
+    CHECK_FALSE(Says(status.text, ".."));
+    CHECK(status.next_step == step);
+}
+
+TEST_CASE("Someone's job comes first", "[node_status]") {
+    auto facts = Working();
+    facts.jobs = 1;
+    CHECK(StatusOf(facts, kNow).title == "Training for someone");
+    CHECK(StatusOf(facts, kNow).text == "One job is on this machine.");
+    facts.jobs = 2;
+    CHECK(StatusOf(facts, kNow).text == "2 jobs are on this machine.");
+
+    facts.reserved_until = kNow + 600;
+    CHECK(StatusOf(facts, kNow).text == "This machine is reserved until " + ClockTime(kNow + 600, kNow) + " and has 2 jobs.");
+    facts.jobs = 0;
+    CHECK(Says(StatusOf(facts, kNow).text, "waits for its next job"));
+    facts.reserved_until = kNow - 1;  // over
+    CHECK(StatusOf(facts, kNow).state == NodeState::Online);
+
+    facts.jobs = 1;
+    facts.link = {Link::NotAnswering, "", kNow - 60};
+    CHECK(Says(StatusOf(facts, kNow).text, "The job goes on."));
+    CHECK(StatusOf(facts, kNow).next_step.empty());
+    facts.link = {Link::SignInNeeded, "", kNow};
+    CHECK(StatusOf(facts, kNow).state == NodeState::Training);
+    CHECK(StatusOf(facts, kNow).next_step == "Sign in again.");
+}
+
+TEST_CASE("A server is called by its name", "[node_status]") {
+    CHECK(ServerName("https://cloud.example.com") == "cloud.example.com");
+    CHECK(ServerName("https://cloud.example.com:8443/api") == "cloud.example.com");
+    CHECK(ServerName("127.0.0.1:50051") == "127.0.0.1");
+    CHECK(ServerName("[::1]:50051") == "[::1]");
+    CHECK(ServerName("") == "The server");
+}
+
+TEST_CASE("The time of another day has its date", "[node_status]") {
+    CHECK(ClockTime(kNow, kNow).size() == 5);
+    CHECK(ClockTime(kNow - 86400, kNow).size() > 5);
+    CHECK(ClockTime(kNow - 365 * 86400, kNow).size() > 5);
+}
+
+TEST_CASE("What lasts is said when it begins and once an hour", "[node_status]") {
+    SaidOnce said;
+    int lines = 0;
+    for (int second = 0; second < 7200; second += 10) lines += said.Say("away", kNow + second);
+    CHECK(lines == 2);
+    CHECK(said.Say("refused", kNow + 7200));  // other words
+    said.Over();
+    CHECK(said.Say("refused", kNow + 7201));  // and after it was over
+}

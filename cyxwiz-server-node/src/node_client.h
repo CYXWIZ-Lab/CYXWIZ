@@ -6,6 +6,7 @@
 #include <vector>
 #include <thread>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <grpcpp/grpcpp.h>
 #include "node.pb.h"
@@ -13,6 +14,7 @@
 #include "common.pb.h"
 #include "reservation.pb.h"
 #include "reservation.grpc.pb.h"
+#include "core/node_status.h"
 
 namespace cyxwiz {
 namespace servernode {
@@ -56,9 +58,6 @@ public:
     void SetAuthApiUrl(const std::string& url) { if (!url.empty()) auth_api_url_ = url; }
     ~NodeClient();
 
-    // Register this node with Central Server (auto-detects hardware)
-    bool Register();
-
     // Register this node with specific device allocations from GUI
     // Only enabled devices from allocations will be sent to Central Server
     // refusal: the server's own words when it answered and said no; else unchanged
@@ -87,18 +86,23 @@ public:
         return node_id_;
     }
 
+    const std::string& ServerAddress() const { return central_server_address_; }
+
     // Check if successfully registered
     bool IsRegistered() const { return is_registered_; }
+
+    // What the central server last said, or that it did not answer. A node
+    // that registered once is not connected while the server is away.
+    core::ServerLink Link() const {
+        std::lock_guard<std::mutex> lock(link_mutex_);
+        return link_;
+    }
 
     // Set authentication token (JWT from user login)
     // The owner's sign-in token. Set from the GUI (Apply / Retry); the
     // heartbeat loop refreshes it through the web API before it expires,
     // because the central server refuses expired tokens (TOFIX136 E2d).
-    void SetAuthToken(const std::string& token) {
-        std::lock_guard<std::mutex> lock(token_mutex_);
-        auth_token_ = token;
-        needs_sign_in_ = false;
-    }
+    void SetAuthToken(const std::string& token);
     // The owner signed in again while the node runs. A registered node goes on
     // under the new sign-in from its next heartbeat. When the sign-in belongs to
     // another account, a working node stays with its own; one that waits for a
@@ -187,6 +191,7 @@ private:
     void HeartbeatLoop();
     void AddAuthMetadata(grpc::ClientContext& context);
     void SignInRefused(const std::string& token, const std::string& reason);
+    void SetLink(core::ServerLink::State state, const std::string& reason = {});
 
     std::string central_server_address_;
     // Where the sign-in is renewed (the daemon's yaml or --server). It was
@@ -210,6 +215,14 @@ private:
     std::thread heartbeat_thread_;
     std::mutex heartbeat_mutex_;  // starting and stopping heartbeat_thread_
     std::atomic<bool> should_stop_heartbeat_{false};
+    // The next heartbeat goes out now: the owner signed in, or the node ends
+    std::condition_variable heartbeat_due_;
+    std::mutex heartbeat_due_mutex_;
+    bool heartbeat_due_now_ = false;  // heartbeat_due_mutex_
+    void BeatNow();
+
+    core::ServerLink link_;  // link_mutex_, taken last
+    mutable std::mutex link_mutex_;
     int heartbeat_interval_seconds_;
 
     // Current status
