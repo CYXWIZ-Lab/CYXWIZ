@@ -24,6 +24,11 @@ TEST_CASE("Services that check no caller answer this machine only", "[open_ports
     shipped.deployment_address = shipped.inference_address = shipped.http_api_address = "set by the file";
     REQUIRE(ConfigManager{}.LoadConfig(CYXWIZ_NODE_CONFIG_DIR "/server_config.yaml", shipped));
     CheckClosed(shipped);
+
+    // The log names these values to whoever wants to close a service again, so
+    // the gRPC ones carry their port: without it gRPC takes 443.
+    CHECK(NodeConfig{}.deployment_address == "127.0.0.1:50056");
+    CHECK(NodeConfig{}.inference_address == "127.0.0.1:50057");
 }
 
 TEST_CASE("An opened service stays open when the settings are saved", "[open_ports]") {

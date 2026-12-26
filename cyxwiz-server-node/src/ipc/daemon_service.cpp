@@ -662,6 +662,7 @@ grpc::Status DaemonServiceImpl::SignIn(
         response->set_error_message("No sign-in was given");
         return grpc::Status::OK;
     }
+    std::lock_guard<std::mutex> lock(account_mutex_);
     response->set_success(node_client_->SignIn(request->jwt_token()));
     if (!response->success()) response->set_error_message("This node is registered to another account");
     return grpc::Status::OK;
@@ -696,11 +697,13 @@ grpc::Status DaemonServiceImpl::SetAllocations(
             return grpc::Status::OK;
         }
 
+        std::lock_guard<std::mutex> lock(account_mutex_);
+
         // The sign-in the owner has now, also for a node that is registered:
         // its old one may have run out.
         if (!request->jwt_token().empty() && !node_client_->SignIn(request->jwt_token())) {
             response->set_success(false);
-            response->set_error_message("This node is registered to another account. Disconnect it first.");
+            response->set_error_message("This node is registered to another account. Sign in with that account.");
             response->set_connected_to_central(true);
             return grpc::Status::OK;
         }
@@ -762,7 +765,8 @@ grpc::Status DaemonServiceImpl::SetAllocations(
         // Attempt registration with device allocations
         spdlog::info("Attempting to register with Central Server with {} allocations...",
                      device_allocations.size());
-        if (node_client_->RegisterWithAllocations(device_allocations)) {
+        std::string refusal;
+        if (node_client_->RegisterWithAllocations(device_allocations, &refusal)) {
             spdlog::info("Successfully registered with Central Server");
             node_client_->StartHeartbeat(10);
 
@@ -778,7 +782,9 @@ grpc::Status DaemonServiceImpl::SetAllocations(
         } else {
             spdlog::warn("Failed to register with Central Server");
             response->set_success(false);
-            response->set_error_message("Failed to connect to Central Server. Check if server is running.");
+            response->set_error_message(refusal.empty()
+                ? "Failed to connect to Central Server. Check if server is running."
+                : "The central server refused this node: " + refusal);
             response->set_connected_to_central(false);
         }
     } else {
@@ -806,8 +812,8 @@ grpc::Status DaemonServiceImpl::DisconnectFromCentral(
     }
 
     // Disconnect from Central Server (stops heartbeat and clears registration)
+    std::lock_guard<std::mutex> lock(account_mutex_);
     node_client_->Disconnect();
-
 
     spdlog::info("Disconnected from Central Server");
     response->set_success(true);

@@ -34,11 +34,20 @@ or by the daemon's options.
 | 8082 | `127.0.0.1` | [HTTP API](server-node/http-api.md) for deployed models | Clients of deployed models on this machine | No: no key is checked |
 
 The last three answer this machine only, because they do not check who
-calls. To serve models to a network you trust, set
-`network.deployment_address`, `network.inference_address` or
-`network.http_api_address` to an address of that network, or to `0.0.0.0`
-for all of them; the daemon's log then warns at every start. A config file
-written by an earlier version may still hold `0.0.0.0`: change it there.
+calls. To serve models to a network you trust, put an address of that network,
+or `0.0.0.0` for all of them, in place of `127.0.0.1`; the daemon's log then
+warns at every start. The first two settings need the port, the third is the
+address alone:
+
+```yaml
+network:
+  deployment_address: 127.0.0.1:50056
+  inference_address: 127.0.0.1:50057
+  http_api_address: 127.0.0.1
+```
+
+A config file written by an earlier version may still hold `0.0.0.0:50056` and
+`0.0.0.0:50057`: change them to the values shown here.
 
 The node dials out to the central server, sign-in and, for CyxCloud
 datasets, the gateway named in each job.

@@ -98,9 +98,11 @@ back online with its next heartbeat, about 10 seconds later. You do not need
 to restart it or press **Apply** again.
 
 A node that works for one account stays with it when somebody else signs in
-to the GUI. A node that waits for a sign-in leaves its old account when
-another one signs in; press **Apply** to lend the machine under the new
-account.
+to the GUI. A node that waits for a sign-in goes offline under its old
+account when another one signs in. The central server keeps the machine with
+the account that registered it first: **Apply** under another account ends with
+"This node is registered to another account". Sign in with the first account
+and press **Apply** to bring the node back.
 
 ## Where it is kept
 

@@ -127,8 +127,8 @@ calls the node's `AssignJob`. The Engine finds nodes with `FindNodes`,
 
 **Deployment and inference** (`deployment.proto`, `inference.proto`): create,
 list, stop and delete deployments and read their metrics; run predictions
-with `Infer` and read a model's inputs with `GetModelInfo`. `TerminalService`
-opens a terminal session on the node.
+with `Infer` and read a model's inputs with `GetModelInfo`. No node serves
+`TerminalService`.
 
 **Operator IPC** (`daemon.proto`): status, metrics and log streams, jobs,
 deployments, local models, API keys, configuration, resource allocation,

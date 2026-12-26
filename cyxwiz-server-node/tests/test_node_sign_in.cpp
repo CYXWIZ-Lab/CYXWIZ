@@ -38,12 +38,14 @@ public:
     std::string good;
     std::atomic<int> accepted{0};
     std::atomic<int> refused{0};
+    std::atomic<bool> other_owner{false};  // the machine belongs to another account
     // While held, a heartbeat waits before it is answered.
     std::atomic<bool> hold{false};
     std::atomic<bool> waiting{false};
 
     grpc::Status RegisterNode(grpc::ServerContext*, const cyxwiz::protocol::RegisterNodeRequest*,
                               cyxwiz::protocol::RegisterNodeResponse* response) override {
+        if (other_owner) return {grpc::StatusCode::PERMISSION_DENIED, "This node is registered to another account"};
         response->set_status(cyxwiz::protocol::STATUS_SUCCESS);
         response->set_node_id("node-1");
         return grpc::Status::OK;
@@ -195,6 +197,36 @@ TEST_CASE("Another account's sign-in does not take a working node", "[sign_in]")
     CHECK(node.SignIn(bob));  // the node waited for a sign-in: it leaves ada's account
     CHECK_FALSE(node.IsRegistered());
     CHECK(node.CurrentToken() == bob);
+}
+
+TEST_CASE("Why the server refused a node reaches its owner", "[sign_in]") {
+    std::string refusal;
+    {
+        RunningCentral central;
+        central.service.other_owner = true;
+        NodeClient node(central.Address(), "node-1");
+        node.SetAuthToken(Token("bob"));
+        CHECK_FALSE(node.RegisterWithAllocations({}, &refusal));
+        CHECK(refusal == "This node is registered to another account");
+        CHECK_FALSE(node.IsRegistered());
+    }
+    refusal.clear();
+    NodeClient alone("127.0.0.1:1", "node-1");  // nobody answers: no refusal
+    CHECK_FALSE(alone.RegisterWithAllocations({}, &refusal));
+    CHECK(refusal.empty());
+}
+
+TEST_CASE("Going online twice keeps one heartbeat", "[sign_in]") {
+    RunningCentral central;
+    const auto ada = Token("ada");
+    central.service.Accept(ada);
+    NodeClient node(central.Address(), "node-1");
+    node.SetAuthToken(ada);
+    REQUIRE(node.Register());
+    REQUIRE(node.StartHeartbeat(1));
+    CHECK(node.StartHeartbeat(1));  // a second Apply; this ended the daemon before
+    CHECK(Within(std::chrono::seconds(5), [&] { return central.service.accepted > 0; }));
+    node.Disconnect();
 }
 
 TEST_CASE("Unreadable tokens have no owner and no end", "[sign_in]") {

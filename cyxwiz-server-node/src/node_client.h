@@ -61,7 +61,8 @@ public:
 
     // Register this node with specific device allocations from GUI
     // Only enabled devices from allocations will be sent to Central Server
-    bool RegisterWithAllocations(const std::vector<DeviceAllocation>& allocations);
+    // refusal: the server's own words when it answered and said no; else unchanged
+    bool RegisterWithAllocations(const std::vector<DeviceAllocation>& allocations, std::string* refusal = nullptr);
 
     // Start heartbeat loop (background thread)
     bool StartHeartbeat(int interval_seconds = 10);

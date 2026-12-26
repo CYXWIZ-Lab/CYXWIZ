@@ -187,6 +187,9 @@ private:
     std::vector<std::pair<int64_t, std::string>> log_buffer_;
     std::mutex log_mutex_;
     static constexpr size_t MAX_LOG_BUFFER = 1000;
+
+    // One at a time: signing in, registering and leaving the central server.
+    std::mutex account_mutex_;
 };
 
 } // namespace ipc

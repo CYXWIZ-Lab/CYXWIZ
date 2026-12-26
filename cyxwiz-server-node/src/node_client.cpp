@@ -111,7 +111,6 @@ protocol::NodeInfo HardwareDetector::DetectHardwareInfo(const std::string& node_
     info.add_supported_formats("GGUF");
     info.add_supported_formats("PyTorch");
     info.set_max_model_size(10LL * 1024 * 1024 * 1024);  // 10 GB
-    info.set_supports_terminal_access(true);
     info.add_available_runtimes("onnxruntime");
     info.add_available_runtimes("llama.cpp");
     info.add_available_runtimes("pytorch");
@@ -449,7 +448,7 @@ bool NodeClient::Register() {
     }
 }
 
-bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& allocations) {
+bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& allocations, std::string* refusal) {
     spdlog::info("Registering node {} with {} device allocations...", node_id_, allocations.size());
 
     // Count enabled devices
@@ -548,13 +547,18 @@ bool NodeClient::RegisterWithAllocations(const std::vector<DeviceAllocation>& al
             spdlog::info("  Session token: received ({} characters)", session_token_.size());
             return true;
         } else {
-            spdlog::error("Registration with allocations failed: {}",
-                         response.has_error() ? response.error().message() : "Unknown error");
+            const std::string reason = response.has_error() ? response.error().message() : "Unknown error";
+            spdlog::error("Registration with allocations failed: {}", reason);
+            if (refusal) *refusal = reason;
             return false;
         }
     } else {
         spdlog::error("gRPC error during registration with allocations: {} (code: {})",
                      status.error_message(), static_cast<int>(status.error_code()));
+        if (refusal && status.error_code() != grpc::StatusCode::UNAVAILABLE &&
+            status.error_code() != grpc::StatusCode::DEADLINE_EXCEEDED) {
+            *refusal = status.error_message();
+        }
         return false;
     }
 }
@@ -565,6 +569,7 @@ bool NodeClient::StartHeartbeat(int interval_seconds) {
         spdlog::error("Cannot start heartbeat: node not registered");
         return false;
     }
+    if (heartbeat_thread_.joinable()) return true;  // running already
 
     heartbeat_interval_seconds_ = interval_seconds;
     should_stop_heartbeat_ = false;

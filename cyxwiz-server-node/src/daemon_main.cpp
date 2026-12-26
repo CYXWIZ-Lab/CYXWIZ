@@ -888,13 +888,14 @@ int main(int argc, char** argv) {
         spdlog::info("  Deployment endpoint:  {}", daemon_config.deployment_address);
         spdlog::info("  HTTP REST API:        http://{}:{}", daemon_config.http_address, daemon_config.http_port);
         spdlog::info("  Inference gRPC:       {}", daemon_config.inference_address);
-        for (const auto& [what, setting, address] :
-             {std::tuple{"Model deployment", "deployment_address", &daemon_config.deployment_address},
-              std::tuple{"Inference", "inference_address", &daemon_config.inference_address},
-              std::tuple{"The HTTP API", "http_api_address", &daemon_config.http_address}}) {
+        const cyxwiz::servernode::core::NodeConfig closed;
+        for (const auto& [what, setting, address, closed_address] :
+             {std::tuple{"Model deployment", "deployment_address", &daemon_config.deployment_address, &closed.deployment_address},
+              std::tuple{"Inference", "inference_address", &daemon_config.inference_address, &closed.inference_address},
+              std::tuple{"The HTTP API", "http_api_address", &daemon_config.http_address, &closed.http_api_address}}) {
             if (!cyxwiz::servernode::core::OnlyThisMachine(*address)) {
-                spdlog::warn("  {} answers other machines on {} and does not check who calls. Set network.{} to 127.0.0.1 "
-                             "to close it.", what, *address, setting);
+                spdlog::warn("  {} answers other machines on {} and does not check who calls. Set network.{} to {} "
+                             "to close it.", what, *address, setting, *closed_address);
             }
         }
         spdlog::info("  TLS encryption:       {}", tls_manager.IsEnabled() ? "ENABLED" : "DISABLED");
@@ -947,7 +948,7 @@ int main(int argc, char** argv) {
         spdlog::info("Stopping NodeService gRPC server...");
         node_grpc_server->Shutdown();
 
-        spdlog::info("Stopping terminal and deployment handlers...");
+        spdlog::info("Stopping the deployment handler...");
         deployment_handler.Stop();
 
         spdlog::info("Shutting down BackendManager (stops MetricsCollector)...");
