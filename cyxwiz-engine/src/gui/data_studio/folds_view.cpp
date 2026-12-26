@@ -62,6 +62,7 @@ void FoldsView::Started() {
     progress_ = {};
     live_.clear();
     note_.clear();
+    added_node_ = AddedNode::None;
 }
 
 void FoldsView::Progress(const CrossValidationProgress& progress) {
@@ -100,6 +101,7 @@ void FoldsView::DropOtherGraphsOutcome() {
     last_run_.reset();
     live_.clear();
     note_.clear();
+    added_node_ = AddedNode::None;
     run_graph_.clear();
     ++outcome_version_;
 }
@@ -195,6 +197,12 @@ void FoldsView::RenderSettings(bool running) {
     const bool time_to_event = target_.kind == CrossValidationTarget::TimeToEvent;
     // The graph's node holds the settings when it has one.
     const std::optional<GraphNode> node = graph_node ? graph_node() : std::nullopt;
+    // The "Added ..." word stays while its node is in the graph.
+    if (added_node_ == AddedNode::Waiting && node) added_node_ = AddedNode::Seen;
+    if (added_node_ == AddedNode::Seen && !node) {
+        note_.clear();
+        added_node_ = AddedNode::None;
+    }
     if (node) {
         const std::string line = folds_view::NodeSettingsLine(node->name, node->settings, target_, mode_ == Mode::LearningCurve);
         Wrapped(node->error.empty() ? t.text : t.error, node->error.empty() ? line : "The graph's node \"" + node->name + "\": " + node->error);
@@ -308,6 +316,7 @@ void FoldsView::RenderSettings(bool running) {
         if (ui::SecondaryButton("Add to the graph", shares_error_.empty(), shares_error_.c_str(), ui::ButtonSize::Small)) {
             note_ = add_to_graph(Settings());
             note_failed_ = note_.rfind("Added", 0) != 0;
+            added_node_ = note_failed_ ? AddedNode::None : AddedNode::Waiting;
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("A %s node with these settings after the Data Input: the graph keeps them, and its second "
@@ -537,6 +546,7 @@ void FoldsView::Export() {
     out << folds_view::OutcomeCsv(*outcome_);
     note_failed_ = !out.good();
     note_ = note_failed_ ? "Could not write " + *path : "Saved " + *path;
+    added_node_ = AddedNode::None;
 }
 
 }  // namespace cyxwiz
