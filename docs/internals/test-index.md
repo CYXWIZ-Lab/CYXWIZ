@@ -770,13 +770,13 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
-| `test_allocation_device_type` | A lent GPU registers with the runtime that drives it, not "CUDA" for every GPU. | yes |
 | `test_cloud_dataset_fetcher` | A node pulls a dataset file from CyxCloud. | yes |
 | `test_cyxwiz_loader_extension` | A model with an extension node (a user's C++ plugin or Python node) runs the extension's own code, which the Server Node does not have. | no |
 | `test_daemon_client_reconnect` | The GUI's daemon client finds its daemon again after the daemon restarts, and finds a daemon that starts after the GUI. | yes |
 | `test_group_worker` | A group worker against a coordinator that follows a script. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
-| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 18 more | yes |
+| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 21 more | yes |
+| `test_lent_devices` | What the owner lends decides which path a job trains on: only a checked path, only on a lent device, with the memory the owner gives. | yes |
 | `test_node_job_route` | The route a node trains on comes from what the process chose, on any thread. | yes |
 | `test_node_open_ports` | Model deployment, inference and the HTTP API check no caller, so a node nobody configured, and the config file that ships with it, open them to this machine only. | yes |
 | `test_node_settings` | Every setting of server_config.yaml is read and saved, one the node does not know is reported, and the log settings do what they say. | yes |

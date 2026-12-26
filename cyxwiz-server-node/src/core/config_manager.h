@@ -26,6 +26,10 @@ public:
     bool LoadConfig(const std::string& path, NodeConfig& config);
     bool SaveConfig(const NodeConfig& config, const std::string& path);
 
+    // Sets in `into` what differs between `before` and `after`: a window saves
+    // what its user changed, not everything it showed.
+    static void CopyChanges(const NodeConfig& before, const NodeConfig& after, NodeConfig& into);
+
     // Get default config
     static NodeConfig GetDefaultConfig();
 
@@ -33,7 +37,8 @@ public:
     static std::string FindConfigFile();
 
 private:
-    static bool Read(const std::string& path, NodeConfig& config, bool report_unknown_keys);
+    // first_read: also says what is wrong in the file
+    static bool Read(const std::string& path, NodeConfig& config, bool first_read);
 
     mutable std::mutex mutex_;  // guards the two below
     std::string path_;

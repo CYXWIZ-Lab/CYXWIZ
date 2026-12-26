@@ -113,14 +113,15 @@ void SettingsPanel::SaveChanges() {
                                        ca_first, config_.server_ca_file.find_last_not_of(" \t") - ca_first + 1);
     const bool server_changed = ServerSettingsChanged();
     // The CA only changes how the same server is checked: no sign-out.
-    const auto& saved = GetBackend().GetConfig();
-    const bool ca_changed = config_.server_ca_file != saved.server_ca_file;
-    const bool port_changed = config_.http_api_port != saved.http_api_port || config_.enable_tls != saved.enable_tls;
+    const core::NodeConfig before = GetBackend().GetConfig();
+    const bool ca_changed = config_.server_ca_file != before.server_ca_file;
+    const bool port_changed = config_.http_api_port != before.http_api_port || config_.enable_tls != before.enable_tls;
     auto& auth = auth::AuthManager::Instance();
     // A sign-in belongs to the server that issued it.
     if (server_changed && auth.IsAuthenticated()) auth.Logout();
     const std::string path = core::ConfigManager::FindConfigFile();
-    if (GetBackend().UpdateConfig(config_)) {
+    if (GetBackend().UpdateConfig(
+            [&](core::NodeConfig& saved) { core::ConfigManager::CopyChanges(before, config_, saved); })) {
         save_note_ = "Saved to " + path + ".";
         if (ca_changed) {
             cyxwiz::protocol::SetServerCaFile(config_.server_ca_file);
@@ -132,27 +133,41 @@ void SettingsPanel::SaveChanges() {
             spdlog::info("CyxWiz server set to {}", config_.cyxwiz_server.empty() ? "none (separate addresses)"
                                                                                   : config_.cyxwiz_server);
         }
-        save_note_ += TellDaemon(server_changed || ca_changed || port_changed);
+        save_note_ += TellDaemon(before, server_changed || ca_changed || port_changed);
+        config_ = GetBackend().GetConfig();  // with what another program saved meanwhile
     } else {
         save_note_ = "Not saved: " + path + " could not be written.";
     }
     config_changed_ = false;
 }
 
-// The daemon on this machine takes over the job settings at once; the rest waits
-// for its next start. Returns what to add to the note.
-std::string SettingsPanel::TellDaemon(bool restart_needed) {
+// The daemon takes over the job settings at once; the rest waits for its next
+// start. It gets what changed here and nothing else: the daemon behind an
+// address on this machine can be another computer's, through an ssh tunnel.
+// Returns what to add to the note.
+std::string SettingsPanel::TellDaemon(const core::NodeConfig& before, bool restart_needed) {
+    const bool job_settings = config_.training_enabled != before.training_enabled ||
+                              config_.max_concurrent_jobs != before.max_concurrent_jobs;
+    const bool identity = config_.node_name != before.node_name || config_.region != before.region ||
+                          config_.central_server != before.central_server;
     auto* daemon = GetDaemonClient();
     ipc::NodeConfig running;
-    if (!daemon || !daemon->IsConnected() || !core::OnlyThisMachine(daemon->GetAddress()) ||
-        !daemon->GetConfig(running)) {
+    if ((!job_settings && !identity) || !daemon || !daemon->IsConnected() ||
+        !core::OnlyThisMachine(daemon->GetAddress()) || !daemon->GetConfig(running)) {
         return " The daemon uses the new settings after it restarts.";
     }
-    running.node_name = config_.node_name;
-    running.region = config_.region;
-    running.central_server_address = config_.central_server;
-    running.training_enabled = config_.training_enabled;
-    running.max_concurrent_jobs = config_.max_concurrent_jobs;
+    core::NodeConfig told;
+    told.node_name = running.node_name;
+    told.region = running.region;
+    told.central_server = running.central_server_address;
+    told.training_enabled = running.training_enabled;
+    told.max_concurrent_jobs = running.max_concurrent_jobs;
+    core::ConfigManager::CopyChanges(before, config_, told);
+    running.node_name = told.node_name;
+    running.region = told.region;
+    running.central_server_address = told.central_server;
+    running.training_enabled = told.training_enabled;
+    running.max_concurrent_jobs = told.max_concurrent_jobs;
     bool restart_required = false;
     std::string error;
     if (!daemon->SetConfig(running, restart_required, error)) {

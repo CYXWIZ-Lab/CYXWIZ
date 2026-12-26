@@ -19,11 +19,11 @@ GUI, or **Deploy > Deploy to Server Node...** in the Engine) over HTTP on
 port 8082 (`--http-port`, or `network.http_api_port`).
 
 > **Experimental, and without a sign-in.** The HTTP API answers any caller
-> on this machine (no key is checked, whatever **Settings > API > Require
-> Authentication** says), allows every web origin, and has no TLS. Other
-> machines cannot reach it unless you set `network.http_api_address` to a
-> network's address; do that only for a network you trust. Deployment and
-> serving have not been checked end to end for this release.
+> on this machine (no key is checked), allows every web origin, and has no
+> TLS. Other machines cannot reach it unless you set
+> `network.http_api_address` to a network's address; do that only for a
+> network you trust. Deployment and serving have not been checked end to end
+> for this release.
 
 ## Routes
 

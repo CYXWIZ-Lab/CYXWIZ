@@ -23,7 +23,7 @@ private:
     cyxwiz::protocol::ServerCaViewCache server_ca_view_;
     bool ServerSettingsChanged() const;
     void SaveChanges();
-    std::string TellDaemon(bool restart_needed);
+    std::string TellDaemon(const core::NodeConfig& before, bool restart_needed);
     void TestRemoteConnection();
 
     core::NodeConfig config_;

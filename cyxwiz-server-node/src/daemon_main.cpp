@@ -52,6 +52,7 @@
 #include "core/metrics_collector.h"
 #include "core/state_manager.h"
 #include "core/config_manager.h"
+#include "core/lent_devices.h"
 #include "core/node_log.h"
 #include "job_limits.h"
 #include "ipc/daemon_service.h"
@@ -238,10 +239,10 @@ std::filesystem::path CurrentExecutablePath(const char* argv0) {
 // Verify's provider checks, for the provider modules this process loads: a
 // provider whose check failed on a device is left out there, as the Engine
 // does at start. Call it once the route evidence is installed.
-void ApplyVerifiedProviderChecks() {
+void ApplyVerifiedProviderChecks(const std::vector<cyxwiz::DeviceInfo>& devices) {
     const auto snapshot = cyxwiz::GetRouteQualificationSnapshot();
     if (!snapshot) return;
-    const auto applied = cyxwiz::ApplyComputePathEvidence(*snapshot, cyxwiz::Device::GetAvailableDevices());
+    const auto applied = cyxwiz::ApplyComputePathEvidence(*snapshot, devices);
     if (!applied.entries.empty()) spdlog::info("{}", applied.OutcomeLine());
 }
 
@@ -281,7 +282,7 @@ int RunBenchmarkRouteCommand(const std::string& route, const std::string& out) {
     };
     if (!record) return fail("route " + route + " is not verified on this machine");
     // The benchmark measures the path a job takes on this route
-    ApplyVerifiedProviderChecks();
+    ApplyVerifiedProviderChecks(cyxwiz::Device::GetAvailableDevices());
     cyxwiz::CommitExecutionDeviceSelectionState({record->type, record->device_id, record->physical_fingerprint});
     cyxwiz::TrainingBenchmarkOptions options;
     options.should_cancel = [] { return g_shutdown.load(); };
@@ -706,13 +707,16 @@ int main(int argc, char** argv) {
                              preference.message.empty() ? "no preferred route" : preference.message);
             }
         }
-        ApplyVerifiedProviderChecks();
-
-        // Get current device for job execution
-        cyxwiz::Device* device = cyxwiz::Device::GetCurrentDevice();
+        {
+            const auto devices = cyxwiz::Device::GetAvailableDevices();
+            ApplyVerifiedProviderChecks(devices);
+            std::vector<cyxwiz::servernode::core::NodeDeviceMemory> memory;
+            for (const auto& device : devices) memory.push_back({device.type, device.device_id, device.memory_total});
+            cyxwiz::servernode::core::SetNodeDeviceMemory(std::move(memory));
+        }
 
         // Create JobExecutor
-        auto job_executor = std::make_shared<cyxwiz::servernode::JobExecutor>(node_id, device);
+        auto job_executor = std::make_shared<cyxwiz::servernode::JobExecutor>(node_id);
 
         // Set up progress callback
         job_executor->SetProgressCallback([&state_manager](
@@ -776,6 +780,13 @@ int main(int argc, char** argv) {
             return 1;
         }
         spdlog::info("NodeService started on {}", daemon_config.node_service_address);
+        // The central server knows the P2P port only, and sends its jobs 3 above it
+        if (const int expected = cyxwiz::servernode::core::PortOf(daemon_config.p2p_address) + 3;
+            cyxwiz::servernode::core::PortOf(daemon_config.node_service_address) != expected) {
+            spdlog::warn("network.node_service_address: the central server sends jobs to port {}, 3 above "
+                         "network.p2p_address; none it assigns will arrive at {}",
+                         expected, daemon_config.node_service_address);
+        }
 
         // Create P2P JobExecutionService
         auto p2p_service = std::make_unique<cyxwiz::server_node::JobExecutionServiceImpl>();

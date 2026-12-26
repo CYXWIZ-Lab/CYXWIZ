@@ -102,13 +102,14 @@ api::APIKeyManager* BackendManager::GetAPIKeyManager() {
     return api_key_manager_.get();
 }
 
-bool BackendManager::UpdateConfig(const NodeConfig& config) {
+bool BackendManager::UpdateConfig(const std::function<void(NodeConfig&)>& change) {
     std::lock_guard<std::mutex> lock(mutex_);
-    config_ = config;
+    change(config_);  // for this run, whether it can be saved or not
 
-    // Saved where it was loaded from: a fixed ./config path wrote a file the
-    // next start never read when the config lives in %APPDATA% or ~/.config.
-    return config_manager_ && config_manager_->SaveConfig(config, ConfigManager::FindConfigFile());
+    // The file is read again first: another program may have changed it
+    if (!config_manager_ || !config_manager_->Update(change)) return false;
+    config_ = config_manager_->GetConfig();
+    return true;
 }
 
 } // namespace cyxwiz::servernode::core

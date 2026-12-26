@@ -25,17 +25,14 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
-#include <shlobj.h>
 #elif defined(__APPLE__)
 #include <unistd.h>
-#include <pwd.h>
 #include <sys/sysctl.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
 #else
 // Linux
 #include <unistd.h>
-#include <pwd.h>
 #include <sys/sysinfo.h>
 #endif
 

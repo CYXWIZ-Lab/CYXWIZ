@@ -200,6 +200,23 @@ struct RouteQualificationRecord {
     std::vector<ComputePathEvidence> compute_paths;
 };
 
+// The better of two verified paths for training: the faster one in Verify's
+// measure, a measured one before one that is not, else CUDA, OpenCL, CPU.
+inline int TrainingPreferenceRank(DeviceType type) {
+    switch (type) {
+        case DeviceType::CUDA: return 0;
+        case DeviceType::OPENCL: return 1;
+        case DeviceType::CPU: return 2;
+        case DeviceType::ONEAPI: return 3;
+        default: return 4;
+    }
+}
+inline bool BetterForTraining(DeviceType type, double median_ms, DeviceType than, double than_median_ms) {
+    if (median_ms > 0.0 && than_median_ms > 0.0) return median_ms < than_median_ms;
+    if ((median_ms > 0.0) != (than_median_ms > 0.0)) return median_ms > 0.0;
+    return TrainingPreferenceRank(type) < TrainingPreferenceRank(than);
+}
+
 struct BackendPackQualificationIdentity {
     DeviceType type = DeviceType::CPU;
     std::string pack_id;

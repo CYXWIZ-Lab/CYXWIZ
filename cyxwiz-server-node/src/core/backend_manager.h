@@ -1,6 +1,7 @@
 // backend_manager.h - Singleton service container for server node
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <mutex>
@@ -93,9 +94,9 @@ public:
 
     // Configuration
     const NodeConfig& GetConfig() const { return config_; }
-    // Keeps the config and saves it to the file it was loaded from
-    // (ConfigManager::FindConfigFile). False when the file was not written.
-    bool UpdateConfig(const NodeConfig& config);
+    // Applies `change` to the settings and to their file. False when the file
+    // could not be read or written: the change then holds for this run only.
+    bool UpdateConfig(const std::function<void(NodeConfig&)>& change);
 
 private:
     BackendManager() = default;

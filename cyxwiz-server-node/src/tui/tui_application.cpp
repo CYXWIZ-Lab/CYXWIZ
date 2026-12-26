@@ -4,7 +4,6 @@
 #include "core/config_manager.h"
 #include "core/state_manager.h"
 #include "core/metrics_collector.h"
-#include "core/device_pool.h"
 #include "ipc/daemon_client.h"
 
 #include <ftxui/component/component.hpp>

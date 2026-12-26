@@ -1,4 +1,5 @@
 #include "core/node_log.h"
+#include "core/log_level.h"
 
 #include "node_data_dir.h"
 
@@ -58,14 +59,6 @@ const std::shared_ptr<LastLinesSink>& LastLines() {
     return sink;
 }
 
-std::optional<spdlog::level::level_enum> ParseLevel(std::string word) {
-    std::transform(word.begin(), word.end(), word.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    // from_str answers "off" for a word it does not know
-    const auto level = spdlog::level::from_str(word);
-    if (level == spdlog::level::off && word != "off") return std::nullopt;
-    return level;
-}
-
 }  // namespace
 
 std::filesystem::path NodeLogFile(const std::string& setting, const std::string& config_path) {
@@ -78,7 +71,7 @@ bool StartNodeLog(const std::filesystem::path& file, const std::string& level) {
     std::vector<spdlog::sink_ptr> sinks{std::make_shared<spdlog::sinks::stdout_color_sink_mt>(), LastLines()};
     std::string problem;
     try {
-        std::filesystem::create_directories(file.parent_path());
+        if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path());
         sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(file.string(), 10 * 1024 * 1024, 4));
     } catch (const std::exception& e) {
         problem = e.what();
@@ -100,14 +93,14 @@ bool StartNodeLog(const std::filesystem::path& file, const std::string& level) {
 }
 
 bool SetNodeLogLevel(const std::string& level) {
-    const auto parsed = ParseLevel(level);
+    const auto parsed = ParseLogLevel(level);
     if (!parsed) return false;
     spdlog::default_logger()->set_level(*parsed);
     return true;
 }
 
 std::vector<NodeLogLine> NodeLogLines(std::uint64_t after, std::size_t most, const std::string& lowest_level) {
-    return LastLines()->After(after, most, ParseLevel(lowest_level).value_or(spdlog::level::trace));
+    return LastLines()->After(after, most, ParseLogLevel(lowest_level).value_or(spdlog::level::trace));
 }
 
 }  // namespace cyxwiz::servernode::core

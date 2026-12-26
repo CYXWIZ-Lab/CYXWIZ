@@ -27,7 +27,7 @@ The sidebar on the left of `cyxwiz-server-gui`:
 | --- | --- |
 | **Dashboard** | The system overview: devices, load, jobs, connection |
 | **Hardware** | The detected CPU, GPUs, memory and disks |
-| **Allocation** | What to lend: devices, memory and cores. **Apply** registers the node and starts its heartbeat; **Retry** sends Apply again after a failure. |
+| **Allocation** | What to lend; see [What you lend](#what-you-lend). **Apply** registers the node and starts its heartbeat, and later sends each change; **Retry** sends Apply again after a failure. |
 | **Analytics** | Metrics over time |
 | **Jobs** | Training jobs on this node |
 | **Models** | Model files in the models folder |
@@ -38,13 +38,39 @@ The sidebar on the left of `cyxwiz-server-gui`:
 | **Logs** | The daemon's log |
 | **Account** | Who is signed in; sign in or out |
 
+## What you lend
+
+**Allocation** lists this machine's graphics cards and its processor. Jobs
+train only on a device that you lend, from the moment you press **Apply**:
+
+- **Which path.** A job takes the path you prefer for this machine
+  (**Preferences > Devices** in the Engine) when you lend that device.
+  Otherwise it takes the path the Engine would recommend on what you lend: a
+  graphics card before the processor, the fastest verified path first.
+- **Only checked devices.** A device that has not passed this machine's
+  device check cannot be lent; **Apply** names it. Run
+  `cyxwiz-server-daemon --verify-devices`, or switch it off. The same goes
+  for a path that fails the training test of `--benchmark`: the check can
+  pass on a driver that then crashes in training.
+- **Memory.** A job that needs more of the card's memory than you lend is
+  refused before it starts, and the Engine shows why. Jobs that run together
+  share the amount. It is a check before the start: a job that turns out to
+  need more than it said is not stopped.
+- **Cores.** The Engine shows the number to whoever chooses a node. A job is
+  not held to it.
+
+Press **Apply** again after a change: the central server then shows the new
+devices. A job that is running goes on where it is; the next one follows the
+change. To stop lending, press **Disconnect**. The daemon forgets the choice
+when it stops: press **Apply** after a restart.
+
 ## Settings tabs
 
 **General**: **Node Name** and **Region**, which the Engine's node list
 shows. Everyone who can list nodes sees them, so leave out anything private.
 Left empty, a node is listed as "CyxWiz-Node-" and the first 8 characters of
-its id, with the region "unknown". A new name or region is sent when the
-daemon starts next.
+its id, with the region "unknown". The node list shows a new name or region
+once you restart the daemon and press **Apply** on **Allocation**.
 
 **Network**:
 
@@ -97,7 +123,7 @@ network:
   p2p_secret_file: p2p.secret                 # relative to this file's folder
   ipc_address: localhost:50054
   p2p_address: 0.0.0.0:50052
-  node_service_address: 0.0.0.0:50055
+  node_service_address: 0.0.0.0:50055         # keep its port 3 above p2p_address's: jobs are sent there
   deployment_address: 127.0.0.1:50056
   inference_address: 127.0.0.1:50057
   http_api_address: 127.0.0.1

@@ -356,9 +356,7 @@ void LoginPanel::UseServer(const std::string& address) {
     auto& backend = core::BackendManager::Instance();
     bool saved = false;
     if (backend.IsInitialized()) {
-        auto config = backend.GetConfig();
-        config.cyxwiz_server = address;
-        saved = backend.UpdateConfig(config);
+        saved = backend.UpdateConfig([&](core::NodeConfig& config) { config.cyxwiz_server = address; });
     } else {
         core::ConfigManager manager;
         saved = manager.Update([&](core::NodeConfig& config) { config.cyxwiz_server = address; });

@@ -7,14 +7,16 @@
 #include <daemon.pb.h>
 #include "job_executor.h"
 #include "job_limits.h"
+#include "node_job_route.h"
 #include "deployment_manager.h"
 #include "node_client.h"
 #include "core/metrics_collector.h"
 #include "core/state_manager.h"
 #include "core/backend_manager.h"
 #include "core/config_manager.h"
+#include "core/log_level.h"
 #include "core/node_log.h"
-#include "core/allocation_device_type.h"
+#include "core/lent_devices.h"
 
 #include <cyxwiz/device.h>
 
@@ -388,16 +390,9 @@ grpc::Status DaemonServiceImpl::DeployModel(
     const DeployModelRequest* /*request*/,
     DeployModelResponse* response) {
 
-    if (!deployment_manager_) {
-        response->set_success(false);
-        response->set_error_message("Deployment manager not available");
-        return grpc::Status::OK;
-    }
-
-    // TODO: Call deployment_manager to deploy the model
-    response->set_success(true);
-    response->set_deployment_id("dep_" + std::to_string(std::time(nullptr)));
-
+    // Not built yet (TOFIX188): say so, never a success nothing stands behind
+    response->set_success(false);
+    response->set_error_message("Deploying a model from here is not built yet. Nothing was deployed.");
     return grpc::Status::OK;
 }
 
@@ -540,7 +535,7 @@ grpc::Status DaemonServiceImpl::SetConfig(
         return grpc::Status::OK;
     }
 
-    if (!core::SetNodeLogLevel(request->log_level())) {
+    if (!core::IsLogLevel(request->log_level())) {
         response->set_success(false);
         response->set_error_message("The log level is one of trace, debug, info, warn, error and off");
         return grpc::Status::OK;
@@ -548,9 +543,9 @@ grpc::Status DaemonServiceImpl::SetConfig(
 
     const bool saved = config_->Update([&](core::NodeConfig& cfg) {
         cfg.node_name = request->node_name();
-        cfg.region = request->region();
+        if (request->has_region()) cfg.region = request->region();
         cfg.central_server = request->central_server_address();
-        cfg.training_enabled = request->training_enabled();
+        if (request->has_training_enabled()) cfg.training_enabled = request->training_enabled();
         cfg.max_concurrent_jobs = request->max_concurrent_jobs();
         cfg.log_level = request->log_level();
         if (request->model_directories_size() > 0) cfg.models_directory = request->model_directories(0);
@@ -560,13 +555,15 @@ grpc::Status DaemonServiceImpl::SetConfig(
         response->set_error_message("The settings file could not be written; see the node's log");
         return grpc::Status::OK;
     }
-    SetJobLimits(request->training_enabled(), request->max_concurrent_jobs());
+    const auto saved_config = config_->GetConfig();
+    core::SetNodeLogLevel(saved_config.log_level);
+    SetJobLimits(saved_config.training_enabled, saved_config.max_concurrent_jobs);
 
     // The name, the region and the server are the ones the daemon started with
     const auto& running = core::BackendManager::Instance().GetConfig();
     response->set_success(true);
-    response->set_restart_required(running.node_name != request->node_name() || running.region != request->region() ||
-                                   running.central_server != request->central_server_address());
+    response->set_restart_required(running.node_name != saved_config.node_name || running.region != saved_config.region ||
+                                   running.central_server != saved_config.central_server);
 
     return grpc::Status::OK;
 }
@@ -699,126 +696,89 @@ grpc::Status DaemonServiceImpl::SetAllocations(
     spdlog::info("SetAllocations called with {} allocations, connect_to_central={}",
                  request->allocations_size(), request->connect_to_central());
 
-    // Log the allocations
+    std::lock_guard<std::mutex> lock(account_mutex_);
+    const bool connect = request->connect_to_central();
+    response->set_connected_to_central(node_client_ && node_client_->IsRegistered());
+    if (node_client_ && node_client_->IsRegistered()) response->set_node_id(node_client_->GetNodeId());
+
+    const auto refuse = [&](const std::string& reason) {
+        spdlog::warn("SetAllocations refused: {}", reason);
+        response->set_success(false);
+        response->set_error_message(reason);
+        return grpc::Status::OK;
+    };
+    if (connect && !node_client_) return refuse("NodeClient not initialized");
+
+    // The sign-in the owner has now, also for a node that is registered: its
+    // old one may have run out.
+    if (connect && !request->jwt_token().empty() && !node_client_->SignIn(request->jwt_token())) {
+        return refuse("This node is registered to another account. Sign in with that account.");
+    }
+
+    // What the owner lends, as the paths jobs train on. It counts from here on,
+    // whether the central server can be reached or not.
+    std::vector<core::OfferedDevice> offered;
     for (const auto& alloc : request->allocations()) {
-        spdlog::debug("  Device {}: {} enabled={} vram_allocated={} MB",
-                      alloc.device_id(),
-                      alloc.device_name(),
-                      alloc.is_enabled(),
-                      alloc.vram_allocated_mb());
+        offered.push_back({alloc.device_type() == daemon::DEVICE_TYPE_GPU, alloc.device_name(), alloc.is_enabled(),
+                           alloc.vram_total_mb(), alloc.vram_allocated_mb()});
     }
-
-    // Store allocations (TODO: Apply to actual device pool)
-    // For now, just log them
-
-    // If requested to connect to Central Server
-    if (request->connect_to_central()) {
-        if (!node_client_) {
-            response->set_success(false);
-            response->set_error_message("NodeClient not initialized");
-            response->set_connected_to_central(false);
-            return grpc::Status::OK;
-        }
-
-        std::lock_guard<std::mutex> lock(account_mutex_);
-
-        // The sign-in the owner has now, also for a node that is registered:
-        // its old one may have run out.
-        if (!request->jwt_token().empty() && !node_client_->SignIn(request->jwt_token())) {
-            response->set_success(false);
-            response->set_error_message("This node is registered to another account. Sign in with that account.");
-            response->set_connected_to_central(true);
-            return grpc::Status::OK;
-        }
-
-        // Check if already registered - just update allocations and return success
-        if (node_client_->IsRegistered()) {
-            spdlog::info("Already registered with Central Server, updating allocations only");
-            // TODO: Send updated allocations to Central Server via UpdateAllocations RPC
-            response->set_success(true);
-            response->set_connected_to_central(true);
-            response->set_node_id(node_client_->GetNodeId());
-            return grpc::Status::OK;
-        }
-
-        // Check if JWT token is provided for new registration
-        if (request->jwt_token().empty()) {
-            response->set_success(false);
-            response->set_error_message("JWT token required for Central Server connection");
-            response->set_connected_to_central(false);
-            return grpc::Status::OK;
-        }
-
-        // Convert protocol allocations to C++ DeviceAllocation structs. The
-        // GUI only says GPU or CPU; the backend knows which runtime drives
-        // each GPU, and the central server routes jobs by that.
-        std::vector<core::KnownDevice> known_devices;
-        for (const auto& info : cyxwiz::Device::GetAvailableDevices()) {
-            known_devices.push_back({info.type, info.device_id, info.name});
-        }
-        std::vector<cyxwiz::servernode::DeviceAllocation> device_allocations;
-        int gpu_position = 0;
-        for (const auto& alloc : request->allocations()) {
-            cyxwiz::servernode::DeviceAllocation da;
-            switch (alloc.device_type()) {
-                case daemon::DEVICE_TYPE_CPU: da.device_type = core::kAllocCpu; break;
-                case daemon::DEVICE_TYPE_GPU:
-                    da.device_type = core::ResolveGpuAllocationType(alloc.device_name(), gpu_position++, known_devices);
-                    break;
-                default: da.device_type = core::kAllocNone; break;
-            }
-            da.device_id = alloc.device_id();
-            da.device_name = alloc.device_name();
-            da.is_enabled = alloc.is_enabled();
-            da.vram_total_mb = alloc.vram_total_mb();
-            da.vram_allocated_mb = alloc.vram_allocated_mb();
-            da.cores_allocated = alloc.cores_allocated();
-            da.memory_total = alloc.vram_total_mb() * 1024 * 1024;  // Convert MB to bytes
-            da.compute_units = 0;  // Not provided by daemon proto
-            device_allocations.push_back(da);
-        }
-
-        // Log device allocation details for debugging
-        for (const auto& da : device_allocations) {
-            spdlog::info("  Device: {} (type={}, vram_total={}MB, vram_alloc={}MB, mem_total={}B)",
-                        da.device_name, da.device_type, da.vram_total_mb,
-                        da.vram_allocated_mb, da.memory_total);
-        }
-
-        // Attempt registration with device allocations
-        spdlog::info("Attempting to register with Central Server with {} allocations...",
-                     device_allocations.size());
-        std::string refusal;
-        if (node_client_->RegisterWithAllocations(device_allocations, &refusal)) {
-            spdlog::info("Successfully registered with Central Server");
-            node_client_->StartHeartbeat(10);
-
-            response->set_success(true);
-            response->set_connected_to_central(true);
-            response->set_node_id(node_client_->GetNodeId());
-
-            // Persist the Central Server node_id for future restarts
-            if (g_save_node_id_callback) {
-                g_save_node_id_callback(node_client_->GetNodeId(), node_id_);
-                spdlog::info("Persisted Central Server node_id: {}", node_client_->GetNodeId());
-            }
-        } else {
-            spdlog::warn("Failed to register with Central Server");
-            response->set_success(false);
-            response->set_error_message(refusal.empty()
-                ? "Failed to connect to Central Server. Check if server is running."
-                : "The central server refused this node: " + refusal);
-            response->set_connected_to_central(false);
-        }
-    } else {
-        // Just save allocations locally without connecting
+    const auto choice = core::ResolveLentDevices(offered, core::PathsForJobs(cyxwiz::DetectMachineCapability()));
+    if (!choice.refusal.empty()) return refuse(choice.refusal);
+    core::SetLentPaths(choice.paths);
+    if (const auto route = NodeJobRoute()) {
+        spdlog::info("Lent devices changed: jobs train on {}:{}, {} MB lent",
+                     cyxwiz::ExecutionDeviceSelectionBackendName(route->type), route->device_id,
+                     core::LentDeviceBytes(route->type, route->device_id) / (1024 * 1024));
+    }
+    if (!connect) {
         response->set_success(true);
-        response->set_connected_to_central(node_client_ && node_client_->IsRegistered());
-        if (node_client_) {
-            response->set_node_id(node_client_->GetNodeId());
-        }
+        return grpc::Status::OK;
     }
 
+    const bool was_registered = node_client_->IsRegistered();
+    if (!was_registered && request->jwt_token().empty()) return refuse("JWT token required for Central Server connection");
+
+    // What the central server hears of them: it sends jobs by the device's type
+    constexpr std::uint64_t kMegabyte = 1024 * 1024;
+    std::vector<cyxwiz::servernode::DeviceAllocation> devices;
+    for (int i = 0; i < request->allocations_size(); ++i) {
+        const auto& alloc = request->allocations(i);
+        const auto& path = choice.best[static_cast<size_t>(i)];
+        if (!path) continue;
+        const auto bytes = path->gpu ? core::NodeDeviceBytes(path->type, path->device_id) : 0;
+        const bool known = bytes > 0;
+        cyxwiz::servernode::DeviceAllocation device{};
+        device.device_type = path->gpu ? core::AllocationTypeOf(path->type) : core::kAllocCpu;
+        device.device_id = path->device_id;
+        device.device_name = alloc.device_name();
+        device.is_enabled = true;
+        device.vram_total_mb = known ? bytes / kMegabyte : alloc.vram_total_mb();
+        device.vram_allocated_mb =
+            known ? core::LentDeviceBytes(path->type, path->device_id) / kMegabyte : alloc.vram_allocated_mb();
+        device.cores_allocated = alloc.cores_allocated();
+        device.memory_total = device.vram_total_mb * kMegabyte;
+        devices.push_back(device);
+    }
+
+    // A registered node registers again: the central server replaces its devices
+    std::string refusal;
+    if (!node_client_->RegisterWithAllocations(devices, &refusal)) {
+        response->set_connected_to_central(node_client_->IsRegistered());
+        if (!refusal.empty()) return refuse("The central server refused this node: " + refusal);
+        return refuse(was_registered
+                          ? "The change counts on this node, but the central server was not reached and still shows the "
+                            "devices of before. Press Apply again."
+                          : "Failed to connect to Central Server. Check if server is running.");
+    }
+    node_client_->StartHeartbeat(10);
+    response->set_success(true);
+    response->set_connected_to_central(true);
+    response->set_node_id(node_client_->GetNodeId());
+
+    // Persist the Central Server node_id for future restarts
+    if (g_save_node_id_callback) {
+        g_save_node_id_callback(node_client_->GetNodeId(), node_id_);
+    }
     return grpc::Status::OK;
 }
 

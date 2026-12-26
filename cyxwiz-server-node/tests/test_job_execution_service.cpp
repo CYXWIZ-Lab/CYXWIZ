@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_session.hpp>
 #include <grpcpp/grpcpp.h>
@@ -27,6 +28,8 @@
 #include "../src/node_data_dir.h"
 #include "../src/node_doctor.h"
 #include "core/training_checkpoint.h"
+#include "../src/core/lent_devices.h"
+#include "../src/node_job_route.h"
 #include "../src/node_job_timing.h"
 #include "core/compute_runtime_paths.h"
 #include "core/training_benchmark.h"
@@ -197,6 +200,39 @@ std::vector<TrainingUpdate> RunAsEngine(JobExecutionServiceTest& test, const std
     return updates;
 }
 
+// The Engine's ConnectToNode and SendJob for `job_id`'s reservation; "" when the node takes the job.
+std::string SendJobAs(JobExecutionServiceTest& test, const JobConfig& config) {
+    ConnectRequest connect;
+    connect.set_job_id(config.job_id());
+    connect.set_auth_token(GenerateTestJwt(config.job_id()));
+    connect.set_engine_version("1.0.0");
+    ConnectResponse connected;
+    grpc::ClientContext connect_context;
+    SetRpcDeadline(connect_context);
+    test.stub->ConnectToNode(&connect_context, connect, &connected);
+
+    SendJobRequest request;
+    request.set_job_id(config.job_id());
+    *request.mutable_config() = config;
+    SendJobResponse response;
+    grpc::ClientContext context;
+    SetRpcDeadline(context);
+    const auto status = test.stub->SendJob(&context, request, &response);
+    if (!status.ok()) return status.error_message();
+    return response.accepted() ? "" : response.rejection_reason();
+}
+
+JobConfig FreshRemoteJob(const std::string& job_id, int epochs, RemoteGraphJob& job) {
+    std::error_code ec;
+    std::filesystem::remove_all(cyxwiz::servernode::NodeJobCheckpointDir(job_id), ec);
+    JobConfig config;
+    config.set_job_id(job_id);
+    config.set_job_type(JOB_TYPE_TRAINING);
+    config.set_batch_size(32);
+    PrepareRemoteGraphJob(job, config, epochs);
+    return config;
+}
+
 // ========== Test Cases ==========
 
 TEST_CASE("JobExecutionService - Server Startup", "[p2p][service]") {
@@ -353,16 +389,6 @@ TEST_CASE("The owner's limits decide which jobs a node takes", "[p2p][job]") {
     const auto closed = send("limit_c");
     CHECK_FALSE(closed.accepted());
     CHECK(closed.rejection_reason() == cyxwiz::servernode::kNodeTakesNoJobsRefusal);
-
-    StartNewJobRequest next;
-    next.set_reservation_id("limit_a");
-    next.set_job_id("limit_a2");
-    StartNewJobResponse started;
-    grpc::ClientContext context;
-    SetRpcDeadline(context);
-    REQUIRE(test.stub->StartNewJob(&context, next, &started).ok());
-    CHECK_FALSE(started.accepted());
-    CHECK(started.message() == cyxwiz::servernode::kNodeTakesNoJobsRefusal);
 }
 
 TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
@@ -429,17 +455,24 @@ TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
         REQUIRE(response.accepted());
     }
 
-    SECTION("Refused before start when the job does not fit the device") {
-        // The device's memory is known only on a GPU: the CPU test device hides them.
-        if (!cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::CUDA) &&
-            !cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::OPENCL))
-            SKIP("needs a GPU test device (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda or opencl)");
+    SECTION("Refused before start when the job does not fit what the owner lends") {
+        namespace core = cyxwiz::servernode::core;
+        const auto route = cyxwiz::servernode::NodeJobRoute();
+        REQUIRE(route.has_value());
+        constexpr std::uint64_t kGigabyte = 1024ull * 1024 * 1024;
+        struct Forget {
+            ~Forget() {
+                core::SetLentPaths({});
+                core::SetNodeDeviceMemory({});
+            }
+        } forget;
+        core::SetNodeDeviceMemory({{route->type, route->device_id, 8 * kGigabyte}});
         SendJobRequest request;
         request.set_job_id("test_job_007");
         auto* config = request.mutable_config();
         config->set_job_id("test_job_007");
         config->set_job_type(JOB_TYPE_TRAINING);
-        config->set_estimated_memory(1ll << 50);  // 1 PB, measured by the Engine
+        config->set_estimated_memory(3 * kGigabyte);  // measured by the Engine
         request.set_dataset_uri("ipfs://QmTest123");
 
         SendJobResponse response;
@@ -447,9 +480,20 @@ TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
         SetRpcDeadline(context);
         REQUIRE(test.stub->SendJob(&context, request, &response).ok());
         INFO(response.rejection_reason());
-        // The device pool knows the device's memory (CUDA and OpenCL report it).
-        CHECK_FALSE(response.accepted());
-        CHECK(response.rejection_reason().rfind("Out of memory: ", 0) == 0);
+        CHECK(response.accepted());
+
+        // The owner lends a quarter of it: 2 GB
+        core::SetLentPaths({{route->type, route->device_id, true, 0.25}});
+        request.set_job_id("test_job_008");
+        config->set_job_id("test_job_008");
+        SendJobResponse refused;
+        grpc::ClientContext again;
+        SetRpcDeadline(again);
+        REQUIRE(test.stub->SendJob(&again, request, &refused).ok());
+        INFO(refused.rejection_reason());
+        CHECK_FALSE(refused.accepted());
+        CHECK(refused.rejection_reason().rfind("Out of memory: ", 0) == 0);
+        CHECK(refused.rejection_reason().find("has 2.0 GB lent by its owner") != std::string::npos);
     }
 
     SECTION("Refused before start when the node's route is not verified") {
@@ -652,6 +696,170 @@ TEST_CASE("JobExecutionService - StreamTrainingMetrics", "[p2p][streaming]") {
         REQUIRE(status.ok());
         REQUIRE(stream_ended);
     }
+}
+
+TEST_CASE("Two jobs that run together each report to their own Engine", "[p2p][concurrent]") {
+    JobExecutionServiceTest test;
+    RestoreJobLimits restore;
+    cyxwiz::servernode::SetJobLimits(true, 2);
+
+    const std::pair<const char*, int> jobs[] = {{"together_long", 40}, {"together_short", 2}};
+    RemoteGraphJob files[2];
+    for (int i = 0; i < 2; ++i) REQUIRE(SendJobAs(test, FreshRemoteJob(jobs[i].first, jobs[i].second, files[i])) == "");
+
+    std::vector<TrainingUpdate> updates[2];
+    grpc::Status status[2];
+    std::vector<std::thread> engines;
+    for (int i = 0; i < 2; ++i) {
+        engines.emplace_back([&, i] { updates[i] = RunAsEngine(test, jobs[i].first, files[i], status[i]); });
+    }
+    for (auto& engine : engines) engine.join();
+
+    for (int i = 0; i < 2; ++i) {
+        INFO(jobs[i].first << ": " << status[i].error_message());
+        CHECK(status[i].ok());
+        int ends = 0;
+        int last_epoch = 0;
+        bool only_its_own = true;
+        for (const auto& update : updates[i]) {
+            only_its_own = only_its_own && update.job_id() == jobs[i].first;
+            if (update.has_progress()) last_epoch = update.progress().current_epoch();
+            if (!update.has_complete()) continue;
+            ++ends;
+            CHECK(update.complete().success());
+            CHECK(update.complete().total_epochs_completed() == last_epoch);
+        }
+        CHECK(only_its_own);
+        CHECK(ends == 1);
+        // The long one may stop early, once it no longer improves
+        CHECK((i == 0 ? last_epoch > jobs[1].second : last_epoch == jobs[1].second));
+    }
+}
+
+TEST_CASE("A job sent again takes over from its earlier stream", "[p2p][resume]") {
+    JobExecutionServiceTest test;
+    RemoteGraphJob files;
+    const auto config = FreshRemoteJob("sent_again", 200, files);
+    REQUIRE(SendJobAs(test, config) == "");
+
+    grpc::ClientContext first_context;
+    SetRpcDeadline(first_context, 60);
+    SetStreamJobId(first_context, "sent_again");
+    auto first = test.stub->StreamTrainingMetrics(&first_context);
+    TrainingUpdate update;
+    bool training = false;
+    while (!training && first->Read(&update)) {
+        if (update.has_dataset_file_request()) {
+            files.files.HandleRequest(update.dataset_file_request(), [&](const DatasetFileChunk& chunk) {
+                TrainingCommand command;
+                *command.mutable_dataset_file_chunk() = chunk;
+                return first->Write(command);
+            });
+        }
+        training = update.has_progress();
+    }
+    REQUIRE(training);
+
+    // The Engine starts over while the node still holds its first stream: that
+    // one ends at once, and neither the reservation nor the new job with it.
+    REQUIRE(SendJobAs(test, config) == "");
+    bool first_reported_an_end = false;
+    while (first->Read(&update)) first_reported_an_end = first_reported_an_end || update.has_complete();
+    CHECK_FALSE(first->Finish().ok());
+    CHECK_FALSE(first_reported_an_end);
+    const auto kept = cyxwiz::FindRunCheckpoint(cyxwiz::servernode::NodeJobCheckpointDir("sent_again"),
+                                                cyxwiz::RunCheckpoint::LatestResume);
+    const bool kept_a_checkpoint = kept && kept->filename().string().find("resume-0001") == std::string::npos;
+
+    grpc::Status status;
+    const auto updates = RunAsEngine(test, "sent_again", files, status);
+    int first_epoch = 0;
+    for (const auto& u : updates) {
+        if (first_epoch == 0 && u.has_progress()) first_epoch = u.progress().current_epoch();
+    }
+    CHECK(first_epoch >= 1);
+    CHECK((first_epoch > 1 || !kept_a_checkpoint));  // it goes on, it does not start over
+    INFO(status.error_message());
+    CHECK(status.ok());
+    REQUIRE_FALSE(updates.empty());
+    const auto end = std::find_if(updates.begin(), updates.end(), [](const auto& u) { return u.has_complete() || u.has_error(); });
+    REQUIRE(end != updates.end());
+    INFO(end->error().error_message());
+    REQUIRE(end->has_complete());
+    CHECK(end->complete().success());
+}
+
+TEST_CASE("The next job of a reservation obeys what the owner says now", "[p2p][reservation]") {
+    namespace core = cyxwiz::servernode::core;
+    JobExecutionServiceTest test;
+    RestoreJobLimits restore;
+    struct LendAll {
+        ~LendAll() {
+            core::SetLentPaths({});
+            core::SetNodeDeviceMemory({});
+        }
+    } lend_all;
+    RemoteGraphJob files[2];
+    REQUIRE(SendJobAs(test, FreshRemoteJob("next_job_1", 2, files[0])) == "");
+    auto next = FreshRemoteJob("next_job_2", 2, files[1]);
+    next.set_estimated_memory(3ll * 1024 * 1024 * 1024);
+
+    grpc::ClientContext context;
+    SetRpcDeadline(context, 60);
+    SetStreamJobId(context, "next_job_1");
+    auto stream = test.stub->StreamTrainingMetrics(&context);
+    TrainingUpdate update;
+    const auto end_of = [&](const std::string& job_id) {
+        while (stream->Read(&update)) {
+            if (update.has_dataset_file_request()) {
+                files[update.job_id() == "next_job_2"].files.HandleRequest(
+                    update.dataset_file_request(), [&](const DatasetFileChunk& chunk) {
+                        TrainingCommand command;
+                        *command.mutable_dataset_file_chunk() = chunk;
+                        return stream->Write(command);
+                    });
+            }
+            if (update.has_complete() || update.has_error()) return update.job_id() == job_id;
+        }
+        return false;
+    };
+    const auto send_next = [&] {
+        TrainingCommand command;
+        *command.mutable_new_job_config() = next;
+        return stream->Write(command);
+    };
+    REQUIRE(end_of("next_job_1"));
+    REQUIRE(update.has_complete());
+
+    cyxwiz::servernode::SetJobLimits(false, 2);
+    REQUIRE(send_next());
+    REQUIRE(end_of("next_job_2"));
+    REQUIRE(update.has_error());
+    CHECK(update.error().error_code() == "JOB_REFUSED");
+    CHECK(update.error().error_message() == cyxwiz::servernode::kNodeTakesNoJobsRefusal);
+    CHECK(update.error().recoverable());
+
+    cyxwiz::servernode::SetJobLimits(true, 2);
+    const auto route = cyxwiz::servernode::NodeJobRoute();
+    REQUIRE(route);
+    core::SetNodeDeviceMemory({{route->type, route->device_id, 8ull * 1024 * 1024 * 1024}});
+    core::SetLentPaths({{route->type, route->device_id, false, 0.25}});
+    REQUIRE(send_next());
+    REQUIRE(end_of("next_job_2"));
+    REQUIRE(update.has_error());
+    CHECK(update.error().error_message().find("lent by its owner") != std::string::npos);
+
+    // The reservation goes on, and takes the job once the owner allows it
+    core::SetLentPaths({{route->type, route->device_id, false, 1.0}});
+    REQUIRE(send_next());
+    REQUIRE(end_of("next_job_2"));
+    INFO(update.error().error_message());
+    REQUIRE(update.has_complete());
+    CHECK(update.complete().success());
+    CloseStream(stream.get());
+    while (stream->Read(&update)) {
+    }
+    CHECK(stream->Finish().ok());
 }
 
 TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]") {
@@ -1304,7 +1512,29 @@ TEST_CASE("Registration reports the measured training capability", "[capability]
     std::string error;
     REQUIRE(cyxwiz::SaveTrainingBenchmarkResults(cyxwiz::GetTrainingBenchmarkCachePath(), {measured}, error));
 
-    const auto info = cyxwiz::servernode::HardwareDetector::DetectHardwareInfo("node-capability-test");
+    // The score is the speed of the path jobs take, not of the machine's best
+    using cyxwiz::Device;
+    using cyxwiz::DeviceType;
+    struct RestoreDevice {
+        std::optional<cyxwiz::ProcessDeviceSelection> before = Device::GetProcessDevice();
+        ~RestoreDevice() {
+            cyxwiz::servernode::core::SetLentPaths({});
+            if (before) Device::RecordProcessDevice(before->type, before->device_id);
+        }
+    } restore;
+    const auto registered = [] {
+        return cyxwiz::servernode::HardwareDetector::DetectHardwareInfo("node-capability-test");
+    };
+    Device::RecordProcessDevice(DeviceType::CPU, 0);
+    CHECK(registered().compute_score() == 0.0);
+    // The owner lends the GPU only: jobs go there, and the CPU is not offered
+    cyxwiz::servernode::core::SetLentPaths({{DeviceType::OPENCL, 0, true}});
+    CHECK(registered().compute_score() == 6585.0);
+    CHECK(registered().routes_size() == 1);
+    cyxwiz::servernode::core::SetLentPaths({});
+
+    Device::RecordProcessDevice(DeviceType::OPENCL, 0);
+    const auto info = registered();
     // What the central server receives: serialize and parse back.
     std::string wire;
     REQUIRE(info.SerializeToString(&wire));

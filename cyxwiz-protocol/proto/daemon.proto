@@ -384,8 +384,9 @@ message SetConfigRequest {
     int32 max_concurrent_jobs = 4;
     reserved 5, 6, 7;
     string log_level = 8;
-    string region = 9;
-    bool training_enabled = 10;
+    // Unset: kept as it is (a client from before these settings)
+    optional string region = 9;
+    optional bool training_enabled = 10;
 }
 
 message SetConfigResponse {

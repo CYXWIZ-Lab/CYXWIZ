@@ -91,10 +91,11 @@ grpc::Status NodeServiceImpl::AssignJob(
     }
 
     // Local dataset jobs start immediately via JobExecutor
-    bool accepted = job_executor_->ExecuteJobAsync(request->job());
+    const bool room = job_executor_->GetActiveJobCount() < static_cast<size_t>(JobLimits().max_concurrent_jobs.load());
+    bool accepted = room && job_executor_->ExecuteJobAsync(request->job());
 
     if (accepted) {
-        spdlog::info("Job {} accepted and queued for execution", request->job().job_id());
+        spdlog::info("Job {} accepted for execution", request->job().job_id());
         response->set_status(protocol::STATUS_SUCCESS);
         response->set_accepted(true);
         response->set_job_id(request->job().job_id());

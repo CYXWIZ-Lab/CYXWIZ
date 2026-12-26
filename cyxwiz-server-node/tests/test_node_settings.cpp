@@ -46,8 +46,14 @@ std::string Read(const fs::path& file) {
 
 void Write(const std::string& file, const std::string& text) { std::ofstream(file) << text; }
 
-bool Logged(const std::string& part) {
-    for (const auto& line : NodeLogLines(0, 1000)) {
+// The last line so far: the kept lines are the process's, and tests run in any order.
+std::uint64_t LastLine() {
+    const auto last = NodeLogLines(0, 1);
+    return last.empty() ? 0 : last.back().number;
+}
+
+bool Logged(const std::string& part, std::uint64_t after = 0) {
+    for (const auto& line : NodeLogLines(after, 1000)) {
         if (line.text.find(part) != std::string::npos) return true;
     }
     return false;
@@ -67,6 +73,7 @@ TEST_CASE("Every setting survives a save", "[settings]") {
         for (auto entry : section.second) {
             const auto now = entry.second.Scalar();
             entry.second = now == "true" ? "false" : now == "false" ? "true" : std::to_string(4000 + ++keys);
+            if (entry.first.Scalar() == "level") entry.second = "debug";
         }
     }
     REQUIRE(keys > 15);
@@ -118,9 +125,11 @@ TEST_CASE("The files that ship hold settings the node reads", "[settings]") {
                              CYXWIZ_SOURCE_ROOT "/examples/server-node/server_config.yaml"}) {
         INFO(file);
         REQUIRE(fs::exists(file));
+        const auto before = LastLine();
         NodeConfig config;
         CHECK(ConfigManager{}.LoadConfig(file, config));
-        CHECK_FALSE(Logged("is not a setting"));
+        CHECK(Logged("Config loaded from", before));
+        CHECK_FALSE(Logged("is not a setting", before));
     }
 }
 
@@ -148,6 +157,39 @@ TEST_CASE("Changing a setting keeps what another program changed", "[settings]")
     CHECK(daemon.GetConfig().max_concurrent_jobs == 1);
 }
 
+TEST_CASE("A value that cannot be does not stop the node or a later save", "[settings]") {
+    Folder folder;
+    REQUIRE(StartNodeLog(folder.path / "node.log", "info"));
+    const auto file = folder.File("server_config.yaml");
+    Write(file, "training:\n  max_concurrent_jobs: 0\nlogging:\n  level: loud\n");
+    ConfigManager settings;
+    REQUIRE(settings.Load(file));
+    CHECK(settings.GetConfig().max_concurrent_jobs == NodeConfig{}.max_concurrent_jobs);
+    CHECK(settings.GetConfig().log_level == NodeConfig{}.log_level);
+    CHECK(Logged("training.max_concurrent_jobs: 0 is not 1 or more"));
+    CHECK(Logged("logging.level: \"loud\" is not"));
+
+    CHECK(settings.Update([](NodeConfig& c) { c.node_name = "workshop"; }));
+    CHECK(settings.GetConfig().node_name == "workshop");
+    CHECK(settings.GetConfig().max_concurrent_jobs == NodeConfig{}.max_concurrent_jobs);
+}
+
+TEST_CASE("A window saves what was changed in it and nothing else", "[settings]") {
+    NodeConfig shown;
+    shown.node_name = "as the window opened";
+    NodeConfig edited = shown;
+    edited.max_concurrent_jobs = 5;
+    edited.deployment_enabled = !shown.deployment_enabled;
+    NodeConfig file;
+    file.node_name = "changed meanwhile";
+    file.region = "Dubai";
+    ConfigManager::CopyChanges(shown, edited, file);
+    CHECK(file.node_name == "changed meanwhile");
+    CHECK(file.region == "Dubai");
+    CHECK(file.max_concurrent_jobs == 5);
+    CHECK(file.deployment_enabled == edited.deployment_enabled);
+}
+
 TEST_CASE("Settings that cannot be written are not reported as saved", "[settings]") {
     Folder folder;
     fs::create_directories(folder.path / "server_config.yaml");
@@ -166,6 +208,8 @@ TEST_CASE("Where the log file is", "[log]") {
     const auto elsewhere = fs::temp_directory_path() / "node.log";
     CHECK(NodeLogFile(elsewhere.string(), "/etc/node/server_config.yaml") == elsewhere);
     CHECK(NodeLogFile("", "/etc/node/server_config.yaml").filename() == "server-node.log");
+    // The settings file of the folder the node started in: `--config server_config.yaml`
+    CHECK(NodeLogFile("node.log", "server_config.yaml") == "node.log");
 }
 
 TEST_CASE("The log level decides what is kept", "[log]") {
@@ -192,6 +236,15 @@ TEST_CASE("The log level decides what is kept", "[log]") {
     CHECK(lines[2].text == "a fault");
     CHECK(NodeLogLines(lines[1].number, 10).size() == 1);
     for (const auto& line : NodeLogLines(0, 1000, "warn")) CHECK((line.level == "warning" || line.level == "error"));
+}
+
+TEST_CASE("A log file beside a settings file named without its folder is written", "[log]") {
+    Folder folder;
+    const auto before = fs::current_path();
+    fs::current_path(folder.path);
+    CHECK(StartNodeLog("node.log", "info"));
+    fs::current_path(before);
+    CHECK(fs::exists(folder.path / "node.log"));
 }
 
 TEST_CASE("A log file that cannot be written leaves the log running", "[log]") {
