@@ -18,7 +18,6 @@ find_package(Threads REQUIRED)
 find_package(httplib CONFIG REQUIRED)
 find_package(yaml-cpp CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
-find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(jwt-cpp CONFIG REQUIRED)
 
 # ArrayFire (and CYXWIZ_HAS_ARRAYFIRE) comes with cyxwiz-backend, which requires it.
@@ -50,11 +49,8 @@ include(${CMAKE_SOURCE_DIR}/cmake/CyxWizTrainingCore.cmake)
 # ========== Shared Core Sources (Used by both daemon and client) ==========
 set(SHARED_CORE_SOURCES
     src/core/backend_manager.cpp
-    src/core/state_manager.cpp
     src/core/config_manager.cpp
     src/core/metrics_collector.cpp
-    src/core/metrics_storage.cpp
-    src/api/api_key_manager.cpp
     src/auth/token_refresh.cpp
 )
 
@@ -104,19 +100,12 @@ set(DAEMON_SOURCES
     src/device_verification.cpp
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/route_qualification_service.cpp
     # API layer
-    src/api/api_key_manager.cpp
     src/api/rate_limiter.cpp
-    src/api/endpoint_manager.cpp
     # HTTP API server
     src/http/openai_api_server.cpp
-    src/http/routes/models_route.cpp
     # gRPC InferenceService
     src/inference_handler.cpp
-    src/http/routes/chat_route.cpp
-    src/http/routes/completions_route.cpp
-    src/http/routes/embeddings_route.cpp
     # Security
-    src/security/api_key_validator.cpp
     src/security/tls_config.cpp
     src/security/audit_logger.cpp
     src/security/docker_manager.cpp
@@ -146,16 +135,11 @@ if(CYXWIZ_BUILD_GUI)
         src/gui/panels/hardware_panel.cpp
         src/gui/panels/allocation_panel.cpp
         src/gui/panels/job_monitor_panel.cpp
-        src/gui/panels/model_browser_panel.cpp
-        src/gui/panels/deployment_panel.cpp
-        src/gui/panels/api_keys_panel.cpp
         src/gui/panels/settings_panel.cpp
         src/gui/panels/settings_network.cpp
         src/gui/server_probe.cpp
         src/gui/server_address_widgets.cpp
         src/gui/panels/logs_panel.cpp
-        src/gui/panels/analytics_panel.cpp
-        src/gui/panels/fine_tuning_panel.cpp
         src/gui/panels/login_panel.cpp
         src/core/sign_in_presentation.cpp
         src/gui/panels/account_settings_panel.cpp
@@ -208,7 +192,6 @@ if(CYXWIZ_BUILD_DAEMON)
         yaml-cpp::yaml-cpp
         OpenSSL::SSL
         OpenSSL::Crypto
-        unofficial::sqlite3::sqlite3
         jwt-cpp::jwt-cpp
     )
 
@@ -311,7 +294,6 @@ if(CYXWIZ_BUILD_GUI_CLIENT AND (CYXWIZ_BUILD_GUI OR CYXWIZ_BUILD_TUI))
         protobuf::libprotobuf
         Threads::Threads
         yaml-cpp::yaml-cpp
-        unofficial::sqlite3::sqlite3
         httplib::httplib
     )
 
@@ -450,7 +432,6 @@ if(CYXWIZ_BUILD_TESTS)
         protobuf::libprotobuf
         Threads::Threads
         yaml-cpp::yaml-cpp
-        unofficial::sqlite3::sqlite3
         jwt-cpp::jwt-cpp
         httplib::httplib
         ${SHARED_CORE_PLATFORM_LIBS}
@@ -609,7 +590,7 @@ if(CYXWIZ_BUILD_TESTS)
     target_compile_definitions(test_daemon_service PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
     target_link_libraries(test_daemon_service PRIVATE cyxwiz-training-core cyxwiz-backend cyxwiz-protocol
         gRPC::grpc++ protobuf::libprotobuf fmt::fmt spdlog::spdlog nlohmann_json::nlohmann_json yaml-cpp::yaml-cpp
-        unofficial::sqlite3::sqlite3 jwt-cpp::jwt-cpp httplib::httplib Threads::Threads
+        jwt-cpp::jwt-cpp httplib::httplib Threads::Threads
         Catch2::Catch2 Catch2::Catch2WithMain ${SHARED_CORE_PLATFORM_LIBS})
     target_compile_features(test_daemon_service PRIVATE cxx_std_20)
     add_test(NAME test_daemon_service COMMAND test_daemon_service)
@@ -676,7 +657,6 @@ if(CYXWIZ_BUILD_TESTS)
         nlohmann_json::nlohmann_json
         gRPC::grpc++
         yaml-cpp::yaml-cpp
-        unofficial::sqlite3::sqlite3
         jwt-cpp::jwt-cpp
         httplib::httplib
         ${SHARED_CORE_PLATFORM_LIBS}
@@ -772,7 +752,6 @@ if(CYXWIZ_BUILD_TESTS)
         OpenSSL::SSL
         OpenSSL::Crypto
         yaml-cpp::yaml-cpp
-        unofficial::sqlite3::sqlite3
         jwt-cpp::jwt-cpp
         ${SHARED_CORE_PLATFORM_LIBS}
     )

@@ -4,13 +4,8 @@
 #include "gui/theme.h"
 #include "gui/panels/dashboard_panel.h"
 #include "gui/panels/job_monitor_panel.h"
-#include "gui/panels/model_browser_panel.h"
-#include "gui/panels/deployment_panel.h"
-#include "gui/panels/api_keys_panel.h"
 #include "gui/panels/settings_panel.h"
 #include "gui/panels/logs_panel.h"
-#include "gui/panels/analytics_panel.h"
-#include "gui/panels/fine_tuning_panel.h"
 #include "gui/panels/login_panel.h"
 #include "gui/panels/account_settings_panel.h"
 #include "gui/panels/hardware_panel.h"
@@ -29,12 +24,7 @@ const ServerMainWindow::SidebarEntry ServerMainWindow::sidebar_entries_[] = {
     { SidebarItem::Dashboard,   ICON_FA_GAUGE_HIGH,       "Dashboard",    "System overview" },
     { SidebarItem::Hardware,    ICON_FA_MICROCHIP,        "Hardware",     "Detected hardware & resources" },
     { SidebarItem::Allocation,  ICON_FA_SLIDERS,          "Allocation",   "Resource allocation for sharing" },
-    { SidebarItem::Analytics,   ICON_FA_CHART_LINE,       "Analytics",    "Historical metrics & trends" },
     { SidebarItem::Jobs,        ICON_FA_BARS_PROGRESS,    "Jobs",         "Active training jobs" },
-    { SidebarItem::Models,      ICON_FA_CUBE,             "Models",       "Browse and manage models" },
-    { SidebarItem::FineTuning,  ICON_FA_BRAIN,            "Fine-tuning",  "Model fine-tuning & transfer learning" },
-    { SidebarItem::Deploy,      ICON_FA_ROCKET,           "Deploy",       "Deploy models for inference" },
-    { SidebarItem::APIKeys,     ICON_FA_KEY,              "API Keys",     "Manage API keys" },
     { SidebarItem::Settings,    ICON_FA_GEAR,             "Settings",     "Node configuration" },
     { SidebarItem::Logs,        ICON_FA_SCROLL,           "Logs",         "View logs" },
     { SidebarItem::Account,     ICON_FA_CIRCLE_USER,      "Account",      "Account settings" },
@@ -50,12 +40,7 @@ ServerMainWindow::ServerMainWindow(ipc::DaemonClient* daemon_client)
     dashboard_ = std::make_unique<DashboardPanel>();
     hardware_ = std::make_unique<HardwarePanel>();
     allocation_ = std::make_unique<AllocationPanel>();
-    analytics_ = std::make_unique<AnalyticsPanel>();
     job_monitor_ = std::make_unique<JobMonitorPanel>();
-    model_browser_ = std::make_unique<ModelBrowserPanel>();
-    fine_tuning_ = std::make_unique<FineTuningPanel>();
-    deployment_ = std::make_unique<DeploymentPanel>();
-    api_keys_ = std::make_unique<APIKeysPanel>();
     settings_ = std::make_unique<SettingsPanel>();
     logs_ = std::make_unique<LogsPanel>();
     account_settings_ = std::make_unique<AccountSettingsPanel>();
@@ -65,31 +50,15 @@ ServerMainWindow::ServerMainWindow(ipc::DaemonClient* daemon_client)
         dashboard_->SetDaemonClient(daemon_client_);
         hardware_->SetDaemonClient(daemon_client_);
         allocation_->SetDaemonClient(daemon_client_);
-        analytics_->SetDaemonClient(daemon_client_);
         job_monitor_->SetDaemonClient(daemon_client_);
-        model_browser_->SetDaemonClient(daemon_client_);
-        fine_tuning_->SetDaemonClient(daemon_client_);
-        deployment_->SetDaemonClient(daemon_client_);
-        api_keys_->SetDaemonClient(daemon_client_);
         settings_->SetDaemonClient(daemon_client_);
         logs_->SetDaemonClient(daemon_client_);
         account_settings_->SetDaemonClient(daemon_client_);
         login_->SetDaemonClient(daemon_client_);
     }
-
-    // Register as state observer
-    auto* state_manager = core::BackendManager::Instance().GetStateManager();
-    if (state_manager) {
-        state_manager->AddObserver(this);
-    }
 }
 
-ServerMainWindow::~ServerMainWindow() {
-    auto* state_manager = core::BackendManager::Instance().GetStateManager();
-    if (state_manager) {
-        state_manager->RemoveObserver(this);
-    }
-}
+ServerMainWindow::~ServerMainWindow() = default;
 
 void ServerMainWindow::Render() {
     // Update login panel (check async login results)
@@ -227,29 +196,8 @@ void ServerMainWindow::RenderSidebar() {
             status_text = "Node not running";
             status_details = "The node's own program does not answer. Start cyxwiz-server-daemon.";
         } else {
-            // Fallback to state manager (single-process mode)
-            auto* state_manager = core::BackendManager::Instance().GetStateManager();
-            if (state_manager) {
-                auto status = state_manager->GetConnectionStatus();
-                switch (status) {
-                    case core::ConnectionStatus::Connected:
-                        status_color = ImVec4(0.2f, 0.8f, 0.2f, 1.0f);
-                        status_text = "Connected";
-                        break;
-                    case core::ConnectionStatus::Connecting:
-                    case core::ConnectionStatus::Reconnecting:
-                        status_color = ImVec4(1.0f, 0.8f, 0.0f, 1.0f);
-                        status_text = "Connecting...";
-                        break;
-                    default:
-                        status_color = ImVec4(0.8f, 0.2f, 0.2f, 1.0f);
-                        status_text = "Disconnected";
-                        break;
-                }
-            } else {
-                status_color = ImVec4(0.5f, 0.5f, 0.5f, 1.0f);
-                status_text = "Standalone";
-            }
+            status_color = ImVec4(0.5f, 0.5f, 0.5f, 1.0f);
+            status_text = "Standalone";
         }
 
         ImGui::TextColored(status_color, ICON_FA_CIRCLE);
@@ -290,23 +238,8 @@ void ServerMainWindow::RenderCurrentPanel() {
             case SidebarItem::Allocation:
                 if (allocation_) allocation_->Render();
                 break;
-            case SidebarItem::Analytics:
-                if (analytics_) analytics_->Render();
-                break;
             case SidebarItem::Jobs:
                 if (job_monitor_) job_monitor_->Render();
-                break;
-            case SidebarItem::Models:
-                if (model_browser_) model_browser_->Render();
-                break;
-            case SidebarItem::FineTuning:
-                if (fine_tuning_) fine_tuning_->Render();
-                break;
-            case SidebarItem::Deploy:
-                if (deployment_) deployment_->Render();
-                break;
-            case SidebarItem::APIKeys:
-                if (api_keys_) api_keys_->Render();
                 break;
             case SidebarItem::Settings:
                 if (settings_) settings_->Render();
@@ -345,10 +278,6 @@ void ServerMainWindow::RenderStatusBar() {
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.08f, 0.10f, 1.0f));
 
     if (ImGui::Begin("##StatusBar", nullptr, flags)) {
-        // Left side - Status
-        ImGui::Text("%s Models: %d", ICON_FA_CUBE, deployed_models_count_);
-
-        // Right side - Version
         ImGui::SameLine(ImGui::GetWindowWidth() - 150);
         ImGui::TextDisabled("CyxWiz Server Node v0.3.0");
     }
@@ -365,22 +294,6 @@ void ServerMainWindow::BuildInitialDockLayout() {
 
 void ServerMainWindow::ResetDockLayout() {
     first_frame_ = true;
-}
-
-// StateObserver callbacks
-void ServerMainWindow::OnDeploymentsChanged() {
-    auto* state_manager = core::BackendManager::Instance().GetStateManager();
-    if (state_manager) {
-        deployed_models_count_ = static_cast<int>(state_manager->GetDeployments().size());
-    }
-}
-
-void ServerMainWindow::OnMetricsUpdated() {
-    // Dashboard panel will handle this
-}
-
-void ServerMainWindow::OnConnectionStatusChanged() {
-    // Connection status is read directly in RenderSidebar
 }
 
 } // namespace cyxwiz::servernode::gui

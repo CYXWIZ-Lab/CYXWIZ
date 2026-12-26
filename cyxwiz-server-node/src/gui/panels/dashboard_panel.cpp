@@ -2,7 +2,6 @@
 #include "gui/panels/dashboard_panel.h"
 #include "gui/icons.h"
 #include "core/backend_manager.h"
-#include "core/state_manager.h"
 #include "core/metrics_collector.h"
 #include "ipc/daemon_client.h"
 
@@ -1023,11 +1022,6 @@ void DashboardPanel::UpdateMetrics() {
             net_in_history_.push_back(std::min(1.0f, net_in_mbps_ / 100.0f));
             net_out_history_.erase(net_out_history_.begin());
             net_out_history_.push_back(std::min(1.0f, net_out_mbps_ / 100.0f));
-        }
-
-        auto* state = GetState();
-        if (state) {
-            active_deployments_ = static_cast<int>(state->GetDeployments().size());
         }
     }
 

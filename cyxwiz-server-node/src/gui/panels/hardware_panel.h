@@ -2,7 +2,7 @@
 #pragma once
 
 #include "gui/server_panel.h"
-#include "core/state_manager.h"
+#include "core/system_metrics.h"
 #include <vector>
 #include <string>
 #include <chrono>

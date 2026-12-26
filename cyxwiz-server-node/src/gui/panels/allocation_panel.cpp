@@ -2,20 +2,18 @@
 #include "gui/panels/allocation_panel.h"
 #include "gui/icons.h"
 #include "core/backend_manager.h"
-#include "core/state_manager.h"
+#include "core/metrics_collector.h"
 #include "ipc/daemon_client.h"
 #include "auth/auth_manager.h"
+#include "node_data_dir.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <fmt/format.h>
 #include <spdlog/spdlog.h>
+#include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
-
-#ifndef _WIN32
-#include <sys/stat.h>  // for mkdir on Unix/macOS
-#endif
 
 #ifdef __APPLE__
 #include <sys/sysctl.h>  // for sysctlbyname on macOS
@@ -24,7 +22,6 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#include <shlobj.h>
 #endif
 
 namespace cyxwiz::servernode::gui {
@@ -106,11 +103,7 @@ void AllocationPanel::RefreshDeviceList() {
             }
         }
     } else {
-        auto* state = GetState();
-        if (state) {
-            auto metrics = state->GetMetrics();
-            gpus = metrics.gpus;
-        }
+        if (auto* metrics = GetBackend().GetMetricsCollector()) gpus = metrics->GetCurrentMetrics().gpus;
     }
 
     // Create GPU allocations
@@ -617,20 +610,13 @@ std::string AllocationPanel::FormatMB(size_t mb) const {
     return fmt::format("{} MB", mb);
 }
 
+// Beside the node's own folder of the user's profile
+static std::filesystem::path AllocationsFile() {
+    return NodeUserDir().parent_path() / "allocations.json";
+}
+
 void AllocationPanel::LoadAllocations() {
-    // Load from config file
-    std::string config_path;
-
-#ifdef _WIN32
-    char path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
-        config_path = std::string(path) + "\\CyxWiz\\allocations.json";
-    }
-#else
-    config_path = std::string(getenv("HOME")) + "/.config/cyxwiz/allocations.json";
-#endif
-
-    if (config_path.empty()) return;
+    const auto config_path = AllocationsFile();
 
     try {
         std::ifstream file(config_path);
@@ -674,22 +660,9 @@ void AllocationPanel::LoadAllocations() {
 }
 
 void AllocationPanel::SaveAllocations() {
-    std::string config_path;
-
-#ifdef _WIN32
-    char path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
-        config_path = std::string(path) + "\\CyxWiz";
-        CreateDirectoryA(config_path.c_str(), nullptr);
-        config_path += "\\allocations.json";
-    }
-#else
-    config_path = std::string(getenv("HOME")) + "/.config/cyxwiz";
-    mkdir(config_path.c_str(), 0755);
-    config_path += "/allocations.json";
-#endif
-
-    if (config_path.empty()) return;
+    const auto config_path = AllocationsFile();
+    std::error_code ignored;  // the write below says what is wrong
+    std::filesystem::create_directories(config_path.parent_path(), ignored);
 
     try {
         nlohmann::json j;

@@ -1,7 +1,7 @@
 // metrics_collector.h - System metrics collection (CPU, GPU, RAM, Network)
 #pragma once
 
-#include "core/state_manager.h"
+#include "core/system_metrics.h"
 #include <thread>
 #include <atomic>
 #include <deque>

@@ -98,7 +98,7 @@ file keys on [Server node settings](settings.md).
 ## GUI and terminal client options
 
 `cyxwiz-server-gui` is the control client: it connects to the daemon and
-shows its jobs, models and settings. It also runs in a terminal, which suits
+shows its jobs, log and settings. It also runs in a terminal, which suits
 a machine with no desktop, such as a headless Linux node.
 
 | Option | Default | Meaning |
@@ -112,10 +112,10 @@ a machine with no desktop, such as a headless Linux node.
 ./cyxwiz-server-gui --tui
 ```
 
-The terminal interface has six views: **Dashboard**, **Jobs**, **Models**,
-**Deploy**, **Settings** and **Logs**. Press `1` to `6` (or `Tab`) to
-switch views, `r` to refresh, `h` for help and `q` to quit. It has no
-sign-in or **Allocation** page: sign in and lend the machine from the GUI.
+The terminal interface has four views: **Dashboard**, **Jobs**, **Settings**
+and **Logs**. Press `1` to `4` (or `Tab`) to switch views, `r` to refresh
+and `q` to quit. It has no sign-in or **Allocation** page: sign in and lend
+the machine from the GUI.
 
 The terminal interface is part of every build of `cyxwiz-server-gui` on
 Windows, Linux and macOS while the CMake option `CYXWIZ_BUILD_TUI` is on

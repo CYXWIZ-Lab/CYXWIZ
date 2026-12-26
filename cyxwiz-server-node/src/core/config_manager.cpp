@@ -42,7 +42,6 @@ void ForEachSetting(Visit&& visit, Config&... c) {
     visit("training", "max_concurrent_jobs", c.max_concurrent_jobs...);
 
     visit("deployment", "enabled", c.deployment_enabled...);
-    visit("deployment", "models_directory", c.models_directory...);
 
     visit("logging", "level", c.log_level...);
     visit("logging", "file", c.log_file...);

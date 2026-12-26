@@ -2,7 +2,6 @@
 #include "tui/tui_application.h"
 #include "core/backend_manager.h"
 #include "core/config_manager.h"
-#include "core/state_manager.h"
 #include "core/metrics_collector.h"
 #include "ipc/daemon_client.h"
 
@@ -57,33 +56,14 @@ TUIApplication::TUIApplication(int argc, char** argv,
     if (config_manager.Load(config_path)) {
         const auto& cfg = config_manager.GetConfig();
         daemon_address_ = cfg.ipc_address;
-        central_server_address_ = cfg.central_server;
+        central_server_address_ = cfg.CentralAddress();
         max_concurrent_jobs_ = cfg.max_concurrent_jobs;
+        node_name_ = cfg.node_name;
         spdlog::debug("TUI loaded config from: {}", config_path);
     }
 
-    // Initialize input fields
-    daemon_address_input_ = daemon_address_;
-    central_server_input_ = central_server_address_;
-    max_jobs_input_ = std::to_string(max_concurrent_jobs_);
-
-    // Get node ID and config from daemon if connected (overrides file config)
-    if (daemon_client_ && daemon_client_->IsConnected()) {
-        ipc::DaemonStatus status;
-        if (daemon_client_->GetStatus(status)) {
-            node_id_ = status.node_id;
-        }
-
-        ipc::NodeConfig config;
-        if (daemon_client_->GetConfig(config)) {
-            node_name_ = config.node_name;
-            node_name_input_ = node_name_;
-            central_server_address_ = config.central_server_address;
-            central_server_input_ = central_server_address_;
-            max_concurrent_jobs_ = config.max_concurrent_jobs;
-            max_jobs_input_ = std::to_string(max_concurrent_jobs_);
-        }
-    }
+    // The command line's --daemon comes before the file
+    if (daemon_client_ && !daemon_client_->GetAddress().empty()) daemon_address_ = daemon_client_->GetAddress();
 }
 
 TUIApplication::~TUIApplication() {
@@ -123,11 +103,11 @@ void TUIApplication::Stop() {
 }
 
 void TUIApplication::RefreshLoop() {
+    // A daemon that is not there yet is found later: the client keeps trying
+    if (daemon_client_) daemon_client_->Connect(daemon_address_);
     while (running_.load()) {
         RefreshMetrics();
         RefreshJobs();
-        RefreshModels();
-        RefreshDeployments();
         RefreshLogs();
 
         // Trigger screen refresh if available
@@ -166,14 +146,6 @@ void TUIApplication::RefreshMetrics() {
                 devices_.push_back(dm);
             }
         }
-
-        // Get earnings separately
-        ipc::EarningsInfo earnings;
-        if (daemon_client_->GetEarnings(earnings)) {
-            earnings_today_ = earnings.today;
-            earnings_week_ = earnings.this_week;
-            earnings_month_ = earnings.this_month;
-        }
     } else {
         // Single-process mode fallback
         auto& backend = core::BackendManager::Instance();
@@ -183,13 +155,6 @@ void TUIApplication::RefreshMetrics() {
             gpu_usage_ = m.gpu_usage;
             ram_usage_ = m.ram_usage;
             vram_usage_ = m.vram_usage;
-        }
-
-        if (auto* state = backend.GetStateManager()) {
-            connected_ = state->GetConnectionStatus() == core::ConnectionStatus::Connected;
-            earnings_today_ = state->GetEarningsToday().total_earnings;
-            earnings_week_ = state->GetEarningsThisWeek().total_earnings;
-            earnings_month_ = state->GetEarningsThisMonth().total_earnings;
         }
     }
 }
@@ -210,41 +175,6 @@ void TUIApplication::RefreshJobs() {
         job.accuracy = j.last.accuracy;
         job.device = j.device;
         jobs_.push_back(job);
-    }
-}
-
-void TUIApplication::RefreshModels() {
-    models_.clear();
-
-    if (daemon_client_ && daemon_client_->IsConnected()) {
-        std::vector<ipc::ModelInfo> daemon_models;
-        if (daemon_client_->ListLocalModels(daemon_models)) {
-            // Also get deployments to know which models are deployed
-            std::vector<ipc::DeploymentInfo> deployments;
-            daemon_client_->ListDeployments(deployments);
-
-            for (const auto& m : daemon_models) {
-                TUIModelInfo model;
-                model.name = m.name;
-                model.path = m.path;
-                model.format = m.format;
-                model.size_bytes = m.size_bytes;
-                model.deployed = m.is_deployed;
-                model.port = 0;
-                model.request_count = 0;
-
-                // Find deployment info for this model
-                for (const auto& dep : deployments) {
-                    if (dep.model_path == m.path || dep.model_name == m.name) {
-                        model.deployed = true;
-                        model.port = dep.port;
-                        model.request_count = static_cast<int>(dep.request_count);
-                        break;
-                    }
-                }
-                models_.push_back(model);
-            }
-        }
     }
 }
 
@@ -283,48 +213,6 @@ void TUIApplication::RefreshLogs() {
     }
 }
 
-void TUIApplication::RefreshDeployments() {
-    deployments_.clear();
-
-    if (daemon_client_ && daemon_client_->IsConnected()) {
-        std::vector<ipc::DeploymentInfo> daemon_deployments;
-        if (daemon_client_->ListDeployments(daemon_deployments)) {
-            for (const auto& dep : daemon_deployments) {
-                TUIDeploymentInfo info;
-                info.id = dep.id;
-                info.model_name = dep.model_name;
-                info.model_path = dep.model_path;
-                // Convert int status to string
-                switch (dep.status) {
-                    case 1: info.status = "Loading"; break;
-                    case 2: info.status = "Running"; break;
-                    case 3: info.status = "Stopped"; break;
-                    case 4: info.status = "Error"; break;
-                    default: info.status = "Unknown"; break;
-                }
-                info.port = dep.port;
-                info.request_count = dep.request_count;
-                deployments_.push_back(info);
-            }
-        }
-    } else {
-        auto& backend = core::BackendManager::Instance();
-        if (auto* state = backend.GetStateManager()) {
-            auto deps = state->GetDeployments();
-            for (const auto& dep : deps) {
-                TUIDeploymentInfo info;
-                info.id = dep.id;
-                info.model_name = dep.model_name;
-                info.model_path = dep.model_id;  // Use model_id as fallback
-                info.status = dep.status;
-                info.port = dep.port;
-                info.request_count = static_cast<int64_t>(dep.request_count);
-                deployments_.push_back(info);
-            }
-        }
-    }
-}
-
 // ============================================================================
 // Action Methods
 // ============================================================================
@@ -343,136 +231,6 @@ void TUIApplication::CancelSelectedJob() {
             RefreshJobs();
         } else {
             error_message_ = error.empty() ? "Failed to cancel job" : error;
-        }
-    } else {
-        error_message_ = "Daemon not connected";
-    }
-}
-
-void TUIApplication::DeploySelectedModel() {
-    if (selected_model_ >= static_cast<int>(models_.size())) {
-        error_message_ = "No model selected";
-        return;
-    }
-
-    const auto& model = models_[selected_model_];
-    if (model.deployed) {
-        error_message_ = "Model is already deployed";
-        return;
-    }
-
-    if (daemon_client_ && daemon_client_->IsConnected()) {
-        try {
-            int port = std::stoi(deploy_port_input_);
-            int gpu_layers = std::stoi(deploy_gpu_layers_input_);
-            int context_size = std::stoi(deploy_context_size_input_);
-
-            std::string deployment_id, error;
-            if (daemon_client_->DeployModel(model.path, port, gpu_layers, context_size, deployment_id, error)) {
-                status_message_ = "Model " + model.name + " deployed on port " + std::to_string(port);
-                RefreshModels();
-                RefreshDeployments();
-            } else {
-                error_message_ = error.empty() ? "Failed to deploy model" : error;
-            }
-        } catch (const std::exception& e) {
-            error_message_ = "Invalid input: " + std::string(e.what());
-        }
-    } else {
-        error_message_ = "Daemon not connected";
-    }
-
-    show_deploy_dialog_ = false;
-}
-
-void TUIApplication::UndeploySelectedModel() {
-    if (selected_model_ >= static_cast<int>(models_.size())) {
-        error_message_ = "No model selected";
-        return;
-    }
-
-    const auto& model = models_[selected_model_];
-    if (!model.deployed) {
-        error_message_ = "Model is not deployed";
-        return;
-    }
-
-    if (daemon_client_ && daemon_client_->IsConnected()) {
-        // Find deployment ID for this model
-        std::string deployment_id;
-        for (const auto& dep : deployments_) {
-            if (dep.model_path == model.path || dep.model_name == model.name) {
-                deployment_id = dep.id;
-                break;
-            }
-        }
-
-        if (deployment_id.empty()) {
-            error_message_ = "Could not find deployment for model";
-            return;
-        }
-
-        std::string error;
-        if (daemon_client_->UndeployModel(deployment_id, error)) {
-            status_message_ = "Model " + model.name + " undeployed";
-            RefreshModels();
-            RefreshDeployments();
-        } else {
-            error_message_ = error.empty() ? "Failed to undeploy model" : error;
-        }
-    } else {
-        error_message_ = "Daemon not connected";
-    }
-}
-
-void TUIApplication::StopSelectedDeployment() {
-    if (selected_deployment_ >= static_cast<int>(deployments_.size())) {
-        error_message_ = "No deployment selected";
-        return;
-    }
-
-    const auto& dep = deployments_[selected_deployment_];
-
-    if (daemon_client_ && daemon_client_->IsConnected()) {
-        std::string error;
-        if (daemon_client_->UndeployModel(dep.id, error)) {
-            status_message_ = "Deployment " + dep.model_name + " stopped";
-            RefreshDeployments();
-            RefreshModels();
-        } else {
-            error_message_ = error.empty() ? "Failed to stop deployment" : error;
-        }
-    } else {
-        error_message_ = "Daemon not connected";
-    }
-}
-
-void TUIApplication::SaveSettings() {
-    if (daemon_client_ && daemon_client_->IsConnected()) {
-        try {
-            // The settings this screen does not show stay as they are
-            ipc::NodeConfig config;
-            if (!daemon_client_->GetConfig(config)) {
-                error_message_ = "The daemon did not send its settings; nothing was saved";
-                return;
-            }
-            config.node_name = node_name_input_;
-            config.central_server_address = central_server_input_;
-            config.max_concurrent_jobs = std::stoi(max_jobs_input_);
-
-            bool restart_required = false;
-            std::string error;
-            if (daemon_client_->SetConfig(config, restart_required, error)) {
-                status_message_ = restart_required ? "Settings saved (restart required)" : "Settings saved successfully";
-                node_name_ = node_name_input_;
-                central_server_address_ = central_server_input_;
-                max_concurrent_jobs_ = config.max_concurrent_jobs;
-                settings_dirty_ = false;
-            } else {
-                error_message_ = error.empty() ? "Failed to save settings" : error;
-            }
-        } catch (const std::exception& e) {
-            error_message_ = "Invalid input: " + std::string(e.what());
         }
     } else {
         error_message_ = "Daemon not connected";
@@ -505,8 +263,6 @@ void TUIApplication::Reconnect() {
             status_message_ = "Reconnected to daemon";
             RefreshMetrics();
             RefreshJobs();
-            RefreshModels();
-            RefreshDeployments();
         } else {
             error_message_ = "Failed to reconnect to " + daemon_address_;
         }
@@ -522,16 +278,12 @@ Component TUIApplication::CreateUI() {
     // Create views
     auto dashboard = CreateDashboardView();
     auto jobs_view = CreateJobsView();
-    auto models_view = CreateModelsView();
-    auto deploy_view = CreateDeployView();
     auto settings_view = CreateSettingsView();
     auto logs_view = CreateLogsView();
 
     auto content = Container::Tab({
         dashboard,
         jobs_view,
-        models_view,
-        deploy_view,
         settings_view,
         logs_view,
     }, &current_view_);
@@ -600,13 +352,11 @@ Component TUIApplication::CreateTabBar() {
 Component TUIApplication::CreateStatusBar() {
     return Renderer([this] {
         return hbox({
-            text(" [1-6] Switch tabs") | dim,
+            text(" [1-4] Switch tabs") | dim,
             text(" | ") | dim,
             text("[Q]uit") | bold,
             text(" | ") | dim,
             text("[R]efresh") | dim,
-            text(" | ") | dim,
-            text("[H]elp") | dim,
             filler(),
             text(" CPU: ") | dim,
             text(std::to_string(static_cast<int>(cpu_usage_ * 100)) + "%") |
@@ -634,9 +384,6 @@ Component TUIApplication::CreateDashboardView() {
 
             // Active jobs summary
             RenderActiveJobs() | border,
-
-            // Earnings
-            RenderEarnings() | border,
         });
     });
 }
@@ -732,25 +479,6 @@ Element TUIApplication::RenderActiveJobs() {
     }
 
     return vbox(rows);
-}
-
-Element TUIApplication::RenderEarnings() {
-    auto format_earnings = [](double val) {
-        std::ostringstream ss;
-        ss << std::fixed << std::setprecision(4) << val;
-        return ss.str();
-    };
-
-    return hbox({
-        text(" Earnings: ") | bold,
-        text("Today: ") | dim,
-        text(format_earnings(earnings_today_)) | color(Color::Green),
-        text(" | Week: ") | dim,
-        text(format_earnings(earnings_week_)) | color(Color::Green),
-        text(" | Month: ") | dim,
-        text(format_earnings(earnings_month_)) | color(Color::Green),
-        filler(),
-    });
 }
 
 // ============================================================================
@@ -867,259 +595,6 @@ Element TUIApplication::RenderJobDetails() {
 }
 
 // ============================================================================
-// Models View
-// ============================================================================
-
-Component TUIApplication::CreateModelsView() {
-    // Deploy dialog inputs
-    auto port_input = Input(&deploy_port_input_, "8082");
-    auto gpu_layers_input = Input(&deploy_gpu_layers_input_, "35");
-    auto context_size_input = Input(&deploy_context_size_input_, "4096");
-
-    // Action buttons
-    auto deploy_button = Button(" Deploy ", [this] {
-        if (selected_model_ < static_cast<int>(models_.size()) && !models_[selected_model_].deployed) {
-            show_deploy_dialog_ = true;
-        }
-    });
-    auto undeploy_button = Button(" Undeploy ", [this] { UndeploySelectedModel(); });
-    auto refresh_button = Button(" Refresh ", [this] { RefreshModels(); });
-
-    // Deploy dialog buttons
-    auto deploy_confirm = Button(" Deploy ", [this] { DeploySelectedModel(); });
-    auto deploy_cancel = Button(" Cancel ", [this] { show_deploy_dialog_ = false; });
-
-    auto button_container = Container::Horizontal({
-        deploy_button,
-        undeploy_button,
-        refresh_button,
-    });
-
-    auto dialog_container = Container::Vertical({
-        port_input,
-        gpu_layers_input,
-        context_size_input,
-        Container::Horizontal({deploy_confirm, deploy_cancel}),
-    });
-
-    auto main_container = Container::Vertical({
-        button_container,
-        dialog_container,
-    });
-
-    return Renderer(main_container, [=, this] {
-        Element content = vbox({
-            text(" Model Browser ") | bold | center,
-            separator(),
-            RenderModelsList() | flex,
-            separator(),
-            RenderModelDetails(),
-            separator(),
-            hbox({
-                deploy_button->Render() | color(Color::Green),
-                text(" "),
-                undeploy_button->Render() | color(Color::Red),
-                text(" "),
-                refresh_button->Render() | color(Color::Blue),
-                filler(),
-                text(" [Up/Down] Select | [D] Deploy | [U] Undeploy ") | dim,
-            }),
-            // Status/Error messages
-            (!status_message_.empty() ? text(" " + status_message_ + " ") | color(Color::Green) | center : text("")),
-            (!error_message_.empty() ? text(" " + error_message_ + " ") | color(Color::Red) | center : text("")),
-        });
-
-        // Deploy dialog overlay
-        if (show_deploy_dialog_) {
-            auto dialog = vbox({
-                text(" Deploy Model ") | bold | center,
-                separator(),
-                hbox({text("Port: ") | size(WIDTH, EQUAL, 15), port_input->Render() | border}),
-                hbox({text("GPU Layers: ") | size(WIDTH, EQUAL, 15), gpu_layers_input->Render() | border}),
-                hbox({text("Context Size: ") | size(WIDTH, EQUAL, 15), context_size_input->Render() | border}),
-                separator(),
-                hbox({
-                    deploy_confirm->Render() | color(Color::Green),
-                    text(" "),
-                    deploy_cancel->Render() | color(Color::Red),
-                }) | center,
-            }) | border | bgcolor(Color::Black) | size(WIDTH, EQUAL, 50) | center;
-
-            return dbox({
-                content,
-                dialog | vcenter | hcenter,
-            });
-        }
-
-        return content;
-    });
-}
-
-Element TUIApplication::RenderModelsList() {
-    if (models_.empty()) {
-        return vbox({
-            filler(),
-            text("No models found") | center | dim,
-            text("Models will appear here when loaded") | center | dim,
-            filler(),
-        });
-    }
-
-    Elements rows;
-    rows.push_back(hbox({
-        text(" ") | size(WIDTH, EQUAL, 2),
-        text("Name") | bold | size(WIDTH, EQUAL, 20),
-        text("Format") | bold | size(WIDTH, EQUAL, 10),
-        text("Size") | bold | size(WIDTH, EQUAL, 12),
-        text("Status") | bold | size(WIDTH, EQUAL, 10),
-        text("Port") | bold | size(WIDTH, EQUAL, 8),
-        text("Requests") | bold | flex,
-    }));
-    rows.push_back(separator());
-
-    for (size_t i = 0; i < models_.size(); i++) {
-        const auto& model = models_[i];
-        bool selected = (static_cast<int>(i) == selected_model_);
-
-        std::string status = model.deployed ? "Deployed" : "Stopped";
-        Color status_color = model.deployed ? Color::Green : Color::GrayDark;
-
-        auto row = hbox({
-            text(selected ? ">" : " ") | size(WIDTH, EQUAL, 2),
-            text(model.name.substr(0, 18)) | size(WIDTH, EQUAL, 20),
-            text(model.format) | size(WIDTH, EQUAL, 10),
-            text(FormatBytes(model.size_bytes)) | size(WIDTH, EQUAL, 12),
-            text(status) | color(status_color) | size(WIDTH, EQUAL, 10),
-            text(model.deployed ? std::to_string(model.port) : "-") | size(WIDTH, EQUAL, 8),
-            text(std::to_string(model.request_count)) | flex,
-        });
-
-        if (selected) {
-            rows.push_back(row | inverted);
-        } else {
-            rows.push_back(row);
-        }
-    }
-
-    return vbox(rows);
-}
-
-Element TUIApplication::RenderModelDetails() {
-    if (models_.empty() || selected_model_ >= static_cast<int>(models_.size())) {
-        return text(" Select a model to view details ") | dim | center;
-    }
-
-    const auto& model = models_[selected_model_];
-    return vbox({
-        text(" Model Details ") | bold,
-        hbox({
-            text("Name: ") | bold, text(model.name),
-            text(" | Format: ") | bold, text(model.format),
-            text(" | Size: ") | bold, text(FormatBytes(model.size_bytes)),
-        }),
-        hbox({
-            text("Path: ") | bold, text(model.path) | dim,
-        }),
-    }) | border;
-}
-
-// ============================================================================
-// Deploy View
-// ============================================================================
-
-Component TUIApplication::CreateDeployView() {
-    // Action buttons
-    auto stop_button = Button(" Stop Deployment ", [this] { StopSelectedDeployment(); });
-    auto refresh_button = Button(" Refresh ", [this] { RefreshDeployments(); });
-
-    auto button_container = Container::Horizontal({
-        stop_button,
-        refresh_button,
-    });
-
-    return Renderer(button_container, [=, this] {
-        return vbox({
-            text(" Model Deployment ") | bold | center,
-            separator(),
-            RenderDeploymentsList() | flex,
-            separator(),
-            hbox({
-                stop_button->Render() | color(Color::Red),
-                text(" "),
-                refresh_button->Render() | color(Color::Blue),
-                filler(),
-                text(" [Up/Down] Select | [S] Stop | [R] Refresh ") | dim,
-            }),
-            // Status/Error messages
-            (!status_message_.empty() ? text(" " + status_message_ + " ") | color(Color::Green) | center : text("")),
-            (!error_message_.empty() ? text(" " + error_message_ + " ") | color(Color::Red) | center : text("")),
-        });
-    });
-}
-
-Element TUIApplication::RenderDeploymentsList() {
-    Elements rows;
-    rows.push_back(hbox({
-        text(" Active Deployments ") | bold,
-        text("(" + std::to_string(deployments_.size()) + ")") | dim,
-    }));
-    rows.push_back(separator());
-
-    if (deployments_.empty()) {
-        rows.push_back(filler());
-        rows.push_back(text("No active deployments") | center | dim);
-        rows.push_back(text("Deploy a model from the Models tab (3)") | center | dim);
-        rows.push_back(filler());
-    } else {
-        rows.push_back(hbox({
-            text(" ") | size(WIDTH, EQUAL, 2),
-            text("Model") | bold | size(WIDTH, EQUAL, 20),
-            text("Status") | bold | size(WIDTH, EQUAL, 10),
-            text("Port") | bold | size(WIDTH, EQUAL, 8),
-            text("Requests") | bold | size(WIDTH, EQUAL, 12),
-            text("Path") | bold | flex,
-        }));
-        rows.push_back(separator());
-
-        for (size_t i = 0; i < deployments_.size(); i++) {
-            const auto& dep = deployments_[i];
-            bool selected = (static_cast<int>(i) == selected_deployment_);
-
-            Color status_color = (dep.status == "Running") ? Color::Green : Color::Yellow;
-
-            auto row = hbox({
-                text(selected ? ">" : " ") | size(WIDTH, EQUAL, 2),
-                text(dep.model_name.substr(0, 18)) | size(WIDTH, EQUAL, 20),
-                text(dep.status) | color(status_color) | size(WIDTH, EQUAL, 10),
-                text(std::to_string(dep.port)) | size(WIDTH, EQUAL, 8),
-                text(std::to_string(dep.request_count)) | size(WIDTH, EQUAL, 12),
-                text(dep.model_path.length() > 30 ? "..." + dep.model_path.substr(dep.model_path.length() - 27) : dep.model_path) | dim | flex,
-            });
-
-            if (selected) {
-                rows.push_back(row | inverted);
-            } else {
-                rows.push_back(row);
-            }
-        }
-    }
-
-    return vbox(rows);
-}
-
-Element TUIApplication::RenderDeploymentControls() {
-    return hbox({
-        text(" Controls: ") | bold,
-        text("[D]eploy model") | dim,
-        text(" | ") | dim,
-        text("[S]top deployment") | dim,
-        text(" | ") | dim,
-        text("[R]estart") | dim,
-        filler(),
-    }) | border;
-}
-
-// ============================================================================
 // Settings View
 // ============================================================================
 
@@ -1129,15 +604,11 @@ Component TUIApplication::CreateSettingsView() {
 
     auto test_button = Button(" Test Connection ", [this] { TestConnection(); });
     auto reconnect_button = Button(" Reconnect ", [this] { Reconnect(); });
-    auto tls_toggle = Button(use_tls_ ? " [X] TLS " : " [ ] TLS ", [this] {
-        use_tls_ = !use_tls_;
-    });
 
     // Container for focus navigation - only buttons
     auto container = Container::Horizontal({
         test_button,
         reconnect_button,
-        tls_toggle,
     });
 
     return Renderer(container, [=, this] {
@@ -1161,10 +632,6 @@ Component TUIApplication::CreateSettingsView() {
                 hbox({
                     text("Status: ") | size(WIDTH, EQUAL, 20),
                     text(conn_status) | color(status_color),
-                }),
-                hbox({
-                    text("TLS: ") | size(WIDTH, EQUAL, 20),
-                    text(use_tls_ ? "Enabled" : "Disabled") | color(use_tls_ ? Color::Green : Color::Yellow),
                 }),
             }) | border,
 
@@ -1208,8 +675,6 @@ Component TUIApplication::CreateSettingsView() {
                 test_button->Render() | color(Color::Blue),
                 text("  "),
                 reconnect_button->Render() | color(Color::Yellow),
-                text("  "),
-                tls_toggle->Render() | color(Color::Magenta),
             }) | center,
 
             // Status/Error messages
@@ -1224,16 +689,6 @@ Component TUIApplication::CreateSettingsView() {
             }) | center,
         });
     });
-}
-
-Element TUIApplication::RenderConnectionSettings() {
-    // No longer used - integrated into CreateSettingsView
-    return text("");
-}
-
-Element TUIApplication::RenderNodeSettings() {
-    // No longer used - integrated into CreateSettingsView
-    return text("");
 }
 
 // ============================================================================
@@ -1340,6 +795,7 @@ bool TUIApplication::HandleGlobalInput(Event event) {
     // Quit
     if (event == Event::Character('q') || event == Event::Character('Q')) {
         running_.store(false);
+        if (screen_) screen_->Exit();
         return true;
     }
 
@@ -1348,21 +804,15 @@ bool TUIApplication::HandleGlobalInput(Event event) {
     if (event == Event::Character('2')) { current_view_ = 1; return true; }
     if (event == Event::Character('3')) { current_view_ = 2; return true; }
     if (event == Event::Character('4')) { current_view_ = 3; return true; }
-    if (event == Event::Character('5')) { current_view_ = 4; return true; }
-    if (event == Event::Character('6')) { current_view_ = 5; return true; }
 
     // Arrow keys for list navigation (only when not in Settings view)
-    if (current_view_ != 4) {  // Not Settings view
+    if (current_view_ != 2) {  // Not Settings view
         if (event == Event::ArrowUp) {
             if (current_view_ == 1 && selected_job_ > 0) selected_job_--;
-            else if (current_view_ == 2 && selected_model_ > 0) selected_model_--;
-            else if (current_view_ == 3 && selected_deployment_ > 0) selected_deployment_--;
             return true;
         }
         if (event == Event::ArrowDown) {
             if (current_view_ == 1 && selected_job_ < static_cast<int>(jobs_.size()) - 1) selected_job_++;
-            else if (current_view_ == 2 && selected_model_ < static_cast<int>(models_.size()) - 1) selected_model_++;
-            else if (current_view_ == 3 && selected_deployment_ < static_cast<int>(deployments_.size()) - 1) selected_deployment_++;
             return true;
         }
     }
@@ -1376,38 +826,12 @@ bool TUIApplication::HandleGlobalInput(Event event) {
             }
             break;
 
-        case 2:  // Models view
-            if (event == Event::Character('d') || event == Event::Character('D')) {
-                if (selected_model_ < static_cast<int>(models_.size()) && !models_[selected_model_].deployed) {
-                    show_deploy_dialog_ = true;
-                }
-                return true;
-            }
-            if (event == Event::Character('u') || event == Event::Character('U')) {
-                UndeploySelectedModel();
-                return true;
-            }
-            break;
-
-        case 3:  // Deploy view
-            if (event == Event::Character('s') || event == Event::Character('S')) {
-                StopSelectedDeployment();
-                return true;
-            }
-            break;
-
-        case 5:  // Logs view
+        case 3:  // Logs view
             if (event == Event::Character('c') || event == Event::Character('C')) {
                 ClearLogs();
                 return true;
             }
             break;
-    }
-
-    // Close deploy dialog with Escape
-    if (show_deploy_dialog_ && event == Event::Escape) {
-        show_deploy_dialog_ = false;
-        return true;
     }
 
     // Tab key cycles through views
@@ -1416,18 +840,10 @@ bool TUIApplication::HandleGlobalInput(Event event) {
         return true;
     }
 
-    // Help toggle
-    if (event == Event::Character('h') || event == Event::Character('H') && !show_deploy_dialog_) {
-        show_help_ = !show_help_;
-        return true;
-    }
-
     // Refresh
     if (event == Event::Character('r') || event == Event::Character('R')) {
         RefreshMetrics();
         RefreshJobs();
-        RefreshModels();
-        RefreshDeployments();
         RefreshLogs();
         status_message_ = "Data refreshed";
         return true;

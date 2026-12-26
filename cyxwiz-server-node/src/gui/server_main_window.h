@@ -1,7 +1,6 @@
 // server_main_window.h - Main window with sidebar navigation
 #pragma once
 
-#include "core/state_manager.h"
 #include <memory>
 #include <string>
 
@@ -14,30 +13,20 @@ namespace cyxwiz::servernode::gui {
 // Forward declarations for panels
 class DashboardPanel;
 class JobMonitorPanel;
-class ModelBrowserPanel;
-class DeploymentPanel;
-class APIKeysPanel;
 class SettingsPanel;
 class LogsPanel;
-class AnalyticsPanel;
-class FineTuningPanel;
 class LoginPanel;
 class AccountSettingsPanel;
 class HardwarePanel;
 class AllocationPanel;
 
-class ServerMainWindow : public core::StateObserver {
+class ServerMainWindow {
 public:
     explicit ServerMainWindow(ipc::DaemonClient* daemon_client = nullptr);
-    ~ServerMainWindow() override;
+    ~ServerMainWindow();
 
     void Render();
     void ResetDockLayout();
-
-    // StateObserver overrides
-    void OnDeploymentsChanged() override;
-    void OnMetricsUpdated() override;
-    void OnConnectionStatusChanged() override;
 
 private:
     void RenderDockSpace();
@@ -51,12 +40,7 @@ private:
         Dashboard = 0,
         Hardware,
         Allocation,
-        Analytics,
         Jobs,
-        Models,
-        FineTuning,
-        Deploy,
-        APIKeys,
         Settings,
         Logs,
         Account,
@@ -77,12 +61,7 @@ private:
     std::unique_ptr<DashboardPanel> dashboard_;
     std::unique_ptr<HardwarePanel> hardware_;
     std::unique_ptr<AllocationPanel> allocation_;
-    std::unique_ptr<AnalyticsPanel> analytics_;
     std::unique_ptr<JobMonitorPanel> job_monitor_;
-    std::unique_ptr<ModelBrowserPanel> model_browser_;
-    std::unique_ptr<FineTuningPanel> fine_tuning_;
-    std::unique_ptr<DeploymentPanel> deployment_;
-    std::unique_ptr<APIKeysPanel> api_keys_;
     std::unique_ptr<SettingsPanel> settings_;
     std::unique_ptr<LogsPanel> logs_;
     std::unique_ptr<AccountSettingsPanel> account_settings_;
@@ -91,10 +70,6 @@ private:
     SidebarItem selected_item_ = SidebarItem::Dashboard;
     bool first_frame_ = true;
     bool show_about_dialog_ = false;
-
-    // Cached state for status bar
-    int deployed_models_count_ = 0;
-    std::string connection_status_text_ = "Disconnected";
 
     // Daemon client (for dual-process mode)
     ipc::DaemonClient* daemon_client_ = nullptr;

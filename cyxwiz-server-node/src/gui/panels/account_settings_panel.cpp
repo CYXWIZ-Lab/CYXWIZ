@@ -76,11 +76,6 @@ void AccountSettingsPanel::Render() {
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem(ICON_FA_SLIDERS " Preferences")) {
-            RenderPreferencesSection();
-            ImGui::EndTabItem();
-        }
-
         ImGui::EndTabBar();
     }
 }
@@ -485,54 +480,6 @@ void AccountSettingsPanel::RenderSecuritySection() {
     }
     ImGui::SameLine();
     ImGui::TextDisabled("Opens in web browser");
-}
-
-void AccountSettingsPanel::RenderPreferencesSection() {
-    ImGui::Spacing();
-    ImGui::Text("%s Preferences", ICON_FA_SLIDERS);
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Notification preferences
-    ImGui::Text("Notifications");
-    static bool email_notifications = true;
-    static bool job_completion_alerts = true;
-    static bool earnings_alerts = true;
-
-    ImGui::Checkbox("Email notifications", &email_notifications);
-    ImGui::Checkbox("Job completion alerts", &job_completion_alerts);
-    ImGui::Checkbox("Earnings alerts", &earnings_alerts);
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Display preferences
-    ImGui::Text("Display");
-    static int currency_display = 0;
-    const char* currencies[] = { "USD", "EUR" };
-    ImGui::Combo("Earnings Display", &currency_display, currencies, IM_ARRAYSIZE(currencies));
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Privacy
-    ImGui::Text("Privacy");
-    static bool show_online_status = true;
-    static bool show_earnings_public = false;
-
-    ImGui::Checkbox("Show online status", &show_online_status);
-    ImGui::Checkbox("Show earnings publicly", &show_earnings_public);
-
-    ImGui::Spacing();
-
-    if (ImGui::Button(ICON_FA_FLOPPY_DISK " Save Preferences")) {
-        // TODO: Save preferences to server
-    }
-
-    ImGui::Spacing();
-    ImGui::TextDisabled("Some settings may require refresh to take effect.");
 }
 
 void AccountSettingsPanel::CopyToClipboard(const std::string& text, const char* label) {

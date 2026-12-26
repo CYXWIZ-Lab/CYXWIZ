@@ -30,9 +30,7 @@
 #include <nlohmann/json.hpp>
 
 #ifdef _WIN32
-#include <shlobj.h>
 #else
-#include <sys/stat.h>  // For mkdir on POSIX
 #include <fcntl.h>
 #include <unistd.h>    // For execv
 #endif
@@ -56,7 +54,6 @@
 #include "job_execution_service.h"
 #include "core/backend_manager.h"
 #include "core/metrics_collector.h"
-#include "core/state_manager.h"
 #include "core/config_manager.h"
 #include "core/lent_devices.h"
 #include "core/node_jobs.h"
@@ -169,29 +166,17 @@ struct DaemonConfig {
 };
 
 // Node ID persistence helpers
-std::string GetNodeIdConfigPath() {
-#ifdef _WIN32
-    char path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
-        std::string config_dir = std::string(path) + "\\CyxWiz";
-        CreateDirectoryA(config_dir.c_str(), nullptr);
-        return config_dir + "\\node_registration.json";
-    }
-    return "node_registration.json";
-#else
-    const char* home = getenv("HOME");
-    if (home) {
-        std::string config_dir = std::string(home) + "/.config/cyxwiz";
-        mkdir(config_dir.c_str(), 0755);
-        return config_dir + "/node_registration.json";
-    }
-    return "node_registration.json";
-#endif
+std::filesystem::path GetNodeIdConfigPath() {
+    const auto user_dir = cyxwiz::servernode::NodeUserDir();
+    if (user_dir.empty()) return "node_registration.json";
+    std::error_code ignored;  // the write below says what is wrong
+    std::filesystem::create_directories(user_dir.parent_path(), ignored);
+    return user_dir.parent_path() / "node_registration.json";
 }
 
 std::string LoadPersistedNodeId() {
     try {
-        std::string config_path = GetNodeIdConfigPath();
+        const auto config_path = GetNodeIdConfigPath();
         std::ifstream file(config_path);
         if (!file.is_open()) {
             return "";  // No persisted node_id
@@ -213,7 +198,7 @@ std::string LoadPersistedNodeId() {
 
 void SaveNodeId(const std::string& central_server_node_id, const std::string& local_node_id) {
     try {
-        std::string config_path = GetNodeIdConfigPath();
+        const auto config_path = GetNodeIdConfigPath();
 
         nlohmann::json j;
         j["central_server_node_id"] = central_server_node_id;
@@ -223,7 +208,7 @@ void SaveNodeId(const std::string& central_server_node_id, const std::string& lo
         std::ofstream file(config_path);
         if (file.is_open()) {
             file << j.dump(2);
-            spdlog::info("Saved node_id to {}", config_path);
+            spdlog::info("Saved node_id to {}", config_path.string());
         }
     } catch (const std::exception& e) {
         spdlog::error("Failed to save node_id: {}", e.what());
@@ -721,7 +706,7 @@ int main(int argc, char** argv) {
     }
 
     try {
-        // Initialize BackendManager first - this sets up MetricsCollector, StateManager, etc.
+        // Initialize BackendManager first - this sets up MetricsCollector, ConfigManager, etc.
         // with the settings the daemon runs with (the file, then the command line)
         cyxwiz::servernode::core::NodeConfig backend_config = node_config;
         backend_config.node_id = node_id;
@@ -738,7 +723,6 @@ int main(int argc, char** argv) {
 
         // Get references from BackendManager (they're now managed by it)
         auto* metrics_collector = backend.GetMetricsCollector();
-        auto* state_manager = backend.GetStateManager();
         auto* backend_config_mgr = backend.GetConfigManager();
 
         // Load config if specified
@@ -902,7 +886,6 @@ int main(int argc, char** argv) {
             deployment_manager.get(),
             node_client.get(),
             metrics_collector,
-            state_manager,
             backend_config_mgr
         );
 

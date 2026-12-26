@@ -20,7 +20,6 @@ class NodeClient;
 
 namespace core {
     class MetricsCollector;
-    class StateManager;
     class ConfigManager;
 }
 
@@ -42,7 +41,6 @@ public:
         DeploymentManager* deployment_manager,
         NodeClient* node_client,
         core::MetricsCollector* metrics,
-        core::StateManager* state,
         core::ConfigManager* config
     );
 
@@ -88,49 +86,6 @@ public:
         const cyxwiz::daemon::StreamJobUpdatesRequest* request,
         grpc::ServerWriter<cyxwiz::daemon::JobUpdate>* writer) override;
 
-    // Deployments
-    grpc::Status ListDeployments(grpc::ServerContext* context,
-        const cyxwiz::daemon::ListDeploymentsRequest* request,
-        cyxwiz::daemon::ListDeploymentsResponse* response) override;
-
-    grpc::Status DeployModel(grpc::ServerContext* context,
-        const cyxwiz::daemon::DeployModelRequest* request,
-        cyxwiz::daemon::DeployModelResponse* response) override;
-
-    grpc::Status UndeployModel(grpc::ServerContext* context,
-        const cyxwiz::daemon::UndeployModelRequest* request,
-        cyxwiz::daemon::UndeployModelResponse* response) override;
-
-    grpc::Status GetDeploymentStatus(grpc::ServerContext* context,
-        const cyxwiz::daemon::GetDeploymentStatusRequest* request,
-        cyxwiz::daemon::GetDeploymentStatusResponse* response) override;
-
-    // Models
-    grpc::Status ListLocalModels(grpc::ServerContext* context,
-        const cyxwiz::daemon::ListLocalModelsRequest* request,
-        cyxwiz::daemon::ListLocalModelsResponse* response) override;
-
-    grpc::Status ScanModels(grpc::ServerContext* context,
-        const cyxwiz::daemon::ScanModelsRequest* request,
-        cyxwiz::daemon::ScanModelsResponse* response) override;
-
-    grpc::Status DeleteModel(grpc::ServerContext* context,
-        const cyxwiz::daemon::DeleteModelRequest* request,
-        cyxwiz::daemon::DeleteModelResponse* response) override;
-
-    // API Keys
-    grpc::Status ListAPIKeys(grpc::ServerContext* context,
-        const cyxwiz::daemon::ListAPIKeysRequest* request,
-        cyxwiz::daemon::ListAPIKeysResponse* response) override;
-
-    grpc::Status CreateAPIKey(grpc::ServerContext* context,
-        const cyxwiz::daemon::CreateAPIKeyRequest* request,
-        cyxwiz::daemon::CreateAPIKeyResponse* response) override;
-
-    grpc::Status RevokeAPIKey(grpc::ServerContext* context,
-        const cyxwiz::daemon::RevokeAPIKeyRequest* request,
-        cyxwiz::daemon::RevokeAPIKeyResponse* response) override;
-
     // Configuration
     grpc::Status GetConfig(grpc::ServerContext* context,
         const cyxwiz::daemon::GetConfigRequest* request,
@@ -139,11 +94,6 @@ public:
     grpc::Status SetConfig(grpc::ServerContext* context,
         const cyxwiz::daemon::SetConfigRequest* request,
         cyxwiz::daemon::SetConfigResponse* response) override;
-
-    // Earnings
-    grpc::Status GetEarnings(grpc::ServerContext* context,
-        const cyxwiz::daemon::GetEarningsRequest* request,
-        cyxwiz::daemon::GetEarningsResponse* response) override;
 
     // Logs
     grpc::Status GetLogs(grpc::ServerContext* context,
@@ -183,7 +133,6 @@ private:
     DeploymentManager* deployment_manager_;
     NodeClient* node_client_;
     core::MetricsCollector* metrics_;
-    core::StateManager* state_;
     core::ConfigManager* config_;
 
     std::unique_ptr<grpc::Server> server_;

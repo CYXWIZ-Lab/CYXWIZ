@@ -1,9 +1,7 @@
 // backend_manager.cpp - Singleton service container implementation
 #include "core/backend_manager.h"
-#include "core/state_manager.h"
 #include "core/config_manager.h"
 #include "core/metrics_collector.h"
-#include "api/api_key_manager.h"
 
 #include <spdlog/spdlog.h>
 
@@ -32,19 +30,12 @@ bool BackendManager::Initialize(const NodeConfig& config) {
     spdlog::info("Initializing BackendManager with node_id: {}", config_.node_id);
 
     try {
-        // Initialize state manager first (other services depend on it)
-        state_manager_ = std::make_shared<StateManager>();
-
         // Initialize config manager
         config_manager_ = std::make_shared<ConfigManager>();
 
         // Initialize metrics collector
         metrics_collector_ = std::make_shared<MetricsCollector>();
         metrics_collector_->StartCollection(1000);  // 1 second interval
-
-        // Initialize API key manager
-        api_key_manager_ = std::make_shared<api::APIKeyManager>("./config/api_keys.json");
-        api_key_manager_->Load();
 
         initialized_ = true;
         spdlog::info("BackendManager initialized successfully");
@@ -66,21 +57,14 @@ void BackendManager::Shutdown() {
 
     spdlog::info("Shutting down BackendManager");
 
-    // Save API keys
-    if (api_key_manager_) {
-        api_key_manager_->Save();
-    }
-
     // Stop metrics collection
     if (metrics_collector_) {
         metrics_collector_->StopCollection();
     }
 
     // Clear all service pointers
-    api_key_manager_.reset();
     metrics_collector_.reset();
     config_manager_.reset();
-    state_manager_.reset();
 
     initialized_ = false;
     spdlog::info("BackendManager shutdown complete");
@@ -90,16 +74,8 @@ MetricsCollector* BackendManager::GetMetricsCollector() {
     return metrics_collector_.get();
 }
 
-StateManager* BackendManager::GetStateManager() {
-    return state_manager_.get();
-}
-
 ConfigManager* BackendManager::GetConfigManager() {
     return config_manager_.get();
-}
-
-api::APIKeyManager* BackendManager::GetAPIKeyManager() {
-    return api_key_manager_.get();
 }
 
 bool BackendManager::UpdateConfig(const std::function<void(NodeConfig&)>& change) {

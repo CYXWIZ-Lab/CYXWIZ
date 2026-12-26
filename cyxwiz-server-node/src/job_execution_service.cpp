@@ -14,7 +14,6 @@
 #include "cloud_dataset_fetcher.h"
 #include "core/backend_manager.h"
 #include "core/node_jobs.h"
-#include "core/state_manager.h"
 #include "core/lent_devices.h"
 #include "core/metrics_collector.h"
 #include <spdlog/spdlog.h>

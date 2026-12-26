@@ -13,7 +13,6 @@
 #include "deployment_manager.h"
 #include "node_client.h"
 #include "core/metrics_collector.h"
-#include "core/state_manager.h"
 #include "core/backend_manager.h"
 #include "core/config_manager.h"
 #include "core/log_level.h"
@@ -43,7 +42,6 @@ DaemonServiceImpl::DaemonServiceImpl(
     DeploymentManager* deployment_manager,
     NodeClient* node_client,
     core::MetricsCollector* metrics,
-    core::StateManager* state,
     core::ConfigManager* config)
     : node_id_(node_id)
     , stop_job_(std::move(stop_job))
@@ -51,7 +49,6 @@ DaemonServiceImpl::DaemonServiceImpl(
     , deployment_manager_(deployment_manager)
     , node_client_(node_client)
     , metrics_(metrics)
-    , state_(state)
     , config_(config)
     , start_time_(std::chrono::system_clock::now().time_since_epoch().count()) {
 }
@@ -354,149 +351,6 @@ grpc::Status DaemonServiceImpl::StreamJobUpdates(
 }
 
 // ============================================================================
-// Deployments
-// ============================================================================
-
-grpc::Status DaemonServiceImpl::ListDeployments(
-    grpc::ServerContext* /*context*/,
-    const ListDeploymentsRequest* /*request*/,
-    ListDeploymentsResponse* response) {
-
-    if (!state_) {
-        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "State not available");
-    }
-
-    auto deployments = state_->GetDeployments();
-    for (const auto& dep : deployments) {
-        auto* dep_pb = response->add_deployments();
-        dep_pb->set_id(dep.id);
-        dep_pb->set_model_name(dep.model_name);
-        dep_pb->set_model_path(dep.model_id);  // Use model_id as path
-        dep_pb->set_format(dep.format);
-        dep_pb->set_port(dep.port);
-        dep_pb->set_request_count(dep.request_count);
-
-        if (dep.status == "Running") {
-            dep_pb->set_status(DeploymentStatus::DEPLOYMENT_STATUS_RUNNING);
-        } else if (dep.status == "Loading") {
-            dep_pb->set_status(DeploymentStatus::DEPLOYMENT_STATUS_LOADING);
-        } else if (dep.status == "Stopped") {
-            dep_pb->set_status(DeploymentStatus::DEPLOYMENT_STATUS_STOPPED);
-        } else {
-            dep_pb->set_status(DeploymentStatus::DEPLOYMENT_STATUS_ERROR);
-        }
-    }
-
-    return grpc::Status::OK;
-}
-
-grpc::Status DaemonServiceImpl::DeployModel(
-    grpc::ServerContext* /*context*/,
-    const DeployModelRequest* /*request*/,
-    DeployModelResponse* response) {
-
-    // Not built yet (TOFIX188): say so, never a success nothing stands behind
-    response->set_success(false);
-    response->set_error_message("Deploying a model from here is not built yet. Nothing was deployed.");
-    return grpc::Status::OK;
-}
-
-grpc::Status DaemonServiceImpl::UndeployModel(
-    grpc::ServerContext* /*context*/,
-    const UndeployModelRequest* /*request*/,
-    UndeployModelResponse* response) {
-
-    if (!deployment_manager_) {
-        response->set_success(false);
-        response->set_error_message("Deployment manager not available");
-        return grpc::Status::OK;
-    }
-
-    // TODO: Call deployment_manager to undeploy
-    response->set_success(true);
-
-    return grpc::Status::OK;
-}
-
-grpc::Status DaemonServiceImpl::GetDeploymentStatus(
-    grpc::ServerContext* /*context*/,
-    const GetDeploymentStatusRequest* /*request*/,
-    GetDeploymentStatusResponse* /*response*/) {
-
-    // TODO: Implement
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "Not implemented");
-}
-
-// ============================================================================
-// Models
-// ============================================================================
-
-grpc::Status DaemonServiceImpl::ListLocalModels(
-    grpc::ServerContext* /*context*/,
-    const ListLocalModelsRequest* /*request*/,
-    ListLocalModelsResponse* /*response*/) {
-
-    // TODO: Scan model directories
-    return grpc::Status::OK;
-}
-
-grpc::Status DaemonServiceImpl::ScanModels(
-    grpc::ServerContext* /*context*/,
-    const ScanModelsRequest* /*request*/,
-    ScanModelsResponse* response) {
-
-    // TODO: Implement model scanning
-    response->set_models_found(0);
-    return grpc::Status::OK;
-}
-
-grpc::Status DaemonServiceImpl::DeleteModel(
-    grpc::ServerContext* /*context*/,
-    const DeleteModelRequest* /*request*/,
-    DeleteModelResponse* response) {
-
-    // TODO: Implement model deletion
-    response->set_success(false);
-    response->set_error_message("Not implemented");
-    return grpc::Status::OK;
-}
-
-// ============================================================================
-// API Keys
-// ============================================================================
-
-grpc::Status DaemonServiceImpl::ListAPIKeys(
-    grpc::ServerContext* /*context*/,
-    const ListAPIKeysRequest* /*request*/,
-    ListAPIKeysResponse* /*response*/) {
-
-    // TODO: Get from APIKeyManager
-    return grpc::Status::OK;
-}
-
-grpc::Status DaemonServiceImpl::CreateAPIKey(
-    grpc::ServerContext* /*context*/,
-    const CreateAPIKeyRequest* /*request*/,
-    CreateAPIKeyResponse* response) {
-
-    // TODO: Create via APIKeyManager
-    response->set_success(true);
-    response->set_key("cyx_sk_live_" + std::to_string(std::time(nullptr)));
-
-    return grpc::Status::OK;
-}
-
-grpc::Status DaemonServiceImpl::RevokeAPIKey(
-    grpc::ServerContext* /*context*/,
-    const RevokeAPIKeyRequest* /*request*/,
-    RevokeAPIKeyResponse* response) {
-
-    // TODO: Revoke via APIKeyManager
-    response->set_success(true);
-    return grpc::Status::OK;
-}
-
-// ============================================================================
 // Configuration
 // ============================================================================
 
@@ -516,9 +370,6 @@ grpc::Status DaemonServiceImpl::GetConfig(
     response->set_region(cfg.region);
     response->set_training_enabled(cfg.training_enabled);
     response->set_log_level(cfg.log_level);
-
-    // models_directory is a single path, add it as the only directory
-    response->add_model_directories(cfg.models_directory);
 
     return grpc::Status::OK;
 }
@@ -553,7 +404,6 @@ grpc::Status DaemonServiceImpl::SetConfig(
         if (request->has_training_enabled()) cfg.training_enabled = request->training_enabled();
         cfg.max_concurrent_jobs = request->max_concurrent_jobs();
         cfg.log_level = request->log_level();
-        if (request->model_directories_size() > 0) cfg.models_directory = request->model_directories(0);
     });
     if (!saved) {
         response->set_success(false);
@@ -569,33 +419,6 @@ grpc::Status DaemonServiceImpl::SetConfig(
     response->set_success(true);
     response->set_restart_required(running.node_name != saved_config.node_name || running.region != saved_config.region ||
                                    running.central_server != saved_config.central_server);
-
-    return grpc::Status::OK;
-}
-
-// ============================================================================
-// Earnings
-// ============================================================================
-
-grpc::Status DaemonServiceImpl::GetEarnings(
-    grpc::ServerContext* /*context*/,
-    const GetEarningsRequest* /*request*/,
-    GetEarningsResponse* response) {
-
-    if (!state_) {
-        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "State not available");
-    }
-
-    auto today = state_->GetEarningsToday();
-    auto week = state_->GetEarningsThisWeek();
-    auto month = state_->GetEarningsThisMonth();
-
-    auto* earnings = response->mutable_earnings();
-    earnings->set_today(today.total_earnings);
-    earnings->set_this_week(week.total_earnings);
-    earnings->set_this_month(month.total_earnings);
-    // jobs_completed not in EarningsInfo, use 0
-    earnings->set_jobs_completed(0);
 
     return grpc::Status::OK;
 }

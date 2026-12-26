@@ -14,9 +14,8 @@ related:
   - ../security.md
 ---
 
-A server node serves the models deployed on it (the **Deploy** page of the
-GUI, or **Deploy > Deploy to Server Node...** in the Engine) over HTTP on
-port 8082 (`--http-port`, or `network.http_api_port`).
+A server node serves the models deployed on it (**Deploy > Deploy to Server
+Node...** in an Engine on the same machine) over HTTP on port 8082 (`--http-port`, or `network.http_api_port`).
 
 > **Experimental, and without a sign-in.** The HTTP API answers any caller
 > on this machine (no key is checked), allows every web origin, and has no

@@ -63,53 +63,9 @@ struct DaemonStatus {
     core::NodeStatus node;  // how the node is doing, in words; no title: it did not say
 };
 
-struct DeploymentInfo {
-    std::string id;
-    std::string model_name;
-    std::string model_path;
-    std::string format;
-    int status = 0;  // 1=loading, 2=running, 3=stopped, 4=error
-    int port = 0;
-    int gpu_layers = 0;
-    int context_size = 0;
-    int64_t request_count = 0;
-    double earnings = 0.0;
-};
-
-struct ModelInfo {
-    std::string name;
-    std::string path;
-    std::string format;
-    int64_t size_bytes = 0;
-    int64_t modified_at = 0;
-    bool is_deployed = false;
-    std::string architecture;
-};
-
-struct APIKeyInfo {
-    std::string id;
-    std::string name;
-    std::string key_prefix;
-    int64_t created_at = 0;
-    int64_t last_used_at = 0;
-    int64_t request_count = 0;
-    int rate_limit_rpm = 0;
-    bool is_active = true;
-};
-
-struct EarningsInfo {
-    double today = 0.0;
-    double this_week = 0.0;
-    double this_month = 0.0;
-    double all_time = 0.0;
-    double pending_payout = 0.0;
-    int64_t jobs_completed = 0;
-};
-
 struct NodeConfig {
     std::string node_name;
     std::string central_server_address;
-    std::vector<std::string> model_directories;
     std::string region;
     bool training_enabled = true;
     int max_concurrent_jobs = 2;
@@ -216,29 +172,9 @@ public:
     void StartJobUpdatesStream(JobUpdateCallback callback);
     void StopJobUpdatesStream();
 
-    // Deployments
-    bool ListDeployments(std::vector<DeploymentInfo>& deployments);
-    bool DeployModel(const std::string& model_path, int port, int gpu_layers,
-                     int context_size, std::string& deployment_id, std::string& error);
-    bool UndeployModel(const std::string& deployment_id, std::string& error);
-
-    // Models
-    bool ListLocalModels(std::vector<ModelInfo>& models, const std::string& directory = "");
-    bool ScanModels(const std::vector<std::string>& directories, int& models_found);
-    bool DeleteModel(const std::string& model_path, std::string& error);
-
-    // API Keys
-    bool ListAPIKeys(std::vector<APIKeyInfo>& keys);
-    bool CreateAPIKey(const std::string& name, int rate_limit_rpm,
-                      std::string& full_key, std::string& error);
-    bool RevokeAPIKey(const std::string& key_id, std::string& error);
-
     // Configuration
     bool GetConfig(NodeConfig& config);
     bool SetConfig(const NodeConfig& config, bool& restart_required, std::string& error);
-
-    // Earnings
-    bool GetEarnings(EarningsInfo& earnings);
 
     // Logs
     bool GetLogs(std::vector<LogEntry>& entries, int limit = 100,

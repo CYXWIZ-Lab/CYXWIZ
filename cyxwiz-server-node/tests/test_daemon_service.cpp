@@ -62,7 +62,7 @@ struct Daemon {
               stopped.push_back(id);
               core::JobsOfThisNode().RunEnded(id, JobPhase::Stopped, "CANCELLED", "It was stopped on this node.");
               return true;
-          }, [this] { return reserved_until; }, nullptr, &server, nullptr, nullptr, nullptr) {
+          }, [this] { return reserved_until; }, nullptr, &server, nullptr, nullptr) {
         service.SetEndDaemon([this](bool start_again) { ++(start_again ? again : ended); });
         std::string address;
         for (int port = 47150; port < 47200; ++port) {

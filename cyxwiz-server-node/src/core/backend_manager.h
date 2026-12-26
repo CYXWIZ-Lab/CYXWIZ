@@ -6,15 +6,9 @@
 #include <string>
 #include <mutex>
 
-// Forward declarations
-namespace cyxwiz::servernode::api {
-    class APIKeyManager;
-}
-
 namespace cyxwiz::servernode::core {
 
 class MetricsCollector;
-class StateManager;
 class ConfigManager;
 
 struct NodeConfig {
@@ -64,7 +58,6 @@ struct NodeConfig {
     // Deployment: off opens none of the model services (deployment, inference,
     // HTTP API)
     bool deployment_enabled = true;
-    std::string models_directory = "./models";
 
     // Logging
     std::string log_level = "info";
@@ -88,9 +81,7 @@ public:
 
     // Service access
     MetricsCollector* GetMetricsCollector();
-    StateManager* GetStateManager();
     ConfigManager* GetConfigManager();
-    api::APIKeyManager* GetAPIKeyManager();
 
     // Configuration
     const NodeConfig& GetConfig() const { return config_; }
@@ -107,9 +98,7 @@ private:
 
     // Services
     std::shared_ptr<MetricsCollector> metrics_collector_;
-    std::shared_ptr<StateManager> state_manager_;
     std::shared_ptr<ConfigManager> config_manager_;
-    std::shared_ptr<api::APIKeyManager> api_key_manager_;
 
     mutable std::mutex mutex_;
 };

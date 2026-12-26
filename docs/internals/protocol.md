@@ -129,8 +129,7 @@ with `Infer` and read a model's inputs with `GetModelInfo`. No node serves
 `TerminalService`.
 
 **Operator IPC** (`daemon.proto`): status, metrics and log streams, jobs,
-deployments, local models, API keys, configuration, resource allocation,
-the connection to the CyxWiz server, shutdown and restart, between the
+configuration, resource allocation, the connection to the CyxWiz server, shutdown and restart, between the
 daemon and its GUI or TUI on the same machine. `GetStatus` carries the node's
 state in words (`NodeStatus`, made in `core/node_status.h`), so every client
 shows the same. `ListJobs` and `GetJob` answer

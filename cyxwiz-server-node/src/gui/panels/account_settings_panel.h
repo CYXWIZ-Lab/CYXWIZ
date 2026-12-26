@@ -19,7 +19,6 @@ private:
     void RenderProfileSection();
     void RenderAccountDetails();
     void RenderSecuritySection();
-    void RenderPreferencesSection();
 
     // Copy to clipboard helper
     void CopyToClipboard(const std::string& text, const char* label);

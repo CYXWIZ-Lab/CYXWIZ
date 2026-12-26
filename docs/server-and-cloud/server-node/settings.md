@@ -28,12 +28,7 @@ The sidebar on the left of `cyxwiz-server-gui`:
 | **Dashboard** | The system overview: devices, load, jobs, connection |
 | **Hardware** | The detected CPU, GPUs, memory and disks |
 | **Allocation** | What to lend; see [What you lend](#what-you-lend). **Apply** registers the node and starts its heartbeat, and later sends each change; **Retry** sends Apply again after a failure. |
-| **Analytics** | Metrics over time |
 | **Jobs** | Training jobs on this node |
-| **Models** | Model files in the models folder |
-| **Fine-tuning** | Fine-tuning jobs on a local model |
-| **Deploy** | Deploy a model on this node for the [HTTP API](http-api.md) |
-| **API Keys** | Keys for the node's API |
 | **Settings** | The tabs below |
 | **Logs** | The daemon's log |
 | **Account** | Who is signed in; sign in or out |
@@ -138,7 +133,6 @@ training:
   max_concurrent_jobs: 2
 deployment:
   enabled: true
-  models_directory: ./models
 logging:
   level: info
   file: ""                                    # empty: the "Log" row below
@@ -156,15 +150,14 @@ logging:
 | `training.enabled` | `true` | `false`: the node refuses every new training job and says so |
 | `training.max_concurrent_jobs` | `2` | How many training jobs the node takes at once; at least 1 |
 | `deployment.enabled` | `true` | `false`: model deployment, inference and the HTTP API are not opened (ports 50056, 50057 and 8082) |
-| `deployment.models_directory` | `./models` | Where the **Models** page looks for model files |
 | `logging.level` | `info` | `trace`, `debug`, `info`, `warn`, `error` or `off` |
 | `logging.file` | empty | The daemon's log file, relative to this file's folder. At 10 MB a new one is started; the last five are kept |
 
 A key that is not in this list does nothing, and the daemon's log names it at
 start: "... is not a setting of this node; it does nothing". Files written by
 earlier versions can hold `node.id`, `training.gpu_allocation`,
-`deployment.max_loaded_models` and an `api` section, which never had an
-effect.
+`deployment.models_directory`, `deployment.max_loaded_models` and an `api`
+section, which never had an effect.
 
 ## Where else the node keeps things
 

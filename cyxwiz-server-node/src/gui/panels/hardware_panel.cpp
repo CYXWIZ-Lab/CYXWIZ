@@ -2,7 +2,7 @@
 #include "gui/panels/hardware_panel.h"
 #include "gui/icons.h"
 #include "core/backend_manager.h"
-#include "core/state_manager.h"
+#include "core/metrics_collector.h"
 #include "core/metrics_collector.h"
 #include "ipc/daemon_client.h"
 
@@ -273,9 +273,8 @@ void HardwarePanel::RenderSummarySection() {
             total_vram = status.metrics.vram_total;
         }
     } else {
-        auto* state = GetState();
-        if (state) {
-            auto metrics = state->GetMetrics();
+        if (auto* collector = GetBackend().GetMetricsCollector()) {
+            const auto metrics = collector->GetCurrentMetrics();
             gpu_count = metrics.gpu_count;
             for (const auto& gpu : metrics.gpus) {
                 total_vram += gpu.vram_total_bytes;
@@ -362,11 +361,7 @@ void HardwarePanel::RenderGpuSection() {
             }
         }
     } else {
-        auto* state = GetState();
-        if (state) {
-            auto metrics = state->GetMetrics();
-            gpus = metrics.gpus;
-        }
+        if (auto* metrics = GetBackend().GetMetricsCollector()) gpus = metrics->GetCurrentMetrics().gpus;
     }
 
     if (gpus.empty()) {

@@ -56,7 +56,6 @@ training:
 deployment:
   # false: model deployment, inference and the HTTP API are not opened
   enabled: true
-  models_directory: "./models"
 
 logging:
   # trace, debug, info, warn, error or off

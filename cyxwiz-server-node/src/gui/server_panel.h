@@ -6,7 +6,6 @@
 
 namespace cyxwiz::servernode::core {
     class BackendManager;
-    class StateManager;
 }
 
 namespace cyxwiz::servernode::ipc {
@@ -50,7 +49,6 @@ public:
 
 protected:
     core::BackendManager& GetBackend();
-    core::StateManager* GetState();
     ipc::DaemonClient* GetDaemonClient() { return daemon_client_; }
     bool IsDaemonConnected() const;
 
