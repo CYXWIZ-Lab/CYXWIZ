@@ -23,6 +23,7 @@ cmake_install.cmake
 !cmake/sdk/*.cmake
 !tests/smoke/run_oneapi_operation_matrix.cmake
 !vcpkg-ports/**/*.cmake
+!vcpkg-triplets/**/*.cmake
 
 # Compiled files
 *.o

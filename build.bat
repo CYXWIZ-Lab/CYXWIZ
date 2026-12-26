@@ -168,6 +168,7 @@ echo.
 
 set "CMAKE_GENERATOR_ARGS="
 set "CMAKE_TOOLCHAIN_ARGS="
+set "CMAKE_TRIPLET_ARGS="
 if exist "%BUILD_DIR%\CMakeCache.txt" (
     echo [INFO] Reusing generator and platform from %BUILD_DIR%\CMakeCache.txt
 ) else (
@@ -175,6 +176,9 @@ if exist "%BUILD_DIR%\CMakeCache.txt" (
     REM installed is only refused after vcpkg has built every library.
     set "CMAKE_GENERATOR_ARGS=-A x64"
     set "CMAKE_TOOLCHAIN_ARGS=-DCMAKE_TOOLCHAIN_FILE=vcpkg/scripts/buildsystems/vcpkg.cmake"
+    REM A new Release tree takes release libraries only: half the work and the
+    REM disk space. A tree that exists keeps the libraries it has.
+    if /i "%BUILD_TYPE%"=="Release" set CMAKE_TRIPLET_ARGS=-DVCPKG_OVERLAY_TRIPLETS="%CD%\vcpkg-triplets\release-only"
 )
 
 REM The overlay folder as an absolute path: CMake keeps it as given, and a
@@ -182,6 +186,7 @@ REM rebuild that re-runs CMake by itself does so from the build folder.
 cmake -B "%BUILD_DIR%" -S . ^
     %CMAKE_GENERATOR_ARGS% ^
     %CMAKE_TOOLCHAIN_ARGS% ^
+    %CMAKE_TRIPLET_ARGS% ^
     -DCMAKE_BUILD_TYPE=%BUILD_TYPE% ^
     -DVCPKG_OVERLAY_PORTS="%CD%\vcpkg-ports" ^
     -DCYXWIZ_BUILD_ENGINE=%BUILD_ENGINE% ^
@@ -192,6 +197,13 @@ if %ERRORLEVEL% NEQ 0 (
     echo.
     echo [ERROR] CMake configuration failed!
     echo.
+    call :free_space_gb
+    if !FREE_GB! LSS 5 (
+        echo [ERROR] This drive has !FREE_GB! GB free, which is probably why: a library that
+        echo         runs out of space is reported as failed to build. Free some space and
+        echo         run the same command again; the libraries built so far are kept.
+        echo.
+    )
     echo Common fixes:
     echo   1. Run setup.bat to ensure vcpkg is installed
     echo   2. Check that Visual Studio 2022 or 2026 is installed
@@ -291,6 +303,15 @@ echo.
 echo ============================================================================
 
 goto :eof
+
+REM ============================================================================
+REM Helper function: the free space of this drive
+REM ============================================================================
+:free_space_gb
+REM FREE_GB in whole GB, 999 when it cannot be read
+set FREE_GB=999
+for /f %%F in ('powershell -NoProfile -Command "$f=(Get-Item -LiteralPath .).PSDrive.Free; if($f -eq $null){999}else{[math]::Floor($f/1GB)}" 2^>nul') do set FREE_GB=%%F
+exit /b 0
 
 REM ============================================================================
 REM Helper function to calculate time difference

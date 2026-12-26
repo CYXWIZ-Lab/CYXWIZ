@@ -217,10 +217,16 @@ running Engine. List every cached option with `cmake -LAH -N build`.
 - **"CMake was unable to find a build program corresponding to "Ninja""**
   right after `Running vcpkg install - failed`: a vcpkg library failed to
   build. Scroll up to `error: building <library>` and read the log it names.
+- **A library fails to build on a nearly full drive**: vcpkg does not say that
+  the space ran out. Free some and run the same command again; the libraries
+  built so far are kept.
 - **GCC 15 or 16 errors in Abseil or ONNX Runtime**: build through
   `build.sh`, which applies the project's overlay ports and Linux triplet, or
   pass `-DVCPKG_OVERLAY_PORTS=$PWD/vcpkg-ports
   -DVCPKG_OVERLAY_TRIPLETS=$PWD/vcpkg-triplets` as absolute paths.
+- **The Debug configuration does not link in `build\windows-release`**:
+  `build.bat` gives a new Release tree the release libraries only
+  (`vcpkg-triplets/release-only/`). Use `build.bat --debug`, which has its own tree.
 
 - **`'cl' is not recognized` or `No CMAKE_CXX_COMPILER could be found`**
   with a Ninja preset: the shell is not a Developer PowerShell for VS. Open
