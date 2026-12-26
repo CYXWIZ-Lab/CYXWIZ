@@ -1,0 +1,123 @@
+---
+title: See and share your cloud datasets
+description: "Use the Cloud Browser to see who can read each of your CyxCloud datasets, share one with a person, make it public, take that back, or delete it."
+type: how-to
+area: remote
+audience: user
+status: experimental
+since: 1.0.8
+owner: remote
+last_reviewed: 2026-12-26
+related:
+  - cloud-datasets.md
+  - ../server-and-cloud/cyxcloud/use-cyxcloud.md
+  - ../server-and-cloud/cyxcloud/datasets.md
+---
+
+Use this to find out who can read a dataset you keep in CyxCloud, and to
+change it. Every upload starts private: only you can see that it exists.
+
+## Before you start
+
+- You have a CyxWiz account. Without a sign-in the Cloud Browser shows no
+  data, neither yours nor public data; **Sign in** opens the sign-in.
+- The dataset is in CyxCloud. The Engine cannot upload yet: use
+  `cyxcloud dataset put`, see
+  [Use CyxCloud](../server-and-cloud/cyxcloud/use-cyxcloud.md).
+
+## Open the Cloud Browser
+
+Open **Cloud Browser** in the sidebar (**Network** group). The line beside
+**Cloud datasets** says how much your account stores and how much it may
+store.
+
+**My Datasets** lists your own datasets and those other people share with
+you. **Who can see it** says:
+
+| Text | Who can read the data |
+| --- | --- |
+| Only you | You |
+| You and 2 people | You and the people you share it with |
+| Shared with you | It belongs to another account |
+| Everyone, undo for 5 hours | Every signed-in account; you can still take it back |
+| Everyone with an account | Every signed-in account; it stays public |
+| Not known | This CyxCloud server is older and does not say |
+
+- Search looks at names and descriptions. The trust list shows one trust
+  level at a time. Clear **Show shared** to see only your own datasets.
+- Click a column title to sort; click it again to turn the order around, and
+  a third time to go back to the server's order.
+- **Actions** (or a right-click on the row) opens the row's menu. **View
+  details** lists the files. **Verify integrity** compares the file list and
+  every file with what CyxCloud recorded at the upload; the data itself is
+  checked each time it is read.
+- **Use** puts a Data Input for the dataset on the canvas, see
+  [Train from a CyxCloud dataset](cloud-datasets.md).
+
+## Share a dataset with one person
+
+1. In **My Datasets**, select **Actions > Who can see it...** on the row.
+2. Select **One person I choose**.
+3. Type the email address of their CyxWiz account. The Engine looks up
+   exactly this address and says so when no account uses it.
+4. Choose what they may do: **Download it**, **Train on it**, or both. They
+   cannot share it with others.
+5. Select **Save**. Repeat the steps for another person.
+
+The same window lists the people you share the dataset with. **Stop sharing**
+takes one of them away; **Only me** and **Save** takes all of them away. It
+does not take back what they have already downloaded.
+
+## Make a dataset public
+
+1. In **My Datasets**, select **Actions > Who can see it...** on the row.
+2. Select **Everyone with an account**.
+3. Under **What is it?**, describe the data in 1 to 500 characters.
+4. Choose a **License**: CC0, CC BY 4.0, CC BY-NC 4.0 or MIT.
+5. Tick the box that you have the right to share the data and that it holds
+   no private details about people.
+6. Select **Make public**.
+
+Other people see the name, description, license, size and your username,
+never your email address. Data encrypted with your own key cannot be made
+public, because nobody else could read it.
+
+**You have 24 hours to undo it**: select **Actions > Make private again**.
+After that the data stays public, and you cannot take it down.
+
+## Delete a dataset
+
+Select **Actions**, then the last item. It asks first and says what will
+happen:
+
+- **Delete everywhere**: private data, and data public for less than 24
+  hours. It is erased from the website, the Engine, the command line and
+  every storage computer. This cannot be undone.
+- **Delete**: data you made from files in your Drive on the website. The
+  dataset goes and nobody else can read it any more; the files stay in your
+  Drive.
+- **Remove from my list**: data public for longer than 24 hours. It leaves
+  your list, but stays available to everyone and still counts towards your
+  storage.
+
+## Use public datasets
+
+**Public Datasets** lists what people made public, with its description,
+license and who shared it. **Use for training** works as for your own data.
+**Details** appears when somebody verified the data or when it has an
+official page or a paper.
+
+**Report** tells CYXWIZ that a dataset should not be public, for example
+because it shows private details about people. One click sends it.
+
+## If something goes wrong
+
+**This CyxCloud server does not support this yet**: the server is older than
+this feature. Listing, using and deleting datasets work; sharing by email
+and publishing need a newer server.
+
+**No CyxWiz account uses this email**: check the address, or ask the person
+which address they signed up with.
+
+**CyxCloud did not answer**: the rows on the screen may be old. Check your
+connection, then select **Refresh**.

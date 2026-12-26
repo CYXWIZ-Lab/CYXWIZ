@@ -7,8 +7,9 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: remote
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-26
 related:
+  - cloud-browser.md
   - data-shipping.md
   - run-a-remote-job.md
   - ../server-and-cloud/cyxcloud/index.md
@@ -65,14 +66,13 @@ token until it is connected.
 
 ## From the Cloud Browser
 
-Right-click a dataset and choose **Use for Training**. A Data Input appears
-on the canvas on the dataset's largest Arrow IPC or Parquet file, with its
-dialog open so you can pick another file. A dataset without such a file
-says so on the browser's error line.
+Select **Use** on a dataset's row, or **Use for training** on a public
+dataset. A Data Input appears on the canvas on the dataset's largest Arrow
+IPC or Parquet file, with its dialog open so you can pick another file. A
+dataset without such a file says so beside the search.
 
-After you confirm **Delete** for a dataset you own, the browser refreshes
-the list automatically. If deletion fails, the loading state ends and the
-browser shows the error; you can retry after resolving it.
+What else the Cloud Browser does, such as sharing, publishing and deleting,
+is on [See and share your cloud datasets](cloud-browser.md).
 
 ## Train on a node
 

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-26
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -272,13 +272,12 @@ limits of a feature are described on the feature's page.
 
 - **Affects:** the Cloud Browser and the Dataset Manager (**Cloud
   Manager**).
-- **What happens:** **Upload** does nothing, and a public dataset's
-  **Download to CyxCloud** and **View Official Page** do nothing. The
-  Dataset Manager shows "No dataset selected": the Cloud Browser does not
-  open a dataset in it. Listing your datasets and choosing one to train on
-  work.
-- **What to do:** upload with the `cyxcloud` command line
-  (`cyxcloud dataset put`), see
+- **What happens:** **Upload** is off, and there is no button that saves a
+  dataset to your computer. A public dataset whose files are not in CyxCloud
+  shows **Download**, which is off too. The Dataset Manager shows "No
+  dataset selected": the Cloud Browser does not open a dataset in it.
+- **What to do:** use the `cyxcloud` command line (`cyxcloud dataset put`
+  and `cyxcloud dataset get`), see
   [Use CyxCloud](server-and-cloud/cyxcloud/use-cyxcloud.md).
 - **Status:** open.
 

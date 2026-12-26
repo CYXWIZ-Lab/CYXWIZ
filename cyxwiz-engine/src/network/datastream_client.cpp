@@ -11,7 +11,37 @@ namespace network {
 namespace {
 // Avoid touching the owner's thread handle from an early or concurrent callback.
 thread_local DataStreamClient* batch_worker = nullptr;
+
+// How long a call may take before it counts as unanswered.
+constexpr int kListSeconds = 20;
+constexpr int kChangeSeconds = 60;
+constexpr int kDeleteSeconds = 120;  // erases the data on every storage computer
+constexpr int kVerifySeconds = 300;  // looks at every file
+
+CloudProblem ProblemOf(grpc::StatusCode code) {
+    switch (code) {
+        case grpc::StatusCode::OK: return CloudProblem::None;
+        case grpc::StatusCode::UNAUTHENTICATED: return CloudProblem::SignIn;
+        case grpc::StatusCode::UNIMPLEMENTED: return CloudProblem::Unsupported;
+        case grpc::StatusCode::UNAVAILABLE:
+        case grpc::StatusCode::DEADLINE_EXCEEDED:
+        case grpc::StatusCode::CANCELLED: return CloudProblem::Unreachable;
+        case grpc::StatusCode::INVALID_ARGUMENT:
+        case grpc::StatusCode::NOT_FOUND:
+        case grpc::StatusCode::ALREADY_EXISTS:
+        case grpc::StatusCode::PERMISSION_DENIED:
+        case grpc::StatusCode::RESOURCE_EXHAUSTED:
+        case grpc::StatusCode::FAILED_PRECONDITION: return CloudProblem::Refused;
+        default: return CloudProblem::Other;
+    }
+}
 }  // namespace
+
+void CallCanceller::Cancel() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cancelled_ = true;
+    for (grpc::ClientContext* call : running_) call->TryCancel();
+}
 
 // Helper: format bytes as human-readable
 static std::string FormatBytes(int64_t bytes) {
@@ -79,21 +109,25 @@ bool DataStreamClient::Connect(const std::string& gateway_address) {
         channel_ = cyxwiz::protocol::CreateServerChannel(gateway_address, args);
 
         if (!channel_) {
-            last_error_ = "Failed to create channel";
+            SetLastError("Failed to create channel");
             return false;
         }
 
-        stub_ = cyxcloud::datastream::DataStreamService::NewStub(channel_);
-        if (!stub_) {
-            last_error_ = "Failed to create stub";
+        std::shared_ptr<Stub> stub = cyxcloud::datastream::DataStreamService::NewStub(channel_);
+        if (!stub) {
+            SetLastError("Failed to create stub");
             return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stub_ = std::move(stub);
         }
 
         gateway_address_ = gateway_address;
         connected_ = true;
         return true;
     } catch (const std::exception& e) {
-        last_error_ = std::string("Connection error: ") + e.what();
+        SetLastError(std::string("Connection error: ") + e.what());
         return false;
     }
 }
@@ -101,16 +135,57 @@ bool DataStreamClient::Connect(const std::string& gateway_address) {
 void DataStreamClient::Disconnect() {
     StopStreaming();
     if (batch_worker == this) return;
-    stub_.reset();
-    channel_.reset();
     connected_ = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stub_.reset();
+    }
+    channel_.reset();
     gateway_address_.clear();
 }
 
 void DataStreamClient::AddAuthMetadata(grpc::ClientContext& context) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!auth_token_.empty()) {
         context.AddMetadata("authorization", "Bearer " + auth_token_);
     }
+}
+
+void DataStreamClient::SetLastError(std::string text) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_error_ = std::move(text);
+}
+
+template <typename Request, typename Response>
+CloudResult DataStreamClient::Call(const char* name, int seconds,
+                                   grpc::Status (Stub::*method)(grpc::ClientContext*, const Request&, Response*),
+                                   const Request& request, Response& response, CallCanceller* canceller) {
+    std::shared_ptr<Stub> stub;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stub = stub_;
+    }
+    if (!connected_ || !stub) {
+        SetLastError("Not connected");
+        return {CloudProblem::Unreachable, "Not connected"};
+    }
+
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(seconds));
+    AddAuthMetadata(context);
+    if (canceller) {
+        std::lock_guard<std::mutex> lock(canceller->mutex_);
+        if (canceller->cancelled_) return {CloudProblem::Unreachable, "Cancelled"};
+        canceller->running_.insert(&context);
+    }
+    const grpc::Status status = (stub.get()->*method)(&context, request, &response);
+    if (canceller) {
+        std::lock_guard<std::mutex> lock(canceller->mutex_);
+        canceller->running_.erase(&context);
+    }
+    if (status.ok()) return {};
+    SetLastError(std::string(name) + " failed: " + status.error_message());
+    return {ProblemOf(status.error_code()), status.error_message()};
 }
 
 TrustLevel DataStreamClient::ConvertTrustLevel(cyxcloud::datastream::TrustLevel proto) {
@@ -137,6 +212,13 @@ CloudDatasetInfo DataStreamClient::ConvertDatasetInfo(const cyxcloud::datastream
     info.created_at = proto.created_at();
     info.updated_at = proto.updated_at();
     info.schema_json = proto.schema_json();
+    info.visibility = proto.visibility();
+    info.license = proto.license();
+    info.undo_until = proto.undo_until();
+    info.published_by = proto.published_by();
+    info.share_count = proto.share_count();
+    info.owned = proto.owned();
+    info.source_path = proto.source_path();
 
     if (!proto.content_hash().empty()) {
         info.content_hash.assign(proto.content_hash().begin(), proto.content_hash().end());
@@ -169,6 +251,10 @@ PublicDatasetInfo DataStreamClient::ConvertPublicDatasetInfo(const cyxcloud::dat
     info.license = proto.license();
     info.cached = proto.cached();
     info.cached_dataset_id = proto.cached_dataset_id();
+    info.description = proto.description();
+    info.total_size_bytes = proto.total_size_bytes();
+    info.file_count = proto.file_count();
+    info.published_by = proto.published_by();
 
     for (const auto& v : proto.verified_by()) {
         info.verified_by.push_back(v);
@@ -181,32 +267,22 @@ PublicDatasetInfo DataStreamClient::ConvertPublicDatasetInfo(const cyxcloud::dat
 // Dataset Browsing
 // ============================================================================
 
-bool DataStreamClient::ListDatasets(std::vector<CloudDatasetInfo>& out_datasets,
-                                     int limit,
-                                     int offset,
-                                     bool include_shared,
-                                     TrustLevel max_trust_level) {
-    if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
-        return false;
-    }
-
-    grpc::ClientContext context;
-    AddAuthMetadata(context);
-
+CloudResult DataStreamClient::ListDatasets(std::vector<CloudDatasetInfo>& out_datasets,
+                                           int limit,
+                                           int offset,
+                                           bool include_shared,
+                                           CloudStorage* out_storage,
+                                           int* out_total,
+                                           CallCanceller* canceller) {
     cyxcloud::datastream::ListDatasetsRequest request;
     request.set_limit(limit);
     request.set_offset(offset);
     request.set_include_shared(include_shared);
-    request.set_max_trust_level(static_cast<int32_t>(max_trust_level));
+    request.set_max_trust_level(static_cast<int32_t>(TrustLevel::Untrusted));  // every level
 
     cyxcloud::datastream::ListDatasetsResponse response;
-    grpc::Status status = stub_->ListDatasets(&context, request, &response);
-
-    if (!status.ok()) {
-        last_error_ = "ListDatasets failed: " + status.error_message();
-        return false;
-    }
+    const CloudResult result = Call("ListDatasets", kListSeconds, &Stub::ListDatasets, request, response, canceller);
+    if (!result) return result;
 
     out_datasets.clear();
     out_datasets.reserve(response.datasets_size());
@@ -214,31 +290,21 @@ bool DataStreamClient::ListDatasets(std::vector<CloudDatasetInfo>& out_datasets,
     for (const auto& ds : response.datasets()) {
         out_datasets.push_back(ConvertDatasetInfo(ds));
     }
-
-    return true;
+    if (out_storage) *out_storage = {response.storage_used_bytes(), response.storage_limit_bytes()};
+    if (out_total) *out_total = response.total_count();
+    return result;
 }
 
-bool DataStreamClient::GetDatasetInfo(const std::string& dataset_id,
-                                       CloudDatasetInfo& out_info,
-                                       std::vector<CloudFileInfo>& out_files) {
-    if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
-        return false;
-    }
-
-    grpc::ClientContext context;
-    AddAuthMetadata(context);
-
+CloudResult DataStreamClient::GetDatasetInfo(const std::string& dataset_id,
+                                             CloudDatasetInfo& out_info,
+                                             std::vector<CloudFileInfo>& out_files,
+                                             CallCanceller* canceller) {
     cyxcloud::datastream::GetDatasetInfoRequest request;
     request.set_dataset_id(dataset_id);
 
     cyxcloud::datastream::DatasetInfoResponse response;
-    grpc::Status status = stub_->GetDatasetInfo(&context, request, &response);
-
-    if (!status.ok()) {
-        last_error_ = "GetDatasetInfo failed: " + status.error_message();
-        return false;
-    }
+    const CloudResult result = Call("GetDatasetInfo", kListSeconds, &Stub::GetDatasetInfo, request, response, canceller);
+    if (!result) return result;
 
     out_info = ConvertDatasetInfo(response.dataset());
 
@@ -247,30 +313,19 @@ bool DataStreamClient::GetDatasetInfo(const std::string& dataset_id,
     for (const auto& f : response.files()) {
         out_files.push_back(ConvertFileInfo(f));
     }
-
-    return true;
+    return result;
 }
 
-bool DataStreamClient::ListPublicDatasets(std::vector<PublicDatasetInfo>& out_datasets,
-                                           const std::string& name_filter) {
-    if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
-        return false;
-    }
-
-    grpc::ClientContext context;
-    AddAuthMetadata(context);
-
+CloudResult DataStreamClient::ListPublicDatasets(std::vector<PublicDatasetInfo>& out_datasets,
+                                                 const std::string& name_filter,
+                                                 CallCanceller* canceller) {
     cyxcloud::datastream::ListPublicDatasetsRequest request;
     request.set_name_filter(name_filter);
 
     cyxcloud::datastream::ListPublicDatasetsResponse response;
-    grpc::Status status = stub_->ListPublicDatasets(&context, request, &response);
-
-    if (!status.ok()) {
-        last_error_ = "ListPublicDatasets failed: " + status.error_message();
-        return false;
-    }
+    const CloudResult result =
+        Call("ListPublicDatasets", kListSeconds, &Stub::ListPublicDatasets, request, response, canceller);
+    if (!result) return result;
 
     out_datasets.clear();
     out_datasets.reserve(response.datasets_size());
@@ -278,8 +333,7 @@ bool DataStreamClient::ListPublicDatasets(std::vector<PublicDatasetInfo>& out_da
     for (const auto& ds : response.datasets()) {
         out_datasets.push_back(ConvertPublicDatasetInfo(ds));
     }
-
-    return true;
+    return result;
 }
 
 // ============================================================================
@@ -292,7 +346,7 @@ bool DataStreamClient::CreateDataset(const std::string& name,
                                       const std::string& schema_json,
                                       CloudDatasetInfo& out_dataset) {
     if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
+        SetLastError("Not connected");
         return false;
     }
 
@@ -311,7 +365,7 @@ bool DataStreamClient::CreateDataset(const std::string& name,
     grpc::Status status = stub_->CreateDataset(&context, request, &response);
 
     if (!status.ok()) {
-        last_error_ = "CreateDataset failed: " + status.error_message();
+        SetLastError("CreateDataset failed: " + status.error_message());
         return false;
     }
 
@@ -319,63 +373,110 @@ bool DataStreamClient::CreateDataset(const std::string& name,
     return true;
 }
 
-bool DataStreamClient::DeleteDataset(const std::string& dataset_id) {
-    if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
-        return false;
-    }
-
-    grpc::ClientContext context;
-    AddAuthMetadata(context);
-
+CloudResult DataStreamClient::DeleteDataset(const std::string& dataset_id, bool& out_still_public,
+                                            CallCanceller* canceller) {
     cyxcloud::datastream::DeleteDatasetRequest request;
     request.set_dataset_id(dataset_id);
 
     cyxcloud::datastream::DeleteDatasetResponse response;
-    grpc::Status status = stub_->DeleteDataset(&context, request, &response);
-
-    if (!status.ok()) {
-        last_error_ = "DeleteDataset failed: " + status.error_message();
-        return false;
-    }
-
+    const CloudResult result = Call("DeleteDataset", kDeleteSeconds, &Stub::DeleteDataset, request, response, canceller);
+    if (!result) return result;
     if (!response.success()) {
-        last_error_ = response.error();
-        return false;
+        SetLastError(response.error());
+        return {CloudProblem::Refused, response.error()};
     }
-
-    return true;
+    out_still_public = response.still_public();
+    return result;
 }
 
-bool DataStreamClient::ShareDataset(const std::string& dataset_id,
-                                     const std::string& share_with_user_id,
-                                     const std::vector<std::string>& permissions,
-                                     int64_t expires_at) {
-    if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
-        return false;
-    }
+CloudResult DataStreamClient::PublishDataset(const std::string& dataset_id, const std::string& description,
+                                             const std::string& license, bool rights_confirmed,
+                                             CloudDatasetInfo& out_dataset, CallCanceller* canceller) {
+    cyxcloud::datastream::SetDatasetVisibilityRequest request;
+    request.set_dataset_id(dataset_id);
+    request.set_make_public(true);
+    request.set_description(description);
+    request.set_license(license);
+    request.set_rights_confirmed(rights_confirmed);
 
-    grpc::ClientContext context;
-    AddAuthMetadata(context);
+    cyxcloud::datastream::SetDatasetVisibilityResponse response;
+    const CloudResult result =
+        Call("SetDatasetVisibility", kChangeSeconds, &Stub::SetDatasetVisibility, request, response, canceller);
+    if (result) out_dataset = ConvertDatasetInfo(response.dataset());
+    return result;
+}
 
+CloudResult DataStreamClient::UnpublishDataset(const std::string& dataset_id, CloudDatasetInfo& out_dataset,
+                                               CallCanceller* canceller) {
+    cyxcloud::datastream::SetDatasetVisibilityRequest request;
+    request.set_dataset_id(dataset_id);
+    request.set_make_public(false);
+
+    cyxcloud::datastream::SetDatasetVisibilityResponse response;
+    const CloudResult result =
+        Call("SetDatasetVisibility", kChangeSeconds, &Stub::SetDatasetVisibility, request, response, canceller);
+    if (result) out_dataset = ConvertDatasetInfo(response.dataset());
+    return result;
+}
+
+CloudResult DataStreamClient::ShareDataset(const std::string& dataset_id, const std::string& share_with_user_id,
+                                           const std::vector<std::string>& permissions, const std::string& label,
+                                           CallCanceller* canceller) {
     cyxcloud::datastream::ShareDatasetRequest request;
     request.set_dataset_id(dataset_id);
     request.set_share_with_user_id(share_with_user_id);
     for (const auto& p : permissions) {
         request.add_permissions(p);
     }
-    request.set_expires_at(expires_at);
+    request.set_label(label);
 
     cyxcloud::datastream::ShareDatasetResponse response;
-    grpc::Status status = stub_->ShareDataset(&context, request, &response);
+    const CloudResult result = Call("ShareDataset", kChangeSeconds, &Stub::ShareDataset, request, response, canceller);
+    if (result && !response.success()) return {CloudProblem::Refused, {}};
+    return result;
+}
 
-    if (!status.ok()) {
-        last_error_ = "ShareDataset failed: " + status.error_message();
-        return false;
+CloudResult DataStreamClient::ListDatasetShares(const std::string& dataset_id, std::vector<DatasetShare>& out_shares,
+                                                CallCanceller* canceller) {
+    cyxcloud::datastream::ListDatasetSharesRequest request;
+    request.set_dataset_id(dataset_id);
+
+    cyxcloud::datastream::ListDatasetSharesResponse response;
+    const CloudResult result =
+        Call("ListDatasetShares", kListSeconds, &Stub::ListDatasetShares, request, response, canceller);
+    if (!result) return result;
+
+    out_shares.clear();
+    out_shares.reserve(response.shares_size());
+    for (const auto& s : response.shares()) {
+        out_shares.push_back({s.share_id(), s.label(), {s.permissions().begin(), s.permissions().end()}, s.created_at()});
     }
+    return result;
+}
 
-    return response.success();
+CloudResult DataStreamClient::RemoveDatasetShare(const std::string& dataset_id, const std::string& share_id,
+                                                 CallCanceller* canceller) {
+    cyxcloud::datastream::RemoveDatasetShareRequest request;
+    request.set_dataset_id(dataset_id);
+    request.set_share_id(share_id);
+
+    cyxcloud::datastream::RemoveDatasetShareResponse response;
+    const CloudResult result =
+        Call("RemoveDatasetShare", kChangeSeconds, &Stub::RemoveDatasetShare, request, response, canceller);
+    if (result && !response.success()) return {CloudProblem::Refused, {}};
+    return result;
+}
+
+CloudResult DataStreamClient::ReportDataset(const std::string& dataset_id, const std::string& reason,
+                                            CallCanceller* canceller) {
+    cyxcloud::datastream::ReportDatasetRequest request;
+    request.set_dataset_id(dataset_id);
+    request.set_reason(reason);
+
+    cyxcloud::datastream::ReportDatasetResponse response;
+    const CloudResult result = Call("ReportDataset", kChangeSeconds, &Stub::ReportDataset, request, response, canceller);
+    if (result && !response.success()) return {CloudProblem::Refused, {}};
+    return result;
 }
 
 // ============================================================================
@@ -388,7 +489,7 @@ bool DataStreamClient::UploadFile(const std::string& filepath,
     // Read file
     std::ifstream file(filepath, std::ios::binary | std::ios::ate);
     if (!file) {
-        last_error_ = "Failed to open file: " + filepath;
+        SetLastError("Failed to open file: " + filepath);
         return false;
     }
 
@@ -397,7 +498,7 @@ bool DataStreamClient::UploadFile(const std::string& filepath,
 
     std::vector<uint8_t> data(size);
     if (!file.read(reinterpret_cast<char*>(data.data()), size)) {
-        last_error_ = "Failed to read file: " + filepath;
+        SetLastError("Failed to read file: " + filepath);
         return false;
     }
 
@@ -430,7 +531,7 @@ bool DataStreamClient::UploadFileData(const std::string& filename,
                                        std::string& out_file_id,
                                        UploadProgressCallback progress_callback) {
     if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
+        SetLastError("Not connected");
         return false;
     }
 
@@ -440,7 +541,7 @@ bool DataStreamClient::UploadFileData(const std::string& filename,
     cyxcloud::datastream::UploadFileResponse response;
     auto writer = stub_->UploadFile(&context, &response);
     if (!writer) {
-        last_error_ = "Failed to create upload stream";
+        SetLastError("Failed to create upload stream");
         return false;
     }
 
@@ -453,7 +554,7 @@ bool DataStreamClient::UploadFileData(const std::string& filename,
     // TODO: Compute Blake3 hash
 
     if (!writer->Write(meta_request)) {
-        last_error_ = "Failed to send metadata";
+        SetLastError("Failed to send metadata");
         return false;
     }
 
@@ -469,7 +570,7 @@ bool DataStreamClient::UploadFileData(const std::string& filename,
         chunk_request.set_chunk(data.data() + offset, this_chunk);
 
         if (!writer->Write(chunk_request)) {
-            last_error_ = "Failed to send chunk";
+            SetLastError("Failed to send chunk");
             return false;
         }
 
@@ -484,12 +585,12 @@ bool DataStreamClient::UploadFileData(const std::string& filename,
     grpc::Status status = writer->Finish();
 
     if (!status.ok()) {
-        last_error_ = "Upload failed: " + status.error_message();
+        SetLastError("Upload failed: " + status.error_message());
         return false;
     }
 
     if (!response.success()) {
-        last_error_ = response.error();
+        SetLastError(response.error());
         return false;
     }
 
@@ -501,31 +602,21 @@ bool DataStreamClient::UploadFileData(const std::string& filename,
 // Verification
 // ============================================================================
 
-bool DataStreamClient::VerifyDataset(const std::string& dataset_id,
-                                      DatasetVerificationResult& out_result,
-                                      bool check_public_registry,
-                                      bool full_verification) {
-    if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
-        return false;
-    }
-
-    grpc::ClientContext context;
-    AddAuthMetadata(context);
-
+CloudResult DataStreamClient::VerifyDataset(const std::string& dataset_id,
+                                            DatasetVerificationResult& out_result,
+                                            bool check_public_registry,
+                                            bool full_verification,
+                                            CallCanceller* canceller) {
     cyxcloud::datastream::VerifyDatasetRequest request;
     request.set_dataset_id(dataset_id);
     request.set_check_public_registry(check_public_registry);
     request.set_full_verification(full_verification);
 
     cyxcloud::datastream::VerificationResult response;
-    grpc::Status status = stub_->VerifyDataset(&context, request, &response);
+    const CloudResult result = Call("VerifyDataset", kVerifySeconds, &Stub::VerifyDataset, request, response, canceller);
+    if (!result) return result;
 
-    if (!status.ok()) {
-        last_error_ = "VerifyDataset failed: " + status.error_message();
-        return false;
-    }
-
+    out_result = {};
     out_result.dataset_id = response.dataset_id();
     out_result.manifest_valid = response.manifest_valid();
     out_result.all_files_valid = response.all_files_valid();
@@ -536,8 +627,7 @@ bool DataStreamClient::VerifyDataset(const std::string& dataset_id,
         out_result.public_match_name = response.public_match().name();
         out_result.public_match_confidence = response.public_match().confidence();
     }
-
-    return true;
+    return result;
 }
 
 // ============================================================================
@@ -553,7 +643,7 @@ bool DataStreamClient::CreateAccessToken(const std::string& dataset_id,
                                           const std::string& node_id,
                                           int64_t ttl_seconds) {
     if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
+        SetLastError("Not connected");
         return false;
     }
 
@@ -574,7 +664,7 @@ bool DataStreamClient::CreateAccessToken(const std::string& dataset_id,
     grpc::Status status = stub_->CreateAccessToken(&context, request, &response);
 
     if (!status.ok()) {
-        last_error_ = "CreateAccessToken failed: " + status.error_message();
+        SetLastError("CreateAccessToken failed: " + status.error_message());
         return false;
     }
 
@@ -591,7 +681,7 @@ bool DataStreamClient::CreateAccessToken(const std::string& dataset_id,
 
 bool DataStreamClient::RevokeAccessToken(const std::string& token_id) {
     if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
+        SetLastError("Not connected");
         return false;
     }
 
@@ -606,7 +696,7 @@ bool DataStreamClient::RevokeAccessToken(const std::string& token_id) {
     grpc::Status status = stub_->RevokeAccessToken(&context, request, &response);
 
     if (!status.ok()) {
-        last_error_ = "RevokeAccessToken failed: " + status.error_message();
+        SetLastError("RevokeAccessToken failed: " + status.error_message());
         return false;
     }
 
@@ -630,7 +720,7 @@ bool DataStreamClient::StartStreaming(const std::string& dataset_id,
                                        const std::string& access_token) {
     if (batch_worker == this) return false;
     if (!connected_ || !stub_) {
-        last_error_ = "Not connected";
+        SetLastError("Not connected");
         return false;
     }
 
@@ -651,7 +741,7 @@ bool DataStreamClient::StartStreaming(const std::string& dataset_id,
     } catch (const std::exception& e) {
         streaming_ = false;
         stream_context_.reset();
-        last_error_ = e.what();
+        SetLastError(e.what());
         return false;
     }
     return true;

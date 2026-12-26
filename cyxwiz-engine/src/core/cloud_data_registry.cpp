@@ -148,7 +148,7 @@ bool CloudDataRegistry::VerifyCloudDataset(const std::string& dataset_id,
         return false;
     }
 
-    bool success = datastream_client_->VerifyDataset(dataset_id, out_result);
+    const bool success = static_cast<bool>(datastream_client_->VerifyDataset(dataset_id, out_result));
 
     if (success) {
         // Update trust level based on verification
@@ -164,7 +164,7 @@ bool CloudDataRegistry::ListPublicDatasets(std::vector<network::PublicDatasetInf
         return false;
     }
 
-    return datastream_client_->ListPublicDatasets(out_datasets, filter);
+    return static_cast<bool>(datastream_client_->ListPublicDatasets(out_datasets, filter));
 }
 
 std::string CloudDataRegistry::UsePublicDataset(const network::PublicDatasetInfo& public_dataset) {

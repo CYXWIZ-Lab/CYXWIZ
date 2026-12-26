@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-26
 related:
   - architecture/overview.md
   - code-layout.md
@@ -136,8 +136,8 @@ the connection to the CyxWiz server, shutdown and restart, between the
 daemon and its GUI or TUI on the same machine.
 
 **CyxCloud** (`datastream.proto`, `cyxcloud_data.proto`): list, create,
-verify, share and delete datasets, upload files, create and revoke access
-tokens, stream data, and fetch whole files.
+verify, share, publish, report and delete datasets, upload files, create and
+revoke access tokens, stream data, and fetch whole files.
 
 ## Default ports of the server node daemon
 

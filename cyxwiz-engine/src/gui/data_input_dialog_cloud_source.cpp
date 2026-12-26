@@ -17,7 +17,6 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -68,7 +67,7 @@ void DataInputDialog::RefreshCloudDatasets() {
     cloud_listed_ = true;
     std::thread([client, task] {
         std::vector<network::CloudDatasetInfo> datasets;
-        const bool ok = client->ListDatasets(datasets, 100, 0, /*include_shared=*/true);
+        const bool ok = static_cast<bool>(client->ListDatasets(datasets, 100, 0, /*include_shared=*/true));
         std::lock_guard<std::mutex> lock(task->mutex);
         if (ok) {
             for (const auto& d : datasets) {
@@ -100,13 +99,13 @@ void DataInputDialog::RefreshCloudFiles(const std::string& dataset_id) {
     std::thread([client, task, dataset_id] {
         network::CloudDatasetInfo info;
         std::vector<network::CloudFileInfo> files;
-        const bool ok = client->GetDatasetInfo(dataset_id, info, files);
+        const bool ok = static_cast<bool>(client->GetDatasetInfo(dataset_id, info, files));
         std::lock_guard<std::mutex> lock(task->mutex);
         if (ok) {
             for (const auto& f : files) {
                 view::FileIn in;
                 in.id = f.id;
-                in.name = std::filesystem::path(f.path).filename().string();
+                in.name = cyxwiz::CloudFileName(f.path);
                 in.size_bytes = f.size_bytes;
                 task->files.push_back(std::move(in));
             }

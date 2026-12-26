@@ -3,6 +3,10 @@
 #include "../src/core/cloud_connection.h"
 #include "../src/gui/node_config_dialog.h"
 #include "../src/gui/panels/cloud_browser.h"
+#include "../src/network/datastream_client.h"
+#include "datastream.grpc.pb.h"
+
+#include <grpcpp/grpcpp.h>
 
 #include <atomic>
 #include <chrono>
@@ -15,30 +19,14 @@
 #include <thread>
 
 namespace gui {
-struct CloudLifetimeTestAccess {
+struct CloudBrowserTestAccess {
     static void Bind(CloudBrowserPanel& panel,
                      const std::shared_ptr<network::DataStreamClient>& client) {
-        panel.owned_client_ = client;
-        panel.SetDataStreamClient(client.get());
+        panel.client_ = client;
         cyxwiz::cloud::SetClient(client);
     }
-    static void Delete(CloudBrowserPanel& panel) {
-        network::CloudDatasetInfo selected;
-        selected.id = "fixture-delete";
-        panel.filtered_datasets_ = {selected};
-        panel.selected_dataset_ = &panel.filtered_datasets_.front();
-        panel.DeleteSelectedDataset();
-    }
-    static void Join(CloudBrowserPanel& panel) {
-        if (panel.async_thread_.joinable()) panel.async_thread_.join();
-    }
-    static bool Refreshed(const CloudBrowserPanel& panel) {
-        return !panel.is_loading_.load() && panel.my_datasets_.size() == 1 &&
-               panel.my_datasets_.front().id == "remaining" && !panel.selected_dataset_;
-    }
-    static bool Failed(const CloudBrowserPanel& panel) {
-        return !panel.is_loading_.load() && panel.last_error_ == "fixture rejection";
-    }
+};
+struct CloudLifetimeTestAccess {
     static void List(DataInputDialog& dialog, bool files) {
         if (files) {
             dialog.cloud_selected_dataset_ = "remaining";
@@ -85,10 +73,6 @@ bool WaitFor(Predicate predicate) {
 
 class FixtureService final : public cyxcloud::datastream::DataStreamService::Service {
 public:
-    std::atomic<int> deletes{0};
-    std::atomic<int> listings{0};
-    bool reject_delete = false;  // changed only while no request is running
-
     void HoldListing() {
         std::lock_guard<std::mutex> lock(mutex_);
         held_ = true;
@@ -104,16 +88,6 @@ public:
         changed_.notify_all();
     }
 
-    grpc::Status DeleteDataset(grpc::ServerContext*,
-                               const cyxcloud::datastream::DeleteDatasetRequest* request,
-                               cyxcloud::datastream::DeleteDatasetResponse* response) override {
-        if (request->dataset_id() != "fixture-delete")
-            return {grpc::StatusCode::INVALID_ARGUMENT, "fixture IDs only"};
-        ++deletes;
-        response->set_success(!reject_delete);
-        if (reject_delete) response->set_error("fixture rejection");
-        return grpc::Status::OK;
-    }
     grpc::Status ListDatasets(grpc::ServerContext*,
                               const cyxcloud::datastream::ListDatasetsRequest*,
                               cyxcloud::datastream::ListDatasetsResponse* response) override {
@@ -124,7 +98,6 @@ public:
             if (!changed_.wait_for(lock, 5s, [this] { return !held_; }))
                 return {grpc::StatusCode::DEADLINE_EXCEEDED, "fixture release timeout"};
         }
-        ++listings;
         auto* dataset = response->add_datasets();
         dataset->set_id("remaining");
         dataset->set_name("Fixture dataset");
@@ -163,16 +136,7 @@ int main() {
 
     {
         gui::CloudBrowserPanel panel;
-        Access::Bind(panel, client);
-        Access::Delete(panel);
-        Access::Join(panel);
-        Check(service.deletes == 1 && service.listings == 1 && Access::Refreshed(panel),
-              "successful delete refreshes on the same worker without self-join");
-        service.reject_delete = true;
-        Access::Delete(panel);
-        Access::Join(panel);
-        Check(service.deletes == 2 && service.listings == 1 && Access::Failed(panel),
-              "failed delete reports its error and clears loading without refreshing");
+        gui::CloudBrowserTestAccess::Bind(panel, client);
 
         gui::DataInputDialog dialog(nullptr);
         for (bool files : {false, true}) {
@@ -192,7 +156,7 @@ int main() {
     {
         auto panel = std::make_unique<gui::CloudBrowserPanel>();
         auto dialog = std::make_unique<gui::DataInputDialog>(nullptr);
-        Access::Bind(*panel, client);
+        gui::CloudBrowserTestAccess::Bind(*panel, client);
         std::weak_ptr<network::DataStreamClient> weak_client = client;
         service.HoldListing();
         Access::List(*dialog, false);

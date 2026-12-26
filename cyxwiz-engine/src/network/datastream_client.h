@@ -5,74 +5,14 @@
 #include <vector>
 #include <functional>
 #include <atomic>
+#include <mutex>
+#include <set>
 #include <thread>
 #include <grpcpp/grpcpp.h>
 #include "datastream.grpc.pb.h"
+#include "cloud_dataset_types.h"
 
 namespace network {
-
-// Trust level enum matching proto definition
-enum class TrustLevel {
-    Self = 0,       // User's own uploads
-    Signed = 1,     // Cryptographically signed
-    Verified = 2,   // Hash verified
-    Attested = 3,   // TEE/SGX attested
-    Untrusted = 4   // Unknown source
-};
-
-// Display-friendly dataset info
-struct CloudDatasetInfo {
-    std::string id;
-    std::string name;
-    std::string owner_id;
-    std::string description;
-    int64_t total_size_bytes = 0;
-    int32_t file_count = 0;
-    TrustLevel trust_level = TrustLevel::Untrusted;
-    int32_t version = 1;
-    int64_t created_at = 0;
-    int64_t updated_at = 0;
-    std::string schema_json;
-    std::vector<uint8_t> content_hash;
-
-    // Computed fields
-    std::string GetSizeString() const;
-    std::string GetTrustLevelString() const;
-    std::string GetCreatedAtString() const;
-};
-
-// File info within a dataset
-struct CloudFileInfo {
-    std::string id;
-    std::string path;
-    int64_t size_bytes = 0;
-    int32_t file_index = 0;
-    std::vector<uint8_t> content_hash;
-};
-
-// Public dataset info (MNIST, CIFAR, etc.)
-struct PublicDatasetInfo {
-    std::string id;
-    std::string name;
-    std::string version;
-    std::string official_url;
-    std::string paper_url;
-    std::string license;
-    std::vector<std::string> verified_by;
-    bool cached = false;
-    std::string cached_dataset_id;
-};
-
-// Verification result
-struct DatasetVerificationResult {
-    std::string dataset_id;
-    bool manifest_valid = false;
-    bool all_files_valid = false;
-    TrustLevel computed_trust_level = TrustLevel::Untrusted;
-    std::string message;
-    std::string public_match_name;
-    double public_match_confidence = 0.0;
-};
 
 // Access token info
 struct DataStreamAccessToken {
@@ -100,6 +40,20 @@ using StreamCompleteCallback = std::function<void(uint64_t total_batches)>;
 // Upload progress callback
 using UploadProgressCallback = std::function<void(int64_t bytes_sent, int64_t total_bytes)>;
 
+// Ends its owner's calls at once: a panel that closes does not wait for a
+// gateway that does not answer. Other owners of the same client are not
+// touched. Pass the same one to every call; after Cancel each call fails.
+class CallCanceller {
+public:
+    void Cancel();
+
+private:
+    friend class DataStreamClient;
+    std::mutex mutex_;
+    std::set<grpc::ClientContext*> running_;
+    bool cancelled_ = false;
+};
+
 /**
  * DataStream client for CyxCloud dataset streaming
  *
@@ -118,33 +72,46 @@ public:
     // Connection management
     bool Connect(const std::string& gateway_address);
     void Disconnect();
-    bool IsConnected() const { return connected_; }
+    bool IsConnected() const { return connected_.load(); }
     std::string GetGatewayAddress() const { return gateway_address_; }
 
     // Authentication
-    void SetAuthToken(const std::string& token) { auth_token_ = token; }
-    void ClearAuthToken() { auth_token_.clear(); }
-    bool HasAuthToken() const { return !auth_token_.empty(); }
+    void SetAuthToken(const std::string& token) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auth_token_ = token;
+    }
+    void ClearAuthToken() { SetAuthToken({}); }
+    bool HasAuthToken() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return !auth_token_.empty();
+    }
 
     // ========================================================================
     // Dataset Browsing
     // ========================================================================
+    // These calls block: never call them on the GUI thread. Each says how it
+    // ended (CloudResult reads as true when it worked).
 
-    // List user's datasets
-    bool ListDatasets(std::vector<CloudDatasetInfo>& out_datasets,
-                      int limit = 100,
-                      int offset = 0,
-                      bool include_shared = true,
-                      TrustLevel max_trust_level = TrustLevel::Untrusted);
+    // One page of the account's datasets, and what the account stores.
+    // `out_total` counts every page.
+    CloudResult ListDatasets(std::vector<CloudDatasetInfo>& out_datasets,
+                             int limit = 100,
+                             int offset = 0,
+                             bool include_shared = true,
+                             CloudStorage* out_storage = nullptr,
+                             int* out_total = nullptr,
+                             CallCanceller* canceller = nullptr);
 
     // Get detailed dataset info
-    bool GetDatasetInfo(const std::string& dataset_id,
-                        CloudDatasetInfo& out_info,
-                        std::vector<CloudFileInfo>& out_files);
+    CloudResult GetDatasetInfo(const std::string& dataset_id,
+                               CloudDatasetInfo& out_info,
+                               std::vector<CloudFileInfo>& out_files,
+                               CallCanceller* canceller = nullptr);
 
-    // List public datasets (MNIST, CIFAR, ImageNet, etc.)
-    bool ListPublicDatasets(std::vector<PublicDatasetInfo>& out_datasets,
-                            const std::string& name_filter = "");
+    // The datasets every account can read
+    CloudResult ListPublicDatasets(std::vector<PublicDatasetInfo>& out_datasets,
+                                   const std::string& name_filter = "",
+                                   CallCanceller* canceller = nullptr);
 
     // ========================================================================
     // Dataset Management
@@ -157,14 +124,42 @@ public:
                        const std::string& schema_json,
                        CloudDatasetInfo& out_dataset);
 
-    // Delete a dataset
-    bool DeleteDataset(const std::string& dataset_id);
+    // Delete a dataset. `out_still_public`: it left the owner's list, but it
+    // was public too long to be taken back, so the data stays.
+    CloudResult DeleteDataset(const std::string& dataset_id,
+                              bool& out_still_public,
+                              CallCanceller* canceller = nullptr);
 
-    // Share dataset with another user
-    bool ShareDataset(const std::string& dataset_id,
-                      const std::string& share_with_user_id,
-                      const std::vector<std::string>& permissions,
-                      int64_t expires_at = 0);
+    // Make a dataset public (needs all three answers), and private again
+    // within 24 hours. The answer is the dataset as it is now.
+    CloudResult PublishDataset(const std::string& dataset_id,
+                               const std::string& description,
+                               const std::string& license,
+                               bool rights_confirmed,
+                               CloudDatasetInfo& out_dataset,
+                               CallCanceller* canceller = nullptr);
+    CloudResult UnpublishDataset(const std::string& dataset_id,
+                                 CloudDatasetInfo& out_dataset,
+                                 CallCanceller* canceller = nullptr);
+
+    // Share with one account. `label` is what the owner typed (an email);
+    // only the owner gets it back.
+    CloudResult ShareDataset(const std::string& dataset_id,
+                             const std::string& share_with_user_id,
+                             const std::vector<std::string>& permissions,
+                             const std::string& label,
+                             CallCanceller* canceller = nullptr);
+    CloudResult ListDatasetShares(const std::string& dataset_id,
+                                  std::vector<DatasetShare>& out_shares,
+                                  CallCanceller* canceller = nullptr);
+    CloudResult RemoveDatasetShare(const std::string& dataset_id,
+                                   const std::string& share_id,
+                                   CallCanceller* canceller = nullptr);
+
+    // Tell CYXWIZ about a public dataset that should not be there.
+    CloudResult ReportDataset(const std::string& dataset_id,
+                              const std::string& reason,
+                              CallCanceller* canceller = nullptr);
 
     // ========================================================================
     // File Upload
@@ -187,10 +182,11 @@ public:
     // ========================================================================
 
     // Verify dataset integrity
-    bool VerifyDataset(const std::string& dataset_id,
-                       DatasetVerificationResult& out_result,
-                       bool check_public_registry = true,
-                       bool full_verification = false);
+    CloudResult VerifyDataset(const std::string& dataset_id,
+                              DatasetVerificationResult& out_result,
+                              bool check_public_registry = true,
+                              bool full_verification = false,
+                              CallCanceller* canceller = nullptr);
 
     // ========================================================================
     // Access Tokens
@@ -240,12 +236,23 @@ public:
     // Error Handling
     // ========================================================================
 
-    std::string GetLastError() const { return last_error_; }
+    std::string GetLastError() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return last_error_;
+    }
 
 private:
     friend struct NetworkWorkerTestAccess;
+    using Stub = cyxcloud::datastream::DataStreamService::Stub;
     // Helper to add auth metadata
     void AddAuthMetadata(grpc::ClientContext& context);
+    void SetLastError(std::string text);
+    // One unary call: the sign-in, a time limit and the canceller, then how it
+    // ended. `name` is for GetLastError and the log.
+    template <typename Request, typename Response>
+    CloudResult Call(const char* name, int seconds,
+                     grpc::Status (Stub::*method)(grpc::ClientContext*, const Request&, Response*),
+                     const Request& request, Response& response, CallCanceller* canceller);
 
     // Convert proto types to local types
     static CloudDatasetInfo ConvertDatasetInfo(const cyxcloud::datastream::DatasetInfo& proto);
@@ -266,13 +273,15 @@ private:
                          int64_t seed,
                          const std::string& access_token);
 
-    bool connected_ = false;
+    std::atomic<bool> connected_{false};
     std::string gateway_address_;
+    mutable std::mutex mutex_;  // auth_token_, last_error_ and the stub's pointer
     std::string auth_token_;
     std::string last_error_;
 
     std::shared_ptr<grpc::Channel> channel_;
-    std::unique_ptr<cyxcloud::datastream::DataStreamService::Stub> stub_;
+    // Shared, so that a call on another thread outlives a Disconnect.
+    std::shared_ptr<Stub> stub_;
 
     // Streaming state
     std::atomic<bool> streaming_{false};
