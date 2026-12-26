@@ -1,10 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
 
-# Standalone Windows CMake configurations also need the GLFW activation fix.
+# Standalone Windows CMake configurations also need the GLFW activation fix,
+# and DuckDB's for the newer compilers of Visual Studio 2026.
 # The toolchain runs the manifest install inside project().
-if(CMAKE_HOST_WIN32 AND NOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports" IN_LIST VCPKG_OVERLAY_PORTS
-        AND NOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports/glfw3" IN_LIST VCPKG_OVERLAY_PORTS)
-    list(APPEND VCPKG_OVERLAY_PORTS "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports/glfw3")
+if(CMAKE_HOST_WIN32 AND NOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports" IN_LIST VCPKG_OVERLAY_PORTS)
+    foreach(port glfw3 duckdb)
+        if(NOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports/${port}" IN_LIST VCPKG_OVERLAY_PORTS)
+            list(APPEND VCPKG_OVERLAY_PORTS "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg-ports/${port}")
+        endif()
+    endforeach()
 endif()
 # A library's build files go once it is installed: together they take tens of
 # gigabytes. Its logs stay, and so do the downloads.
