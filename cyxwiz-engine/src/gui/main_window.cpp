@@ -4357,6 +4357,7 @@ void MainWindow::ReleaseAllRowsTable(const std::string& table) {
 void MainWindow::CancelAllRows() {
     // The data steps or the fit: their task ends the launch with its words.
     if (all_rows_task_) {
+        if (marked_launch_) marked_launch_->cancelled = true;
         cyxwiz::AsyncTaskManager::Instance().Cancel(all_rows_task_);
         return;
     }
@@ -4492,8 +4493,9 @@ void MainWindow::StartAllRowsSteps(const std::vector<MLNode>& nodes, const std::
             // The graph it ran for must still be the one open, unchanged.
             std::string why = steps->error;
             // A task cancelled before it ran, or as its last step ended,
-            // leaves no reason of its own and no table to train on.
-            if (why.empty() && !success) why = error.empty() ? "cancelled" : error;
+            // leaves no reason of its own and no table to train on; so does
+            // a Cancel pressed after the task ended and before this.
+            if (why.empty() && (!success || marked_launch_->cancelled)) why = error.empty() ? "cancelled" : error;
             if (why.empty() && (OpenGraphIdentity() != run_graph || FoldsGraphFingerprint() != fingerprint))
                 why = "the graph changed while its data steps ran";
             if (!why.empty()) {

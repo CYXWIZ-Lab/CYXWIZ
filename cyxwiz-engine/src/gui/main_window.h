@@ -254,6 +254,9 @@ private:
         // run started, or why not. Empty: the launch hears only the refusals
         // before its dispatch (not_started).
         std::function<void(bool started, const std::string& why)> launch_ended{};
+        // The card's Cancel was pressed while the launch's data steps ran:
+        // their task may have ended already, with its completion to come.
+        bool cancelled = false;
     };
     std::optional<MarkedLaunch> marked_launch_;
     // A Train press (toolbar, canvas, report, debugger, Resume) while a
