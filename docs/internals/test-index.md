@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 551 | 410 |
+| Engine tests | 552 | 411 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 15 | 14 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -287,6 +287,7 @@ its own program and exits with a non-zero code when a check fails.
 | --- | --- | --- |
 | `test_active_model_use` | The active model's turns: Explain, Feature Importance and generation from this session's model take turns with Train, Test and each other. | yes |
 | `test_code_export` | The graph code export. | yes |
+| `test_cox_model_l1` | The Cox Model's L1 share. | yes |
 | `test_cyxmodel_archive` | Checks `core/formats/cyxmodel_archive.h` *(no description in the source yet)* | no |
 | `test_cyxmodel_layernorm_roundtrip` | Checks `core/formats/cyxmodel_archive.h` *(no description in the source yet)* | no |
 | `test_cyxmodel_mha_roundtrip` | Checks `core/model_exporter.h` *(no description in the source yet)* | no |

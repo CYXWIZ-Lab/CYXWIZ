@@ -18,8 +18,8 @@ namespace cyxwiz {
 
 namespace {
 
-// NaN (a feature left out of the fit has no standard error, z or p-value) is
-// null.
+// NaN (a feature left out of the fit, or set to 0 by the L1 part, has no
+// standard error, z or p-value) is null.
 std::shared_ptr<arrow::Array> DoubleArray(const std::vector<double>& values) {
     arrow::DoubleBuilder builder;
     for (const double v : values) (void)(std::isnan(v) ? builder.AppendNull() : builder.Append(v));
@@ -58,10 +58,13 @@ bool CoxModelOperator::Configure(const std::map<std::string, std::string>& param
         prediction_col_ = TrimAscii(it->second);
     if (const auto it = params.find("model_path"); it != params.end()) model_path_ = TrimAscii(it->second);
     if (!ParseDoubleParam(params, "penalizer", options_.penalizer, GetName(), error)) return false;
+    if (!ParseDoubleParam(params, "l1_ratio", options_.l1_ratio, GetName(), error)) return false;
     if (!ParseIntParam(params, "max_iter", options_.max_iter, GetName(), error)) return false;
     if (!ParseDoubleParam(params, "tol", options_.tol, GetName(), error)) return false;
     if (!(options_.penalizer >= 0.0) || !std::isfinite(options_.penalizer))
         return error = GetName() + ": penalizer must be 0 or more", false;
+    if (!(options_.l1_ratio >= 0.0 && options_.l1_ratio <= 1.0))
+        return error = GetName() + ": l1_ratio must be between 0 and 1", false;
     if (options_.max_iter < 1) return error = GetName() + ": max_iter must be >= 1", false;
     if (!(options_.tol > 0.0)) return error = GetName() + ": tol must be > 0", false;
     if (const auto it = params.find("ties"); it != params.end() && !TrimAscii(it->second).empty()) {
@@ -129,7 +132,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     ClassicMatrix all_x;
     int64_t all_n = 0;
     ARROW_RETURN_NOT_OK(ReadFeatureMatrix(input, features, GetName(), all_x, all_n, GetCancellationQuery()));
-    const std::vector<double> risk = CoxLogPartialHazard(all_x, fit.coef, fit.mean, fit.left_out);
+    const std::vector<double> risk = CoxLogPartialHazard(all_x, fit.coef, fit.mean);
     const std::vector<double> all_times = NumbersOf(*input, time_col_);
     const std::vector<double> all_events = NumbersOf(*input, event_col_);
     ARROW_ASSIGN_OR_RAISE(
@@ -161,6 +164,9 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     // The count once: "5 iterations", or the words of a fit that stopped short.
     outcome_ = scores.line;
     AppendOutcomePart(outcome_, fit.converged ? CoxIterations(fit.iterations) : fit.not_converged);
+    // How many coefficients the L1 part set to exactly 0 ("1 of 3
+    // coefficients is 0"), before the features left out.
+    AppendOutcomePart(outcome_, CoxZeroedNote(fit));
     AppendOutcomePart(outcome_, left_out);
 
     // The coefficients table.
@@ -179,8 +185,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     if (!model_path_.empty()) {
         ClassicTrainingData data;
         data.features = features;
-        // The features left out of the fit, by name: they add nothing to a
-        // risk the saved model gives.
+        // The features left out of the fit, by name, to describe the model:
+        // their coefficient is 0, so they add nothing to a risk it gives.
         std::vector<std::string> left_out_names;
         for (const size_t k : fit.left_out) left_out_names.push_back(features[k]);
         const nlohmann::json parameters = {
@@ -190,6 +196,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
             {"sd", fit.sd},
             {"standard_error", fit.standard_error},
             {"penalizer", options_.penalizer},
+            {"l1_ratio", options_.l1_ratio},
             {"ties", CoxTiesName(options_.ties)},
             {"time_column", time_col_},
             {"event_column", event_col_},
@@ -208,8 +215,16 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     const std::string feature_count = std::to_string(features.size()) + (features.size() == 1 ? " feature" : " features") +
                                       (fit.left_out.empty() ? std::string()
                                                             : " (" + std::to_string(fit.left_out.size()) + " left out)");
-    spdlog::info("CoxModel: fit {} rows ({} events) x {}, {} ties, penalizer {} in {}: {}", fit.rows, fit.events,
-                 feature_count, CoxTiesName(options_.ties), options_.penalizer, CoxIterations(fit.iterations), scores.line);
+    // The L1 share is named only when the penalizer has an L1 part.
+    if (options_.l1_ratio > 0.0 && options_.penalizer > 0.0)
+        spdlog::info("CoxModel: fit {} rows ({} events) x {}, {} ties, penalizer {} (L1 share {}, {} of the fitted "
+                     "coefficients 0) in {}: {}",
+                     fit.rows, fit.events, feature_count, CoxTiesName(options_.ties), options_.penalizer,
+                     options_.l1_ratio, fit.zeroed.size(), CoxIterations(fit.iterations), scores.line);
+    else
+        spdlog::info("CoxModel: fit {} rows ({} events) x {}, {} ties, penalizer {} in {}: {}", fit.rows, fit.events,
+                     feature_count, CoxTiesName(options_.ties), options_.penalizer, CoxIterations(fit.iterations),
+                     scores.line);
     return AppendNumericPredictions(input, prediction_col_, risk, GetName());
 }
 

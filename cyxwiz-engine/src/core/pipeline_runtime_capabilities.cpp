@@ -1193,6 +1193,7 @@ GetPipelineFloatParameterRuntimeCapabilities() {
         {"SVMRegressor", "tol", 0.0, std::nullopt, false},
         {"SVMRegressor", "epsilon", 0.0, std::nullopt},
         {"CoxModel", "penalizer", 0.0, std::nullopt},
+        {"CoxModel", "l1_ratio", 0.0, 1.0},
         {"CoxModel", "tol", 0.0, std::nullopt, false},
         {"DBSCANCluster", "eps", 0.0, std::nullopt, false},
         {"FFTNode", "sample_rate", 0.0, std::nullopt, false},

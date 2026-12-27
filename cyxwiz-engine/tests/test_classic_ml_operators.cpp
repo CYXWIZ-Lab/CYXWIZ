@@ -3,7 +3,9 @@
 // cyxwiz_classic_model artifact, and the Classic Model Predictor reading it back.
 // The Cox Model (TOFIX269 269.2): fitted on the Train rows only, every row's
 // risk, the coefficients, the C-index of each part, the predictor's risk and
-// its refusals in words.
+// its refusals in words. Its L1 share (TOFIX274 274.3): refused outside 0..1,
+// the zeroed coefficients on the outcome line and as nulls in Coefficients,
+// saved with the model, and a row with no value in a zeroed feature scored.
 
 #include "../src/core/node_executors/classic_model_predictor_operator.h"
 #include "../src/core/node_executors/cox_model_operator.h"
@@ -494,6 +496,99 @@ void CheckCoxModel(const fs::path& dir) {
     auto refused = probabilities.Apply(table);
     Check(!refused.ok() && refused.status().ToString().find("gives a risk") != std::string::npos,
           "a Cox model has no class probabilities: " + refused.status().ToString());
+
+    // The L1 share (TOFIX274 274.3): the part of the penalizer that is L1,
+    // 0 to 1, refused otherwise in words.
+    for (const char* bad : {"-0.1", "1.5", "x"}) {
+        cyxwiz::CoxModelOperator cox;
+        std::string bad_error;
+        Check(!cox.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"l1_ratio", bad}}, bad_error) &&
+                  bad_error.find("l1_ratio") != std::string::npos,
+              std::string("an L1 share of ") + bad + " is refused, naming l1_ratio; found " +
+                  (bad_error.empty() ? std::string("it accepted") : "'" + bad_error + "'"));
+    }
+    // With an L1 share the weak features' coefficients are exactly 0: the
+    // smallest penalizer of the list below that sets some, but not all, of
+    // the Train rows' three to 0 (x3 has no effect on the times).
+    {
+        const char* penalizers[] = {"0.01", "0.015", "0.02", "0.03", "0.04", "0.05", "0.07", "0.1", "0.13", "0.17",
+                                    "0.22", "0.3", "0.4", "0.5", "0.65", "0.8", "1", "1.3", "1.7", "2.2", "3"};
+        std::string chosen;
+        cyxwiz::CoxFit l1_fit;
+        std::string tried;
+        for (const char* p : penalizers) {
+            cyxwiz::CoxFitOptions l1_options;
+            l1_options.penalizer = std::stod(p);
+            l1_options.l1_ratio = 1.0;
+            l1_fit = cyxwiz::FitCoxModel(x, t, e, l1_options);
+            tried += std::string(tried.empty() ? "" : ", ") + p + ": " +
+                     (l1_fit.success ? std::to_string(l1_fit.zeroed.size()) + " zero" : "refused");
+            if (l1_fit.success && !l1_fit.zeroed.empty() && l1_fit.zeroed.size() < 3) {
+                chosen = p;
+                break;
+            }
+        }
+        Check(!chosen.empty(), "a penalizer with an L1 share 1 sets some but not all of the 3 coefficients to 0 (" +
+                                   tried + ")");
+        const fs::path l1_path = dir / "cox_l1.cyxclassic.json";
+        cyxwiz::CoxModelOperator cox;
+        Check(cox.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"penalizer", chosen},
+                             {"l1_ratio", "1"}, {"model_path", l1_path.string()}},
+                            error),
+              "Cox configures with an L1 share: " + error);
+        auto l1_out = cox.Apply(table);
+        Check(l1_out.ok(), "Cox fits with an L1 share: " + l1_out.status().ToString());
+        const size_t zeros = l1_fit.zeroed.size();
+        const std::string words = std::to_string(zeros) + " of 3 coefficients " + (zeros == 1 ? "is 0" : "are 0");
+        Check(cox.OutcomeSummary().find(" \xC2\xB7 " + words) != std::string::npos &&
+                  cyxwiz::CoxZeroedNote(l1_fit) == words,
+              "the outcome line says '" + words + "' (penalizer " + chosen + "); found: " + cox.OutcomeSummary());
+        const auto l1_coefficients = cox.ExtraOutputs().size() == 2 ? cox.ExtraOutputs()[1] : nullptr;
+        Check(l1_coefficients && l1_coefficients->num_rows() == 3, "Coefficients: one row per feature with an L1 share");
+        const auto is_null = [&](const char* column, int64_t row) {
+            const auto scalar = l1_coefficients->GetColumnByName(column)->GetScalar(row);
+            return scalar.ok() && !(*scalar)->is_valid;
+        };
+        for (int64_t k = 0; k < 3; ++k) {
+            const bool zeroed = std::find(l1_fit.zeroed.begin(), l1_fit.zeroed.end(), static_cast<size_t>(k)) !=
+                                l1_fit.zeroed.end();
+            const double coefficient = At(l1_coefficients, "coefficient", k);
+            Check(zeroed ? coefficient == 0.0 && At(l1_coefficients, "hazard_ratio", k) == 1.0 &&
+                               is_null("standard_error", k) && is_null("z", k) && is_null("p_value", k)
+                         : coefficient != 0.0 && !is_null("standard_error", k) && !is_null("p_value", k),
+                  "Coefficients row " + std::to_string(k) + (zeroed ? " (set to 0)" : " (not 0)") +
+                      ": expected " + (zeroed ? "coefficient 0, hazard ratio 1 and null figures" : "its figures") +
+                      ", found coefficient " + std::to_string(coefficient));
+        }
+        const auto l1_artifact = ReadJson(l1_path);
+        Check(l1_artifact["model"]["parameters"].contains("l1_ratio") &&
+                  l1_artifact["model"]["parameters"]["l1_ratio"].get<double>() == 1.0,
+              "the saved Cox model holds its L1 share 1");
+        // A row with no value in a feature set to 0 keeps its risk: the
+        // predictor reads the saved model on rows whose zeroed features are
+        // all empty and gives the node's risk.
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> columns;
+        for (int k = 0; k < 3; ++k) {
+            const bool zeroed = std::find(l1_fit.zeroed.begin(), l1_fit.zeroed.end(), static_cast<size_t>(k)) !=
+                                l1_fit.zeroed.end();
+            fields.push_back(table->schema()->field(k));
+            columns.push_back(zeroed ? Doubles(std::vector<double>(50, NAN)) : table->column(k)->chunk(0));
+        }
+        cyxwiz::ClassicModelPredictorOperator l1_predictor;
+        Check(l1_predictor.Configure({{"model_path", l1_path.string()}, {"prediction_col", "scored"}}, error),
+              "the predictor configures for the L1 model: " + error);
+        auto l1_scored = l1_predictor.Apply(arrow::Table::Make(arrow::schema(fields), columns));
+        Check(l1_scored.ok(), "the predictor scores rows with no value in a zeroed feature: " +
+                                  l1_scored.status().ToString());
+        int l1_misses = 0;
+        for (int64_t i = 0; l1_scored.ok() && i < 50; ++i) {
+            const double scored_risk = At(*l1_scored, "scored", i);
+            l1_misses += !(std::isfinite(scored_risk) && std::abs(scored_risk - At(*l1_out, "risk", i)) < 1e-12);
+        }
+        Check(l1_misses == 0, "a row with no value in a zeroed feature keeps the node's risk (" +
+                                  std::to_string(l1_misses) + " of 50 rows differ or have none)");
+    }
 
     // Refusals, in words.
     auto apply = [](const std::map<std::string, std::string>& params, const std::shared_ptr<arrow::Table>& input) {

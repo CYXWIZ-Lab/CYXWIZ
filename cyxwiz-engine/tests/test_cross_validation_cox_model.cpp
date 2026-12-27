@@ -782,13 +782,13 @@ int main() {
             cyxwiz::CoxFitOptions options;
             options.penalizer = 0.1;
             const cyxwiz::CoxFit fit = cyxwiz::FitCoxModel(train_x, train_t, train_e, options);
-            const auto want = fit.success ? cyxwiz::CoxLogPartialHazard(all_x, fit.coef, fit.mean, fit.left_out)
+            const auto want = fit.success ? cyxwiz::CoxLogPartialHazard(all_x, fit.coef, fit.mean)
                                           : std::vector<double>{};
             // The step's risk is that fit's: the same code on the same
             // numbers, so far inside the oracle's limit. And it is not the
             // fit on every row's (the two are far apart).
             const cyxwiz::CoxFit every = cyxwiz::FitCoxModel(all_x, times, events, options);
-            const auto not_want = every.success ? cyxwiz::CoxLogPartialHazard(all_x, every.coef, every.mean, every.left_out)
+            const auto not_want = every.success ? cyxwiz::CoxLogPartialHazard(all_x, every.coef, every.mean)
                                                 : std::vector<double>{};
             double worst = 0.0, apart = 0.0;
             for (size_t i = 0; i < want.size() && i < risk.size() && i < not_want.size(); ++i) {
