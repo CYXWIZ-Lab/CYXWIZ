@@ -221,7 +221,7 @@ cmake --build build/windows-release --config Release --parallel 4
 ctest --test-dir build/windows-release -C Release --output-on-failure
 ```
 
-On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. On Linux, when ArrayFire is not in a system folder, the tests need its `lib` folder as the Engine does: `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib ctest --test-dir build/linux-release -R CyxWizCoreTests --output-on-failure`.
+On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. On Linux, when ArrayFire is not in a system folder, the tests need its `lib` folder as the Engine does: `LD_LIBRARY_PATH=$HOME/opt/ArrayFire-3.10.0/lib ctest --test-dir build/linux-release -R CyxWizCoreTests --output-on-failure`. Every test program needs far more than the Engine alone: on the two-core Linux laptop another 4 hours and about 16 GB of disk space.
 
 Tests prove only the paths and device placements they exercise. Hardware acceleration is shown by runtime placement evidence and verified device routes, not by a GPU preference in the interface.
 

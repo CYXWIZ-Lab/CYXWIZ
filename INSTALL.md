@@ -280,7 +280,7 @@ cmake --build build/windows-release --config Release --parallel 4
 ctest --test-dir build/windows-release -C Release --output-on-failure
 ```
 
-On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. A tree you configured yourself needs `-DCYXWIZ_BUILD_TESTS=ON`. Tests prove only the paths and device placements they exercise.
+On Linux and macOS use `build/linux-release` or `build/macos-release`, without `--config Release` and `-C Release`. A tree you configured yourself needs `-DCYXWIZ_BUILD_TESTS=ON`. Every test program needs far more than the Engine alone: on a two-core Linux laptop another 4 hours and about 16 GB of disk space. Tests prove only the paths and device placements they exercise.
 
 ## Troubleshooting
 
