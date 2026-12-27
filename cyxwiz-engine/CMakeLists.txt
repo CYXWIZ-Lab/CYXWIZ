@@ -8096,6 +8096,18 @@ target_compile_definitions(test_weight_file PRIVATE
 )
 add_test(NAME weight_file_contract COMMAND test_weight_file)
 
+add_executable(test_published_decoder_weights
+    tests/test_published_decoder_weights.cpp
+)
+target_link_libraries(test_published_decoder_weights PRIVATE cyxwiz-training-core nlohmann_json::nlohmann_json)
+target_compile_features(test_published_decoder_weights PRIVATE cxx_std_20)
+target_include_directories(test_published_decoder_weights PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_published_decoder_weights PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+target_compile_definitions(test_published_decoder_weights PRIVATE
+    CYXWIZ_PUBLISHED_LM_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/published_lm"
+)
+add_test(NAME published_decoder_weights COMMAND test_published_decoder_weights)
+
 set(CYXWIZ_BRANCH_GRAPH_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/branch_graph_pytorch.json"
 )

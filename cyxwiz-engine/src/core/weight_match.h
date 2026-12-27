@@ -8,7 +8,9 @@
 // A layer takes the entries whose name is "<node name>.<parameter>": node
 // "layer1.0.conv1" takes "layer1.0.conv1.weight". A layer is loaded only when
 // every one of its parameters is in the file with the right shape; otherwise
-// it starts fresh and the report says why.
+// it starts fresh and the report says why. A decoder block also takes the names
+// published language models use: node "model.layers.0" takes
+// "model.layers.0.self_attn.q_proj.weight".
 
 #include "graph_model.h"
 #include "weight_file.h"

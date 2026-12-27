@@ -48,8 +48,30 @@ struct FileSource {
     size_t blocks = 1;
 };
 
-FileSource SourceOf(const std::string& key) {
+// The parts of a decoder block as published language models name them (Llama's
+// layout, which Mistral, Qwen2 and SmolLM2 share): one tensor per projection,
+// so the key and value ones may be narrower than the query (grouped queries).
+// Null for a key that has no such name.
+const char* PublishedDecoderName(const std::string& key) {
+    static const std::map<std::string, const char*> names = {
+        {"self_attn.W_q", "self_attn.q_proj.weight"}, {"self_attn.b_q", "self_attn.q_proj.bias"},
+        {"self_attn.W_k", "self_attn.k_proj.weight"}, {"self_attn.b_k", "self_attn.k_proj.bias"},
+        {"self_attn.W_v", "self_attn.v_proj.weight"}, {"self_attn.b_v", "self_attn.v_proj.bias"},
+        {"self_attn.W_o", "self_attn.o_proj.weight"}, {"self_attn.b_o", "self_attn.o_proj.bias"},
+        {"norm1.gamma", "input_layernorm.weight"},    {"norm2.gamma", "post_attention_layernorm.weight"},
+        {"ffn_gate.weight", "mlp.gate_proj.weight"},  {"ffn_gate.bias", "mlp.gate_proj.bias"},
+        {"linear1.weight", "mlp.up_proj.weight"},     {"linear1.bias", "mlp.up_proj.bias"},
+        {"linear2.weight", "mlp.down_proj.weight"},   {"linear2.bias", "mlp.down_proj.bias"}};
+    const auto it = names.find(key);
+    return it == names.end() ? nullptr : it->second;
+}
+
+// `published_decoder`: the file names this layer's parts as above, not as PyTorch's own modules do.
+FileSource SourceOf(const std::string& key, bool published_decoder) {
     if (IsRecurrentKey(key)) return {LeafFileSuffix(key)};
+    if (published_decoder) {
+        if (const char* name = PublishedDecoderName(key)) return {name};
+    }
     // A module inside the layer (a transformer block's self_attn, linear1,
     // norm1): its own part of the name is kept, the last part is torch's.
     const size_t dot = key.rfind('.');
@@ -167,8 +189,9 @@ Report Match(const weight_file::WeightFile& file, const std::vector<LayerSlot>& 
         row.graph_shapes = GraphShapes(layer);
         std::vector<LoadedTensor> tensors;
         std::vector<std::string> taken;
+        const bool published_decoder = by_name.count(layer.node_name + ".self_attn.q_proj.weight") > 0;
         for (const auto& [key, shape] : layer.parameters) {
-            const FileSource source = SourceOf(key);
+            const FileSource source = SourceOf(key, published_decoder);
             std::string name = layer.node_name + "." + source.name;
             auto found = by_name.find(name);
             // A Cyx Transformer Decoder with repeat > 1 exports as

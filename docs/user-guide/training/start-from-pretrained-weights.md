@@ -85,6 +85,7 @@ file's names).
 | BatchNorm | `weight`, `bias`, `running_mean`, `running_var` |
 | Squeeze-Excitation | `fc1.weight`, `fc1.bias`, `fc2.weight`, `fc2.bias` (as torchvision's `SqueezeExcitation`) |
 | Dense | `weight`, `bias` |
+| Transformer Decoder, Cyx Transformer Decoder | PyTorch's names (`self_attn.in_proj_weight`, `linear1.weight`, `norm1.weight`), or the names published language models use (`self_attn.q_proj.weight`, `mlp.up_proj.weight`, `input_layernorm.weight`) |
 | Other layers | Entries named as the Engine names the layer's parameters, with the same shapes |
 
 PyTorch's layouts are converted. Convolution kernels are stored
@@ -99,6 +100,11 @@ right shape, so the settings matter:
 
 - A convolution that a BatchNorm follows has no bias in torchvision's files.
   Turn the node's **Bias** off, or the layer starts fresh.
+- A published language model names its blocks `model.layers.0`,
+  `model.layers.1` and so on: give each **Transformer Decoder** that
+  name, and set its heads, key/value heads, feed-forward and biases as the
+  model's `config.json` has them. A model with fewer key/value heads than
+  heads needs the same number in **Key/Value Heads**.
 - A classifier with another number of classes (the file has 1000, your
   graph 2) starts fresh. That is what fine-tuning wants: the new head is
   trained on your data.
