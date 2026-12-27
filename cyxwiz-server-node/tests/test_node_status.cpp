@@ -118,6 +118,14 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         step = "Choose what you lend, then apply it.";
         kind = NodeStep::ChooseDevices;
     }
+    SECTION("nothing is lent yet, and no device was checked") {
+        facts.link = {};
+        facts.device_verified = false;
+        title = "Not set up";
+        text = "Jobs only run on devices that passed a check, so that comes first";
+        step = "Check the devices.";
+        kind = NodeStep::CheckDevices;
+    }
     SECTION("a device that was lent before the start fails its check now") {
         facts.link = {};
         facts.devices_problem = "Old card has not passed this machine's checks.";
@@ -244,6 +252,8 @@ TEST_CASE("A computer that others may use has to stay awake", "[node_status]") {
     auto facts = Working();
     CHECK(HasToStayAwake(StatusOf(facts, kNow).state));
     facts.link = {Link::NotAnswering, "", kNow};  // it could not come back asleep
+    CHECK(HasToStayAwake(StatusOf(facts, kNow).state));
+    facts.link = {Link::Connecting, "", kNow};
     CHECK(HasToStayAwake(StatusOf(facts, kNow).state));
 
     facts = Working();

@@ -426,6 +426,11 @@ TEST_CASE("Signed in, and nothing lent yet", "[window]") {
     CHECK(Labels(window) == Strings{"*Choose what you lend"});
     REQUIRE(window.lent.size() == 2);
     CHECK(window.lent[0].amount == "Not lent");  // the node names what it would lend
+
+    facts.device_verified = false;  // a new machine: the check comes first
+    const auto fresh = ShowNode(Laptop(facts), kNow);
+    CHECK(fresh.title == "Not set up");
+    CHECK(Labels(fresh) == Strings{"*Check devices"});
 }
 
 TEST_CASE("A machine that the account does not list yet says why", "[window]") {

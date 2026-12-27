@@ -153,6 +153,15 @@ NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
         return status;
     }
 
+    if (link.state == Link::NotJoined && facts.devices_problem.empty() && facts.training_allowed && !facts.device_verified) {
+        status.state = NodeState::NotSetUp;
+        status.title = "Not set up";
+        status.text = "This machine is not offered to others yet. Jobs only run on devices that passed a check, so that "
+                      "comes first; then you choose what you lend.";
+        status.next_step = "Check the devices.";
+        status.step = NodeStep::CheckDevices;
+        return status;
+    }
     status.state = NodeState::NeedsAttention;
     status.title = "Needs attention";
     if (!facts.training_allowed) {

@@ -20,7 +20,7 @@ using core::NodeAction;
 
 ServerMainWindow::ServerMainWindow(ipc::NodeWatch& node, core::WindowSettings& settings)
     : node_(node), settings_(settings), sign_in_(node), allocation_(node), jobs_(node), logs_(node), settings_page_(node) {
-    if (const auto logo = FindResourceFile("cyxwiz.png"); !logo.empty()) LoadTexture(logo, logo_);
+    if (const auto logo = FindResourceFile("node_mark.png"); !logo.empty()) LoadTexture(logo, logo_);
 }
 
 void ServerMainWindow::Update(bool visible) {

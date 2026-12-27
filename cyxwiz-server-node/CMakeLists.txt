@@ -440,8 +440,8 @@ if(CYXWIZ_BUILD_GUI_CLIENT AND (CYXWIZ_BUILD_GUI OR CYXWIZ_BUILD_TUI))
 
     # The GUI's logo and fonts beside it, where FindResourceFile looks first:
     # a node-only build has no Engine resources folder to borrow from. The
-    # files are the same as the Engine's, so a shared bin folder is fine.
-    set(_node_gui_images "${CMAKE_CURRENT_SOURCE_DIR}/resources/cyxwiz.png")
+    # fonts are the same as the Engine's, so a shared bin folder is fine.
+    set(_node_gui_images "${CMAKE_CURRENT_SOURCE_DIR}/resources/node_mark.png")
     set(_node_gui_fonts
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Inter-Regular.ttf"
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/Inter-Medium.ttf"

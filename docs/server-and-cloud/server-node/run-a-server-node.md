@@ -185,13 +185,13 @@ shows the reason under it, and a button for what you can do.
 | State | What it means | What to do |
 | --- | --- | --- |
 | Online and free | The central server answers; anyone with an account can reserve the machine | Nothing |
-| Training for someone | A job is here, or someone has the machine reserved, with the time it ends. The node hears of a reservation within some seconds, before its first job | Nothing; the job goes on also while the server is away |
+| Training for someone, Reserved for someone | A job is here, or someone has the machine reserved, with the time it ends. The node hears of a reservation within some seconds, before its first job | Nothing; the job goes on also while the server is away |
 | Training in a group | The machine belongs to a training group and takes no other jobs | Nothing |
 | Paused by you | You paused it: nobody can reserve it, and it stays yours to resume | **Resume**, or `cyxwiz-node resume`, when others may use it again |
 | Checking devices | The devices are being checked, with the device and how far it is; no job gets in meanwhile | Nothing; it takes some minutes |
 | Offline | The central server does not answer, with the time since when; or the sign-in is due for renewal and the sign-in service does not answer | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet. **Try now** asks at once |
 | Needs attention | No checked device, a device you lent before no longer passes its check, training switched off in the settings, or the central server refused the node, with its reason (it asks again once a minute) | What the state says: check the devices (**Check devices**, or `cyxwiz-node check-devices`), change the setting, or sign in with the account the machine belongs to |
-| Not set up | Signed in, and the machine is not offered to others: nothing is lent | Choose what you lend, then **Apply** |
+| Not set up | Signed in, and the machine is not offered to others: nothing is lent | On a new machine check the devices first (**Check devices**, or `cyxwiz-node check-devices`); then choose what you lend and **Apply** |
 | Signed out | Nobody signed in, or the sign-in ended, with the reason: the machine was removed from its account on the website, the password was changed, or the account is suspended | [Sign in](sign-in.md) |
 
 "Online" is the server's last answer, at most 10 seconds old. While the server

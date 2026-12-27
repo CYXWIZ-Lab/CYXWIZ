@@ -30,12 +30,12 @@ void SetIcon(GLFWwindow* window) {
 #ifdef __APPLE__
     (void)window;  // macOS shows the application bundle's
 #else
-    const std::string file = FindResourceFile("cyxwiz.png");
+    const std::string file = FindResourceFile("node_mark.png");
     GLFWimage image;
     int channels = 0;
     image.pixels = file.empty() ? nullptr : stbi_load(file.c_str(), &image.width, &image.height, &channels, 4);
     if (!image.pixels) {
-        spdlog::warn("The window's icon, cyxwiz.png, is not beside the program or in ./resources");
+        spdlog::warn("The window's icon, node_mark.png, is not beside the program or in ./resources");
         return;
     }
     glfwSetWindowIcon(window, 1, &image);
