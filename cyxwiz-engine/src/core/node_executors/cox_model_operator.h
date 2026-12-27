@@ -1,7 +1,8 @@
 #pragma once
 
 // Cox Model node (TOFIX269 269.2): the classic Cox proportional hazards model
-// (core/cox_model.h, lifelines' CoxPHFitter with an L2 penalizer) fitted on a
+// (core/cox_model.h, lifelines' CoxPHFitter with a penalizer: L2, and an L1
+// share that sets weak coefficients to exactly 0, TOFIX274 274.3) fitted on a
 // time column and an event column. It learns from the Train rows when a Data
 // Split marked them (every row otherwise) and gives every row its risk, the
 // log partial hazard (higher: the event is expected sooner).

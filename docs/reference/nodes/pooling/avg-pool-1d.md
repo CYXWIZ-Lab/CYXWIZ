@@ -43,7 +43,7 @@ torch.nn.AvgPool1d(pool_size, stride, padding) on [N, C, L]: L_out = floor((L + 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Pooling | Pool Size | `pool_size` | Integer | `2` | `1-1048576` | The run | Window width along the sequence. Required. |
-| Pooling | Stride | `stride` | Integer | `2` | `1-1048576` | The run | Step between windows (torch's default is the pool size) Required. |
+| Pooling | Stride | `stride` | Integer | `2` | `1-1048576` | The run | Step between windows (torch's default is the pool size). Required. |
 | Pooling | Padding | `padding` | Integer | `0` | `0-524288` | The run | Zero steps added at each end before pooling, at most half the pool size (torch padding) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).

@@ -86,6 +86,11 @@ bool LoadBoundaryModel(const std::string& path, const std::string& node_name, Bo
         } else if (tree_type == "GradientBoostingClassifier") {
             GradientBoostingModel m;
             if (!LoadGradientBoostingModelArtifact(path, m, &error)) return unreadable();
+            // Objective numbers (TOFIX274 274.2b1): the same words as a regressor's.
+            if (m.Objective() == GradientBoostingObjective::Numbers) {
+                problem = node_name + " predicts numbers, not classes: a decision boundary needs a classifier.";
+                return false;
+            }
             use(std::move(m), "Gradient boosting");
         } else {
             problem = node_name + " saved a " + tree_type + ", which the decision boundary cannot run.";

@@ -50,13 +50,16 @@ For a network that learns its own features, see
 2. In **Properties**, set **Time column** (`duration`) and **Event column**
    (`event`).
 3. Optional: set **Feature columns** (`x1,x2,x3`). Empty uses every number
-   column except the time and the event; name them when the table has a
-   numeric ID column.
-4. Optional: set **Penalizer (L2)**. 0 is the plain Cox model. Try 0.01 to
+   column except the time, the event and the columns earlier model steps
+   added (another model's prediction, class probabilities or risk); name
+   them when the table has a numeric ID column. A column you name is read
+   even when a model step added it.
+4. Optional: set **Penalizer**. 0 is the plain Cox model. Try 0.01 to
    0.1 when features are collinear or one feature separates the events. The
    value means what lifelines' `penalizer` means: the fit subtracts rows x
    penalizer x 0.5 x the sum of the squared coefficients of the standardised
-   features.
+   features (with an **L1 share**, see
+   [Set weak coefficients to 0](#set-weak-coefficients-to-0)).
 5. Optional: set **Ties** to **breslow** to match the Cox Loss. **efron**
    (the default, as in lifelines and R) and **breslow** agree when no two
    events share a time.
@@ -96,6 +99,38 @@ risks can be written out with the rows' IDs: see
 test rows are written as `<id>,prediction` from **Results > Test**; see
 [Read test results](../evaluation/test-results.md).
 
+## Set weak coefficients to 0
+
+With many features, most of them weak, set **L1 share** (0 to 1, default 0)
+together with a **Penalizer** above 0. The L1 share is the part of the
+penalizer that is L1 (lasso); the rest stays L2. The fit then maximises the
+log partial likelihood minus rows x penalizer x ((1 - L1 share) x 0.5 x the
+sum of the squared coefficients + L1 share x the sum of the absolute
+coefficients) of the standardised features: the elastic net, as lifelines
+and scikit-learn compute it. **L1 share** 0 is the L2 fit of step 4,
+unchanged; 1 is all L1.
+
+The L1 part sets the coefficients of weak features to exactly 0, so the
+model keeps only the features that carry the risk. Raise the **Penalizer**
+for fewer features; a large enough one sets every coefficient to 0.
+
+- **Coefficients** shows such a feature with coefficient 0 and hazard ratio 1,
+  and no standard error, z or p-value.
+- The outcome line says how many, out of the features the fit used, after
+  the iterations: *... · 5 iterations · 1 of 3 coefficients is 0* (*2 of 3
+  coefficients are 0* for more than one).
+- Such a feature adds nothing to any row's risk, not even where a row has no
+  value in it; the saved model and a **Classic Model Predictor** do the same.
+- The standard errors, z and p-values of the other features are computed as
+  if those features had been chosen beforehand: they do not count the choice
+  the L1 part made.
+
+lifelines' `CoxPHFitter(penalizer, l1_ratio)` is the reference this fit is
+tested against (lifelines 0.30.3, fitted to a tight precision). lifelines
+smooths the absolute value, so where the Cox Model gives a coefficient of
+exactly 0, lifelines gives a value near 0 (about 1e-12); the other
+coefficients, the standard errors and the log-likelihood are the same.
+
 ## If something goes wrong
 
 **holds values other than 0 and 1**, **not a number above 0**, **with no value
@@ -119,7 +154,10 @@ fit**: every feature is constant in the fitted rows. Give the model a feature
 whose values differ.
 
 **some features are collinear (one is a mix of others) or a feature separates
-the events**: leave such features out, or raise **Penalizer (L2)**.
+the events**: leave such features out, or raise **Penalizer**. With an
+**L1 share** and a **Penalizer** above 0 the fit itself goes on; the message
+then means that the features left with a coefficient other than 0 are
+collinear: raise the **Penalizer** or leave one of them out.
 
 **has ... rows with no value or one that is not a number; fill or drop them
 first**: a feature has missing values. Fill or drop them with Data Studio's
@@ -137,7 +175,9 @@ likelihood**: scale the features or raise the penalizer.
 
 ## Limits
 
-- L2 penalty only; no L1 (lasso) yet.
+- With an **L1 share** above 0 the standard errors, z and p-values do not
+  count the choice of features the L1 part made (see
+  [Set weak coefficients to 0](#set-weak-coefficients-to-0)).
 - The features are read as 32-bit numbers, as every classic model node reads
   them: values within about 1 part in 16 million of each other count as
   equal. The time and the event are read in 64-bit.
@@ -145,10 +185,17 @@ likelihood**: scale the features or raise the penalizer.
 - The C-index is reported for the fitted, Validation and Test rows; the node
   gives no survival curves. For curves, see
   [Compare time to event in Explore](../data-studio/time-to-event.md).
+- An empty **Feature columns** leaves out the columns earlier model steps
+  added because each such column carries a mark. A step between them that
+  gives such a column another name (in an SQL query, say) makes a new
+  column without the mark, and a result too large to stay in memory loses
+  the marks; the column then counts as a plain number column: name the
+  features in that case.
 
 ## Related
 
 - [Train a time-to-event model](time-to-event.md)
+- [Combine predictions](combine-predictions.md)
 - [Compare time to event in Explore](../data-studio/time-to-event.md)
 - [Read test results](../evaluation/test-results.md)
 - [Analytics nodes](../../reference/nodes/categories/analytics.md)

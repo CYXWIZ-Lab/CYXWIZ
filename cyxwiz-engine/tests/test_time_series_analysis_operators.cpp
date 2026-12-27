@@ -1,4 +1,5 @@
 #include "../src/core/formats/timeseries_dataset.h"
+#include "../src/core/node_executors/feature_matrix_utils.h"
 #include "../src/core/node_executors/time_series_analysis_operators.h"
 #include "../src/core/user_folders.h"
 
@@ -134,6 +135,21 @@ void CheckHasColumn(const std::shared_ptr<arrow::Table>& table,
     Check(table != nullptr, "table should not be null");
     Check(table->GetColumnByName(column_name) != nullptr,
           "missing expected column: " + column_name);
+}
+
+bool IsMarked(const std::shared_ptr<arrow::Schema>& schema, const std::string& column) {
+    const auto field = schema->GetFieldByName(column);
+    Check(field != nullptr, "missing expected field: " + column);
+    return cyxwiz::IsModelOutputField(*field);
+}
+
+// The columns a later step reads when its feature list is empty and its
+// target is `target`.
+std::vector<std::string> EmptyListReads(const std::shared_ptr<arrow::Table>& table, const std::string& target) {
+    std::vector<std::string> out;
+    const auto status = cyxwiz::ResolveFeatureColumns(table, {}, target, "Later step", out);
+    Check(status.ok(), status.ToString());
+    return out;
 }
 
 // A date32 column "day" (daily from 2024-01-01) next to the signal.
@@ -456,6 +472,49 @@ void TestSmallIntShortLags() {
     Check(pacf.Apply(table).ok(), "PACF on the small-int column");
 }
 
+// The columns a forecast step adds are a model's answers (the residual gives
+// the signal away): marked in the table and in the declared schema, so a later
+// step with an empty feature list leaves them out. A decomposition's parts are
+// not a model's answers and stay plain columns.
+void TestForecastColumnsAreModelOutput() {
+    const auto input = MakeTimeSeriesTable();
+    std::string error;
+    const auto check_step = [&](auto& op, const std::string& step, const std::vector<std::string>& added) {
+        auto result = op.Apply(input);
+        Check(result.ok(), step + ": " + result.status().ToString());
+        const auto output = *result;
+        const auto declared = op.InferOutputSchema(input->schema()).ValueOrDie();
+        Check(output->num_columns() == input->num_columns() + static_cast<int>(added.size()), step + ": the added columns are listed here");
+        for (const auto& column : added)
+            Check(IsMarked(output->schema(), column) && IsMarked(declared, column), step + ": " + column + " is marked as model output");
+        for (const char* column : {"t", "signal"})
+            Check(!IsMarked(output->schema(), column) && !IsMarked(declared, column), step + ": the input column " + column + " is not marked");
+        Check(EmptyListReads(output, "signal") == std::vector<std::string>{"t"}, step + ": an empty feature list reads the input's columns only");
+        // A named column is read, marked or not.
+        std::vector<std::string> named;
+        Check(cyxwiz::ResolveFeatureColumns(output, {"fitted"}, "signal", "Later step", named).ok() && named == std::vector<std::string>{"fitted"},
+              step + ": a named column is read");
+    };
+    for (const int rows_ahead : {0, 3}) {
+        const std::string horizon = std::to_string(rows_ahead);
+        std::vector<std::string> added = {"fitted", "residual"};
+        if (rows_ahead > 0) added.insert(added.end(), {"forecast", "low", "high"});
+        cyxwiz::ARIMAOperator arima;
+        Check(arima.Configure({{"signal_col", "signal"}, {"p", "1"}, {"d", "1"}, {"q", "0"}, {"horizon", horizon}}, error), error);
+        check_step(arima, "ARIMA, horizon " + horizon, added);
+        cyxwiz::ExponentialSmoothingOperator smoothing;
+        Check(smoothing.Configure({{"signal_col", "signal"}, {"method", "holt"}, {"horizon", horizon}}, error), error);
+        check_step(smoothing, "Exp. Smoothing, horizon " + horizon, added);
+    }
+
+    cyxwiz::TimeSeriesDecompositionOperator decomposition;
+    Check(decomposition.Configure({{"signal_col", "signal"}, {"period", "4"}}, error), error);
+    auto parts = decomposition.Apply(input);
+    Check(parts.ok(), parts.status().ToString());
+    for (const char* column : {"trend", "seasonal", "residual"})
+        Check(!IsMarked((*parts)->schema(), column), std::string("a decomposition's ") + column + " is a plain column");
+}
+
 void TestSeasonalNaiveLongFormForecast() {
     auto input = arrow::Table::Make(
         arrow::schema({
@@ -500,6 +559,8 @@ void TestSeasonalNaiveLongFormForecast() {
     CheckHasColumn(output, "error");
     CheckHasColumn(output, "__target_index");
     CheckHasColumn(output, "__partition__");
+    Check(IsMarked(output->schema(), "prediction") && IsMarked(output->schema(), "error") && !IsMarked(output->schema(), "actual"),
+          "seasonal naive marks its prediction and error, not the actual value");
 
     auto actual = std::static_pointer_cast<arrow::DoubleArray>(
         output->GetColumnByName("actual")->chunk(0));
@@ -547,6 +608,7 @@ int main() {
     TestStationarity();
     TestSeasonality();
     TestForecastRows();
+    TestForecastColumnsAreModelOutput();
     TestDateColumnContinues();
     TestMissingValuesRefused();
     TestSmallIntShortLags();

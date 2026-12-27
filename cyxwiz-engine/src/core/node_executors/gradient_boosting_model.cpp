@@ -1,9 +1,32 @@
 #include "gradient_boosting_model.h"
 
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
 
 namespace cyxwiz {
+
+const char* GradientBoostingObjectiveName(GradientBoostingObjective objective) {
+    switch (objective) {
+        case GradientBoostingObjective::Numbers:
+            return "numbers";
+        case GradientBoostingObjective::Classes:
+            break;
+    }
+    return "classes";
+}
+
+bool ParseGradientBoostingObjective(const std::string& name, GradientBoostingObjective& objective) {
+    if (name == "classes") {
+        objective = GradientBoostingObjective::Classes;
+        return true;
+    }
+    if (name == "numbers") {
+        objective = GradientBoostingObjective::Numbers;
+        return true;
+    }
+    return false;
+}
 
 double GradientBoostingRegressionTree::PredictValue(
     const std::vector<double>& row) const {
@@ -53,6 +76,10 @@ int GradientBoostingRegressionTree::MaxDepthFromNode(int node_index) const {
 }
 
 int GradientBoostingModel::PredictClass(const std::vector<double>& row) const {
+    if (objective_ != GradientBoostingObjective::Classes) {
+        throw std::logic_error(
+            "GradientBoostingModel: a numbers model predicts numbers, not classes");
+    }
     if (class_labels_.empty()) {
         return 0;
     }
@@ -86,6 +113,35 @@ std::vector<int> GradientBoostingModel::PredictClasses(
         out.push_back(PredictClass(row));
     }
     return out;
+}
+
+double GradientBoostingModel::PredictNumber(const std::vector<double>& row) const {
+    if (objective_ != GradientBoostingObjective::Numbers) {
+        throw std::logic_error(
+            "GradientBoostingModel: a classes model predicts classes, not numbers");
+    }
+    // The trainer's own sum, in the same order: the starting score, then each round's tree.
+    double score = initial_scores_.empty() ? 0.0 : initial_scores_.front();
+    for (const auto& round_trees : trees_) {
+        if (!round_trees.empty()) {
+            score += learning_rate_ * round_trees.front().PredictValue(row);
+        }
+    }
+    return score;
+}
+
+std::vector<double> GradientBoostingModel::PredictNumbers(
+    const std::vector<std::vector<double>>& rows) const {
+    std::vector<double> out;
+    out.reserve(rows.size());
+    for (const auto& row : rows) {
+        out.push_back(PredictNumber(row));
+    }
+    return out;
+}
+
+void GradientBoostingModel::SetObjective(GradientBoostingObjective objective) {
+    objective_ = objective;
 }
 
 void GradientBoostingModel::SetInitialScores(std::vector<double> scores) {

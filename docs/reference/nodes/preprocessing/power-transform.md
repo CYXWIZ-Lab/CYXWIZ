@@ -43,7 +43,7 @@ Reduces skew with a power transform per column: Box-Cox (values above 0) or Yeo-
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-|   | columns | `columns` | Text | (empty) |   | The run | Columns to transform (empty = numeric auto-detect) |
+|   | columns | `columns` | Text | (empty) |   | The run | Columns to transform (empty = numeric auto-detect, except the columns earlier model steps added) |
 |   | label_col | `label_col` | Text | (empty) |   | The run | Label column to exclude. |
 |   | exclude_columns | `exclude_columns` | Text | (empty) |   | The run | Additional columns to exclude from numeric auto-detect (comma-separated) |
 |   | family | `family` | Choice | `yeo-johnson` | `box-cox`, `yeo-johnson` | The run | Box-Cox needs values above 0; Yeo-Johnson takes any value. |

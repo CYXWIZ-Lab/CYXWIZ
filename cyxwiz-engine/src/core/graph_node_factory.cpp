@@ -1323,6 +1323,12 @@ MLNode CreateGraphNode(NodeType type,
             break;
         }
 
+        // A blend of several prediction columns (TOFIX274 274.4a).
+        case NodeType::CombinePredictions: {
+            PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
+            break;
+        }
+
         // ===== Phase 4: Model Evaluation Nodes =====
         case NodeType::ConfusionMatrixNode:
         case NodeType::ROCCurveNode:

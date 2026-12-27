@@ -656,6 +656,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
                 return ICON_TI_CHART_PIE;
             case NodeType::LogisticRegressionNode:
             case NodeType::CoxModel:
+            case NodeType::CombinePredictions:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_TI_CHART_LINE;
@@ -871,6 +872,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
             case NodeType::CoxModel:
+            case NodeType::CombinePredictions:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_RI_LINE_CHART;
@@ -1253,6 +1255,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
             case NodeType::CoxModel:
+            case NodeType::CombinePredictions:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_LU_LINE_CHART;
@@ -1595,6 +1598,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
             case NodeType::CoxModel:
+            case NodeType::CombinePredictions:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_IO_GRAPH_UP;
@@ -1937,6 +1941,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
             case NodeType::CoxModel:
+            case NodeType::CombinePredictions:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_PH_CHART_LINE;
@@ -2539,6 +2544,7 @@ constexpr const char* DirectIcon(IconPack pack, NodeType type) {
             return ICON_FA_CHART_PIE;
         case NodeType::LogisticRegressionNode:
         case NodeType::CoxModel:
+        case NodeType::CombinePredictions:
         case NodeType::LinearRegressionNode:
         case NodeType::PolynomialRegressionNode:
             return ICON_FA_CHART_LINE;

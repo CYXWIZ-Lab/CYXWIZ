@@ -3,6 +3,7 @@
 #include "../src/core/node_executors/random_forest_trainer.h"
 #include "../src/core/node_executors/tree_model_artifact.h"
 #include "../src/core/node_executors/tree_model_predictor_operator.h"
+#include "../src/core/node_executors/feature_matrix_utils.h"
 
 #include <arrow/api.h>
 
@@ -232,6 +233,37 @@ void TestGradientBoostingExplicitFeatureInference(
           "GradientBoosting artifact predicts last row");
 }
 
+// A Gradient Boosting model saved with the objective numbers (TOFIX274
+// 274.2b1) gives a float64 number per row, marked as model output.
+void TestGradientBoostingNumbersInference(const std::filesystem::path& root) {
+    cyxwiz::GradientBoostingTrainingOptions options;
+    options.n_estimators = 10;
+    options.learning_rate = 0.5;
+    options.max_depth = 1;
+    cyxwiz::GradientBoostingTrainer trainer(options);
+    auto model = trainer.FitNumbers(Features(), {1.0, 2.0, 8.0, 9.0}, FeatureNames());
+
+    const auto path = root / "gradient_boosting_numbers.cyx-tree.json";
+    std::string error;
+    Check(cyxwiz::SaveGradientBoostingModelArtifact(model, path.string(), &error), error);
+
+    cyxwiz::TreeModelPredictorOperator op;
+    Check(op.Configure({{"model_path", path.string()}, {"prediction_col", "gb_number"}}, error), error);
+    auto result = op.Apply(MakeInferenceTable());
+    Check(result.ok(), result.status().ToString());
+    auto output = result.ValueOrDie();
+    const auto field = output->schema()->GetFieldByName("gb_number");
+    Check(field && field->type()->id() == arrow::Type::DOUBLE && cyxwiz::IsModelOutputField(*field),
+          "a numbers model gives a float64 column marked as model output");
+    const auto expected = model.PredictNumbers(Features());
+    for (int64_t row = 0; row < output->num_rows(); ++row) {
+        Check(ReadDoubleValue(output, "gb_number", row) == expected[static_cast<size_t>(row)],
+              "the predictor gives the model's number for row " + std::to_string(row));
+    }
+    Check(ReadDoubleValue(output, "gb_number", 0) < 5.0 && ReadDoubleValue(output, "gb_number", 3) > 5.0,
+          "the numbers follow the targets (low rows low, high rows high)");
+}
+
 void TestValidation(const std::filesystem::path& root) {
     cyxwiz::TreeModelPredictorOperator op;
     std::string error;
@@ -270,6 +302,7 @@ int main() {
     TestDecisionTreeArtifactInference(root);
     TestRandomForestStringLabelInference(root);
     TestGradientBoostingExplicitFeatureInference(root);
+    TestGradientBoostingNumbersInference(root);
     TestValidation(root);
 
     std::filesystem::remove_all(root);

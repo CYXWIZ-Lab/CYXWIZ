@@ -870,6 +870,10 @@ Node types for ML model building.
 - `CosineDense`: scale x how well the input's direction fits each class; the scale's one place
 - `AngularMarginLoss`: cross entropy where the right class must win by an angle (ArcFace, AAM-softmax)
 
+**Appended prediction blend**
+
+- `CombinePredictions`: several prediction columns blended into one: rank average or mean, an SQL step
+
 **Appended matching pairs**
 
 - `PairedEmbeddings`: the end of two encoders: both sides at length 1, with the learned scale (CLIP, SigLIP)

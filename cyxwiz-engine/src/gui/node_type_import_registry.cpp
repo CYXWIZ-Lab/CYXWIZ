@@ -227,6 +227,7 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"GradientBoostingClassifier", NodeType::GradientBoostingClassifier},
         {"TreeModelPredictor", NodeType::TreeModelPredictor},
         {"ClassicModelPredictor", NodeType::ClassicModelPredictor},
+        {"CombinePredictions", NodeType::CombinePredictions},
         {"TextCleanNode", NodeType::TextCleanNode},
         {"TFIDFVectorizer", NodeType::TFIDFVectorizer},
         {"CountVectorizer", NodeType::CountVectorizer},

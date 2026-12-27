@@ -17,7 +17,7 @@ related:
 
 Saved tree model inference.
 
-Loads a native CyxWiz tree-family model artifact and appends a prediction column.
+Loads a native CyxWiz tree-family model artifact and appends a prediction column: the class, or a Float64 number for a Gradient Boosting model saved with the objective Numbers.
 
 | | |
 | --- | --- |
@@ -36,7 +36,7 @@ Loads a native CyxWiz tree-family model artifact and appends a prediction column
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Predictions** | Dataset | Yes | 1 | Input table plus prediction column |
+| **Predictions** | Dataset | Yes | 1 | Input table plus prediction column: the class, or a Float64 number (Gradient Boosting, Numbers) |
 
 ## Settings
 

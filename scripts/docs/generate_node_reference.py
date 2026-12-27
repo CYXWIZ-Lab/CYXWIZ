@@ -278,7 +278,10 @@ def setting_rows(node, legacy_params):
             flags.append("Required.")
         if p["advanced"]:
             flags.append("Advanced.")
-        meaning = " ".join([sentence(cell(meaning))] + flags).strip() or " "
+        meaning = sentence(cell(meaning))
+        if flags and meaning.endswith(")") and meaning[-2:-1] not in (".", "!", "?"):
+            meaning += "."  # "... or a number (numbers). Required."
+        meaning = " ".join([meaning] + flags).strip() or " "
         row = "| {} | {} | {} | {} | {} | {} | {} |".format(
             cell(p["display_name"] or p["name"]), code(p["name"]), TYPE_WORDS.get(p["type"], cell(p["type"])),
             code(p["default"]), allowed_values(p, ref["choice_labels"].get(p["name"], [])),

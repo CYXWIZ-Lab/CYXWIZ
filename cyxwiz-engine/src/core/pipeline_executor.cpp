@@ -1,6 +1,8 @@
 #include "pipeline_executor.h"
 #include "user_folders.h"
 #include "column_list.h"
+#include "combine_predictions.h"
+#include "sql_identifier.h"
 #include "fitted_state_link.h"
 #include "cross_validation_folds.h"
 #include "fitted_state_path.h"
@@ -38,6 +40,9 @@
 #include "hdf5_source_load_task.h"
 #endif
 #include "ner_sequence_builder.h"
+#include "node_executors/feature_matrix_utils.h"
+#include "node_executors/part_scores.h"
+#include "explore_presentation.h"
 #include "node_executors/pipeline_operator_factory.h"
 #include "node_executors/word_embeddings_operator.h"
 #include "preprocessing_state.h"
@@ -260,11 +265,6 @@ std::string ToUpperAscii(std::string value) {
     return value;
 }
 
-// Appends the names in a column list (quoted names: core/column_list.h).
-void ParseCommaList(const std::string& value, std::vector<std::string>& out) {
-    for (auto& name : cyxwiz::ParseColumnList(value)) out.push_back(std::move(name));
-}
-
 std::map<std::string, std::string> ParseRenameMapping(const std::string& mapping) {
     std::map<std::string, std::string> result;
     std::stringstream pairs(mapping);
@@ -296,19 +296,6 @@ std::string ScalarToColumnName(const std::shared_ptr<arrow::Scalar>& scalar) {
         value = value.substr(1, value.size() - 2);
     }
     return TrimString(value);
-}
-
-std::string QuoteSqlIdentifier(const std::string& identifier) {
-    std::string quoted = "\"";
-    for (char c : identifier) {
-        if (c == '"') {
-            quoted += "\"\"";
-        } else {
-            quoted += c;
-        }
-    }
-    quoted += '"';
-    return quoted;
 }
 
 std::string QuoteSqlStringLiteral(const std::string& value) {
@@ -4314,6 +4301,8 @@ bool PipelineExecutor::ExecuteTypedLegacyNode(const Node& node,
         return ExecuteStringManipulation(node, ctx);
     case gui::NodeType::MathFormula:
         return ExecuteMathFormula(node, ctx);
+    case gui::NodeType::CombinePredictions:
+        return ExecuteCombinePredictions(node, ctx);
     case gui::NodeType::RenameColumns:
         return ExecuteRenameColumns(node, ctx);
     case gui::NodeType::CellExtractor:
@@ -6058,7 +6047,7 @@ bool PipelineExecutor::StepReadsInputFiles(const Node& node) {
         NodeType::Differencing, NodeType::PolynomialFeaturesNode, NodeType::BinningNode,
         NodeType::RuleEngine, NodeType::UnitConverter, NodeType::ValueCounts, NodeType::CellExtractor,
         NodeType::CellUpdater, NodeType::RowAppender, NodeType::Unpivot, NodeType::StringManipulation,
-        NodeType::MathFormula};
+        NodeType::MathFormula, NodeType::CombinePredictions};
     if (node.type == "SQLQuery" || (node.runtime_type && sql_steps.count(*node.runtime_type) > 0)) return true;
     // Exports write a table on disk a row group at a time (TOFIX157).
     if (node.type == "DataOutput" || node.type == "ExportCSV" || node.type == "ExportJSON" || node.type == "ExportParquet")
@@ -6142,6 +6131,14 @@ bool PipelineExecutor::PrepareStepSqlInputs(const std::vector<StepSqlInput>& inp
         } else if (const auto memory = registry.GetArrowDataset(input.dataset);
                    memory && memory->GetArrowTable()) {
             file.table = memory->GetArrowTable();
+            if (!input.columns.empty()) {
+                std::vector<int> wanted;
+                for (const auto& name : input.columns) {
+                    const int index = file.table->schema()->GetFieldIndex(name);
+                    if (index >= 0) wanted.push_back(index);
+                }
+                if (const auto narrowed = file.table->SelectColumns(wanted); narrowed.ok()) file.table = *narrowed;
+            }
             input_bytes += memory->GetMemoryUsage();
         } else {
             ReportError("input dataset '" + input.dataset + "' is not a table");
@@ -6170,7 +6167,8 @@ std::shared_ptr<arrow::Table> PipelineExecutor::FetchStepSql(const std::vector<S
 }
 
 bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInput>& inputs, const std::string& sql,
-                                  const std::string& output_name, bool exact_types, const std::string& error_prefix) {
+                                  const std::string& output_name, bool exact_types, const std::string& error_prefix,
+                                  const std::vector<std::string>& new_model_outputs) {
     std::vector<SqlTransformInput> files;
     uint64_t input_bytes = 0;
     bool any_on_disk = false;
@@ -6190,11 +6188,17 @@ bool PipelineExecutor::RunStepSql(const Node& node, const std::vector<StepSqlInp
         if (!result.cancelled) ReportError(error_prefix + result.error);
         return false;
     }
+    // DuckDB hands back plain fields: a result column with the name of an
+    // input column a model step added is that column still (TOFIX274 274.2a).
+    std::vector<std::shared_ptr<arrow::Schema>> input_schemas;
+    for (const auto& file : files) input_schemas.push_back(file.table ? file.table->schema() : file.schema);
     if (!to_file) {
-        DataRegistry::Instance().RegisterArrowTable(result.table, output_name);
+        DataRegistry::Instance().RegisterArrowTable(
+            KeepModelOutputMarks(result.table, input_schemas, new_model_outputs), output_name);
         return true;
     }
-    return RegisterStepResultFile(node, output_name, result_path, result.rows_written);
+    return RegisterStepResultFile(node, output_name, result_path, result.rows_written, input_schemas,
+                                  new_model_outputs);
 }
 
 std::string PipelineExecutor::NewStepResultPath(const std::string& output_name) const {
@@ -6206,7 +6210,9 @@ std::string PipelineExecutor::NewStepResultPath(const std::string& output_name) 
 }
 
 bool PipelineExecutor::RegisterStepResultFile(const Node& node, const std::string& output_name,
-                                              const std::string& path, int64_t rows) {
+                                              const std::string& path, int64_t rows,
+                                              const std::vector<std::shared_ptr<arrow::Schema>>& mark_sources,
+                                              const std::vector<std::string>& new_model_outputs) {
     // A result up to the threshold is read back into memory (as before);
     // a larger one stays a Parquet file.
     auto& registry = DataRegistry::Instance();
@@ -6223,7 +6229,7 @@ bool PipelineExecutor::RegisterStepResultFile(const Node& node, const std::strin
             ReportError(node.name + ": could not read its result '" + path + "'");
             return false;
         }
-        registry.RegisterArrowTable(table, output_name);
+        registry.RegisterArrowTable(KeepModelOutputMarks(table, mark_sources, new_model_outputs), output_name);
         std::filesystem::remove(path, error);
         return true;
     }
@@ -11504,6 +11510,75 @@ bool PipelineExecutor::ExecuteMathFormula(const Node& node, ExecutionContext& ct
         return true;
     } catch (const std::exception& e) {
         ReportError("MathFormula error: " + std::string(e.what()));
+        return false;
+    }
+}
+
+// Several prediction columns blended into one (TOFIX274 274.4a): the query
+// is planned in combine_predictions.cpp; here it runs, the blend is marked
+// as a model output, and a second small query counts the groups and the
+// rows without a blend for the outcome line.
+bool PipelineExecutor::ExecuteCombinePredictions(const Node& node, ExecutionContext& ctx) {
+    const std::string step = "Combine Predictions";
+    const std::string input_dataset_name = GetInputDatasetName(node, ctx);
+    if (input_dataset_name.empty()) {
+        ReportMissingInput(step);
+        return false;
+    }
+    const std::string output_dataset_name = "ds_combine_predictions_" + std::to_string(node.id);
+    try {
+        const auto input_table = InputSchemaTable(input_dataset_name);
+        if (!input_table || !input_table->schema()) {
+            ReportError(step + ": input dataset not found");
+            return false;
+        }
+        std::vector<CombinePredictionsColumn> columns;
+        for (const auto& field : input_table->schema()->fields())
+            columns.push_back({field->name(), IsNumericArrowType(field->type())});
+
+        const std::string temp_table = "temp_" + std::to_string(node.id);
+        const std::string result_table = "result_" + std::to_string(node.id);
+        const CombinePredictionsPlan plan =
+            PlanCombinePredictions(node.parameters, columns, temp_table, result_table);
+        if (!plan.error.empty()) {
+            ReportError(step + ": " + plan.error);
+            return false;
+        }
+        if (!RunStepSql(node, {{temp_table, input_dataset_name}}, plan.sql, output_dataset_name, false, step + ": ",
+                        {plan.output_col})) {
+            return false;
+        }
+        // The outcome line's counts read the blend and the group column only.
+        std::vector<std::string> counted = {plan.output_col};
+        if (!plan.group_col.empty()) counted.push_back(plan.group_col);
+        const auto summary =
+            FetchStepSql({{result_table, output_dataset_name, counted}}, plan.summary_sql, step + ": ");
+        if (!summary) return false;
+        ctx.node_results[node.id] = output_dataset_name;
+        const auto count_of = [&summary](const char* name) -> size_t {
+            const auto column = summary->GetColumnByName(name);
+            if (!column || column->length() != 1) return 0;
+            const auto scalar = column->GetScalar(0);
+            if (!scalar.ok() || !(*scalar)->is_valid || (*scalar)->type->id() != arrow::Type::INT64) return 0;
+            return static_cast<size_t>(std::static_pointer_cast<arrow::Int64Scalar>(*scalar)->value);
+        };
+        const size_t no_value = count_of("no_value");
+        const size_t groups = count_of("group_count");
+        const size_t rows = static_cast<size_t>(DatasetRows(output_dataset_name));
+
+        // "2 columns combined by rank average inside 2 groups of variant
+        // · 1,500 rows · 12 rows with no value".
+        std::string line = explore_view::Count(plan.column_count, "column", "columns") + " combined by " +
+                           plan.method_words;
+        if (!plan.group_col.empty())
+            line += " inside " + explore_view::Count(groups, "group", "groups") + " of " + plan.group_col;
+        AppendOutcomePart(line, explore_view::Count(rows, "row", "rows"));
+        if (no_value > 0) AppendOutcomePart(line, explore_view::Count(no_value, "row with no value", "rows with no value"));
+        spdlog::info("[Pipeline] {}: {}", step, line);
+        ctx.node_outcomes[node.id] = std::move(line);
+        return true;
+    } catch (const std::exception& e) {
+        ReportError(step + " error: " + std::string(e.what()));
         return false;
     }
 }

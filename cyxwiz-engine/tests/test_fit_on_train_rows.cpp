@@ -12,6 +12,7 @@
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/node_executors/count_vectorizer_operator.h"
+#include "../src/core/node_executors/feature_matrix_utils.h"
 #include "../src/core/node_executors/linear_algebra_operators.h"
 #include "../src/core/node_executors/pca_operator.h"
 #include "../src/core/node_executors/preprocessing_operators.h"
@@ -366,6 +367,99 @@ void CheckExecutor() {
     Check(TrainRowMask(rescaled).size() == 30, "the new rows carry their partition");
     fs::remove_all(dir, ec);
 }
+// A step that fitted the Train rows predicts every row slice by slice
+// (PredictInSlices): a slice holds no more cells than the fit read, and the
+// answers come back in row order across slices and chunks.
+void CheckPredictInSlices() {
+    Check(PredictSliceRows(20000, 5000) == 20000, "a slice of a wide table holds as many rows as the fit");
+    Check(PredictSliceRows(8, 5000) == 838, "a small fit of a wide table gets slices of 4,194,304 cells");
+    Check(PredictSliceRows(8, 1) == 65536 && PredictSliceRows(1000000, 5) == 65536, "no slice passes 65,536 rows");
+    Check(PredictSliceRows(0, 0) == 65536, "no rows and no features still give a slice size");
+
+    // 70,000 rows of one column x = the row number, in two uneven chunks: two
+    // slices (65,536 and 4,464 rows) whose answers are the row numbers.
+    const int64_t rows = 70000, first_chunk = 30001;
+    arrow::DoubleBuilder head, tail;
+    bool appended = true;
+    for (int64_t i = 0; i < rows; ++i)
+        appended = appended && (i < first_chunk ? head : tail).Append(static_cast<double>(i)).ok();
+    std::shared_ptr<arrow::Array> head_chunk, tail_chunk;
+    Check(appended && head.Finish(&head_chunk).ok() && tail.Finish(&tail_chunk).ok(), "build the x column");
+    const std::vector<std::shared_ptr<arrow::ChunkedArray>> columns = {
+        std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{head_chunk, tail_chunk})};
+    const auto table = arrow::Table::Make(arrow::schema({arrow::field("x", arrow::float64())}), columns);
+    std::vector<size_t> slices;
+    const std::vector<std::string> features = {"x"};
+    const auto answers = PredictInSlices<double>(
+        table, features, "test", 8, [&slices](const std::vector<std::vector<double>>& matrix) {
+            slices.push_back(matrix.size());
+            std::vector<double> out;
+            for (const auto& row : matrix) out.push_back(row[0]);
+            return out;
+        });
+    Check(answers.ok(), "predict in slices: " + answers.status().ToString());
+    Check(slices == std::vector<size_t>{65536, 4464}, "70,000 rows of one feature are two slices");
+    bool in_order = answers.ok() && answers->size() == static_cast<size_t>(rows);
+    for (size_t i = 0; in_order && i < answers->size(); ++i) in_order = (*answers)[i] == static_cast<double>(i);
+    Check(in_order, "the answers are in row order across slices and chunks");
+}
+
+// A model step's columns stay marked across a step that runs as SQL (a Row
+// Filter here): DuckDB hands back plain fields, and the run marks the result
+// again by column name, so a model step after the filter still leaves the
+// first model's prediction out of an empty feature list (TOFIX274 274.2a).
+void CheckModelOutputMarkCrossesSqlSteps() {
+    const fs::path dir = fs::temp_directory_path() / "cyxwiz_test_model_output_mark";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path csv_path = dir / "rows.csv";
+    {
+        std::ofstream csv(csv_path, std::ios::binary);
+        csv << "a,y\n";
+        // A number label, so the prediction is a number column: one an empty
+        // feature list would take if it were not marked.
+        for (int i = 1; i <= 20; ++i) csv << (i % 2 ? i : 100 + i) << ',' << i % 2 << '\n';
+    }
+    nlohmann::json j;
+    j["nodes"] = nlohmann::json::array(
+        {{{"id", 1}, {"type", "DataInput"}, {"name", "Rows"},
+          {"parameters", {{"source_type", "file"}, {"file_path", csv_path.string()}, {"type", "csv"},
+                          {"has_header", "true"}, {"delimiter", ","}, {"label_column", "y"},
+                          {"force_disk_backed", "false"}}}},
+         {{"id", 2}, {"type", "NaiveBayesClassifier"}, {"name", "First model"},
+          {"parameters", {{"target_col", "y"}, {"model_path", (dir / "first.cyxclassic.json").string()}}}},
+         {{"id", 3}, {"type", "FilterRows"}, {"name", "Keep labelled"}, {"parameters", {{"condition", "y IS NOT EMPTY"}}}}});
+    j["links"] = nlohmann::json::array({{{"start_node", 1}, {"end_node", 2}}, {{"start_node", 2}, {"end_node", 3}}});
+    PipelineExecutor run;
+    Check(run.ExecutePipeline(j.dump()), "a model step, then a Row Filter: " + run.GetLastError());
+    const auto table_of = [&run](int node) -> std::shared_ptr<arrow::Table> {
+        const auto it = run.NodeResults().find(node);
+        const auto dataset = it == run.NodeResults().end() ? nullptr : DataRegistry::Instance().GetArrowDataset(it->second);
+        return dataset ? dataset->GetArrowTable() : nullptr;
+    };
+    const auto predicted = table_of(2);
+    const auto filtered = table_of(3);
+    Check(predicted && predicted->schema()->GetFieldByName("prediction") &&
+              IsModelOutputField(*predicted->schema()->GetFieldByName("prediction")),
+          "the model step marks its prediction column");
+    Check(filtered && filtered->num_rows() == 20 && filtered->schema()->GetFieldByName("prediction") &&
+              filtered->schema()->GetFieldByName("a"),
+          "the Row Filter keeps the 20 rows and both columns");
+    if (filtered && filtered->schema()->GetFieldByName("prediction") && filtered->schema()->GetFieldByName("a")) {
+        Check(IsModelOutputField(*filtered->schema()->GetFieldByName("prediction")),
+              "the prediction column is still marked after the Row Filter");
+        Check(!IsModelOutputField(*filtered->schema()->GetFieldByName("a")),
+              "the Row Filter marks no column of the data");
+        Check(filtered->schema()->GetFieldByName("prediction")->type()->id() != arrow::Type::STRING,
+              "the prediction of a number label is a number column");
+        std::vector<std::string> features;
+        Check(ResolveFeatureColumns(filtered, {}, "y", "test", features).ok() && features == std::vector<std::string>{"a"},
+              "an empty feature list after the Row Filter leaves the prediction out");
+    }
+    fs::remove_all(dir, ec);
+}
+
 // Remove Duplicates in a training graph compares the data, not the split's
 // partition column (TOFIX223 0.10): 40 distinct rows, each twice, shuffled
 // 80 / 10 / 10. A copy in Train and its twin in Test once both stayed.
@@ -947,6 +1041,8 @@ int main() {
     CheckLinearSteps();
     CheckSolveAndProjection();
     CheckExecutor();
+    CheckPredictInSlices();
+    CheckModelOutputMarkCrossesSqlSteps();
     CheckSplitThatCannotBeMade();
     CheckRemoveDuplicatesAcrossSplit();
     CheckSuppliedInputs();
