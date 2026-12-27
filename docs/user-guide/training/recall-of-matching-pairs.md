@@ -56,6 +56,11 @@ that part. Items that repeat make luck better, and the chance shown counts them.
 Compare two models only on the same rows. The same model has a lower recall on a
 larger part.
 
+A model can also beat luck by something easier than what it should learn. A longer
+text takes longer to say, so its length alone finds some recordings. Count what
+such a clue gives before you judge a recall: the README of the
+[example](#try-it-on-an-example) does it for the length.
+
 ## Where it shows
 
 The Console gives it for each epoch, then the epoch that leads:
@@ -92,6 +97,14 @@ such a graph.
 - Of more than 32,768 rows only the first 32,768 are compared, and Run Test says
   so.
 - A row for which the model gives a NaN counts as not found.
+
+## Try it on an example
+
+`examples/cyxgraph/matching_pairs/` has two graphs that learn which made-up
+recording says which text: `matching_pairs_softmax.cyxgraph` and
+`matching_pairs_sigmoid.cyxgraph`, the same but for the form of the loss. The
+recordings come with the Engine: open a graph, select **Train**, then **Run
+Test**. Its `README.md` says what luck and length give there.
 
 ## Related
 
