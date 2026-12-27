@@ -18,6 +18,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 #include <cmath>
@@ -80,7 +82,16 @@ bool LibraryLoaded() {
 #ifdef _WIN32
     return ::GetModuleHandleA("activation_nodes.dll") != nullptr;
 #else
-    return true;
+#ifdef __APPLE__
+    const char* name = "libactivation_nodes.dylib";
+#else
+    const char* name = "libactivation_nodes.so";
+#endif
+    const fs::path library = fs::path(CYXWIZ_SOURCE_ROOT) / "plugins" / "examples" / "activation_nodes" / "bin" / name;
+    // RTLD_NOLOAD asks without loading it; the reference it adds goes back.
+    void* handle = ::dlopen(library.c_str(), RTLD_LAZY | RTLD_NOLOAD);
+    if (handle) ::dlclose(handle);
+    return handle != nullptr;
 #endif
 }
 

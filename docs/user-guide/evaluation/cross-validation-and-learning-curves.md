@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-25
 related:
   - test-a-trained-model.md
   - test-results.md
@@ -23,7 +23,12 @@ views of Data Studio's **Results** job.
 
 ## Before you start
 
-- The graph compiles and trains with **Train** (F5).
+- The graph compiles and trains with **Train** (F5), or it trains nothing
+  and its Data Split's rows come through a Cox Model (see
+  [A Cox Model graph](#a-cox-model-graph)).
+- The Data Split's **Parts are made of** is **Rows**. With **Whole
+  classes** the run is refused: the folds are drawn from the rows, so every
+  class would be in every fold.
 - Train is not running: a cross-validation or learning-curve run waits
   while Train runs, and Train waits while one of them runs.
 
@@ -84,6 +89,47 @@ for 5 folds: the smallest fold would hold 1 event*), and so is one that
 would leave a fold's validation part with fewer than 2 events. There are no accuracy,
 F1 or loss columns. The learning curve does not report a C-index yet and
 refuses a time-to-event graph.
+
+### A Cox Model graph
+
+A graph with no loss whose Data Split's training rows come through a
+**Cox Model** (for example *rows -> Cox Model -> Data Split*, the
+`time_to_event_cox_model` example) is cross-validated without training.
+Run skips the compile check (there is no network to compile). Data that is
+not loaded is loaded first: the Data Inputs that feed the training rows (a
+Test input on the Data Split is read by no fold, so it is not loaded). When
+one cannot be loaded, nothing runs and the view says which and why, for
+example *Could not finish: Not started: could not load Rows (the file was
+not found).* Then,
+for each fold, the graph's data steps run
+again with that fold's marks: the Cox Model is fitted on the fold's
+training rows only, and the fold is scored by the C-index of the risk it
+gives the rows the fold holds out. Each fold has the same data checks as a
+pipeline run, keeps no files (not the Cox Model's model file either) and
+leaves the project's prepared data as it is.
+
+- There are no epochs, so there is no **Validation part** (the setting is
+  not shown) and the results have no best-epoch or epoch columns.
+- **Keep event shares** keeps the table's share of events in each fold, by
+  the Cox Model's **Event column**. When a data step makes that column (a
+  **Rename Columns** before the Cox Model), the folds keep the shares of the
+  Data Input's own **Event column**; when the Data Input names none, the
+  folds are not stratified. The settings line from a Cross-Validation node
+  says which (*event shares kept by the Data Input's 'status' (the data
+  steps make 'event')*, or *event shares not kept*); before the rows are
+  loaded it says *event shares kept if the rows hold an event column*.
+- **Strata column** is the setting's alone (there is no Cox Loss to take one
+  from): **None** gives one C-index per fold.
+- A fold too small for its events is refused as above (*Too few events for
+  5 folds...*). The learning curve refuses a Cox Model graph.
+- A column with one value in a fold's training rows is left out of that
+  fold's fit (coefficient 0). The results' note says which fold and which
+  column (*Fold 2: left out of the fit, one value in every row: 'flag'
+  (coefficient 0).*).
+
+A graph that trains a network after a Cox Model (*Cox Model -> Data
+Split -> Dense ... Cox Loss*) is a time-to-event graph as above: each fold
+refits its Cox Model on the fold's training rows, then trains.
 
 A Data Split with a separate **Validation** input cannot be
 cross-validated (each fold carves its rows from the training rows): Run
@@ -154,7 +200,9 @@ Loss and accuracy per epoch of one run stay in the
 
 The **Cross-Validation** and **Learning Curves** nodes (Analytics) keep the
 settings in the graph, on the data path the way Data Split is. **Add to the
-graph** in the view puts one after the Data Input. Data passes through them
+graph** in the view puts one after the Data Input the training rows come
+from (a Test input on the Data Split is not it; when the training rows read
+several Data Inputs, add the node from the palette). Data passes through them
 unchanged, so Train trains as usual. When the graph has one, **Run** (and
 **Train > Evaluate**) uses its settings, and the view says so.
 

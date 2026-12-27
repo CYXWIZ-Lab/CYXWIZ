@@ -46,12 +46,12 @@ struct NodeConfig {
     std::string AuthApiUrl() const;
     std::string ipc_address = "localhost:50054";
     std::string p2p_address = "0.0.0.0:50052";
-    std::string terminal_address = "0.0.0.0:50053";
     std::string node_service_address = "0.0.0.0:50055";
-    std::string deployment_address = "0.0.0.0:50056";
-    std::string inference_address = "0.0.0.0:50057";
+    // These answer anyone who reaches them, so by default only this machine.
+    std::string deployment_address = "127.0.0.1:50056";
+    std::string inference_address = "127.0.0.1:50057";
+    std::string http_api_address = "127.0.0.1";
     int p2p_port = 50052;
-    int terminal_port = 50053;
     int node_service_port = 50054;
     int deployment_port = 50055;
     int http_api_port = 8082;

@@ -27,6 +27,9 @@ function(cyxwiz_plugin_folder target)
     endforeach()
     if(MSVC)
         set_target_properties(${target} PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+        # The text a plugin gives the Engine is UTF-8: its sources are read as
+        # UTF-8, and their literals stay so
+        target_compile_options(${target} PRIVATE /utf-8)
     else()
         # Only what is marked for export: the system must not join a class of
         # this plugin with the Engine's, or another plugin's, of the same name.

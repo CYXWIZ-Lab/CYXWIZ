@@ -507,6 +507,9 @@ void CheckMeasured() {
     twice("attention, dropout", T::MultiHeadAttention, {{"num_heads", "8"}, {"dropout", "0.1"}}, many_steps, few_steps);
     twice("linear attention", T::LinearAttention, {{"num_heads", "4"}}, many_steps, few_steps);
     twice("linear attention, causal", T::LinearAttention, {{"num_heads", "8"}, {"causal", "true"}}, many_steps, few_steps);
+    // The order in which the terms of the input's gradient are made is the
+    // compiler's: GCC's holds one [batch, steps, width] less than the estimate's
+    for (size_t i = cases.size() - 4; i < cases.size(); ++i) cases[i].at_most = 1.12;
     const Settings block{{"num_heads", "4"}, {"dim_feedforward", "384"}};
     const auto with = [&](Settings more) {
         more.insert(block.begin(), block.end());

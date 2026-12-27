@@ -82,6 +82,10 @@ PluginReply ReadAnswer(const std::string& plugin_id, PluginReply reply, Answer& 
     return PluginReply::Refused;
 }
 
+// Gives a plugin's copies back to it, crash-isolated, as every batch is before
+// the plugin is closed. A table too short to hold `release` is left alone.
+void ReleaseEnvironmentBatch(const std::string& plugin_id, const CyxwizEnvironmentBatch* batch);
+
 // One plugin's environments. A copy of it keeps the plugin's library loaded.
 class EnvironmentClient {
 public:
@@ -105,7 +109,8 @@ public:
     // A question whose answer is only that it was done
     PluginReply Say(const char* question, const text::Question& with, std::string& words) const;
 
-    // Copies of an environment; the caller releases them. Null: `words` as above.
+    // Copies of an environment; the caller releases them (ReleaseEnvironmentBatch).
+    // Null: `words` as above, and copies the plugin made all the same are released.
     const CyxwizEnvironmentBatch* Create(const text::Question& with, PluginReply& reply, std::string& words) const;
 
 private:

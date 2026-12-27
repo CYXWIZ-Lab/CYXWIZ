@@ -13,12 +13,16 @@
 #include "../src/plugin/environment_plugin.h"
 #include "../src/plugin/plugin_manager.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
+#include "../src/plugin/registries/plugin_task_registry.h"
 #include "algorithms/arrayfire_backend_utils.h"
 
 #include <cyxwiz/sequential.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -30,6 +34,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -345,6 +350,7 @@ void CheckDamagedText() {
 struct Wrong {
     std::function<int32_t(const std::string& question, const CyxwizText* say)> answer;
     CyxwizEnvironmentBatch batch{};
+    const CyxwizEnvironmentBatch* gives = nullptr;  // in place of `batch`, when set
     int released = 0;
     CyxwizEnvironmentApi api{CYXWIZ_ENVIRONMENT_API_VERSION, sizeof(CyxwizEnvironmentApi), this, &Ask, &Create, &Extension, &Close};
 
@@ -354,7 +360,8 @@ struct Wrong {
     static int32_t Create(void* self, const char*, const CyxwizEnvironmentBatch** batch, const CyxwizText* say) {
         auto& wrong = *static_cast<Wrong*>(self);
         const int32_t reply = wrong.answer("create", say);
-        if (reply == CYXWIZ_DONE && wrong.batch.size) *batch = &wrong.batch;
+        if (reply == CYXWIZ_DONE && wrong.gives) *batch = wrong.gives;
+        else if (reply == CYXWIZ_DONE && wrong.batch.size) *batch = &wrong.batch;
         return reply;
     }
     static const void* Extension(void*, const char*) { return nullptr; }
@@ -388,6 +395,9 @@ void CheckWrongPlugins() {
     api = wrong.api;
     api.create = nullptr;
     offered(&api, PluginReply::Refused, "Not all of their functions are there.");
+    // Functions that are nowhere are the plugin's failure, not the Engine's
+    offered(reinterpret_cast<const CyxwizEnvironmentApi*>(uintptr_t{8}), PluginReply::Refused,
+            "They cannot be read: Plugin 'com.example.wrong' crashed during the reading of its environment functions");
 
     wrong.answer = [](const std::string&, const CyxwizText* say) { return Say(say, R"({"environments":[{"id":7}]})"); };
     offered(&wrong.api, PluginReply::Refused,
@@ -446,13 +456,34 @@ void CheckWrongPlugins() {
     wrong.batch = good;
     wrong.batch.step = nullptr;
     made("copies without all of their functions");
+    Check(wrong.released == 1, "copies without a function are released all the same: their table has its release");
     wrong.batch = good;
     wrong.batch.size = 40;
     made("copies without all of their functions");
+    Check(wrong.released == 1, "a table too short to hold a release is left alone");
+    wrong.batch = good;
+    wrong.batch.release = nullptr;
+    made("copies without all of their functions");
+    Check(wrong.released == 1, "as one without it");
     wrong.batch = good;
     wrong.batch.observation_size = 2;
     made("do not match the environment it describes");
-    Check(wrong.released == 1, "copies that do not match are released");
+    Check(wrong.released == 2, "copies that do not match are released");
+    // A table that is nowhere is the plugin's failure, not the Engine's
+    wrong.gives = reinterpret_cast<const CyxwizEnvironmentBatch*>(uintptr_t{8});
+    made("crashed during create environments");
+    wrong.gives = nullptr;
+    // Copies made with more words than the Engine reads are not taken, and are given back
+    wrong.batch = good;
+    wrong.answer = [&](const std::string& question, const CyxwizText* say) -> int32_t {
+        if (question != "create") return listed(question, say);
+        const std::string much(size_t{1} << 20, ' ');
+        for (int i = 0; i < 80; ++i) Say(say, much);
+        return CYXWIZ_DONE;
+    };
+    made("says more than 64 MB at once");
+    Check(wrong.released == 3, "copies made with too many words are released");
+    wrong.answer = listed;
     wrong.batch = good;
     wrong.batch.reward_terms = 3;
     made("write 3 reward terms and 0 endings, but it describes 0 and 0");
@@ -481,7 +512,7 @@ void CheckWrongPlugins() {
                   error == "The plugin com.example.wrong did not restart copies of Line.",
               "nor started again: " + error);
     }
-    Check(wrong.released == 4, "and they are released once");
+    Check(wrong.released == 6, "and they are released once");
 
     // A description that cannot be: the reason, whatever the list said
     for (const auto& [spaces, words] : std::initializer_list<std::pair<const char*, const char*>>{
@@ -609,6 +640,67 @@ void CheckTrains(const std::string& key) {
           "PPO learns it: from " + std::to_string(first) + " to " + std::to_string(last) + " of 25. " + error);
 }
 
+// A plugin of tasks alone, through the C++ classes. It counts the checks that come while another is answered.
+struct TasksAlone final : ITaskProvider {
+    PluginTaskDescription DescribeTasks() override { return {}; }
+    std::vector<PluginTaskModel> GetTaskModels() override { return {}; }
+    PluginTaskCheck CheckTask(const std::string&) override {
+        if (inside.fetch_add(1) != 0) ++together;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        --inside;
+        ++asked;
+        return {};
+    }
+    std::atomic<int> inside{0}, together{0}, asked{0};
+    bool WriteTaskFile(const std::string&, const std::string&, std::string&) override { return false; }
+    bool ReadTaskFile(const std::string&, std::string&, std::string&) override { return false; }
+};
+
+// It has no environments, says so to each question about them, and still answers about its tasks
+void CheckTasksAlone() {
+    TasksAlone tasks;
+    PluginEnvironments plugin(nullptr, nullptr, nullptr, &tasks);
+    const std::string id = "com.example.tasks";
+    auto& registry = PluginEnvironmentRegistry::Instance();
+    const size_t before = registry.GetCount();
+    const auto offer = registry.Register(id, plugin.Api(), nullptr);
+    Check(offer.reply == PluginReply::NotOffered && offer.listed == 0 && registry.GetCount() == before,
+          "a plugin of tasks alone offers no environments: " + offer.words);
+    const EnvironmentClient client(id, plugin.Api(), nullptr);
+    text::Question asked;
+    asked.environment = "Line-v0";
+    asked.count = 1;
+    PluginReply reply = PluginReply::Done;
+    std::string words;
+    const bool none = client.Create(asked, reply, words) == nullptr;
+    Check(none && reply == PluginReply::Refused && words == "This plugin has no environments.",
+          "it makes none, and says so: " + words);
+    PluginEnvironmentInfo info;
+    reply = client.Ask("describe", asked, info, words);
+    Check(reply == PluginReply::NotOffered, "it describes none: " + words);
+    PluginTaskDescription described;
+    reply = client.Ask("tasks", {}, described, words);
+    Check(reply == PluginReply::Done, "it still answers about its tasks: " + words);
+
+    // Its task questions come to it one at a time, whichever threads ask them: the door promises it
+    auto& task_registry = PluginTaskRegistry::Instance();
+    Check(task_registry.Register(id, plugin.Api(), nullptr).reply == PluginReply::Done, "its tasks are added");
+    std::vector<std::thread> askers;
+    for (int i = 0; i < 4; ++i)
+        askers.emplace_back([&] {
+            for (int n = 0; n < 5; ++n) {
+                PluginTaskCheck checked;
+                std::string why;
+                task_registry.Check(id, "{}", checked, why);
+            }
+        });
+    for (auto& asker : askers) asker.join();
+    Check(tasks.asked == 20 && tasks.together == 0,
+          "its tasks are asked one at a time: " + std::to_string(tasks.together.load()) + " of " +
+              std::to_string(tasks.asked.load()) + " checks came during another");
+    task_registry.RemoveByPlugin(id);
+}
+
 void CheckEnvironmentOnlyPlugins() {
     auto& manager = PluginManager::Instance();
     auto& registry = PluginEnvironmentRegistry::Instance();
@@ -727,6 +819,7 @@ int main() {
     CheckReading();
     CheckDamagedText();
     CheckWrongPlugins();
+    CheckTasksAlone();
     CheckEnvironmentOnlyPlugins();
     CheckMixedPlugin();
     std::error_code ignored;

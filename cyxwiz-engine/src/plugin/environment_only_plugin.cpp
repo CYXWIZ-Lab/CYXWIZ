@@ -27,9 +27,12 @@ public:
     EnvironmentOnlyPlugin(const PluginManifest& manifest, CyxwizEnvironmentPluginFunction start)
         : manifest_(manifest), start_(start), folder_(Utf8(manifest.plugin_dir)) {}
     ~EnvironmentOnlyPlugin() override {
-        if (!api_ || api_->version != CYXWIZ_ENVIRONMENT_API_VERSION || api_->size < sizeof(CyxwizEnvironmentApi) || !api_->close)
-            return;
-        security::SafeExecute(manifest_.id, "close", [this] { api_->close(api_->self); });
+        if (!api_) return;
+        // The table is the plugin's memory: read where a pointer to nowhere is the plugin's failure
+        security::SafeExecute(manifest_.id, "close", [this] {
+            if (api_->version == CYXWIZ_ENVIRONMENT_API_VERSION && api_->size >= sizeof(CyxwizEnvironmentApi) && api_->close)
+                api_->close(api_->self);
+        });
     }
 
     bool OnLoad(PluginContext&) override {
@@ -50,13 +53,17 @@ public:
     }
 
 private:
-    static void Log(void* self, int32_t level, const char* line) {
+    // Called from the plugin's own frames, which may be C: nothing is thrown through them
+    static void Log(void* self, int32_t level, const char* line) noexcept {
         static constexpr spdlog::level::level_enum kLevels[] = {spdlog::level::debug, spdlog::level::info,
                                                                 spdlog::level::warn, spdlog::level::err};
-        const auto& id = static_cast<EnvironmentOnlyPlugin*>(self)->manifest_.id;
-        std::string said = line ? line : "";
-        MakeUtf8(said);
-        spdlog::log(kLevels[level < 0 ? 0 : level > 3 ? 3 : level], "[Plugin:{}] {}", id, said);
+        try {
+            const auto& id = static_cast<EnvironmentOnlyPlugin*>(self)->manifest_.id;
+            std::string said = line ? line : "";
+            MakeUtf8(said);
+            spdlog::log(kLevels[level < 0 ? 0 : level > 3 ? 3 : level], "[Plugin:{}] {}", id, said);
+        } catch (...) {  // no memory for the line, or the log failed: the line is lost
+        }
     }
     static const void* Extension(void*, const char*) { return nullptr; }
 

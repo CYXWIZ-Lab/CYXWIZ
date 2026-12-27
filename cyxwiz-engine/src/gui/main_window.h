@@ -233,6 +233,11 @@ private:
         // The graph launched is the canvas's (its recipes count in the model
         // fingerprint); false: an architecture search's graph.
         bool editor_graph = true;
+        // A graph that trains nothing (a cross-validation of the Cox Model
+        // before its Data Split, TOFIX272 272.3): after Train's data loads,
+        // this runs instead of the compile gate and the dispatch, with the
+        // canvas graph as it is then (a load names its dataset anew).
+        std::function<void(const std::vector<MLNode>&, const std::vector<NodeLink>&)> without_training{};
     };
     std::optional<MarkedLaunch> marked_launch_;
     // Train's launch ends here and does not come back: the picked resume
@@ -294,6 +299,11 @@ private:
     uint64_t folds_task_ = 0;  // the running cross-validation / learning curve task
     void StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, const cyxwiz::CrossValidationSettings& settings);
     ::gui::GraphTrainingDispatch MakeFoldsDispatch(const FoldsLaunch& launch);
+    // The run on a task that reports into the view and publishes the
+    // finished run's table: `run` is RunCrossValidation or
+    // RunFittedModelCrossValidation with the launch's settings.
+    using FoldsRun = std::function<cyxwiz::CrossValidationOutcome(const cyxwiz::CrossValidationCallbacks&)>;
+    void StartFoldsTask(const FoldsLaunch& launch, FoldsRun run);
     // Hyperparameter Search's trials and Architecture Search's versions: the
     // prepared data becomes a TrialSetup for the runner's panel.
     void StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> nodes, std::vector<NodeLink> links);
@@ -456,8 +466,10 @@ private:
     bool data_items_after_loads_ = false;  // a debugger view waits for the loads
     std::optional<DebugRunAfterLoads> debug_run_after_loads_;
     // The names of the Data Inputs loading for the graph (started here when
-    // none are), empty when its data is loaded.
-    std::string StartDataInputLoads(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    // none are), empty when its data is loaded. `readers`: the nodes whose
+    // inputs the run reads (empty: the Data Loaders).
+    std::string StartDataInputLoads(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                    const std::vector<int>& readers = {});
     // Train on a graph whose Training Dataset path has pipeline-run steps
     // (SQL, Text Clean ...): run them first, then train on the result.
     bool StartTrainingPipelineRun(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);

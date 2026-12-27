@@ -90,24 +90,30 @@ echo ""
 # Check for Python 3.12-3.13 (optional)
 # ============================================================================
 echo "[3/4] Checking for Python 3.12-3.13 (optional)..."
-if command -v python3 &> /dev/null; then
-    PYTHON_VERSION=$(python3 --version | sed 's/Python //')
-    echo "[OK] Python found: version $PYTHON_VERSION"
-
-    # Match the versions accepted by the root CMake configuration.
-    MAJOR=$(echo $PYTHON_VERSION | cut -d. -f1)
-    MINOR=$(echo $PYTHON_VERSION | cut -d. -f2)
-
-    if [ "$MAJOR" -ne 3 ] || [ "$MINOR" -lt 12 ] || [ "$MINOR" -gt 13 ]; then
-        echo "[WARNING] Python 3.12 or 3.13 is required for scripting; found $PYTHON_VERSION"
-        WARNING_COUNT=$((WARNING_COUNT + 1))
-    fi
+# The versions the root CMake configuration accepts, 3.12 first. The system's
+# python3 is often a newer one, with 3.12 installed next to it.
+PYTHON_VERSION=""
+OTHER_PYTHON=""
+for candidate in python3.12 python3.13 python3; do
+    command -v "$candidate" &> /dev/null || continue
+    version=$("$candidate" --version 2>/dev/null | sed 's/Python //')
+    case "$version" in
+        3.12.*|3.13.*) PYTHON_VERSION="$version"; break ;;
+        *) OTHER_PYTHON="$version" ;;
+    esac
+done
+if [[ -n "$PYTHON_VERSION" ]]; then
+    echo "[OK] Python found: version $PYTHON_VERSION ($candidate)"
 else
-    echo "[WARNING] Python not found"
+    if [[ -n "$OTHER_PYTHON" ]]; then
+        echo "[WARNING] Python 3.12 or 3.13 is required for scripting; found $OTHER_PYTHON"
+    else
+        echo "[WARNING] Python 3.12 or 3.13 not found"
+    fi
     echo ""
     echo "Python is optional but recommended for scripting support."
     if [[ "$OS" == "linux" ]]; then
-        echo "Install with: sudo apt-get install python3 python3-dev"
+        echo "Install 3.12 next to the system's Python: see INSTALL.md, \"Python 3.12 for scripting\""
     else
         echo "Install Python 3.12 or 3.13"
     fi
@@ -120,8 +126,18 @@ echo ""
 # ============================================================================
 echo "[4/4] Setting up vcpkg..."
 
+# The vcpkg commit the libraries are pinned to. A newer vcpkg brings a newer
+# CMake, which some of the pinned libraries do not build with.
+VCPKG_COMMIT=$(sed -n 's/.*"builtin-baseline": *"\([0-9a-f]*\)".*/\1/p' vcpkg.json)
+
 if [ -d "vcpkg/.git" ]; then
     echo "[OK] vcpkg repository already exists"
+    if [ "$(git -C vcpkg rev-parse HEAD)" != "$VCPKG_COMMIT" ]; then
+        echo "[WARNING] vcpkg is not at the commit vcpkg.json names. If a library fails to build, run:"
+        echo "    git -C vcpkg checkout $VCPKG_COMMIT"
+        echo "    ./vcpkg/bootstrap-vcpkg.sh"
+        WARNING_COUNT=$((WARNING_COUNT + 1))
+    fi
 else
     echo "[INFO] Cloning vcpkg repository..."
     git clone https://github.com/microsoft/vcpkg.git
@@ -129,6 +145,9 @@ else
         echo "[ERROR] Failed to clone vcpkg repository"
         echo ""
         echo "Make sure git is installed and accessible"
+        ERROR_COUNT=$((ERROR_COUNT + 1))
+    elif ! git -C vcpkg checkout --quiet "$VCPKG_COMMIT"; then
+        echo "[ERROR] Failed to check out vcpkg commit $VCPKG_COMMIT"
         ERROR_COUNT=$((ERROR_COUNT + 1))
     else
         echo "[OK] vcpkg cloned successfully"

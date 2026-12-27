@@ -38,6 +38,9 @@ struct RoutePerformanceRecommendation {
     int sample_count = 0;
     int iterations_per_sample = 0;
     double median_iteration_ms = 0.0;
+    // A verified oneAPI route was measured and is not suggested
+    // (SuggestedForTraining).
+    bool oneapi_left_out = false;
 };
 
 RouteRecommendationResult RecommendExecutionRoutes(
@@ -45,6 +48,7 @@ RouteRecommendationResult RecommendExecutionRoutes(
     const std::vector<DeviceInfo>& inventory,
     const std::optional<RouteQualificationSnapshot>& qualification);
 
+// The fastest of the verified routes the Engine suggests for training.
 std::optional<RoutePerformanceRecommendation>
 RecommendFastestVerifiedRoute(
     const std::optional<RouteQualificationSnapshot>& qualification);

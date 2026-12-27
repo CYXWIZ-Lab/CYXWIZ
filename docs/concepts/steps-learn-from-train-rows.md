@@ -38,7 +38,23 @@ Rows are not marked in:
 - a time series;
 - a Data Split with neither Shuffle nor Stratified and no supplied input
   (the rows keep their order);
-- a table kept on disk (a warning says its steps learn from every row).
+- a table kept on disk (a warning says its steps learn from every row);
+- a stratified split that cannot be made, a regression target that holds
+  text say (it has no quantile bins). When a step after the Data Input
+  learns from the Train rows, the run then stops and says why (*'rows'
+  cannot be marked into Train, Validation and Test rows (...), and 'Scale'
+  after it learns from the Train rows...*): fix that column in the data the
+  Data Input reads, or turn the Split's Stratified off. A Split whose
+  **Parts are made of** is Whole classes needs a class in every row; there
+  the way out is to set it to Rows. With no such step the rows go on
+  unmarked.
+
+An empty label (or a missing event in a time-to-event graph) does not stop
+the split: the Data Input's rows without one are a group of their own, so a
+Row Filter (*label IS NOT EMPTY*) or a Missing Value step after the Data
+Input can drop or fill them, and the steps after it still learn from the
+Train rows. Training refuses a label that is still missing when it reads
+the rows.
 
 ## Steps that learn from the Train rows
 
@@ -51,7 +67,9 @@ Rows are not marked in:
   [Linear algebra](../main-window/linear-algebra.md));
 - TF-IDF and Count: a word seen only in Validation or Test rows is not a
   feature, and the IDF counts Train documents;
-- the Text Tokenizer's vocabulary.
+- the Text Tokenizer's vocabulary;
+- the Outlier Detector's bounds, Portfolio Weights' means and covariance,
+  and the Cox Model's fit.
 
 Label and Ordinal Encoder number the categories of every row: no label is
 learned. Changing the Split's shares, seed, label or Stratified prepares the
@@ -59,9 +77,9 @@ data again.
 
 ## Steps that still learn from every row
 
-The clustering steps (K-Means, DBSCAN, Hierarchical, GMM), the Outlier
-Detector and the classic models (regression, trees, Naive Bayes, KNN,
-Logistic Regression, SVM) cannot learn from the Train rows only. Placed
+The clustering steps (K-Means, DBSCAN, Hierarchical, GMM) and the classic
+models (regression, trees, Naive Bayes, KNN, Logistic Regression, SVM)
+cannot learn from the Train rows only. Placed
 before a Data Split, they learn from the Validation and Test rows too, and
 Compile warns (*CW-C-0206*):
 

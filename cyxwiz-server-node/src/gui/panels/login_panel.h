@@ -111,6 +111,7 @@ private:
     static constexpr int kStatusCheckIntervalMs = 2000;
     bool cached_connected_to_central_ = false;
     bool cached_auth_required_ = false;
+    std::string token_handed_over_;  // to a node that waits for a sign-in, once
     std::string daemon_version_;
 };
 

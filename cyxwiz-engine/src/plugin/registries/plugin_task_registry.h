@@ -33,8 +33,9 @@ public:
     PluginOffer Register(const std::string& plugin_id, const CyxwizEnvironmentApi* api, std::shared_ptr<void> library_lease);
     void RemoveByPlugin(const std::string& plugin_id);
 
-    // The calls below reach the plugin on the calling thread: the Engine makes
-    // them from its main thread only (ITaskProvider's contract), never from a
+    // The calls below reach the plugin on the calling thread, and one at a
+    // time for each plugin, whichever threads make them (ITaskProvider's
+    // contract). The Engine makes them from its main thread, never from a
     // training thread.
 
     // What the plugin's tasks are made of. False: the plugin offers none.
@@ -61,9 +62,17 @@ private:
     struct Registered {
         PluginTaskDescription description;
         EnvironmentClient client;
+        // Held during each call into the plugin's tasks: they come to it one at a time
+        std::shared_ptr<std::mutex> calls = std::make_shared<std::mutex>();
     };
-    // A copy of the plugin's client, for a call outside the lock
-    bool Client(const std::string& plugin_id, EnvironmentClient& client, std::string& error) const;
+    // One call into a plugin's tasks: a copy of its client, for a call outside
+    // the registry's lock, and the plugin's turn
+    struct Turn {
+        EnvironmentClient client;
+        std::shared_ptr<std::mutex> calls;
+        std::unique_lock<std::mutex> held;  // let go before `calls`
+    };
+    bool Client(const std::string& plugin_id, Turn& turn, std::string& error) const;
 
     mutable std::mutex mutex_;
     std::map<std::string, Registered> providers_;

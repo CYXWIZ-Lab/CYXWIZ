@@ -1092,6 +1092,33 @@ TEST_CASE("Verify all benchmarks certified routes and recommends the fastest",
     std::filesystem::remove_all(root, cleanup_error);
 }
 
+TEST_CASE("The fastest verified route is never oneAPI",
+          "[device][selection][qualification][benchmark]") {
+    cyxwiz::RouteQualificationSnapshot snapshot;
+    const auto add = [&](cyxwiz::DeviceType type, double median_ms) {
+        cyxwiz::RouteQualificationRecord route;
+        route.type = type;
+        route.certified = true;
+        route.benchmark_id = cyxwiz::kRoutePerformanceBenchmarkId;
+        route.benchmark_sample_count = 5;
+        route.benchmark_iterations_per_sample = 3;
+        route.benchmark_median_iteration_ms = median_ms;
+        snapshot.routes.push_back(route);
+    };
+    add(cyxwiz::DeviceType::ONEAPI, 2.0);
+    CHECK_FALSE(cyxwiz::RecommendFastestVerifiedRoute(snapshot).has_value());
+
+    add(cyxwiz::DeviceType::CPU, 6.0);
+    add(cyxwiz::DeviceType::OPENCL, 3.0);
+    const auto fastest = cyxwiz::RecommendFastestVerifiedRoute(snapshot);
+    REQUIRE(fastest.has_value());
+    CHECK(fastest->type == cyxwiz::DeviceType::OPENCL);
+    CHECK(fastest->oneapi_left_out);
+
+    snapshot.routes.erase(snapshot.routes.begin());
+    CHECK_FALSE(cyxwiz::RecommendFastestVerifiedRoute(snapshot)->oneapi_left_out);
+}
+
 TEST_CASE("Qualification service attributes the first exact operation failure",
           "[device][selection][qualification][service][diagnostics]") {
     RouteQualificationStateGuard state_guard;
@@ -2551,9 +2578,15 @@ TEST_CASE("Route recommendation ordering covers Intel GPU and CPU paths",
     cpu_snapshot.routes = {certified(af_cpu), certified(oneapi_cpu)};
     const auto cpu = cyxwiz::RecommendExecutionRoutes(
         opencl_cpu, {oneapi_cpu, af_cpu}, cpu_snapshot);
-    REQUIRE(cpu.recommendations.size() == 2);
-    CHECK(cpu.recommendations[0].route.type == cyxwiz::DeviceType::ONEAPI);
-    CHECK(cpu.recommendations[1].route.type == cyxwiz::DeviceType::CPU);
+    REQUIRE(cpu.recommendations.size() == 1);
+    CHECK(cpu.recommendations[0].route.type == cyxwiz::DeviceType::CPU);
+
+    gpu_snapshot.routes.push_back(certified(oneapi_gpu));
+    const auto opencl_failed = cyxwiz::RecommendExecutionRoutes(
+        opencl_gpu, {af_cpu, oneapi_gpu}, gpu_snapshot);
+    REQUIRE(opencl_failed.recommendations.size() == 1);
+    CHECK(opencl_failed.recommendations[0].route.type ==
+          cyxwiz::DeviceType::CPU);
 
     oneapi_cpu.kind = cyxwiz::DeviceKind::Unknown;
     oneapi_cpu.identity_confidence =

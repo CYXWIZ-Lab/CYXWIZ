@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-24
+last_reviewed: 2026-12-26
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -45,6 +45,27 @@ limits of a feature are described on the feature's page.
 - **What to do:** nothing; the Mac's CPU route is as fast as its GPU route
   for training on this hardware. Apple no longer develops OpenCL.
 - **Workaround in CyxWiz:** the per-operation veto described above.
+
+### oneAPI: training can give wrong results or stop
+
+- **Affects:** the oneAPI compute route, ArrayFire 3.10.0. Seen on Intel
+  Iris Xe. OpenCL on the same GPU trains the same graphs correctly.
+- **What happens:** a run stops with "ArrayFire Exception (Internal
+  error:998)" and "UR_RESULT_ERROR_IN_EVENT_LIST_EXEC_STATUS" or
+  "UR_RESULT_ERROR_OUT_OF_RESOURCES", some epochs in. Now and then a
+  calculation gives wrong values without an error: preparing audio features
+  once gave one wrong recording. Of the Engine's 48 audio and speech tests,
+  five stop this way on oneAPI and one gets wrong values; none does on
+  OpenCL.
+- **Effect in CyxWiz:** only when you choose the oneAPI route yourself.
+  Verify can pass, because its checks are short. The Engine does not suggest
+  oneAPI: the recommended route, **Use fastest route** and the replacement
+  offered when a route fails leave it out.
+- **What to do:** train on **OpenCL**, which **File > Preferences... >
+  Devices** recommends on Intel GPUs, or on the CPU. Train again on one of
+  them if a result came from oneAPI.
+- **Workaround in CyxWiz:** none yet. The cause is not known; it may be in
+  ArrayFire's oneAPI back end or in the driver.
 
 ### ArrayFire oneAPI: indexed min and max along rows return wrong results
 
@@ -87,6 +108,19 @@ limits of a feature are described on the feature's page.
   and fixed in ArrayFire 3.10.1. CyxWiz still ships ArrayFire 3.10.0, so
   the workaround stays for now. The reproducer is in the source repository:
   `scripts/arrayfire_probes/oneapi_slice_index`.
+
+### ArrayFire oneAPI: a real Fourier transform queued behind other work can return garbage
+
+- **Affects:** the oneAPI compute route, ArrayFire 3.10.0. Seen on Intel
+  Iris Xe. OpenCL on the same GPU is not affected.
+- **What happens:** `af::fftR2C` started while earlier work still runs on the
+  device sometimes returns wrong values for its whole batch, without an
+  error. It can also end in "UR_RESULT_ERROR_OUT_OF_RESOURCES" and a reset
+  of the display driver.
+- **Effect in CyxWiz:** none. The Engine waits for the device to finish
+  before each transform on oneAPI.
+- **If you write your own ArrayFire code** for oneAPI: call `af::sync()`
+  before a real transform, or use the complex transform (`af::fft`).
 
 ### ArrayFire OpenCL and oneAPI: an index array that is a slice is read from its start
 

@@ -602,8 +602,9 @@ An exception one of your functions throws becomes the reason the Engine shows
 
 All text is UTF-8. A description with other bytes in it is refused, and the
 reason names the place (*environments[0].name is not UTF-8*): save your source
-files as UTF-8 and build them with `/utf-8` in Visual C++. In a reason or a log
-line such a byte becomes the replacement character.
+files as UTF-8. Visual C++ must be told so with `/utf-8`, which
+`cyxwiz_plugin_folder` sets for the plugin. In a reason or a log line such a
+byte becomes the replacement character.
 
 The Engine calls the functions of these four interfaces from any thread, several
 at once, and while batches step on others: a preview starts beside a training.
@@ -616,7 +617,8 @@ frozen: it does not change within plugin API 1. The function can be called again
 in the same loaded library, also before an earlier start is closed, so keep what
 belongs to a start behind its `self` and not in a static variable. A whole
 plugin in C is `cyxwiz-engine/tests/environment_plugin_c.c` in the Engine's
-repository.
+repository. The file checks its own layout when it is compiled, which needs
+C11 (`/std:c11` in Visual C++) or C++11.
 
 ### `IEnvironmentProvider` (environments for reinforcement learning)
 
@@ -692,6 +694,14 @@ calls a batch; step the copies on your own threads if you like. Every call
 is crash-isolated: a crash comes back as an error instead of ending the Engine.
 `cyxwiz-plugin-check` steps each environment and holds what it does against
 these rules ([What the check asks of an environment](#what-the-check-asks-of-an-environment)).
+
+Every observation, reward and final observation you write is a finite number:
+no NaN and no infinity. The Engine does not repair one, and what reads it
+ends with the reason: `cyxwiz-plugin-check` and **Check task** report it
+(*Finite numbers*), an evaluation ends on a reward that is not finite, and a
+PPO run ends at the update whose gradient it spoils. An environment whose
+simulation can become unstable ends that copy's episode, with an ending of
+its own, before it writes such a number.
 
 <!-- not compiled: a sketch; the full provider is plugins/simulation/mujoco -->
 ```cpp

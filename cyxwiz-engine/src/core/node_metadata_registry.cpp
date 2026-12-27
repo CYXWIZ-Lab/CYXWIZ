@@ -1437,7 +1437,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"val_ratio", "float", "0.1", "Validation fraction", {}, "0-1", "Validation", "Split", false, false},
          {"test_ratio", "float", "0.1", "Held-out test fraction", {}, "0-1", "Test", "Split", false, false},
          parts_of,
-         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. With a Cox Loss (time to event): keep the share of events (1) and censored rows (0) of the Event column in every part, the same for a table in memory and on disk. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
+         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class); the Data Input's rows with an empty label are a group of their own, so a Row Filter or Missing Value step after it can drop or fill them. With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. With a Cox Loss (time to event): keep the share of events (1) and censored rows (0) of the Event column in every part, the same for a table in memory and on disk; rows with no event value are a group of their own, so a step after the Data Input can drop or fill them. So does a graph that trains nothing whose Data Split's rows come through a Cox Model, by the Cox Model's Event column (the Data Input's Event column when a data step makes the Cox Model's), unless the Data Split names its own Event column (then by it) or its own Label Column other than the Cox Model's time and event columns (then by that label's classes, for a classifier after the Split). An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
          {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
          {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false},
@@ -2669,15 +2669,18 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
         "learns from the Train rows when a Data Split marked them (every row otherwise) and appends each row's risk, "
         "the log partial hazard (x - mean) . coefficients: higher means the event is expected sooner. Coefficients "
         "gives one row per feature (coefficient, hazard ratio, standard error, z, p-value); the outcome line gives "
-        "the C-index of the Train rows and of the Validation and Test rows. The Model output feeds a Classic Model "
-        "Predictor, which gives the risk of other rows.", "",
+        "the C-index of the Train rows and of the Validation and Test rows. A feature with one value in every fitted "
+        "row is left out of the fit (coefficient 0, named on the outcome line); only features that are all constant "
+        "are refused. The Model output feeds a Classic Model Predictor, which gives the risk of other rows. Train > "
+        "Cross-validate scores a graph that trains nothing (rows -> Cox Model -> Data Split): each fold fits the Cox "
+        "Model on its own training rows and is scored by the C-index of the rows it holds out.", "",
         {{"Data", PinType::Dataset, true, "Input table with the features, the time column and the event column"}},
         {{"Predictions", PinType::Dataset, true, "Input table plus the risk column (log partial hazard)"},
          {"Model", PinType::Parameters, false, "Fitted Cox model (coefficients and the fitted rows' feature means)"},
          {"Coefficients", PinType::Dataset, false, "One row per feature: coefficient, hazard_ratio, standard_error, z, p_value"}},
         {{"target_col", "column", "", "Time column: the time to the event, or to the end of follow-up for a censored row; a number above 0 on every row", {}, "", "Time column", "Columns", true},
          {"event_column", "column", "", "Event column: 1 = the event happened at that time, 0 = censored (no event yet when follow-up ended)", {}, "", "Event column", "Columns", true},
-         {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time and the event (name the features when the table has a numeric id column)", {}, "", "Feature columns", "Columns"},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time and the event (name the features when the table has a numeric id column). A feature with one value in every fitted row is left out of the fit (coefficient 0) and named on the outcome line", {}, "", "Feature columns", "Columns"},
          {"prediction_col", "string", "risk", "Name of the appended risk column (log partial hazard; higher = the event sooner)", {}, "", "Risk column", "Output"},
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"penalizer", "float", "0.0", "L2 penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x 0.5 x (sum of squared coefficients of the standardised features), so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events", {}, "", "Penalizer (L2)", "Model"},
@@ -2766,9 +2769,11 @@ void NodeMetadataRegistry::InitializeEvaluationNodes() {
         "Holds the settings of Train > Cross-validate: the graph is trained once per fold with fresh weights and scored "
         "on the fold it did not see. The data steps before the Data Split run again in each fold and learn from its "
         "training rows only, so the fold never shapes them. A time-to-event graph (Cox Loss) is scored by each fold's "
-        "C-index, with the best epoch picked on a validation part of its training rows. Repeats draw new folds and "
-        "train them all again. Data passes through unchanged, so Train trains as usual; the fold table is the second "
-        "output after a run.", "",
+        "C-index, with the best epoch picked on a validation part of its training rows. A graph with no loss whose "
+        "Data Split's rows come through a Cox Model trains nothing: each fold fits the Cox Model on its training rows "
+        "and is scored by the C-index of the rows it holds out (no epochs, no validation part). Repeats draw new folds "
+        "and train them all again. Data passes through unchanged, so Train trains as usual; the fold table is the "
+        "second output after a run.", "",
         {{"Data", PinType::Dataset, true, "Data"}},
         {{"Data", PinType::Dataset, true, "The same data, for the rest of the graph"},
          {"Results", PinType::Dataset, false,
@@ -2778,20 +2783,24 @@ void NodeMetadataRegistry::InitializeEvaluationNodes() {
           "Repeats, 1 to 10: each draws new folds (the next seed) and trains every fold again, so the mean leans less on "
           "one draw of the folds. Folds x repeats trainings in all.", {}, ""},
          {"stratified", "bool", "true",
-          "Keep each fold's class shares; for a time-to-event graph, its share of events (stratified by the event column).",
+          "Keep each fold's class shares; for a time-to-event graph, its share of events (stratified by the event column; "
+          "in a Cox Model graph whose data steps make that column, by the Data Input's Event column, and not stratified "
+          "when the Data Input names none).",
           {}, ""},
          {"validation_part", "enum", "auto",
           "Carve a validation part from each fold's training rows (the Data Split's validation share of its training "
           "and validation rows) that picks the best epoch and drives early stopping; the fold is scored with that "
           "epoch's weights. A time-to-event graph's part keeps the event share even with stratified off. auto: on for "
-          "a time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs).",
+          "a time-to-event graph (its best epoch by validation C-index), off for others (they train for their epochs). "
+          "A Cox Model graph that trains nothing has no epochs and no validation part.",
           {"auto", "on", "off"}, ""},
          {"by_strata", "bool", "true",
           "Time to event: score each C-index inside the groups of a strata column (Strata column, else the Cox Loss's), "
           "then average them. Off: one C-index over all the rows.", {}, "", "By strata"},
          {"strata_column", "column", "",
           "Time to event, with By strata on: the column whose groups each C-index is scored inside, then averaged, "
-          "with one score per group in the table. Empty: the Cox Loss's strata column.",
+          "with one score per group in the table. Empty: the Cox Loss's strata column (none for a Cox Model graph that "
+          "trains nothing).",
           {}, "", "Strata column"},
          {"seed", "int", "42", "Seed for the folds (repeat n uses seed + n - 1).", {}, ""},
          {"results_table", "string", "cross_validation_results", "Name the last run's table is published under", {}, ""}},
