@@ -58,8 +58,7 @@ flowchart TB
    `cyxcloud node start`. See
    [Run a storage node](../server-and-cloud/cyxcloud/storage-node.md).
 6. **Open only what each role needs** in each firewall: server nodes their
-   P2P port (50052) to the workstation and their node service (50055) to the
-   server side; storage nodes their shard port (50051) to the server side;
+   P2P port (50052) to the workstation; storage nodes their shard port (50051) to the server side;
    the server side its service ports, or only the front door's. Keep every
    other node port closed. See [Ports](../server-and-cloud/ports.md).
 7. **Check the path**: `cyxwiz-server-daemon --doctor` on each node,
@@ -73,8 +72,8 @@ flowchart TB
 - **Secrets stay on each machine**, readable by their owner only: the P2P
   secret file, storage node keys and access secrets, sign-in files. Never in
   a repository, never in a log or a screenshot.
-- **Keep the lab private.** The node services are not all authenticated and
-  jobs run without a sandbox; see
+- **Keep the lab private.** Jobs run without a sandbox and the traffic to a
+  node is not encrypted; see
   [Security notes](../server-and-cloud/security.md). Do not forward lab
   ports from the internet.
 - **Keep machine details out of shared files.** Host names, addresses,

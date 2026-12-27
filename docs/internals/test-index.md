@@ -776,7 +776,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_daemon_service` | The daemon's own answers to the window, the terminal and the commands, asked through the client they use. | yes |
 | `test_group_worker` | A group worker against a coordinator that follows a script. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
-| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 34 more | yes |
+| `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "The owner's limits decide which jobs a node takes" and 33 more | yes |
 | `test_lent_devices` | What the owner lends decides which path a job trains on: only a checked path, only on a lent device, with the memory the owner gives. | yes |
 | `test_machine_account` | This machine in its owner's account: it registers there once, renews its sign-in with its own key, and is signed out when its owner removes it. | yes |
 | `test_node_commands` | Cyxwiz-node: what each command asks the node, what it prints, and the code it ends with, against a node that answers what the case says. | yes |
@@ -790,7 +790,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_node_status` | How the node says it is doing: one state, why, and what its owner can do. | yes |
 | `test_onnx_loader` | Tests for ONNXLoader class in model_loader.cpp Verifies loading, inference, and resource management for ONNX models. | yes |
 | `test_secret_file` | The P2P secret comes from a file kept to its owner, never the command line. | yes |
-| `test_security` | Tests API key management, rate limiting, audit logging, TLS config | yes |
+| `test_security` | Tests API key management, rate limiting, the Docker wrapper | yes |
 | `test_sign_in_presentation` | The sign-in screen's words and states, checked against the approved mockup. | yes |
 | `test_start_with_computer` | How the system starts the node by itself, and how the node hears that it has to end. | yes |
 

@@ -88,9 +88,7 @@ once you restart the daemon.
   CA's SHA-256 fingerprint.
 - **Separate addresses (development)**: **Central server** and **Sign-in**,
   used only while the server address is empty.
-- **This node's own API**: **HTTP API port**, and **Serve this node's API
-  over TLS** (writes `network.enable_tls`; see
-  [Security notes](../security.md#what-is-not-protected-yet) for what it covers).
+- **This node's own API**: **HTTP API port**.
 
 **Remote Connection**: connect this GUI to a daemon on another machine
 (**Daemon Address**, **TLS Security Settings**). Prefer an ssh tunnel to the daemon's IPC
@@ -130,15 +128,10 @@ network:
   p2p_secret_file: p2p.secret                 # relative to this file's folder
   ipc_address: localhost:50054
   p2p_address: 0.0.0.0:50052
-  node_service_address: 0.0.0.0:50055         # keep its port 3 above p2p_address's: jobs are sent there
   deployment_address: 127.0.0.1:50056
   inference_address: 127.0.0.1:50057
   http_api_address: 127.0.0.1
   http_api_port: 8082
-  enable_tls: false
-  cert_path: ""
-  key_path: ""
-  ca_path: ""
 training:
   enabled: true
   max_concurrent_jobs: 2
@@ -156,7 +149,6 @@ logging:
 | `network.central_server`, `network.auth_api_url` | `localhost:50051`, `http://127.0.0.1:3002/api` | Used only while `cyxwiz_server` is empty |
 | `network.p2p_secret_file` | empty (required) | The file holding the P2P secret. A secret written into the config as `network.p2p_secret` is not read; the daemon logs an error. |
 | `network.*_address`, `network.http_api_port` | as above | The services the daemon opens. `127.0.0.1` answers this machine only, `0.0.0.0` every network; see [Ports](../ports.md) before you open one |
-| `network.enable_tls`, `cert_path`, `key_path`, `ca_path` | off | TLS for the node service (port 50055) |
 | `node.name`, `node.region` | empty | What the Engine's node list shows |
 | `training.enabled` | `true` | `false`: the node refuses every new training job and says so |
 | `training.max_concurrent_jobs` | `2` | How many training jobs the node takes at once; at least 1 |

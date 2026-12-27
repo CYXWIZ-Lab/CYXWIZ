@@ -109,10 +109,6 @@ server address and its own copy of the secret file.
 | `--ipc-address=ADDR` | `localhost:50054` | Where the GUI connects |
 | `--http-port=PORT` | `8082` | The HTTP API for deployed models, on this machine only unless `network.http_api_address` says otherwise |
 | `--inference-addr=ADDR` | `127.0.0.1:50057` | The gRPC inference service |
-| `--tls`, `--tls-cert=`, `--tls-key=`, `--tls-ca=`, `--tls-auto` | off | TLS for the node service (port 50055) only; see [Security notes](../security.md#what-is-not-protected-yet) |
-| `--group-coordinator=ADDR`, `--group-ticket-file=PATH` | | For CyxWiz's own tests of training on several nodes (both or neither). Not a user feature |
-| `--verify-devices` | | Check which devices train correctly, save the result, exit |
-| `--doctor` | | Check whether the node can take jobs, then exit |
 | `--benchmark` | | Measure training throughput on each verified route, save it, exit |
 | `--help` | | Print the options |
 
@@ -249,5 +245,5 @@ on, and the Engine shows "The node's owner stopped this job".
 | The node should start with the computer and does not | `cyxwiz-node service` says what is wrong with the entry; the [log](start-with-the-computer.md#when-the-node-cannot-start) says why a node ended. |
 | The daemon exits: "No P2P secret", or "... can be read by other users; run chmod 600 on it" | Give it the secret file, readable by its owner only. |
 | The daemon exits: "--p2p-secret= puts the secret where every user ... can read it" | Write the secret to a file and pass `--p2p-secret-file=PATH`. |
-| The daemon exits: "Failed to start NodeService gRPC server on 0.0.0.0:50055; is the port in use (another cyxwiz-server-daemon already running)?" | Another daemon owns the node's ports. One daemon per machine: stop the old one by its process id, or keep using it. |
+| The daemon exits: "Failed to start the job service on 0.0.0.0:50052; is the port in use (another cyxwiz-server-daemon already running)?" | Another daemon owns the node's ports. One daemon per machine: stop the old one by its process id, or keep using it. |
 | **Apply** says "The node is not online yet", or the daemon log says "No route to host" | The machine cannot reach the server side (often right after waking from sleep). Your choice is saved, and the node goes online by itself when the server answers. If it stays offline, check the network and the server address. |

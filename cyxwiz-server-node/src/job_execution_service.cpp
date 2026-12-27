@@ -441,14 +441,6 @@ cyxwiz::servernode::core::NodeJob ListedJob(const cyxwiz::protocol::JobConfig& c
 
 }  // namespace
 
-std::string JobExecutionServiceImpl::StartAssignedJob(const cyxwiz::protocol::JobConfig& config) {
-    CleanupStaleJobs();
-    std::lock_guard<std::mutex> lock(jobs_mutex_);
-    if (const auto refusal = RefusalNow(config, "", Moment::Accept)) return refusal.Text();
-    if (!job_executor_ || !job_executor_->ExecuteJobAsync(config)) return "This job already runs on this node.";
-    return {};
-}
-
 grpc::Status JobExecutionServiceImpl::SendJob(
     grpc::ServerContext* context,
     const cyxwiz::protocol::SendJobRequest* request,

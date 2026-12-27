@@ -25,9 +25,6 @@ network:
   # P2P address for Engine connections (training jobs)
   p2p_address: "0.0.0.0:50052"
 
-  # Node service address
-  node_service_address: "0.0.0.0:50055"
-
   # Model deployment, inference (gRPC) and the HTTP API do not check who calls:
   # 127.0.0.1 answers this machine only. Change it only for a network you trust
   # (0.0.0.0 answers every network).
@@ -35,12 +32,6 @@ network:
   inference_address: "127.0.0.1:50057"
   http_api_address: "127.0.0.1"
   http_api_port: 8082
-
-  # TLS settings
-  enable_tls: false
-  cert_path: ""
-  key_path: ""
-  ca_path: ""
 
   # File holding the P2P secret (the central server's jwt.p2p_secret), which
   # validates the Engine's tokens. Relative to this file's folder; keep the file

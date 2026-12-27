@@ -163,14 +163,6 @@ std::vector<DoctorCheck> EvaluateNodeReadiness(const DoctorFacts& facts) {
                          : DoctorCheck{"Central server", DoctorStatus::Warn,
                                        facts.central_server + " not reachable; direct Engine (P2P) jobs still work"});
 
-    if (facts.tls_enabled && !facts.tls_files_present && !facts.tls_auto) {
-        checks.push_back({"TLS", DoctorStatus::Fail, "enabled but the certificate or key file is missing"});
-    } else {
-        checks.push_back({"TLS", DoctorStatus::Ok,
-                          facts.tls_enabled ? (facts.tls_files_present ? "certificate present" : "auto-generated")
-                                            : "off"});
-    }
-
     checks.push_back({"Environment", DoctorStatus::Ok,
                       "build " + facts.build + ", " + facts.capability.environment.os + ", fingerprint " +
                           facts.capability.environment.fingerprint.substr(0, 16)});
@@ -235,12 +227,6 @@ DoctorFacts GatherDoctorFacts(const DoctorOptions& options) {
         facts.central_server_reachable =
             channel->WaitForConnected(std::chrono::system_clock::now() + std::chrono::seconds(3));
     }
-
-    facts.tls_enabled = options.tls_enabled;
-    facts.tls_auto = options.tls_auto;
-    facts.tls_files_present = !options.tls_cert_path.empty() && !options.tls_key_path.empty() &&
-                              std::filesystem::exists(options.tls_cert_path, ec) &&
-                              std::filesystem::exists(options.tls_key_path, ec);
     return facts;
 }
 

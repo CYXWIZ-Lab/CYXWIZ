@@ -66,10 +66,6 @@ public:
     // are told, and no reservation is reported as over.
     void StopServer();
 
-    // Starts a job the central server assigned, if there is room for it beside
-    // the reservations; else says why not.
-    std::string StartAssignedJob(const cyxwiz::protocol::JobConfig& config);
-
     // When the last running reservation ends (Unix time); 0: none runs. With
     // `wait` also one that gets in this moment. Without, it never waits: while
     // the jobs are busy it is the answer of the last time.

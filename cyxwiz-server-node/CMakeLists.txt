@@ -109,7 +109,6 @@ set(DAEMON_SOURCES
     src/core/node_status.cpp
     src/core/node_memory.cpp
     src/node_client.cpp
-    src/node_service.cpp
     src/job_execution_service.cpp
     src/node_server.cpp
     src/job_executor.cpp
@@ -126,8 +125,6 @@ set(DAEMON_SOURCES
     # gRPC InferenceService
     src/inference_handler.cpp
     # Security
-    src/security/tls_config.cpp
-    src/security/audit_logger.cpp
     src/security/docker_manager.cpp
     # P2P Authentication
     src/auth/p2p_jwt_validator.cpp
@@ -460,7 +457,6 @@ if(CYXWIZ_BUILD_TESTS)
         src/core/node_memory.cpp
         src/node_client.cpp
         src/node_doctor.cpp
-        src/node_service.cpp
         src/auth/p2p_jwt_validator.cpp
         ${SHARED_CORE_SOURCES}
     )
@@ -909,8 +905,6 @@ if(CYXWIZ_BUILD_TESTS)
         tests/test_security.cpp
         src/api/api_key_manager.cpp
         src/api/rate_limiter.cpp
-        src/security/tls_config.cpp
-        src/security/audit_logger.cpp
         src/security/docker_manager.cpp
     )
 

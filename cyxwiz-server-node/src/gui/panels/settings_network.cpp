@@ -199,13 +199,6 @@ void SettingsPanel::RenderNetworkTab() {
         config_changed_ = true;
         save_note_.clear();
     }
-    if (ImGui::Checkbox("Serve this node's API over TLS", &config_.enable_tls)) {
-        config_changed_ = true;
-        save_note_.clear();
-    }
-    ImGui::TextColored(muted,
-                       "TLS for this node's own API, not for the connection to CyxWiz (an https:// server "
-                       "address is).");
 
     ImGui::PopTextWrapPos();
 }

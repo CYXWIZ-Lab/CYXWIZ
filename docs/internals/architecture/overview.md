@@ -88,7 +88,6 @@ flowchart TB
   E <-->|JobExecutionService stream| D
   E -->|DataStreamService| C
   D -->|NodeService, JobStatusService,<br/>JobReservationService| S
-  S -->|NodeService.AssignJob| D
   D -->|DataService| C
 ```
 

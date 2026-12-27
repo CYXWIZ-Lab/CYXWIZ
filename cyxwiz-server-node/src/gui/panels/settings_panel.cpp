@@ -117,7 +117,7 @@ void SettingsPanel::SaveChanges() {
     // The CA only changes how the same server is checked: no sign-out.
     const core::NodeConfig before = loaded_;
     const bool ca_changed = config_.server_ca_file != before.server_ca_file;
-    const bool port_changed = config_.http_api_port != before.http_api_port || config_.enable_tls != before.enable_tls;
+    const bool port_changed = config_.http_api_port != before.http_api_port;
     auto& auth = auth::AuthManager::Instance();
     // A sign-in belongs to the server that issued it.
     if (server_changed && auth.IsAuthenticated()) auth.Logout();

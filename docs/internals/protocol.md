@@ -36,7 +36,6 @@ flowchart LR
   E -->|JobExecutionService<br/>DeploymentService| N
   E -->|DataStreamService| C
   N -->|NodeService<br/>JobStatusService<br/>JobReservationService| S
-  S -->|NodeService.AssignJob| N
   N -->|DataService| C
   G -->|DaemonService| N
 ```
@@ -54,7 +53,7 @@ is still pending. A late reply cannot change a newer sign-in.
 | --- | --- | --- | --- | --- |
 | `common.proto` | `cyxwiz.protocol` | (messages only) | | |
 | `job.proto` | `cyxwiz.protocol` | `JobService` | CyxWiz server | Engine (`network/grpc_client.cpp`) |
-| `node.proto` | `cyxwiz.protocol` | `NodeService` | CyxWiz server (registration, heartbeat, reports); server node (`AssignJob`, `node_service.h`) | Server node (`node_client.cpp`); CyxWiz server |
+| `node.proto` | `cyxwiz.protocol` | `NodeService` | CyxWiz server (registration, heartbeat, reports) | Server node (`node_client.cpp`) |
 | `node.proto` | `cyxwiz.protocol` | `NodeDiscoveryService` | CyxWiz server | Engine (`grpc_client.cpp`) |
 | `node.proto` | `cyxwiz.protocol` | `JobStatusService` | CyxWiz server | Server node (`node_client.cpp`) |
 | `reservation.proto` | `cyxwiz.protocol` | `JobReservationService` | CyxWiz server | Engine (`network/reservation_client.cpp`), server node (`node_client.cpp`) |
@@ -116,8 +115,9 @@ Disconnecting from a node closes the stream but keeps the reservation;
 releasing it ends the reservation.
 
 **Nodes** (`node.proto`): the node calls `RegisterNode`, `Heartbeat`,
-`ReportProgress`, `ReportCompletion` and `NotifyJobAccepted`; the server
-calls the node's `AssignJob`. The Engine finds nodes with `FindNodes`,
+`ReportProgress`, `ReportCompletion` and `NotifyJobAccepted`. `AssignJob` is
+still declared, but no node serves it: jobs come from the Engine that reserved
+the node. The Engine finds nodes with `FindNodes`,
 `ListNodes` and `GetNodeInfo`.
 
 **Jobs** (`job.proto`): `SubmitJob`, `GetJobStatus`, `StreamJobUpdates`,
@@ -150,7 +150,6 @@ the node's configuration file:
 | --- | --- |
 | 50052 | `JobExecutionService` (Engine connections) |
 | 50054 | `DaemonService` (IPC; on `localhost` by default) |
-| 50055 | `NodeService` (job assignment) |
 | 50056 | `DeploymentService` (this machine only by default) |
 | 50057 | `InferenceService` (this machine only by default) |
 | 8082 | HTTP REST API for deployed models (this machine only by default) |

@@ -159,10 +159,6 @@ public:
     // afterwards.
     bool RefreshAuthTokenIfDue();
 
-    // Callback for when Central Server connection is lost
-    using ConnectionLostCallback = std::function<void()>;
-    void SetConnectionLostCallback(ConnectionLostCallback callback) { connection_lost_callback_ = callback; }
-
     // ========================================================================
     // Job Status Reporting (Server Node → Central Server)
     // ========================================================================
@@ -282,9 +278,6 @@ private:
     // Current status
     std::vector<std::string> active_jobs_;
     std::mutex jobs_mutex_;
-
-    // Callback for connection lost events
-    ConnectionLostCallback connection_lost_callback_;
 };
 
 } // namespace servernode

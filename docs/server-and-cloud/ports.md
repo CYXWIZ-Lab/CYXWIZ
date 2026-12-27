@@ -28,7 +28,6 @@ or by the daemon's options.
 | --- | --- | --- | --- | --- |
 | 50052 | `0.0.0.0` | P2P job service: training jobs and their data | The Engine of the user who reserved the node | **Yes**, to the Engines that train here |
 | 50054 | `localhost` | IPC for the GUI and the commands | `cyxwiz-server-gui` and `cyxwiz-node` on this machine | No |
-| 50055 | `0.0.0.0` | Node service: job assignments | The central server | Only to the central server |
 | 50056 | `127.0.0.1` | Model deployment (gRPC) | **Deploy > Deploy to Server Node...** in an Engine on this machine | No: no sign-in is checked |
 | 50057 | `127.0.0.1` | Inference (gRPC) | Clients of deployed models on this machine | No: no sign-in is checked |
 | 8082 | `127.0.0.1` | [HTTP API](server-node/http-api.md) for deployed models | Clients of deployed models on this machine | No: no key is checked |

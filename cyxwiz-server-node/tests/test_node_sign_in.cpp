@@ -156,8 +156,6 @@ TEST_CASE("The node knows when its server is away, and says it once", "[sign_in]
         NodeClient node(central->Address(), "node-1");
         node.SetAuthApiUrl("http://127.0.0.1:1/api");
         CHECK(node.Link().state == Link::NotJoined);
-        std::atomic<int> lost{0};
-        node.SetConnectionLostCallback([&] { ++lost; });
         node.SetAuthToken(ada);
         REQUIRE(node.TakePart({}));
         CHECK(node.Link().state == Link::Connected);
@@ -171,7 +169,6 @@ TEST_CASE("The node knows when its server is away, and says it once", "[sign_in]
         const auto since = node.Link().since;
         std::this_thread::sleep_for(std::chrono::milliseconds(2500));
         CHECK(node.Link().since == since);
-        CHECK(lost == 1);
 
         central = std::make_unique<RunningCentral>(port);
         REQUIRE(central->server);

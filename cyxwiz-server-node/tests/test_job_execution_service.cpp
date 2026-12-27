@@ -24,7 +24,6 @@
 #include "../../cyxwiz-engine/tests/route_qualification_test_fixture.h"
 #include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 #include "../src/node_client.h"
-#include "../src/node_service.h"
 #include "core/jwt_expiry.h"
 #include <httplib.h>
 #include "core/job_admission.h"
@@ -1043,7 +1042,7 @@ TEST_CASE("A later job of a reservation goes on after a lost connection", "[p2p]
         JobConfig someone_elses;
         someone_elses.set_job_id("not_held");
         someone_elses.set_job_type(JOB_TYPE_TRAINING);
-        CHECK(test.service->StartAssignedJob(someone_elses).find("Node at capacity") != std::string::npos);
+        CHECK(SendJobAs(test, someone_elses).find("Node at capacity") != std::string::npos);
         REQUIRE(SendJobAs(test, other, "held") == "");
         grpc::Status status;
         const auto updates = RunAsEngine(test, "held_3", other_files, status);
@@ -1236,26 +1235,7 @@ TEST_CASE("The node's owner stops a job before it starts, its data already there
     CHECK(Listed("never_starts").started_at == 0);
 }
 
-TEST_CASE("The owner stops a job from the central server", "[p2p][job]") {
-    JobExecutionServiceTest test;
-    RemoteGraphJob files;
-    auto config = FreshRemoteJob("assigned_stop", 500, files, kLongEpochs);
-    config.set_dataset_uri("file://" + (files.work / "tokens.parquet").generic_string());
-    REQUIRE(test.service->StartAssignedJob(config) == "");
-    for (int i = 0; i < 1500 && Listed("assigned_stop").progress == 0.0; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    CHECK(ListedState("assigned_stop") == "training");
-    CHECK(Listed("assigned_stop").reservation.empty());
-    REQUIRE(test.service->StopForOwner("assigned_stop"));
-    for (int i = 0; i < 1500 && ListedState("assigned_stop") == "training"; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    CHECK(ListedState("assigned_stop") == "stopped: It was stopped on this node.");
-    CHECK(KeptACheckpoint("assigned_stop"));
-}
-
-TEST_CASE("Every job counts from the moment it is accepted, whoever sends it", "[p2p][job]") {
+TEST_CASE("Every job counts from the moment it is accepted", "[p2p][job]") {
     namespace core = cyxwiz::servernode::core;
     JobExecutionServiceTest test;
     RestoreJobLimits restore;
@@ -1274,38 +1254,24 @@ TEST_CASE("Every job counts from the moment it is accepted, whoever sends it", "
         config.set_estimated_memory(gigabytes * kGigabyte);
         return config;
     };
-    const auto assigned = [&](const JobConfig& config) {
-        cyxwiz::servernode::NodeServiceImpl node(
-            [&](const JobConfig& c) { return test.service->StartAssignedJob(c); }, "test_node");
-        AssignJobRequest request;
-        AssignJobResponse response;
-        *request.mutable_job() = config;
-        REQUIRE(node.AssignJob(nullptr, &request, &response).ok());
-        CHECK(response.accepted() == !response.has_error());
-        return response.accepted() ? std::string() : response.error().message();
-    };
-
     // Accepted, and nothing trains yet
     REQUIRE(SendJobAs(test, job("counts_1", 5)) == "");
     SECTION("its memory") {
         CHECK(SendJobAs(test, job("counts_2", 5)).find("beside the ones it has") != std::string::npos);
         CHECK(ListedState("counts_2").find("failed: ") == 0);
         CHECK(ListedState("counts_2").find("beside the ones it has") != std::string::npos);
-        CHECK(assigned(job("counts_3", 5)).find("beside the ones it has") != std::string::npos);
         CHECK(SendJobAs(test, job("counts_2", 1)) == "");
         CHECK(ListedState("counts_2") == "waiting");
     }
     SECTION("its place") {
         cyxwiz::servernode::SetJobLimits(true, 1);
         CHECK(SendJobAs(test, job("counts_2", 1)).find("Node at capacity") != std::string::npos);
-        CHECK(assigned(job("counts_3", 1)).find("Node at capacity") != std::string::npos);
         // Its own reservation takes it over
         CHECK(SendJobAs(test, job("counts_1b", 5), "counts_1") == "");
         CHECK(ListedState("counts_1") == "stopped: Its Engine sent it again, or another one in its place.");
     }
     SECTION("its id") {
         CHECK(SendJobAs(test, job("counts_1", 1), "someone_else").find("in another reservation") != std::string::npos);
-        CHECK(assigned(job("counts_1", 1)).find("in another reservation") != std::string::npos);
         CHECK(ListedState("counts_1") == "waiting");
     }
 }
@@ -2433,13 +2399,6 @@ TEST_CASE("Doctor judges whether the node can take training jobs", "[doctor]") {
         const auto result = cyxwiz::servernode::EvaluateNodeReadiness(facts);
         CHECK(status_of(result, "Central server") == DoctorStatus::Warn);
         CHECK(cyxwiz::servernode::NodeIsReady(result));
-    }
-    SECTION("TLS without certificate files fails unless auto-generated") {
-        auto facts = ready;
-        facts.tls_enabled = true;
-        CHECK(status_of(cyxwiz::servernode::EvaluateNodeReadiness(facts), "TLS") == DoctorStatus::Fail);
-        facts.tls_auto = true;
-        CHECK(status_of(cyxwiz::servernode::EvaluateNodeReadiness(facts), "TLS") == DoctorStatus::Ok);
     }
 }
 

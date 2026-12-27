@@ -56,7 +56,6 @@
 #include "device_check.h"
 #include "device_verification.h"
 #include "node_doctor.h"
-#include "node_service.h"
 #include "job_execution_service.h"
 #include "core/backend_manager.h"
 #include "core/metrics_collector.h"
@@ -67,8 +66,6 @@
 #include "job_limits.h"
 #include "node_data_dir.h"
 #include "ipc/daemon_service.h"
-#include "security/tls_config.h"
-#include "security/audit_logger.h"
 #include "http/openai_api_server.h"
 #include "inference_handler.h"
 
@@ -101,11 +98,6 @@ void PrintUsage(const char* program) {
               << "                       https://HOST:PORT); with --group-ticket-file\n"
               << "  --group-ticket-file=PATH File holding this node's ticket for that group; keep it to its\n"
               << "                       owner (chmod 600)\n"
-              << "  --tls                Enable TLS for gRPC servers\n"
-              << "  --tls-cert=PATH      Path to TLS certificate file\n"
-              << "  --tls-key=PATH       Path to TLS private key file\n"
-              << "  --tls-ca=PATH        Path to CA certificate (enables mutual TLS)\n"
-              << "  --tls-auto           Auto-generate self-signed certificate if none exists\n"
               << "  --benchmark          Measure training throughput on each verified route, save it, exit\n"
               << "  --verify-devices     Check which devices train correctly, save the result, exit\n"
               << "                       (needed once, and again after a graphics driver update)\n"
@@ -129,7 +121,6 @@ struct DaemonConfig {
     std::string benchmark_out;
     std::string ipc_address;
     std::string p2p_address;
-    std::string node_service_address;
     std::string deployment_address;
     std::string inference_address;
     std::string central_server;
@@ -144,18 +135,12 @@ struct DaemonConfig {
     std::string p2p_secret_file;
     bool p2p_secret_on_command_line = false;  // --p2p-secret=: refused
     std::string p2p_secret;                   // read from p2p_secret_file
-    bool enable_tls = false;
-    std::string tls_cert_path;
-    std::string tls_key_path;
-    std::string tls_ca_path;
-    bool tls_auto = false;
     std::vector<std::string> options;  // those of a running node as they were given, without --config
 
     // Initialize from NodeConfig
     void LoadFromNodeConfig(const cyxwiz::servernode::core::NodeConfig& cfg) {
         ipc_address = cfg.ipc_address;
         p2p_address = cfg.p2p_address;
-        node_service_address = cfg.node_service_address;
         deployment_address = cfg.deployment_address;
         inference_address = cfg.inference_address;
         central_server = cfg.CentralAddress();
@@ -163,10 +148,6 @@ struct DaemonConfig {
         http_address = cfg.http_api_address;
         http_port = cfg.http_api_port;
         p2p_secret_file = cfg.p2p_secret_file;
-        enable_tls = cfg.enable_tls;
-        tls_cert_path = cfg.cert_path;
-        tls_key_path = cfg.key_path;
-        tls_ca_path = cfg.ca_path;
     }
 };
 
@@ -397,10 +378,6 @@ int RunBenchmarkCommand(const char* argv0) {
 int RunDoctorCommand(const DaemonConfig& config) {
     cyxwiz::servernode::DoctorOptions options;
     options.central_server = config.central_server;
-    options.tls_enabled = config.enable_tls;
-    options.tls_auto = config.tls_auto;
-    options.tls_cert_path = config.tls_cert_path;
-    options.tls_key_path = config.tls_key_path;
     const auto checks = cyxwiz::servernode::EvaluateNodeReadiness(cyxwiz::servernode::GatherDoctorFacts(options));
     std::cout << "\nCyxWiz Server Node readiness\n";
     for (const auto& check : checks) {
@@ -441,16 +418,6 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             config.group_ticket_file = argv[i] + 20;
         } else if (std::strncmp(argv[i], "--group-ticket=", 15) == 0) {
             config.group_ticket_on_command_line = true;
-        } else if (std::strcmp(argv[i], "--tls") == 0) {
-            config.enable_tls = true;
-        } else if (std::strncmp(argv[i], "--tls-cert=", 11) == 0) {
-            config.tls_cert_path = argv[i] + 11;
-        } else if (std::strncmp(argv[i], "--tls-key=", 10) == 0) {
-            config.tls_key_path = argv[i] + 10;
-        } else if (std::strncmp(argv[i], "--tls-ca=", 9) == 0) {
-            config.tls_ca_path = argv[i] + 9;
-        } else if (std::strcmp(argv[i], "--tls-auto") == 0) {
-            config.tls_auto = true;
         } else if (std::strcmp(argv[i], "--benchmark") == 0) {
             config.run_benchmark = true;
         } else if (std::strcmp(argv[i], "--doctor") == 0) {
@@ -538,11 +505,6 @@ int main(int argc, char** argv) {
         daemon_config.p2p_secret_file =
             (std::filesystem::path(config_path).parent_path() / daemon_config.p2p_secret_file).string();
     }
-    if (cli_config.enable_tls) daemon_config.enable_tls = true;
-    if (!cli_config.tls_cert_path.empty()) daemon_config.tls_cert_path = cli_config.tls_cert_path;
-    if (!cli_config.tls_key_path.empty()) daemon_config.tls_key_path = cli_config.tls_key_path;
-    if (!cli_config.tls_ca_path.empty()) daemon_config.tls_ca_path = cli_config.tls_ca_path;
-    if (cli_config.tls_auto) daemon_config.tls_auto = true;
     daemon_config.run_benchmark = cli_config.run_benchmark;
     daemon_config.run_doctor = cli_config.run_doctor;
     daemon_config.verify_devices = cli_config.verify_devices;
@@ -620,70 +582,6 @@ int main(int argc, char** argv) {
     spdlog::info("P2P service: {}", daemon_config.p2p_address);
     spdlog::info("Central server: {}", daemon_config.central_server);
 
-    // Initialize TLS if enabled
-    std::shared_ptr<grpc::ServerCredentials> server_credentials;
-    auto& tls_manager = cyxwiz::servernode::security::TLSManager::Instance();
-
-    if (daemon_config.enable_tls || daemon_config.tls_auto) {
-        spdlog::info("TLS enabled, initializing...");
-
-        // Auto-generate self-signed cert if requested and no certs provided
-        if (daemon_config.tls_auto &&
-            (daemon_config.tls_cert_path.empty() || daemon_config.tls_key_path.empty())) {
-
-            std::string default_cert = "cyxwiz-daemon.crt";
-            std::string default_key = "cyxwiz-daemon.key";
-
-            // Check if certs already exist
-            std::ifstream cert_test(default_cert);
-            if (!cert_test.good()) {
-                spdlog::info("Auto-generating self-signed TLS certificate...");
-                if (cyxwiz::servernode::security::TLSConfig::GenerateSelfSigned(
-                        default_cert, default_key, "cyxwiz-daemon", 365)) {
-                    spdlog::info("Self-signed certificate generated");
-                    daemon_config.tls_cert_path = default_cert;
-                    daemon_config.tls_key_path = default_key;
-                } else {
-                    spdlog::error("Failed to generate self-signed certificate");
-                    spdlog::warn("Falling back to insecure mode");
-                    daemon_config.enable_tls = false;
-                }
-            } else {
-                spdlog::info("Using existing certificate: {}", default_cert);
-                daemon_config.tls_cert_path = default_cert;
-                daemon_config.tls_key_path = default_key;
-            }
-        }
-
-        // Load TLS config if we have cert paths
-        if (!daemon_config.tls_cert_path.empty() && !daemon_config.tls_key_path.empty()) {
-            if (tls_manager.Initialize(daemon_config.tls_cert_path,
-                                       daemon_config.tls_key_path,
-                                       daemon_config.tls_ca_path)) {
-                server_credentials = tls_manager.GetConfig().GetServerCredentials();
-                spdlog::info("TLS initialized successfully");
-
-                // Log audit event
-                cyxwiz::servernode::security::AuditLogger::Instance().Log(
-                    cyxwiz::servernode::security::AuditEvent::TLS_ENABLED,
-                    "system", "daemon", true, "TLS enabled for gRPC servers");
-            } else {
-                spdlog::error("Failed to initialize TLS - falling back to insecure mode");
-                daemon_config.enable_tls = false;
-
-                cyxwiz::servernode::security::AuditLogger::Instance().Log(
-                    cyxwiz::servernode::security::AuditEvent::INVALID_CERTIFICATE,
-                    "system", "daemon", false, "TLS initialization failed");
-            }
-        }
-    }
-
-    // Use insecure credentials if TLS not configured
-    if (!server_credentials) {
-        server_credentials = grpc::InsecureServerCredentials();
-        spdlog::warn("Running gRPC servers WITHOUT TLS encryption");
-    }
-
     try {
         // Initialize BackendManager first - this sets up MetricsCollector, ConfigManager, etc.
         // with the settings the daemon runs with (the file, then the command line)
@@ -732,12 +630,6 @@ int main(int argc, char** argv) {
         p2p_service->Initialize(job_executor, daemon_config.central_server,
                               node_id, daemon_config.p2p_secret);
 
-        // Create NodeServiceImpl
-        auto node_service = std::make_unique<cyxwiz::servernode::NodeServiceImpl>(
-            [&p2p_service](const cyxwiz::protocol::JobConfig& job) { return p2p_service->StartAssignedJob(job); },
-            node_id
-        );
-
         // The central server, as this node knows it. It goes online once the ports
         // are its own (StartHeartbeat below).
         auto node_client = std::make_shared<cyxwiz::servernode::NodeClient>(
@@ -746,15 +638,6 @@ int main(int argc, char** argv) {
         );
         node_client->SetAuthApiUrl(daemon_config.auth_api_url);
         node_client->RememberIn(node_memory);
-
-        // Set up callback to clear pending jobs when Central Server connection is lost
-        auto* node_service_ptr = node_service.get();
-        node_client->SetConnectionLostCallback([node_service_ptr]() {
-            spdlog::warn("Central Server connection lost - clearing pending P2P jobs");
-            if (node_service_ptr) {
-                node_service_ptr->ClearAllPendingJobs();
-            }
-        });
 
         // Job outcomes and the reservation end reach the Central Server
         // through this client (TOFIX118 gap 1).
@@ -805,34 +688,9 @@ int main(int argc, char** argv) {
         // What was lent before counts again before the first job can come
         daemon_service->GoOn();
 
-        // Create gRPC server for NodeService
-        grpc::ServerBuilder node_service_builder;
-        cyxwiz::servernode::core::ListenExclusively(node_service_builder,
-            daemon_config.node_service_address,
-            server_credentials
-        );
-        node_service_builder.RegisterService(node_service.get());
-        auto node_grpc_server = node_service_builder.BuildAndStart();
-
-        if (!node_grpc_server) {
-            spdlog::error("Failed to start NodeService gRPC server on {}; is the port in use "
-                          "(another cyxwiz-server-daemon already running)?",
-                          daemon_config.node_service_address);
-            cyxwiz::Shutdown();
-            return 1;
-        }
-        spdlog::info("NodeService started on {}", daemon_config.node_service_address);
-        // The central server knows the P2P port only, and sends its jobs 3 above it
-        if (const int expected = cyxwiz::servernode::core::PortOf(daemon_config.p2p_address) + 3;
-            cyxwiz::servernode::core::PortOf(daemon_config.node_service_address) != expected) {
-            spdlog::warn("network.node_service_address: the central server sends jobs to port {}, 3 above "
-                         "network.p2p_address; none it assigns will arrive at {}",
-                         expected, daemon_config.node_service_address);
-        }
-
         if (!p2p_service->StartServer(daemon_config.p2p_address)) {
-            spdlog::error("Failed to start P2P JobExecutionService");
-            node_grpc_server->Shutdown();
+            spdlog::error("Failed to start the job service on {}; is the port in use (another "
+                          "cyxwiz-server-daemon already running)?", daemon_config.p2p_address);
             cyxwiz::Shutdown();
             return 1;
         }
@@ -868,7 +726,6 @@ int main(int argc, char** argv) {
                 spdlog::error("Failed to start the {}", failed);
                 stop_model_services();
                 p2p_service->StopServer();
-                node_grpc_server->Shutdown();
                 cyxwiz::Shutdown();
                 return 1;
             }
@@ -879,7 +736,6 @@ int main(int argc, char** argv) {
             spdlog::error("Failed to start IPC daemon service");
             stop_model_services();
             p2p_service->StopServer();
-            node_grpc_server->Shutdown();
             cyxwiz::Shutdown();
             return 1;
         }
@@ -895,7 +751,6 @@ int main(int argc, char** argv) {
         spdlog::info("Server Daemon is ready!");
         spdlog::info("  IPC service (GUI):    {}", daemon_config.ipc_address);
         spdlog::info("  P2P service (Engine): {}", daemon_config.p2p_address);
-        spdlog::info("  Node service:         {}", daemon_config.node_service_address);
         if (node_config.deployment_enabled) {
             spdlog::info("  Deployment endpoint:  {}", daemon_config.deployment_address);
             spdlog::info("  HTTP REST API:        http://{}:{}", daemon_config.http_address, daemon_config.http_port);
@@ -918,7 +773,6 @@ int main(int argc, char** argv) {
                              "to close it.", what, *address, setting, *closed_address);
             }
         }
-        spdlog::info("  TLS encryption:       {}", tls_manager.IsEnabled() ? "ENABLED" : "DISABLED");
         spdlog::info("========================================");
 
         // A training group, when the operator named one. The node's device is
@@ -973,9 +827,6 @@ int main(int argc, char** argv) {
 
         spdlog::info("Stopping the model services...");
         stop_model_services();
-        // With a limit: it waits for every connection to close, and an idle one can stay open
-        spdlog::info("Stopping NodeService gRPC server...");
-        node_grpc_server->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(2));
 
         // Last: who asked for the node's end sees by it that the ports are free, the
         // checkpoints there and the node's file written

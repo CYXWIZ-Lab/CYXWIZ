@@ -29,7 +29,6 @@ command line can change each address.
 | --- | --- | --- | --- |
 | 50052 | P2P job service: the Engine connects here to send a job | `0.0.0.0` | Yes: a reservation token signed with the P2P secret |
 | 50054 | IPC for the node's own GUI | `localhost` | No (local only) |
-| 50055 | Node service: job assignment | `0.0.0.0` | **No** |
 | 50056 | Deployment service | `127.0.0.1` | No (local only) |
 | 50057 | Inference service (gRPC) | `127.0.0.1` | No (local only) |
 | 8082 | Inference REST API | `127.0.0.1` | No (local only) |
@@ -71,48 +70,37 @@ if another daemon holds them.
 
 State these to anyone who sends jobs to your node:
 
-- **The node service (50055) does not check who is calling.** A client that
-  can reach it can submit a job; the node accepts an assignment even when the
-  node id in it does not match.
 - **The deployment service (50056) and inference services (50057, 8082) do
-  not check who is calling either.** They answer this machine only, unless
+  not check who is calling.** They answer this machine only, unless
   you set their address to a network; the daemon's log then warns at start.
 - **The REST API checks no API key**, and it answers requests from any web
   origin (`Access-Control-Allow-Origin: *`). `deployment.enabled: false` keeps
   it, model deployment and inference closed.
-- **TLS covers the node service only.** `--tls` (or `network.enable_tls`)
-  encrypts port 50055. The P2P, deployment and inference services
-  always run without TLS, so jobs, data and tokens to and from the node travel
-  unencrypted. If the certificate cannot be loaded, the daemon falls back to
-  no TLS and logs "Running gRPC servers WITHOUT TLS encryption".
+- **The node's own ports have no TLS**, so jobs, data and tokens to and from
+  the node travel unencrypted.
 - **No sandbox.** Jobs run inside the daemon's process with the daemon's
   user rights. Jobs are graph descriptions and data, not code: a node cannot
   run C++ plugin or Python nodes from a job ("the Server Node cannot run
   extension nodes yet").
-- **The audit log records TLS events only**, and only when an audit file is
-  set.
 
 ## Harden the node now
 
 1. **Run the daemon as its own, unprivileged user.** Never as an
    administrator or root. Give that user only the node's folders.
 2. **Firewall everything but the P2P port.** Allow inbound 50052 only from the
-   networks your Engine users connect from, and 50055 only from the central
-   server. The other ports answer this machine only; if you serve models to a
-   network you control, open them only to that network.
+   networks your Engine users connect from. The other ports answer this
+   machine only; if you serve models to a network you control, open them only
+   to that network.
 3. **Keep the IPC port local.** Leave `--ipc-address` at `localhost:50054`.
 4. **Protect the secret file.** Readable by the daemon's user only
    (`chmod 600` on Linux and macOS; on Windows, restrict the file's
    permissions to that user). Rotate it with the central server's operator
    if it may have leaked.
-5. **Optional: turn on TLS** for the node service with `--tls`,
-   `--tls-cert=` and `--tls-key=` (and `--tls-ca=` for mutual TLS). Check the
-   log for "TLS initialized successfully".
-6. **Check the machine** with `cyxwiz-server-daemon --doctor` before you lend
+5. **Check the machine** with `cyxwiz-server-daemon --doctor` before you lend
    it, and keep the node on the newest release (see
    [Support and versions](../about/support-and-versioning.md)).
-7. **Watch the daemon's log** for refused tokens ("Invalid or expired auth
-   token", "SendJob rejected") and for job assignments you did not expect.
+6. **Watch the daemon's log** for refused tokens ("Invalid or expired auth
+   token", "SendJob rejected").
 
 The deployment and inference services start with every daemon; the
 `deployment.enabled` setting does not stop them.

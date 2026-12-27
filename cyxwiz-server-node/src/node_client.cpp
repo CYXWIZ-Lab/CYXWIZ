@@ -932,8 +932,6 @@ void NodeClient::HeartbeatLoop() {
             online = true;
             said.Over();
         } else {
-            // Its owner took it out, or a group has it: that is no lost connection
-            if (online && takes_part_ && !NodeInGroup() && connection_lost_callback_) connection_lost_callback_();
             online = false;
             const auto link = this->Link();
             const auto now = static_cast<std::int64_t>(std::time(nullptr));

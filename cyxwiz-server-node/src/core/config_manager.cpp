@@ -27,15 +27,10 @@ void ForEachSetting(Visit&& visit, Config&... c) {
     visit("network", "auth_api_url", c.auth_api_url...);
     visit("network", "ipc_address", c.ipc_address...);
     visit("network", "p2p_address", c.p2p_address...);
-    visit("network", "node_service_address", c.node_service_address...);
     visit("network", "deployment_address", c.deployment_address...);
     visit("network", "inference_address", c.inference_address...);
     visit("network", "http_api_address", c.http_api_address...);
     visit("network", "http_api_port", c.http_api_port...);
-    visit("network", "enable_tls", c.enable_tls...);
-    visit("network", "cert_path", c.cert_path...);
-    visit("network", "key_path", c.key_path...);
-    visit("network", "ca_path", c.ca_path...);
     visit("network", "p2p_secret_file", c.p2p_secret_file...);
 
     visit("training", "enabled", c.training_enabled...);
