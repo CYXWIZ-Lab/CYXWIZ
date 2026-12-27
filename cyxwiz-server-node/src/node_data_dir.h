@@ -89,6 +89,12 @@ inline std::filesystem::path NodeJobModelDir(const std::string& job_id) {
 // How long a job that did not finish can still go on from its checkpoints here.
 inline constexpr std::chrono::hours kNodeCheckpointsKept{24 * 7};
 
+// The job came back: its checkpoints are not among those that nobody comes back for.
+inline void UseJobCheckpoints(const std::string& job_id) {
+    std::error_code none_yet;
+    std::filesystem::last_write_time(NodeJobCheckpointDir(job_id), std::filesystem::file_time_type::clock::now(), none_yet);
+}
+
 // Deletes checkpoints nobody came back for. `starting`: no job runs yet, so
 // what a crash left of fetched data and models belongs to no job any more.
 inline void DeleteLeftoversOfJobs(const std::filesystem::path& root, bool starting) {

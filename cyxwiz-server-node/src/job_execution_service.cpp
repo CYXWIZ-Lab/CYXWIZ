@@ -38,6 +38,7 @@ using cyxwiz::servernode::MakeJobTiming;
 using cyxwiz::servernode::NodeJobDataDir;
 using cyxwiz::servernode::NodeJobModelDir;
 using cyxwiz::servernode::NodeJobPhases;
+using cyxwiz::servernode::UseJobCheckpoints;
 
 JobExecutionServiceImpl::JobExecutionServiceImpl() {
     // Initialize node capabilities
@@ -916,6 +917,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         training_error = "the job's earlier run on this node has not stopped yet; send it again";
         failure = cyxwiz::TrainingFailureKind::Internal;
     }
+    UseJobCheckpoints(current_job_id);  // now, and again when its data has arrived
     if (job_ready && run_config.dataset_uri().rfind("remote://", 0) == 0) {
         jobs_here.LoadsData(current_job_id);
         job_data_dir = NodeJobDataDir(current_job_id);

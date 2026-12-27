@@ -1100,9 +1100,16 @@ TEST_CASE("A job sent again while its data arrives", "[p2p][resume]") {
     JobExecutionServiceTest test;
     RemoteGraphJob files;
     const auto config = FreshRemoteJob("sent_early", 2, files);
+    // Its checkpoints are kept from now on, however long the data takes
+    namespace fs = std::filesystem;
+    const auto checkpoints = cyxwiz::servernode::NodeJobCheckpointDir("sent_early");
+    const auto oldest = fs::file_time_type::clock::now() - cyxwiz::servernode::kNodeCheckpointsKept;
+    fs::create_directories(checkpoints);
+    fs::last_write_time(checkpoints, oldest - std::chrono::hours(1));
     REQUIRE(SendJobAs(test, config) == "");
     EngineStream first(test, "sent_early");
     REQUIRE(first.AsksForData());  // and no answer
+    CHECK(fs::last_write_time(checkpoints) > oldest);
     CHECK(ListedState("sent_early") == "loading data");
 
     REQUIRE(SendJobAs(test, config) == "");
@@ -1740,27 +1747,29 @@ TEST_CASE("Nodes that share a folder clean it only when they are alone", "[job][
         CHECK(cleaned == 1);
     }
 
-    // Who comes while it is cleaned waits, and does not clean what was just made
-    std::atomic<bool> second_there{false};
-    std::thread second;
-    std::unique_ptr<FolderUse> second_use;
-    const FolderUse alone(folder, [&] {
-        second = std::thread([&] {
-            second_use = std::make_unique<FolderUse>(folder, clean);
-            second_there = true;
+    {
+        // Who comes while it is cleaned waits, and does not clean what was just made
+        std::atomic<bool> second_there{false};
+        std::thread second;
+        std::unique_ptr<FolderUse> second_use;
+        const FolderUse alone(folder, [&] {
+            second = std::thread([&] {
+                second_use = std::make_unique<FolderUse>(folder, clean);
+                second_there = true;
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            CHECK_FALSE(second_there);
         });
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        CHECK_FALSE(second_there);
-    });
-    second.join();
-    CHECK(alone.Cleaned());
-    CHECK_FALSE(second_use->Cleaned());
-    second_use.reset();
+        second.join();
+        CHECK(alone.Cleaned());
+        CHECK_FALSE(second_use->Cleaned());
+    }
 
     // A folder that cannot be: nothing is cleaned
     std::ofstream(folder / "a file") << "x";
     CHECK_FALSE(FolderUse(folder / "a file" / "below", clean).Cleaned());
     CHECK(cleaned == 1);
+    CHECK(fs::remove_all(folder) > 0);
 }
 
 TEST_CASE("JobExecutionService - Multiple Concurrent Jobs", "[p2p][concurrent]") {

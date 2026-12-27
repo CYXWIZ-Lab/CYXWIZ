@@ -525,8 +525,7 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
     // job's "resume_checkpoint_every_steps", default 500). A job that already
     // has checkpoints (re-sent after a node restart or reconnect) resumes.
     const auto checkpoint_dir = NodeJobCheckpointDir(job_id);
-    std::error_code none_yet;  // in use again: not one of those that nobody came back for
-    std::filesystem::last_write_time(checkpoint_dir, std::filesystem::file_time_type::clock::now(), none_yet);
+    UseJobCheckpoints(job_id);
     request.resume_checkpoint_root = checkpoint_dir.string();
     request.resume_checkpoint_every_steps = 500;
     for (const auto& [key, value] : config.hyperparameters()) {

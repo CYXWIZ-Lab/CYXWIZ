@@ -394,6 +394,15 @@ int RunDoctorCommand(const DaemonConfig& config) {
     return ready ? 0 : 1;
 }
 
+// An unknown word for the log. Only an option's name is repeated: the rest may be a
+// secret that was given in the wrong form.
+std::string UnknownOption(const std::string& word) {
+    const std::string name = word.substr(0, word.find('='));
+    const bool plain = name.size() > 2 && name.rfind("--", 0) == 0 &&
+                       name.find_first_not_of("abcdefghijklmnopqrstuvwxyz-") == std::string::npos;
+    return plain ? "This node has no option " + name : "One of the words this node was started with is no option";
+}
+
 DaemonConfig ParseArgs(int argc, char** argv) {
     DaemonConfig config;
 
@@ -413,13 +422,13 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             continue;
         } else if (std::strncmp(argv[i], "--p2p-secret-file=", 18) == 0) {
             config.p2p_secret_file = argv[i] + 18;
-        } else if (std::strncmp(argv[i], "--p2p-secret=", 13) == 0) {
+        } else if (std::strncmp(argv[i], "--p2p-secret=", 13) == 0 || std::strcmp(argv[i], "--p2p-secret") == 0) {
             config.p2p_secret_on_command_line = true;
         } else if (std::strncmp(argv[i], "--group-coordinator=", 20) == 0) {
             config.group_coordinator = argv[i] + 20;
         } else if (std::strncmp(argv[i], "--group-ticket-file=", 20) == 0) {
             config.group_ticket_file = argv[i] + 20;
-        } else if (std::strncmp(argv[i], "--group-ticket=", 15) == 0) {
+        } else if (std::strncmp(argv[i], "--group-ticket=", 15) == 0 || std::strcmp(argv[i], "--group-ticket") == 0) {
             config.group_ticket_on_command_line = true;
         } else if (std::strcmp(argv[i], "--benchmark") == 0) {
             config.run_benchmark = true;
@@ -435,7 +444,7 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             PrintUsage(argv[0]);
             std::exit(0);
         } else {
-            spdlog::warn("This node has no option {}: it does nothing. The options: --help", argv[i]);
+            spdlog::warn("{}: it does nothing. The options: --help", UnknownOption(argv[i]));
             continue;
         }
         config.options.push_back(argv[i]);
@@ -814,8 +823,14 @@ int main(int argc, char** argv) {
 
         // Awake while others may use it, on the cable only; a paused node may sleep
         cyxwiz::servernode::core::StayAwake stay_awake;
-        auto keep_awake = [&, refused = false]() mutable {
+        auto keep_awake = [&, refused = false, last = std::chrono::system_clock::now()]() mutable {
             using namespace cyxwiz::servernode::core;
+            const auto now = std::chrono::system_clock::now();
+            if (now - last > std::chrono::seconds(30)) {  // it slept: Windows ends the request when its user sends it to sleep
+                stay_awake.Set(false);
+                refused = false;
+            }
+            last = now;
             const bool needed = !OnBattery() && HasToStayAwake(daemon_service->Status().state);
             if (needed == stay_awake.On() || (needed && refused)) return;
             refused = !stay_awake.Set(needed);
