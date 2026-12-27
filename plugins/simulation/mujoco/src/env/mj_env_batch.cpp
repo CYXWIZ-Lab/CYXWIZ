@@ -793,10 +793,10 @@ bool MjEnvBatch::RestoreState(const uint8_t* state, size_t size) {
         mjData* d = data_[c];
         mj_setState(m, d, saved.physics.data(), kSavedPhysics);
         mju_zero(d->xfrc_applied, 6 * static_cast<int>(m->nbody));
-        // What MuJoCo derives from the state, for the view and for whoever reads it before the next step; it
-        // leaves its own warm start, so the saved one is set once more
+        // What MuJoCo derives from the state, for the view and for whoever reads it before the next step. It
+        // changes nothing of the state itself, the solver's warm start included (a step writes that one):
+        // copies saved again at once are the bytes taken, which the plugin's test holds every case to
         mj_forward(m, d);
-        mj_setState(m, d, saved.physics.data(), kSavedPhysics);
         random_[c].ContinueFrom(saved.random);
         steps_[c] = saved.steps;
         returns_[c] = saved.episode_return;

@@ -823,6 +823,10 @@ public:
     bool CanSaveState() const override { return saves_; }
     bool SaveState(std::vector<uint8_t>& state) override {
         if (jammed) throw std::runtime_error("The counters are jammed.");
+        if (sealed) {
+            error_ = "The counters are sealed.";
+            return false;
+        }
         state.resize(at_.size() * sizeof(float));
         std::memcpy(state.data(), at_.data(), state.size());
         return true;
@@ -838,6 +842,7 @@ public:
     }
 
     static inline bool jammed = false;  // SaveState throws
+    static inline bool sealed = false;  // SaveState says no
 
 private:
     const bool saves_;
@@ -975,6 +980,11 @@ void CheckSavedCopiesOfClasses() {
     Check(!first->SaveState(state, error) && error == "The counters are jammed." && state.empty(),
           "what the plugin's code throws while it saves is the reason: " + error);
     Counters::jammed = false;
+    Counters::sealed = true;
+    state = {1, 2, 3};
+    Check(!first->SaveState(state, error) && error == "The counters are sealed." && state.empty(),
+          "as is what its code says of a save it refuses: " + error);
+    Counters::sealed = false;
     first.reset();
     second.reset();
     fewer.reset();
@@ -1236,6 +1246,32 @@ void CheckSavedCartPole() {
     auto neither = state;
     neither[12 + 80] = 2;
     refused(neither, "The saved copies of Cart Pole are damaged.", "and a yes or no that is neither");
+
+    // A batch that was running and did not take copies back is in no known state: every call but a Reset is
+    // refused, and a Reset brings it back
+    auto lost = make(5, twenty);
+    if (!lost) return;
+    float now[10] = {}, last[10] = {};
+    const uint8_t which[5] = {1, 0, 0, 0, 0};
+    std::vector<uint8_t> bytes{1, 2, 3};
+    Played none;
+    Check(lost->Reset(3, start.data(), error) && Play(*lost, 4, pushes(3, 0), none, error) &&
+              lost->ReadQuantities(now, last, error) && !lost->RestoreState(neither, error) &&
+              error == "The saved copies of Cart Pole are damaged.",
+          "a running batch refuses damaged copies: " + error);
+    Check(!lost->SaveState(bytes, error) && error == "Reset the environments before their copies are saved." && bytes.empty(),
+          "after that its copies are not saved: " + error);
+    Check(!lost->RestartCopies(which, start.data(), error) && error == "Reset the environments before a copy is started again.",
+          "no copy is started again: " + error);
+    Check(!lost->ReadQuantities(now, last, error) && error == "Reset the environments before their quantities are read.",
+          "its quantities are not read: " + error);
+    Check(!Play(*lost, 4, pushes(1, 3), none, error) &&
+              error == "Reset the environments before stepping them: they did not take their saved copies back.",
+          "and it is not stepped: " + error);
+    Check(lost->Reset(3, start.data(), error) && lost->ReadQuantities(now, last, error) &&
+              lost->RestartCopies(which, start.data(), error) && Play(*lost, 4, pushes(3, 0), none, error) &&
+              lost->SaveState(bytes, error) && !bytes.empty(),
+          "a Reset brings it back: " + error);
 }
 
 // A plugin's own library, written against the C++ classes: its copies are saved and taken back across the door

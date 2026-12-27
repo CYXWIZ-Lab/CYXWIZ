@@ -552,6 +552,11 @@ void CheckCopiesRefused(const std::string& what, const Run& run, int64_t total) 
     const std::string differ = Differences(other.weights, second.weights);
     Check(differ.empty() && second.episodes == other.episodes && second.mean_return == other.mean_return,
           what + ": it goes on as a run whose copies were not saved; other: " + differ);
+    // The reward terms its copies had summed belong to the episodes they lost: the new ones start at nothing
+    bool same_terms = second.terms.size() == other.terms.size() && !other.terms.empty();
+    for (size_t i = 0; same_terms && i < other.terms.size(); ++i)
+        same_terms = second.terms[i].per_episode == other.terms[i].per_episode;
+    Check(same_terms, what + ": its new episodes' reward terms start at nothing");
 }
 
 void CheckReplayRows() {

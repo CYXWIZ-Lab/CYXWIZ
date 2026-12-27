@@ -12,16 +12,20 @@
 
 #include "env/mj_env_batch.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -837,7 +841,7 @@ void CheckSavedCase(const SavedCase& c) {
     if (!a || !fresh || !running) return;
     std::vector<float> obs(static_cast<size_t>(c.count) * static_cast<size_t>(a->ObservationSize()));
     Rollout before, on_a, on_fresh, on_running, back, other;
-    std::vector<uint8_t> state, end_a, end_fresh, end_running, end_back;
+    std::vector<uint8_t> state, end_a, end_fresh, end_running, end_back, at_once, at_once_running;
     MjRandom random(5);
     const bool saved = a->CanSaveState() && a->Reset(11, obs.data()) && StepOn(*a, info, random, c.before, before) &&
                        a->SaveState(state) && !state.empty();
@@ -846,15 +850,19 @@ void CheckSavedCase(const SavedCase& c) {
     MjRandom for_a = random, for_fresh = random, for_running = random, for_back = random, elsewhere(123);
     const bool went_on = StepOn(*a, info, for_a, c.after, on_a) && a->SaveState(end_a);
     const std::string stats = StatsText(*a);
-    const bool taken = fresh->RestoreState(state.data(), state.size()) && StepOn(*fresh, info, for_fresh, c.after, on_fresh) &&
-                       fresh->SaveState(end_fresh);
+    const bool taken = fresh->RestoreState(state.data(), state.size()) && fresh->SaveState(at_once) &&
+                       StepOn(*fresh, info, for_fresh, c.after, on_fresh) && fresh->SaveState(end_fresh);
     Check(went_on && taken && Same(on_a, on_fresh) && end_a == end_fresh && StatsText(*fresh) == stats,
           c.name + ": a new batch that takes them back goes on to the same numbers, bit for bit " + fresh->LastError());
+    // What a batch holds after taking them is what was saved, whole: the solver's warm start, each episode's
+    // return so far, the factors each copy's model was built with
+    Check(taken && at_once == state, c.name + ": saved again at once, they are the bytes it took");
     const bool retaken = running->Reset(77, obs.data()) && StepOn(*running, info, elsewhere, 41, other) &&
-                         running->RestoreState(state.data(), state.size()) &&
+                         running->RestoreState(state.data(), state.size()) && running->SaveState(at_once_running) &&
                          StepOn(*running, info, for_running, c.after, on_running) && running->SaveState(end_running);
     Check(retaken && Same(on_a, on_running) && end_a == end_running && StatsText(*running) == stats,
           c.name + ": as does a batch that was running other episodes " + running->LastError());
+    Check(retaken && at_once_running == state, c.name + ": and it holds the bytes it took, none of its own episodes'");
     const bool again = a->RestoreState(state.data(), state.size()) && StepOn(*a, info, for_back, c.after, back) &&
                        a->SaveState(end_back);
     Check(again && Same(on_a, back) && end_a == end_back,
@@ -1034,6 +1042,126 @@ void CheckResetRestartsCurriculum() {
           "good episodes raise it, and the ground with it: " + difficulty());
     Check(batch->Reset(7, obs.data()) && difficulty() == "0.00", "a reset starts it over: " + difficulty());
     Check(!ground.empty() && batch->ProfileOf(0).heights == ground, "and the seed gives the same ground");
+}
+
+// A kick spread over time on the shown copy is not part of copies its batch takes back: neither the force it
+// left on the root nor the rest of its time goes on, and the copies step as in a batch nobody kicked
+void CheckSavedCopiesEndAKick() {
+    const MjTaskSpec& spec = *FindMjTask("HalfCheetah-v5");
+    const PluginEnvironmentInfo info = Describe(spec);
+    std::string error;
+    auto view = std::make_shared<MjViewSlot>();
+    Batch plain = MakeBatch(spec, {}, 1, error);
+    Batch kicked(MjEnvBatch::Create(spec, ModelPath(spec), {}, 1, view, error), [](MjEnvBatch* b) { b->Release(); });
+    Check(plain && kicked, "a batch and one that is shown: " + error);
+    if (!plain || !kicked) return;
+    std::vector<float> obs(static_cast<size_t>(plain->ObservationSize()));
+    std::vector<uint8_t> state;
+    Rollout before, on_plain, on_kicked, with_kick, without_kick;
+    MjRandom random(9);
+    const bool saved = plain->Reset(11, obs.data()) && StepOn(*plain, info, random, 5, before) && plain->SaveState(state);
+    MjRandom for_plain = random, for_kicked = random, elsewhere(31), same_elsewhere(31);
+    // 3 m/s over two seconds: forty steps of force on the root, of which one has passed when the copies come
+    bool kicking = kicked->ShowCopy(0) && kicked->Reset(77, obs.data());
+    {
+        std::lock_guard<std::mutex> lock(view->mutex);
+        view->requests.push_back(MjStressRequest::MakeKick({3.0, 0.0, 0.0}, 2.0));
+    }
+    kicking = kicking && StepOn(*kicked, info, elsewhere, 1, with_kick);
+    Batch unkicked = MakeBatch(spec, {}, 1, error);
+    const bool pushed = unkicked && unkicked->Reset(77, obs.data()) && StepOn(*unkicked, info, same_elsewhere, 1, without_kick) &&
+                        !Same(with_kick, without_kick);
+    Check(kicking && pushed, "the kick is pushing its copy: " + kicked->LastError());
+    Check(saved && kicking && kicked->RestoreState(state.data(), state.size()) && StepOn(*plain, info, for_plain, 30, on_plain) &&
+              StepOn(*kicked, info, for_kicked, 30, on_kicked) && Same(on_plain, on_kicked),
+          "a kick in progress ends when its batch takes saved copies back: " + kicked->LastError());
+}
+
+// A folder of the test's own for the model files it writes, removed at its end
+struct OwnFolder {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                 ("cyxwiz_test_mujoco_environments_" + std::to_string(std::random_device{}()));
+    OwnFolder() { std::filesystem::create_directories(path); }
+    ~OwnFolder() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+};
+
+// A model whose bodies fall asleep keeps bookkeeping outside the state MuJoCo gives: its batches train, and do
+// not offer to save their copies
+void CheckSleepingModelDoesNotSave(const std::filesystem::path& folder) {
+    const MjTaskSpec& spec = *FindMjTask("HalfCheetah-v5");
+    std::ifstream in(ModelPath(spec));
+    std::string xml((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string option = "<option gravity=\"0 0 -9.81\" timestep=\"0.01\"/>";
+    const size_t at = xml.find(option);
+    Check(at != std::string::npos, "the cheetah's option line is as the test knows it");
+    if (at == std::string::npos) return;
+    xml.replace(at, option.size(), "<option gravity=\"0 0 -9.81\" timestep=\"0.01\"><flag sleep=\"enable\"/></option>");
+    const std::filesystem::path path = folder / "sleeping_cheetah.xml";
+    std::ofstream(path) << xml;
+    std::string error;
+    Batch awake = MakeBatch(spec, {}, 2, error);
+    Batch asleep(MjEnvBatch::Create(spec, path.string(), {}, 2, nullptr, error), [](MjEnvBatch* b) { b->Release(); });
+    Check(awake && asleep, "a cheetah, and one whose bodies fall asleep: " + error);
+    if (!awake || !asleep) return;
+    std::vector<float> obs(static_cast<size_t>(2) * static_cast<size_t>(asleep->ObservationSize()));
+    Check(awake->CanSaveState() && !asleep->CanSaveState() && asleep->Reset(1, obs.data()),
+          "a model whose bodies fall asleep is trained on, and its copies are not saved: " + asleep->LastError());
+}
+
+// A kick and a throw read where the robot is from the state, not from the places the data holds: after a step
+// those are one model step old, and in a copy taken back from saved bytes they are fresh
+void CheckKickAndThrowReadTheState(const std::filesystem::path& folder) {
+    // A root that turns, then slides: the slide's axis turns with it
+    const std::filesystem::path path = folder / "turning_slide.xml";
+    std::ofstream(path) << R"(<mujoco>
+  <worldbody>
+    <body name="arm">
+      <joint name="turn" type="hinge" axis="0 0 1"/>
+      <joint name="reach" type="slide" axis="1 0 0"/>
+      <geom type="box" size="0.1 0.05 0.05" mass="1"/>
+    </body>
+  </worldbody>
+</mujoco>
+)";
+    char why[512] = "";
+    mjModel* arm = mj_loadXML(path.string().c_str(), nullptr, why, sizeof(why));
+    Check(arm != nullptr, std::string("a root that turns, then slides: ") + why);
+    if (arm) {
+        mjData* d = mj_makeData(arm);
+        const MjRobotSize robot{static_cast<int>(arm->nq), static_cast<int>(arm->nv), static_cast<int>(arm->nbody)};
+        mj_forward(arm, d);       // the slide points along x
+        d->qpos[0] = mjPI / 2.0;  // a quarter turn on it points along y; the data still has x
+        KickRobot(arm, d, robot, {0.0, 1.0, 0.0});
+        Check(d->qvel[0] == 0.0 && std::abs(d->qvel[1] - 1.0) < 1e-9,
+              "a kick goes along the slide as the state has it: " + std::to_string(d->qvel[1]));
+        mj_deleteData(d);
+        mj_deleteModel(arm);
+    }
+
+    const MjTaskSpec& spec = *FindMjTask("HalfCheetah-v5");
+    MjScene scene;
+    scene.objects = {MjThrownObject{}};
+    MjRobotSize robot;
+    std::string error;
+    mjModel* m = CompileMjScene(ModelPath(spec), scene, robot, error);
+    Check(m != nullptr, "a cheetah with an object to throw: " + error);
+    if (!m) return;
+    mjData* old = mj_makeData(m);
+    mjData* fresh = mj_makeData(m);
+    mj_forward(m, old);    // its places are those of the start
+    old->qpos[0] = 5.0;    // the root slid 5 m on, as a step moves the state on
+    fresh->qpos[0] = 5.0;
+    mj_forward(m, fresh);
+    const bool thrown = ThrowObject(m, old, robot, 0, MjThrow{}) && ThrowObject(m, fresh, robot, 0, MjThrow{});
+    Check(thrown && std::equal(old->qpos, old->qpos + m->nq, fresh->qpos) &&
+              std::equal(old->qvel, old->qvel + m->nv, fresh->qvel),
+          "a throw starts and aims from where the robot is in the state");
+    mj_deleteData(old);
+    mj_deleteData(fresh);
+    mj_deleteModel(m);
 }
 
 }  // namespace
@@ -1224,6 +1352,12 @@ int main(int argc, char** argv) {
     CheckRobustnessSettings();
     CheckRobustBatches();
     CheckSavedCopies();
+    CheckSavedCopiesEndAKick();
+    {
+        const OwnFolder own;
+        CheckSleepingModelDoesNotSave(own.path);
+        CheckKickAndThrowReadTheState(own.path);
+    }
     CheckResetRestartsCurriculum();
     ReportSpeed();
     if (!trajectory.empty()) WriteTrajectories(trajectory);
