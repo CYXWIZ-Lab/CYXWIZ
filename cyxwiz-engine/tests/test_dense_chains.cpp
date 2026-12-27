@@ -221,6 +221,17 @@ void TestPlanning(const cyxwiz::NeuralDeviceTarget& cuda) {
                   plan.chains[1].layers == std::vector<size_t>{2},
               "Mish is not fused: it ends the chain: " + Describe(plan));
     }
+    // The fused kernels always add a bias: a layer without one ends the chain
+    {
+        auto unbiased = Dense(32);
+        unbiased.parameters["use_bias"] = "false";
+        const auto config = Config(16, 8, {Dense(32), Layer(NodeType::ReLU), unbiased, Layer(NodeType::ReLU), Dense(4)});
+        const auto plan = cyxwiz::PlanDenseChains(config, cuda);
+        Check(plan.chains.size() == 3 && plan.chains[0].fused && !plan.chains[1].fused && plan.chains[2].fused &&
+                  plan.chains[1].layers == std::vector<size_t>{2} &&
+                  plan.chains[1].detail.find("Bias") != std::string::npos,
+              "a Dense layer without Bias runs on ArrayFire and says why: " + Describe(plan));
+    }
     // One slope per chain
     {
         const auto config = Config(16, 8, {Dense(32), Leaky(0.1f), Dense(32), Leaky(0.2f), Dense(4)});
@@ -484,6 +495,35 @@ double GradientDifference(cyxwiz::IExecutableModel& got, cyxwiz::IExecutableMode
     for (const auto& [name, w] : want.GetGradients())
         gd = g.count(name) ? std::max(gd, Difference(g.at(name), w)) : 1e30;
     return gd;
+}
+
+// Bias off: a weight only, and the plain matrix products forward and backward
+void TestWithoutBias() {
+    auto layer = Dense(2);
+    layer.parameters["use_bias"] = "false";
+    Built built = Build(Config(3, 4, {layer}, 2));
+    const auto parameters = built.model->GetParameters();
+    Check(parameters.size() == 1 && parameters.count("layer0.weight") == 1, "a Dense without Bias has its weight only");
+    const auto x = Random({4, 3}, 11), dy = Random({4, 2}, 12), w = Random({2, 3}, 13);
+    built.model->SetParameters({{"layer0.weight", w}});
+    built.model->SetTraining(true);
+    std::vector<float> y(8, 0.0f), dw(6, 0.0f), dx(12, 0.0f);
+    for (size_t row = 0; row < 4; ++row)
+        for (size_t out = 0; out < 2; ++out)
+            for (size_t in = 0; in < 3; ++in) {
+                const float weight = w.ReadData<float>()[out * 3 + in], input = x.ReadData<float>()[row * 3 + in];
+                const float gradient = dy.ReadData<float>()[row * 2 + out];
+                y[row * 2 + out] += weight * input;
+                dw[out * 3 + in] += gradient * input;
+                dx[row * 3 + in] += gradient * weight;
+            }
+    const auto of = [](const std::vector<size_t>& shape, const std::vector<float>& values) {
+        return cyxwiz::Tensor(shape, values.data(), cyxwiz::DataType::Float32);
+    };
+    Check(Difference(built.model->Forward(x), of({4, 2}, y)) < 1e-5, "its output is input times weight");
+    Check(Difference(built.model->Backward(dy), of({4, 3}, dx)) < 1e-5, "its input's gradient");
+    const auto gradients = built.model->GetGradients();
+    Check(gradients.size() == 1 && Difference(gradients.at("layer0.weight"), of({2, 3}, dw)) < 1e-5, "its weight's gradient");
 }
 
 // On a device no provider serves, a stub takes the chains and fails each
@@ -807,6 +847,7 @@ int main() {
     try {
         TestPlanning(cuda);
         TestPlacement();
+        TestWithoutBias();
         TestRunnerStandsAside(cuda);
         cuda_stub.reset();
         TestRunnerParity();

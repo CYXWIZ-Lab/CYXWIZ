@@ -1,5 +1,6 @@
 #include "model_cut_contract.h"
 
+#include "dense_activation_configuration_policy.h"
 #include "frozen_layers.h"
 #include "graph_compiler.h"
 #include "loss_node_types.h"
@@ -203,7 +204,7 @@ LayerState StateOf(const TrainingConfiguration& config, const CompiledLayer& lay
         case T::Dense: {
             const Width units = Known(layer.units > 0 ? static_cast<size_t>(layer.units) : Size(layer, "units", 0));
             weight("weight", Shape({units, width}));
-            weight("bias", Shape({units}));
+            if (DenseHasBias(layer.parameters)) weight("bias", Shape({units}));
             break;
         }
         case T::TimeDistributed: {

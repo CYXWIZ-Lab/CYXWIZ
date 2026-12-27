@@ -226,6 +226,16 @@ void CheckRecurrentAndLoss() {
               Contains(ce, "loss = criterion(output, target)"),
           "cross-entropy: ignore_index and label_smoothing, integer targets as they are");
 
+    Graph unbiased;
+    const int columns = unbiased.Add(gui::NodeType::DataInput, "Data", {{"shape", "[3]"}});
+    const int dense = unbiased.Add(gui::NodeType::Dense, "Classes", {{"units", "4"}, {"use_bias", "false"}});
+    const int dense_loss = unbiased.Add(gui::NodeType::CrossEntropyLoss, "Loss");
+    const int dense_opt = unbiased.Add(gui::NodeType::Adam, "Adam");
+    unbiased.Connect(columns, dense);
+    unbiased.Connect(dense, dense_loss);
+    unbiased.Connect(dense_loss, dense_opt);
+    Check(Contains(PyTorchOf(unbiased), "nn.LazyLinear(out_features=4, bias=False)"), "a Dense without Bias");
+
     // A per-token head: [batch, seq, classes] against [batch, seq] targets,
     // the loss over every token.
     Graph tagger;

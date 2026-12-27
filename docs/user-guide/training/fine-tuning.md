@@ -104,15 +104,15 @@ column** and train with **Preference Loss (DPO)**.
 
 ## Check that it fits in memory
 
-Training runs in Float32. For each weight, count about 4 bytes when its layer
-is frozen and 16 bytes when it is trained with Adam or AdamW: the weight, its
-gradient and two optimizer values.
+Training runs in Float32. For each weight, count about 8 bytes when its layer
+is frozen (the weight and a gradient the layer keeps) and 16 bytes when it is
+trained with Adam or AdamW: the weight, its gradient and two optimizer values.
 
 | Model size | All frozen | All trained |
 | --- | --- | --- |
-| 11 million weights (ResNet-18) | 45 MB | 0.18 GB |
-| 135 million | 0.54 GB | 2.2 GB |
-| 500 million | 2 GB | 8 GB |
+| 11 million weights (ResNet-18) | 90 MB | 0.18 GB |
+| 135 million | 1.1 GB | 2.2 GB |
+| 500 million | 4 GB | 8 GB |
 
 These are estimates, and the batch comes on top. When a run does not fit,
 freeze more layers, make the batch smaller and raise gradient accumulation,

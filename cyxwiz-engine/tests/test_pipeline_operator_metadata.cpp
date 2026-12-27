@@ -1050,8 +1050,13 @@ void CheckDenseReferenceContract(cyxwiz::NodeMetadataRegistry& metadata) {
           "Dense metadata should own the ordinary units default");
     Check(!HasParameter(meta, "activation"),
           "Dense must require an explicit activation node");
-    Check(!HasParameter(meta, "use_bias"),
-          "Dense must not expose use_bias while ModelBuilder fixes bias on");
+    Check(ParameterMatches(meta, "use_bias", "bool", "true"), "Dense has its bias unless the user turns it off");
+    cyxwiz::DenseActivationConfiguration dense;
+    Check(!cyxwiz::ResolveDenseActivationConfiguration(gui::NodeType::Dense, {{"use_bias", "false"}}, dense) &&
+              !dense.dense_bias &&
+              cyxwiz::ResolveDenseActivationConfiguration(gui::NodeType::Dense, {{"use_bias", "maybe"}}, dense).has_value() &&
+              cyxwiz::DenseHasBias({}) && !cyxwiz::DenseHasBias({{"use_bias", "false"}}),
+          "Dense Bias is true or false, true when not set");
 }
 
 void CheckStandardScalerReferenceContract(

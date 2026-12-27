@@ -15,6 +15,7 @@ namespace cyxwiz {
 
 struct DenseActivationConfiguration {
     size_t dense_units = 64;
+    bool dense_bias = true;  // "use_bias": on unless the node says false
     float negative_slope = 0.01f;
     float elu_alpha = 1.0f;
 };
@@ -106,6 +107,10 @@ inline std::optional<std::string> ResolveDenseActivationConfiguration(
                 "Dense units must be an integer in [1, 1048576].");
         }
         configuration.dense_units = static_cast<size_t>(units);
+        if (const std::string* bias = FindNonEmpty(parameters, "use_bias")) {
+            if (*bias != "true" && *bias != "false") return "Dense use_bias must be true or false, not " + *bias + ".";
+            configuration.dense_bias = *bias == "true";
+        }
         return std::nullopt;
     }
 
@@ -144,6 +149,12 @@ inline std::optional<std::string> ResolveDenseActivationConfiguration(
     }
 
     return std::nullopt;
+}
+
+inline bool DenseHasBias(const std::map<std::string, std::string>& parameters) {
+    DenseActivationConfiguration configuration;
+    ResolveDenseActivationConfiguration(gui::NodeType::Dense, parameters, configuration);
+    return configuration.dense_bias;
 }
 
 inline std::optional<std::string>

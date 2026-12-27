@@ -1,5 +1,6 @@
 #include "rl_graph_compile.h"
 
+#include "dense_activation_configuration_policy.h"
 #include "rl_graph_presentation.h"
 #include "rl_graph_task.h"
 #include "rl/learner_networks.h"
@@ -99,6 +100,7 @@ bool MlpChain(const std::vector<CompiledLayer>& layers, size_t inputs, size_t ou
     for (const auto& layer : layers) {
         if (layer.type == gui::NodeType::Dense) {
             if (count == NeuralOpRequest::kMaxMlpLayers) return false;
+            if (!DenseHasBias(layer.parameters)) return false;  // no fused form without a bias
             widths[++count] = static_cast<size_t>(std::max(layer.units, 0));
             acts[count - 1] = NeuralActivation::None;
             continue;
@@ -233,7 +235,7 @@ rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& con
         NeuralOpRequest chain;
         if (!MlpChain(*layers, inputs, outputs, chain.mlp_layers, chain.mlp_widths, chain.mlp_activations,
                       chain.mlp_negative_slope, chain.mlp_elu_alpha)) {
-            forecast.why = "a network is not a chain of Dense layers and fused activations";
+            forecast.why = "a network is not a chain of Dense layers (with their Bias on) and fused activations";
             // Their Dense layers' path is a model's (DenseMatmul): on CUDA the
             // registry expects the provider there, so the record says why not
             forecast.detail = forecast.why;

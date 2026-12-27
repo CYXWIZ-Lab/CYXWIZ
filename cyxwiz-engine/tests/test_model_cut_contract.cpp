@@ -307,6 +307,9 @@ void CheckStack() {
     Check(c.units[2].state.size() == 2 && c.units[2].state[0].name == "layer2.bias" &&
               c.units[2].state[1].name == "layer2.weight" && ShapeText(c.units[2].state[1].shape) == "[1,16]",
           "a Dense's bias and [out, in] weight");
+    const auto unbiased = DescribeExample("time_to_event/time_to_event.cyxgraph", {{"Log risk", {{"use_bias", "false"}}}});
+    Check(unbiased.units[2].state.size() == 1 && unbiased.units[2].state[0].name == "layer2.weight",
+          "a Dense without Bias has its weight only");
     CheckCrossing("a stack", c, "ReLU", {"activation 'Dense 16' [16] gradient -> 'ReLU'", "target labels [2] -> 'Log risk'"});
     // Cox: the risk sets are the batch.
     Check(c.losses.size() == 1 && c.losses[0].type == "Cox" && c.losses[0].unit == 2 && c.losses[0].needs_whole_batch == true,

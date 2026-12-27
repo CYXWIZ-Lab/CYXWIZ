@@ -286,16 +286,20 @@ inline DenseChainPlan PlanDenseChains(const TrainingConfiguration& config, const
             std::optional<size_t> inputs;
             if (layer.input_shape.size() == 1) inputs = layer.input_shape[0];
             else if (layer.input_shape.empty()) inputs = width;
-            if (!valid || !inputs || *inputs == 0) {
+            if (!valid || !inputs || *inputs == 0 || !resolved.dense_bias) {
                 // Over a sequence or an image (more than one axis per row), or
-                // of a width not known before the run: layer by layer
+                // of a width not known before the run, or without a bias, which
+                // the fused kernels always add: layer by layer
                 flush();
                 DenseChain c;
                 c.rows = rows;
                 c.layers = {i};
-                c.detail = "the Dense layer's input is not one row of features per sample";
+                c.detail = valid && !resolved.dense_bias ? "the fused kernels need the Dense layer's Bias"
+                                                         : "the Dense layer's input is not one row of features per sample";
                 plan.chains.push_back(std::move(c));
-                width = layer.output_shape.size() == 1 ? std::optional<size_t>(layer.output_shape[0]) : std::nullopt;
+                if (layer.output_shape.size() == 1) width = layer.output_shape[0];
+                else if (valid && inputs && layer.output_shape.empty()) width = resolved.dense_units;
+                else width.reset();
                 continue;
             }
             Item item;

@@ -5,6 +5,7 @@
 #include "activation_codegen_contract.h"
 #include "audio_features.h"
 #include "backend_placement_capabilities.h"
+#include "dense_activation_configuration_policy.h"
 #include "extension_node_metadata.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
@@ -1206,6 +1207,7 @@ std::string NetArch(const std::vector<cyxwiz::CompiledLayer>& layers, std::strin
     for (const auto& l : layers) {
         if (l.type == gui::NodeType::Dense) {
             widths += (widths.empty() ? "" : ", ") + std::to_string(l.units);
+            if (!cyxwiz::DenseHasBias(l.parameters)) notes.push_back(l.name + ": MlpPolicy's layers always have a bias");
             continue;
         }
         const char* fn = l.type == gui::NodeType::Tanh        ? "nn.Tanh"
@@ -4505,7 +4507,7 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
             }
             // The input width is read on the first forward pass (as the
             // TimeDistributed head does); a fixed guess broke every export.
-            code = "nn.LazyLinear(out_features=" + units + ")";
+            code = "nn.LazyLinear(out_features=" + units + (DenseHasBias(node.parameters) ? ")" : ", bias=False)");
             break;
         }
 
@@ -4859,7 +4861,7 @@ std::string GraphCodeExporter::NodeTypeToTensorFlowLayer(const MLNode& node, int
             if (it != node.parameters.end()) {
                 units = it->second;
             }
-            code = "layers.Dense(" + units + ")";
+            code = "layers.Dense(" + units + (DenseHasBias(node.parameters) ? ")" : ", use_bias=False)");
             break;
         }
 
@@ -4955,7 +4957,7 @@ std::string GraphCodeExporter::NodeTypeToKerasLayer(const MLNode& node) {
             if (it != node.parameters.end()) {
                 units = it->second;
             }
-            code = "layers.Dense(" + units + ")";
+            code = "layers.Dense(" + units + (DenseHasBias(node.parameters) ? ")" : ", use_bias=False)");
             break;
         }
 
@@ -5053,7 +5055,8 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
                 units = it->second;
             }
             // Note: pycyxwiz Dense layer requires input size determination from graph
-            code = "cx.Dense(in_features=AUTO, out_features=" + units + ")";
+            code = "cx.Dense(in_features=AUTO, out_features=" + units +
+                   (DenseHasBias(node.parameters) ? ")" : ", use_bias=False)");
             break;
         }
 

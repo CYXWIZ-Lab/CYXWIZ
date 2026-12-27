@@ -579,7 +579,7 @@ bool BuildSequential(
                 const size_t out_features =
                     dense_activation_configuration.dense_units;
                 if (describe) described = "Linear";
-                else model.Add<LinearModule>(current_input_size, out_features, true);
+                else model.Add<LinearModule>(current_input_size, out_features, dense_activation_configuration.dense_bias);
                 CYXWIZ_BUILDER_INFO("  [{}] Linear({} -> {})", i, current_input_size, out_features);
                 current_input_size = out_features;
                 break;

@@ -3032,7 +3032,10 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Linear projection [batch, units]."}},
         {{"units", "int", "64", "Number of output features. Up to 512 (and an input up to 1,024 wide) "
           "for the fused Dense chains on CUDA; a wider layer runs on ArrayFire", {}, "1-1048576",
-          "Output Units", "Layer", true, false}},
+          "Output Units", "Layer", true, false},
+         {"use_bias", "bool", "true", "Adds a learned value to each output. Turn it off when a published model's layer "
+          "has no bias, or when a Batch Norm follows. Without it the layer runs on ArrayFire, not in a fused chain", {}, "",
+          "Bias", "Layer", false, false}},
         NodeImplementationStatus::Implemented});
 
     {

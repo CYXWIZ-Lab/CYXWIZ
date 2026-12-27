@@ -42,6 +42,7 @@ Maps input features to a configurable output width. Add a separate activation no
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Layer | Output Units | `units` | Integer | `64` | `1-1048576` | The run | Number of output features. Up to 512 (and an input up to 1,024 wide) for the fused Dense chains on CUDA; a wider layer runs on ArrayFire. Required. |
+| Layer | Bias | `use_bias` | On / off | `true` |   | The run | Adds a learned value to each output. Turn it off when a published model's layer has no bias, or when a Batch Norm follows. Without it the layer runs on ArrayFire, not in a fused chain. |
 | Fine-tuning | Frozen | `frozen` | On / off | `false` |   | The run | Keeps this layer's weights as they are while the rest of the model trains: no gradient step, no weight decay, no optimizer memory. Use it on layers that start from a weights file (fine-tuning), then turn it off to train them too. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).

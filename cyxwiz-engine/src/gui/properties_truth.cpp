@@ -1582,9 +1582,9 @@ void AddCoreLayerTruth(NodeTruthReport& report, const MLNode& node) {
                   "GraphCompiler and ModelBuilder use units as the linear output width.");
         RequirePositiveInt(units, "units");
         report.properties.push_back(std::move(units));
+        report.properties.push_back(ResolveBoolProperty(
+            node, "Bias", "use_bias", true, TruthOwner::Runtime, true, false));
         if (node.type == NodeType::TimeDistributed) {
-            report.properties.push_back(ResolveBoolProperty(
-                node, "Bias", "use_bias", true, TruthOwner::Runtime, true, false));
             report.properties.push_back(ResolveBoolProperty(
                 node, "Tie to Embedding", "tie_embedding", false, TruthOwner::Runtime, true, false));
         }

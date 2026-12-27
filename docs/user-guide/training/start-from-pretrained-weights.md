@@ -84,7 +84,7 @@ file's names).
 | Conv2D, Depthwise Conv2D, ConvTranspose2D, Conv1D | `weight`, and `bias` when the node's **Bias** is on |
 | BatchNorm | `weight`, `bias`, `running_mean`, `running_var` |
 | Squeeze-Excitation | `fc1.weight`, `fc1.bias`, `fc2.weight`, `fc2.bias` (as torchvision's `SqueezeExcitation`) |
-| Dense | `weight`, `bias` |
+| Dense | `weight`, and `bias` when the node's **Bias** is on |
 | Transformer Decoder, Cyx Transformer Decoder | PyTorch's names (`self_attn.in_proj_weight`, `linear1.weight`, `norm1.weight`), or the names published language models use (`self_attn.q_proj.weight`, `mlp.up_proj.weight`, `input_layernorm.weight`) |
 | Other layers | Entries named as the Engine names the layer's parameters, with the same shapes |
 
